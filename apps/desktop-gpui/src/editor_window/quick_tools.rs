@@ -238,9 +238,8 @@ impl EditorWindow {
         if !edits::ensure_timeline(&mut self.project, &self.clip_display_durations) {
             return;
         }
-        let total = self.total_duration();
-        let start = self.playhead.min((total - 0.5).max(0.));
-        let end = (start + 3.).min(total);
+        let start = self.playhead.max(0.);
+        let end = start + 3.;
         let Some(timeline) = self.project.timeline.as_ref() else {
             return;
         };

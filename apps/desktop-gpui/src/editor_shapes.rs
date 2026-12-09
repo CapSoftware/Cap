@@ -763,12 +763,7 @@ fn paint_chrome(chrome: &ShapeChrome, bounds: Bounds<Pixels>, window: &mut Windo
     }
 }
 
-pub fn pasted(
-    shapes: &[ShapeSegment],
-    time: f64,
-    total: f64,
-    offset: (f64, f64),
-) -> Vec<ShapeSegment> {
+pub fn pasted(shapes: &[ShapeSegment], time: f64, offset: (f64, f64)) -> Vec<ShapeSegment> {
     let Some(first) = shapes
         .iter()
         .map(|shape| shape.start)
@@ -776,27 +771,13 @@ pub fn pasted(
     else {
         return Vec::new();
     };
-    let last = shapes
-        .iter()
-        .map(|shape| shape.end)
-        .max_by(f64::total_cmp)
-        .unwrap_or(first);
-    let span = (last - first).max(0.);
-    let start = if total > 0. {
-        time.clamp(0., (total - span).max(0.))
-    } else {
-        time.max(0.)
-    };
-    let shift = start - first;
+    let shift = time.max(0.) - first;
     shapes
         .iter()
         .map(|shape| {
             let mut copy = shape.clone();
             copy.start += shift;
             copy.end += shift;
-            if total > 0. {
-                copy.end = copy.end.min(total);
-            }
             copy.translate(offset.0, offset.1);
             copy
         })
@@ -992,10 +973,7 @@ impl EditorWindow {
 
     fn new_shape_length(&self, window: &Window) -> f64 {
         let viewport_width: f32 = window.viewport_size().width.into();
-        let total = self.total_duration();
-        NEW_SHAPE_SECONDS
-            .max(self.secs_per_pixel(viewport_width) * 80.)
-            .min(total)
+        NEW_SHAPE_SECONDS.max(self.secs_per_pixel(viewport_width) * 80.)
     }
 
     fn shape_placement(&self, time: f64, length: f64) -> Option<(u32, f64, f64)> {
@@ -1544,10 +1522,9 @@ impl EditorWindow {
         if self.shape_clipboard.is_empty() {
             return false;
         }
-        let total = self.total_duration();
         let step = self.copy_offset();
         let mut offset = (0., 0.);
-        let mut copies = pasted(&self.shape_clipboard, self.playhead.max(0.), total, offset);
+        let mut copies = pasted(&self.shape_clipboard, self.playhead.max(0.), offset);
         for _ in 0..12 {
             let overlaps = copies.iter().any(|copy| {
                 self.shape_segments().iter().any(|segment| {
@@ -1561,7 +1538,7 @@ impl EditorWindow {
                 break;
             }
             offset = (offset.0 + step.0, offset.1 + step.1);
-            copies = pasted(&self.shape_clipboard, self.playhead.max(0.), total, offset);
+            copies = pasted(&self.shape_clipboard, self.playhead.max(0.), offset);
         }
         let mut placed: Vec<ShapeSegment> = self.shape_segments().to_vec();
         for copy in &mut copies {
@@ -2984,9 +2961,9 @@ mod tests {
     }
 
     #[test]
-    fn pastes_keep_relative_timing_and_stay_inside_the_timeline() {
+    fn pastes_keep_relative_timing_even_past_the_video() {
         let copied = [timed(10., 12., 0), timed(11., 15., 1)];
-        let pasted_at = pasted(&copied, 2., 60., (0.01, 0.02));
+        let pasted_at = pasted(&copied, 2., (0.01, 0.02));
         assert_eq!(
             pasted_at
                 .iter()
@@ -2996,14 +2973,14 @@ mod tests {
         );
         assert!(close(pasted_at[0].from.x, copied[0].from.x + 0.01));
         assert!(close(pasted_at[0].to.y, copied[0].to.y + 0.02));
-        let near_end = pasted(&copied, 58., 60., (0., 0.));
-        assert_eq!(near_end[1].end, 60.);
-        assert_eq!(near_end[0].start, 55.);
-        assert!(pasted(&[], 1., 60., (0., 0.)).is_empty());
-        let longer_than_timeline = pasted(&[timed(0., 90., 0)], 5., 60., (0., 0.));
+        let near_end = pasted(&copied, 58., (0., 0.));
+        assert_eq!(near_end[1].end, 63.);
+        assert_eq!(near_end[0].start, 58.);
+        assert!(pasted(&[], 1., (0., 0.)).is_empty());
+        let longer_than_timeline = pasted(&[timed(0., 90., 0)], 5., (0., 0.));
         assert_eq!(
             (longer_than_timeline[0].start, longer_than_timeline[0].end),
-            (0., 60.)
+            (5., 95.)
         );
     }
 

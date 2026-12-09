@@ -1051,6 +1051,13 @@ pub enum TrackKind {
 }
 
 impl TrackKind {
+    pub fn can_extend_timeline(self) -> bool {
+        matches!(
+            self,
+            Self::Style | Self::Image | Self::Audio | Self::Text | Self::Shape | Self::Mask
+        )
+    }
+
     /// `trackDefinitions` (`TL/index.tsx:89-144`) and `trackIcons` (`:70-80`).
     pub fn label(self) -> &'static str {
         match self {
@@ -2109,6 +2116,7 @@ pub struct SegmentUi<'a> {
     /// `editorState.timeline.audioPicker` -- the empty audio lane whose
     /// library panel is open (`TL/AudioTrack.tsx:405`).
     pub audio_picker_lane: Option<u32>,
+    pub voiceover: Option<(f64, f64, u32, f32)>,
     /// `isHoveringGenerateZoomButton` (`TL/ZoomTrack.tsx:308-309, 784`).
     pub hovering_generate_zoom: bool,
     pub scene_preview_time: Option<f64>,
@@ -2401,8 +2409,9 @@ pub fn render_minimap(
     model: &TimelineModel,
     view: TimelineView,
     bar_width: f32,
+    duration: f64,
 ) -> AnyElement {
-    let total = model.total_duration.max(0.001);
+    let total = duration.max(0.001);
     let bar_width = bar_width.max(1.);
     let zoomed_in = total - view.transform.zoom > 0.01;
     let (chip_left, chip_width) = minimap_chip(view.transform, total, bar_width);
@@ -2626,7 +2635,11 @@ fn render_track_content(
 
     let mut content = div().relative().size_full();
 
-    if !segments.iter().any(|segment| segment.lane == row.lane)
+    let recording = ui
+        .voiceover
+        .filter(|(_, _, lane, _)| row.kind == TrackKind::Audio && *lane == row.lane);
+    if recording.is_none()
+        && !segments.iter().any(|segment| segment.lane == row.lane)
         && let Some(empty) = render_empty_track(
             theme,
             row.kind,
@@ -2683,6 +2696,57 @@ fn render_track_content(
             ui.marker_mode,
             ui.camera3d_editing_end,
         ));
+    }
+
+    if let Some((start, end, _, level)) = recording {
+        let left = ((start - view.transform.position) / secs_per_pixel).max(0.) as f32;
+        let right = ((end - view.transform.position) / secs_per_pixel) as f32;
+        let red = Hsla::from(theme.red_9);
+        content = content.child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(left))
+                .w(px((right - left).max(3.)))
+                .rounded(px(SEGMENT_RADIUS))
+                .border_1()
+                .border_color(red)
+                .bg(red.opacity(0.18))
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .when(right - left >= 28., |this| {
+                    this.child(
+                        div()
+                            .ml(px(8.))
+                            .size(px(8.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(red),
+                    )
+                })
+                .when(right - left >= 110., |this| {
+                    this.child(
+                        div()
+                            .ml(px(6.))
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(Hsla::from(theme.editor.text_1))
+                            .truncate()
+                            .child(tr::editor::voiceover::title()),
+                    )
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .w(px(4.))
+                        .rounded_full()
+                        .h(px((height - 4.) * level.clamp(0.1, 1.)))
+                        .bg(red),
+                ),
+        );
     }
 
     // The zoom track's create-by-click ghost (`TL/ZoomTrack.tsx:104-166,

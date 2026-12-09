@@ -120,12 +120,16 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         ),
         (tr::editor::voiceover::title(), "Voiceover"),
         (
+            tr::editor::voiceover::playback_stopped(),
+            "Playback stopped before the end of the project.",
+        ),
+        (
             tr::editor::voiceover::busy(),
             "Finish recording or importing before you start a voiceover.",
         ),
         (
-            tr::editor::voiceover::earlier(),
-            "Move the playhead earlier to leave room for a voiceover.",
+            tr::editor::voiceover::play_audio(),
+            "Play project audio while recording",
         ),
         (tr::editor::voiceover::system_default(), "System default"),
         (
@@ -141,7 +145,7 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         (tr::editor::voiceover::stop(), "Stop"),
         (
             tr::editor::voiceover::hint(),
-            "The preview plays silently at 1×. Press Space to stop or Esc to discard.",
+            "Keep recording past the video. Press Space to stop or Esc to discard.",
         ),
         (tr::editor::quick_tools::zoom(), "Zoom to a point"),
         (

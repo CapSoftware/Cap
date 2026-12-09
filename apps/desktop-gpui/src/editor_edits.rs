@@ -2016,11 +2016,11 @@ pub fn place_segment_at_time<T: TrackSegmentOps>(
     length: f64,
     total: f64,
 ) -> Option<(f64, f64)> {
-    if length <= 0.0 || total <= 0.0 {
+    if !time.is_finite() || !length.is_finite() || length <= 0.0 {
         return None;
     }
     let mut gap_start: f64 = 0.0;
-    let mut gap_end = total;
+    let mut gap_end = f64::INFINITY;
     for segment in segments {
         if segment.start() <= time && time < segment.end() {
             return None;
@@ -2034,7 +2034,12 @@ pub fn place_segment_at_time<T: TrackSegmentOps>(
     if gap_end - gap_start < length {
         return None;
     }
-    let start = (time - length / 2.0).clamp(gap_start, gap_end - length);
+    let desired = if time >= total {
+        time
+    } else {
+        time - length / 2.0
+    };
+    let start = desired.clamp(gap_start, (gap_end - length).max(gap_start));
     Some((start, start + length))
 }
 
@@ -2625,7 +2630,12 @@ pub fn generate_zoom_segments_for_timeline(
     if auto_zoom_version >= cap_project::auto_zoom::AUTO_ZOOM_VERSION {
         mapped.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
     }
-    auto_zoom_segments(auto_zoom_version, mapped, timeline.duration(), zoom_amount)
+    auto_zoom_segments(
+        auto_zoom_version,
+        mapped,
+        timeline.video_duration(),
+        zoom_amount,
+    )
 }
 
 /// `splitClipSegment(time, index)` (`ED/context.ts:512-580`).
@@ -5562,7 +5572,19 @@ mod tests {
         assert!((placed.0 - 5.0).abs() < 1e-9);
         assert!((placed.1 - 7.0).abs() < 1e-9);
         assert!(place_segment_at_time(&existing, 3.0, 1.0, 10.0).is_none());
-        assert!(place_segment_at_time(&existing, 6.0, 8.0, 10.0).is_none());
+        assert_eq!(
+            place_segment_at_time(&existing, 6.0, 8.0, 10.0),
+            Some((4., 12.))
+        );
+        assert_eq!(
+            place_segment_at_time(&existing, 10.0, 3.0, 10.0),
+            Some((10., 13.))
+        );
+        assert_eq!(
+            place_segment_at_time(&existing, 12.0, 3.0, 10.0),
+            Some((12., 15.))
+        );
+        assert!(place_segment_at_time(&existing, 1.0, 3.0, 10.0).is_none());
     }
 
     #[test]

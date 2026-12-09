@@ -4655,18 +4655,19 @@ hide = "Masquer la transcription"
 show = "Afficher la transcription"
 
 [editor.voiceover]
+playback_stopped = "La lecture s’est arrêtée avant la fin du projet."
 finish_before_closing = "Arrêtez ou annulez l’enregistrement de la voix off avant de fermer l’éditeur."
 interrupted = "Le micro s’est arrêté. La voix off a été enregistrée jusqu’à cet instant."
 title = "Voix off"
 busy = "Terminez l’enregistrement ou l’importation avant d’enregistrer une voix off."
-earlier = "Reculez la tête de lecture pour laisser de la place à la voix off."
+play_audio = "Lire le son du projet pendant l’enregistrement"
 system_default = "Par défaut"
 permission = "Autorisez Cap à utiliser le micro dans les réglages système."
 failed = "Impossible d’enregistrer la voix off. Vérifiez le micro et l’espace disque disponible."
 starting = "Démarrage…"
 discard = "Supprimer"
 stop = "Arrêter"
-hint = "L’aperçu défile sans son à 1×. Espace pour arrêter, Échap pour supprimer."
+hint = "La voix off continue après la vidéo. Espace pour arrêter, Échap pour supprimer."
 
 [editor.quick_tools]
 zoom = "Zoomer sur un point"

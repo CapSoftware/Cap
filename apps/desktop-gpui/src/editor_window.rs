@@ -1687,6 +1687,7 @@ impl TransportHandle {
         self.modify(|desired| desired.resolution = resolution);
     }
 
+    #[cfg(test)]
     pub fn play_from(&self, frame: u32) {
         self.play_from_with_audio(frame, true);
     }
@@ -3229,6 +3230,19 @@ impl EditorWindow {
     /// Re-derive the drawn model from the live config. Runs after every edit;
     /// the waveforms arrive separately and later, so whatever has landed is
     /// carried across.
+    fn rebuild_edited_timeline(&mut self, cx: &mut Context<Self>) {
+        let previous = self.total;
+        self.rebuild_timeline();
+        if self.total != previous && self.playing && !self.voiceover_capture_active() {
+            self.stop_playback(cx);
+        }
+        if self.total < previous && self.view.transform.position >= self.total {
+            self.view
+                .transform
+                .set_position(self.total - self.view.transform.zoom * 0.85, self.total);
+        }
+    }
+
     fn rebuild_timeline(&mut self) {
         self.key_lane_stale = true;
         self.dismiss_transient_menus();
@@ -3640,7 +3654,7 @@ impl EditorWindow {
         self.transcript.dirty = true;
         self.style_presets.close_menu();
         if rebuild_timeline {
-            self.rebuild_timeline();
+            self.rebuild_edited_timeline(cx);
         } else {
             self.dismiss_transient_menus();
         }
@@ -3904,7 +3918,7 @@ impl EditorWindow {
         self.transcript.dirty = true;
         self.transcript.selection = None;
         self.transcript.hovered_cut = None;
-        self.rebuild_timeline();
+        self.rebuild_edited_timeline(cx);
         if self.animated_gradient_config().is_some() {
             self.sidebar.source_tab = crate::editor_sidebar::initial_source_tab(&self.project);
         } else {
@@ -4343,11 +4357,43 @@ impl EditorWindow {
     }
 
     pub(crate) fn total_duration(&self) -> f64 {
-        if self.total > 0.0 {
+        let committed = if self.total > 0.0 {
             self.total
         } else {
             self.summary().map_or(0.0, |summary| summary.duration)
+        };
+        self.voiceover_range()
+            .map_or(committed, |(_, end, _, _)| committed.max(end))
+    }
+
+    fn reveal_audio_lane(&self, lane: u32) {
+        let index = self
+            .timeline
+            .rows
+            .iter()
+            .position(|row| row.kind == TrackKind::Audio && row.lane == lane)
+            .unwrap_or(self.timeline.rows.len());
+        let height = self.timeline.track_height();
+        let top = index as f32 * (height + TRACK_ROW_GAP);
+        let visible = f32::from(self.timeline_scroll.bounds().size.height);
+        let offset = self.timeline_scroll.offset();
+        if visible >= height {
+            let y = (-f32::from(offset.y)).clamp(top + height - visible, top);
+            self.timeline_scroll.set_offset(point(offset.x, px(-y)));
         }
+    }
+
+    fn update_voiceover_timeline(&mut self, end: f64, lane: u32, cx: &mut Context<Self>) {
+        if end > self.total {
+            self.playhead = end;
+            self.view.playhead = end;
+            let transform = &mut self.view.transform;
+            if end > transform.position + transform.zoom * 0.85 {
+                transform.set_position(end - transform.zoom * 0.85, end);
+            }
+        }
+        self.reveal_audio_lane(lane);
+        self.invalidate_hover_chrome(cx);
     }
 
     /// A playhead position off `on_state_change`, drained on the main thread.
@@ -4360,6 +4406,12 @@ impl EditorWindow {
     /// (`Editor.tsx:482-486`).
     pub fn playhead_changed(&mut self, frame: u32, window: &mut Window, cx: &mut Context<Self>) {
         let next = frame_seconds(frame);
+        if self
+            .voiceover_range()
+            .is_some_and(|(_, end, _, _)| end > self.total)
+        {
+            return;
+        }
         if (next - self.playhead).abs() < f64::EPSILON {
             return;
         }
@@ -4392,7 +4444,15 @@ impl EditorWindow {
             self.stop_playback(cx);
         }
 
-        if self.playing && self.is_at_end() && !self.voiceover_open() {
+        if self.playing
+            && self.is_at_end()
+            && !self.voiceover_open()
+            && self
+                .timeline
+                .clips
+                .last()
+                .is_none_or(|clip| clip.end >= self.total)
+        {
             self.stop_playback(cx);
         }
 
@@ -4446,6 +4506,10 @@ impl EditorWindow {
         if !self.playing {
             return;
         }
+        if self.voiceover_transport_ended(window, cx) {
+            window.refresh();
+            return;
+        }
         tracing::info!("playback engine stopped on its own; resetting transport UI");
         self.stop_playback(cx);
         window.refresh();
@@ -4463,7 +4527,7 @@ impl EditorWindow {
         self.playback_follow.reset();
         // `Math.floor(editorState.playbackTime * FPS)`.
         let frame = (from.max(0.0) * EDITOR_PREVIEW_FPS as f64).floor() as u32;
-        transport.play_from_with_audio(frame, !self.voiceover_open());
+        transport.play_from_with_audio(frame, self.voiceover_playback_audio());
         self.playhead = from.max(0.0);
         self.view.playhead = self.playhead;
         // A new play epoch: `last_playhead_redraw` still points at the
@@ -4688,7 +4752,7 @@ impl EditorWindow {
             // `playhead_extrapolation`).
             self.playhead_epoch_live = false;
             self.playhead_epoch_start = frame;
-            transport.play_from(frame);
+            transport.play_from_with_audio(frame, self.voiceover_playback_audio());
         } else {
             transport.seek(frame);
         }
@@ -6014,7 +6078,11 @@ impl EditorWindow {
         let secs_per_pixel = self.secs_per_pixel(viewport_width);
         let x = self.content_x(f32::from(event.position.x));
         let position = self.view.transform.position;
-        let total = self.total_duration();
+        let total = if kind.can_extend_timeline() {
+            f64::INFINITY
+        } else {
+            self.total_duration()
+        };
         let hit = edits::hit_test(
             &timeline::drawn_segments(kind, self.timeline.segments(kind), secs_per_pixel),
             lane,
@@ -6022,7 +6090,12 @@ impl EditorWindow {
             position,
             secs_per_pixel,
         );
-        let press_time = self.time_at(f32::from(event.position.x), viewport_width);
+        let press_time = timeline::time_from_x(
+            f32::from(event.position.x),
+            viewport_width,
+            self.view.transform,
+            total,
+        );
         // The whole geometry of the press, so a scripted click's predicted
         // seconds can be checked against what the app actually resolved.
         tracing::debug!(
@@ -6076,7 +6149,7 @@ impl EditorWindow {
                     self.add_style_at(lane, press_time, window, cx);
                 } else if kind == TrackKind::Audio {
                     cx.stop_propagation();
-                    self.open_audio_picker(lane, cx);
+                    self.open_audio_picker(lane, press_time, cx);
                 } else if kind == TrackKind::Caption {
                     cx.stop_propagation();
                     let length = (1.0_f64).max(secs_per_pixel * 80.);
@@ -7333,18 +7406,19 @@ impl EditorWindow {
             return false;
         }
         self.history.record(&self.project);
-        self.rebuild_timeline();
+        self.rebuild_edited_timeline(cx);
         self.publish_project();
         cx.notify();
         true
     }
 
-    pub(crate) fn open_audio_picker(&mut self, lane: u32, cx: &mut Context<Self>) {
+    pub(crate) fn open_audio_picker(&mut self, lane: u32, at: f64, cx: &mut Context<Self>) {
         self.audio_picker_generation = self.audio_picker_generation.wrapping_add(1);
         self.audio_picker = Some(crate::editor_audio::AudioPicker::Add { lane });
         self.audio_picker_request = AudioImportRequest::new(
             crate::editor_audio::AudioPicker::Add { lane },
             self.audio_picker_generation,
+            at,
             &self.project,
         );
         self.set_selection(None, cx);
@@ -7357,6 +7431,7 @@ impl EditorWindow {
         self.audio_picker_request = AudioImportRequest::new(
             crate::editor_audio::AudioPicker::Replace { index },
             self.audio_picker_generation,
+            self.playhead,
             &self.project,
         );
         cx.notify();
@@ -7475,7 +7550,8 @@ impl EditorWindow {
         };
         match request.picker {
             crate::editor_audio::AudioPicker::Add { lane } => {
-                self.commit_audio_import(lane, self.playhead, imported, window, cx);
+                self.commit_audio_import(lane, request.at, imported, window, cx);
+                self.seek_to_time(request.at, cx);
             }
             crate::editor_audio::AudioPicker::Replace { index } => {
                 self.replace_audio_segment(
@@ -7723,7 +7799,7 @@ impl EditorWindow {
         let viewport_width: f32 = window.viewport_size().width.into();
         let secs_per_pixel = self.secs_per_pixel(viewport_width);
         let total = self.total_duration();
-        let length = (1.0_f64).max(secs_per_pixel * 80.).min(total);
+        let length = (1.0_f64).max(secs_per_pixel * 80.);
         if length <= 0.0 {
             return;
         }
@@ -7738,7 +7814,7 @@ impl EditorWindow {
                     .filter(|segment| segment.track == lane)
                     .cloned()
                     .collect();
-                edits::find_placement(&lane_segments, time, length, total)
+                edits::place_segment_at_time(&lane_segments, time, length, total)
             }
             TrackKind::Mask => {
                 let lane_segments: Vec<_> = timeline
@@ -7747,7 +7823,7 @@ impl EditorWindow {
                     .filter(|segment| segment.track == lane)
                     .cloned()
                     .collect();
-                edits::find_placement(&lane_segments, time, length, total)
+                edits::place_segment_at_time(&lane_segments, time, length, total)
             }
             TrackKind::Shape => {
                 let lane_segments: Vec<_> = timeline
@@ -7756,7 +7832,7 @@ impl EditorWindow {
                     .filter(|segment| segment.track == lane)
                     .cloned()
                     .collect();
-                edits::find_placement(&lane_segments, time, length, total)
+                edits::place_segment_at_time(&lane_segments, time, length, total)
             }
             TrackKind::Scene => timeline::new_scene_segment(&self.timeline, time),
             _ => None,
@@ -10049,7 +10125,7 @@ impl EditorWindow {
             TrackKind::Style | TrackKind::Image => {
                 let lane_count = self.tracks.count(kind);
                 let segments = self.timeline.segments(kind);
-                let length = self.total_duration().min(3.0);
+                let length = 3.0;
                 let lane = (0..lane_count)
                     .find(|lane| {
                         !segments.iter().any(|segment| {
@@ -10078,7 +10154,7 @@ impl EditorWindow {
                     .unwrap_or(lane_count);
                 self.tracks.audio = lane_count.max(lane + 1);
                 self.rebuild_timeline();
-                self.open_audio_picker(lane, cx);
+                self.open_audio_picker(lane, self.playhead, cx);
             }
             TrackKind::Text | TrackKind::Mask => {
                 self.add_overlay_segment(kind, window, cx);
@@ -10111,7 +10187,7 @@ impl EditorWindow {
         let viewport_width: f32 = window.viewport_size().width.into();
         let secs_per_pixel = self.secs_per_pixel(viewport_width);
         let total = self.total_duration();
-        let length = (1.0_f64).max(secs_per_pixel * 80.).min(total);
+        let length = (1.0_f64).max(secs_per_pixel * 80.);
         let time = self.playhead.max(0.0);
         let lane_count = match kind {
             TrackKind::Text => self
@@ -10301,8 +10377,7 @@ impl EditorWindow {
             .cloned()
             .collect();
         let total = self.total_duration();
-        let Some((start, end)) = edits::find_placement(&segments, time, 3.0_f64.min(total), total)
-        else {
+        let Some((start, end)) = edits::place_segment_at_time(&segments, time, 3.0, total) else {
             return;
         };
         self.tracks.style = self.tracks.style.max(lane + 1);
@@ -10492,21 +10567,22 @@ impl EditorWindow {
             cx.notify();
             return;
         };
-        let length = total.min(3.0);
+        let length = 3.0;
         let mut segments: Vec<_> = timeline
             .image_segments
             .iter()
             .filter(|segment| segment.track == lane)
             .cloned()
             .collect();
-        if edits::find_placement(&segments, time, length, total).is_none() {
+        if edits::place_segment_at_time(&segments, time, length, total).is_none() {
             lane = self
                 .tracks
                 .image
                 .max(edits::used_lane_count(&timeline.image_segments));
             segments.clear();
         }
-        let Some((start, end)) = edits::find_placement(&segments, time, length, total) else {
+        let Some((start, end)) = edits::place_segment_at_time(&segments, time, length, total)
+        else {
             return;
         };
         let output = self
@@ -10554,17 +10630,27 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let total = self.total_duration();
-        let has_source = imported.duration > 0.0;
-        let source_duration = if has_source { imported.duration } else { total };
-        let length = edits::MIN_AUDIO_SEGMENT_DURATION.max(source_duration.min(if total > 0.0 {
-            total
+        let has_source = imported.duration.is_finite() && imported.duration > 0.0;
+        let start = at.max(0.0);
+        let length = if has_source {
+            imported.duration
         } else {
-            source_duration
-        }));
-        let max_start = (total - length).max(0.0);
-        let start = at.max(0.0).min(max_start);
+            (self.total_duration() - start).max(edits::MIN_AUDIO_SEGMENT_DURATION)
+        };
         let end = start + length;
+        let segments = self
+            .project
+            .timeline
+            .as_ref()
+            .map_or(&[][..], |timeline| timeline.audio_segments.as_slice());
+        let lane = if segments
+            .iter()
+            .any(|segment| segment.track == lane && segment.end > start && segment.start < end)
+        {
+            edits::free_lane(segments, start, end)
+        } else {
+            lane
+        };
         let path = imported.path.clone();
         let inserted = self.edit(
             |timeline| {
@@ -10600,6 +10686,7 @@ impl EditorWindow {
             self.set_selection(Some(Selection::single(TrackKind::Audio, index)), cx);
         }
         self.rebuild_timeline();
+        self.reveal_audio_lane(lane);
         self.note_edit("add-audio", Some(TrackKind::Audio));
         cx.notify();
         window.refresh();
@@ -13194,8 +13281,37 @@ impl EditorWindow {
         let theme = self.theme;
         let audio_card =
             self.project_ready() && self.is_audio_only() && !self.audio_visuals_enabled();
+        let overrun = self
+            .voiceover_range()
+            .is_some_and(|(_, end, _, _)| end > self.total);
         let body = match (&self.state, self.latest_frame.is_some()) {
             (LoadState::Failed(message), _) => self.render_error_state(message).into_any_element(),
+            _ if overrun => {
+                let frame_size = self.preview.read(cx).frame_size;
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let width = f32::from(bounds.size.width);
+                        let height = f32::from(bounds.size.height);
+                        let (w, h) = letterbox(
+                            (
+                                (width - 2. * STAGE_INSET).max(0.),
+                                (height - 2. * STAGE_INSET).max(0.),
+                            ),
+                            frame_size,
+                        );
+                        let frame = gpui::Bounds::new(
+                            bounds.origin + point(px((width - w) / 2.), px((height - h) / 2.)),
+                            gpui::size(px(w), px(h)),
+                        );
+                        window.paint_quad(
+                            gpui::fill(frame, gpui::black()).corner_radii(px(PREVIEW_RADIUS)),
+                        );
+                    },
+                )
+                .size_full()
+                .into_any_element()
+            }
             _ if audio_card => self.render_audio_card(cx),
             (_, true) => loading::reveal(
                 "editor-preview-ready",
@@ -13224,15 +13340,15 @@ impl EditorWindow {
             // `CanvasElementsOverlay` + `SnapGuidesOverlay`
             // (`Player.tsx:636-643`), both mounted inside the letterbox
             // wrapper and only while a frame exists.
-            .children(
-                if self.project_ready() && !audio_card && self.quick_tool.is_some() {
-                    self.render_tool_overlay(cx)
-                } else if self.project_ready() && !audio_card {
-                    self.render_canvas_overlay(cx)
-                } else {
-                    None
-                },
-            )
+            .children(if overrun {
+                None
+            } else if self.project_ready() && !audio_card && self.quick_tool.is_some() {
+                self.render_tool_overlay(cx)
+            } else if self.project_ready() && !audio_card {
+                self.render_canvas_overlay(cx)
+            } else {
+                None
+            })
     }
 
     /// `EditorErrorScreen` -- what a bundle that will not open shows instead of
@@ -13836,6 +13952,7 @@ impl EditorWindow {
                         &self.timeline,
                         self.view,
                         minimap_width,
+                        self.total_duration(),
                     )),
             )
             // The hover ghost (`TL/index.tsx:1246-1278`). Drawn only
@@ -14064,6 +14181,7 @@ impl EditorWindow {
             marker_mode: self.markers.mode,
             hovered: self.hovered_segment,
             dragging: self.drag.is_some(),
+            voiceover: self.voiceover_range(),
             audio_picker_lane: match self.audio_picker {
                 Some(crate::editor_audio::AudioPicker::Add { lane }) => Some(lane),
                 _ => None,
@@ -14096,7 +14214,14 @@ impl EditorWindow {
                 .summary()
                 .is_some_and(|summary| summary.has_cursor_data)
             && self.transport.is_some();
-        for row in &model.rows {
+        let pending_row = ui
+            .voiceover
+            .map(|(_, _, lane, _)| TrackRow {
+                kind: TrackKind::Audio,
+                lane,
+            })
+            .filter(|row| !model.rows.contains(row));
+        for row in model.rows.iter().chain(pending_row.iter()) {
             let kind = row.kind;
             let lane = row.lane;
             let track_row = *row;
@@ -18103,6 +18228,63 @@ mod tests {
                     .as_ref()
                     .and_then(|timeline| timeline.effective_transition(1))
             })
+        }
+
+        #[gpui::test]
+        fn timeline_tail_imports_keep_their_start_and_survive_undo_and_reopen(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let (editor, cx) = split_clip(cx);
+            editor.update_in(cx, |editor, window, cx| {
+                editor.commit_audio_import(
+                    0,
+                    8.,
+                    ImportedAudio {
+                        path: "assets/audio/voice.wav".into(),
+                        name: "Voice".into(),
+                        duration: 6.,
+                    },
+                    window,
+                    cx,
+                );
+                assert_eq!(editor.total_duration(), 14.);
+                assert_eq!(
+                    (editor.timeline.audio[0].start, editor.timeline.audio[0].end),
+                    (8., 14.)
+                );
+                editor.add_style_at(0, 15., window, cx);
+                assert_eq!(
+                    (editor.timeline.style[0].start, editor.timeline.style[0].end),
+                    (15., 18.)
+                );
+                editor.commit_image_import(
+                    0,
+                    18.,
+                    crate::import::ImportedEditorImage {
+                        path: "assets/end.png".into(),
+                        name: "End".into(),
+                        width: 160,
+                        height: 90,
+                    },
+                    window,
+                    cx,
+                );
+                assert_eq!(editor.total_duration(), 21.);
+                editor.add_segment_at_click(TrackKind::Text, 0, 22., window, cx);
+                let end = editor.total_duration();
+                assert!(end > 22.);
+                editor.undo(window, cx);
+                assert_eq!(editor.total_duration(), 21.);
+                editor.redo(window, cx);
+                let saved = serde_json::to_vec(&editor.project).unwrap();
+                let reopened: ProjectConfiguration = serde_json::from_slice(&saved).unwrap();
+                let timeline = reopened.timeline.as_ref().unwrap();
+                assert_eq!(timeline.video_duration(), 10.);
+                assert_eq!(timeline.duration(), end);
+                assert_eq!(timeline.image_segments[0].start, 18.);
+                assert_eq!(timeline.text_segments[0].start, 22.);
+                assert!(timeline.get_segment_time(12.).is_none());
+            });
         }
 
         #[gpui::test]

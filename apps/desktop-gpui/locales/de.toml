@@ -4655,18 +4655,19 @@ hide = "Transkript ausblenden"
 show = "Transkript einblenden"
 
 [editor.voiceover]
+playback_stopped = "Die Wiedergabe wurde vor dem Projektende angehalten."
 finish_before_closing = "Stoppe oder verwirf dein Voiceover, bevor du den Editor schließt."
 interrupted = "Das Mikrofon wurde unterbrochen. Das Voiceover wurde bis dahin gespeichert."
 title = "Voiceover"
 busy = "Beende die Aufnahme oder den Import, bevor du ein Voiceover aufnimmst."
-earlier = "Bewege den Abspielkopf zurück, um Platz für ein Voiceover zu lassen."
+play_audio = "Projektton bei der Aufnahme abspielen"
 system_default = "Systemstandard"
 permission = "Erlaube Cap in den Systemeinstellungen den Mikrofonzugriff."
 failed = "Voiceover konnte nicht gespeichert werden. Prüfe Mikrofon und freien Speicherplatz."
 starting = "Wird gestartet…"
 discard = "Verwerfen"
 stop = "Stopp"
-hint = "Die Vorschau läuft stumm mit 1×. Leertaste stoppt, Esc verwirft."
+hint = "Die Aufnahme läuft nach dem Video weiter. Leertaste stoppt, Esc verwirft."
 
 [editor.quick_tools]
 zoom = "Auf einen Punkt zoomen"

@@ -5,7 +5,11 @@ mod capture;
 
 pub(super) struct Voiceover {
     start: f64,
+    lane: u32,
+    play_audio: bool,
     previous_speed: cap_editor::PreviewSpeed,
+    previous_view: Transform,
+    previous_scroll: Point<Pixels>,
     inputs: Vec<String>,
     input_request: Option<Rc<()>>,
     selected: Option<String>,
@@ -23,6 +27,23 @@ impl Drop for Voiceover {
 }
 
 impl Voiceover {
+    fn elapsed(&self) -> Option<f64> {
+        let signal = self.signal.as_ref()?;
+        signal
+            .writing
+            .load(Ordering::Acquire)
+            .then(|| f64::from(signal.elapsed_ms.load(Ordering::Relaxed)) / 1000.)
+    }
+
+    fn range(&self) -> Option<(f64, f64, u32, f32)> {
+        Some((
+            self.start,
+            self.start + self.elapsed()?,
+            self.lane,
+            self.level,
+        ))
+    }
+
     fn inputs(&self) -> Vec<ui::MenuItem> {
         std::iter::once(ui::MenuItem::new(
             tr::editor::voiceover::system_default(),
@@ -45,6 +66,11 @@ impl Voiceover {
     }
 }
 
+fn voiceover_needs_transport(start: f64, duration: f64) -> bool {
+    let fps = f64::from(EDITOR_PREVIEW_FPS);
+    (start * fps).floor() + 1. < (duration * fps).ceil()
+}
+
 fn microphone_busy(cx: &gpui::App) -> bool {
     crate::session::RecordingSession::recording_in_flight(cx)
         || crate::meetings::Meetings::holds_microphone(cx)
@@ -55,9 +81,23 @@ impl EditorWindow {
         self.voiceover.is_some()
     }
 
+    pub(crate) fn voiceover_capture_active(&self) -> bool {
+        self.voiceover
+            .as_ref()
+            .is_some_and(|panel| panel.signal.is_some())
+    }
+
+    pub(super) fn voiceover_playback_audio(&self) -> bool {
+        self.voiceover.as_ref().is_none_or(|panel| panel.play_audio)
+    }
+
+    pub(crate) fn voiceover_range(&self) -> Option<(f64, f64, u32, f32)> {
+        self.voiceover.as_ref()?.range()
+    }
+
     pub(super) fn voiceover_busy_reason(&self) -> Option<&'static str> {
-        self.voiceover.as_ref()?.signal.as_ref()?;
-        Some(tr::editor::voiceover::finish_before_closing())
+        self.voiceover_capture_active()
+            .then(tr::editor::voiceover::finish_before_closing)
     }
 
     pub(crate) fn open_voiceover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -72,13 +112,8 @@ impl EditorWindow {
             self.show_notice(tr::editor::voiceover::busy(), window, cx);
             return;
         }
-        if self.total_duration() - self.playhead < edits::MIN_AUDIO_SEGMENT_DURATION
-            || self.project.timeline.as_ref().map_or_else(
-                || self.clip_display_durations.is_empty(),
-                |timeline| timeline.segments.is_empty(),
-            )
-        {
-            self.show_notice(tr::editor::voiceover::earlier(), window, cx);
+        if self.project.timeline.is_none() && self.clip_display_durations.is_empty() {
+            self.show_notice(tr::editor::voiceover::failed(), window, cx);
             return;
         }
         self.cancel_quick_tool(cx);
@@ -88,7 +123,13 @@ impl EditorWindow {
         let request = Rc::new(());
         self.voiceover = Some(Voiceover {
             start: self.playhead,
+            lane: self.project.timeline.as_ref().map_or(0, |timeline| {
+                edits::free_lane(&timeline.audio_segments, self.playhead, f64::INFINITY)
+            }),
+            play_audio: false,
             previous_speed: self.preview_speed,
+            previous_view: self.view.transform,
+            previous_scroll: self.timeline_scroll.offset(),
             inputs: Vec::new(),
             input_request: Some(request.clone()),
             selected: None,
@@ -144,7 +185,6 @@ impl EditorWindow {
         panel.menu = None;
         let mic = panel.selected.clone();
         let start = panel.start;
-        let remaining = self.total_duration() - start;
         let project = self.project_path.clone();
         self.focus_root(window, cx);
         cx.notify();
@@ -173,7 +213,7 @@ impl EditorWindow {
             let spawned = std::thread::Builder::new()
                 .name("cap-voiceover".into())
                 .spawn(move || {
-                    let take = capture::record(&project, mic.as_deref(), remaining, &worker);
+                    let take = capture::record(&project, mic.as_deref(), &worker);
                     let _ = send.send(take);
                 });
             if let Err(error) = spawned {
@@ -191,12 +231,12 @@ impl EditorWindow {
                             return false;
                         }
                         if microphone_busy(cx) && !signal.stop.load(Ordering::Acquire) {
-                            if !started {
+                            if !signal.writing.load(Ordering::Acquire) {
                                 this.cancel_voiceover(cx);
                                 this.show_notice(tr::editor::voiceover::busy(), window, cx);
                                 return false;
                             }
-                            this.stop_playback(cx);
+                            this.stop_voiceover(cx);
                         }
                         match result.try_recv() {
                             Ok(Ok(take)) => {
@@ -225,12 +265,20 @@ impl EditorWindow {
                             if let Some(instance) = &this.instance {
                                 instance.set_preview_speed(this.preview_speed);
                             }
-                            this.start_playback(start, cx);
+                            if voiceover_needs_transport(start, this.total_duration()) {
+                                this.start_playback(start, cx);
+                            } else {
+                                this.voiceover_frame(cx);
+                            }
                             cx.notify();
                         }
                         if let Some(panel) = &mut this.voiceover {
                             let peak = signal.peak.swap(0, Ordering::Relaxed) as f32 / 32768.;
                             panel.level = peak.sqrt().max(panel.level * 0.75);
+                        }
+                        if let Some((_, end, lane, _)) = this.voiceover_range() {
+                            this.update_voiceover_timeline(end, lane, cx);
+                            cx.notify();
                         }
                         true
                     })
@@ -267,6 +315,45 @@ impl EditorWindow {
         }
     }
 
+    pub(super) fn voiceover_transport_ended(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.voiceover_capture_active() {
+            return false;
+        }
+        let captured = self.voiceover_range().map(|(_, end, _, _)| end);
+        if !is_at_end(self.total, self.playhead.max(captured.unwrap_or(0.))) {
+            if captured.is_some() {
+                self.stop_voiceover(cx);
+            } else {
+                self.cancel_voiceover(cx);
+            }
+            self.show_notice(tr::editor::voiceover::playback_stopped(), window, cx);
+            return true;
+        }
+        self.voiceover_frame(cx);
+        self.play_until = None;
+        self.playback_follow.reset();
+        if let Some(transport) = &self.transport {
+            transport.pause();
+        }
+        self.playing = false;
+        self.view.playing = false;
+        self.report_playback();
+        cx.notify();
+        true
+    }
+
+    fn stop_voiceover(&mut self, cx: &mut Context<Self>) {
+        if self.playing {
+            self.stop_playback(cx);
+        } else {
+            self.stop_voiceover_capture();
+        }
+    }
+
     pub(super) fn stop_voiceover_capture(&self) {
         if let Some(signal) = self
             .voiceover
@@ -279,6 +366,8 @@ impl EditorWindow {
 
     pub(super) fn reset_voiceover(&mut self) {
         if let Some(panel) = self.voiceover.take() {
+            self.view.transform = panel.previous_view;
+            self.timeline_scroll.set_offset(panel.previous_scroll);
             self.preview_speed = panel.previous_speed;
             if let Some(instance) = &self.instance {
                 instance.set_preview_speed(self.preview_speed);
@@ -286,20 +375,20 @@ impl EditorWindow {
         }
     }
 
-    fn close_voiceover(&mut self, cx: &mut Context<Self>) -> Option<f64> {
-        let start = self.voiceover.as_ref()?.start;
+    fn close_voiceover(&mut self, cx: &mut Context<Self>) -> Option<(f64, u32)> {
+        let panel = self.voiceover.as_ref()?;
+        let position = (panel.start, panel.lane);
         if self.playing {
             self.stop_playback(cx);
         }
         self.reset_voiceover();
+        self.seek_to_time(position.0, cx);
         cx.notify();
-        Some(start)
+        Some(position)
     }
 
     fn cancel_voiceover(&mut self, cx: &mut Context<Self>) {
-        if let Some(start) = self.close_voiceover(cx) {
-            self.seek_to_time(start, cx);
-        }
+        let _ = self.close_voiceover(cx);
     }
 
     fn finish_voiceover(
@@ -308,23 +397,13 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(start) = self.close_voiceover(cx) else {
+        let Some((start, lane)) = self.close_voiceover(cx) else {
             return;
         };
         if !edits::ensure_timeline(&mut self.project, &self.clip_display_durations) {
             self.show_notice(tr::editor::voiceover::failed(), window, cx);
             return;
         }
-        let Some(timeline) = &self.project.timeline else {
-            return;
-        };
-        let duration = take.duration.min(self.total_duration() - start);
-        let end = start + duration.max(edits::MIN_AUDIO_SEGMENT_DURATION);
-        if end > self.total_duration() + f64::EPSILON {
-            self.show_notice(tr::editor::voiceover::earlier(), window, cx);
-            return;
-        }
-        let lane = edits::free_lane(&timeline.audio_segments, start, end);
         let Some(filename) = take.file.path().file_name().and_then(|name| name.to_str()) else {
             self.show_notice(tr::editor::voiceover::failed(), window, cx);
             return;
@@ -341,12 +420,11 @@ impl EditorWindow {
             ImportedAudio {
                 path,
                 name: tr::editor::voiceover::title().to_owned(),
-                duration,
+                duration: take.duration,
             },
             window,
             cx,
         );
-        self.seek_to_time(start, cx);
         if take.interrupted {
             self.show_notice(tr::editor::voiceover::interrupted(), window, cx);
         }
@@ -383,7 +461,7 @@ impl EditorWindow {
         }
         match key.key.as_str() {
             "escape" => self.cancel_voiceover(cx),
-            "space" | "enter" if self.playing => self.stop_playback(cx),
+            "space" | "enter" if panel.elapsed().is_some() => self.stop_voiceover(cx),
             "enter" if panel.signal.is_none() => self.record_voiceover(window, cx),
             _ => {}
         }
@@ -398,14 +476,10 @@ impl EditorWindow {
         let theme = self.theme;
         let palette = theme.editor;
         let busy = panel.signal.is_some();
-        let elapsed = panel
-            .signal
-            .as_ref()
-            .filter(|signal| signal.writing.load(Ordering::Acquire))
-            .map(|signal| signal.elapsed_ms.load(Ordering::Relaxed));
+        let elapsed = panel.elapsed();
         let recording = elapsed.is_some();
-        let title = if let Some(ms) = elapsed {
-            timeline::format_time(f64::from(ms) / 1000.)
+        let title = if let Some(seconds) = elapsed {
+            timeline::format_time(seconds)
         } else if busy {
             tr::editor::voiceover::starting().to_owned()
         } else {
@@ -511,8 +585,8 @@ impl EditorWindow {
                         .disabled(panel.input_request.is_some() || (busy && !recording))
                         .radius(px(8.))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            if this.playing {
-                                this.stop_playback(cx);
+                            if this.voiceover_capture_active() {
+                                this.stop_voiceover(cx);
                             } else {
                                 this.record_voiceover(window, cx);
                             }
@@ -521,6 +595,27 @@ impl EditorWindow {
             )
             .when(!busy, |card| {
                 card.child(
+                    div()
+                        .px(px(2.))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(tr::editor::voiceover::play_audio())
+                        .child(
+                            ui::Toggle::plain(&theme, "voiceover-play-audio", panel.play_audio)
+                                .label(tr::editor::voiceover::play_audio())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(panel) = &mut this.voiceover
+                                        && panel.signal.is_none()
+                                    {
+                                        panel.play_audio = !panel.play_audio;
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                )
+                .child(
                     div()
                         .px(px(2.))
                         .text_color(Hsla::from(palette.text_2))
@@ -595,33 +690,69 @@ mod tests {
         assert_eq!(edits::free_lane(&segments, 1., 3.), 1);
         assert_eq!(edits::free_lane(&segments, 3., 5.), 2);
         assert_eq!(edits::free_lane(&segments, 4., 6.), 0);
+        assert_eq!(edits::free_lane(&segments, 1., f64::INFINITY), 2);
+        assert_eq!(edits::free_lane(&segments, 4., f64::INFINITY), 0);
     }
 
     #[test]
-    fn closing_the_panel_cancels_a_pending_microphone_start() {
-        let signal = Arc::new(capture::Signal::default());
-        let panel = Voiceover {
+    fn recording_on_the_last_frame_or_after_video_needs_no_playback_tick() {
+        assert!(voiceover_needs_transport(0., 1.));
+        assert!(!voiceover_needs_transport(59. / 60., 1.));
+        assert!(!voiceover_needs_transport(0.999, 1.));
+        assert!(!voiceover_needs_transport(1., 1.));
+        assert!(!voiceover_needs_transport(1.25, 1.));
+    }
+
+    fn pending_panel(signal: &Arc<capture::Signal>) -> Voiceover {
+        Voiceover {
             start: 2.,
+            lane: 1,
+            play_audio: false,
             previous_speed: cap_editor::PreviewSpeed::NORMAL,
+            previous_view: Transform::default(),
+            previous_scroll: Point::default(),
             inputs: vec!["Desk mic".into()],
             input_request: None,
             selected: None,
             menu: None,
             signal: Some(signal.clone()),
             level: 0.,
-        };
+        }
+    }
+
+    #[test]
+    fn live_range_uses_recorded_audio_time_and_preserves_the_reserved_lane() {
+        let signal = Arc::new(capture::Signal::default());
+        let panel = pending_panel(&signal);
+        assert!(panel.range().is_none());
+        signal.ready.store(true, Ordering::Release);
+        assert!(panel.range().is_none());
+        signal.writing.store(true, Ordering::Release);
+        assert_eq!(panel.range(), Some((2., 2., 1, 0.)));
+        signal.elapsed_ms.store(3750, Ordering::Relaxed);
+        assert_eq!(panel.range(), Some((2., 5.75, 1, 0.)));
+    }
+
+    #[test]
+    fn closing_the_panel_cancels_a_pending_microphone_start() {
+        let signal = Arc::new(capture::Signal::default());
+        let panel = pending_panel(&signal);
         drop(panel);
         assert!(signal.stop.load(Ordering::Acquire));
         assert!(!signal.writing.load(Ordering::Acquire));
     }
 
     #[test]
-    fn silent_playback_is_scoped_to_the_voiceover() {
+    fn playback_audio_is_optional_and_muting_is_scoped_to_the_voiceover() {
         let (handle, driver, _) = transport();
-        handle.play_from_with_audio(120, false);
-        assert!(!driver.desired.lock().unwrap().audio_enabled);
-        handle.pause();
-        handle.play_from(120);
-        assert!(driver.desired.lock().unwrap().audio_enabled);
+        let mut panel = pending_panel(&Arc::new(capture::Signal::default()));
+        for play_audio in [false, true] {
+            panel.play_audio = play_audio;
+            handle.play_from_with_audio(120, panel.play_audio);
+            assert_eq!(driver.desired.lock().unwrap().audio_enabled, play_audio);
+            handle.pause();
+            handle.play_from(120);
+            assert!(driver.desired.lock().unwrap().audio_enabled);
+        }
     }
 }
