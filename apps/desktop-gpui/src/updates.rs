@@ -259,10 +259,11 @@ pub(crate) fn check_manually(cx: &mut App) {
         UpdateStatus::Downloading { version, .. } | UpdateStatus::Installing { version } => {
             cx.spawn(async move |_| {
                 crate::platform::activate_app();
-                crate::platform::alert_dialog(
+                crate::platform::alert_dialog_async(
                     tr::dialog::update::title(),
                     &tr::dialog::update::already_getting(version),
-                );
+                )
+                .await;
             })
             .detach();
             return;
@@ -330,7 +331,11 @@ fn finish_manual_check(cx: &mut App, manual: bool) {
 fn busy_alert(cx: &mut App) {
     cx.spawn(async move |_| {
         crate::platform::activate_app();
-        crate::platform::alert_dialog(tr::dialog::update::busy_title(), tr::dialog::update::busy());
+        crate::platform::alert_dialog_async(
+            tr::dialog::update::busy_title(),
+            tr::dialog::update::busy(),
+        )
+        .await;
     })
     .detach();
 }
@@ -556,10 +561,11 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
                     cx.update(|cx| set_status(UpdateStatus::Idle, cx));
                     if manual {
                         crate::platform::activate_app();
-                        crate::platform::alert_dialog(
+                        crate::platform::alert_dialog_async(
                             tr::dialog::update::no_update_title(),
                             tr::dialog::update::no_update(),
-                        );
+                        )
+                        .await;
                         cx.update(|cx| finish_manual_check(cx, true));
                     }
                     continue;
@@ -569,10 +575,11 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
                     tracing::warn!("update check failed: {error}");
                     if manual {
                         crate::platform::activate_app();
-                        crate::platform::alert_dialog(
+                        crate::platform::alert_dialog_async(
                             tr::dialog::update::title(),
                             &tr::dialog::update::check_failed(shown_reason(error)),
-                        );
+                        )
+                        .await;
                         cx.update(|cx| finish_manual_check(cx, true));
                     }
                     continue;
@@ -628,13 +635,14 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
             cx.update(|cx| set_status(UpdateStatus::Idle, cx));
 
             crate::platform::activate_app();
-            let accepted = crate::platform::confirm_dialog(
+            let accepted = crate::platform::confirm_dialog_async(
                 tr::dialog::update::title(),
                 &tr::dialog::update::available(&release.version),
                 tr::dialog::update::download(),
                 tr::dialog::update::not_now(),
                 false,
-            );
+            )
+            .await;
             cx.update(|cx| finish_manual_check(cx, manual));
             if accepted {
                 cx.update(|cx| start_download(release, cx));
@@ -761,7 +769,7 @@ fn update_failed(message: &str, cx: &mut App) {
     let message = tr::dialog::update::failed(message);
     cx.spawn(async move |_| {
         crate::platform::activate_app();
-        crate::platform::alert_dialog(tr::dialog::update::title(), &message);
+        crate::platform::alert_dialog_async(tr::dialog::update::title(), &message).await;
     })
     .detach();
 }
@@ -797,25 +805,40 @@ fn prompt_restart(cx: &mut App) {
         RestartStep::Show => {
             cx.spawn(async move |cx| {
                 crate::platform::activate_app();
-                let accepted = crate::platform::confirm_dialog(
+                let accepted = crate::platform::confirm_dialog_async(
                     tr::dialog::update::title(),
                     &tr::dialog::update::ready(&version),
                     tr::dialog::update::restart_now(),
                     tr::dialog::update::later(),
                     false,
-                );
+                )
+                .await;
                 cx.update(|cx| {
                     cx.global_mut::<UpdateScheduler>()
                         .restart_prompt
                         .dialog_closed();
-                    if accepted {
+                    if !accepted {
+                        return;
+                    }
+                    // Linux keeps Cap usable while this dialog is open, so another version can be ready
+                    // by the time it is answered. Install only the version the dialog named.
+                    if restart_installs(&version, &status(cx)) {
                         install_and_relaunch(cx);
+                    } else {
+                        prompt_restart(cx);
                     }
                 });
             })
             .detach();
         }
     }
+}
+
+fn restart_installs(named: &Version, status: &UpdateStatus) -> bool {
+    matches!(
+        status,
+        UpdateStatus::Ready { version } | UpdateStatus::Installed { version, .. } if version == named
+    )
 }
 
 pub(crate) fn install_and_relaunch(cx: &mut App) {
@@ -835,7 +858,7 @@ pub(crate) fn install_and_relaunch(cx: &mut App) {
     }
     if let Err(error) = crate::app_windows::flush_pending_editor_saves(cx) {
         cx.spawn(async move |_| {
-            crate::platform::alert_dialog(tr::dialog::quit::still_open(), &error);
+            crate::platform::alert_dialog_async(tr::dialog::quit::still_open(), &error).await;
         })
         .detach();
         return;
@@ -997,6 +1020,31 @@ mod tests {
             signature: "c2ln".to_string(),
             notes: None,
         }
+    }
+
+    #[test]
+    fn a_restart_answer_installs_only_the_version_it_named() {
+        let named = version("0.7.1");
+        assert!(restart_installs(
+            &named,
+            &UpdateStatus::Ready {
+                version: version("0.7.1")
+            }
+        ));
+        assert!(!restart_installs(
+            &named,
+            &UpdateStatus::Ready {
+                version: version("0.7.2")
+            }
+        ));
+        assert!(!restart_installs(&named, &UpdateStatus::Idle));
+        assert!(!restart_installs(
+            &named,
+            &UpdateStatus::Downloading {
+                version: version("0.7.2"),
+                fraction: None
+            }
+        ));
     }
 
     #[test]

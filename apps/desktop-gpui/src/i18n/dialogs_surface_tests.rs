@@ -1076,6 +1076,10 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::dialog::update::package_not_installed(),
             "The package wasn't installed. Approve the system prompt, or install it from Cap.so/download.",
         ),
+        (
+            tr::dialog::update::pkexec_missing(),
+            "Cap can't ask for permission to install updates on this system. Install the latest version from Cap.so/download.",
+        ),
         (tr::recordings_overlay::close(), "Close"),
         (tr::recordings_overlay::copy(), "Copy to clipboard"),
         (tr::recordings_overlay::copy_link(), "Copy shareable link"),

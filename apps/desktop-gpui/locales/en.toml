@@ -3686,6 +3686,7 @@ no_update = "You're already using the latest version of Cap."
 no_update_title = "No update available"
 not_now = "Not now"
 package_not_installed = "The package wasn't installed. Approve the system prompt, or install it from Cap.so/download."
+pkexec_missing = { text = "Cap can't ask for permission to install updates on this system. Install the latest version from Cap.so/download.", context = "Linux .deb update when pkexec, the system password prompt, is not installed." }
 ready = { text = "Cap {version} is ready. Restart Cap to finish updating.", context = "{version} is a version number such as 0.6.2." }
 restart_now = "Restart now"
 title = { text = "Update Cap", context = "Title of every update dialog." }
