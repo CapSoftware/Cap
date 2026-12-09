@@ -2,6 +2,7 @@ import {
 	Button,
 	Dialog,
 	DialogContent,
+	DialogDescription,
 	DialogFooter,
 	DialogHeader,
 	DialogTitle,
@@ -59,9 +60,22 @@ const DeleteOrgDialog = ({ open, onOpenChange }: DeleteOrgDialogProps) => {
 			}}
 		>
 			<DialogContent>
-				<DialogHeader description="Its members, invites, spaces, shared videos, analytics and Cap-hosted media are deleted. Files in your own storage stay.">
-					<DialogTitle>Delete organization?</DialogTitle>
+				<DialogHeader>
+					<DialogTitle className="[overflow-wrap:anywhere]">
+						Delete {organizationNameToConfirm || "organization"}?
+					</DialogTitle>
 				</DialogHeader>
+				<DialogDescription className="flex flex-col gap-2 pb-0 text-body text-fg-2 text-pretty">
+					<span>
+						This permanently deletes all videos in this organization, including
+						private ones, along with its spaces, invites, analytics and
+						Cap-hosted media. Files in your own storage stay there.
+					</span>
+					<span>
+						Members lose access but keep their Cap accounts. You’ll be signed
+						out on all your devices.
+					</span>
+				</DialogDescription>
 				<form
 					onSubmit={(e) => {
 						e.preventDefault();

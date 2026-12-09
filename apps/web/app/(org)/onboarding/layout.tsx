@@ -18,9 +18,9 @@ export default async function OnboardingLayout({
 		>
 			<EntrySurface />
 			<Stepper completedSteps={completedSteps} />
-			<main className="flex flex-col flex-1 justify-center items-center w-full">
+			<div className="flex flex-col flex-1 justify-center items-center w-full">
 				{children}
-			</main>
+			</div>
 			<Bottom />
 		</div>
 	);

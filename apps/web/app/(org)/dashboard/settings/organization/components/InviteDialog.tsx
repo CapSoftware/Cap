@@ -179,14 +179,17 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 
 	return (
 		<Dialog open={isOpen} onOpenChange={setIsOpen}>
-			<DialogContent className="p-0 max-w-md">
-				<DialogHeader>
-					<DialogTitle>
+			<DialogContent
+				aria-describedby={undefined}
+				className="flex flex-col max-w-md"
+			>
+				<DialogHeader className="shrink-0">
+					<DialogTitle className="[overflow-wrap:anywhere]">
 						Invite to {activeOrganization?.organization.name}
 					</DialogTitle>
 				</DialogHeader>
-				<div className="flex flex-col p-5 divide-y divide-app-line">
-					<section className="pb-5">
+				<div className="flex overflow-y-auto flex-col p-5 min-h-0">
+					<section className="shrink-0">
 						<label
 							htmlFor={emailInputId}
 							className="block mb-1.5 font-medium text-ui text-fg-1"
@@ -228,7 +231,7 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 							<p
 								id={emailErrorId}
 								role="alert"
-								className="mt-1.5 text-caption text-app-danger-text"
+								className="mt-1.5 text-caption text-app-danger-text [overflow-wrap:anywhere]"
 							>
 								Check {invalidEmails.join(", ")}
 							</p>
@@ -236,56 +239,56 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 						<p id={emailHintId} className="mt-1.5 text-caption text-fg-2">
 							Separate with commas or press Enter.
 						</p>
-						{inviteEmails.length > 0 && (
-							<ul className="flex overflow-y-auto flex-col mt-3 -mx-2.5 max-h-60">
-								{inviteEmails.map((invite) => (
-									<li
-										key={invite.email}
-										className="grid grid-cols-[minmax(0,1fr)_112px_32px] gap-2 items-center pr-1 pl-2.5 h-11 rounded-lg transition-colors duration-150 hover:bg-app-hover"
-									>
-										<span
-											className="truncate text-ui text-fg-1"
-											title={invite.email}
-										>
-											{invite.email}
-										</span>
-										<SelectRoot
-											value={invite.role}
-											onValueChange={(value) =>
-												handleUpdateEmailRole(
-													invite.email,
-													value === "admin" ? "admin" : "member",
-												)
-											}
-										>
-											<SelectTrigger
-												aria-label={`Role for ${invite.email}`}
-												className="w-[112px]"
-											>
-												<SelectValue placeholder="Role" />
-											</SelectTrigger>
-											<SelectContent>
-												{roleOptions.map((option) => (
-													<SelectItem key={option.value} value={option.value}>
-														{option.label}
-													</SelectItem>
-												))}
-											</SelectContent>
-										</SelectRoot>
-										<button
-											type="button"
-											aria-label={`Remove ${invite.email}`}
-											onClick={() => handleRemoveEmail(invite.email)}
-											className="flex justify-center items-center rounded-md transition-colors duration-150 ease-snap size-8 text-fg-3 hover:bg-app-hover hover:text-fg-1 focus-ring hit"
-										>
-											<Icon icon={X} size={14} />
-										</button>
-									</li>
-								))}
-							</ul>
-						)}
 					</section>
-					<section className="pt-5">
+					{inviteEmails.length > 0 && (
+						<ul
+							aria-label="People to invite"
+							className="overflow-y-auto mt-3 -mx-2.5 min-h-12 max-h-60 [@media(max-height:32rem)]:max-h-none [@media(max-height:32rem)]:shrink-0"
+						>
+							{inviteEmails.map((invite) => (
+								<li
+									key={invite.email}
+									className="grid grid-cols-[minmax(0,1fr)_112px_32px] gap-2 items-center py-1 pr-1 pl-2.5 min-h-11 rounded-lg transition-colors duration-150 hover:bg-app-hover"
+								>
+									<span className="text-ui text-fg-1 [overflow-wrap:anywhere]">
+										{invite.email}
+									</span>
+									<SelectRoot
+										value={invite.role}
+										onValueChange={(value) =>
+											handleUpdateEmailRole(
+												invite.email,
+												value === "admin" ? "admin" : "member",
+											)
+										}
+									>
+										<SelectTrigger
+											aria-label={`Role for ${invite.email}`}
+											className="w-[112px]"
+										>
+											<SelectValue placeholder="Role" />
+										</SelectTrigger>
+										<SelectContent>
+											{roleOptions.map((option) => (
+												<SelectItem key={option.value} value={option.value}>
+													{option.label}
+												</SelectItem>
+											))}
+										</SelectContent>
+									</SelectRoot>
+									<button
+										type="button"
+										aria-label={`Remove ${invite.email}`}
+										onClick={() => handleRemoveEmail(invite.email)}
+										className="flex justify-center items-center rounded-md transition-colors duration-150 ease-snap size-8 text-fg-3 hover:bg-app-hover hover:text-fg-1 focus-ring hit"
+									>
+										<Icon icon={X} size={14} />
+									</button>
+								</li>
+							))}
+						</ul>
+					)}
+					<section className="pt-5 mt-5 border-t border-app-line shrink-0">
 						<label
 							htmlFor={sendEmailSwitchId}
 							className="flex gap-3 justify-between items-center cursor-pointer"
@@ -312,7 +315,7 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 						</label>
 					</section>
 				</div>
-				<DialogFooter>
+				<DialogFooter className="shrink-0">
 					<AppButton
 						type="button"
 						variant="secondary"

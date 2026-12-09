@@ -104,10 +104,10 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 	const canManageProSeats = canManageOrganizationProSeats(currentRole);
 	const canManageBilling = canManageOrganizationBilling(currentRole);
 
-	const [confirmOpen, setConfirmOpen] = useState(false);
 	const [pendingMember, setPendingMember] = useState<{
 		id: string;
 		name: string;
+		email: string;
 	} | null>(null);
 	const [pendingInvite, setPendingInvite] = useState<{
 		id: string;
@@ -153,7 +153,6 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 			toast.success(
 				pendingMember ? `${pendingMember.name} removed` : "Member removed",
 			);
-			setConfirmOpen(false);
 			setPendingMember(null);
 			router.refresh();
 		},
@@ -281,12 +280,22 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 	return (
 		<>
 			<ConfirmationDialog
-				open={confirmOpen}
+				open={pendingMember !== null}
 				icon={<Icon icon={UserMinus} />}
 				title={
-					pendingMember ? `Remove ${pendingMember.name}?` : "Remove member?"
+					pendingMember && pendingMember.name !== pendingMember.email
+						? `Remove ${pendingMember.name}?`
+						: "Remove member?"
 				}
-				description={`They lose access to ${organizationName}. You can invite them again later.`}
+				description={
+					<>
+						<bdi className="block mb-2 font-medium text-fg-1">
+							{pendingMember?.email}
+						</bdi>
+						They’ll lose access to {organizationName}. You can invite them again
+						later.
+					</>
+				}
 				confirmLabel={removeMemberMutation.isPending ? "Removing…" : "Remove"}
 				confirmVariant="destructive"
 				cancelLabel="Cancel"
@@ -298,19 +307,21 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 				}}
 				onCancel={() => {
 					if (removeMemberMutation.isPending) return;
-					setConfirmOpen(false);
 					setPendingMember(null);
 				}}
 			/>
 			<ConfirmationDialog
 				open={pendingInvite !== null}
 				icon={<Icon icon={MailX} />}
-				title={
-					pendingInvite
-						? `Revoke invite for ${pendingInvite.email}?`
-						: "Revoke invite?"
+				title="Revoke invite?"
+				description={
+					<>
+						<bdi className="block mb-2 font-medium text-fg-1">
+							{pendingInvite?.email}
+						</bdi>
+						The invite link will stop working. You can invite them again later.
+					</>
 				}
-				description="The invite link stops working. You can invite them again later."
 				confirmLabel={deleteInviteMutation.isPending ? "Revoking…" : "Revoke"}
 				confirmVariant="destructive"
 				cancelLabel="Cancel"
@@ -503,7 +514,7 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 								<span className="hidden w-32 text-ui text-fg-2 xl:block">
 									Joined {format(member.createdAt, "MMM d, yyyy")}
 								</span>
-								<div className="flex gap-3 items-center pl-12 w-full sm:gap-4 sm:pl-0 sm:w-auto">
+								<div className="flex gap-2 items-center w-full min-[375px]:gap-3 min-[375px]:pl-12 sm:gap-4 sm:pl-0 sm:w-auto">
 									<div className="w-[112px] shrink-0">
 										{isOwnerRole ? (
 											<span className="flex items-center px-3 h-8 font-medium text-ui text-fg-1">
@@ -575,7 +586,7 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 											)}
 										</div>
 									)}
-									<div className="flex justify-end ml-auto w-8 sm:ml-0 [@media(pointer:coarse)]:w-10">
+									<div className="flex justify-end ml-auto w-8 shrink-0 sm:ml-0 [@media(pointer:coarse)]:w-10">
 										{!memberIsOwner && (
 											<button
 												type="button"
@@ -590,8 +601,8 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 													setPendingMember({
 														id: member.id,
 														name: displayName,
+														email: member.user.email,
 													});
-													setConfirmOpen(true);
 												}}
 												disabled={!canRemoveMember}
 											>
@@ -614,7 +625,7 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 									<Icon icon={Mail} />
 								</div>
 								<div className="flex flex-col min-w-0">
-									<span className="font-medium truncate text-body text-fg-1">
+									<span className="font-medium text-body text-fg-1 [overflow-wrap:anywhere]">
 										{invite.invitedEmail}
 									</span>
 									<span className="text-ui text-fg-2">

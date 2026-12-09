@@ -13,7 +13,7 @@ import {
 interface ConfirmationDialogProps {
 	open: boolean;
 	title?: string;
-	description?: string;
+	description?: React.ReactNode;
 	icon?: React.JSX.Element;
 	confirmLabel?: string;
 	cancelLabel?: string;
@@ -41,10 +41,12 @@ export function ConfirmationDialog({
 				{...(description ? {} : { "aria-describedby": undefined })}
 			>
 				<DialogHeader>
-					<DialogTitle>{title}</DialogTitle>
+					<DialogTitle className="[overflow-wrap:anywhere]">
+						{title}
+					</DialogTitle>
 				</DialogHeader>
 				{description && (
-					<DialogDescription className="p-5 text-body text-fg-2 text-pretty">
+					<DialogDescription className="p-5 text-body text-fg-2 text-pretty [overflow-wrap:anywhere]">
 						{description}
 					</DialogDescription>
 				)}

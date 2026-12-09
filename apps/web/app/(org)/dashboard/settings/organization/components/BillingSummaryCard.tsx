@@ -154,14 +154,10 @@ export function BillingSummaryCard({
 		!subscription.cancelAtPeriodEnd &&
 		!subscription.collectionPaused &&
 		(subscription.status === "active" || subscription.status === "trialing");
-	const intervalLabel =
-		subscription.billingInterval === "year" ? "annually" : "monthly";
-	const totalAmount = subscription.pricePerSeat * subscription.currentQuantity;
-	const seatAmountLabel = formatAmount(
-		subscription.pricePerSeat,
-		subscription.currency,
-	);
-	const totalAmountLabel = formatAmount(totalAmount, subscription.currency);
+	const { billingInterval, currentQuantity, currency } = subscription;
+	const seatAmount =
+		subscription.pricePerSeat * (billingInterval === "year" ? 12 : 1);
+	const totalAmountLabel = formatAmount(seatAmount * currentQuantity, currency);
 	const nextBillingDate = format(
 		new Date(subscription.currentPeriodEnd * 1000),
 		"MMM d, yyyy",
@@ -186,9 +182,13 @@ export function BillingSummaryCard({
 			}
 			description={
 				<>
-					{seatAmountLabel}/seat/mo · {subscription.currentQuantity}{" "}
-					{subscription.currentQuantity === 1 ? "seat" : "seats"} ·{" "}
-					{totalAmountLabel}/mo, billed {intervalLabel}
+					<span className="font-medium tabular-nums text-fg-1">
+						{totalAmountLabel} per {billingInterval}
+					</span>{" "}
+					·{" "}
+					{currentQuantity === 1
+						? "1 seat"
+						: `${currentQuantity} seats at ${formatAmount(seatAmount, currency)} each`}
 					<br />
 					{pastDue ? (
 						<span className="text-app-danger-text">

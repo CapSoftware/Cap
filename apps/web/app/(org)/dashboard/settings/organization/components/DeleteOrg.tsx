@@ -30,7 +30,7 @@ const DeleteOrg = () => {
 				title="Delete organization"
 				description={
 					canDeleteOrganization
-						? "Deletes the organization and everything in it."
+						? "Deletes the organization and all its videos, including private ones."
 						: "Deleting this organization requires the owner's permission."
 				}
 				control={

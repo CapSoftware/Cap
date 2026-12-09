@@ -1,8 +1,8 @@
 const sections = [
 	{ title: "Profile", height: 364 },
-	{ title: "Security", height: 72 },
 	{ title: "Passkeys", height: 72 },
 	{ title: "Cap CLI access", height: 72 },
+	{ title: "Sessions", height: 72 },
 ];
 
 export default function Loading() {
