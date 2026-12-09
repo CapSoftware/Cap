@@ -810,17 +810,17 @@ fn shrink_ring(crop_bounds_uv: vec4<f32>) -> ShrinkRing {
     if ratio <= 2.2 || uniforms.preserve_source_alpha > 0.5 {
         return ShrinkRing(false, vec2<f32>(0.0), vec2<f32>(0.0), 0.0);
     }
-    // Turn the taps off the shared rows and columns before widening the
-    // footprint. At 2.4x, widening first lets thin stripes beat during zooms.
-    let turn = smoothstep(2.2, 2.45, ratio);
+    // Blend from the 2x2 box at 2.2x (45 degrees, a quarter footprint on each
+    // axis) to the full ring at 2.8x, so a zoom passing through doesn't pop.
     let blend = smoothstep(2.2, 2.8, ratio);
-    let near = mix(0.25 - 0.07 * turn, 0.45 * sin(radians(22.0)), blend);
-    let far = mix(0.25 + 0.05 * turn, 0.45 * cos(radians(22.0)), blend);
+    let angle = radians(45.0 - 23.0 * blend);
+    let radius = 0.35355 + 0.09645 * blend;
+    // One output pixel, in source UV.
     let footprint = scale_ratio / uniforms.frame_size;
     return ShrinkRing(
         true,
-        footprint * near,
-        footprint * far,
+        footprint * (radius * sin(angle)),
+        footprint * (radius * cos(angle)),
         0.15 * blend,
     );
 }
