@@ -25,6 +25,7 @@ pub const TEMPLATES_FILE: &str = "templates.json";
 pub const AUDIO_PARTS_KEY: &str = "audioParts";
 /// Set while a meeting's ledger still holds audio to transcribe again.
 pub const REPAIR_KEY: &str = "repairPending";
+pub const FINISH_KEY: &str = "finishPending";
 /// Set on a meeting closed after Cap quit unexpectedly, until shown.
 pub const RECOVERED_KEY: &str = "recovered";
 /// The meeting does not keep its audio, so a scratch copy outside the note
@@ -51,16 +52,52 @@ pub fn scratch_dir(doc_id: &str) -> PathBuf {
     scratch_dir_in(&scratch_root(), doc_id)
 }
 
-/// The file suffix for the next session of a resumed meeting. Kept and
-/// scratch parts both count, so a meeting that does not keep its audio never
-/// reuses (and truncates) a file an earlier session wrote.
-pub fn resume_suffix(meeting: &cap_meetings::library::MeetingDetails) -> String {
-    let parts: usize = [AUDIO_PARTS_KEY, SCRATCH_PARTS_KEY]
-        .iter()
-        .filter_map(|key| meeting.extra.get(*key).and_then(|v| v.as_array()))
-        .map(Vec::len)
-        .sum();
-    format!("-{}", parts.max(1) + 1)
+// A capture can open its files before the metadata save. Rollovers use
+// the same session number, even when the first file is no longer present.
+pub fn resume_suffix(
+    meeting: &cap_meetings::library::MeetingDetails,
+    dirs: &[&Path],
+) -> io::Result<String> {
+    let mut occupied = std::collections::HashSet::<usize>::new();
+    let mut reserve = |file: &str| {
+        let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+        if let Some((stem, rest)) = name.split_once('-')
+            && (stem.eq_ignore_ascii_case("you") || stem.eq_ignore_ascii_case("others"))
+            && let Some((number, _)) = rest.split_once('.')
+            && let Ok(number) = number.parse::<usize>()
+        {
+            occupied.insert(number);
+        }
+    };
+    let mut count = 0;
+    for key in [AUDIO_PARTS_KEY, SCRATCH_PARTS_KEY] {
+        if let Some(parts) = meeting.extra.get(key).and_then(|v| v.as_array()) {
+            count += parts.len();
+            for file in parts.iter().filter_map(part_file) {
+                reserve(file);
+            }
+        }
+    }
+    for track in &meeting.audio {
+        reserve(&track.file);
+    }
+    for dir in dirs {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        for entry in entries {
+            if let Some(file) = entry?.file_name().to_str() {
+                reserve(file);
+            }
+        }
+    }
+    let mut next = count.max(1) + 1;
+    while occupied.contains(&next) {
+        next += 1;
+    }
+    Ok(format!("-{next}"))
 }
 
 /// Deletes a meeting's scratch copy and forgets it.
@@ -359,17 +396,56 @@ pub fn follow_speakers(library: &Library, doc_id: &str, transcript: &Transcript)
     }
 }
 
+pub fn has_audio(gap: &Gap, parts: &[AudioPart]) -> bool {
+    parts
+        .iter()
+        .any(|p| p.source == gap.source && p.offset_samples < gap.end_sample)
+}
+
+pub fn register_capture(
+    library: &Library,
+    meta: &mut DocMeta,
+) -> cap_meetings::library::Result<()> {
+    if let Some(meeting) = meta.meeting.as_mut() {
+        meeting.ended_at = None;
+        meeting.stop_reason = None;
+    }
+    library.save(meta)
+}
+
+pub fn resume_pending(meta: &DocMeta) -> bool {
+    flag(meta, FINISH_KEY)
+        || scan_pending(meta)
+        || meta.meeting.as_ref().is_some_and(|meeting| {
+            meeting.started_at.is_some()
+                && meeting.ended_at.is_none()
+                && [AUDIO_PARTS_KEY, SCRATCH_PARTS_KEY].iter().any(|key| {
+                    meeting
+                        .extra
+                        .get(*key)
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|parts| parts.iter().any(|part| part_file(part).is_some()))
+                })
+        })
+}
+
+pub fn ledger_end_ms(gaps: &[Gap]) -> u64 {
+    gaps.iter()
+        .map(|gap| timeline::samples_to_ms(gap.end_sample))
+        .max()
+        .unwrap_or(0)
+}
+
 /// The gaps a meeting can still fill: their track's audio was kept.
 pub fn repairable(gaps: &[Gap], parts: &[AudioPart]) -> Vec<Gap> {
     gaps.iter()
-        .filter(|g| parts.iter().any(|p| p.source == g.source))
+        .filter(|g| has_audio(g, parts))
         .cloned()
         .collect()
 }
 /// Recorded audio after the last line this close is left alone: it is the
 /// end of a line already written, not speech nobody transcribed.
 const TAIL_MARGIN_MS: u64 = 300;
-const TAIL_MIN_MS: u64 = 500;
 
 pub fn meetings_dir() -> PathBuf {
     crate::store::app_data_dir().join("meetings")
@@ -597,6 +673,14 @@ pub fn audio_parts(library: &Library, meta: &DocMeta) -> Vec<AudioPart> {
     audio_parts_with(library, meta, &scratch_root())
 }
 
+fn restrict_parts(parts: &mut Vec<AudioPart>, subset: Option<&serde_json::Value>) {
+    if let Some(subset) = subset
+        && let Ok(allowed) = serde_json::from_value::<Vec<(Source, u64)>>(subset.clone())
+    {
+        parts.retain(|part| allowed.contains(&(part.source, part.offset_samples)));
+    }
+}
+
 /// The kept files (relative to the note) and any scratch copy (relative to
 /// its scratch folder).
 pub fn audio_parts_with(library: &Library, meta: &DocMeta, scratch_root: &Path) -> Vec<AudioPart> {
@@ -640,48 +724,139 @@ fn parts_under(meta: &DocMeta, key: &str, base: &Path) -> Vec<AudioPart> {
         .unwrap_or_default()
 }
 
+// A writer flushes both Opus headers before its first packet. A crash
+// there leaves no duration for the decoder and no audio to recover.
+fn empty_opus_recording(path: &Path) -> bool {
+    fn complete_page(page: &[u8], flags: u8, number: u32) -> bool {
+        if page.len() < 28
+            || !page.starts_with(b"OggS\0")
+            || page[5] != flags
+            || page[6..14] != [0; 8]
+            || page[18..22] != number.to_le_bytes()
+            || page[26] != 1
+            || page[27] == 255
+            || page.len() != 28 + usize::from(page[27])
+        {
+            return false;
+        }
+        let mut crc = 0u32;
+        for (index, &byte) in page.iter().enumerate() {
+            if !(22..26).contains(&index) {
+                crc ^= u32::from(byte) << 24;
+            }
+            for _ in 0..8 {
+                crc = if crc & 0x8000_0000 == 0 {
+                    crc << 1
+                } else {
+                    (crc << 1) ^ 0x04c1_1db7
+                };
+            }
+        }
+        page[22..26] == crc.to_le_bytes()
+    }
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    let Some((head, tags)) = bytes.split_at_checked(47) else {
+        return false;
+    };
+    complete_page(head, 2, 0)
+        && complete_page(tags, 0, 1)
+        && head[14..18] == tags[14..18]
+        && head[28..].starts_with(b"OpusHead\x01\x01")
+        && head[40..44] == 16_000u32.to_le_bytes()
+        && head[46] == 0
+        && tags[28..].starts_with(b"OpusTags")
+        && tags.get(40..44) == Some(b"Lavf")
+}
+
 /// What each track recorded after its last written line: the part a crash
 /// cut off before it was transcribed.
-fn tail_gaps(library: &Library, meta: &DocMeta, transcript: &Transcript) -> Vec<Gap> {
-    let parts = audio_parts(library, meta);
+pub(super) fn tail_gaps(
+    parts: &[AudioPart],
+    transcript: &Transcript,
+) -> (Vec<Gap>, Vec<(Source, u64)>, u64) {
+    let mut recorded_ms = 0;
     let mut gaps = Vec::new();
+    let mut unreadable = Vec::new();
+    let min_ms = u64::from(cap_meetings::segment::SegmenterConfig::default().min_speech_ms);
+    let session_start = parts
+        .iter()
+        .filter(|part| {
+            !part
+                .path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|stem| {
+                    stem.rsplit_once(".r")
+                        .is_some_and(|(_, index)| index.parse::<u64>().is_ok())
+                })
+        })
+        .map(|part| part.offset_samples)
+        .max()
+        .unwrap_or(0);
     for source in [Source::Mic, Source::System] {
-        let Some(last) = parts
-            .iter()
-            .filter(|p| p.source == source)
-            .max_by_key(|p| p.offset_samples)
-        else {
-            continue;
-        };
-        let Some(duration_ms) = audio_file::probe_duration_ms(&last.path) else {
-            continue;
-        };
-        let written_ms = transcript
-            .utterances()
-            .iter()
-            .filter(|u| u.source == source && u.is_final)
-            .map(|u| u.end_ms)
-            .max()
-            .map_or(0, |end| end + TAIL_MARGIN_MS);
-        let start = timeline::ms_to_samples(written_ms).max(last.offset_samples);
-        let end = last.offset_samples + timeline::ms_to_samples(duration_ms);
-        let covered = transcript
-            .gaps()
-            .iter()
-            .any(|g| g.source == source && g.start_sample <= start && g.end_sample >= end);
-        if covered || end <= start || timeline::samples_to_ms(end - start) < TAIL_MIN_MS {
-            continue;
+        let mut covered = Vec::new();
+        for gap in transcript.gaps().iter().filter(|g| g.source == source) {
+            if gap.segments.is_empty() {
+                covered.push((gap.start_sample, gap.end_sample));
+            } else {
+                covered.extend(
+                    gap.segments
+                        .iter()
+                        .map(|&(start, len)| (start, start.saturating_add(len))),
+                );
+            }
         }
-        gaps.push(Gap {
-            id: Gap::id_for(source, start),
-            source,
-            start_sample: start,
-            end_sample: end,
-            segments: Vec::new(),
-            reason: super::engine::reason::TAIL.into(),
-        });
+        for part in parts
+            .iter()
+            .filter(|p| p.source == source && p.offset_samples >= session_start)
+        {
+            let Some(duration_ms) = audio_file::probe_duration_ms(&part.path) else {
+                match fs::metadata(&part.path) {
+                    Ok(file) if file.len() == 0 => continue,
+                    Ok(file) if file.len() <= 329 && empty_opus_recording(&part.path) => continue,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                    _ => {
+                        unreadable.push((source, part.offset_samples));
+                        continue;
+                    }
+                }
+            };
+            let end = part
+                .offset_samples
+                .saturating_add(timeline::ms_to_samples(duration_ms));
+            recorded_ms = recorded_ms.max(timeline::samples_to_ms(end));
+            let start = transcript
+                .utterances()
+                .iter()
+                .filter(|u| {
+                    u.source == source
+                        && u.is_final
+                        && timeline::ms_to_samples(u.start_ms) < end
+                        && timeline::ms_to_samples(u.end_ms) > part.offset_samples
+                })
+                .map(|u| u.end_ms)
+                .max()
+                .map_or(part.offset_samples, |ms| {
+                    timeline::ms_to_samples(ms.saturating_add(TAIL_MARGIN_MS))
+                });
+            for (start_sample, end_sample) in super::engine::uncovered(start, end, &covered) {
+                if timeline::samples_to_ms(end_sample - start_sample) < min_ms {
+                    continue;
+                }
+                gaps.push(Gap {
+                    id: Gap::id_for(source, start_sample),
+                    source,
+                    start_sample,
+                    end_sample,
+                    segments: Vec::new(),
+                    reason: super::engine::reason::TAIL.into(),
+                });
+            }
+        }
     }
-    gaps
+    (gaps, unreadable, recorded_ms)
 }
 
 pub fn settle_and_sweep_at_launch(
@@ -770,6 +945,12 @@ fn unsure_too_long(scratch: &Path) -> bool {
         .is_some_and(|age| age > SCRATCH_UNSURE_FOR)
 }
 
+pub fn ready_to_repair(meta: &DocMeta) -> bool {
+    flag(meta, REPAIR_KEY)
+        && !flag(meta, FINISH_KEY)
+        && meta.meeting.as_ref().is_some_and(|m| m.ended_at.is_some())
+}
+
 /// Meetings whose ledger still holds audio to transcribe again.
 pub fn pending_repairs(library: &Library) -> Vec<String> {
     let Ok(listing) = library.list(&ListFilter {
@@ -782,13 +963,7 @@ pub fn pending_repairs(library: &Library) -> Vec<String> {
     listing
         .docs
         .into_iter()
-        .filter(|meta| {
-            meta.meeting
-                .as_ref()
-                .and_then(|m| m.extra.get(REPAIR_KEY))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-        })
+        .filter(ready_to_repair)
         .map(|meta| meta.id)
         .collect()
 }
@@ -906,26 +1081,179 @@ pub const REPAIR_TRIES_KEY: &str = "repairTries";
 /// itself, and every launch would try again for nothing.
 pub const REPAIR_TRIES_MAX: u64 = 3;
 
-/// Records how a finish left the meeting's repair: (tried again at the next
-/// launch, given up now).
+pub fn mark_finishing(meta: &mut DocMeta) {
+    set_flag(meta, FINISH_KEY, true);
+    set_flag(meta, REPAIR_KEY, true);
+}
+
+const REPAIR_AFTER_KEY: &str = "repairAfter";
+const SCAN_PARTS_KEY: &str = "tailScanParts";
+const GAP_TRIES_KEY: &str = "repairGapTries";
+
+pub fn scan_pending(meta: &DocMeta) -> bool {
+    meta.meeting
+        .as_ref()
+        .is_some_and(|m| m.extra.contains_key(SCAN_PARTS_KEY))
+}
+
+pub fn waiting_for_reset(meta: &DocMeta) -> bool {
+    let now = Utc::now().timestamp();
+    meta.meeting
+        .as_ref()
+        .and_then(|m| m.extra.get(REPAIR_AFTER_KEY))
+        .and_then(serde_json::Value::as_i64)
+        .is_some_and(|until| until > now && until <= now + 86_400)
+}
+
+pub fn migrate_repair_tries(library: &Library, meta: &DocMeta, existing: &[Gap]) -> bool {
+    if !meta.meeting.as_ref().is_some_and(|m| {
+        m.extra.contains_key(REPAIR_TRIES_KEY) && !m.extra.contains_key(GAP_TRIES_KEY)
+    }) {
+        return true;
+    }
+    let _lock = cap_meetings::library::lock_meta();
+    let Ok(mut current) = library.load(&meta.id) else {
+        return false;
+    };
+    seed_repair_tries(&mut current, existing);
+    library.save(&current).is_ok()
+}
+
+pub fn seed_repair_tries(meta: &mut DocMeta, existing: &[Gap]) -> bool {
+    let Some(meeting) = meta.meeting.as_mut() else {
+        return false;
+    };
+    if !meeting.extra.contains_key(GAP_TRIES_KEY)
+        && let Some(tries) = meeting.extra.get(REPAIR_TRIES_KEY).and_then(|v| v.as_u64())
+    {
+        let counts: serde_json::Map<_, _> = existing
+            .iter()
+            .map(|gap| (gap.id.clone(), tries.into()))
+            .collect();
+        meeting.extra.insert(GAP_TRIES_KEY.into(), counts.into());
+        return true;
+    }
+    false
+}
+
+pub fn exhausted(meta: &DocMeta, gap: &Gap) -> bool {
+    meta.meeting
+        .as_ref()
+        .and_then(|m| m.extra.get(GAP_TRIES_KEY))
+        .and_then(|v| v.get(&gap.id))
+        .and_then(|v| v.as_u64())
+        .is_some_and(|tries| tries >= REPAIR_TRIES_MAX)
+}
+
+pub fn excluded_from_repair(meta: &DocMeta, gaps: &[Gap], parts: &[AudioPart]) -> Vec<Gap> {
+    let waiting = meta
+        .meeting
+        .as_ref()
+        .and_then(|m| m.extra.get(SCAN_PARTS_KEY))
+        .and_then(|v| serde_json::from_value::<Vec<(Source, u64)>>(v.clone()).ok())
+        .unwrap_or_default();
+    gaps.iter()
+        .filter(|gap| {
+            exhausted(meta, gap)
+                || waiting.iter().any(|&(source, offset)| {
+                    source == gap.source
+                        && offset < gap.end_sample
+                        && !parts.iter().any(|part| {
+                            part.source == source
+                                && part.offset_samples > offset
+                                && part.offset_samples <= gap.start_sample
+                        })
+                })
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn only_exhausted_gaps(meta: &DocMeta, gaps: &[Gap], parts: &[AudioPart]) -> bool {
+    gaps.iter().any(|g| exhausted(meta, g))
+        && gaps
+            .iter()
+            .all(|g| exhausted(meta, g) || !has_audio(g, parts))
+}
+
+pub fn pending_gaps(meta: &DocMeta, gaps: &[Gap]) -> Vec<Gap> {
+    gaps.iter()
+        .filter(|g| !exhausted(meta, g))
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
 pub fn after_repair(meta: &mut DocMeta, open: bool) -> (bool, bool) {
+    let attempts = open.then(|| ("gap".to_string(), true));
+    after_drain(meta, attempts.as_slice(), false, None)
+}
+
+pub fn after_drain(
+    meta: &mut DocMeta,
+    open: &[(String, bool)],
+    disk_failed: bool,
+    wait: Option<super::engine::RepairWait>,
+) -> (bool, bool) {
+    if disk_failed {
+        mark_finishing(meta);
+        return (true, false);
+    }
+    let awaiting_scan = scan_pending(meta);
     let Some(meeting) = meta.meeting.as_mut() else {
         return (false, false);
     };
-    let tries = if open {
-        meeting.extra.get(REPAIR_TRIES_KEY).and_then(|v| v.as_u64()).unwrap_or(0) + 1
-    } else {
-        0
-    };
-    let give_up = tries >= REPAIR_TRIES_MAX;
-    if open && !give_up {
-        meeting.extra.insert(REPAIR_TRIES_KEY.into(), serde_json::Value::from(tries));
-    } else {
-        meeting.extra.remove(REPAIR_TRIES_KEY);
+    meeting.extra.remove(REPAIR_AFTER_KEY);
+    let legacy = meeting
+        .extra
+        .remove(REPAIR_TRIES_KEY)
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let prior = meeting.extra.remove(GAP_TRIES_KEY);
+    let mut counts = prior
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    counts.retain(|id, count| {
+        awaiting_scan
+            || count.as_u64().is_some_and(|n| n >= REPAIR_TRIES_MAX)
+            || open.iter().any(|(gap, _)| gap == id)
+    });
+    let mut pending = false;
+    let mut most_tries = 0;
+    for (id, tried) in open {
+        let previous = counts
+            .get(id)
+            .and_then(|n| n.as_u64())
+            .unwrap_or(if prior.is_none() { legacy } else { 0 });
+        let attempts = previous
+            .saturating_add(u64::from(*tried))
+            .min(REPAIR_TRIES_MAX);
+        counts.insert(id.clone(), attempts.into());
+        if attempts < REPAIR_TRIES_MAX {
+            pending = true;
+            most_tries = most_tries.max(attempts);
+        }
     }
-    let pending = open && !give_up;
+    if !counts.is_empty() {
+        meeting.extra.insert(GAP_TRIES_KEY.into(), counts.into());
+    }
+    if most_tries > 0 {
+        meeting
+            .extra
+            .insert(REPAIR_TRIES_KEY.into(), most_tries.into());
+    }
+    if pending && let Some(super::engine::RepairWait::DailyLimit(until)) = wait {
+        meeting.extra.insert(REPAIR_AFTER_KEY.into(), until.into());
+    }
+    if !pending && awaiting_scan {
+        mark_finishing(meta);
+        return (true, false);
+    }
+    set_flag(meta, FINISH_KEY, false);
     set_flag(meta, REPAIR_KEY, pending);
-    (pending, open && give_up)
+    (pending, !pending && !open.is_empty())
 }
 
 /// Whether a process with this pid runs; true when it can't tell.
@@ -974,7 +1302,7 @@ pub fn append_edits(path: PathBuf, lines: Vec<LogLine>) {
 pub struct OpenedHere(Arc<Mutex<std::collections::HashSet<String>>>);
 
 impl OpenedHere {
-    fn lock(&self) -> MutexGuard<'_, std::collections::HashSet<String>> {
+    pub(super) fn lock(&self) -> MutexGuard<'_, std::collections::HashSet<String>> {
         self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
@@ -997,6 +1325,10 @@ impl OpenedHere {
 }
 
 pub fn recover_unfinished(library: &Library, opened: &OpenedHere) -> Vec<String> {
+    recover_unfinished_in(library, opened, &scratch_root())
+}
+
+pub fn recover_unfinished_in(library: &Library, opened: &OpenedHere, root: &Path) -> Vec<String> {
     let Ok(listing) = library.list(&ListFilter {
         kind: Some(DocKind::Meeting),
         trash: TrashFilter::Include,
@@ -1012,15 +1344,15 @@ pub fn recover_unfinished(library: &Library, opened: &OpenedHere) -> Vec<String>
         let Some(started_at) = meeting.started_at else {
             continue;
         };
-        if meeting.ended_at.is_some() {
+        if meeting.ended_at.is_some() && !flag(&listed, FINISH_KEY) && !scan_pending(&listed) {
             continue;
         }
-        let transcript = library
-            .transcript_path(&listed.id)
-            .ok()
-            .and_then(|p| Transcript::load_jsonl(&p).ok())
-            .map(|(t, _)| t)
-            .unwrap_or_default();
+        let Ok(path) = library.transcript_path(&listed.id) else {
+            continue;
+        };
+        let Ok((transcript, _)) = Transcript::load_jsonl(&path) else {
+            continue;
+        };
         let stats = transcript.stats();
         let tracks = audio_tracks(library, &listed.id);
         let audio_ms = tracks.iter().map(|t| t.duration_ms).max().unwrap_or(0);
@@ -1028,8 +1360,15 @@ pub fn recover_unfinished(library: &Library, opened: &OpenedHere) -> Vec<String>
             .duration_ms
             .max(stats.last_speech_end_ms.unwrap_or(0))
             .max(audio_ms);
-        let tail = tail_gaps(library, &listed, &transcript);
-
+        let mut parts = audio_parts_with(library, &listed, root);
+        restrict_parts(&mut parts, meeting.extra.get(SCAN_PARTS_KEY));
+        let (tail, unreadable, recorded_ms) = tail_gaps(&parts, &transcript);
+        let duration_ms = duration_ms
+            .max(recorded_ms)
+            .max(ledger_end_ms(transcript.gaps()));
+        let scan_only = !unreadable.is_empty()
+            && tail.is_empty()
+            && transcript.gaps().iter().all(|gap| exhausted(&listed, gap));
         let opened = opened.lock();
         let _meta = cap_meetings::library::lock_meta();
         if opened.contains(&listed.id) {
@@ -1038,32 +1377,56 @@ pub fn recover_unfinished(library: &Library, opened: &OpenedHere) -> Vec<String>
         let Ok(mut meta) = library.load(&listed.id) else {
             continue;
         };
-        let Some(meeting) = meta.meeting.as_mut().filter(|m| m.ended_at.is_none()) else {
+        let finishing = flag(&meta, FINISH_KEY) || scan_pending(&meta);
+        // If the final save fails, the next launch must still distinguish
+        // earlier attempts from the gaps about to enter the ledger.
+        if seed_repair_tries(&mut meta, transcript.gaps())
+            && !tail.is_empty()
+            && library.save(&meta).is_err()
+        {
+            continue;
+        }
+        let Some(meeting) = meta
+            .meeting
+            .as_mut()
+            .filter(|m| m.ended_at.is_none() || finishing)
+        else {
             continue;
         };
         meeting.duration_ms = meeting.duration_ms.max(duration_ms);
-        meeting.ended_at = Some(started_at + Duration::milliseconds(meeting.duration_ms as i64));
-        meeting.stop_reason = Some(StopReason::Error);
+        let interrupted_capture = meeting.ended_at.is_none();
+        if interrupted_capture {
+            meeting.ended_at =
+                Some(started_at + Duration::milliseconds(meeting.duration_ms as i64));
+            meeting.stop_reason = Some(StopReason::Error);
+        }
         meeting.transcript_chars = stats.total_chars as u64;
         meeting.set_speaker_count(transcript.speaker_count());
         if !tracks.is_empty() {
             meeting.audio = tracks;
+        }
+        if unreadable.is_empty() {
+            meeting.extra.remove(SCAN_PARTS_KEY);
+        } else {
+            meeting
+                .extra
+                .insert(SCAN_PARTS_KEY.into(), serde_json::json!(unreadable));
         }
         // What was recorded but never transcribed goes in the ledger, so the
         // repair after launch finishes the meeting.
         // The repair after launch also writes the notes the meeting missed.
         if !tail.is_empty() {
             let lines: Vec<LogLine> = tail.into_iter().map(|gap| LogLine::Gap { gap }).collect();
-            let written = library
-                .transcript_path(&meta.id)
-                .map_err(|e| e.to_string())
-                .and_then(|path| append_jsonl(&path, &lines).map_err(|e| e.to_string()));
-            if let Err(error) = written {
+            if let Err(error) = append_jsonl(&path, &lines) {
                 tracing::warn!(%error, "could not note the untranscribed end of a recovered meeting");
+                continue;
             }
         }
+        set_flag(&mut meta, FINISH_KEY, scan_only);
         set_flag(&mut meta, REPAIR_KEY, true);
-        set_flag(&mut meta, RECOVERED_KEY, true);
+        if interrupted_capture {
+            set_flag(&mut meta, RECOVERED_KEY, true);
+        }
         meta.updated_at = Utc::now();
         if library.save(&meta).is_ok() {
             recovered.push(meta.id.clone());

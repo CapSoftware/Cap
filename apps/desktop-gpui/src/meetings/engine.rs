@@ -189,7 +189,30 @@ pub enum EngineEvent {
     },
     Drained {
         doc_id: String,
+        wait: Option<RepairWait>,
+        attempts: Vec<(String, bool)>,
     },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum RepairWait {
+    SignIn,
+    Unavailable,
+    DailyLimit(i64),
+}
+
+impl RepairWait {
+    fn for_error(error: &CloudError) -> Option<Self> {
+        match error {
+            CloudError::NotSignedIn => Some(Self::SignIn),
+            CloudError::UpgradeRequired | CloudError::NotConfigured => Some(Self::Unavailable),
+            CloudError::RateLimited { retry_after_secs }
+            | CloudError::DailyLimit { retry_after_secs } => Some(Self::DailyLimit(
+                chrono::Utc::now().timestamp() + (*retry_after_secs).clamp(1, 86_400) as i64,
+            )),
+            _ => None,
+        }
+    }
 }
 
 pub struct EngineConfig {
@@ -215,6 +238,7 @@ pub struct EngineConfig {
     pub cloud_repair: Option<cloud::RepairAccess>,
     /// Gaps already in the transcript (a resumed or recovered meeting).
     pub gaps: Vec<Gap>,
+    pub excluded: Vec<Gap>,
     pub runtime: tokio::runtime::Handle,
     pub events: flume::Sender<EngineEvent>,
 }
@@ -227,7 +251,7 @@ pub struct EngineHandle {
     pub busy: Arc<AtomicBool>,
     commands: Option<flume::Sender<EngineCommand>>,
     thread: Option<JoinHandle<()>>,
-    done: flume::Receiver<()>,
+    done: flume::Receiver<bool>,
 }
 
 /// Debug builds: when the first meeting of this run started, for the fault
@@ -255,6 +279,15 @@ fn debug_cloud_down() -> bool {
 
 impl EngineHandle {
     pub fn spawn(config: EngineConfig) -> Self {
+        let (engine, start) = Self::prepare(config);
+        let _ = start.send(());
+        engine
+    }
+
+    // Dropping a running worker drains its queue. A refused capture must
+    // instead discard everything it heard while the device was opening.
+    pub fn prepare(config: EngineConfig) -> (Self, flume::Sender<()>) {
+        let (start, registered) = flume::bounded(1);
         if cfg!(debug_assertions) {
             DEBUG_EPOCH.get_or_init(Instant::now);
         }
@@ -263,20 +296,26 @@ impl EngineHandle {
         let (missed_tx, missed) = flume::unbounded();
         let (commands_tx, commands) = flume::unbounded();
         let busy = Arc::new(AtomicBool::new(false));
-        let (done_tx, done) = flume::bounded::<()>(1);
+        let (done_tx, done) = flume::bounded(1);
         let thread = std::thread::Builder::new()
             .name("cap-meeting-transcribe".into())
             .stack_size(crate::MEDIA_THREAD_STACK_SIZE)
             .spawn({
                 let busy = busy.clone();
                 move || {
+                    if registered.recv().is_err() {
+                        let _ = done_tx.send(false);
+                        return;
+                    }
                     crate::transcription::lower_thread_priority();
-                    Worker::new(config, segments, partials, missed, commands, busy).run();
-                    let _ = done_tx.send(());
+                    let mut worker =
+                        Worker::new(config, segments, partials, missed, commands, busy);
+                    worker.run();
+                    let _ = done_tx.send(!worker.status.disk_failed);
                 }
             })
             .ok();
-        Self {
+        let engine = Self {
             segments: segments_tx,
             partials: partials_tx,
             missed: missed_tx,
@@ -284,16 +323,19 @@ impl EngineHandle {
             commands: Some(commands_tx),
             thread,
             done,
-        }
+        };
+        (engine, start)
     }
 
     pub fn join_timeout(mut self, timeout: Duration) -> bool {
         self.close();
-        let finished = self.thread.is_none() || self.done.recv_timeout(timeout).is_ok();
-        if finished && let Some(thread) = self.thread.take() {
+        let Ok(written) = self.done.recv_timeout(timeout) else {
+            return false;
+        };
+        if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-        finished
+        written
     }
 
     pub fn send(&self, command: EngineCommand) -> Result<(), EngineCommand> {
@@ -492,6 +534,10 @@ struct Worker {
     gaps: Vec<Gap>,
     /// Repair clips still out, by gap.
     repairs: HashMap<String, usize>,
+    // The other track can still answer after this gap was refused.
+    repair_waits: HashMap<String, RepairWait>,
+    attempted_repairs: HashSet<String>,
+    previous_gaps: HashSet<String>,
     /// Segments whose words come from a repair: they skip the live voices.
     repairing: HashSet<(usize, u64)>,
     /// When to send gaps to the cloud again while the meeting runs.
@@ -795,7 +841,9 @@ impl Worker {
         let mode = config.mode.clone();
         let mut config = config;
         let voices = config.voices.take().map(Voices::new);
-        let gaps = std::mem::take(&mut config.gaps);
+        let mut gaps = std::mem::take(&mut config.gaps);
+        let previous_gaps = gaps.iter().map(|gap| gap.id.clone()).collect();
+        gaps.retain(|gap| !config.excluded.iter().any(|old| old.id == gap.id));
         let mut worker = Self {
             config,
             segments,
@@ -822,6 +870,9 @@ impl Worker {
             inflight: HashMap::new(),
             gaps,
             repairs: HashMap::new(),
+            repair_waits: HashMap::new(),
+            attempted_repairs: HashSet::new(),
+            previous_gaps,
             repairing: HashSet::new(),
             readers: [None, None],
             repair_context: HashMap::new(),
@@ -939,9 +990,12 @@ impl Worker {
         }
         self.finish_voices();
         self.flush_unwritten();
+        self.publish_status();
         self.drained = true;
         let _ = self.config.events.send(EngineEvent::Drained {
             doc_id: self.config.doc_id.clone(),
+            wait: self.repair_wait(),
+            attempts: self.repair_attempts(),
         });
     }
 
@@ -1043,7 +1097,7 @@ impl Worker {
         self.status.unrepairable = self
             .gaps
             .iter()
-            .filter(|g| !self.config.audio.iter().any(|p| p.source == g.source))
+            .filter(|g| !super::persist::has_audio(g, &self.config.audio))
             .count() as u32;
         let _ = self.config.events.send(EngineEvent::Status {
             doc_id: self.config.doc_id.clone(),
@@ -1105,12 +1159,18 @@ impl Worker {
     }
 
     fn open_gap_for(&mut self, source: Source, start_sample: u64, len: u64, why: &str) {
-        self.open_gap(source, vec![(start_sample, len)], why);
+        self.open_gap(source, vec![(start_sample, len)], why, None);
     }
 
     /// Writes down audio whose words did not land, joining the track's last
     /// gap when it is close and the same kind.
-    fn open_gap(&mut self, source: Source, segments: Vec<(u64, u64)>, why: &str) {
+    fn open_gap(
+        &mut self,
+        source: Source,
+        segments: Vec<(u64, u64)>,
+        why: &str,
+        wait: Option<RepairWait>,
+    ) {
         let Some(start) = segments.iter().map(|s| s.0).min() else {
             return;
         };
@@ -1121,6 +1181,8 @@ impl Worker {
         let joinable = self.gaps.iter().rposition(|g| {
             g.source == source
                 && g.reason == why
+                && !self.previous_gaps.contains(&g.id)
+                && !self.attempted_repairs.contains(&g.id)
                 && !self.repairs.contains_key(&g.id)
                 && start >= g.start_sample
                 && start.saturating_sub(g.end_sample) <= GAP_JOIN_SAMPLES
@@ -1149,6 +1211,9 @@ impl Worker {
             }
         };
         tracing::info!(id = gap.id, reason = why, ms = timeline::samples_to_ms(gap.end_sample - gap.start_sample), "meeting audio kept for repair");
+        if let Some(wait) = wait {
+            self.repair_waits.insert(gap.id.clone(), wait);
+        }
         self.append(&[LogLine::Gap { gap }]);
         self.publish_status();
     }
@@ -1157,6 +1222,7 @@ impl Worker {
         let before = self.gaps.len();
         self.gaps.retain(|g| g.id != id);
         self.repairs.remove(id);
+        self.repair_waits.remove(id);
         if self.gaps.len() != before {
             tracing::info!(id, "meeting gap repaired");
             self.append(&[LogLine::GapClosed {
@@ -1497,7 +1563,7 @@ impl Worker {
     /// Finals for segments the cloud will not answer: the local words
     /// already shown when there are some, otherwise a local pass now, and
     /// failing both the audio goes in the ledger.
-    fn finalize_locally(&mut self, jobs: Vec<SegmentJob>) {
+    fn finalize_locally(&mut self, jobs: Vec<SegmentJob>, wait: Option<RepairWait>) {
         let mut kept = Vec::new();
         for job in jobs {
             let key = (source_index(job.source), job.start_sample);
@@ -1514,7 +1580,7 @@ impl Worker {
                 .iter()
                 .map(|j| (j.start_sample, j.samples.len() as u64))
                 .collect();
-            self.open_gap(source, segments, reason::CLOUD);
+            self.open_gap(source, segments, reason::CLOUD, wait);
         }
     }
 
@@ -1719,10 +1785,10 @@ impl Worker {
                     if probe && let Some(bridge) = self.bridge.as_mut() {
                         bridge.probing = false;
                     }
-                    self.finalize_locally(clip.jobs);
+                    self.finalize_locally(clip.jobs, None);
                 }
             }
-            None => self.finalize_locally(clip.jobs),
+            None => self.finalize_locally(clip.jobs, None),
         }
     }
 
@@ -1756,6 +1822,14 @@ impl Worker {
         }
         if probe && let Some(bridge) = self.bridge.as_mut() {
             bridge.probing = false;
+        }
+        let wait = result.as_ref().err().and_then(RepairWait::for_error);
+        if let Some(gap) = &clip.repair {
+            if let Some(wait) = wait {
+                self.repair_waits.insert(gap.clone(), wait);
+            } else {
+                self.attempted_repairs.insert(gap.clone());
+            }
         }
         match result {
             Ok(transcript) => {
@@ -1818,7 +1892,7 @@ impl Worker {
                     ),
                 }
                 if clip.repair.is_none() {
-                    self.finalize_locally(clip.jobs);
+                    self.finalize_locally(clip.jobs, wait);
                 }
                 self.drain_batches_locally();
             }
@@ -1826,10 +1900,41 @@ impl Worker {
                 self.cloud_down(&error);
                 match clip.repair.clone() {
                     Some(gap) => self.repair_clip_done(gap, false),
-                    None => self.finalize_locally(clip.jobs),
+                    None => self.finalize_locally(clip.jobs, wait),
                 }
             }
         }
+    }
+
+    fn repair_attempts(&self) -> Vec<(String, bool)> {
+        self.gaps
+            .iter()
+            .filter(|gap| super::persist::has_audio(gap, &self.config.audio))
+            .map(|gap| {
+                (
+                    gap.id.clone(),
+                    self.attempted_repairs.contains(&gap.id)
+                        && !self.repair_waits.contains_key(&gap.id),
+                )
+            })
+            .collect()
+    }
+
+    fn repair_wait(&self) -> Option<RepairWait> {
+        if self.local_model().is_some() {
+            return None;
+        }
+        self.repair_waits
+            .values()
+            .copied()
+            .max_by_key(|wait| match wait {
+                RepairWait::DailyLimit(until) => *until,
+                RepairWait::SignIn | RepairWait::Unavailable => 0,
+            })
+            .or_else(|| {
+                (self.attempted_repairs.is_empty() && !self.gaps.is_empty())
+                    .then_some(RepairWait::Unavailable)
+            })
     }
 
     /// The day's cloud audio is used up and its reset has not come yet.
@@ -2078,7 +2183,15 @@ impl Worker {
     /// Sends one gap to the cloud as repair clips. False when it could not
     /// go (no audio, no lane).
     fn repair_by_cloud(&mut self, gap: &Gap, budget: Duration) -> bool {
+        if let Some(RepairWait::DailyLimit(until)) = self.repair_waits.get(&gap.id)
+            && *until > chrono::Utc::now().timestamp()
+        {
+            return false;
+        }
         let Some(jobs) = self.gap_jobs(gap) else {
+            if self.finishing {
+                self.attempted_repairs.insert(gap.id.clone());
+            }
             return false;
         };
         for job in &jobs {
@@ -2109,6 +2222,7 @@ impl Worker {
             }
         }
         if sent > 0 {
+            self.repair_waits.remove(&gap.id);
             self.repairs.insert(gap.id.clone(), sent);
         }
         sent > 0
@@ -2130,6 +2244,8 @@ impl Worker {
     }
 
     fn repair_locally(&mut self, gap: &Gap, local: &LocalModel) -> bool {
+        self.attempted_repairs.insert(gap.id.clone());
+        self.repair_waits.remove(&gap.id);
         let Some(jobs) = self.gap_jobs(gap) else {
             return false;
         };
@@ -2195,7 +2311,7 @@ impl Worker {
     /// it, then by this computer's model; what neither can fill stays in the
     /// ledger for the next launch.
     fn repair_after_stop(&mut self) {
-        if self.gaps.is_empty() {
+        if self.gaps.is_empty() || (self.used_up() && self.local_model().is_none()) {
             return;
         }
         tracing::info!(gaps = self.gaps.len(), "repairing the meeting from its saved audio");
@@ -2324,17 +2440,30 @@ impl Worker {
         let mut found = false;
         for source in [Source::Mic, Source::System] {
             let (levels, end) = self.track_levels(source);
-            let missing = within_track(sweep_missing(
-                &levels,
-                &heard[source_index(source)],
-                if source == Source::Mic { &heard[1] } else { &[] },
-                &self
-                    .gaps
-                    .iter()
-                    .filter(|g| g.source == source)
-                    .map(|g| (timeline::samples_to_ms(g.start_sample), timeline::samples_to_ms(g.end_sample)))
-                    .collect::<Vec<_>>(),
-            ), end);
+            let missing = within_track(
+                sweep_missing(
+                    &levels,
+                    &heard[source_index(source)],
+                    if source == Source::Mic {
+                        &heard[1]
+                    } else {
+                        &[]
+                    },
+                    &self
+                        .gaps
+                        .iter()
+                        .chain(&self.config.excluded)
+                        .filter(|g| g.source == source)
+                        .map(|g| {
+                            (
+                                timeline::samples_to_ms(g.start_sample),
+                                timeline::samples_to_ms(g.end_sample),
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                end,
+            );
             tracing::info!(
                 ?source,
                 frames = levels.len(),
@@ -2345,7 +2474,7 @@ impl Worker {
             if !missing.is_empty() {
                 found = true;
                 for chunk in missing.chunks(GAP_SEGMENTS_MAX) {
-                    self.open_gap(source, chunk.to_vec(), reason::SWEEP);
+                    self.open_gap(source, chunk.to_vec(), reason::SWEEP, None);
                 }
             }
         }
@@ -2384,7 +2513,7 @@ impl Worker {
                 }
             }
             if !missing.is_empty() {
-                self.open_gap(source, missing, reason::CLOUD);
+                self.open_gap(source, missing, reason::CLOUD, None);
             }
         }
     }
@@ -2392,14 +2521,14 @@ impl Worker {
     fn drain_batches_locally(&mut self) {
         for index in 0..2 {
             if let Some(clip) = self.batchers[index].take() {
-                self.finalize_locally(clip.jobs);
+                self.finalize_locally(clip.jobs, None);
             }
         }
     }
 }
 
 /// The parts of [start, end) the spans leave open.
-fn uncovered(start: u64, end: u64, spans: &[(u64, u64)]) -> Vec<(u64, u64)> {
+pub(super) fn uncovered(start: u64, end: u64, spans: &[(u64, u64)]) -> Vec<(u64, u64)> {
     let mut spans: Vec<(u64, u64)> = spans
         .iter()
         .filter(|(a, b)| *b > start && *a < end)

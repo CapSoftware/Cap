@@ -778,6 +778,7 @@ struct Finishing {
     /// them have no saved audio to fill them from.
     open_gaps: u32,
     unrepairable: u32,
+    disk_failed: bool,
     /// Finishing a meeting from an earlier run, not one just stopped.
     repair: bool,
     /// The transcript's size before the repair, to tell if it grew.
@@ -2195,11 +2196,25 @@ impl Meetings {
         result
     }
 
+    fn check_recording_target(&mut self, origin: &Origin) -> Result<(), MeetingError> {
+        if origin.resume_doc.as_deref().is_some_and(|id| {
+            self.is_finishing(id)
+                || self
+                    .library()
+                    .and_then(|library| library.load(id).ok())
+                    .is_some_and(|meta| persist::resume_pending(&meta))
+        }) {
+            return Err(MeetingError::NoAudioSource(STILL_STARTING.into()));
+        }
+        Ok(())
+    }
+
     fn start_internal(
         &mut self,
         origin: Origin,
         cx: &mut Context<Self>,
     ) -> Result<String, MeetingError> {
+        self.check_recording_target(&origin)?;
         if self.recording.is_some() {
             self.stop_recording(StopReason::Replaced, cx);
         }
@@ -4005,7 +4020,8 @@ impl Meetings {
             .cloned()
             .ok_or_else(|| MeetingError::Library("the library is unavailable".into()))?;
         if let Some(doc_id) = &origin.resume_doc {
-            self.opened_here.mark(doc_id);
+            self.check_recording_target(origin)?;
+            let mut opened = self.opened_here.lock();
             let lock = lock_meta();
             let mut meta = library.load(doc_id).map_err(|_| MeetingError::NotFound)?;
             if meta.is_trashed() {
@@ -4048,19 +4064,24 @@ impl Meetings {
                     meeting.language = Some(language.clone());
                 }
             }
-            let transcript = library
+            let path = library
                 .transcript_path(doc_id)
-                .ok()
-                .and_then(|p| Transcript::load_jsonl(&p).ok())
-                .map(|(t, _)| t)
-                .unwrap_or_default();
+                .map_err(|e| MeetingError::Library(e.to_string()))?;
+            let (transcript, _) =
+                Transcript::load_jsonl(&path).map_err(|e| MeetingError::Library(e.to_string()))?;
+            opened.insert(doc_id.clone());
+            drop(opened);
+            persist::seed_repair_tries(&mut meta, transcript.gaps());
             let meeting = meta.meeting.get_or_insert_with(MeetingDetails::default);
             let previous_ms = meeting
                 .duration_ms
-                .max(transcript.stats().last_speech_end_ms.unwrap_or(0));
-            let suffix = persist::resume_suffix(meeting);
-            meeting.ended_at = None;
-            meeting.stop_reason = None;
+                .max(transcript.stats().last_speech_end_ms.unwrap_or(0))
+                .max(persist::ledger_end_ms(transcript.gaps()));
+            let kept = library
+                .audio_dir(doc_id)
+                .map_err(|e| MeetingError::Library(e.to_string()))?;
+            let suffix = persist::resume_suffix(meeting, &[&kept, &persist::scratch_dir(doc_id)])
+                .map_err(|e| MeetingError::Library(e.to_string()))?;
             if meeting.started_at.is_none() {
                 meeting.started_at = Some(Utc::now());
             }
@@ -4176,7 +4197,7 @@ impl Meetings {
             ..LiveVoices::default()
         };
         let (engine_tx, engine_rx) = flume::unbounded::<EngineEvent>();
-        let engine = EngineHandle::spawn(EngineConfig {
+        let (engine, start_engine) = EngineHandle::prepare(EngineConfig {
             doc_id: doc_id.clone(),
             transcript_path,
             mode: mode.clone(),
@@ -4192,6 +4213,12 @@ impl Meetings {
             cloud_live,
             cloud_repair: cloud_repair.clone(),
             gaps: transcript.gaps().to_vec(),
+            excluded: transcript
+                .gaps()
+                .iter()
+                .filter(|g| persist::exhausted(&meta, g))
+                .cloned()
+                .collect(),
             runtime: gpui_tokio::Tokio::handle(cx),
             events: engine_tx,
         });
@@ -4312,6 +4339,7 @@ impl Meetings {
             .map(|i| i.describe())
             .unwrap_or_else(|| "no audio source is available".into());
         let waited = doc_id.clone();
+        let awaiting_open = first_open.is_some();
         let rest = move |this: &mut Self,
                          restore_mic: Option<(Option<String>, Option<String>)>,
                          cx: &mut Context<Self>| {
@@ -4367,13 +4395,26 @@ impl Meetings {
                     EngineMode::Unavailable(_) => "none".into(),
                 });
             }
-            if let Err(error) = library.save(&meta) {
-                tracing::warn!(%error, "could not save the meeting before recording");
-            }
+            let saved = persist::register_capture(&library, &mut meta);
             drop(lock);
+            if let Err(error) = saved {
+                drop(start_engine);
+                drop(capture);
+                drop(engine);
+                this.give_back_microphone(restore_mic, cx);
+                let error = MeetingError::Library(error.to_string());
+                if awaiting_open {
+                    this.refuse_late_start(Some(error), cx);
+                } else {
+                    this.fail_start(error, cx);
+                }
+                return;
+            }
             for part in persist::audio_parts(&library, &meta) {
                 let _ = engine.send(EngineCommand::AudioPart(part));
             }
+            let _ = start_engine.send(());
+            capture.start_registered_sources();
             let low_disk = health::free_bytes(&persist::documents_dir())
                 .is_some_and(|free| free < health::LOW_DISK_BYTES);
             if low_disk {
@@ -4577,6 +4618,7 @@ impl Meetings {
             .planner
             .set_recording(self.now_pair(), RecordingState::Idle);
         self.apply_prompt_actions(actions, cx);
+        self.next_repair(cx);
     }
 
     /// Moves a note a start created to the trash when that start did not go
@@ -4732,6 +4774,7 @@ impl Meetings {
                     "the meeting missed audio while it recorded"
                 );
             }
+            persist::mark_finishing(&mut meta);
             meta.updated_at = Utc::now();
             if let Err(error) = library.save(&meta) {
                 tracing::warn!(%error, "could not save the stopped meeting");
@@ -4756,6 +4799,7 @@ impl Meetings {
             voices,
             open_gaps: 0,
             unrepairable: 0,
+            disk_failed: false,
             repair: false,
             chars_before: 0,
         });
@@ -5137,17 +5181,28 @@ impl Meetings {
                 if let Some(finishing) = self.finishing.iter_mut().find(|f| f.doc_id == doc_id) {
                     finishing.open_gaps = status.gaps;
                     finishing.unrepairable = status.unrepairable;
+                    finishing.disk_failed = status.disk_failed;
                 }
                 if let Some(active) = self.active.as_mut().filter(|a| a.doc_id == doc_id) {
                     active.engine = status;
                     self.mark_active(cx);
                 }
             }
-            EngineEvent::Drained { doc_id } => self.on_drained(doc_id, cx),
+            EngineEvent::Drained {
+                doc_id,
+                wait,
+                attempts,
+            } => self.on_drained(doc_id, wait, attempts, cx),
         }
     }
 
-    fn on_drained(&mut self, doc_id: String, cx: &mut Context<Self>) {
+    fn on_drained(
+        &mut self,
+        doc_id: String,
+        wait: Option<engine::RepairWait>,
+        attempts: Vec<(String, bool)>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(index) = self.finishing.iter().position(|f| f.doc_id == doc_id) else {
             return;
         };
@@ -5176,7 +5231,6 @@ impl Meetings {
             meeting.set_speaker_count(speakers);
             // Audio still waiting for its words is tried again next launch;
             // gaps with no saved audio can't be, so they don't keep it waiting.
-            let open = finishing.open_gaps > finishing.unrepairable;
             if finishing.unrepairable > 0 {
                 tracing::warn!(doc_id, gaps = finishing.unrepairable, "meeting words missing with no saved audio to repair them");
             }
@@ -5187,7 +5241,7 @@ impl Meetings {
                 tracing::info!(doc_id, added = chars - finishing.chars_before, "a repair added words after the notes were written");
                 persist::set_flag(&mut meta, persist::NOTES_STALE_KEY, true);
             }
-            match persist::after_repair(&mut meta, open) {
+            match persist::after_drain(&mut meta, &attempts, finishing.disk_failed, wait) {
                 (true, _) => {
                     tracing::warn!(doc_id, gaps = finishing.open_gaps, "meeting audio left to repair at the next launch");
                 }
@@ -5199,7 +5253,8 @@ impl Meetings {
                 ),
                 (false, false) => {}
             }
-            if let Err(error) = library.save(&meta) {
+            let saved = library.save(&meta);
+            if let Err(error) = &saved {
                 tracing::warn!(%error, "could not save the meeting transcript size");
             }
             drop(lock);
@@ -5208,9 +5263,13 @@ impl Meetings {
             // through resumes into it even if nobody had spoken yet.
             let resumable = self.session.last_stop_reason() == Some(StopReason::Sleep)
                 && self.session.resume_may_follow();
-            if resumable && !again && false_start(&library, &meta, chars) {
+            let empty = saved.is_ok()
+                && !again
+                && !finishing.disk_failed
+                && false_start(&library, &meta, chars);
+            if resumable && empty {
                 self.sleep_kept = Some(doc_id.clone());
-            } else if !again && false_start(&library, &meta, chars) {
+            } else if empty {
                 // A false start: nothing heard, nothing typed. Trash keeps it
                 // restorable while home stays clean.
                 heard_nothing = true;
@@ -5273,12 +5332,20 @@ impl Meetings {
         let Ok(path) = library.transcript_path(doc_id) else {
             return false;
         };
-        let transcript = Transcript::load_jsonl(&path).map(|(t, _)| t).unwrap_or_default();
+        if !persist::ready_to_repair(&meta) {
+            return false;
+        }
+        let Ok((transcript, _)) = Transcript::load_jsonl(&path) else {
+            return false;
+        };
         let language = meta
             .meeting
             .as_ref()
             .and_then(|m| m.language.clone())
             .unwrap_or_else(|| language_code(&self.settings.transcription.language));
+        if !persist::migrate_repair_tries(&library, &meta, transcript.gaps()) {
+            return false;
+        }
         let local = self.resolve_local_model(&language);
         let auth = crate::store::auth_snapshot();
         let cloud_repair = meta.meeting.as_ref().and_then(|meeting| {
@@ -5291,8 +5358,20 @@ impl Meetings {
         let cloud = !parts.is_empty()
             && cloud_repair.is_some()
             && self.capabilities().is_none_or(|c| c.transcription);
-        let (mode, fallback) = match (cloud, local) {
+        let (mode, fallback) = match (cloud && !persist::waiting_for_reset(&meta), local) {
             (true, local) => (EngineMode::Cloud { language }, local),
+            (false, None)
+                if persist::only_exhausted_gaps(
+                    &meta,
+                    transcript.gaps(),
+                    &persist::audio_parts(&library, &meta),
+                ) =>
+            {
+                (
+                    EngineMode::Unavailable("no attempts remaining".into()),
+                    None,
+                )
+            }
             (false, Some(local)) => (EngineMode::Local(local), None),
             (false, None) if repairable.is_empty() => {
                 (EngineMode::Unavailable("nothing to repair".into()), None)
@@ -5324,6 +5403,7 @@ impl Meetings {
             cloud_live: None,
             cloud_repair,
             gaps: repairable,
+            excluded: persist::excluded_from_repair(&meta, transcript.gaps(), &parts),
             runtime: gpui_tokio::Tokio::handle(cx),
             events: engine_tx,
         });
@@ -5347,6 +5427,7 @@ impl Meetings {
             voices: LiveVoices::default(),
             open_gaps,
             unrepairable: 0,
+            disk_failed: false,
             repair: true,
             chars_before,
         });
@@ -5407,6 +5488,7 @@ impl Meetings {
             return;
         };
         if persist::flag(&meta, persist::REPAIR_KEY)
+            || meta.meeting.as_ref().is_some_and(|m| m.ended_at.is_none())
             || !persist::settle_audio_in(&library, &persist::scratch_root(), &mut meta, keep)
         {
             return;
@@ -5421,7 +5503,10 @@ impl Meetings {
 
     /// One repair at a time, and none while a meeting records.
     fn next_repair(&mut self, cx: &mut Context<Self>) {
-        if self.recording.is_some() || self.finishing.iter().any(|f| f.repair) {
+        if self.recording.is_some()
+            || self.starting_doc.is_some()
+            || self.finishing.iter().any(|f| f.repair)
+        {
             return;
         }
         while let Some(doc_id) = self.repair_queue.pop_front() {
@@ -6480,12 +6565,17 @@ impl Meetings {
                 && let (_lock, Ok(mut meta)) = (lock_meta(), library.load(&finishing.doc_id))
             {
                 // Whatever the drain did not reach is finished next launch.
+                let finished = finished && !persist::scan_pending(&meta);
                 let open = !finished
-                    || !persist::repairable(transcript.gaps(), &persist::audio_parts(library, &meta))
-                        .is_empty();
+                    || !persist::repairable(
+                        &persist::pending_gaps(&meta, transcript.gaps()),
+                        &persist::audio_parts(library, &meta),
+                    )
+                    .is_empty();
                 if open {
                     tracing::warn!(doc_id = finishing.doc_id, finished, "quitting before a meeting's transcript was finished");
                 }
+                persist::set_flag(&mut meta, persist::FINISH_KEY, !finished);
                 persist::set_flag(&mut meta, persist::REPAIR_KEY, open);
                 if !open {
                     drained.push(finishing.doc_id.clone());
