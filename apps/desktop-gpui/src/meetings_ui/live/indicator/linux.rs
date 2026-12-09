@@ -20,12 +20,9 @@ use super::native;
 /// When focus moves between two of Cap's windows, one loses it a moment
 /// before the other gains it: look once it has landed.
 const FOCUS_SETTLES: Duration = Duration::from_millis(60);
-/// One step of a glide.
 const FRAME: Duration = Duration::from_millis(16);
-/// The settle after a drop, as on macOS.
 const SETTLE: Duration = Duration::from_millis(240);
 
-/// How the indicator's window lives here.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Place {
     /// GNOME: a normal window the desktop places, moves and stacks.
@@ -50,7 +47,6 @@ pub(super) struct State {
     watchers: Vec<(WindowId, Entity<Watcher>)>,
     check: Option<Task<()>>,
     tour: bool,
-    /// Hidden while one of Cap's own windows is active, as on macOS.
     hidden: bool,
     /// The fade under way: when it started, from and to which opacity.
     fade: Option<(Instant, f32, f32, Duration)>,
@@ -86,9 +82,8 @@ pub(super) fn hides_for<W: PartialEq>(active: Option<W>, own: W, tour: bool) -> 
     !tour && active.is_some_and(|active| active != own)
 }
 
-/// Where the indicator goes while it is dragged: it follows the pointer from
-/// where it was grabbed, and a wide one narrows to the pill under the pointer,
-/// as the macOS panel does.
+/// A wide indicator narrows to the pill under the pointer on the first move,
+/// as the macOS panel does, and later moves follow from that pill.
 pub(super) fn dragged_frame(start: Rect, from: (f64, f64), to: (f64, f64), expanded: bool) -> Rect {
     let mut frame = start.offset(to.0 - from.0, to.1 - from.1);
     if expanded {
@@ -96,6 +91,18 @@ pub(super) fn dragged_frame(start: Rect, from: (f64, f64), to: (f64, f64), expan
         frame.x = to.0 - frame.w / 2.;
     }
     frame
+}
+
+/// One drag move: where the indicator goes, and the grab later moves start
+/// from (the narrowed pill once a wide one narrowed).
+pub(super) fn drag_step(
+    grab: (Rect, (f64, f64)),
+    to: (f64, f64),
+    expanded: bool,
+) -> (Rect, (Rect, (f64, f64))) {
+    let target = dragged_frame(grab.0, grab.1, to, expanded);
+    let grab = if expanded { (target, to) } else { grab };
+    (target, grab)
 }
 
 /// The display a layer-shell indicator was dropped on, when that is not the
@@ -118,7 +125,6 @@ pub(super) fn other_display(
         .cloned()
 }
 
-/// A frame part way through a glide, eased out.
 pub(super) fn glide_at(from: Rect, to: Rect, t: f64) -> Rect {
     let t = t.clamp(0., 1.);
     let eased = 1. - (1. - t).powi(3);
@@ -131,7 +137,6 @@ pub(super) fn glide_at(from: Rect, to: Rect, t: f64) -> Rect {
     )
 }
 
-/// The opacity a fade has reached.
 pub(super) fn fade_at(fade: Option<(Instant, f32, f32, Duration)>, now: Instant) -> (f32, bool) {
     let Some((start, from, to, duration)) = fade else {
         return (1., false);
@@ -206,8 +211,6 @@ pub(super) fn open_layer(
     .map(|handle| (handle, (screen.frame.x, screen.frame.y)))
 }
 
-/// After the window opened: how it lives, where it is, and the watch that
-/// hides it while Cap is in front.
 pub(super) fn opened(
     handle: WindowHandle<Indicator>,
     layer: Option<(f64, f64)>,
@@ -286,7 +289,6 @@ fn watch_windows(handle: WindowHandle<Indicator>, cx: &mut App) {
     focus_moved(handle, cx);
 }
 
-/// A Cap window gained or lost focus: once focus has landed, hide or show.
 fn focus_moved(handle: WindowHandle<Indicator>, cx: &mut App) {
     let check = cx.spawn(async move |cx| {
         cx.background_executor().timer(FOCUS_SETTLES).await;
@@ -339,7 +341,7 @@ impl Indicator {
         if !self.moves_itself() {
             return false;
         }
-        if self.button_pressed || self.linux.hidden {
+        if std::mem::take(&mut self.button_pressed) || self.linux.hidden {
             return true;
         }
         let Some(cursor) = self.global_pointer(position) else {
@@ -378,7 +380,9 @@ impl Indicator {
         }
         let first = !drag.moved;
         drag.moved = true;
-        let target = dragged_frame(drag.frame, drag.cursor, cursor, expanded);
+        let (target, (frame, from)) = drag_step((drag.frame, drag.cursor), cursor, expanded);
+        drag.frame = frame;
+        drag.cursor = from;
         if expanded && first {
             self.expanded = false;
             self.collapse = None;
@@ -388,7 +392,6 @@ impl Indicator {
         true
     }
 
-    /// A drop: settle against an edge as on macOS, and remember it.
     pub(super) fn linux_snap(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.moves_itself() {
             return false;
@@ -429,6 +432,7 @@ impl Indicator {
         let dock = model::snap(screen.visible, frame);
         tracing::info!(display = %screen.id, "meeting indicator moves to another display");
         self.drag = None;
+        let own = self.linux.handle.map(|handle| handle.window_id());
         let display = screen.id.clone();
         cx.spawn(async move |_, cx| {
             let write = cx.background_executor().spawn(async move {
@@ -448,6 +452,15 @@ impl Indicator {
             });
             write.await;
             cx.update(|cx| {
+                // The meeting may have stopped, or the indicator been turned
+                // off, while the spot was written.
+                let current = cx
+                    .try_global::<super::IndicatorSlot>()
+                    .and_then(|slot| slot.handle)
+                    .map(|handle| handle.window_id());
+                if current.is_none() || current != own || !super::wanted(cx) {
+                    return;
+                }
                 super::close(cx);
                 super::open_window(cx);
             });
@@ -484,7 +497,6 @@ impl Indicator {
         }));
     }
 
-    /// A banner widens it, toward the free side of the screen.
     pub(super) fn linux_fit_width(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let want = self.width();
         let frame = self.linux.frame;
@@ -733,6 +745,22 @@ mod tests {
             other_display(Place::Window, Some("A"), over_b, &screens),
             None
         );
+    }
+
+    #[test]
+    fn a_wide_indicator_stays_narrow_for_the_rest_of_the_drag() {
+        let wide = Rect::new(
+            820.,
+            500.,
+            model::INDICATOR_EXPANDED_WIDTH,
+            model::INDICATOR_HEIGHT,
+        );
+        let (first, grab) = drag_step((wide, (1000., 524.)), (700., 524.), true);
+        assert_eq!(first.w, model::INDICATOR_WIDTH);
+        assert_eq!(first.x, 700. - model::INDICATOR_WIDTH / 2.);
+        let (second, _) = drag_step(grab, (800., 524.), false);
+        assert_eq!(second.w, model::INDICATOR_WIDTH, "it widened again");
+        assert_eq!(second.x, first.x + 100., "it jumped under the pointer");
     }
 
     #[test]
