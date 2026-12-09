@@ -209,14 +209,14 @@ fn low_storage_error_code() -> Option<&'static str> {
     })
 }
 
+/// A Studio recording whose capture failed part way is marked Failed with its
+/// media kept. The desktop editor salvages such a project when the user opens
+/// it; the CLI has no editor, so the recording that just failed and an explicit
+/// export run the same salvage. Recordings still saving in this process are
+/// skipped by `inspect_recording`. Only picture the recording kept is
+/// recovered: the CLI must not write a stand-in picture and report the
+/// recording saved, so one that kept nothing but sound stays as it failed.
 pub(crate) fn salvage_failed_studio(project_path: &Path) -> Result<bool, String> {
-    salvage_failed_studio_with(project_path, |_| Ok(()))
-}
-
-pub(crate) fn salvage_failed_studio_with(
-    project_path: &Path,
-    before_salvage: impl FnOnce(&cap_recording::recovery::IncompleteRecording) -> Result<(), String>,
-) -> Result<bool, String> {
     let Ok(meta) = RecordingMeta::load_for_project(project_path) else {
         return Ok(false);
     };
@@ -244,7 +244,6 @@ pub(crate) fn salvage_failed_studio_with(
             project_path.display()
         ));
     }
-    before_salvage(&incomplete)?;
     RecoveryManager::salvage_recorded_picture(&incomplete)
         .map(|_| true)
         .map_err(|error| {
