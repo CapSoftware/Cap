@@ -285,6 +285,7 @@ fn doctor_json_is_parseable() {
     let output = run(&["doctor", "--format", "json"]);
     // doctor may report failing checks; it should still emit valid JSON and exit 0.
     let json = parse_json(&output);
+    assert_eq!(json["schemaVersion"], 3);
     assert_eq!(json["version"]["name"], "cap");
     assert!(json["checks"].is_array());
     assert!(json["ok"].is_boolean());
@@ -1555,8 +1556,50 @@ fn doctor_check_ids_are_the_pinned_vocabulary() {
         ]
     );
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        ids,
+        [
+            "ffmpeg",
+            "screenRecordingPermission",
+            "screenCastPortal",
+            "screenshotPortal",
+            "globalShortcutsPortal",
+            "remoteDesktopPortal",
+            "cliInstall"
+        ]
+    );
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     assert_eq!(ids, ["ffmpeg", "screenRecordingPermission", "cliInstall"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn doctor_reports_each_linux_portal() {
+    let output = run(&["doctor", "--json"]);
+    let json = parse_json(&output);
+    assert_eq!(json["schemaVersion"], 3);
+    let portals = &json["portals"];
+    assert!(
+        ["wayland", "x11", "unknown"].contains(&portals["session"].as_str().unwrap()),
+        "{portals}"
+    );
+    let names: Vec<&str> = portals["portals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "ScreenCast",
+            "Screenshot",
+            "GlobalShortcuts",
+            "RemoteDesktop"
+        ]
+    );
 }
 
 #[test]
