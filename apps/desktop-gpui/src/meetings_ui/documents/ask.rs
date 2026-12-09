@@ -148,6 +148,10 @@ fn animates(thread: &[Exchange], still: bool) -> bool {
     !still && thread.last().is_some_and(Exchange::thinking)
 }
 
+fn stays_still(reduced_motion: bool, specs: Option<&gpui::GpuSpecs>) -> bool {
+    reduced_motion || specs.is_some_and(crate::onboarding_window::draws_on_cpu)
+}
+
 const COPIED_FOR: Duration = Duration::from_millis(1600);
 const DRAG_SLOP: f32 = 3.;
 
@@ -213,6 +217,7 @@ pub struct AskPanel {
     layouts: RefCell<HashMap<usize, Vec<TextLayout>>>,
     hover_stamp: bool,
     copied: Option<usize>,
+    software_render: Option<bool>,
     _copied_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -293,6 +298,7 @@ impl AskPanel {
             layouts: RefCell::new(HashMap::new()),
             hover_stamp: false,
             copied: None,
+            software_render: None,
             _copied_task: None,
             _subscriptions: subscriptions,
         }
@@ -1207,10 +1213,10 @@ impl AskPanel {
         &self,
         i: usize,
         exchange: &Exchange,
+        still: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = self.palette;
-        let still = motion_reduced(cx);
         match (&exchange.error, exchange.answer.is_empty()) {
             _ if exchange.locked.is_some() => self.render_locked(i, exchange, cx),
             (Some(error), _) => div()
@@ -1278,7 +1284,7 @@ impl AskPanel {
 
     /// Ask as a side sheet: the latest live line on top, the conversation
     /// with room to read, and the field at the bottom.
-    fn render_sheet(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_sheet(&mut self, theme: &Theme, still: bool, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
         let busy = self.task.is_some();
         let exchanges: Vec<AnyElement> = self
@@ -1301,7 +1307,7 @@ impl AskPanel {
                                 .child(exchange.question.clone()),
                         ),
                     )
-                    .child(self.render_exchange_answer(i, exchange, cx))
+                    .child(self.render_exchange_answer(i, exchange, still, cx))
                     .into_any_element()
             })
             .collect();
@@ -1485,12 +1491,15 @@ impl Render for AskPanel {
         } else {
             Appearance::Light
         });
-        let still = motion_reduced(cx);
+        let software = *self
+            .software_render
+            .get_or_insert_with(|| stays_still(false, window.gpu_specs().as_ref()));
+        let still = motion_reduced(cx) || software;
         if animates(&self.thread, still) {
             window.request_animation_frame();
         }
         if self.sheet {
-            return self.render_sheet(&theme, cx);
+            return self.render_sheet(&theme, still, cx);
         }
         let busy = self.task.is_some();
         let show_suggestions =
@@ -1498,7 +1507,7 @@ impl Render for AskPanel {
         let chip = self.chip.filter(|_| self.thread.is_empty() && !busy);
         let thread = (!self.thread.is_empty()).then(|| {
             let exchanges = self.thread.iter().enumerate().map(|(i, exchange)| {
-                let answer = self.render_exchange_answer(i, exchange, cx);
+                let answer = self.render_exchange_answer(i, exchange, still, cx);
                 div()
                     .flex()
                     .flex_col()

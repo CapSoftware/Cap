@@ -372,6 +372,22 @@ fn frames_run_only_while_a_question_thinks() {
     );
 }
 
+#[test]
+fn software_renderers_keep_thinking_still() {
+    use super::stays_still;
+    let specs = |software: bool, name: &str| gpui::GpuSpecs {
+        is_software_emulated: software,
+        device_name: name.into(),
+        driver_name: String::new(),
+        driver_info: String::new(),
+    };
+    assert!(!stays_still(false, None));
+    assert!(stays_still(true, None));
+    assert!(stays_still(false, Some(&specs(true, "llvmpipe (LLVM 20.1.2, 256 bits)"))));
+    assert!(stays_still(false, Some(&specs(false, "Microsoft Basic Render Driver"))));
+    assert!(!stays_still(false, Some(&specs(false, "Apple M3 Max"))));
+}
+
 #[gpui::test]
 fn thinking_asks_for_frames_until_words_arrive_or_ask_closes(cx: &mut TestAppContext) {
     fn frames(cx: &mut VisualTestContext) -> usize {
