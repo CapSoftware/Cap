@@ -581,6 +581,10 @@ pub struct CardView {
     retired: bool,
     /// Keyed by card width, plan and language.
     strip_words: Option<((u32, bool, u8), bool)>,
+    /// Takes the card keys once a click gives the window the keyboard (see
+    /// `super::wayland_keys`).
+    #[cfg(target_os = "linux")]
+    focus: gpui::FocusHandle,
     _observe: Subscription,
 }
 
@@ -593,6 +597,12 @@ impl CardView {
                 cx.notify();
             }
         });
+        #[cfg(target_os = "linux")]
+        let focus = cx.focus_handle();
+        #[cfg(target_os = "linux")]
+        if super::wayland_keys::active() {
+            window.focus(&focus, cx);
+        }
         Self {
             model,
             theme,
@@ -603,6 +613,8 @@ impl CardView {
             ticker: None,
             retired: false,
             strip_words: None,
+            #[cfg(target_os = "linux")]
+            focus,
             _observe: observe,
         }
     }
@@ -2011,7 +2023,7 @@ impl Render for CardView {
             settings::Side::Left => (layout::EDGE, layout::PADDING),
             settings::Side::Right => (layout::PADDING, layout::EDGE),
         };
-        div()
+        let root = div()
             .id("screenshot-card-stack")
             .size_full()
             // A press anywhere on the stack is a click outside the preview.
@@ -2070,8 +2082,16 @@ impl Render for CardView {
                         .h(size.height)
                         .child(self.render_tab(cx)),
                 )
-            })
-            .into_any_element()
+            });
+        #[cfg(target_os = "linux")]
+        let root = root.when(super::wayland_keys::active(), |root| {
+            root.track_focus(&self.focus)
+                .on_key_down(cx.listener(|this, event, window, cx| {
+                    let model = this.model.clone();
+                    super::wayland_keys::key_down(this, model, event, window, cx);
+                }))
+        });
+        root.into_any_element()
     }
 }
 

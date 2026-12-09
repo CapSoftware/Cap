@@ -61,6 +61,10 @@ pub struct PreviewView {
     ticker: Option<gpui::Task<()>>,
     /// Drawn empty for a Wayland screenshot, before the window closes.
     pub empty: bool,
+    /// On Wayland the desktop may give this window the keyboard, and the
+    /// held Esc and Space never reach Cap there; then they arrive here.
+    #[cfg(target_os = "linux")]
+    keys: Option<gpui::FocusHandle>,
 }
 
 impl PreviewView {
@@ -80,6 +84,7 @@ impl PreviewView {
 }
 
 impl Render for PreviewView {
+    #[cfg_attr(not(target_os = "linux"), allow(clippy::let_and_return))]
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.empty {
             return div().id("screenshot-card-preview").size_full();
@@ -133,7 +138,7 @@ impl Render for PreviewView {
             Side::Left => panel.left(px(ARROW)),
             Side::Right => panel.left_0(),
         };
-        div()
+        let root = div()
             .id("screenshot-card-preview")
             .size_full()
             .relative()
@@ -141,7 +146,26 @@ impl Render for PreviewView {
             .opacity(level)
             .child(panel)
             .child(arrow)
-            .on_click(cx.listener(|this, _, _, cx| (this.on_close)(cx)))
+            .on_click(cx.listener(|this, _, _, cx| (this.on_close)(cx)));
+        #[cfg(target_os = "linux")]
+        if let Some(focus) = &self.keys {
+            return root.track_focus(focus).on_key_down(cx.listener(
+                |this, event: &gpui::KeyDownEvent, _, cx| {
+                    if !super::wayland_keys::closes_preview(&event.keystroke) {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    // Recent sits above the preview, so it takes Esc first.
+                    if event.is_held
+                        || (event.keystroke.key == "escape" && crate::capture_history::escape(cx))
+                    {
+                        return;
+                    }
+                    (this.on_close)(cx);
+                },
+            ));
+        }
+        root
     }
 }
 
@@ -172,6 +196,8 @@ pub fn open(
                 ..Default::default()
             },
             |_, cx| {
+                #[cfg(target_os = "linux")]
+                let keys = super::wayland_keys::active().then(|| cx.focus_handle());
                 cx.new(|_| PreviewView {
                     image,
                     side,
@@ -181,11 +207,21 @@ pub fn open(
                     closing: None,
                     ticker: None,
                     empty: false,
+                    #[cfg(target_os = "linux")]
+                    keys,
                 })
             },
         )
         .map_err(|error| tracing::error!("screenshot preview failed to open: {error:#}"))
         .ok()?;
+    #[cfg(target_os = "linux")]
+    handle
+        .update(cx, |view, window, cx| {
+            if let Some(focus) = &view.keys {
+                window.focus(focus, cx);
+            }
+        })
+        .ok();
     let native = handle
         .update(cx, |_, window, _| {
             platform::apply_panel_behavior(
@@ -285,5 +321,42 @@ mod tests {
             size: size(px(210.), px(40.)),
         };
         assert_eq!(bounds_for(high, Side::Left, work_area()).origin.y, px(25.));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod wayland_key_tests {
+    use super::*;
+    use std::{cell::Cell, rc::Rc};
+
+    fn closes_after(keys: &str, cx: &mut gpui::TestAppContext) -> u32 {
+        let closed = Rc::new(Cell::new(0));
+        let count = closed.clone();
+        let (_view, cx) = cx.add_window_view(move |window, cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            PreviewView {
+                image: PathBuf::from("preview.png"),
+                side: Side::Left,
+                arrow_y: 0.,
+                on_close: Box::new(move |_| count.set(count.get() + 1)),
+                shown_at: Instant::now(),
+                closing: None,
+                ticker: None,
+                empty: false,
+                keys: Some(focus),
+            }
+        });
+        cx.simulate_keystrokes(keys);
+        closed.get()
+    }
+
+    #[gpui::test]
+    fn space_or_esc_closes_a_preview_that_has_the_keyboard(cx: &mut gpui::TestAppContext) {
+        assert_eq!(closes_after("space", cx), 1);
+        assert_eq!(closes_after("escape", cx), 1);
+        for keys in ["ctrl-c", "shift-space", "ctrl-escape", "a", "enter"] {
+            assert_eq!(closes_after(keys, cx), 0, "{keys}");
+        }
     }
 }
