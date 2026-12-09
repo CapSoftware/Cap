@@ -1283,14 +1283,7 @@ const appendMemoryBackupChunk = (recording: ActiveRecording, chunk: Blob) => {
 	}
 };
 
-// The complete recording: the spool when it stayed healthy, otherwise the
-// spooled prefix plus the in-memory continuation. Null once the capped
-// memory backup has overflowed — a truncated local copy must not masquerade
-// as the complete recording.
-const recoverRecordingBlob = async (recording: ActiveRecording) => {
-	if (!recording.spoolFailed) {
-		return recording.spool.recoverBlob();
-	}
+const recoverFailedSpool = async (recording: ActiveRecording) => {
 	if (recording.memoryBackup.overflowed) return null;
 	const spooledBlob = await recording.spool.recoverBlob().catch(() => null);
 	const parts = spooledBlob
@@ -1314,7 +1307,7 @@ const rememberFailedRecording = async (
 		// reading it would upload a truncated file. Persist the full recording
 		// into a fresh spool once, and if that also fails (quota), drop the
 		// partial spool so the entry is never offered as retryable.
-		const fullBlob = await recoverRecordingBlob(recording).catch(() => null);
+		const fullBlob = await recoverFailedSpool(recording).catch(() => null);
 		const replacement =
 			fullBlob && fullBlob.size >= recording.recordedBytes
 				? await RecordingSpool.create({
@@ -1367,22 +1360,25 @@ const finalizeRecording = async (recording: ActiveRecording) => {
 		await recording.stopPromise;
 		await cleanupActiveRecording(recording);
 		await recording.chunkChain;
-		// finalBlob is null when the capped memory backup overflowed. The
-		// streamed parts still carry every byte; the uploader just falls back
-		// to its recorded-bytes counter instead of the local blob's size.
-		const finalBlob = await recoverRecordingBlob(recording);
-		if ((!finalBlob || finalBlob.size === 0) && recording.recordedBytes === 0) {
+		if (recording.recordedBytes === 0) {
 			throw new Error("No recording data was captured");
 		}
+		// Each live chunk carries the cumulative byte count. The uploader
+		// checks it against the parts without rereading the entire spool.
 		await recording.uploader.finalize({
-			finalBlob: finalBlob && finalBlob.size > 0 ? finalBlob : null,
 			durationSeconds: Math.max(1, Math.round(recording.durationMs / 1000)),
 			width: recording.width,
 			height: recording.height,
 			fps: recording.fps,
 			subpath: recording.subpath,
 		});
-		await recording.spool.dispose();
+		await recording.spool
+			.dispose()
+			.catch(() =>
+				deleteRecoveredRecordingSpool(recording.spool.sessionId).catch(
+					() => undefined,
+				),
+			);
 		await removeFailedRecording(recording.spool.sessionId).catch(
 			() => undefined,
 		);
