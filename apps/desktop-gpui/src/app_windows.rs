@@ -1003,7 +1003,12 @@ pub(crate) fn show_main_window_after_capture_pause(cx: &mut App) {
             let windows = cx.global::<AppWindows>();
             windows.main_hidden_for_picker || !windows.overlays.is_empty()
         };
-        if picker_open {
+        if let Some(handle) = committed_area_overlay(cx)
+            && preparing_recording(cx)
+        {
+            platform::unregister_escape_hotkey();
+            make_recording_area_passive(handle, cx);
+        } else if picker_open {
             restore_arranged_windows(cx);
             close_target_overlays(cx);
         }
@@ -2397,6 +2402,9 @@ fn restore_arranged_windows(cx: &mut App) {
 pub(crate) fn restore_arranged_windows_if_idle(cx: &mut App) {
     if RecordingSession::global(cx).read(cx).phase == Phase::Idle {
         restore_arranged_windows(cx);
+        if committed_area_overlay(cx).is_some() && !preparing_recording(cx) {
+            close_target_overlays(cx);
+        }
     }
 }
 
@@ -2636,36 +2644,48 @@ fn retain_recording_area(
     Some(handle)
 }
 
+fn committed_area_overlay(cx: &App) -> Option<WindowHandle<OverlayWindow>> {
+    let [(_, handle)] = cx.global::<AppWindows>().overlays.as_slice() else {
+        return None;
+    };
+    handle.read(cx).ok()?.is_recording_area().then_some(*handle)
+}
+
+fn preparing_recording(cx: &App) -> bool {
+    cx.global::<AppWindows>()
+        .main
+        .read(cx)
+        .is_ok_and(MainWindow::is_preparing_recording)
+}
+
+fn recording_outline_level(phase: Phase, preparing: impl FnOnce() -> bool) -> Option<isize> {
+    if phase == Phase::Idle {
+        return preparing().then_some(0);
+    }
+    Some(platform::recording_area_level())
+}
+
 fn make_recording_area_passive(handle: WindowHandle<OverlayWindow>, cx: &mut App) {
     cx.spawn(async move |cx| {
-        let native = cx.update(|cx| {
-            if RecordingSession::global(cx).read(cx).phase == Phase::Idle
-                || !cx
-                    .global::<AppWindows>()
-                    .overlays
-                    .iter()
-                    .any(|(_, current)| *current == handle)
-            {
+        let outline = cx.update(|cx| {
+            let phase = RecordingSession::global(cx).read(cx).phase;
+            let level = recording_outline_level(phase, || preparing_recording(cx))?;
+            if committed_area_overlay(cx) != Some(handle) {
                 return None;
             }
-            Some(
-                handle
-                    .update(cx, |view, window, _| {
-                        view.is_recording_area()
-                            .then(|| platform::native_window(window))
-                            .flatten()
-                    })
-                    .ok()
-                    .flatten(),
-            )
+            let native = handle
+                .update(cx, |_, window, _| platform::native_window(window))
+                .ok()
+                .flatten();
+            Some((native, level))
         });
-        let Some(native) = native else {
+        let Some((native, level)) = outline else {
             return;
         };
         let passive = native.is_some_and(|native| {
             let passive = platform::set_window_click_through(&native, true);
             if passive {
-                platform::set_panel_level(&native, platform::recording_area_level());
+                platform::set_panel_level(&native, level);
             }
             passive
         });
@@ -8633,6 +8653,18 @@ mod tests {
                 scap_targets::bounds::LogicalPosition::new(x, y),
                 scap_targets::bounds::LogicalSize::new(width, height),
             ),
+        }
+    }
+
+    #[test]
+    fn committed_area_sits_below_start_prompts_until_recording_or_cancel() {
+        assert_eq!(recording_outline_level(Phase::Idle, || true), Some(0));
+        assert_eq!(recording_outline_level(Phase::Idle, || false), None);
+        for phase in [Phase::Starting, Phase::Recording { paused: false }] {
+            assert_eq!(
+                recording_outline_level(phase, || unreachable!()),
+                Some(platform::recording_area_level())
+            );
         }
     }
 

@@ -80,7 +80,12 @@ impl StartConfig {
         let settings = crate::store::GeneralSettings::load();
         let maximum =
             settings.instant_resolution_limit(crate::store::auth_snapshot().is_upgraded());
-        (!settings.instant_mode_auto_resolution && lower < maximum).then_some((maximum, lower))
+        if settings.instant_mode_auto_resolution || lower >= maximum {
+            return None;
+        }
+        let size = self.target.physical_size()?;
+        let input = (size.width() as u32, size.height() as u32);
+        instant_recording::reduces_screen_output(input, maximum, lower).then_some((maximum, lower))
     }
 
     fn instant_resolution(&self, settings: &crate::store::GeneralSettings) -> u32 {
@@ -1665,6 +1670,9 @@ impl ActiveRecording {
             }
             Handle::Instant(handle) => {
                 let result = async {
+                    let upload_speed = instant_upload
+                        .as_ref()
+                        .and_then(|upload| upload.upload_speed_at_stop());
                     #[cfg(target_os = "linux")]
                     let stopped = {
                         let (joined, result) = joined_instant_result(handle.lifecycle(), handle.stop()).await;
@@ -1740,8 +1748,11 @@ impl ActiveRecording {
                     .await
                     .context("instant thumbnail task")?;
 
-                    if !preserve_local {
-                        upload.remember_upload_speed(completed.output_size);
+                    if !preserve_local
+                        && let Some(size) = completed.screen_output_size
+                        && let Some(reading) = upload_speed
+                    {
+                        upload.remember_upload_speed(size, reading);
                     }
                     Ok(completed.project_path)
                 }
@@ -4553,7 +4564,7 @@ mod tests {
                     if finalized {
                         let completed = instant_recording::CompletedRecording {
                             project_path: stopped_dir,
-                            output_size: (1920, 1080),
+                            screen_output_size: None,
                             display_source: ScreenCaptureTarget::CameraOnly,
                             meta: cap_project::InstantRecordingMeta::Complete {
                                 fps: 30,

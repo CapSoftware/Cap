@@ -482,14 +482,22 @@ fn start_instant_upload_with_ownership(
 }
 
 impl InstantUpload {
-    pub(crate) fn remember_upload_speed(&self, output_size: (u32, u32)) {
+    pub(crate) fn upload_speed_at_stop(&self) -> Option<bandwidth::Reading> {
+        self.bridge.as_ref()?.monitor.as_ref()?.reading()
+    }
+
+    pub(crate) fn remember_upload_speed(
+        &self,
+        output_size: (u32, u32),
+        reading: bandwidth::Reading,
+    ) {
         if !self.cancel.load(Ordering::Acquire)
             && let Some(monitor) = self
                 .bridge
                 .as_ref()
                 .and_then(|bridge| bridge.monitor.as_ref())
         {
-            monitor.remember(output_size);
+            monitor.remember(output_size, reading);
         }
     }
 
@@ -562,7 +570,7 @@ impl InstantUpload {
     fn screenshot_upload(
         &self,
         project_path: &Path,
-    ) -> impl Future<Output = Result<(), String>> + Send + use<> {
+    ) -> impl Future<Output = Result<ThumbnailUpload, String>> + Send + use<> {
         let video_id = self.video.id.clone();
         let path = project_path.join("screenshots/display.jpg");
         let cancel = self.cancel.clone();
@@ -584,8 +592,19 @@ impl InstantUpload {
             return Err(error);
         }
         let (screenshot, segments) = tokio::join!(screenshot, self.finish_segments());
-        screenshot?;
-        segments
+        let screenshot = screenshot?;
+        segments?;
+        if let ThumbnailUpload::Deferred(bytes) = screenshot {
+            presigned_put_bytes_inner(
+                &self.video.id,
+                SCREENSHOT_SUBPATH,
+                bytes,
+                Some(&self.cancel),
+            )
+            .await
+            .map_err(|error| format!("Instant recording thumbnail upload failed: {error}"))?;
+        }
+        Ok(())
     }
 
     pub async fn cancel(&mut self, query: Option<&str>) -> Result<(), String> {
@@ -945,7 +964,11 @@ async fn upload_segments(
             .map(|(first_failure, _)| *first_failure + SEGMENT_RETRY_WINDOW)
             .min()
             .filter(|_| authorized);
-        let retry_only = first_failures.len() >= MAX_SEGMENT_UPLOADS;
+        let retry_limit = if !authorized && first_failures.len() >= MAX_SEGMENT_UPLOADS {
+            1
+        } else {
+            MAX_SEGMENT_UPLOADS
+        };
         let guarded = authorization.is_some();
         let (permission, denial) = match authorization.as_mut() {
             Some(required) => (Some(&mut required.permission), Some(&mut required.denied)),
@@ -1018,7 +1041,7 @@ async fn upload_segments(
                     Some(event) => Ok(event),
                     None => events.recv_async().await,
                 }
-            }, if !events_closed && !retry_only && uploads.len() < MAX_SEGMENT_UPLOADS
+            }, if !events_closed && deferred.len() + uploads.len() < MAX_SEGMENT_UPLOADS
                 && (waiting_for_refill.is_none() || refill.is_none()) => {
                 match next_event {
                     Ok(event) => {
@@ -1056,9 +1079,8 @@ async fn upload_segments(
                 return Err(error);
             }
             _ = tokio::time::sleep_until(retry_at), if !deferred.is_empty()
-                && uploads.len() < MAX_SEGMENT_UPLOADS && (!retry_only || uploads.is_empty()) => {
-                let limit = if retry_only { 1 } else { MAX_SEGMENT_UPLOADS };
-                while uploads.len() < limit {
+                && uploads.len() < retry_limit => {
+                while uploads.len() < retry_limit {
                     let Some(event) = deferred.pop_front() else { break };
                     uploads.push(transport.segment(
                         video_id.to_string(),
@@ -2682,11 +2704,17 @@ async fn upload_screenshot_with_cancel(
     upload_signed_bytes_inner(target, SCREENSHOT_SUBPATH, bytes, Some(cancel)).await
 }
 
+#[derive(Debug)]
+enum ThumbnailUpload {
+    Uploaded,
+    Deferred(bytes::Bytes),
+}
+
 async fn upload_instant_thumbnail(
     video_id: &str,
     path: &Path,
     cancel: &AtomicBool,
-) -> Result<(), AuthApiError> {
+) -> Result<ThumbnailUpload, AuthApiError> {
     check_export_cancelled(cancel)?;
     let (bytes, mut target) = tokio::try_join!(compress_screenshot(path), async {
         Ok::<_, AuthApiError>(presign_put_target(video_id, SCREENSHOT_SUBPATH, Some(cancel)).await)
@@ -2702,16 +2730,18 @@ async fn upload_instant_thumbnail(
             }
             Err(error) => Err(error),
         };
-        let Err(error) = result else { return Ok(()) };
+        let Err(error) = result else {
+            return Ok(ThumbnailUpload::Uploaded);
+        };
         check_export_cancelled(cancel)?;
-        if attempt >= SEGMENT_UPLOAD_ATTEMPTS
-            || !segment_error_is_retryable(&error)
-            || is_google_drive_full(&error)
-        {
+        if !segment_error_is_retryable(&error) || is_google_drive_full(&error) {
             return Err(error);
         }
         tokio::time::sleep(Duration::from_millis(250u64 << attempt)).await;
         attempt += 1;
+        if attempt >= SEGMENT_UPLOAD_ATTEMPTS {
+            return Ok(ThumbnailUpload::Deferred(bytes));
+        }
         target = presign_put_target(video_id, SCREENSHOT_SUBPATH, Some(cancel)).await;
     }
 }
@@ -2751,7 +2781,7 @@ where
 async fn presigned_put_bytes_inner(
     video_id: &str,
     subpath: &str,
-    bytes: Vec<u8>,
+    bytes: impl Into<bytes::Bytes>,
     cancel: Option<&AtomicBool>,
 ) -> Result<(), AuthApiError> {
     let target = presign_put_target(video_id, subpath, cancel).await?;
@@ -3474,6 +3504,45 @@ mod tests {
         }
     }
 
+    #[test]
+    fn last_thumbnail_attempt_waits_for_segment_recovery() {
+        use super::verify_tests::{
+            Fault, MockCap, Route, Scratch, rule, virtual_time, write_thumbnail,
+        };
+
+        let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+        let scratch = Scratch::new("instant-thumbnail-recovery");
+        write_thumbnail(&scratch.0.join("screenshots/display.jpg"));
+        virtual_time(async {
+            let mock = MockCap::start(vec![
+                rule(Route::Object(SCREENSHOT_SUBPATH), Fault::Status(503)).times(2),
+            ])
+            .await;
+            scratch.sign_in(&mock.url);
+            let authorization = CompletionAuthorization::new();
+            let recovery = Duration::from_secs(30);
+            let task = tokio::spawn(async move {
+                authorization.required.permission.await.unwrap();
+                tokio::time::sleep(recovery).await;
+                Ok(())
+            });
+            let mut upload = upload_with_task(task, Some(authorization.control));
+            upload.completion_permit = Some(authorization.permit);
+            upload
+                .finish_with_screenshot(&scratch.0, SegmentUploadManifest::default())
+                .await
+                .unwrap();
+            let responses = mock.responses("PUT", SCREENSHOT_SUBPATH);
+            assert_eq!(responses.len(), 3);
+            assert!(responses[2].1 >= recovery, "{}", mock.timeline());
+            assert!(
+                mock.object("owned-upload/screenshot/screen-capture.jpg")
+                    .is_some()
+            );
+            mock.assert_clean();
+        });
+    }
+
     #[tokio::test]
     async fn lost_completion_authorization_cannot_accept_a_successful_worker() {
         let authorization = CompletionAuthorization::new();
@@ -3917,6 +3986,7 @@ mod tests {
         status_failure: Mutex<Option<StatusCode>>,
         retryable_failures: std::sync::atomic::AtomicUsize,
         stall_retries: AtomicBool,
+        successful_segment_delay: Duration,
         segment_calls: std::sync::atomic::AtomicUsize,
         segment_call_limit: std::sync::atomic::AtomicUsize,
         segment_failed: tokio::sync::Notify,
@@ -4001,6 +4071,9 @@ mod tests {
             if self.stall_retries.load(Ordering::Acquire) {
                 tokio::time::sleep(Duration::from_secs(5 * 60) * SEGMENT_UPLOAD_ATTEMPTS).await;
                 return Err(exhausted_segment_error(event, AuthApiError::Timeout));
+            }
+            if !self.successful_segment_delay.is_zero() {
+                tokio::time::sleep(self.successful_segment_delay).await;
             }
             self.uploaded.fetch_add(1, Ordering::AcqRel);
             Ok(event)
@@ -4603,6 +4676,43 @@ mod tests {
         assert_eq!(stopped.elapsed(), Duration::ZERO);
         assert_eq!(transport.uploaded.load(Ordering::Acquire), 2);
         assert_eq!(transport.completed.load(Ordering::Acquire), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_retries_a_full_batch_in_parallel_after_a_live_outage() {
+        let transport = FakeSegmentTransport {
+            successful_segment_delay: Duration::from_secs(160),
+            ..Default::default()
+        };
+        transport.fail_segment.store(true, Ordering::Release);
+        let authorization = CompletionAuthorization::new();
+        let (events, expected) = audio_video_segment_events();
+        *authorization.control.expected_manifest.lock().unwrap() = Some(expected.clone());
+        let future = upload_segments(
+            &transport,
+            "slow-recovery",
+            events,
+            authorization.control.cancel.clone(),
+            Some(authorization.required),
+        );
+        tokio::pin!(future);
+        tokio::select! {
+            result = &mut future => panic!("Upload ended before Stop: {result:?}"),
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+        }
+        assert_eq!(
+            transport.segment_calls.load(Ordering::Acquire),
+            MAX_SEGMENT_UPLOADS
+        );
+        transport.fail_segment.store(false, Ordering::Release);
+        let stopped = tokio::time::Instant::now();
+        authorization.permit.send(()).unwrap();
+        future.await.unwrap();
+        assert_eq!(stopped.elapsed(), transport.successful_segment_delay);
+        assert_eq!(
+            transport.last_manifest.lock().unwrap().as_ref(),
+            Some(&expected)
+        );
     }
 
     #[tokio::test(start_paused = true)]

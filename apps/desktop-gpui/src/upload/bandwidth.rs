@@ -73,12 +73,16 @@ struct Sample {
     recorded: u64,
     uploaded: u64,
     segments: u32,
+    completed: u32,
     slow_transfer: bool,
 }
 
 impl Sample {
     fn growing(self) -> bool {
-        self.segments >= 4 && self.slow_transfer && self.uploaded < self.recorded
+        self.segments >= 4
+            && self.slow_transfer
+            && self.completed < self.segments
+            && self.uploaded < self.recorded
     }
 }
 
@@ -109,8 +113,8 @@ impl Meter {
         {
             let sample = std::mem::take(&mut self.current);
             self.start = Some(now);
-            if sample.uploaded >= sample.recorded
-                && self.previous.uploaded >= self.previous.recorded
+            if sample.completed >= sample.segments
+                && self.previous.completed >= self.previous.segments
             {
                 self.slow = None;
             } else if self.pending >= MIN_BACKLOG && sample.growing() && self.previous.growing() {
@@ -129,6 +133,7 @@ impl Meter {
     }
 
     fn transferred(&mut self, bytes: u64, slow: bool) {
+        self.current.completed += 1;
         self.current.uploaded += bytes;
         self.current.slow_transfer |= slow;
         self.pending = self.pending.saturating_sub(1);
@@ -143,6 +148,11 @@ impl Meter {
             ..Self::default()
         };
     }
+}
+
+pub(crate) enum Reading {
+    Slow { at: SystemTime, ratio: f64 },
+    CaughtUp,
 }
 
 pub(super) struct Monitor {
@@ -187,27 +197,43 @@ impl Monitor {
         }
     }
 
-    pub(super) fn remember(&self, size: (u32, u32)) {
-        let Ok(meter) = self.meter.lock() else { return };
+    pub(super) fn reading(&self) -> Option<Reading> {
+        let meter = self.meter.lock().ok()?;
+        if meter.pending >= MIN_BACKLOG {
+            let (at, ratio) = meter.slow?;
+            Some(Reading::Slow { at, ratio })
+        } else if meter.previous.segments >= 4 && meter.pending <= 1 {
+            Some(Reading::CaughtUp)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn remember(&self, size: (u32, u32), reading: Reading) {
         let Ok(mut recent) = RECENT.lock() else {
             return;
         };
         let width = effective_width(size);
-        if let Some((at, ratio)) = meter.slow
-            && meter.pending >= MIN_BACKLOG
-            && let Some(resolution) = lower_resolution(width, ratio)
-        {
-            *recent = Some(Suggestion {
-                at,
-                resolution,
-                server: self.server.clone(),
-                owner: self.owner.clone(),
-            });
-        } else if meter.previous.segments >= 4
-            && meter.pending <= 1
-            && recent.as_ref().is_some_and(|last| width > last.resolution)
-        {
-            *recent = None;
+        match reading {
+            Reading::Slow { at, ratio } => {
+                if let Some(resolution) = lower_resolution(width, ratio) {
+                    *recent = Some(Suggestion {
+                        at,
+                        resolution,
+                        server: self.server.clone(),
+                        owner: self.owner.clone(),
+                    });
+                }
+            }
+            Reading::CaughtUp => {
+                if recent.as_ref().is_some_and(|last| {
+                    self.server == last.server
+                        && self.owner == last.owner
+                        && width > last.resolution
+                }) {
+                    *recent = None;
+                }
+            }
         }
     }
 }
@@ -257,6 +283,23 @@ mod tests {
             meter.transferred(100, true);
         }
         assert!(meter.slow.is_none());
+    }
+
+    #[test]
+    fn fixed_latency_and_varying_segment_sizes_are_not_a_growing_backlog() {
+        let start = Instant::now();
+        let mut meter = Meter::default();
+        for index in 1..=26 {
+            let bytes = 100_000 + index * 7;
+            meter.produced(bytes, start + Duration::from_secs(2 * index));
+            if index >= 4 {
+                meter.transferred(bytes - 3 * 7, true);
+            }
+            assert!(meter.slow.is_none());
+        }
+        assert_eq!(meter.pending, 3);
+        assert_eq!(meter.previous.completed, 5);
+        assert!(meter.previous.uploaded < meter.previous.recorded);
     }
 
     #[test]
@@ -421,10 +464,18 @@ mod tests {
             }
         });
         assert_eq!(monitor.meter.lock().unwrap().pending, 5);
-        monitor.remember((1920, 1080));
+        monitor.remember((1920, 1080), monitor.reading().unwrap());
         assert_eq!(recent_resolution(), None);
         monitor.owner = OWNER.into();
-        monitor.remember((1920, 1080));
+        let at_stop = monitor.reading().unwrap();
+        for event in &video[7..] {
+            monitor.transferred(event, Duration::from_secs(3));
+        }
+        assert!(matches!(monitor.reading(), Some(Reading::CaughtUp)));
+        monitor.remember((1920, 1080), at_stop);
+        assert_eq!(recent_resolution(), Some(1280));
+        monitor.owner = "other-owner".into();
+        monitor.remember((1920, 1080), monitor.reading().unwrap());
         assert_eq!(recent_resolution(), Some(1280));
         scratch.sign_in("https://different.test");
         assert_eq!(recent_resolution(), None);

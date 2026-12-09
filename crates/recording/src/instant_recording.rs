@@ -633,7 +633,8 @@ impl Actor {
 
         Ok(CompletedRecording {
             project_path: self.recording_dir.clone(),
-            output_size: (self.video_info.width, self.video_info.height),
+            screen_output_size: (!matches!(self.capture_target, ScreenCaptureTarget::CameraOnly))
+                .then_some((self.video_info.width, self.video_info.height)),
             meta: InstantRecordingMeta::Complete {
                 fps: self.video_info.fps(),
                 sample_rate: None,
@@ -746,7 +747,7 @@ impl Message<IsPaused> for Actor {
 #[derive(Debug)]
 pub struct CompletedRecording {
     pub project_path: PathBuf,
-    pub output_size: (u32, u32),
+    pub screen_output_size: Option<(u32, u32)>,
     pub display_source: ScreenCaptureTarget,
     pub meta: InstantRecordingMeta,
     pub health: crate::RecordingHealth,
@@ -784,15 +785,7 @@ async fn create_pipeline(
         prepared_camera,
     } = screen;
     let output_resolution = max_output_size
-        .map(|max_output_size| {
-            clamp_size(
-                (screen_info.width, screen_info.height),
-                (
-                    max_output_size,
-                    (max_output_size as f64 / 16.0 * 9.0) as u32,
-                ),
-            )
-        })
+        .map(|limit| capped_screen_size((screen_info.width, screen_info.height), limit))
         .unwrap_or_else(|| {
             (
                 ensure_even(screen_info.width),
@@ -1696,6 +1689,17 @@ fn capture_size_constraint(input: (u32, u32), max_output_size: u32) -> (u32, u32
     }
 }
 
+fn capped_screen_size(input: (u32, u32), limit: u32) -> (u32, u32) {
+    clamp_size(input, (limit, (limit as f64 / 16.0 * 9.0) as u32))
+}
+
+pub fn reduces_screen_output(input: (u32, u32), current: u32, proposed: u32) -> bool {
+    input.0 > 0
+        && input.1 > 0
+        && proposed < current
+        && capped_screen_size(input, proposed) != capped_screen_size(input, current)
+}
+
 fn clamp_size(input: (u32, u32), max: (u32, u32)) -> (u32, u32) {
     // 16/9-ish
     if input.0 >= input.1 && (input.0 as f64 / input.1 as f64) <= 16.0 / 9.0 {
@@ -1885,6 +1889,19 @@ mod tests {
             capture_size_constraint((1440, 5120), 1920),
             (1080, u32::MAX)
         );
+    }
+
+    #[test]
+    fn resolution_suggestion_must_shrink_the_physical_capture() {
+        for size in [(640, 360), (1280, 720), (720, 1280), (2560, 720), (0, 0)] {
+            assert!(!reduces_screen_output(size, 1920, 1280), "{size:?}");
+        }
+        for size in [(1920, 1080), (1080, 1920), (1600, 1200), (3440, 1440)] {
+            assert!(reduces_screen_output(size, 1920, 1280), "{size:?}");
+            assert!(!reduces_screen_output(size, 1280, 1920), "{size:?}");
+        }
+        assert!(!reduces_screen_output((800, 600), 1920, 1280));
+        assert!(reduces_screen_output((800 * 2, 600 * 2), 1920, 1280));
     }
 
     #[test]

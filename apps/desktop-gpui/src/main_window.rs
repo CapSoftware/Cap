@@ -3160,14 +3160,29 @@ impl MainWindow {
                 app_windows::show_main_window(cx);
                 cx.activate(true);
                 main.update(cx, |_, window, cx| {
-                    crate::editor_modal::choose_action(
-                        tr::main::slow_upload::title(),
-                        tr::main::slow_upload::body(),
-                        &tr::main::slow_upload::use_resolution(suggested),
-                        &tr::main::slow_upload::keep_resolution(current),
-                        window,
-                        cx,
-                    )
+                    let title = tr::main::slow_upload::title();
+                    let body = tr::main::slow_upload::body();
+                    let lower = tr::main::slow_upload::use_resolution(suggested);
+                    let keep = tr::main::slow_upload::keep_resolution(current);
+                    #[cfg(target_os = "macos")]
+                    {
+                        let response = window.prompt(
+                            gpui::PromptLevel::Info,
+                            title,
+                            Some(body),
+                            &[
+                                gpui::PromptButton::ok(lower),
+                                gpui::PromptButton::new(keep),
+                                gpui::PromptButton::cancel(tr::common::go_back()),
+                            ],
+                            cx,
+                        );
+                        async move { response.await.ok() }
+                    }
+                    #[cfg(any(target_os = "linux", windows))]
+                    {
+                        crate::editor_modal::choose_action(title, body, &lower, &keep, window, cx)
+                    }
                 })
                 .ok()
             });
