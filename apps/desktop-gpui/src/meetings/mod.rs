@@ -4080,7 +4080,7 @@ impl Meetings {
             ..LiveVoices::default()
         };
         let (engine_tx, engine_rx) = flume::unbounded::<EngineEvent>();
-        let engine = EngineHandle::spawn(EngineConfig {
+        let (engine, start_engine) = EngineHandle::prepare(EngineConfig {
             doc_id: doc_id.clone(),
             transcript_path,
             mode: mode.clone(),
@@ -4275,26 +4275,25 @@ impl Meetings {
                     EngineMode::Unavailable(_) => "none".into(),
                 });
             }
-            if let Err(error) = persist::register_capture(&library, &mut meta) {
-                if !created {
-                    drop(lock);
-                    drop(capture);
-                    drop(engine);
-                    this.give_back_microphone(restore_mic, cx);
-                    let error = MeetingError::Library(error.to_string());
-                    if awaiting_open {
-                        this.refuse_late_start(Some(error), cx);
-                    } else {
-                        this.fail_start(error, cx);
-                    }
-                    return;
-                }
-                tracing::warn!(%error, "could not save the meeting before recording");
-            }
+            let saved = persist::register_capture(&library, &mut meta);
             drop(lock);
+            if let Err(error) = saved {
+                drop(start_engine);
+                drop(capture);
+                drop(engine);
+                this.give_back_microphone(restore_mic, cx);
+                let error = MeetingError::Library(error.to_string());
+                if awaiting_open {
+                    this.refuse_late_start(Some(error), cx);
+                } else {
+                    this.fail_start(error, cx);
+                }
+                return;
+            }
             for part in persist::audio_parts(&library, &meta) {
                 let _ = engine.send(EngineCommand::AudioPart(part));
             }
+            let _ = start_engine.send(());
             let low_disk = health::free_bytes(&persist::documents_dir())
                 .is_some_and(|free| free < health::LOW_DISK_BYTES);
             if low_disk {

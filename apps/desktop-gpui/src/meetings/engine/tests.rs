@@ -1521,6 +1521,36 @@ fn tail_gap(start: u64, len: u64) -> Gap {
 }
 
 #[test]
+fn a_refused_capture_discards_queued_speech_without_touching_the_ledger() {
+    for registered in [false, true] {
+        let b = bench(tail_gap(START, 32_000), Vec::new());
+        let before = std::fs::read(&b.path).unwrap();
+        let mut config = b.worker.config;
+        config.mode = EngineMode::Unavailable("offline".into());
+        let (events_tx, events) = flume::unbounded();
+        config.events = events_tx;
+        let (mut engine, start) = EngineHandle::prepare(config);
+        engine.segments.send(job()).unwrap();
+        if registered {
+            start.send(()).unwrap();
+        }
+        drop(start);
+        engine.close();
+        let written = engine.done.recv_timeout(Duration::from_secs(5)).unwrap();
+        engine.join();
+        if registered {
+            assert!(written);
+            let loaded = Transcript::load_jsonl(&b.path).unwrap().0;
+            assert!(loaded.gaps().iter().any(|gap| gap.source == Source::Mic));
+        } else {
+            assert_eq!(std::fs::read(&b.path).unwrap(), before);
+            assert!(!written);
+            assert!(events.try_recv().is_err());
+        }
+    }
+}
+
+#[test]
 fn a_failed_read_with_a_local_model_uses_one_attempt() {
     let mut b = bench(tail_gap(START, 32_000), Vec::new());
     b.worker.config.audio.push(AudioPart {

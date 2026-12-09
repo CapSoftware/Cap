@@ -277,6 +277,15 @@ fn debug_cloud_down() -> bool {
 
 impl EngineHandle {
     pub fn spawn(config: EngineConfig) -> Self {
+        let (engine, start) = Self::prepare(config);
+        let _ = start.send(());
+        engine
+    }
+
+    // Dropping a running worker drains its queue. A refused capture must
+    // instead discard everything it heard while the device was opening.
+    pub fn prepare(config: EngineConfig) -> (Self, flume::Sender<()>) {
+        let (start, registered) = flume::bounded(1);
         if cfg!(debug_assertions) {
             DEBUG_EPOCH.get_or_init(Instant::now);
         }
@@ -292,6 +301,10 @@ impl EngineHandle {
             .spawn({
                 let busy = busy.clone();
                 move || {
+                    if registered.recv().is_err() {
+                        let _ = done_tx.send(false);
+                        return;
+                    }
                     crate::transcription::lower_thread_priority();
                     let mut worker =
                         Worker::new(config, segments, partials, missed, commands, busy);
@@ -300,7 +313,7 @@ impl EngineHandle {
                 }
             })
             .ok();
-        Self {
+        let engine = Self {
             segments: segments_tx,
             partials: partials_tx,
             missed: missed_tx,
@@ -308,7 +321,8 @@ impl EngineHandle {
             commands: Some(commands_tx),
             thread,
             done,
-        }
+        };
+        (engine, start)
     }
 
     pub fn join_timeout(mut self, timeout: Duration) -> bool {
