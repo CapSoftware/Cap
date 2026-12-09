@@ -120,7 +120,8 @@ impl ClipboardFormat {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShutterSound {
-    /// The system's own screenshot sound on macOS; Classic elsewhere.
+    /// The system's own screenshot sound: macOS ships one, Linux reads the
+    /// desktop's sound theme; Classic where neither has one.
     SystemDefault,
     /// Cap's capture cue, the sound every screenshot made before this setting.
     Classic,

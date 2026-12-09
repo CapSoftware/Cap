@@ -239,10 +239,18 @@ fn capture_without_overlays(
         && matches!(target, ScreenCaptureTarget::Window { .. });
     #[cfg(not(target_os = "linux"))]
     let shutter_on_capture = false;
+    // GNOME's screenshot portal plays the desktop's own shutter as it grabs
+    // the screen, so a live grab there already has the System default sound.
+    // A window comes through the ScreenCast portal, which plays none.
+    #[cfg(target_os = "linux")]
+    let desktop_sounds = options.frozen.is_none()
+        && !matches!(target, ScreenCaptureTarget::Window { .. })
+        && cap_recording::screenshot::uses_wayland_portal()
+        && crate::linux_portal_id::is_gnome_session();
+    #[cfg(not(target_os = "linux"))]
+    let desktop_sounds = false;
     if !shutter_on_capture {
-        crate::screenshot_output::play_screenshot_sound(
-            crate::screenshot_output::ScreenshotSound::Shutter,
-        );
+        crate::screenshot_output::shutter::play_shutter(desktop_sounds);
     }
     let automation_target = crate::automation::screenshot_target(&target);
     if options.remember_area {
@@ -282,9 +290,7 @@ fn capture_without_overlays(
         }
         let png = capture_and_write(target, frozen, cursor, window_shot, notch).await?;
         if shutter_on_capture {
-            crate::screenshot_output::play_screenshot_sound(
-                crate::screenshot_output::ScreenshotSound::Shutter,
-            );
+            crate::screenshot_output::shutter::play_shutter(desktop_sounds);
         }
         Ok(png)
     });
