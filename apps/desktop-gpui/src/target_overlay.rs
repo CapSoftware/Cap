@@ -55,6 +55,9 @@ mod window_shot_picker;
 
 mod all_in_one_hud;
 
+#[cfg(target_os = "linux")]
+pub mod recording_outline;
+
 /// The All-In-One wash: the screen at 0.494 of its brightness, as measured
 /// on the reference.
 const ALL_IN_ONE_DIM: f32 = 0.506;

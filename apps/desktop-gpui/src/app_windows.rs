@@ -5353,7 +5353,12 @@ pub fn hide_clean_capture_main(cx: &mut App) -> anyhow::Result<CleanVisibility> 
 
 #[cfg(target_os = "linux")]
 fn hide_retained_capture_windows(cx: &mut App) -> anyhow::Result<CleanVisibility> {
-    let handles = cx.windows();
+    // The Area recording's outline stays up: it is drawn outside the area.
+    let handles: Vec<_> = cx
+        .windows()
+        .into_iter()
+        .filter(|handle| !crate::target_overlay::recording_outline::is_outline(*handle, cx))
+        .collect();
     let main = cx.global::<AppWindows>().main.window_id();
     let mut visible = Vec::new();
     for handle in handles {
@@ -6046,7 +6051,15 @@ fn begin_recording_after_preflight(config: StartConfig, cx: &mut App) {
         excluded_windows: excluded,
         ..config
     };
+    #[cfg(target_os = "linux")]
+    let outline_target = config.target.clone();
     session.update(cx, |session, cx| session.start(config, cx));
+    // Linux keeps no picker overlay up (it would be in the recording): the
+    // outline is a ring of its own, outside the area.
+    #[cfg(target_os = "linux")]
+    if recording_area.is_none() && session.read(cx).phase != Phase::Idle {
+        crate::target_overlay::recording_outline::open(&outline_target, &session, cx);
+    }
     if let Some(handle) = recording_area {
         if session.read(cx).phase == Phase::Idle {
             close_target_overlays(cx);
