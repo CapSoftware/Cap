@@ -639,7 +639,11 @@ fn shortcut_change<'a>(
 /// GNOME and KDE remember an approved shortcut by its id, so every recording
 /// asks for the same one and the approval dialog appears only the first time.
 #[cfg(any(target_os = "linux", test))]
-const RECORDING_STOP_SHORTCUT_ID: &str = "cap-recording-stop";
+pub(crate) const RECORDING_STOP_SHORTCUT_ID: &str = "cap-recording-stop";
+
+/// The combo the recording Stop shortcut asks the desktop for.
+#[cfg(target_os = "linux")]
+pub(crate) const RECORDING_STOP_TRIGGER: &str = "CTRL+SHIFT+F9";
 
 /// GNOME stores exactly the shortcuts of the last bind, approved in its dialog
 /// or granted without one (seen on GNOME 50: a screenshot-only bind after a
@@ -652,7 +656,7 @@ pub(crate) fn portal_bind(
     std::iter::once((
         RECORDING_STOP_SHORTCUT_ID,
         tr::dialog::capture::shortcut_description(),
-        Some("CTRL+SHIFT+F9"),
+        Some(RECORDING_STOP_TRIGGER),
     ))
     .chain(
         screenshots

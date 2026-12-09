@@ -1941,15 +1941,20 @@ impl SettingsWindow {
             SETTINGS_AFTER_RECORDING, SETTINGS_GENERAL, SETTINGS_SCREENSHOTS,
         };
         let general = rows_for(&shot_card_keys(SETTINGS_GENERAL.cards[0]), cx);
+        #[cfg(target_os = "linux")]
+        let general = {
+            // It covers every shortcut the desktop takes, so it leads the page.
+            let mut general = general;
+            if !searching && let Some(state) = crate::wayland_shortcuts::state(cx) {
+                general.insert(0, self.render_wayland_shortcuts_notice(state, cx));
+            }
+            general
+        };
         let mut screenshots = Vec::new();
         if !searching
             && crate::screenshot_shortcuts::any_binding_owned_by_macos(&self.pages.hotkeys)
         {
             screenshots.push(self.render_macos_shortcuts_notice(cx));
-        }
-        #[cfg(target_os = "linux")]
-        if !searching && let Some(state) = crate::wayland_shortcuts::state(cx) {
-            screenshots.push(self.render_wayland_shortcuts_notice(state, cx));
         }
         screenshots.extend(rows_for(&shot_card_keys(SETTINGS_SCREENSHOTS[0]), cx));
         let screenshot_combos = rows_for(&shot_card_keys(SETTINGS_SCREENSHOTS[1]), cx);
@@ -2284,7 +2289,7 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    /// Wayland: whether the desktop took Cap's screenshot shortcuts.
+    /// Wayland: whether the desktop took Cap's shortcuts.
     #[cfg(target_os = "linux")]
     fn render_wayland_shortcuts_notice(
         &self,
@@ -2295,6 +2300,11 @@ impl SettingsWindow {
         let (message, icon, color): (&'static str, &'static str, Hsla) = match state {
             State::Pending => (
                 tr::wayland_shortcuts::pending(),
+                "icons/info.svg",
+                self.theme.settings_muted(),
+            ),
+            State::Ready if crate::wayland_shortcuts::bound_in_compositor_config() => (
+                tr::wayland_shortcuts::hyprland(),
                 "icons/info.svg",
                 self.theme.settings_muted(),
             ),

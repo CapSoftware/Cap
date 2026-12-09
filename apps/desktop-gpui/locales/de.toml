@@ -5604,10 +5604,11 @@ upload = "Link erstellen"
 
 [wayland_shortcuts]
 approve = "Kürzel bestätigen"
-declined = "Die Bildschirmfoto-Kürzel wurden nicht bestätigt und funktionieren daher eventuell nicht in jeder App."
-pending = "Bestätigen Sie die Bildschirmfoto-Kürzel von Cap, wenn Ihr Desktop danach fragt."
-ready = "Bildschirmfoto-Kürzel funktionieren in jeder App. Ändern Sie sie in den Tastatureinstellungen Ihres Desktops."
-unavailable = "Dieser Desktop erlaubt Apps keine globalen Kürzel, daher funktionieren Bildschirmfoto-Kürzel eventuell nicht in jeder App."
+declined = "Die Kürzel von Cap wurden nicht bestätigt und funktionieren daher eventuell nicht in jeder App."
+hyprland = "Hyprland führt App-Kürzel nur aus, wenn Sie sie in seiner Konfiguration zuweisen. Führen Sie hyprctl globalshortcuts aus, um die von Cap zu sehen."
+pending = "Bestätigen Sie die Kürzel von Cap, wenn Ihr Desktop danach fragt."
+ready = "Die Kürzel von Cap funktionieren in jeder App. Ändern Sie sie in den Tastatureinstellungen Ihres Desktops."
+unavailable = "Dieser Desktop erlaubt Apps keine globalen Kürzel, daher funktionieren die Kürzel von Cap eventuell nicht in jeder App."
 
 [pro_link]
 badge = "Pro"

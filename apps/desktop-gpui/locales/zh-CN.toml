@@ -5604,10 +5604,11 @@ upload = "获取链接"
 
 [wayland_shortcuts]
 approve = "批准快捷键"
-declined = "截图快捷键未获批准，可能无法在所有应用中使用。"
-pending = "桌面询问时，请批准 Cap 的截图快捷键。"
-ready = "截图快捷键可在所有应用中使用。可在桌面的键盘设置中更改。"
-unavailable = "此桌面不允许应用添加全局快捷键，截图快捷键可能无法在所有应用中使用。"
+declined = "Cap 的快捷键未获批准，可能无法在所有应用中使用。"
+hyprland = "Hyprland 只运行你在其配置中绑定的应用快捷键。运行 hyprctl globalshortcuts 查看 Cap 的快捷键。"
+pending = "桌面询问时，请批准 Cap 的快捷键。"
+ready = "Cap 的快捷键可在所有应用中使用。可在桌面的键盘设置中更改。"
+unavailable = "此桌面不允许应用添加全局快捷键，Cap 的快捷键可能无法在所有应用中使用。"
 
 [pro_link]
 badge = "Pro"
