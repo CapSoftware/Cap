@@ -102,7 +102,7 @@ pub use managed_segment::{
     ManagedSegmentVideoError, ManagedSegmentVideoExit, ManagedSegmentVideoInput,
     ManagedVideoTrackInput,
 };
-use overlay_layers::OverlayLayers;
+use overlay_layers::{OverlayLayers, OverlayPlan};
 pub use project_recordings::{ProjectRecordingsMeta, SegmentRecordings, Video};
 pub use recorded_cursor_assets::{FrozenCursorAssetError, FrozenRecordedCursorAssets};
 pub use screen_enhance::{RenderQuality, ScreenEnhanceFrame};
@@ -1409,17 +1409,11 @@ pub async fn render_video_to_channel(
         frame_renderer.deliver_owned_frames();
     }
 
-    let mut layers = RendererLayers::new_for_export(
-        &constants.device,
-        &constants.queue,
-        constants.is_software_adapter,
-        &constants._adapter.get_info(),
-        export_segments_may_need_layer_filters(
-            constants,
-            project,
-            resolution_base,
-            &render_segments,
-        ),
+    let mut layers = RendererLayers::new_for_project_export(
+        constants,
+        project,
+        resolution_base,
+        &render_segments,
     );
 
     if let Some(first_segment) = render_segments.first() {
@@ -2015,17 +2009,11 @@ pub async fn render_video_to_channel_nv12(
             layers
         })
         .unwrap_or_else(|| {
-            RendererLayers::new_for_export(
-                &constants.device,
-                &constants.queue,
-                constants.is_software_adapter,
-                &constants._adapter.get_info(),
-                export_segments_may_need_layer_filters(
-                    constants,
-                    project,
-                    resolution_base,
-                    &render_segments,
-                ),
+            RendererLayers::new_for_project_export(
+                constants,
+                project,
+                resolution_base,
+                &render_segments,
             )
         });
 
@@ -9563,10 +9551,11 @@ pub struct RendererLayers {
     display: DisplayLayer,
     notch: NotchLayer,
     click_ripple: ClickRippleLayer,
-    cursor: CursorLayer,
+    cursor: Option<CursorLayer>,
     camera: CameraLayer,
     camera_only: CameraLayer,
-    mask: MaskLayer,
+    mask: Option<MaskLayer>,
+    deferred_overlays: bool,
     overlays: Option<OverlayLayers>,
     audio_visualizer: Option<ShapeLayer>,
     camera3d: Camera3DLayer,
@@ -9591,6 +9580,32 @@ enum CompositePipelines<'a> {
     Editor(&'a wgpu::AdapterInfo),
     /// [`composite_frame::CompositeVideoFramePipeline::new_for_export`].
     Export(&'a wgpu::AdapterInfo, bool),
+}
+
+#[derive(Clone, Copy)]
+struct LayerPlan {
+    cursor: bool,
+    mask: bool,
+    overlays: OverlayPlan,
+}
+
+impl LayerPlan {
+    const ALL: Self = Self {
+        cursor: true,
+        mask: true,
+        overlays: OverlayPlan::All,
+    };
+
+    fn for_export(project: &ProjectConfiguration, segments: &[RenderSegment]) -> Self {
+        Self {
+            cursor: segments.iter().any(|s| !s.cursor.moves.is_empty()),
+            mask: project
+                .timeline
+                .as_ref()
+                .is_some_and(|t| !t.mask_segments.is_empty()),
+            overlays: OverlayPlan::for_export(project),
+        }
+    }
 }
 
 impl RendererLayers {
@@ -9636,7 +9651,7 @@ impl RendererLayers {
             device,
             queue,
             prefer_cpu_conversion,
-            true,
+            LayerPlan::ALL,
             CompositePipelines::Full,
         )
     }
@@ -9653,7 +9668,7 @@ impl RendererLayers {
             device,
             queue,
             prefer_cpu_conversion,
-            true,
+            LayerPlan::ALL,
             CompositePipelines::Editor(adapter),
         )
     }
@@ -9671,8 +9686,29 @@ impl RendererLayers {
             device,
             queue,
             prefer_cpu_conversion,
-            true,
+            LayerPlan::ALL,
             CompositePipelines::Export(adapter, may_need_layer_filters),
+        )
+    }
+
+    fn new_for_project_export(
+        constants: &RenderVideoConstants,
+        project: &ProjectConfiguration,
+        resolution_base: XY<u32>,
+        render_segments: &[RenderSegment],
+    ) -> Self {
+        let filters = export_segments_may_need_layer_filters(
+            constants,
+            project,
+            resolution_base,
+            render_segments,
+        );
+        Self::new_with_overlay_layers(
+            &constants.device,
+            &constants.queue,
+            constants.is_software_adapter,
+            LayerPlan::for_export(project, render_segments),
+            CompositePipelines::Export(&constants._adapter.get_info(), filters),
         )
     }
 
@@ -9687,7 +9723,10 @@ impl RendererLayers {
             device,
             queue,
             prefer_cpu_conversion,
-            false,
+            LayerPlan {
+                overlays: OverlayPlan::None,
+                ..LayerPlan::ALL
+            },
             CompositePipelines::Full,
         ))
     }
@@ -9696,7 +9735,7 @@ impl RendererLayers {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         prefer_cpu_conversion: bool,
-        include_overlays: bool,
+        plan: LayerPlan,
         composite_pipelines: CompositePipelines,
     ) -> Self {
         let layers_phase = readiness::Phase::start("layers.new");
@@ -9713,11 +9752,9 @@ impl RendererLayers {
             let click_ripple = scope.spawn(|| {
                 readiness::measure("layers.click_ripple", || ClickRippleLayer::new(device))
             });
-            let cursor =
-                scope.spawn(|| readiness::measure("layers.cursor", || CursorLayer::new(device)));
-            let mask = scope.spawn(|| readiness::measure("layers.mask", || MaskLayer::new(device)));
-            let overlays =
-                scope.spawn(|| include_overlays.then(|| OverlayLayers::new(device, queue)));
+            let cursor = scope.spawn(|| plan.cursor.then(|| Self::new_cursor(device)));
+            let mask = scope.spawn(|| plan.mask.then(|| Self::new_mask(device)));
+            let overlays = scope.spawn(|| OverlayLayers::new(device, queue, plan.overlays));
             let camera3d = scope
                 .spawn(|| readiness::measure("layers.camera3d", || Camera3DLayer::new(device)));
             let shared_yuv_pipelines = scope.spawn(|| {
@@ -9781,6 +9818,7 @@ impl RendererLayers {
                     )
                 }),
                 mask: join_layer(mask),
+                deferred_overlays: plan.overlays == OverlayPlan::DeferAll,
                 overlays: join_layer(overlays),
                 audio_visualizer: None,
                 camera3d: join_layer(camera3d),
@@ -9815,6 +9853,46 @@ impl RendererLayers {
                 uniforms.output_size,
                 &uniforms.audio_visualizer,
             );
+    }
+
+    fn new_mask(device: &wgpu::Device) -> MaskLayer {
+        readiness::measure("layers.mask", || MaskLayer::new(device))
+    }
+
+    fn new_cursor(device: &wgpu::Device) -> CursorLayer {
+        readiness::measure("layers.cursor", || CursorLayer::new(device))
+    }
+
+    fn prepare_cursor(
+        &mut self,
+        segment_frames: &DecodedSegmentFrames,
+        cursor: &CursorEvents,
+        uniforms: &ProjectUniforms,
+        constants: &RenderVideoConstants,
+    ) {
+        if self.cursor.is_none() && uniforms.interpolated_cursor.is_none() {
+            return;
+        }
+        self.cursor
+            .get_or_insert_with(|| Self::new_cursor(&constants.device))
+            .prepare(segment_frames, cursor, uniforms, constants);
+    }
+
+    fn ensure_overlay_layers(
+        &mut self,
+        constants: &RenderVideoConstants,
+        uniforms: &ProjectUniforms,
+    ) -> Result<(), RenderingError> {
+        if self.overlays.is_some() {
+            return Ok(());
+        }
+        let admission = self.validate_overlay_uniforms(uniforms);
+        if self.deferred_overlays && (admission.is_err() || !uniforms.shapes.is_empty()) {
+            self.overlays =
+                OverlayLayers::new(&constants.device, &constants.queue, OverlayPlan::All);
+            return Ok(());
+        }
+        admission
     }
 
     fn validate_overlay_uniforms(&self, uniforms: &ProjectUniforms) -> Result<(), RenderingError> {
@@ -10002,7 +10080,9 @@ impl RendererLayers {
     ) {
         let _guard = GlContextLock::for_device(&constants.device).lock();
         readiness::measure("cursor.preload", || {
-            self.cursor.preload_assets(constants, use_svg, cursor_type)
+            self.cursor
+                .get_or_insert_with(|| Self::new_cursor(&constants.device))
+                .preload_assets(constants, use_svg, cursor_type)
         });
     }
 
@@ -10014,7 +10094,7 @@ impl RendererLayers {
         cursor: &CursorEvents,
         render_display: bool,
     ) -> Result<(), RenderingError> {
-        self.validate_overlay_uniforms(uniforms)?;
+        self.ensure_overlay_layers(constants, uniforms)?;
         self.camera_blur_unavailable = false;
         let background = self.background.background_for(
             &uniforms.project.background.source,
@@ -10046,8 +10126,7 @@ impl RendererLayers {
 
         self.click_ripple.prepare(uniforms, constants);
 
-        self.cursor
-            .prepare(segment_frames, cursor, uniforms, constants);
+        self.prepare_cursor(segment_frames, cursor, uniforms, constants);
 
         let camera_picture = constants.camera_picture(&uniforms.project);
         self.follow_camera_picture(camera_picture.as_ref());
@@ -10137,13 +10216,7 @@ impl RendererLayers {
                 constants,
             );
 
-            overlays.keyboard.prepare(
-                uniforms,
-                segment_frames,
-                XY::new(uniforms.output_size.0, uniforms.output_size.1),
-                constants,
-                overlays.captions.active_layout(),
-            );
+            overlays.prepare_keyboard(uniforms, segment_frames, constants);
         }
 
         Ok(())
@@ -10220,7 +10293,7 @@ impl RendererLayers {
         encoder: &mut wgpu::CommandEncoder,
         render_display: bool,
     ) -> Result<FrameRenderStageTimings, RenderingError> {
-        self.validate_overlay_uniforms(uniforms)?;
+        self.ensure_overlay_layers(constants, uniforms)?;
         self.camera_blur_unavailable = false;
         let mut timings = FrameRenderStageTimings::default();
 
@@ -10265,8 +10338,7 @@ impl RendererLayers {
 
         let start = Instant::now();
         self.click_ripple.prepare(uniforms, constants);
-        self.cursor
-            .prepare(segment_frames, cursor, uniforms, constants);
+        self.prepare_cursor(segment_frames, cursor, uniforms, constants);
         timings.cursor_prepare_duration = start.elapsed();
 
         let camera_picture = constants.camera_picture(&uniforms.project);
@@ -10374,13 +10446,7 @@ impl RendererLayers {
             timings.captions_prepare_duration = start.elapsed();
 
             let start = Instant::now();
-            overlays.keyboard.prepare(
-                uniforms,
-                segment_frames,
-                XY::new(uniforms.output_size.0, uniforms.output_size.1),
-                constants,
-                overlays.captions.active_layout(),
-            );
+            overlays.prepare_keyboard(uniforms, segment_frames, constants);
             timings.keyboard_prepare_duration = start.elapsed();
         }
 
@@ -10474,8 +10540,10 @@ impl RendererLayers {
         self.background_blur.retain_views(session_views);
         self.background_color_grade.retain_views(session_views);
         self.camera3d.retain_views(session_views);
-        if parts.masks {
-            self.mask.begin_frame(session_views);
+        if parts.masks
+            && let Some(mask) = &mut self.mask
+        {
+            mask.begin_frame(session_views);
         }
 
         if parts.content {
@@ -10649,7 +10717,9 @@ impl RendererLayers {
         if should_render_cursor {
             let pass = passes.pass(content_view!(), load);
             self.click_ripple.render(pass);
-            self.cursor.render(pass);
+            if let Some(cursor) = &self.cursor {
+                cursor.render(pass);
+            }
         }
 
         // After the cursor, which really does disappear behind the notch on a
@@ -10730,6 +10800,7 @@ impl RendererLayers {
             if parts.masks {
                 for mask in &uniforms.masks {
                     self.mask
+                        .get_or_insert_with(|| Self::new_mask(device))
                         .render(device, queue, session, passes.encoder(), mask);
                 }
             }
@@ -10763,6 +10834,7 @@ impl RendererLayers {
                             .filter(|mask| mask.track == overlay.track)
                         {
                             self.mask
+                                .get_or_insert_with(|| Self::new_mask(device))
                                 .render(device, queue, session, passes.encoder(), mask);
                         }
                     }
@@ -10801,10 +10873,10 @@ impl RendererLayers {
         }
 
         if let Some(overlays) = self.overlays.as_ref().filter(|_| parts.overlays) {
-            if overlays.keyboard.has_content() {
-                overlays
-                    .keyboard
-                    .render(passes.pass(session.current_texture_view(), load));
+            if let Some(keyboard) = &overlays.keyboard
+                && keyboard.has_content()
+            {
+                keyboard.render(passes.pass(session.current_texture_view(), load));
             }
 
             if overlays.captions.has_content() {
@@ -13551,12 +13623,18 @@ mod per_frame_cache_tests {
                 .await
                 .expect("frame");
 
-            let bind_group = layers.cursor.bind_group().cloned().expect("cursor drawn");
+            let bind_group = layers
+                .cursor
+                .as_ref()
+                .unwrap()
+                .bind_group()
+                .cloned()
+                .expect("cursor drawn");
             let generation = layers.background.static_generation();
             if frame_number == 0 {
                 first_cursor_bind_group = Some(bind_group);
                 first_background_generation = generation;
-                first_mask_passes = layers.mask.uniform_buffer_count();
+                first_mask_passes = layers.mask.as_ref().unwrap().uniform_buffer_count();
                 assert!(first_mask_passes >= 2);
                 std::fs::remove_file(&wallpaper).expect("remove wallpaper");
             } else {
@@ -13567,8 +13645,11 @@ mod per_frame_cache_tests {
 
         // The second mask's passes read the session's other texture on every
         // second frame, hence at most two bind groups per pass.
-        assert_eq!(layers.mask.uniform_buffer_count(), first_mask_passes);
-        assert!(layers.mask.bind_groups_created() <= 2 * first_mask_passes);
+        assert_eq!(
+            layers.mask.as_ref().unwrap().uniform_buffer_count(),
+            first_mask_passes
+        );
+        assert!(layers.mask.as_ref().unwrap().bind_groups_created() <= 2 * first_mask_passes);
         assert!(layers.background_color_grade.bind_groups_created() <= 2);
     }
 }
