@@ -49,6 +49,15 @@ objc2-event-kit = { version = "0.3.2", features = [
 ] }
 block2 = "0.6"
 
+# The computer's own calendars: Evolution Data Server over D-Bus, read with
+# the zbus already in the tree and the calendar crate's iCalendar parser.
+[target.'cfg(target_os = "linux")'.dependencies]
+cap-calendar = { path = "../calendar" }
+chrono = "0.4"
+iana-time-zone = "0.1"
+serde = "1"
+zbus = { version = "5.18.0", default-features = false, features = ["tokio", "blocking-api"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
