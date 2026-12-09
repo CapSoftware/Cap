@@ -955,7 +955,6 @@ const WHILE_RECORDING_SHORTCUTS: &[&str] = &[
     store::DRAW_HOTKEY,
 ];
 
-/// Drawing on screen is not on Windows yet, so neither is its shortcut.
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const WHILE_RECORDING_SHORTCUTS: &[&str] = &[
     "stopRecording",
