@@ -42,10 +42,43 @@
      in_progress_configure: Option<InProgressConfigure>,
      resize_throttle: bool,
      in_progress_window_controls: Option<WindowControls>,
-@@ -661,6 +677,36 @@
+@@ -420,6 +436,16 @@
+     dialog: Option<XdgDialogV1>,
+ }
+ 
++/// Toplevels without a dialog and layer surfaces can be hidden and shown
++/// again; dialogs and popups go with their parent.
++fn surface_hides_and_shows(surface: &WaylandSurfaceState) -> bool {
++    match surface {
++        WaylandSurfaceState::Xdg(xdg) => xdg.dialog.is_none(),
++        WaylandSurfaceState::LayerShell(_) => true,
++        WaylandSurfaceState::Popup(_) => false,
++    }
++}
++
+ pub struct WaylandLayerSurfaceState {
+     layer_surface: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+     anchor: Anchor,
+@@ -661,6 +687,52 @@
  }
  
  impl WaylandWindowState {
++    /// An unmapped layer surface is back to its state right after
++    /// `get_layer_surface`; its size and anchor go out again before the
++    /// initial commit that maps it.
++    fn apply_layer_state(&self) {
++        let WaylandSurfaceState::LayerShell(layer) = &self.surface_state else {
++            return;
++        };
++        layer.layer_surface.set_size(
++            f32::from(self.bounds.size.width) as u32,
++            f32::from(self.bounds.size.height) as u32,
++        );
++        layer
++            .layer_surface
++            .set_anchor(super::layer_shell::wayland_anchor(layer.anchor));
++    }
++
 +    /// Toplevel requests a remapped surface repeats before its initial commit.
 +    fn apply_toplevel_state(&self) {
 +        let WaylandSurfaceState::Xdg(xdg) = &self.surface_state else {
@@ -79,7 +112,7 @@
      fn fullscreen_output(&self) -> Option<&wl_output::WlOutput> {
          self.preferred_output.as_ref().filter(|output| {
              let Some(global_name) = output.data::<u32>() else {
-@@ -781,6 +827,8 @@
+@@ -781,6 +853,8 @@
              hovered: false,
              force_render_after_recovery: false,
              renderer_presented: false,
@@ -88,7 +121,17 @@
              in_progress_window_controls: None,
              window_controls: WindowControls::default(),
              client_inset: None,
-@@ -1089,6 +1137,7 @@
+@@ -1051,8 +1125,7 @@
+ 
+     fn visibility_supported(&self) -> bool {
+         let state = self.state.borrow();
+-        matches!(&state.surface_state, WaylandSurfaceState::Xdg(xdg) if xdg.dialog.is_none())
+-            && state.children.is_empty()
++        surface_hides_and_shows(&state.surface_state) && state.children.is_empty()
+     }
+ 
+     fn request_visibility(
+@@ -1089,6 +1162,7 @@
      fn unmap_surface(&self, transition: u64) {
          let mut state = self.state.borrow_mut();
          let surface = state.renderer.take_surface_for_visibility();
@@ -96,7 +139,7 @@
          let background = state
              .client
              .get_client()
-@@ -1115,6 +1164,7 @@
+@@ -1115,6 +1189,7 @@
                  }
                  state.surface.attach(None, 0, 0);
                  state.surface.commit();
@@ -104,7 +147,7 @@
                  state.visibility.phase = VisibilityPhase::Unmapping(transition);
                  Self::visibility_sync(&state, transition, false);
              })
-@@ -1125,6 +1175,26 @@
+@@ -1125,6 +1200,26 @@
          let mut state = self.state.borrow_mut();
          state.visibility.complete();
          match (state.visibility.phase, state.visibility.desired) {
@@ -131,7 +174,7 @@
              (VisibilityPhase::Visible, false) => {
                  let transition = state.visibility.begin_unmap();
                  drop(state);
-@@ -1139,38 +1209,78 @@
+@@ -1139,38 +1234,79 @@
                  state.renderer_presented = false;
                  state.resize_throttle = false;
                  state.fixed_geometry_size = None;
@@ -161,6 +204,7 @@
 -                    }
 -                }
 +                state.apply_toplevel_state();
++                state.apply_layer_state();
                  state.update_size_constraints();
                  state.surface.commit();
 +                // Hyprland never answers the initial commit of a remapped
@@ -235,7 +279,7 @@
      pub(crate) fn visibility_processed(&self, sync: &VisibilitySync) {
          let mut state = self.state.borrow_mut();
          if state.surface.id() != sync.surface
-@@ -1315,6 +1425,7 @@
+@@ -1315,6 +1451,7 @@
  
              if matches!(state.visibility.phase, VisibilityPhase::Configuring(_))
                  && !state.acknowledged_first_configure
@@ -243,7 +287,7 @@
              {
                  let raw = RawWindow {
                      window: state.surface.id().as_ptr().cast::<c_void>(),
-@@ -1348,6 +1459,7 @@
+@@ -1352,6 +1489,7 @@
                      self.unmap_surface(transition);
                      return;
                  }
@@ -251,7 +295,7 @@
                  state.force_render_after_recovery = true;
              }
              let request_frame_callback = !state.acknowledged_first_configure;
-@@ -2176,6 +2288,7 @@
+@@ -2180,6 +2318,7 @@
          }
  
          state.renderer_presented = state.renderer.draw(scene);
@@ -259,7 +303,7 @@
          if state.renderer_presented
              && let VisibilityPhase::Configuring(transition) = state.visibility.phase
          {
-@@ -2676,6 +2789,24 @@
+@@ -2680,6 +2819,24 @@
          }
      }
  
