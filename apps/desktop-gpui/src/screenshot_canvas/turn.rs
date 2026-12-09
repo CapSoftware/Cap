@@ -328,6 +328,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_turn_can_return_to_the_original_after_recovery() {
+        use super::super::{output, stale_edit};
+
+        let (_dir, bundle) = capture();
+        crate::screenshot_output::capture_config()
+            .write(&bundle)
+            .unwrap();
+        let path = change_capture(bundle.clone(), Change::TurnRight)
+            .await
+            .unwrap();
+        assert!(stale_edit::supersede(&bundle, true));
+        assert!(
+            change_capture(bundle.clone(), Change::TurnLeft)
+                .await
+                .is_err()
+        );
+        assert_eq!(CanvasEdit::load(&bundle).quarter_turns, 1);
+        let current = image::open(&path).unwrap().to_rgba8();
+        output::write_edit(&current, &bundle).unwrap();
+        change_capture(bundle.clone(), Change::TurnLeft)
+            .await
+            .unwrap();
+        assert!(CanvasEdit::load(&bundle).is_identity());
+        assert_eq!(
+            image::open(path).unwrap().to_rgba8(),
+            image::open(bundle.join("original.png")).unwrap().to_rgba8()
+        );
+    }
+
+    #[tokio::test]
     async fn changes_keep_the_saved_canvas_source() {
         use super::super::output::{display_image, write_edit};
         use super::super::stale_edit;
