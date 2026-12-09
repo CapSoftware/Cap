@@ -4156,22 +4156,25 @@ impl EditorWindow {
                         )
                     })
                 })
-                .when(cfg!(target_os = "macos") && show_bpp, |this| {
-                    this.child(self.export_toggle_row(
-                        "export-force-ffmpeg",
-                        tr::editor::export::advanced::force_ffmpeg(),
-                        tr::editor::export::advanced::force_ffmpeg_description(),
-                        ui.force_ffmpeg,
-                        cx.listener(|this, _, window, cx| {
-                            if let Some(ui) = this.export.as_mut() {
-                                ui.force_ffmpeg = !ui.force_ffmpeg;
-                                ui.persist();
-                            }
-                            this.refresh_export_preview(window, cx);
-                            cx.notify();
-                        }),
-                    ))
-                })
+                .when_some(
+                    force_ffmpeg_description().filter(|_| show_bpp),
+                    |this, description| {
+                        this.child(self.export_toggle_row(
+                            "export-force-ffmpeg",
+                            tr::editor::export::advanced::force_ffmpeg(),
+                            description,
+                            ui.force_ffmpeg,
+                            cx.listener(|this, _, window, cx| {
+                                if let Some(ui) = this.export.as_mut() {
+                                    ui.force_ffmpeg = !ui.force_ffmpeg;
+                                    ui.persist();
+                                }
+                                this.refresh_export_preview(window, cx);
+                                cx.notify();
+                            }),
+                        ))
+                    },
+                )
             })
     }
 
@@ -4792,6 +4795,16 @@ fn export_stat(
         })
 }
 
+fn force_ffmpeg_description() -> Option<&'static str> {
+    if cfg!(target_os = "macos") {
+        Some(tr::editor::export::advanced::force_ffmpeg_description())
+    } else if cfg!(target_os = "windows") {
+        Some(tr::editor::export::advanced::force_ffmpeg_description_windows())
+    } else {
+        None
+    }
+}
+
 /// Turbo trades the hardware encoder for libx264 on every core, which is
 /// only measured faster on macOS so far.
 fn turbo_available() -> bool {
@@ -5140,6 +5153,18 @@ mod tests {
                 stat.size.width
             );
         }
+    }
+
+    #[test]
+    fn force_ffmpeg_row_is_offered_on_macos_and_windows_only() {
+        let expected = if cfg!(target_os = "macos") {
+            Some("Skip hardware decoder (auto-fallback enabled)")
+        } else if cfg!(target_os = "windows") {
+            Some("Skip hardware decoder")
+        } else {
+            None
+        };
+        assert_eq!(super::force_ffmpeg_description(), expected);
     }
 
     #[test]

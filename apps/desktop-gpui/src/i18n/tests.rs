@@ -1291,3 +1291,51 @@ fn editor_hints_off_macos_name_their_keys_in_every_language() {
         }
     }
 }
+
+#[test]
+fn windows_force_ffmpeg_description_drops_the_parenthetical() {
+    const CHILD: &str = "CAP_GPUI_TEST_FORCE_FFMPEG_DESCRIPTION";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "i18n::tests::windows_force_ffmpeg_description_drops_the_parenthetical",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env_remove(LOCALE_ENV)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    for (locale, expected) in [
+        (Locale::De, "Hardware-Decoder überspringen"),
+        (Locale::Es, "Omitir el decodificador por hardware"),
+        (Locale::Fr, "Ignorer le décodeur matériel"),
+        (Locale::Hi, "हार्डवेयर डिकोडर छोड़ें"),
+        (Locale::Ja, "ハードウェアデコーダを使わない"),
+        (Locale::ZhCn, "跳过硬件解码器"),
+        (Locale::En, "Skip hardware decoder"),
+    ] {
+        let code = locale.code();
+        init(Some(code));
+        let windows = tr::editor::export::advanced::force_ffmpeg_description_windows();
+        assert_eq!(windows, expected, "{code}");
+        let parenthetical = tr::editor::export::advanced::force_ffmpeg_description()
+            .strip_prefix(windows)
+            .map(str::trim_start);
+        assert!(
+            parenthetical.is_some_and(|rest| {
+                rest.starts_with(['(', '（']) && rest.ends_with([')', '）'])
+            }),
+            "{code}: {parenthetical:?}"
+        );
+    }
+}

@@ -2687,6 +2687,7 @@ cursor_only_description = "在透明背景上保留相同的光标移动和点�
 custom_bitrate = "正在使用自定义码率"
 force_ffmpeg = "强制使用 FFmpeg 解码器"
 force_ffmpeg_description = "跳过硬件解码器（已启用自动回退）"
+force_ffmpeg_description_windows = "跳过硬件解码器"
 title = "高级"
 transparent_mov = "导出为透明 MOV。文件较大，最适合合成或剪辑。"
 

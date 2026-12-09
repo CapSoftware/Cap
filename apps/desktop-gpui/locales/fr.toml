@@ -2687,6 +2687,7 @@ cursor_only_description = "Conserve les mêmes mouvements et clics du curseur su
 custom_bitrate = "Débit personnalisé utilisé"
 force_ffmpeg = "Forcer le décodeur FFmpeg"
 force_ffmpeg_description = "Ignorer le décodeur matériel (repli automatique activé)"
+force_ffmpeg_description_windows = "Ignorer le décodeur matériel"
 title = "Avancé"
 transparent_mov = "Exporte en MOV transparent. Les fichiers sont volumineux et conviennent surtout à la composition ou au montage."
 

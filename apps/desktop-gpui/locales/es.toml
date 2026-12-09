@@ -2687,6 +2687,7 @@ cursor_only_description = "Mantiene el mismo movimiento y clics del cursor sobre
 custom_bitrate = "Usando una tasa de bits personalizada"
 force_ffmpeg = "Forzar el decodificador FFmpeg"
 force_ffmpeg_description = "Omitir el decodificador por hardware (respaldo automático activado)"
+force_ffmpeg_description_windows = "Omitir el decodificador por hardware"
 title = "Avanzado"
 transparent_mov = "Exporta como MOV transparente. Los archivos son grandes y sirven mejor para composición o edición."
 
