@@ -1492,28 +1492,35 @@ async fn upload_segment_manifest(
         }
         signed = &mut individual => signed,
     };
-    let (target, signed_at) = match target {
-        Ok(target) => (target, signed_at),
-        Err(error) => {
-            check_segment_cancelled(cancel)?;
-            if last_attempt
-                && segment_error_is_retryable(&error)
-                && !is_google_drive_full(&error)
-                && let Some(late) = transport.reusable_manifest_target().await
-            {
-                check_segment_cancelled(cancel)?;
-                (late.target, late.signed_at)
-            } else {
-                return Err(format!(
-                    "Failed to upload instant recording manifest: {error}"
-                ));
-            }
+    let mut result = match target {
+        Ok(target) => {
+            let reusable = ReusableUploadTarget::new(target.clone(), signed_at);
+            upload_signed_bytes_inner(target, MANIFEST_SUBPATH, bytes.clone(), Some(cancel))
+                .await
+                .map(|()| reusable)
         }
+        Err(error) => Err(error),
     };
-    let reusable = ReusableUploadTarget::new(target.clone(), signed_at);
-    upload_signed_bytes_inner(target, MANIFEST_SUBPATH, bytes, Some(cancel))
-        .await
-        .map_err(|error| format!("Failed to upload instant recording manifest: {error}"))?;
+    if last_attempt
+        && let Err(error) = &result
+        && segment_error_is_retryable(error)
+        && !is_google_drive_full(error)
+    {
+        check_segment_cancelled(cancel)?;
+        if let Some(late) = transport.reusable_manifest_target().await {
+            check_segment_cancelled(cancel)?;
+            result = upload_signed_bytes_inner(
+                late.target.clone(),
+                MANIFEST_SUBPATH,
+                bytes,
+                Some(cancel),
+            )
+            .await
+            .map(|()| Some(late));
+        }
+    }
+    let reusable =
+        result.map_err(|error| format!("Failed to upload instant recording manifest: {error}"))?;
     transport.manifest_signing().target = reusable;
     Ok(())
 }
