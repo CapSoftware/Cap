@@ -12,7 +12,7 @@ source "$(dirname "$0")/panics.sh"
 mkdir -p "$out" && : >"$out/result.txt" || { echo "x11-stale-wayland: cannot write to $out" >&2; exit 2; }
 result() { printf '%s=%s\n' "$1" "$2" >>"$out/result.txt"; }
 export DISPLAY=:72 XDG_SESSION_TYPE=wayland
-Xvfb "$DISPLAY" -screen 0 1280x800x24 >/dev/null 2>&1 &
+Xvfb "$DISPLAY" -screen 0 1280x800x24 -noreset >/dev/null 2>&1 &
 xvfb=$!
 trap 'kill $xvfb 2>/dev/null' EXIT
 sleep 1
