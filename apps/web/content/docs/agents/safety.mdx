@@ -95,6 +95,12 @@ An accepted, pending, processing, or queued response is not completion. Preserve
 
 For recording, require the stopped event to report `recordingMetaExists: true`, then use `studio_validate` or `cap project validate` before export or upload. For a running Studio export, poll `studio_export_status` on the same MCP connection. Only `Completed` means the file is ready.
 
+## Save Studio exports safely
+
+Give `studio_export` a new absolute path. For the CLI, use a new name unless the user has approved replacing that video. If Cap cannot preserve permissions or file metadata, save to a new name in a private folder.
+
+If another app changes the destination during a save, keep both files. Show the user the recovery path from the error before retrying. After an interrupted Windows replacement, look for a `.cap-original-*.bak` file beside the video. On macOS and Linux, a displaced file can remain inside a hidden `.cap-export-*` folder. Inspect the files before moving or deleting anything.
+
 ## Treat JSON and exit codes correctly
 
 - Use `--json` for machine-readable stdout.

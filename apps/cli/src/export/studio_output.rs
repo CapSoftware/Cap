@@ -151,9 +151,7 @@ impl StudioOutput {
         }
         let destination = self.destination;
         let error = |e| format!("Could not publish export to {}: {e}", destination.display());
-        let stage = self.stage;
-        #[cfg(windows)]
-        let mut stage = stage;
+        let mut stage = self.stage;
         let replace = self.existing.is_some();
         if let Some(existing) = self.existing {
             let current = Existing::open(&destination).map_err(error)?;
@@ -168,10 +166,10 @@ impl StudioOutput {
             }
             drop(current);
             #[cfg(unix)]
-            existing.copy_permissions(stage.file()).map_err(error)?;
+            stage.expect_existing(existing).map_err(error)?;
             #[cfg(windows)]
             stage
-                .expect_original(existing.identity.as_file())
+                .expect_existing(existing.identity.as_file(), &existing.metadata)
                 .map_err(error)?;
         }
         stage.publish(&destination, replace).map_err(error)?;
@@ -328,6 +326,10 @@ impl Existing {
             use std::os::unix::fs::MetadataExt;
             self.metadata.dev() == other.metadata.dev()
                 && self.metadata.ino() == other.metadata.ino()
+                && self.metadata.uid() == other.metadata.uid()
+                && self.metadata.gid() == other.metadata.gid()
+                && self.metadata.ctime() == other.metadata.ctime()
+                && self.metadata.ctime_nsec() == other.metadata.ctime_nsec()
         };
         #[cfg(windows)]
         let same = self.identity == other.identity;

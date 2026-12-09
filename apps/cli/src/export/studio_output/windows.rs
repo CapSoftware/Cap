@@ -1,3 +1,4 @@
+mod parent;
 mod private;
 mod streams;
 
@@ -6,7 +7,6 @@ use std::{
     io,
     mem::{size_of, size_of_val},
     os::windows::{
-        ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt},
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
@@ -33,15 +33,15 @@ use ::windows::{
             CreateDirectoryW, DELETE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_ENCRYPTED,
             FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
             FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
-            FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-            FILE_STANDARD_INFO, FILE_WRITE_DATA, FileDispositionInfo, FileIdInfo, FileRenameInfo,
-            FileStandardInfo, GetFileInformationByHandleEx, READ_CONTROL, ReOpenFile,
-            SetFileInformationByHandle, WRITE_DAC,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
+            FileDispositionInfo, FileIdInfo, FileStandardInfo, GetFileInformationByHandleEx,
+            READ_CONTROL, ReOpenFile, SetFileInformationByHandle, WRITE_DAC,
         },
         System::Threading::{GetCurrentProcess, OpenProcessToken},
     },
     core::HSTRING,
 };
+use parent::{Parent, recovery_path};
 use uuid::Uuid;
 
 const PIN_SHARE: u32 = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0;
@@ -181,32 +181,6 @@ fn delete(file: &File) -> io::Result<()> {
     Ok(())
 }
 
-fn rename_exclusive(file: &File, target: &Path) -> io::Result<()> {
-    let name = std::path::absolute(target)?
-        .as_os_str()
-        .encode_wide()
-        .collect::<Vec<_>>();
-    if name.len() > 32_767 || name.contains(&0) {
-        return Err(io::Error::other("Invalid export destination"));
-    }
-    // FILE_RENAME_INFO ends with a variable-length UTF-16 name.
-    let bytes = size_of_val(name.as_slice());
-    let size = size_of::<FILE_RENAME_INFO>() + bytes;
-    let mut storage = vec![0usize; size.div_ceil(size_of::<usize>())];
-    let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-    unsafe {
-        (*info).Anonymous.ReplaceIfExists = false;
-        (*info).FileNameLength = bytes as u32;
-        ptr::copy_nonoverlapping(
-            name.as_ptr(),
-            ptr::addr_of_mut!((*info).FileName).cast(),
-            name.len(),
-        );
-        SetFileInformationByHandle(handle(file), FileRenameInfo, info.cast(), size as u32)?;
-    }
-    Ok(())
-}
-
 #[derive(Default)]
 struct Access {
     descriptor: PSECURITY_DESCRIPTOR,
@@ -315,8 +289,7 @@ struct Original {
 }
 
 impl Original {
-    fn observe(file: &File) -> io::Result<Self> {
-        let metadata = file.metadata()?;
+    fn observe(file: &File, metadata: &std::fs::Metadata) -> io::Result<Self> {
         // A duplicate would keep the writer open and conflict with the exclusive handoff.
         let witness = unsafe {
             let reopened = ReOpenFile(
@@ -334,13 +307,8 @@ impl Original {
         })
     }
 
-    fn pin(&self, path: &Path, replacement: &File) -> io::Result<File> {
-        let original = File::options()
-            .access_mode((DELETE | READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_WRITE_DATA).0)
-            .share_mode(FILE_SHARE_READ.0)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-            .open(path)?;
-        check_type(&original, false)?;
+    fn pin(&self, parent: &Parent, path: &Path, replacement: &File) -> io::Result<File> {
+        let original = parent.original(path)?;
         let metadata = original.metadata()?;
         if id(&original)? != id(&self.witness)?
             || metadata.len() != self.size
@@ -363,12 +331,12 @@ impl Original {
 
     fn replace(
         &self,
+        parent: &Parent,
         destination: &Path,
         replacement: &File,
         publish: impl FnOnce(&File, &Path) -> io::Result<()>,
     ) -> io::Result<()> {
-        let destination = std::path::absolute(destination)?;
-        let original = self.pin(&destination, replacement)?;
+        let original = self.pin(parent, destination, replacement)?;
         // A crash between renames must leave a discoverable original outside staging.
         let name = destination
             .file_name()
@@ -377,21 +345,31 @@ impl Original {
         let prefix: String = name.chars().take(96).collect();
         let backup =
             destination.with_file_name(format!(".cap-original-{}-{prefix}.bak", Uuid::new_v4()));
-        rename_exclusive(&original, &backup)?;
-        if let Err(error) = publish(replacement, &destination) {
-            if let Err(restore) = rename_exclusive(&original, &destination) {
+        parent.rename_exclusive(&original, &backup)?;
+        if let Err(error) = publish(replacement, destination) {
+            if let Err(restore) = parent.rename_exclusive(&original, destination) {
                 return Err(io::Error::other(format!(
                     "{error}. Could not restore the original ({restore}). Original retained at {}",
-                    backup.display()
+                    recovery_path(&original, &backup).display()
                 )));
             }
             return Err(error);
+        }
+        if let Err(error) = parent
+            .verify(destination, replacement, false)
+            .and_then(|()| parent.verify(&backup, &original, false))
+            .and_then(|()| parent.check_current(destination))
+        {
+            return Err(io::Error::other(format!(
+                "Could not verify the published export ({error}). Original retained at {}",
+                recovery_path(&original, &backup).display()
+            )));
         }
         if let Err(error) = streams::check(&original, replacement).and_then(|()| delete(&original))
         {
             eprintln!(
                 "Export saved. Could not remove the original at {}: {error}",
-                backup.display()
+                recovery_path(&original, &backup).display()
             );
         }
         Ok(())
@@ -536,9 +514,18 @@ impl Stage {
         Ok(info.EndOfFile as u64)
     }
 
-    pub(super) fn expect_original(&mut self, file: &File) -> io::Result<()> {
-        self.original = Some(Original::observe(file)?);
+    pub(super) fn expect_existing(
+        &mut self,
+        file: &File,
+        metadata: &std::fs::Metadata,
+    ) -> io::Result<()> {
+        self.original = Some(Original::observe(file, metadata)?);
         Ok(())
+    }
+
+    #[cfg(test)]
+    fn expect_original(&mut self, file: &File) -> io::Result<()> {
+        self.expect_existing(file, &file.metadata()?)
     }
 
     fn discard_render(&self) {
@@ -548,18 +535,25 @@ impl Stage {
     }
 
     pub(super) fn publish(self, destination: &Path, replace: bool) -> io::Result<()> {
-        self.publish_with(destination, replace, rename_exclusive)
+        self.publish_with(destination, replace, |_| Ok(()))
     }
 
     fn publish_with(
         mut self,
         destination: &Path,
         replace: bool,
-        publish: impl FnOnce(&File, &Path) -> io::Result<()>,
+        before_publish: impl FnOnce(&Path) -> io::Result<()>,
     ) -> io::Result<()> {
         if !self.directory.owner || self.validate()? == 0 || self.original.is_some() != replace {
             return Err(changed());
         }
+        let destination = std::path::absolute(destination)?;
+        let parent = Parent::pin(&destination)?;
+        parent.verify(
+            self.path.parent().ok_or_else(changed)?,
+            &self.directory.file,
+            true,
+        )?;
         self.pin.as_ref().ok_or_else(changed)?.sync_all()?;
         // Keep a share-delete witness across the handoff. FFmpeg opens its
         // output without sharing DELETE, so the render pin cannot request it.
@@ -569,9 +563,16 @@ impl Stage {
                 self.discard_render();
             }
         })?;
+        let publish = |file: &File, path: &Path| {
+            before_publish(path)?;
+            parent.check_current(path)?;
+            parent.rename_exclusive(file, path)
+        };
         let result = match &self.original {
-            Some(original) => original.replace(destination, &file, publish),
-            None => publish(&file, destination),
+            Some(original) => original.replace(&parent, &destination, &file, publish),
+            None => publish(&file, &destination)
+                .and_then(|()| parent.verify(&destination, &file, false))
+                .and_then(|()| parent.check_current(&destination)),
         };
         if result.is_err() {
             let _ = delete(&file);
@@ -596,7 +597,7 @@ mod tests {
     use ::windows::Win32::Security::{
         Authorization::SetSecurityInfo, PROTECTED_DACL_SECURITY_INFORMATION,
     };
-    use std::{fs, io::Write};
+    use std::{fs, io::Write, process::Command};
 
     #[test]
     fn worker_and_encoder_can_write_while_neither_stage_name_can_move() {
@@ -679,6 +680,17 @@ mod tests {
         path
     }
 
+    fn assert_recovery(error: &io::Error, saved: &Path) {
+        let message = error.to_string();
+        let (_, reported) = message
+            .split_once("Original retained at ")
+            .unwrap_or_else(|| panic!("{message}"));
+        assert_eq!(
+            Path::new(reported).canonicalize().unwrap(),
+            saved.canonicalize().unwrap()
+        );
+    }
+
     #[test]
     fn original_cannot_be_swapped_after_copying_permissions() {
         let root = tempfile::tempdir().unwrap();
@@ -691,7 +703,7 @@ mod tests {
             .original
             .as_ref()
             .unwrap()
-            .pin(&output, &replacement)
+            .pin(&Parent::pin(&output).unwrap(), &output, &replacement)
             .unwrap();
         assert!(fs::rename(&output, root.path().join("moved")).is_err());
         drop(pin);
@@ -704,16 +716,12 @@ mod tests {
         let (stage, output) = existing(root.path());
         let render = stage.path().to_owned();
         let error = stage
-            .publish_with(&output, true, |file, path| {
-                File::create_new(path)?.write_all(b"unrelated")?;
-                rename_exclusive(file, path)
+            .publish_with(&output, true, |path| {
+                File::create_new(path)?.write_all(b"unrelated")
             })
             .unwrap_err();
         let saved = backup(root.path());
-        assert!(
-            error.to_string().contains(&saved.display().to_string()),
-            "{error}"
-        );
+        assert_recovery(&error, &saved);
         assert_eq!(fs::read(&output).unwrap(), b"unrelated");
         assert_eq!(fs::read(saved).unwrap(), b"original");
         assert!(!render.exists());
@@ -725,7 +733,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (stage, output) = existing(root.path());
         let error = stage
-            .publish_with(&output, true, |_, path| {
+            .publish_with(&output, true, |path| {
                 assert!(!path.exists());
                 assert!(backup(root.path()).is_file());
                 Err(io::Error::other("simulated failure"))
@@ -741,7 +749,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (stage, output) = existing(root.path());
         let interrupted = std::panic::catch_unwind(|| {
-            stage.publish_with(&output, true, |_, _| panic!("interrupted"))
+            stage.publish_with(&output, true, |_| panic!("interrupted"))
         });
         assert!(interrupted.is_err());
         assert_eq!(fs::read(backup(root.path())).unwrap(), b"original");
@@ -755,6 +763,147 @@ mod tests {
         fs::write(&output, b"changed during handoff").unwrap();
         assert!(stage.publish(&output, true).is_err());
         assert_eq!(fs::read(output).unwrap(), b"changed during handoff");
+    }
+
+    #[test]
+    fn late_write_before_witness_creation_cannot_become_the_baseline() {
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("final.mp4");
+        fs::write(&output, b"original").unwrap();
+        let writer = File::options().write(true).open(&output).unwrap();
+        let before = writer.metadata().unwrap();
+        let mut stage = Stage::create(root.path(), "mp4").unwrap();
+        fs::write(stage.path(), b"replacement").unwrap();
+        fs::write(&output, b"a concurrent longer edit").unwrap();
+        stage.expect_existing(&writer, &before).unwrap();
+        drop(writer);
+        assert!(stage.publish(&output, true).is_err());
+        assert_eq!(fs::read(output).unwrap(), b"a concurrent longer edit");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    fn junction(root: &Path, target: &str) {
+        let system = std::env::var_os("SystemRoot").unwrap();
+        let result = Command::new(Path::new(&system).join("System32").join("cmd.exe"))
+            .current_dir(root)
+            .args(["/D", "/C", "mklink", "/J", "alias", target])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    }
+
+    fn redirect(root: &Path) -> bool {
+        match fs::remove_dir(root.join("alias")) {
+            Ok(()) => {
+                junction(root, "foreign");
+                true
+            }
+            Err(error) if matches!(error.raw_os_error(), Some(5 | 32)) => false,
+            Err(error) => panic!("Could not remove junction: {error}"),
+        }
+    }
+
+    #[test]
+    fn retarget_after_backup_cannot_publish_or_restore_in_another_directory() {
+        for fail_publish in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let first = root.path().join("first");
+            let foreign = root.path().join("foreign");
+            fs::create_dir(&first).unwrap();
+            fs::create_dir(&foreign).unwrap();
+            junction(root.path(), "first");
+            let alias = root.path().join("alias");
+            let (stage, output) = existing(&alias);
+            let mut redirected = false;
+            let result = stage.publish_with(&output, true, |_| {
+                assert!(backup(&first).is_file());
+                redirected = redirect(root.path());
+                if fail_publish {
+                    return Err(io::Error::other("injected failure after backup"));
+                }
+                Ok(())
+            });
+            assert_eq!(fs::read_dir(&foreign).unwrap().count(), 0, "{result:?}");
+            let saved = fs::read(first.join("final.mp4")).unwrap();
+            if redirected || fail_publish {
+                assert!(result.is_err());
+                assert_eq!(saved, b"original");
+            } else {
+                result.unwrap();
+                assert_eq!(saved, b"replacement");
+            }
+            assert_eq!(fs::read_dir(&first).unwrap().count(), 1);
+            fs::remove_dir(alias).unwrap();
+        }
+    }
+
+    #[test]
+    fn rollback_cannot_overwrite_an_arrival_in_either_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first");
+        let foreign = root.path().join("foreign");
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&foreign).unwrap();
+        junction(root.path(), "first");
+        let alias = root.path().join("alias");
+        let (stage, output) = existing(&alias);
+        let error = stage
+            .publish_with(&output, true, |_| {
+                assert!(backup(&first).is_file());
+                redirect(root.path());
+                File::create_new(first.join("final.mp4"))?.write_all(b"first arrival")?;
+                File::create_new(foreign.join("final.mp4"))?.write_all(b"second arrival")?;
+                Err(io::Error::other("interrupted before rollback"))
+            })
+            .unwrap_err();
+        assert_eq!(fs::read(first.join("final.mp4")).unwrap(), b"first arrival");
+        assert_eq!(
+            fs::read(foreign.join("final.mp4")).unwrap(),
+            b"second arrival"
+        );
+        let saved = backup(&first);
+        assert_recovery(&error, &saved);
+        assert_eq!(fs::read(saved).unwrap(), b"original");
+        fs::remove_dir(alias).unwrap();
+    }
+
+    #[test]
+    fn retarget_at_the_rename_keeps_the_render_and_backup_in_the_pinned_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first");
+        let foreign = root.path().join("foreign");
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&foreign).unwrap();
+        junction(root.path(), "first");
+        let alias = root.path().join("alias");
+        let (mut stage, output) = existing(&alias);
+        let parent = Parent::pin(&output).unwrap();
+        drop(stage.pin.take());
+        let replacement = take_for_delete(&stage.path, &stage.witness, true).unwrap();
+        let mut redirected = false;
+        let result = stage.original.as_ref().unwrap().replace(
+            &parent,
+            &output,
+            &replacement,
+            |file, path| {
+                redirected = redirect(root.path());
+                parent.rename_exclusive(file, path)
+            },
+        );
+        drop(replacement);
+        drop(stage);
+        drop(parent);
+        assert_eq!(fs::read_dir(&foreign).unwrap().count(), 0, "{result:?}");
+        assert_eq!(fs::read(first.join("final.mp4")).unwrap(), b"replacement");
+        if redirected {
+            let error = result.unwrap_err();
+            let saved = backup(&first);
+            assert_recovery(&error, &saved);
+            assert_eq!(fs::read(saved).unwrap(), b"original");
+        } else {
+            result.unwrap();
+        }
+        fs::remove_dir(alias).unwrap();
     }
 
     #[test]
