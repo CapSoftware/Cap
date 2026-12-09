@@ -71,8 +71,13 @@ const DOCK_BOTTOM: f32 = 16.;
 const DOCK_BAR: f32 = 46.;
 const DOCK_GAP: f32 = 8.;
 const DOCK_LINE: f32 = 30.;
+const CAPTION_GAP: f32 = 14.;
 /// Longest the page waits for notes that should be starting after Stop.
 const AWAIT_NOTES_FOR: Duration = Duration::from_secs(8);
+
+pub(super) fn captions_bottom(stacked: f32) -> f32 {
+    DOCK_BOTTOM + DOCK_BAR + stacked + CAPTION_GAP
+}
 
 fn in_column(width: f32, child: AnyElement) -> AnyElement {
     div()
@@ -1933,7 +1938,12 @@ impl Pane {
     /// The latest lines while recording, just above the bar, so the call
     /// can be followed without opening the transcript. The newest line is
     /// full strength; the one before it steps back.
-    fn render_captions(&self, width: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_captions(
+        &self,
+        width: f32,
+        stacked: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let lines = self.transcript.read(cx).latest(2);
         if lines.is_empty() {
             return None;
@@ -2004,7 +2014,7 @@ impl Pane {
                 .absolute()
                 .left_0()
                 .right_0()
-                .bottom(px(16. + 46. + 14.))
+                .bottom(px(captions_bottom(stacked)))
                 .px(px(pad))
                 .flex()
                 .justify_center()
@@ -5163,7 +5173,7 @@ impl Render for Pane {
                 .child(inner)
         });
         let captions = (recording && !self.panel_open && !self.ask_sheet)
-            .then(|| self.render_captions(width, cx))
+            .then(|| self.render_captions(width, stacked, cx))
             .flatten();
         let main = div()
             .h_full()
