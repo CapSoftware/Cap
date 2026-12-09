@@ -2458,6 +2458,9 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
     if defer_window_until_capture_safe(cx) {
         return;
     }
+    // The last try's failure notice would be in the picker's frozen grab.
+    #[cfg(target_os = "linux")]
+    crate::text_capture::close_capture_failed(cx);
     crate::capture_overlay::entry_begin(request.recording_mode, cx);
     crate::capture_overlay::prefetch_window_stacks(request.mode, request.recording_mode, cx);
     let reopen = request.clone();
