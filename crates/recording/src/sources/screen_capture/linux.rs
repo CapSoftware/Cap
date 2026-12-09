@@ -240,7 +240,16 @@ fn compositor_socket_alive(
         };
         std::path::Path::new(runtime_dir).join(socket)
     };
-    std::os::unix::net::UnixStream::connect(socket).is_ok()
+    // Only a socket nobody listens on, or one that is not there, means the
+    // compositor is gone; any other failure (permissions, no free file
+    // descriptors) says nothing about it.
+    match std::os::unix::net::UnixStream::connect(socket) {
+        Ok(_) => true,
+        Err(error) => !matches!(
+            error.kind(),
+            std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -309,6 +318,12 @@ mod portal_close_tests {
         assert!(
             compositor_socket_alive(Some(display), None),
             "no runtime dir: unknown counts as alive"
+        );
+        let file = dir.path().join("not-a-dir");
+        std::fs::write(&file, b"").unwrap();
+        assert!(
+            compositor_socket_alive(Some(file.join("wayland-0").as_os_str()), None),
+            "any other connect error says nothing: unknown counts as alive"
         );
     }
 }
