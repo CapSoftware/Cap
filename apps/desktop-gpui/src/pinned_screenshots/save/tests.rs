@@ -1,5 +1,30 @@
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn a_new_pin_save_respects_creation_permissions_and_the_source() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.png");
+    let reference = dir.path().join("reference.png");
+    let destination = dir.path().join("destination.png");
+    fs::write(&source, b"image").unwrap();
+    fs::write(&reference, b"").unwrap();
+    let default_mode = reference.metadata().unwrap().permissions().mode() & 0o777;
+
+    for source_mode in [0o666, 0o644, 0o600] {
+        fs::set_permissions(&source, fs::Permissions::from_mode(source_mode)).unwrap();
+        save_pinned_image(&source, &destination).unwrap();
+        assert_eq!(
+            destination.metadata().unwrap().permissions().mode() & 0o777,
+            source_mode & default_mode
+        );
+        fs::remove_file(&destination).unwrap();
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
 #[test]
 fn saving_a_pin_creates_and_replaces_a_file_without_changing_the_source() {
     let dir = tempfile::tempdir().unwrap();

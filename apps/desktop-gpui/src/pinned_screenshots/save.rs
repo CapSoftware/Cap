@@ -91,9 +91,20 @@ fn stage_pinned_image(
     if staged.as_file().metadata()?.len() != meta.len() {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
-    let mode = meta.permissions().mode()
-        & existing.map_or(0o777, |target| target.permissions().mode())
-        & 0o777;
+    let allowed = match existing {
+        Some(target) => target.permissions(),
+        None => {
+            // An empty sibling observes the directory defaults and umask without
+            // changing the process mask or exposing an incomplete image.
+            tempfile::Builder::new()
+                .permissions(fs::Permissions::from_mode(0o666))
+                .tempfile_in(parent)?
+                .as_file()
+                .metadata()?
+                .permissions()
+        }
+    };
+    let mode = meta.permissions().mode() & allowed.mode() & 0o777;
     staged
         .as_file()
         .set_permissions(fs::Permissions::from_mode(mode))?;
