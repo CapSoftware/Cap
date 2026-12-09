@@ -1167,9 +1167,8 @@ struct CheckedEdit {
 }
 
 impl CheckedEdit {
-    fn matches_source(&self, bundle: &Path, shown: &Path, expected: Option<&str>) -> bool {
-        self.hash.as_deref() == expected
-            && (expected.is_some() || can_share_original(bundle, shown))
+    fn matches_display(&self, bundle: &Path, shown: &Path) -> bool {
+        self.hash.is_some() || can_share_original(bundle, shown)
     }
 
     fn version(bundle: &Path) -> Result<Option<crate::automation::FileFingerprint>, String> {
@@ -1219,6 +1218,10 @@ impl SavedShare {
                     && sharing.content_hash == self.saved_hash
             })
             && self.edit.is_current(bundle)
+    }
+
+    fn can_return(&self, bundle: &Path, shown: &Path) -> bool {
+        self.is_current(bundle) && self.edit.matches_display(bundle, shown)
     }
 
     pub(crate) fn run_rules(&self, bundle: &Path) -> bool {
@@ -1298,7 +1301,7 @@ async fn share_turn_as(
                 .is_none_or(|pending| Some(&pending.id) != source.saved_id.as_ref())
         {
             let edit = ops.current(bundle).await?;
-            if !edit.matches_source(bundle, shown, source.content_hash.as_deref()) {
+            if edit.hash != source.content_hash {
                 continue;
             }
             let id = source
@@ -1310,7 +1313,7 @@ async fn share_turn_as(
                 saved_hash: source.saved_hash,
                 edit,
             };
-            if !saved.is_current(bundle) {
+            if !saved.can_return(bundle, shown) {
                 return Err(tr::screenshot_card::editor_busy().to_string());
             }
             return Ok(if overtaken() {
@@ -1359,7 +1362,7 @@ async fn share_turn_as(
         };
         slot.remember(&id, ops.options());
         let edit = ops.current(bundle).await?;
-        if !edit.matches_source(bundle, shown, source.content_hash.as_deref()) {
+        if edit.hash != source.content_hash || !edit.matches_display(bundle, shown) {
             continue;
         }
         if !edit.is_current(bundle) {
@@ -1375,7 +1378,7 @@ async fn share_turn_as(
             saved_hash: edit.hash.clone(),
             edit,
         };
-        if !saved.is_current(bundle) {
+        if !saved.can_return(bundle, shown) {
             return Err(tr::screenshot_card::editor_busy().to_string());
         }
         *slot.pending() = None;
