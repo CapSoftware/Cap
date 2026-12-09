@@ -363,13 +363,16 @@ label = "Bildrate"
 match_display = "Wie Bildschirm"
 
 [settings.quality.instant]
-description = "Wird während der Aufnahme hochgeladen, sodass der Link bereit ist, sobald Sie stoppen. Für die beste Qualität nutzen Sie den Studio-Modus: Er nimmt in der höchsten Qualität auf, die Ihr Bildschirm erlaubt, und Sie können bis 4K exportieren."
-free_plan = "720p im kostenlosen Tarif. Cap Pro nimmt bis zu 4K auf."
+auto_resolution = "Automatische Auflösung"
+auto_resolution_description = "Beim Aufnahmestart wählt Cap anhand der letzten Upload-Geschwindigkeiten eine Auflösung zwischen 480p und Ihrem Höchstwert."
+description = "Cap lädt die Aufnahme schon während der Aufzeichnung hoch. Für mehr Details nehmen Sie im Studio-Modus auf und exportieren Sie mit bis zu 4K."
+free_plan = "Im kostenlosen Tarif nehmen Sie mit bis zu 720p auf, mit Cap Pro mit bis zu 4K."
 max_resolution = "Maximale Auflösung"
 res_1080p = "Scharfer Text bei praktischer Upload-Größe."
 res_1440p = "Mehr Details für große, hochauflösende Bildschirme."
+res_480p = "Kleinste Dateien für sehr langsame Verbindungen."
 res_4k = "Die meisten Details. Am besten mit schneller Verbindung."
-res_720p = "Kleinste Uploads, daher sind Links am schnellsten bereit."
+res_720p = "Kleinere Dateien für langsamere Verbindungen."
 title = "Instant-Modus"
 
 [settings.quality.sharing]
@@ -1179,6 +1182,12 @@ title = "Melden Sie sich an, um den Instant-Modus zu nutzen"
 use_studio = "Studio verwenden"
 waiting = "Warten auf Ihren Browser"
 
+[main.slow_upload]
+body = "Bei der letzten Aufnahme konnte der Upload nicht mithalten. Möchten Sie nur für diese Aufnahme die Auflösung reduzieren?"
+keep_resolution = "{resolution} beibehalten"
+title = "Upload kam nicht hinterher"
+use_resolution = "{resolution} verwenden"
+
 [main.storage]
 blocked = "Auf Ihrem Aufnahmelaufwerk sind nur {available} GB frei. Geben Sie Speicherplatz frei, sodass vor der Aufnahme mindestens 512 MB verfügbar sind."
 can_start = "Auf Ihrem Aufnahmelaufwerk sind nur {available} GB frei. Cap beendet die Aufnahme automatisch, wenn der Speicher zu knapp wird, und sichert sie dabei."
@@ -1954,6 +1963,7 @@ failed = "Upload benötigt Aufmerksamkeit"
 paused = "Upload pausiert"
 prepared = "Upload vorbereitet"
 processing = "Upload wird verarbeitet"
+queued = "Upload in Warteschlange"
 replaced = "Im Web ersetzt"
 retrying = "Upload wird wiederholt"
 sign_in = "Zum erneuten Hochladen anmelden"

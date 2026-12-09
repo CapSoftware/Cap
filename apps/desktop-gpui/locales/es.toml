@@ -363,13 +363,16 @@ label = "Velocidad de fotogramas"
 match_display = "Igual que la pantalla"
 
 [settings.quality.instant]
-description = "Se suben mientras grabas, así que el enlace está listo en cuanto paras. Para la mejor calidad, usa el modo Studio: graba con la máxima calidad que permite tu pantalla y puedes exportar hasta 4K."
-free_plan = "720p en el plan gratuito. Cap Pro graba hasta 4K."
+auto_resolution = "Resolución automática"
+auto_resolution_description = "Al empezar a grabar, Cap usa la velocidad de tus últimas subidas para elegir una resolución entre 480p y el máximo que hayas fijado."
+description = "Cap sube el vídeo mientras grabas. Para captar más detalles, graba en modo Studio y exporta hasta en 4K."
+free_plan = "Graba hasta en 720p con el plan gratuito o hasta en 4K con Cap Pro."
 max_resolution = "Resolución máxima"
 res_1080p = "Texto nítido con un tamaño de subida práctico."
 res_1440p = "Más detalle para pantallas grandes de alta resolución."
+res_480p = "Los archivos más pequeños para conexiones muy lentas."
 res_4k = "El máximo detalle. Mejor con una conexión rápida."
-res_720p = "Subidas más pequeñas, así los enlaces están listos antes."
+res_720p = "Archivos más pequeños para conexiones lentas."
 title = "Modo Instant"
 
 [settings.quality.sharing]
@@ -1179,6 +1182,12 @@ title = "Inicia sesión para usar el modo Instant"
 use_studio = "Usar Studio"
 waiting = "Esperando a tu navegador"
 
+[main.slow_upload]
+body = "La última vez, Cap grabó más rápido de lo que pudo subir el vídeo. ¿Quieres bajar la resolución solo para esta grabación?"
+keep_resolution = "Mantener {resolution}"
+title = "La subida se retrasó"
+use_resolution = "Usar {resolution}"
+
 [main.storage]
 blocked = "Solo hay {available} GB disponibles en tu unidad de grabación. Libera espacio para tener al menos 512 MB disponibles antes de grabar."
 can_start = "Solo hay {available} GB disponibles en tu unidad de grabación. Cap se detendrá automáticamente si queda poco espacio y conservará tu grabación."
@@ -1954,6 +1963,7 @@ failed = "La subida necesita atención"
 paused = "Subida en pausa"
 prepared = "Subida preparada"
 processing = "Procesando la subida"
+queued = "Subida en cola"
 replaced = "Reemplazada en la web"
 retrying = "La subida se reintentará"
 sign_in = "Inicia sesión para reintentar la subida"

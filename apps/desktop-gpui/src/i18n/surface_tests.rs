@@ -39,6 +39,8 @@ const FORMATTED: &[&str] = &[
     "main.recovery.error.storage",
     "main.recovery.segments",
     "main.recovery.segments_with_duration",
+    "main.slow_upload.keep_resolution",
+    "main.slow_upload.use_resolution",
     "main.storage.blocked",
     "main.storage.can_start",
     "main.storage.check_failed",
@@ -298,6 +300,11 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (tr::common::search(), "Search"),
         (tr::common::loading(), "Loading..."),
         (tr::common::close(), "Close"),
+        (tr::main::slow_upload::title(), "Upload fell behind"),
+        (
+            tr::main::slow_upload::body(),
+            "Last time, Cap recorded faster than it could upload. Use a lower resolution for this recording only?",
+        ),
         (tr::main::storage::title(), "Low storage"),
         (tr::main::storage::record_anyway(), "Record anyway"),
         (tr::common::go_back(), "Go back"),
@@ -825,6 +832,8 @@ fn recovery_errors_name_the_folder_and_say_nothing_was_deleted() {
 
 #[test]
 fn main_surface_messages_format_like_the_code_they_replaced() {
+    assert_eq!(tr::main::slow_upload::use_resolution("480p"), "Use 480p");
+    assert_eq!(tr::main::slow_upload::keep_resolution("4K"), "Keep 4K");
     for count in [0, 3, 4, 8] {
         assert_eq!(
             tr::main::device::format::channels(count),

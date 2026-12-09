@@ -260,7 +260,15 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         (tr::settings::quality::instant::title(), "Instant Mode"),
         (
             tr::settings::quality::instant::description(),
-            "Uploaded while you record, so the link is ready the moment you stop. For the best quality, use Studio Mode: it records at the highest quality your screen allows, and you can export up to 4K.",
+            "Cap uploads as you record. For more detail, record in Studio Mode and export up to 4K.",
+        ),
+        (
+            tr::settings::quality::instant::auto_resolution(),
+            "Auto resolution",
+        ),
+        (
+            tr::settings::quality::instant::auto_resolution_description(),
+            "When you start recording, Cap uses recent upload speeds to choose a resolution between 480p and your maximum.",
         ),
         (
             tr::settings::quality::instant::max_resolution(),
@@ -268,11 +276,15 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::settings::quality::instant::free_plan(),
-            "720p on the free plan. Cap Pro records up to 4K.",
+            "Record up to 720p on the free plan or up to 4K with Cap Pro.",
+        ),
+        (
+            tr::settings::quality::instant::res_480p(),
+            "Smallest files for very slow connections.",
         ),
         (
             tr::settings::quality::instant::res_720p(),
-            "Smallest uploads, so links are ready fastest.",
+            "Smaller files for slower connections.",
         ),
         (
             tr::settings::quality::instant::res_1080p(),

@@ -97,7 +97,8 @@ impl UploadState {
     pub fn label(&self) -> &'static str {
         match self.phase {
             UploadPhase::Recording => tr::upload::status::prepared(),
-            UploadPhase::Pending | UploadPhase::Uploading => tr::upload::status::uploading(),
+            UploadPhase::Pending => tr::upload::status::queued(),
+            UploadPhase::Uploading => tr::upload::status::uploading(),
             UploadPhase::Processing => tr::upload::status::processing(),
             UploadPhase::Retrying => tr::upload::status::retrying(),
             UploadPhase::NeedsAuthentication => tr::upload::status::sign_in(),
@@ -749,6 +750,7 @@ impl<B: UploadBackend> Manager<B> {
         }
         if !matches!(state.phase, UploadPhase::Processing | UploadPhase::Verified) {
             state.phase = UploadPhase::Pending;
+            state.last_error = None;
         }
         state.next_retry_at = None;
         write_state(&canonical, &state)?;
@@ -1200,7 +1202,10 @@ impl Manager<LiveBackend> {
         let upload = start_instant_upload_with_ownership(
             video,
             project.clone(),
-            segment_rx,
+            segment_rx.map(|events| SegmentSource {
+                events,
+                monitor: None,
+            }),
             Arc::new(Mutex::new(())),
             Some(CompletionAuthorization::new()),
             ownership,
@@ -2778,6 +2783,8 @@ mod tests {
         let state = fixture.state();
         assert_eq!(state.attempt_count, 1);
         assert_eq!(state.phase, UploadPhase::Pending);
+        assert_eq!(state.label(), tr::upload::status::queued());
+        assert!(state.last_error.is_none());
         assert_eq!(manager.backend.transfers.load(Ordering::Acquire), 0);
         for job in manager.jobs.lock().await.drain().map(|(_, job)| job) {
             job.task.abort();

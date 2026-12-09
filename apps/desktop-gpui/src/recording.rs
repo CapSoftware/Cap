@@ -36,6 +36,7 @@ pub enum RecordingMode {
 #[derive(Clone)]
 pub struct StartConfig {
     pub mode: RecordingMode,
+    pub instant_resolution_override: Option<u32>,
     pub target: ScreenCaptureTarget,
     /// Microphone by name -- the identity `MicrophoneFeed` keys on.
     pub microphone: Option<String>,
@@ -66,6 +67,36 @@ pub struct StartConfig {
     /// When set, the pipeline is primed behind this gate and records nothing
     /// until the session arms it at the end of the start cue.
     pub start_gate: Option<cap_recording::RecordingStartGate>,
+}
+
+impl StartConfig {
+    pub(crate) fn instant_resolution_suggestion(&self) -> Option<(u32, u32)> {
+        if self.mode != RecordingMode::Instant
+            || matches!(self.target, ScreenCaptureTarget::CameraOnly)
+        {
+            return None;
+        }
+        let lower = crate::upload::bandwidth::recent_resolution()?;
+        let settings = crate::store::GeneralSettings::load();
+        let maximum =
+            settings.instant_resolution_limit(crate::store::auth_snapshot().is_upgraded());
+        (!settings.instant_mode_auto_resolution && lower < maximum).then_some((maximum, lower))
+    }
+
+    fn instant_resolution(&self, settings: &crate::store::GeneralSettings) -> u32 {
+        let maximum =
+            settings.instant_resolution_limit(crate::store::auth_snapshot().is_upgraded());
+        if matches!(self.target, ScreenCaptureTarget::CameraOnly) {
+            return maximum;
+        }
+        let chosen = match self.instant_resolution_override {
+            None if settings.instant_mode_auto_resolution => {
+                crate::upload::bandwidth::recent_resolution()
+            }
+            other => other,
+        };
+        chosen.unwrap_or(maximum).min(maximum)
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1709,6 +1740,9 @@ impl ActiveRecording {
                     .await
                     .context("instant thumbnail task")?;
 
+                    if !preserve_local {
+                        upload.remember_upload_speed(completed.output_size);
+                    }
                     Ok(completed.project_path)
                 }
                 .await;
@@ -3095,14 +3129,6 @@ async fn start_attempt_with_upload(
         out_of_process_muxer: settings.out_of_process_muxer,
         instant_mode_max_resolution: cap_recording::DEFAULT_INSTANT_MODE_MAX_RESOLUTION,
     };
-    // The instant output cap is plan-gated at start time, not at settings
-    // time (`recording.rs:1634-1639`): free stays at the free cap even if a
-    // stale store value says otherwise.
-    let instant_max_resolution = if crate::store::auth_snapshot().is_upgraded() {
-        settings.instant_mode_max_resolution
-    } else {
-        cap_recording::FREE_INSTANT_MODE_MAX_RESOLUTION
-    };
 
     #[cfg(target_os = "macos")]
     let excluded_windows = {
@@ -3163,6 +3189,7 @@ async fn start_attempt_with_upload(
             )
         }
         RecordingMode::Instant => {
+            let instant_max_resolution = config.instant_resolution(&settings);
             let mut builder =
                 instant_recording::Actor::builder(project_dir.clone(), config.target.clone())
                     .with_system_audio(config.system_audio)
@@ -4526,6 +4553,7 @@ mod tests {
                     if finalized {
                         let completed = instant_recording::CompletedRecording {
                             project_path: stopped_dir,
+                            output_size: (1920, 1080),
                             display_source: ScreenCaptureTarget::CameraOnly,
                             meta: cap_project::InstantRecordingMeta::Complete {
                                 fps: 30,

@@ -365,13 +365,16 @@ label = "Frame rate"
 match_display = { text = "Match display", max_px = 180, size = 12 }
 
 [settings.quality.instant]
-description = "Uploaded while you record, so the link is ready the moment you stop. For the best quality, use Studio Mode: it records at the highest quality your screen allows, and you can export up to 4K."
-free_plan = "720p on the free plan. Cap Pro records up to 4K."
+auto_resolution = "Auto resolution"
+auto_resolution_description = "When you start recording, Cap uses recent upload speeds to choose a resolution between 480p and your maximum."
+description = "Cap uploads as you record. For more detail, record in Studio Mode and export up to 4K."
+free_plan = "Record up to 720p on the free plan or up to 4K with Cap Pro."
 max_resolution = "Maximum resolution"
 res_1080p = "Sharp text at a practical upload size."
 res_1440p = "Extra detail for large, high-resolution screens."
+res_480p = "Smallest files for very slow connections."
 res_4k = "The most detail. Best on a fast connection."
-res_720p = "Smallest uploads, so links are ready fastest."
+res_720p = "Smaller files for slower connections."
 title = "Instant Mode"
 
 [settings.quality.sharing]
@@ -1181,6 +1184,12 @@ title = "Sign in to use Instant Mode"
 use_studio = "Use Studio"
 waiting = "Waiting for your browser"
 
+[main.slow_upload]
+body = "Last time, Cap recorded faster than it could upload. Use a lower resolution for this recording only?"
+keep_resolution = { text = "Keep {resolution}", context = "{resolution} is the selected maximum, such as 1080p or 4K." }
+title = "Upload fell behind"
+use_resolution = { text = "Use {resolution}", context = "{resolution} is a suggested lower resolution, such as 720p." }
+
 [main.storage]
 blocked = { text = "Only {available} GB is available on your recording drive. Free up space so at least 512 MB is available before recording.", context = "{available} is a number with two decimals, such as 0.40." }
 can_start = { text = "Only {available} GB is available on your recording drive. Cap will stop automatically if storage gets too low, preserving your recording.", context = "{available} is a number with two decimals, such as 3.25." }
@@ -1956,6 +1965,7 @@ failed = "Upload needs attention"
 paused = "Upload paused"
 prepared = "Upload prepared"
 processing = "Processing upload"
+queued = "Upload queued"
 replaced = "Replaced on the web"
 retrying = "Upload will retry"
 sign_in = "Sign in to retry upload"

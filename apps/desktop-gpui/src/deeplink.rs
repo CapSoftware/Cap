@@ -659,6 +659,7 @@ fn start_confirmed_link_recording(
             .update(cx, |view, _, cx| {
                 view.start_recording_config_with_permit(
                     recording::StartConfig {
+                        instant_resolution_override: None,
                         mode,
                         target,
                         device_settings,

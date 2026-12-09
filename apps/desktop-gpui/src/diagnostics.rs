@@ -665,6 +665,7 @@ fn settings_snapshot() -> Value {
         "maxFps": settings.max_fps,
         "maxFpsMatchDisplay": settings.max_fps_match_display,
         "instantModeMaxResolution": settings.instant_mode_max_resolution,
+        "instantModeAutoResolution": settings.instant_mode_auto_resolution,
         "studioRecordingQuality": settings.studio_recording_quality.as_json(),
         "studioVideoBitrate": settings.studio_video_bitrate(),
         "customCursorCapture": settings.custom_cursor_capture,

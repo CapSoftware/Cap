@@ -363,13 +363,16 @@ label = "帧率"
 match_display = "跟随显示器"
 
 [settings.quality.instant]
-description = "录制时同步上传，停止录制时链接即可使用。如需最佳画质，请使用 Studio 模式：它会以屏幕支持的最高画质录制，并可导出最高 4K。"
-free_plan = "免费版为 720p。Cap Pro 最高可录制 4K。"
+auto_resolution = "自动选择分辨率"
+auto_resolution_description = "开始录制时，Cap 会根据最近的上传速度，在 480p 和你设置的最高分辨率之间选择合适的分辨率。"
+description = "Cap 会边录制边上传。如需保留更多细节，请使用 Studio 模式录制，最高可导出 4K 视频。"
+free_plan = "免费版最高可录制 720p，Cap Pro 最高可录制 4K。"
 max_resolution = "最高分辨率"
 res_1080p = "文字清晰，上传体积适中。"
 res_1440p = "为高分辨率大屏幕提供更多细节。"
+res_480p = "文件最小，适合网速很慢时使用。"
 res_4k = "细节最丰富。最适合高速网络。"
-res_720p = "上传体积最小，链接最快可用。"
+res_720p = "文件较小，适合较慢的网络连接。"
 title = "Instant 模式"
 
 [settings.quality.sharing]
@@ -1179,6 +1182,12 @@ title = "登录以使用 Instant 模式"
 use_studio = "使用 Studio"
 waiting = "正在等待浏览器"
 
+[main.slow_upload]
+body = "上次上传速度跟不上录制速度。要仅为本次录制降低分辨率吗？"
+keep_resolution = "保持 {resolution}"
+title = "上传进度落后"
+use_resolution = "使用 {resolution}"
+
 [main.storage]
 blocked = "录制所用磁盘仅剩 {available} GB 可用空间。请先释放空间，确保录制前至少有 512 MB 可用。"
 can_start = "录制所用磁盘仅剩 {available} GB 可用空间。如果空间过低，Cap 会自动停止并保留你的录制。"
@@ -1954,6 +1963,7 @@ failed = "上传需要处理"
 paused = "上传已暂停"
 prepared = "已准备上传"
 processing = "正在处理上传"
+queued = "等待上传"
 replaced = "已在网页端替换"
 retrying = "将重试上传"
 sign_in = "登录以重试上传"

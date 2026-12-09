@@ -363,13 +363,16 @@ label = "フレームレート"
 match_display = "ディスプレイに合わせる"
 
 [settings.quality.instant]
-description = "録画しながらアップロードされるため、停止した瞬間にリンクが使えます。最高画質が必要な場合はStudioモードを使ってください。画面が許す最高画質で録画し、最大4Kで書き出せます。"
-free_plan = "無料プランでは720pです。Cap Proでは最大4Kで録画できます。"
+auto_resolution = "解像度を自動調整"
+auto_resolution_description = "録画開始時に、最近のアップロード速度に応じて、Capが480pから設定した上限までの範囲で解像度を選びます。"
+description = "Capは録画しながら動画をアップロードします。細部まで鮮明に残すには、Studioモードで録画し、最大4Kで書き出してください。"
+free_plan = "無料プランでは最大720p、Cap Proでは最大4Kで録画できます。"
 max_resolution = "最大解像度"
 res_1080p = "実用的なアップロードサイズで文字がくっきり。"
 res_1440p = "大きな高解像度画面向けのより細かいディテール。"
+res_480p = "ファイルが最も小さく、非常に低速な回線に適しています。"
 res_4k = "最も細かいディテール。高速な回線向きです。"
-res_720p = "アップロードが最も小さく、リンクが最も早く使えます。"
+res_720p = "ファイルが小さく、低速な回線に適しています。"
 title = "Instantモード"
 
 [settings.quality.sharing]
@@ -1179,6 +1182,12 @@ title = "Instantモードを使うにはサインインしてください"
 use_studio = "Studioを使う"
 waiting = "ブラウザを待っています"
 
+[main.slow_upload]
+body = "前回はアップロードが録画に追いつきませんでした。今回の録画だけ解像度を下げますか？"
+keep_resolution = "{resolution}のままにする"
+title = "アップロードが遅れました"
+use_resolution = "{resolution}にする"
+
 [main.storage]
 blocked = "録画用ドライブの空き容量は{available} GBしかありません。録画する前に、512 MB以上の空きを確保してください。"
 can_start = "録画用ドライブの空き容量は{available} GBしかありません。容量が足りなくなるとCapは録画を保存して自動的に停止します。"
@@ -1954,6 +1963,7 @@ failed = "アップロードに対応が必要です"
 paused = "アップロードを一時停止中"
 prepared = "アップロードの準備完了"
 processing = "アップロードを処理中"
+queued = "アップロード待ち"
 replaced = "Webで置き換えられました"
 retrying = "アップロードを再試行します"
 sign_in = "サインインしてアップロードを再試行"

@@ -363,13 +363,16 @@ label = "Fréquence d'images"
 match_display = "Comme l'écran"
 
 [settings.quality.instant]
-description = "Mis en ligne pendant l'enregistrement, le lien est prêt dès que vous arrêtez. Pour une qualité optimale, utilisez le mode Studio : il enregistre dans la meilleure qualité permise par votre écran et vous pouvez exporter jusqu'en 4K."
-free_plan = "720p avec l'offre gratuite. Cap Pro enregistre jusqu'en 4K."
+auto_resolution = "Résolution automatique"
+auto_resolution_description = "Au début de l'enregistrement, Cap choisit une résolution entre 480p et votre maximum selon la vitesse de vos derniers envois."
+description = "Cap met la vidéo en ligne pendant l'enregistrement. Pour plus de détails, enregistrez en mode Studio et exportez jusqu'en 4K."
+free_plan = "Enregistrez jusqu'en 720p avec l'offre gratuite ou jusqu'en 4K avec Cap Pro."
 max_resolution = "Résolution maximale"
 res_1080p = "Texte net pour une taille de mise en ligne raisonnable."
 res_1440p = "Plus de détails pour les grands écrans haute résolution."
+res_480p = "Les fichiers les plus légers pour les connexions très lentes."
 res_4k = "Le plus de détails. Idéal avec une connexion rapide."
-res_720p = "Mises en ligne les plus légères, les liens sont prêts plus vite."
+res_720p = "Fichiers plus petits pour les connexions lentes."
 title = "Mode Instant"
 
 [settings.quality.sharing]
@@ -1179,6 +1182,12 @@ title = "Connectez-vous pour utiliser le mode Instant"
 use_studio = "Utiliser Studio"
 waiting = "En attente de votre navigateur"
 
+[main.slow_upload]
+body = "La dernière fois, la mise en ligne n'a pas suivi le rythme de l'enregistrement. Réduire la résolution pour cet enregistrement uniquement ?"
+keep_resolution = "Garder {resolution}"
+title = "La mise en ligne a pris du retard"
+use_resolution = "Utiliser {resolution}"
+
 [main.storage]
 blocked = "Seulement {available} Go disponibles sur le disque d'enregistrement. Libérez de l'espace pour avoir au moins 512 Mo disponibles avant d'enregistrer."
 can_start = "Seulement {available} Go disponibles sur le disque d'enregistrement. Cap s'arrêtera automatiquement si l'espace devient trop faible, en préservant votre enregistrement."
@@ -1954,6 +1963,7 @@ failed = "L'envoi nécessite votre attention"
 paused = "Envoi en pause"
 prepared = "Envoi préparé"
 processing = "Traitement de l'envoi"
+queued = "Envoi en attente"
 replaced = "Remplacé sur le web"
 retrying = "L'envoi va être relancé"
 sign_in = "Connectez-vous pour relancer l'envoi"

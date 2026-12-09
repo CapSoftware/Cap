@@ -1,0 +1,436 @@
+use super::{SegmentCompletedEvent, SegmentMediaType, queue::UploadState};
+use std::{
+    sync::Mutex,
+    time::{Duration, SystemTime},
+};
+use tokio::time::Instant;
+
+const SAMPLE_INTERVAL: Duration = Duration::from_secs(10);
+const MAX_SEGMENT_GAP: Duration = Duration::from_secs(6);
+const MAX_AGE: Duration = Duration::from_secs(5 * 60);
+const MIN_BACKLOG: u32 = 3;
+const MIN_WIDTH: u32 = crate::store::INSTANT_RESOLUTION_TIERS[0].0;
+
+#[derive(Clone)]
+struct Suggestion {
+    at: SystemTime,
+    resolution: u32,
+    server: String,
+    owner: String,
+}
+
+static RECENT: Mutex<Option<Suggestion>> = Mutex::new(None);
+
+impl Suggestion {
+    fn fresh(&self, now: SystemTime) -> bool {
+        now.duration_since(self.at).is_ok_and(|age| age < MAX_AGE)
+    }
+}
+
+pub(crate) fn recent_resolution() -> Option<u32> {
+    let suggestion = RECENT.lock().ok()?.clone()?;
+    if !suggestion.fresh(SystemTime::now())
+        || suggestion.server != crate::auth::server_url()
+        || crate::store::store_section("auth")
+            .get("user_id")?
+            .as_str()?
+            != suggestion.owner
+    {
+        return None;
+    }
+    Some(suggestion.resolution)
+}
+
+pub(crate) fn dismiss() {
+    if let Ok(mut recent) = RECENT.lock() {
+        *recent = None;
+    }
+}
+
+fn effective_width((width, height): (u32, u32)) -> u32 {
+    let long = width.max(height);
+    let short = width.min(height);
+    long.min(short.saturating_mul(16).div_ceil(9))
+}
+
+fn lower_resolution(width: u32, ratio: f64) -> Option<u32> {
+    if width <= MIN_WIDTH {
+        return None;
+    }
+    let budget = f64::from(width).powi(2) * ratio * 0.9;
+    Some(
+        crate::store::INSTANT_RESOLUTION_TIERS
+            .iter()
+            .rev()
+            .map(|&(tier, _, _)| tier)
+            .find(|&tier| tier < width && f64::from(tier).powi(2) <= budget)
+            .unwrap_or(MIN_WIDTH),
+    )
+}
+
+#[derive(Default, Clone, Copy)]
+struct Sample {
+    recorded: u64,
+    uploaded: u64,
+    segments: u32,
+    slow_transfer: bool,
+}
+
+impl Sample {
+    fn growing(self) -> bool {
+        self.segments >= 4 && self.slow_transfer && self.uploaded < self.recorded
+    }
+}
+
+#[derive(Default)]
+struct Meter {
+    start: Option<Instant>,
+    last_video: Option<Instant>,
+    current: Sample,
+    previous: Sample,
+    pending: u32,
+    slow: Option<(SystemTime, f64)>,
+}
+
+impl Meter {
+    fn produced(&mut self, bytes: u64, now: Instant) {
+        if self
+            .last_video
+            .is_some_and(|last| now.saturating_duration_since(last) > MAX_SEGMENT_GAP)
+        {
+            self.reset();
+        }
+        self.last_video = Some(now);
+
+        // Sample before queuing this segment. Concurrent PUTs share one link, and
+        // video completions already reflect the bandwidth taken by the audio track.
+        if now.saturating_duration_since(*self.start.get_or_insert(now)) >= SAMPLE_INTERVAL
+            && self.current.uploaded > 0
+        {
+            let sample = std::mem::take(&mut self.current);
+            self.start = Some(now);
+            if sample.uploaded >= sample.recorded
+                && self.previous.uploaded >= self.previous.recorded
+            {
+                self.slow = None;
+            } else if self.pending >= MIN_BACKLOG && sample.growing() && self.previous.growing() {
+                let delivered = sample.uploaded + self.previous.uploaded;
+                let produced = sample.recorded + self.previous.recorded;
+                let ratio = delivered as f64 / produced as f64;
+                if ratio <= 0.8 {
+                    self.slow = Some((SystemTime::now(), ratio));
+                }
+            }
+            self.previous = sample;
+        }
+        self.current.recorded += bytes;
+        self.current.segments += 1;
+        self.pending += 1;
+    }
+
+    fn transferred(&mut self, bytes: u64, slow: bool) {
+        self.current.uploaded += bytes;
+        self.current.slow_transfer |= slow;
+        self.pending = self.pending.saturating_sub(1);
+        if self.pending <= 1 {
+            self.slow = None;
+        }
+    }
+
+    fn reset(&mut self) {
+        *self = Self {
+            pending: self.pending,
+            ..Self::default()
+        };
+    }
+}
+
+pub(super) struct Monitor {
+    server: String,
+    owner: String,
+    meter: Mutex<Meter>,
+}
+
+impl Monitor {
+    pub(super) fn new(state: &UploadState) -> Option<Self> {
+        Some(Self {
+            server: state.server_url().to_owned(),
+            owner: state.owner_id()?.to_owned(),
+            meter: Mutex::default(),
+        })
+    }
+
+    pub(super) fn produced(&self, event: &SegmentCompletedEvent) {
+        if !event.is_init
+            && event.media_type == SegmentMediaType::Video
+            && let Ok(mut meter) = self.meter.lock()
+        {
+            meter.produced(event.file_size, Instant::now());
+        }
+    }
+
+    pub(super) fn transferred(&self, event: &SegmentCompletedEvent, elapsed: Duration) {
+        if !event.is_init
+            && event.media_type == SegmentMediaType::Video
+            && let Ok(mut meter) = self.meter.lock()
+        {
+            meter.transferred(
+                event.file_size,
+                elapsed.as_secs_f64() >= event.duration.max(1.0),
+            );
+        }
+    }
+
+    pub(super) fn interrupted(&self) {
+        if let Ok(mut meter) = self.meter.lock() {
+            meter.reset();
+        }
+    }
+
+    pub(super) fn remember(&self, size: (u32, u32)) {
+        let Ok(meter) = self.meter.lock() else { return };
+        let Ok(mut recent) = RECENT.lock() else {
+            return;
+        };
+        let width = effective_width(size);
+        if let Some((at, ratio)) = meter.slow
+            && meter.pending >= MIN_BACKLOG
+            && let Some(resolution) = lower_resolution(width, ratio)
+        {
+            *recent = Some(Suggestion {
+                at,
+                resolution,
+                server: self.server.clone(),
+                owner: self.owner.clone(),
+            });
+        } else if meter.previous.segments >= 4
+            && meter.pending <= 1
+            && recent.as_ref().is_some_and(|last| width > last.resolution)
+        {
+            *recent = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::upload::{
+        LiveSegmentTransport, upload_segments,
+        verify_tests::{
+            Fault, MockCap, OWNER, Route, Scratch, assert_segments_stored, instant_tracks, rule,
+            virtual_time,
+        },
+    };
+    use std::sync::Arc;
+
+    fn tick(meter: &mut Meter, start: Instant, index: u64, delivered: bool, slow: bool) {
+        meter.produced(100, start + Duration::from_secs(2 * index));
+        if delivered {
+            meter.transferred(100, slow);
+        }
+    }
+
+    fn deficit(start: Instant) -> Meter {
+        let mut meter = Meter::default();
+        for index in 0..=10 {
+            tick(
+                &mut meter,
+                start,
+                index,
+                matches!(index % 5, 1 | 2 | 4),
+                true,
+            );
+            if index < 10 {
+                assert!(meter.slow.is_none());
+            }
+        }
+        meter
+    }
+
+    #[test]
+    fn sustained_deficit_uses_aggregate_delivery_and_clears_on_drain() {
+        let mut meter = deficit(Instant::now());
+        assert_eq!(meter.slow.unwrap().1, 0.6);
+        assert_eq!(meter.pending, 5);
+        for _ in 0..4 {
+            meter.transferred(100, true);
+        }
+        assert!(meter.slow.is_none());
+    }
+
+    #[test]
+    fn stable_in_flight_queue_after_recovery_clears_old_advice() {
+        let start = Instant::now();
+        let mut meter = deficit(start);
+        meter.transferred(100, true);
+        for index in 11..=20 {
+            tick(&mut meter, start, index, true, true);
+        }
+        assert!(meter.pending >= MIN_BACKLOG);
+        assert!(meter.slow.is_none());
+    }
+
+    #[test]
+    fn fast_puts_total_outage_and_isolated_congestion_do_not_trigger_advice() {
+        for case in 0..4 {
+            let start = Instant::now();
+            let mut meter = Meter::default();
+            for index in 0..=20 {
+                let (delivered, slow) = match case {
+                    0 => (index % 2 == 1, false),
+                    1 => (false, true),
+                    2 => (index >= 5 || index == 3, true),
+                    _ => (true, true),
+                };
+                tick(&mut meter, start, index, delivered, slow);
+                assert!(meter.slow.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn pauses_and_transfer_errors_discard_slow_samples() {
+        let start = Instant::now();
+        let mut paused = deficit(start);
+        tick(&mut paused, start, 15, false, false);
+        assert!(paused.slow.is_none());
+        assert_eq!(paused.pending, 6);
+        let monitor = Monitor {
+            server: String::new(),
+            owner: String::new(),
+            meter: Mutex::new(deficit(start)),
+        };
+        monitor.interrupted();
+        let meter = monitor.meter.lock().unwrap();
+        assert!(meter.slow.is_none());
+        assert_eq!(meter.previous.segments, 0);
+        assert_eq!(meter.pending, 5);
+    }
+
+    #[test]
+    fn recommendation_uses_output_dimensions_and_never_raises_quality() {
+        for (size, expected) in [
+            ((3840, 2160), Some(2560)),
+            ((1920, 1080), Some(1280)),
+            ((1080, 1920), Some(1280)),
+            ((3440, 1080), Some(1280)),
+            ((1024, 768), Some(854)),
+            ((1280, 720), Some(854)),
+            ((854, 480), None),
+            ((640, 480), None),
+        ] {
+            assert_eq!(lower_resolution(effective_width(size), 0.6), expected);
+        }
+        assert_eq!(lower_resolution(1920, 0.2), Some(854));
+    }
+
+    #[test]
+    fn advice_expires_and_rejects_backwards_clock_changes() {
+        let at = SystemTime::now();
+        let suggestion = Suggestion {
+            at,
+            resolution: 1280,
+            server: String::new(),
+            owner: String::new(),
+        };
+        assert!(suggestion.fresh(at));
+        assert!(!suggestion.fresh(at + MAX_AGE));
+        assert!(!suggestion.fresh(SystemTime::UNIX_EPOCH));
+    }
+
+    #[test]
+    fn slow_parallel_puts_trigger_advice_while_recording_and_eventually_finish() {
+        let scratch = Scratch::new("instant-parallel");
+        let (video, audio) = instant_tracks(&scratch.0, 11);
+        virtual_time(async {
+            let mut delays = [
+                "video/segment_004",
+                "video/segment_005",
+                "video/segment_009",
+                "video/segment_010",
+            ]
+            .into_iter()
+            .map(|path| rule(Route::Object(path), Fault::Delay(Duration::from_secs(30))))
+            .collect::<Vec<_>>();
+            delays.push(
+                rule(
+                    Route::Object("video/segment_"),
+                    Fault::Delay(Duration::from_secs(3)),
+                )
+                .times(7),
+            );
+            let mock = MockCap::start(delays).await;
+            scratch.sign_in(&mock.url);
+            let monitor = Arc::new(Monitor {
+                server: mock.url.clone(),
+                owner: OWNER.into(),
+                meter: Mutex::default(),
+            });
+            let transport = LiveSegmentTransport {
+                monitor: Some(monitor.clone()),
+                ..Default::default()
+            };
+            let (sender, events) = flume::unbounded();
+            let produce = async {
+                for (picture, sound) in video.iter().zip(&audio) {
+                    if !picture.is_init {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    }
+                    for event in [picture, sound] {
+                        monitor.produced(event);
+                        sender.send(event.clone()).unwrap();
+                    }
+                }
+                drop(sender);
+                let meter = monitor.meter.lock().unwrap();
+                assert!(meter.slow.is_some(), "{}", mock.timeline());
+                assert_eq!(meter.pending, 5);
+            };
+            let upload =
+                upload_segments(&transport, "parallel01", events, mock.cancel_flag(), None);
+            let (result, ()) = tokio::join!(upload, produce);
+            result.unwrap();
+            assert!(monitor.meter.lock().unwrap().slow.is_none());
+            assert_segments_stored(&mock, "parallel01", &video, &audio);
+        });
+    }
+
+    #[test]
+    fn only_video_media_counts_and_advice_stays_with_the_account_and_server() {
+        let scratch = Scratch::new("instant-bandwidth");
+        let server = "https://example.test";
+        scratch.sign_in(server);
+        let (video, audio) = instant_tracks(&scratch.0, 11);
+        let mut monitor = Monitor {
+            server: server.into(),
+            owner: "other-owner".into(),
+            meter: Mutex::default(),
+        };
+        virtual_time(async {
+            monitor.produced(&video[0]);
+            monitor.produced(&audio[0]);
+            for index in 1..=11 {
+                monitor.produced(&video[index]);
+                monitor.produced(&audio[index]);
+                monitor.transferred(&audio[index], Duration::from_secs(3));
+                if matches!(index, 2 | 3 | 5 | 7 | 8 | 10) {
+                    monitor.transferred(&video[index - 1], Duration::from_secs(3));
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        });
+        assert_eq!(monitor.meter.lock().unwrap().pending, 5);
+        monitor.remember((1920, 1080));
+        assert_eq!(recent_resolution(), None);
+        monitor.owner = OWNER.into();
+        monitor.remember((1920, 1080));
+        assert_eq!(recent_resolution(), Some(1280));
+        scratch.sign_in("https://different.test");
+        assert_eq!(recent_resolution(), None);
+        scratch.sign_in(server);
+        assert_eq!(recent_resolution(), Some(1280));
+        dismiss();
+        assert_eq!(recent_resolution(), None);
+    }
+}

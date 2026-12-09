@@ -2898,6 +2898,7 @@ impl MainWindow {
         };
         let config = recording::StartConfig {
             mode,
+            instant_resolution_override: None,
             target,
             device_settings,
             input_readiness,
@@ -2973,7 +2974,7 @@ impl MainWindow {
             cx.notify();
             return;
         }
-        self.check_storage_before_start(config, false, permit, cx);
+        self.check_upload_before_start(config, permit, cx);
     }
 
     pub(crate) fn prepare_deep_link_start(
@@ -3120,7 +3121,7 @@ impl MainWindow {
         }
         warning.config.microphone = None;
         warning.config.mic_feed = None;
-        self.check_storage_before_start(warning.config, false, warning.permit, cx);
+        self.check_upload_before_start(warning.config, warning.permit, cx);
         cx.notify();
     }
 
@@ -3128,6 +3129,80 @@ impl MainWindow {
         self.cancel_deep_link_start();
         cx.defer(app_windows::restore_arranged_windows_if_idle);
         cx.notify();
+    }
+
+    fn check_upload_before_start(
+        &mut self,
+        mut config: recording::StartConfig,
+        permit: RecordingStartPermit,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::settings_window::instant_resolution_label;
+        let suggestion = config
+            .instant_resolution_suggestion()
+            .and_then(|(maximum, lower)| {
+                Some((
+                    lower,
+                    instant_resolution_label(lower)?,
+                    instant_resolution_label(maximum)?,
+                ))
+            });
+        let Some((lower, suggested, current)) = suggestion else {
+            self.check_storage_before_start(config, false, permit, cx);
+            return;
+        };
+        let main = cx.global::<app_windows::AppWindows>().main;
+        cx.spawn(async move |this, cx| {
+            let receiver = cx.update(|cx| {
+                if !permit.is_current(cx) {
+                    return None;
+                }
+                app_windows::show_main_window(cx);
+                cx.activate(true);
+                main.update(cx, |_, window, cx| {
+                    window.prompt(
+                        gpui::PromptLevel::Info,
+                        tr::main::slow_upload::title(),
+                        Some(tr::main::slow_upload::body()),
+                        &[
+                            gpui::PromptButton::ok(tr::main::slow_upload::use_resolution(
+                                suggested,
+                            )),
+                            gpui::PromptButton::new(tr::main::slow_upload::keep_resolution(
+                                current,
+                            )),
+                            gpui::PromptButton::cancel(tr::common::go_back()),
+                        ],
+                        cx,
+                    )
+                })
+                .ok()
+            });
+            let choice = match receiver {
+                Some(receiver) => receiver.await.ok(),
+                None => None,
+            };
+            this.update(cx, |this, cx| {
+                if !this.recording_start_is_current(&permit, cx) {
+                    this.finish_recording_start(&permit);
+                    return;
+                }
+                match choice {
+                    Some(0) => config.instant_resolution_override = Some(lower),
+                    Some(1) => {}
+                    _ => {
+                        this.finish_recording_start(&permit);
+                        cx.defer(app_windows::restore_arranged_windows_if_idle);
+                        cx.notify();
+                        return;
+                    }
+                }
+                crate::upload::bandwidth::dismiss();
+                this.check_storage_before_start(config, false, permit, cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn check_storage_before_start(

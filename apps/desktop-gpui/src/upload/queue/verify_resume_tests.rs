@@ -378,8 +378,36 @@ fn saved_instant_upload_publishes_its_manifest_while_the_thumbnail_uploads() {
     });
 }
 
-/// A thumbnail that fails still fails the attempt and sends no completion
-/// signal, as before; the next attempt uploads it and verifies the same video.
+#[test]
+fn transient_thumbnail_failure_retries_only_the_thumbnail() {
+    let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+    let scratch = Scratch::new("queue_thumbnail_transient");
+    virtual_time(async {
+        let mock =
+            MockCap::start(vec![rule(Route::Object("screenshot/"), Fault::Status(503))]).await;
+        scratch.sign_in(&mock.url);
+        let (project, video, audio) = saved_instant_project(&scratch.0, &mock.url);
+        let manager = Arc::new(Manager::new(LiveBackend, CONFIRMATION_TIMEOUT));
+        launch(&manager, &project).await;
+        settle(&manager).await;
+        assert_verified(&mock, &project, &video, &audio);
+        assert_eq!(mock.count("PUT", "screenshot/"), 2);
+        assert_eq!(mock.confirmations().len(), 1);
+        for event in video.iter().chain(&audio) {
+            assert_eq!(
+                mock.count("PUT", &segment_subpath(event)),
+                1,
+                "{}",
+                mock.timeline()
+            );
+        }
+        assert!(
+            last_success(&mock, "POST", "recording-complete")
+                >= last_success(&mock, "PUT", "screenshot/")
+        );
+    });
+}
+
 #[test]
 fn failed_thumbnail_fails_the_attempt_and_the_retry_verifies() {
     let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();

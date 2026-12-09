@@ -37,9 +37,9 @@ use crate::{
     sign_in::{SignIn, SignInEvent, SignInOrigin, SignInOutcome},
     store::{
         self, AppTheme, DEFAULT_PROJECT_NAME_TEMPLATE, DEFAULT_SERVER_URL, GENERAL_SETTINGS,
-        GeneralSettings, MainWindowStartBehaviour, PostDeletionBehaviour, RECORDING_START_SAFETY,
-        SettingsEnum, StudioFrameRate, StudioQuality, StudioQualityChoice, UpdateChannel,
-        UpdateDownloadPolicy, WindowCaptureStyle, WindowExclusion,
+        GeneralSettings, INSTANT_RESOLUTION_TIERS, MainWindowStartBehaviour, PostDeletionBehaviour,
+        RECORDING_START_SAFETY, SettingsEnum, StudioFrameRate, StudioQuality, StudioQualityChoice,
+        UpdateChannel, UpdateDownloadPolicy, WindowCaptureStyle, WindowExclusion,
     },
     theme::Theme,
     ui,
@@ -359,15 +359,12 @@ const STUDIO_QUALITY_TIERS: &[(StudioQuality, Label, Label)] = &[
     ),
 ];
 
-const INSTANT_RESOLUTION_TIERS: &[(u32, &str, Label)] = &[
-    (1280, "720p", tr::settings::quality::instant::res_720p),
-    (1920, "1080p", tr::settings::quality::instant::res_1080p),
-    (2560, "1440p", tr::settings::quality::instant::res_1440p),
-    (3840, "4K", tr::settings::quality::instant::res_4k),
-];
-
-/// `FREE_INSTANT_MODE_MAX_RESOLUTION`.
-const FREE_INSTANT_MODE_MAX_RESOLUTION: u32 = 1280;
+pub(crate) fn instant_resolution_label(width: u32) -> Option<&'static str> {
+    INSTANT_RESOLUTION_TIERS
+        .iter()
+        .find(|(value, _, _)| *value == width)
+        .map(|(_, label, _)| *label)
+}
 
 const RESOLUTION_NAMES: &[(u32, &str)] = &[
     (1280, "720p"),
@@ -3706,31 +3703,24 @@ impl SettingsWindow {
         ]
     }
 
-    fn effective_instant_resolution(&self) -> u32 {
-        if self.has_cap_pro {
-            self.settings.instant_mode_max_resolution
-        } else {
-            FREE_INSTANT_MODE_MAX_RESOLUTION
-        }
-    }
-
     fn instant_resolution_locked(&self, resolution: u32) -> bool {
-        !self.has_cap_pro && resolution > FREE_INSTANT_MODE_MAX_RESOLUTION
+        !self.has_cap_pro && resolution > cap_recording::FREE_INSTANT_MODE_MAX_RESOLUTION
     }
 
     fn render_instant_quality(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        let effective = self.effective_instant_resolution();
+        let effective = self.settings.instant_resolution_limit(self.has_cap_pro);
         let summary = INSTANT_RESOLUTION_TIERS
             .iter()
             .find(|(value, _, _)| *value == effective)
             .map(|(_, _, summary)| summary())
             .unwrap_or_default();
-        let description = if self.has_cap_pro {
-            summary
-        } else {
-            tr::settings::quality::instant::free_plan()
-        };
+        let description =
+            if self.has_cap_pro || effective < cap_recording::FREE_INSTANT_MODE_MAX_RESOLUTION {
+                summary
+            } else {
+                tr::settings::quality::instant::free_plan()
+            };
 
         let options = INSTANT_RESOLUTION_TIERS
             .iter()
@@ -3754,12 +3744,39 @@ impl SettingsWindow {
                     self.segmented_raw("instant-resolution", options, cx, |this, index, cx| {
                         this.select_instant_resolution(index, cx)
                     })
+                    .item_padding(px(6.), px(0.))
                     .into_any_element(),
                 )
                 .description(description),
             );
 
-        let mut rows = vec![resolution.into_any_element()];
+        let auto_label = tr::settings::quality::instant::auto_resolution();
+        let auto = self.setting_row(
+            auto_label,
+            Some(tr::settings::quality::instant::auto_resolution_description()),
+            self.toggle(
+                "instant-auto-resolution",
+                auto_label,
+                self.settings.instant_mode_auto_resolution,
+                cx,
+                |this, cx| {
+                    let enabled = !this.settings.instant_mode_auto_resolution;
+                    if store::set_store_setting(
+                        GENERAL_SETTINGS,
+                        store::INSTANT_MODE_AUTO_RESOLUTION_KEY,
+                        Value::Bool(enabled),
+                    ) {
+                        this.settings.instant_mode_auto_resolution = enabled;
+                        this.instant_quality_notice = None;
+                    } else {
+                        this.instant_quality_notice = Some(InstantQualityNotice::SaveFailed);
+                    }
+                    cx.notify();
+                },
+            )
+            .into_any_element(),
+        );
+        let mut rows = vec![resolution.into_any_element(), auto];
         if let Some(InstantQualityNotice::SaveFailed) = self.instant_quality_notice {
             rows.push(
                 div()
@@ -5716,6 +5733,15 @@ mod tests {
         assert_eq!(bitrate_mbps_at(1.), store::MAX_STUDIO_VIDEO_BITRATE_MBPS);
         assert_eq!(bitrate_fraction(0), 0.);
         assert_eq!(bitrate_fraction(9_999), 1.);
+    }
+
+    #[test]
+    fn instant_resolution_labels_include_the_low_bandwidth_option() {
+        for &(width, label, _) in INSTANT_RESOLUTION_TIERS {
+            assert_eq!(instant_resolution_label(width), Some(label));
+        }
+        assert_eq!(instant_resolution_label(854), Some("480p"));
+        assert_eq!(instant_resolution_label(0), None);
     }
 
     #[test]

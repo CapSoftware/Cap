@@ -633,6 +633,7 @@ impl Actor {
 
         Ok(CompletedRecording {
             project_path: self.recording_dir.clone(),
+            output_size: (self.video_info.width, self.video_info.height),
             meta: InstantRecordingMeta::Complete {
                 fps: self.video_info.fps(),
                 sample_rate: None,
@@ -745,6 +746,7 @@ impl Message<IsPaused> for Actor {
 #[derive(Debug)]
 pub struct CompletedRecording {
     pub project_path: PathBuf,
+    pub output_size: (u32, u32),
     pub display_source: ScreenCaptureTarget,
     pub meta: InstantRecordingMeta,
     pub health: crate::RecordingHealth,

@@ -9127,6 +9127,7 @@ mod tests {
             generation: 7,
             config: Some(StartConfig {
                 mode,
+                instant_resolution_override: None,
                 target: ScreenCaptureTarget::Display {
                     id: "1".parse().unwrap(),
                 },
