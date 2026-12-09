@@ -155,9 +155,15 @@ pub(crate) fn begin(
         while let Ok(command) = received.recv_async().await {
             match command {
                 Command::Scroll(points, done) => {
-                    let sent = proxy
-                        .notify_pointer_axis(&session, 0., points, true)
-                        .await
+                    // The motion, then its end: one call carrying both is the
+                    // end alone to GTK.
+                    let sent = async {
+                        proxy
+                            .notify_pointer_axis(&session, 0., points, false)
+                            .await?;
+                        proxy.notify_pointer_axis(&session, 0., 0., true).await
+                    }
+                    .await
                         .inspect_err(|error| {
                             tracing::info!(%error, "Auto-Scroll wheel click not sent")
                         })
