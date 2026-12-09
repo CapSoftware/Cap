@@ -141,9 +141,11 @@ jobs:
             gh run download "$(cat scripts/proof-r3-notes/BUILD2_RUN_ID)" -n r3-mac-bins2 -D "$RUNNER_TEMP/bins2"
             cp -R "$RUNNER_TEMP/bins2/da2db" "$RUNNER_TEMP/bins/da2db"
           fi
+          RUST_TARGET_TRIPLE=aarch64-apple-darwin node scripts/setup.js > /dev/null
           mkdir -p "$RUNNER_TEMP/fw"
-          tar -C "$RUNNER_TEMP/fw" -xzf "$RUNNER_TEMP/bins/frameworks.tgz"
-          ln -sfn "$RUNNER_TEMP/fw/Frameworks" "$RUNNER_TEMP/bins/Frameworks"
+          ln -sfn "$GITHUB_WORKSPACE/target/Frameworks" "$RUNNER_TEMP/fw/Frameworks"
+          ln -sfn "$GITHUB_WORKSPACE/target/Frameworks" "$RUNNER_TEMP/bins/Frameworks"
+          ls -la "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework/Libraries" | head -5
           for k in b54e7 ae2d4 ca6d8 da2db; do
             [ -d "$RUNNER_TEMP/bins/$k" ] || continue
             chmod +x "$RUNNER_TEMP/bins/$k/cap-gpui"
