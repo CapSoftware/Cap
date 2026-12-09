@@ -15,7 +15,13 @@ use std::{
 use serde_json::Value;
 
 fn cap() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_cap"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cap"));
+    command
+        .env_remove("CAP_AGENT_TOKEN")
+        .env_remove("CAP_API_KEY")
+        .env("CAP_DISABLE_STORED_AUTH", "1")
+        .env("CAP_SERVER_URL", "http://127.0.0.1:9");
+    command
 }
 
 fn run(args: &[&str]) -> Output {
@@ -1402,6 +1408,104 @@ fn mcp_stdout_is_protocol_only_and_exposes_expected_tools() {
 }
 
 #[test]
+fn mcp_studio_profiles_limit_listed_and_callable_tools() {
+    use std::collections::BTreeSet;
+
+    let capture = BTreeSet::from([
+        "studio_doctor",
+        "studio_validate",
+        "studio_targets",
+        "studio_screenshot",
+        "studio_record_start",
+        "studio_record_status",
+        "studio_record_stop",
+    ]);
+    let edit = BTreeSet::from([
+        "studio_doctor",
+        "studio_validate",
+        "studio_projects",
+        "studio_inspect",
+        "studio_activity",
+        "studio_asset",
+        "studio_effects",
+        "studio_edit",
+        "studio_undo",
+        "studio_frame",
+        "studio_export",
+        "studio_export_status",
+    ]);
+    let mut all = &capture | &edit;
+    all.insert("studio_upload");
+    let none = BTreeSet::new();
+    let mut cloud = BTreeSet::new();
+    for (flag, expected, instruction) in [
+        (None, &none, "Local Studio tools are off"),
+        (Some("--studio=capture"), &capture, "Studio capture access"),
+        (Some("--studio=edit"), &edit, "Studio editing access"),
+        (Some("--studio"), &all, "Full Studio access"),
+        (Some("--studio=all"), &all, "Full Studio access"),
+    ] {
+        let (mut session, init) = McpSession::start_profile("http://127.0.0.1:9", flag);
+        let instructions = init["result"]["instructions"].as_str().unwrap();
+        assert!(
+            instructions.contains(instruction),
+            "{flag:?}: {instructions}"
+        );
+        let (response, _) = session.request("tools/list", serde_json::json!({}));
+        let names = response["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap());
+        let studio: BTreeSet<_> = names
+            .clone()
+            .filter(|name| name.starts_with("studio_"))
+            .collect();
+        assert_eq!(&studio, expected, "{flag:?}");
+        let other: BTreeSet<_> = names
+            .filter(|name| !name.starts_with("studio_"))
+            .map(str::to_owned)
+            .collect();
+        if flag.is_none() {
+            assert!(other.contains("caps_list"));
+            assert!(other.contains("developer_video_upload"));
+            cloud = other;
+        } else {
+            assert_eq!(other, cloud, "{flag:?}");
+        }
+        for name in all.difference(expected) {
+            let (reply, _) = session.request(
+                "tools/call",
+                serde_json::json!({"name":name,"arguments":{"probe":true}}),
+            );
+            assert_eq!(reply["error"]["code"], -32602, "{flag:?} {name}: {reply}");
+            assert_eq!(
+                reply["error"]["message"], "tool not found",
+                "{flag:?} {name}: {reply}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mcp_rejects_ambiguous_or_unknown_studio_profiles() {
+    for args in [
+        &["--studio", "capture"][..],
+        &["--studio="],
+        &["--studio=unknown"],
+        &["--studio=capture", "--studio=edit"],
+    ] {
+        let output = cap().args(["mcp", "serve"]).args(args).output().unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
 fn trusted_mcp_edits_locally_without_cloud_auth_or_automations() {
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("project with spaces.cap");
@@ -1894,14 +1998,15 @@ fn upload_missing_file_emits_json_error() {
 }
 
 #[test]
-fn auth_status_json_reports_source() {
+fn auth_status_without_stored_auth_ignores_keychain_and_desktop_logins() {
     let output = run(&["auth", "status", "--json"]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let json = parse_json(&output);
-    assert!(json["authenticated"].is_boolean());
-    // source is one of env|desktop|none; server is always reported.
-    assert!(json["source"].is_string());
-    assert!(json["server"].is_string());
+    assert_eq!(json["authenticated"], false);
+    assert_eq!(json["credentialPresent"], false);
+    assert_eq!(json["source"], "none");
+    assert_eq!(json["verificationStatus"], "missing");
+    assert_eq!(json["server"], "http://127.0.0.1:9");
 }
 
 #[test]
@@ -3151,8 +3256,13 @@ struct McpSession {
 
 impl McpSession {
     fn start(server_url: &str) -> Self {
+        Self::start_profile(server_url, None).0
+    }
+
+    fn start_profile(server_url: &str, flag: Option<&str>) -> (Self, Value) {
         let mut child = cap()
             .args(["mcp", "serve"])
+            .args(flag)
             .env("CAP_AGENT_TOKEN", "cap_cli_synthetic_test_token")
             .env("CAP_SERVER_URL", server_url)
             .stdin(Stdio::piped())
@@ -3176,7 +3286,7 @@ impl McpSession {
             lines,
             next_id: 1,
         };
-        session.request(
+        let (initialized, _) = session.request(
             "initialize",
             serde_json::json!({
                 "protocolVersion": "2025-03-26",
@@ -3194,7 +3304,7 @@ impl McpSession {
             })
         )
         .unwrap();
-        session
+        (session, initialized)
     }
 
     fn send(&mut self, method: &str, params: Value) -> u64 {
@@ -3691,6 +3801,7 @@ fn scratch_cap(home: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
         .env("XDG_DATA_HOME", home.join("data"))
         .env("XDG_RUNTIME_DIR", home.join("runtime"))
         .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .env_remove("CAP_DISABLE_STORED_AUTH")
         .stdin(Stdio::null());
     for name in ["CAP_API_KEY", "CAP_AGENT_TOKEN", "CAP_SERVER_URL"] {
         command.env_remove(name);

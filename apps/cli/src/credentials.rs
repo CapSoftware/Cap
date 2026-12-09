@@ -37,7 +37,21 @@ pub struct Credentials {
     pub user_id: Option<String>,
 }
 
+fn stored_auth_disabled() -> bool {
+    std::env::var_os("CAP_DISABLE_STORED_AUTH").is_some_and(|value| value == "1")
+}
+
+fn require_stored_auth() -> Result<(), String> {
+    if stored_auth_disabled() {
+        return Err("Stored credentials are disabled by CAP_DISABLE_STORED_AUTH=1".into());
+    }
+    Ok(())
+}
+
 fn load_desktop_store() -> Option<Value> {
+    if stored_auth_disabled() {
+        return None;
+    }
     let data_dir = dirs::data_dir()?;
     DESKTOP_BUNDLE_IDS.into_iter().find_map(|id| {
         let bytes = std::fs::read(data_dir.join(id).join("store")).ok()?;
@@ -331,6 +345,9 @@ fn write_restricted_file(_path: &std::path::Path, _bytes: &[u8]) -> Result<(), S
 }
 
 fn load_agent_access_grants() -> StoredAgentAccessGrants {
+    if stored_auth_disabled() {
+        return StoredAgentAccessGrants::default();
+    }
     let keyring = with_keyring(|| {
         keyring::Entry::new(AGENT_KEYRING_SERVICE, AGENT_GRANTS_KEYRING_USER)?.get_password()
     })
@@ -369,6 +386,7 @@ pub fn store_agent_access_grant(
     expires_at: String,
     allow_file_fallback: bool,
 ) -> Result<AgentCredentialStorage, String> {
+    require_stored_auth()?;
     let mut grants = load_agent_access_grants();
     grants.grants.retain(|_, grant| {
         chrono::DateTime::parse_from_rfc3339(&grant.expires_at)
@@ -410,6 +428,7 @@ pub fn store_agent(
     credential: &StoredAgentCredential,
     allow_file_fallback: bool,
 ) -> Result<AgentCredentialStorage, String> {
+    require_stored_auth()?;
     validate_agent_server(credential.server.clone())?;
     let serialized = serde_json::to_string(credential).map_err(|error| error.to_string())?;
     let keyring_result = with_keyring(|| {
@@ -436,6 +455,9 @@ pub fn store_agent(
 }
 
 fn load_stored_agent() -> Option<(StoredAgentCredential, AgentCredentialSource)> {
+    if stored_auth_disabled() {
+        return None;
+    }
     load_agent_keyring()
         .map(|stored| (stored, AgentCredentialSource::Keyring))
         .or_else(|_| load_agent_file().map(|stored| (stored, AgentCredentialSource::File)))
@@ -496,6 +518,7 @@ fn resolve_agent_from(
 }
 
 pub fn delete_agent() -> Result<(), String> {
+    require_stored_auth()?;
     for user in [AGENT_KEYRING_USER, AGENT_GRANTS_KEYRING_USER] {
         let _ =
             with_keyring(|| keyring::Entry::new(AGENT_KEYRING_SERVICE, user)?.delete_credential());

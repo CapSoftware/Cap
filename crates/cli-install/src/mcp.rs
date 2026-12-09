@@ -1,3 +1,5 @@
+mod probe;
+
 use std::{
     fs,
     io::{ErrorKind, Write},
@@ -6,6 +8,42 @@ use std::{
 
 use serde_json::{Value, json};
 use toml_edit::{Array, DocumentMut, Item, Table, value};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Access {
+    #[default]
+    Cloud,
+    Capture,
+    Edit,
+    All,
+}
+
+#[derive(Clone, Debug)]
+pub struct ManualConfig {
+    pub command: String,
+    pub args: Vec<&'static str>,
+    pub json: String,
+    pub toml: String,
+}
+
+impl ManualConfig {
+    pub fn bundled(access: Access) -> Result<Self, String> {
+        Self::for_launcher(Launcher::bundled()?, access)
+    }
+
+    fn for_launcher(launcher: Launcher, access: Access) -> Result<Self, String> {
+        let args = launcher.args(access);
+        let command = launcher.command;
+        let json = ClientConfig::parse(Target::Claude, None)?.render(&command, &args)?;
+        let toml = ClientConfig::parse(Target::Codex, None)?.render(&command, &args)?;
+        Ok(Self {
+            command,
+            args,
+            json,
+            toml,
+        })
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -20,12 +58,20 @@ pub struct Plan {
     pub args: Vec<&'static str>,
 }
 
+#[derive(Clone)]
 struct Launcher {
     command: String,
     appimage: bool,
 }
 
 impl Launcher {
+    fn shim() -> Self {
+        Self {
+            command: "cap".into(),
+            appimage: false,
+        }
+    }
+
     fn bundled() -> Result<Self, String> {
         let path = super::target_path()?;
         if !path.is_file() {
@@ -45,23 +91,37 @@ impl Launcher {
         Ok(Self { command, appimage })
     }
 
-    fn args(&self, studio: bool) -> Vec<&'static str> {
+    fn args(&self, access: Access) -> Vec<&'static str> {
         let mut args = Vec::with_capacity(4);
         if self.appimage {
             args.push("--cap-cli");
         }
         args.extend(["mcp", "serve"]);
-        if studio {
-            args.push("--studio");
+        match access {
+            Access::Cloud => {}
+            Access::Capture => args.push("--studio=capture"),
+            Access::Edit => args.push("--studio=edit"),
+            Access::All => args.push("--studio"),
         }
         args
+    }
+
+    fn access(&self, args: &[&str]) -> Result<Access, String> {
+        let base = self.args(Access::Cloud);
+        match args.strip_prefix(base.as_slice()) {
+            Some([]) => Ok(Access::Cloud),
+            Some(["--studio=capture"]) => Ok(Access::Capture),
+            Some(["--studio=edit"]) => Ok(Access::Edit),
+            Some(["--studio" | "--studio=all"]) => Ok(Access::All),
+            _ => Err(CONFLICT.into()),
+        }
     }
 }
 
 #[derive(Clone, Copy)]
 enum Change {
     Install(bool),
-    LocalAccess(bool),
+    SetAccess(Access),
 }
 
 pub const CONFLICT: &str =
@@ -98,22 +158,30 @@ impl Target {
         )
     }
 
-    pub fn status(self) -> Result<bool, String> {
-        let existing = read_config(&self.path()?)?;
-        let launcher = Launcher::bundled()?;
-        let plan = self.plan(existing.as_deref(), Change::Install(false), Some(&launcher))?;
-        Ok(plan.args.contains(&"--studio"))
+    pub fn configured(self) -> Result<Option<Access>, String> {
+        self.configured_at(&self.path()?, Launcher::bundled().ok().as_ref())
     }
 
-    pub fn set_enabled(self, enabled: bool) -> Result<(), String> {
-        self.configure(&self.path()?, enabled, &Launcher::bundled()?)
+    fn configured_at(
+        self,
+        path: &Path,
+        bundled: Option<&Launcher>,
+    ) -> Result<Option<Access>, String> {
+        let existing = read_config(path)?;
+        let config = ClientConfig::parse(self, existing.as_deref())?;
+        let current = config.current(bundled)?;
+        Ok(current.map(|(_, access)| access))
     }
 
-    fn configure(self, path: &Path, enabled: bool, launcher: &Launcher) -> Result<(), String> {
+    pub fn set_access(self, access: Access) -> Result<(), String> {
+        self.configure(&self.path()?, access, &Launcher::bundled()?)
+    }
+
+    fn configure(self, path: &Path, access: Access, launcher: &Launcher) -> Result<(), String> {
         let existing = read_config(path)?;
         let plan = self.plan(
             existing.as_deref(),
-            Change::LocalAccess(enabled),
+            Change::SetAccess(access),
             Some(launcher),
         )?;
         if existing.as_deref() == Some(&plan.content) {
@@ -128,142 +196,164 @@ impl Target {
         change: Change,
         bundled: Option<&Launcher>,
     ) -> Result<Plan, String> {
-        let shim = Launcher {
-            command: "cap".into(),
-            appimage: false,
+        let config = ClientConfig::parse(self, existing)?;
+        let current = config.current(bundled)?;
+        let (launcher, access) = match change {
+            Change::Install(false) => current.unwrap_or_else(|| (Launcher::shim(), Access::Cloud)),
+            Change::Install(true) => (bundled.cloned().unwrap_or_else(Launcher::shim), Access::All),
+            Change::SetAccess(access) => {
+                (bundled.ok_or("Bundled CLI is unavailable")?.clone(), access)
+            }
         };
-        let choose = |current: Option<(&str, Vec<&str>)>| {
-            let (previous, active) = match current {
-                None => (&shim, false),
-                Some((command, args)) => {
-                    let launcher = if command == shim.command {
-                        &shim
-                    } else {
-                        bundled.filter(|l| command == l.command).ok_or(CONFLICT)?
-                    };
-                    let active = args == launcher.args(true);
-                    if !active && args != launcher.args(false) {
-                        return Err(CONFLICT.to_owned());
-                    }
-                    (launcher, active)
-                }
-            };
-            let (launcher, studio) = match change {
-                Change::Install(true) => (bundled.unwrap_or(previous), true),
-                Change::Install(false) => (previous, active),
-                Change::LocalAccess(false) if !active => {
-                    return Err("Local access is already off. Refresh agent settings.".into());
-                }
-                Change::LocalAccess(enabled) => {
-                    (bundled.ok_or("Bundled CLI is unavailable")?, enabled)
-                }
-            };
-            Ok((launcher.command.clone(), launcher.args(studio)))
-        };
+        let args = launcher.args(access);
+        let command = launcher.command;
+        let content = config.render(&command, &args)?.into_bytes();
+        Ok(Plan {
+            content,
+            command,
+            args,
+        })
+    }
+}
 
-        if self == Self::Codex {
+enum ClientConfig {
+    Toml(Box<DocumentMut>),
+    Json(Value),
+}
+
+impl ClientConfig {
+    fn parse(target: Target, existing: Option<&[u8]>) -> Result<Self, String> {
+        if target == Target::Codex {
             let text =
                 std::str::from_utf8(existing.unwrap_or_default()).map_err(|e| e.to_string())?;
-            let mut document = text
+            let document = text
                 .parse::<DocumentMut>()
                 .map_err(|_| "Could not parse the Codex configuration")?;
-            if !document.contains_key("mcp_servers") {
-                document["mcp_servers"] = Item::Table(Table::new());
-            }
-            let servers = document["mcp_servers"]
-                .as_table_like_mut()
-                .ok_or("mcp_servers must be a TOML table")?;
-            let current = servers
-                .get("cap")
-                .map(|entry| {
-                    if entry.get("url").is_some()
-                        || entry
-                            .get("enabled")
-                            .is_some_and(|v| v.as_bool() != Some(true))
-                    {
-                        return Err(CONFLICT);
-                    }
-                    let command = entry
-                        .get("command")
-                        .and_then(Item::as_str)
-                        .ok_or(CONFLICT)?;
-                    let args = entry
-                        .get("args")
-                        .and_then(Item::as_array)
-                        .ok_or(CONFLICT)?
-                        .iter()
-                        .map(toml_edit::Value::as_str)
-                        .collect::<Option<Vec<_>>>()
-                        .ok_or(CONFLICT)?;
-                    Ok((command, args))
-                })
-                .transpose()?;
-            let (command, args) = choose(current)?;
-            if !servers.contains_key("cap") {
-                servers.insert("cap", Item::Table(Table::new()));
-            }
-            let entry = servers
-                .get_mut("cap")
-                .and_then(Item::as_table_like_mut)
-                .ok_or(CONFLICT)?;
-            entry.insert("command", value(&command));
-            let mut array = Array::new();
-            for arg in &args {
-                array.push(*arg);
-            }
-            entry.insert("args", value(array));
-            Ok(Plan {
-                content: document.to_string().into_bytes(),
-                command,
-                args,
-            })
+            Ok(Self::Toml(Box::new(document)))
         } else {
-            let mut document: Value = match existing {
+            let document = match existing {
                 None => json!({}),
                 Some(raw) => serde_json::from_slice(raw)
                     .map_err(|_| "Could not parse the agent's JSON configuration")?,
             };
-            let servers = document
-                .as_object_mut()
-                .ok_or("MCP configuration must be a JSON object")?
-                .entry("mcpServers")
-                .or_insert_with(|| json!({}))
-                .as_object_mut()
-                .ok_or("mcpServers must be a JSON object")?;
-            let current = servers
-                .get("cap")
-                .map(|entry| {
-                    if entry.get("url").is_some()
-                        || entry.get("type").is_some_and(|v| v != "stdio")
-                        || entry.get("disabled").is_some_and(|v| v != false)
-                    {
-                        return Err(CONFLICT);
-                    }
-                    let command = entry
-                        .get("command")
-                        .and_then(Value::as_str)
-                        .ok_or(CONFLICT)?;
-                    let args = entry
-                        .get("args")
-                        .and_then(Value::as_array)
-                        .ok_or(CONFLICT)?
-                        .iter()
-                        .map(Value::as_str)
-                        .collect::<Option<Vec<_>>>()
-                        .ok_or(CONFLICT)?;
-                    Ok((command, args))
-                })
-                .transpose()?;
-            let (command, args) = choose(current)?;
-            let entry = servers.entry("cap").or_insert_with(|| json!({}));
-            entry["command"] = json!(command);
-            entry["args"] = json!(args);
-            let content = serde_json::to_vec_pretty(&document).map_err(|e| e.to_string())?;
-            Ok(Plan {
-                content,
-                command,
-                args,
-            })
+            Ok(Self::Json(document))
+        }
+    }
+
+    fn current(&self, bundled: Option<&Launcher>) -> Result<Option<(Launcher, Access)>, String> {
+        let (command, args) = match self {
+            Self::Toml(document) => {
+                let Some(servers) = document.get("mcp_servers") else {
+                    return Ok(None);
+                };
+                let servers = servers
+                    .as_table_like()
+                    .ok_or("mcp_servers must be a TOML table")?;
+                let Some(entry) = servers.get("cap") else {
+                    return Ok(None);
+                };
+                if entry.get("url").is_some()
+                    || entry
+                        .get("enabled")
+                        .is_some_and(|v| v.as_bool() != Some(true))
+                {
+                    return Err(CONFLICT.into());
+                }
+                let command = entry
+                    .get("command")
+                    .and_then(Item::as_str)
+                    .ok_or(CONFLICT)?;
+                let args = entry
+                    .get("args")
+                    .and_then(Item::as_array)
+                    .ok_or(CONFLICT)?
+                    .iter()
+                    .map(toml_edit::Value::as_str)
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or(CONFLICT)?;
+                (command, args)
+            }
+            Self::Json(document) => {
+                let root = document
+                    .as_object()
+                    .ok_or("MCP configuration must be a JSON object")?;
+                let Some(servers) = root.get("mcpServers") else {
+                    return Ok(None);
+                };
+                let servers = servers
+                    .as_object()
+                    .ok_or("mcpServers must be a JSON object")?;
+                let Some(entry) = servers.get("cap") else {
+                    return Ok(None);
+                };
+                if entry.get("url").is_some()
+                    || entry.get("type").is_some_and(|v| v != "stdio")
+                    || entry.get("disabled").is_some_and(|v| v != false)
+                {
+                    return Err(CONFLICT.into());
+                }
+                let command = entry
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .ok_or(CONFLICT)?;
+                let args = entry
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .ok_or(CONFLICT)?
+                    .iter()
+                    .map(Value::as_str)
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or(CONFLICT)?;
+                (command, args)
+            }
+        };
+        let launcher = if command == "cap" {
+            Launcher::shim()
+        } else {
+            bundled
+                .filter(|l| command == l.command)
+                .ok_or(CONFLICT)?
+                .clone()
+        };
+        let access = launcher.access(&args)?;
+        Ok(Some((launcher, access)))
+    }
+
+    fn render(self, command: &str, args: &[&str]) -> Result<String, String> {
+        match self {
+            Self::Toml(mut document) => {
+                if !document.contains_key("mcp_servers") {
+                    let mut servers = Table::new();
+                    servers.set_implicit(true);
+                    document["mcp_servers"] = Item::Table(servers);
+                }
+                let servers = document["mcp_servers"]
+                    .as_table_like_mut()
+                    .ok_or("mcp_servers must be a TOML table")?;
+                if !servers.contains_key("cap") {
+                    servers.insert("cap", Item::Table(Table::new()));
+                }
+                let entry = servers
+                    .get_mut("cap")
+                    .and_then(Item::as_table_like_mut)
+                    .ok_or(CONFLICT)?;
+                entry.insert("command", value(command));
+                entry.insert("args", value(args.iter().copied().collect::<Array>()));
+                Ok(document.to_string())
+            }
+            Self::Json(mut document) => {
+                let servers = document
+                    .as_object_mut()
+                    .ok_or("MCP configuration must be a JSON object")?
+                    .entry("mcpServers")
+                    .or_insert_with(|| json!({}))
+                    .as_object_mut()
+                    .ok_or("mcpServers must be a JSON object")?;
+                let entry = servers.entry("cap").or_insert_with(|| json!({}));
+                entry["command"] = json!(command);
+                entry["args"] = json!(args);
+                serde_json::to_string_pretty(&document).map_err(|e| e.to_string())
+            }
         }
     }
 }
@@ -354,25 +444,149 @@ mod tests {
                         .content,
                     studio.content
                 );
-                target.configure(&path, true, &bundled).unwrap();
+                target.configure(&path, Access::All, &bundled).unwrap();
                 let first = fs::read(&path).unwrap();
                 let update = target
                     .plan(Some(&first), Change::Install(false), Some(&bundled))
                     .unwrap();
                 assert_eq!(update.command, bundled.command);
-                assert_eq!(update.args, bundled.args(true));
+                assert_eq!(update.args, bundled.args(Access::All));
                 assert_eq!(update.content, first);
-                target.configure(&path, false, &bundled).unwrap();
+                target.configure(&path, Access::Cloud, &bundled).unwrap();
                 let second = fs::read(&path).unwrap();
                 let disabled = target
                     .plan(Some(&second), Change::Install(false), Some(&bundled))
                     .unwrap();
                 assert_eq!(disabled.command, bundled.command);
-                assert_eq!(disabled.args, bundled.args(false));
-                target.configure(&path, true, &bundled).unwrap();
+                assert_eq!(disabled.args, bundled.args(Access::Cloud));
+                target.configure(&path, Access::All, &bundled).unwrap();
                 assert_eq!(fs::read(&path).unwrap(), first);
             }
         }
+    }
+
+    #[test]
+    fn checking_missing_entries_is_read_only_and_cloud_is_explicit() {
+        assert_eq!(Access::default(), Access::Cloud);
+        let bundled = launcher(false);
+        for target in Target::ALL {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("config");
+            assert_eq!(target.configured_at(&path, Some(&bundled)).unwrap(), None);
+            assert!(!path.exists());
+            let other = if target == Target::Codex {
+                "[mcp_servers.other]\ncommand = 'other'\n"
+            } else {
+                r#"{"mcpServers":{"other":{"command":"other"}}}"#
+            };
+            fs::write(&path, other).unwrap();
+            assert_eq!(target.configured_at(&path, Some(&bundled)).unwrap(), None);
+            assert_eq!(fs::read_to_string(&path).unwrap(), other);
+            target.configure(&path, Access::Cloud, &bundled).unwrap();
+            assert_eq!(
+                target.configured_at(&path, Some(&bundled)).unwrap(),
+                Some(Access::Cloud)
+            );
+        }
+    }
+
+    #[test]
+    fn granular_access_survives_reinstall_until_explicitly_changed() {
+        for target in Target::ALL {
+            for appimage in [false, true] {
+                let bundled = launcher(appimage);
+                let directory = tempfile::tempdir().unwrap();
+                let path = directory.path().join("config");
+                for access in [Access::Capture, Access::Edit, Access::All, Access::Cloud] {
+                    target.configure(&path, access, &bundled).unwrap();
+                    assert_eq!(
+                        target.configured_at(&path, Some(&bundled)).unwrap(),
+                        Some(access)
+                    );
+                    let before = fs::read(&path).unwrap();
+                    let install = target
+                        .plan(Some(&before), Change::Install(false), Some(&bundled))
+                        .unwrap();
+                    assert_eq!(install.content, before);
+                    assert_eq!(install.args, bundled.args(access));
+                    let upgrade = target
+                        .plan(Some(&before), Change::Install(true), Some(&bundled))
+                        .unwrap();
+                    assert_eq!(upgrade.args, bundled.args(Access::All));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn manual_config_round_trips_escaped_paths_and_exact_studio_flags() {
+        for (command, appimage) in [
+            (r#"C:\Program Files\Cap\cap-cli.exe"#, false),
+            (r#"/Apps/Cap "β" Recorder's.AppImage"#, true),
+        ] {
+            let bundled = Launcher {
+                command: command.into(),
+                appimage,
+            };
+            for (access, flag) in [
+                (Access::Cloud, None),
+                (Access::Capture, Some("--studio=capture")),
+                (Access::Edit, Some("--studio=edit")),
+                (Access::All, Some("--studio")),
+            ] {
+                let manual = ManualConfig::for_launcher(bundled.clone(), access).unwrap();
+                let mut expected = if appimage {
+                    vec!["--cap-cli", "mcp", "serve"]
+                } else {
+                    vec!["mcp", "serve"]
+                };
+                expected.extend(flag);
+                assert_eq!(manual.command, command);
+                assert_eq!(manual.args, expected);
+                let parsed: Value = serde_json::from_str(&manual.json).unwrap();
+                assert_eq!(
+                    parsed,
+                    json!({"mcpServers":{"cap":{"command":command,"args":expected}}})
+                );
+                assert!(manual.toml.starts_with("[mcp_servers.cap]\n"));
+                let document: DocumentMut = manual.toml.parse().unwrap();
+                let entry = &document["mcp_servers"]["cap"];
+                assert_eq!(entry["command"].as_str(), Some(command));
+                let args = entry["args"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(toml_edit::Value::as_str)
+                    .collect::<Option<Vec<_>>>()
+                    .unwrap();
+                assert_eq!(args, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_all_is_allowed_and_extra_or_unknown_flags_conflict() {
+        let shim = Launcher::shim();
+        assert_eq!(
+            shim.access(&["mcp", "serve", "--studio=all"]).unwrap(),
+            Access::All
+        );
+        assert_eq!(
+            shim.access(&["mcp", "serve", "--studio=edit"]).unwrap(),
+            Access::Edit
+        );
+        for args in [
+            &["mcp", "serve", "--studio=unknown"][..],
+            &["mcp", "serve", "--studio=edit", "--studio=capture"],
+            &["--cap-cli", "mcp", "serve", "--studio"],
+            &["mcp", "serve", "--studio", "--custom"],
+        ] {
+            assert_eq!(shim.access(args).unwrap_err(), CONFLICT);
+        }
+        assert_eq!(
+            launcher(true).access(&["mcp", "serve"]).unwrap_err(),
+            CONFLICT
+        );
     }
 
     #[test]
@@ -383,7 +597,7 @@ mod tests {
             .plan(Some(inline), Change::Install(true), Some(&launcher))
             .unwrap();
         assert_eq!(plan.command, launcher.command);
-        assert_eq!(plan.args, launcher.args(true));
+        assert_eq!(plan.args, launcher.args(Access::All));
         let text = std::str::from_utf8(&plan.content).unwrap();
         let document: DocumentMut = text.parse().unwrap();
         assert_eq!(
@@ -397,11 +611,11 @@ mod tests {
         let disabled = Target::Codex
             .plan(
                 Some(&plan.content),
-                Change::LocalAccess(false),
+                Change::SetAccess(Access::Cloud),
                 Some(&launcher),
             )
             .unwrap();
-        assert_eq!(disabled.args, launcher.args(false));
+        assert_eq!(disabled.args, launcher.args(Access::Cloud));
     }
 
     #[test]
@@ -409,7 +623,11 @@ mod tests {
         let bundled = launcher(false);
         let original = br#"{ "other": 123, "mcpServers": { "custom": {"command": "helper"}, "cap": {"type": "stdio", "command": "cap", "args": ["mcp", "serve"], "env": {"A": "B"}} } }"#;
         let plan = Target::Claude
-            .plan(Some(original), Change::LocalAccess(true), Some(&bundled))
+            .plan(
+                Some(original),
+                Change::SetAccess(Access::All),
+                Some(&bundled),
+            )
             .unwrap();
         let parsed: Value = serde_json::from_slice(&plan.content).unwrap();
         assert_eq!(parsed["other"], 123);
@@ -418,11 +636,11 @@ mod tests {
         assert_eq!(parsed["mcpServers"]["cap"]["command"], bundled.command);
         assert_eq!(
             parsed["mcpServers"]["cap"]["args"],
-            json!(bundled.args(true))
+            json!(bundled.args(Access::All))
         );
         let toml = b"# keep\n[mcp_servers.other]\ncommand = 'other'\n[mcp_servers.cap]\ncommand = 'cap'\nargs = ['mcp', 'serve']\nstartup_timeout_sec = 40\n";
         let plan = Target::Codex
-            .plan(Some(toml), Change::LocalAccess(true), Some(&bundled))
+            .plan(Some(toml), Change::SetAccess(Access::All), Some(&bundled))
             .unwrap();
         let text = std::str::from_utf8(&plan.content).unwrap();
         assert!(text.starts_with("# keep\n[mcp_servers.other]\ncommand = 'other'"));
@@ -455,7 +673,11 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let path = directory.path().join("config");
             fs::write(&path, input).unwrap();
-            assert!(target.configure(&path, true, &launcher(false)).is_err());
+            assert!(
+                target
+                    .configure(&path, Access::All, &launcher(false))
+                    .is_err()
+            );
             assert_eq!(fs::read_to_string(&path).unwrap(), input);
         }
     }
@@ -486,7 +708,7 @@ mod tests {
         let path = directory.path().join("config");
         let link = directory.path().join("link");
         Target::Codex
-            .configure(&path, true, &launcher(false))
+            .configure(&path, Access::All, &launcher(false))
             .unwrap();
         assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
         symlink(&path, &link).unwrap();
@@ -495,7 +717,7 @@ mod tests {
         assert!(write_config(&link, preview.as_deref(), b"replacement").is_err());
         assert!(
             Target::Codex
-                .configure(&link, false, &launcher(false))
+                .configure(&link, Access::Cloud, &launcher(false))
                 .is_err()
         );
         assert!(link.is_symlink());
