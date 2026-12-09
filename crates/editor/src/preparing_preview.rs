@@ -560,13 +560,8 @@ async fn run_preview(
     }
     .with_frozen_recorded_cursors(cursor_assets);
     control.check()?;
-    let mut layers = RendererLayers::new_for_preparing_preview(
-        &constants.device,
-        &constants.queue,
-        constants.is_software_adapter,
-        &project,
-    )
-    .map_err(|error| PreparingPreviewError::Render(error.to_string()))?;
+    let mut layers = RendererLayers::new_for_preparing_preview_on(&constants, &project)
+        .map_err(|error| PreparingPreviewError::Render(error.to_string()))?;
     control.check()?;
     layers.prepare_for_video_dimensions(
         &constants.device,

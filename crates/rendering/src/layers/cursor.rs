@@ -74,7 +74,7 @@ struct Statics {
 }
 
 impl Statics {
-    fn new(device: &wgpu::Device) -> Self {
+    fn new(device: &wgpu::Device, software_gl_preview: bool) -> Self {
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Cursor Pipeline Layout"),
             entries: &[
@@ -107,7 +107,21 @@ impl Statics {
             ],
         });
 
-        let shader = device.create_shader_module(include_wgsl!("../shaders/cursor.wgsl"));
+        let shader = device.create_shader_module(if software_gl_preview {
+            wgpu::ShaderModuleDescriptor {
+                label: Some("Cursor software GL preview"),
+                source: wgpu::ShaderSource::Wgsl(
+                    concat!(
+                        include_str!("../shaders/cursor.wgsl"),
+                        "\n",
+                        include_str!("../shaders/cursor-software-gl.wgsl")
+                    )
+                    .into(),
+                ),
+            }
+        } else {
+            include_wgsl!("../shaders/cursor.wgsl")
+        });
 
         let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Cursor Pipeline"),
@@ -129,7 +143,11 @@ impl Statics {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs_main"),
+                entry_point: Some(if software_gl_preview {
+                    "fs_preview"
+                } else {
+                    "fs_main"
+                }),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     blend: Some(wgpu::BlendState {
@@ -213,8 +231,8 @@ impl Statics {
 }
 
 impl CursorLayer {
-    pub fn new(device: &wgpu::Device) -> Self {
-        let statics = Statics::new(device);
+    pub fn new(device: &wgpu::Device, software_gl_preview: bool) -> Self {
+        let statics = Statics::new(device, software_gl_preview);
 
         Self {
             statics,

@@ -358,13 +358,8 @@ async fn ordinary_bundle_renders_each_overlay_and_preserves_empty_frame_zero() {
         constants.is_software_adapter,
     );
     assert!(configured.overlays.is_some());
-    let mut restricted = RendererLayers::new_for_preparing_preview(
-        &constants.device,
-        &constants.queue,
-        constants.is_software_adapter,
-        &project(),
-    )
-    .unwrap();
+    let mut restricted =
+        RendererLayers::new_for_preparing_preview_on(&constants, &project()).unwrap();
     assert!(restricted.overlays.is_none());
     let expected = render(&constants, &project(), &mut full, 0).await;
     let actual = render(&constants, &project(), &mut restricted, 0).await;

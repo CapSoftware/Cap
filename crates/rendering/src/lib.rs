@@ -9578,6 +9578,7 @@ enum CompositePipelines<'a> {
     Full,
     /// [`composite_frame::CompositeVideoFramePipeline::new_for_editor`].
     Editor(&'a wgpu::AdapterInfo),
+    SoftwareGlPreview,
     /// [`composite_frame::CompositeVideoFramePipeline::new_for_export`].
     Export(&'a wgpu::AdapterInfo, bool),
 }
@@ -9669,7 +9670,11 @@ impl RendererLayers {
             queue,
             prefer_cpu_conversion,
             LayerPlan::ALL,
-            CompositePipelines::Editor(adapter),
+            if prefer_cpu_conversion && composite_frame::software_gl_preview(adapter) {
+                CompositePipelines::SoftwareGlPreview
+            } else {
+                CompositePipelines::Editor(adapter)
+            },
         )
     }
 
@@ -9712,11 +9717,47 @@ impl RendererLayers {
         )
     }
 
+    pub fn new_for_preparing_preview_on(
+        constants: &RenderVideoConstants,
+        project: &ProjectConfiguration,
+    ) -> Result<Self, RenderingError> {
+        let software = constants.is_software_adapter;
+        let pipeline =
+            if software && composite_frame::software_gl_preview(&constants._adapter.get_info()) {
+                CompositePipelines::SoftwareGlPreview
+            } else {
+                CompositePipelines::Full
+            };
+        Self::preparing_preview(
+            &constants.device,
+            &constants.queue,
+            software,
+            project,
+            pipeline,
+        )
+    }
+
     pub fn new_for_preparing_preview(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         prefer_cpu_conversion: bool,
         project: &ProjectConfiguration,
+    ) -> Result<Self, RenderingError> {
+        Self::preparing_preview(
+            device,
+            queue,
+            prefer_cpu_conversion,
+            project,
+            CompositePipelines::Full,
+        )
+    }
+
+    fn preparing_preview(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        prefer_cpu_conversion: bool,
+        project: &ProjectConfiguration,
+        pipeline: CompositePipelines,
     ) -> Result<Self, RenderingError> {
         OverlayLayers::validate_omission(project, false)?;
         Ok(Self::new_with_overlay_layers(
@@ -9727,7 +9768,7 @@ impl RendererLayers {
                 overlays: OverlayPlan::None,
                 ..LayerPlan::ALL
             },
-            CompositePipelines::Full,
+            pipeline,
         ))
     }
 
@@ -9752,7 +9793,14 @@ impl RendererLayers {
             let click_ripple = scope.spawn(|| {
                 readiness::measure("layers.click_ripple", || ClickRippleLayer::new(device))
             });
-            let cursor = scope.spawn(|| plan.cursor.then(|| Self::new_cursor(device)));
+            let cursor = scope.spawn(|| {
+                plan.cursor.then(|| {
+                    Self::new_cursor(
+                        device,
+                        matches!(composite_pipelines, CompositePipelines::SoftwareGlPreview),
+                    )
+                })
+            });
             let mask = scope.spawn(|| plan.mask.then(|| Self::new_mask(device)));
             let overlays = scope.spawn(|| OverlayLayers::new(device, queue, plan.overlays));
             let camera3d = scope
@@ -9774,6 +9822,11 @@ impl RendererLayers {
                     CompositePipelines::Editor(adapter) => {
                         composite_frame::CompositeVideoFramePipeline::new_for_editor(
                             device, adapter,
+                        )
+                    }
+                    CompositePipelines::SoftwareGlPreview => {
+                        composite_frame::CompositeVideoFramePipeline::new_for_software_gl_preview(
+                            device,
                         )
                     }
                     CompositePipelines::Full => {
@@ -9859,8 +9912,10 @@ impl RendererLayers {
         readiness::measure("layers.mask", || MaskLayer::new(device))
     }
 
-    fn new_cursor(device: &wgpu::Device) -> CursorLayer {
-        readiness::measure("layers.cursor", || CursorLayer::new(device))
+    fn new_cursor(device: &wgpu::Device, software_gl_preview: bool) -> CursorLayer {
+        readiness::measure("layers.cursor", || {
+            CursorLayer::new(device, software_gl_preview)
+        })
     }
 
     fn prepare_cursor(
@@ -9874,7 +9929,7 @@ impl RendererLayers {
             return;
         }
         self.cursor
-            .get_or_insert_with(|| Self::new_cursor(&constants.device))
+            .get_or_insert_with(|| Self::new_cursor(&constants.device, false))
             .prepare(segment_frames, cursor, uniforms, constants);
     }
 
@@ -10081,7 +10136,7 @@ impl RendererLayers {
         let _guard = GlContextLock::for_device(&constants.device).lock();
         readiness::measure("cursor.preload", || {
             self.cursor
-                .get_or_insert_with(|| Self::new_cursor(&constants.device))
+                .get_or_insert_with(|| Self::new_cursor(&constants.device, false))
                 .preload_assets(constants, use_svg, cursor_type)
         });
     }
