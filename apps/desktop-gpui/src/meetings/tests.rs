@@ -2720,6 +2720,45 @@ fn recovery_saves_earlier_attempts_before_adding_new_gaps() {
 }
 
 #[gpui::test]
+fn recovery_holds_the_repair_queue_until_a_waiting_start_is_refused(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    for seed in [1, 2] {
+        let mut meta = library.create(DocKind::Meeting, Utc::now(), seed).unwrap();
+        meta.meeting = Some(MeetingDetails {
+            ended_at: Some(Utc::now()),
+            ..MeetingDetails::default()
+        });
+        persist::set_flag(&mut meta, persist::REPAIR_KEY, true);
+        library.save(&meta).unwrap();
+    }
+    let queued = persist::pending_repairs(&library);
+    assert_eq!(queued.len(), 2);
+    meetings.update(cx, |m, cx| {
+        m.library = Some(library.clone());
+        m.starting_doc = Some(queued[0].clone());
+        m.repair_queue.extend(queued.clone());
+        for id in &queued {
+            let mut meta = library.load(id).unwrap();
+            persist::set_flag(&mut meta, persist::REPAIR_KEY, false);
+            library.save(&meta).unwrap();
+        }
+        m.next_repair(cx);
+        assert!(m.repair_queue.iter().eq(queued.iter()));
+        m.refuse_late_start(None, cx);
+        assert!(m.repair_queue.iter().eq(queued.iter()));
+        m.starting_doc = None;
+        let error = super::MeetingError::NoAudioSource("No audio".into());
+        m.refuse_late_start(Some(error), cx);
+        assert!(m.repair_queue.is_empty());
+        assert!(m.finishing.is_empty());
+    });
+}
+
+#[gpui::test]
 fn recovery_rechecks_a_queued_repair_before_opening_a_worker(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let meetings = cx.update(|cx| {

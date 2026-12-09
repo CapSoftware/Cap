@@ -4496,6 +4496,7 @@ impl Meetings {
             .planner
             .set_recording(self.now_pair(), RecordingState::Idle);
         self.apply_prompt_actions(actions, cx);
+        self.next_repair(cx);
     }
 
     /// Moves a note a start created to the trash when that start did not go
@@ -5365,13 +5366,14 @@ impl Meetings {
 
     /// One repair at a time, and none while a meeting records.
     fn next_repair(&mut self, cx: &mut Context<Self>) {
-        if self.recording.is_some() || self.finishing.iter().any(|f| f.repair) {
+        if self.recording.is_some()
+            || self.starting_doc.is_some()
+            || self.finishing.iter().any(|f| f.repair)
+        {
             return;
         }
         while let Some(doc_id) = self.repair_queue.pop_front() {
-            if self.starting_doc.as_deref() == Some(doc_id.as_str())
-                || self.finishing.iter().any(|f| f.doc_id == doc_id)
-            {
+            if self.finishing.iter().any(|f| f.doc_id == doc_id) {
                 continue;
             }
             if self.repair_meeting(&doc_id, cx) {
