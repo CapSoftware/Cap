@@ -19,7 +19,7 @@ export const howToScreenRecordContent: SeoPageContent = {
 		{
 			title: "How to Screen Record with Audio on Mac",
 			description:
-				"To screen record with audio on Mac, use Cap Desktop on macOS 13 or later, which records your microphone and your Mac's system audio together. Studio recordings can be exported as separate screen, camera, microphone and system audio files for use in other video editors. Use it to record presentations with narration, video calls, software tutorials or gameplay with sound. To keep a copy of a call, follow our guide to <a href='/blog/how-to-record-a-zoom-meeting'>recording a Zoom meeting</a>. For a step-by-step walkthrough, see our <a href='/blog/record-screen-mac-system-audio'>guide to recording a Mac screen with audio</a>.",
+				"To screen record with audio on Mac, use Cap Desktop on macOS 13 or later, which records your microphone and your Mac's system audio together. Use it to record presentations with narration, video calls, software tutorials or gameplay with sound. To keep a copy of a call, follow our guide to <a href='/blog/how-to-record-a-zoom-meeting'>recording a Zoom meeting</a>. For a step-by-step walkthrough, see our <a href='/blog/record-screen-mac-system-audio'>guide to recording a Mac screen with audio</a>.",
 		},
 		{
 			title: "How to Screen Record on Windows with Cap",
@@ -39,7 +39,7 @@ export const howToScreenRecordContent: SeoPageContent = {
 		{
 			title: "How to Record a Specific Window or Region",
 			description:
-				"Cap Desktop can record a whole display, a single window or an area of the screen you select. The Cap Chrome extension can also record a window or a single browser tab. On macOS, you can draw on screen while recording with a pen, highlighter, arrows and rectangles.",
+				"Cap Desktop can record a whole display, a single window or an area of the screen you select. The Cap Chrome extension can also record a window or a single browser tab.",
 		},
 	],
 
