@@ -92,6 +92,30 @@ fn outgrows_preparing_audio(cached: &ProjectConfiguration, project: &ProjectConf
         || crate::input_sounds::input_sounds_changed(cached, project)
 }
 
+/// The project the playing audio was built from. Leaving the preparing audio
+/// builds the mix from the live project, ahead of the project the frames are
+/// drawn from, so the two are tracked apart.
+struct BuiltAudio {
+    project: Arc<ProjectConfiguration>,
+    sounds_stale: bool,
+}
+
+impl BuiltAudio {
+    fn rebuilt_from(&mut self, project: &ProjectConfiguration) {
+        self.project = Arc::new(project.clone());
+        self.sounds_stale = false;
+    }
+
+    fn changed_by(&mut self, next: &Arc<ProjectConfiguration>) -> bool {
+        let changed = std::mem::take(&mut self.sounds_stale)
+            || self.project.audio != next.audio
+            || clip_audio_changed(&self.project, next)
+            || crate::input_sounds::input_sounds_changed(&self.project, next);
+        self.project = Arc::clone(next);
+        changed
+    }
+}
+
 #[cfg(target_os = "windows")]
 struct WindowsTimerResolution;
 
@@ -1307,8 +1331,13 @@ impl Playback {
             // An edit to the sounds made during warm-up is already in
             // `cached_project`, so the change check below would miss it:
             // refresh them once on the first pass.
-            let mut sounds_stale =
-                crate::input_sounds::input_sounds_changed(&sounds_project, &cached_project);
+            let mut built_audio = BuiltAudio {
+                project: Arc::clone(&cached_project),
+                sounds_stale: crate::input_sounds::input_sounds_changed(
+                    &sounds_project,
+                    &cached_project,
+                ),
+            };
             let mut speed = if adopted.is_some() {
                 PreviewSpeed::NORMAL
             } else {
@@ -1646,7 +1675,7 @@ impl Playback {
                     preparing_owns_clock.store(false, Ordering::Release);
                     preparing_audio_released.store(true, Ordering::Release);
                     let project = self.project.borrow().clone();
-                    Arc::make_mut(&mut cached_project).audio = project.audio.clone();
+                    built_audio.rebuilt_from(&project);
                     let ticket = self.audio_output.prepare_playback(PlaySpec {
                         segments: audio_segments.clone(),
                         music: self.music.clone(),
@@ -1715,15 +1744,9 @@ impl Playback {
                     continue;
                 }
 
-                if self.project.has_changed().unwrap_or(false) || sounds_stale {
-                    let next_project = self.project.borrow_and_update().clone();
-                    let audio_changed = std::mem::take(&mut sounds_stale)
-                        || cached_project.audio != next_project.audio
-                        || clip_audio_changed(&cached_project, &next_project)
-                        || crate::input_sounds::input_sounds_changed(
-                            &cached_project,
-                            &next_project,
-                        );
+                if self.project.has_changed().unwrap_or(false) || built_audio.sounds_stale {
+                    let next_project = Arc::new(self.project.borrow_and_update().clone());
+                    let audio_changed = built_audio.changed_by(&next_project);
                     let cursor_changed = cursor_timeline_settings(&cached_project.cursor)
                         != cursor_timeline_settings(&next_project.cursor);
                     let zoom_changed = !ZoomTransformTimeline::project_inputs_match(
@@ -1732,7 +1755,7 @@ impl Playback {
                         self.render_constants.options.screen_size,
                         self.render_constants.options.camera_size,
                     );
-                    cached_project = Arc::new(next_project);
+                    cached_project = next_project;
                     preparing_audio_outgrown |= adopted.is_some() && audio_changed;
                     if adopted.is_none() && audio_changed {
                         let input_sounds =
@@ -2769,6 +2792,79 @@ mod tests {
         let mut renamed = project.clone();
         renamed.timeline.as_mut().unwrap().segments[0].name = Some("Renamed".into());
         assert!(!outgrows_preparing_audio(&project, &renamed));
+    }
+
+    fn silent_input_project() -> ProjectConfiguration {
+        let mut project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": { "zoomSegments": [], "segments": [
+                { "recordingSegment": 0, "start": 0.0, "end": 2.0, "timescale": 1.0 }
+            ] }
+        }))
+        .unwrap();
+        project.keyboard = Some(cap_project::KeyboardData {
+            settings: cap_project::KeyboardSettings {
+                enabled: true,
+                key_sounds: false,
+                ..Default::default()
+            },
+        });
+        project.cursor.click_sounds = false;
+        project
+    }
+
+    #[test]
+    fn an_edit_that_leaves_the_preparing_audio_builds_the_editor_audio_once() {
+        let opened = Arc::new(silent_input_project());
+        let mut keys = (*opened).clone();
+        keys.keyboard.as_mut().unwrap().settings.key_sounds = true;
+        let mut clicks = (*opened).clone();
+        clicks.cursor.click_sounds = true;
+        let mut clip_volume = (*opened).clone();
+        clip_volume.timeline.as_mut().unwrap().segments[0].volume = Some(0.5);
+
+        for (edit, live) in [
+            ("key sounds", keys),
+            ("click sounds", clicks),
+            ("clip volume", clip_volume),
+        ] {
+            let live = Arc::new(live);
+            assert!(outgrows_preparing_audio(&opened, &live), "{edit}");
+            let mut built = BuiltAudio {
+                project: Arc::clone(&opened),
+                sounds_stale: false,
+            };
+            built.rebuilt_from(&live);
+            let builds = 1 + usize::from(built.changed_by(&live));
+            assert_eq!(builds, 1, "{edit}: the editor audio was built again");
+
+            let mut muted = (*live).clone();
+            muted.audio.mute = !muted.audio.mute;
+            let muted = Arc::new(muted);
+            assert!(built.changed_by(&muted), "{edit}: a later edit was missed");
+            assert!(!built.changed_by(&muted));
+        }
+    }
+
+    #[test]
+    fn a_sound_edit_during_warm_up_builds_the_editor_audio_once() {
+        let mut live = silent_input_project();
+        live.cursor.click_sounds = true;
+        let live = Arc::new(live);
+
+        let mut adopted = BuiltAudio {
+            project: Arc::clone(&live),
+            sounds_stale: true,
+        };
+        adopted.rebuilt_from(&live);
+        let builds = 1 + usize::from(adopted.changed_by(&live));
+        assert_eq!(builds, 1, "the editor audio was built again");
+
+        let mut ordinary = BuiltAudio {
+            project: Arc::clone(&live),
+            sounds_stale: true,
+        };
+        assert!(ordinary.changed_by(&live));
+        assert!(!ordinary.changed_by(&live));
     }
 
     #[test]
