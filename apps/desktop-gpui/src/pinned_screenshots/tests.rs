@@ -196,6 +196,42 @@ fn the_shadow_row_is_left_out_where_it_does_nothing() {
     assert!(picked(&rows).contains(&MenuAction::Border));
 }
 
+/// Linux pins draw their own shadow: Settings and the pin's menu offer it.
+#[cfg(target_os = "linux")]
+#[test]
+fn on_linux_pins_offer_their_shadow() {
+    const { assert!(SHADOW_SUPPORTED) };
+    let rows = menu_rows(MenuState {
+        shadow_option: SHADOW_SUPPORTED,
+        ..state(false, PinSettings::default())
+    });
+    assert!(picked(&rows).contains(&MenuAction::Shadow));
+}
+
+/// The pin's frame is its image: the window around it has the shadow's
+/// margin on every side, and the image is where a window of its own size
+/// would put it.
+#[cfg(target_os = "linux")]
+#[test]
+fn on_linux_the_pin_window_holds_the_image_in_its_margin() {
+    let image = Bounds {
+        origin: point(px(120.), px(80.)),
+        size: size(px(300.), px(200.)),
+    };
+    use super::linux_shadow;
+    let margin = linux_shadow::MARGIN;
+    let window = linux_shadow::outset(image, margin);
+    assert_eq!(f32::from(window.origin.x), 120. - margin);
+    assert_eq!(f32::from(window.size.width), 300. + 2. * margin);
+    assert_eq!(linux_shadow::inset(window, margin), image);
+    // The controls fit the image, not the window.
+    let inner = linux_shadow::image_size(window.size, margin);
+    assert_eq!(
+        controls_fit((f32::from(inner.width), f32::from(inner.height))),
+        controls_fit((300., 200.))
+    );
+}
+
 fn picked(rows: &[MenuRow]) -> Vec<MenuAction> {
     rows.iter()
         .filter_map(|row| match row {

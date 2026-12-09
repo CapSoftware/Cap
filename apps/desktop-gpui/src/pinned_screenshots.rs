@@ -34,6 +34,8 @@ use serde::{Deserialize, Serialize};
 use crate::{i18n::tr, platform, theme::LocaleFont as _};
 
 mod bar;
+#[cfg(target_os = "linux")]
+mod linux_shadow;
 #[cfg(target_os = "macos")]
 mod mac;
 pub mod settings;
@@ -103,8 +105,12 @@ fn wayland_layer_kind(bounds: Bounds<gpui::Pixels>, display: Bounds<gpui::Pixels
 const DRAG_OUT_SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
 
 /// The shadow is a click-through window under the pin, on macOS and Windows;
-/// the option is hidden elsewhere.
-pub const SHADOW_SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+/// on Linux the pin draws it in a margin of its own window (`linux_shadow`).
+pub const SHADOW_SUPPORTED: bool = cfg!(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux"
+));
 
 pub const PIN_LAST_HOTKEY: &str = "pinLastScreenshot";
 pub const TOGGLE_PINS_HOTKEY: &str = "togglePinsVisibility";
@@ -905,7 +911,8 @@ fn start_hover_events(cx: &mut App) {
 
 /// The pin's hover bar as a popup of the pin (Wayland), `width` wide. GNOME
 /// closes a popup that does not touch its parent, so the bar's gap is inside
-/// the popup, which is that much taller, the row centred in it.
+/// the popup, which is that much taller, the row centred in it. It is
+/// anchored to the image's top edge, inside the shadow's margin.
 #[cfg(target_os = "linux")]
 fn open_wayland_bar(
     pin: WindowHandle<PinView>,
@@ -915,6 +922,7 @@ fn open_wayland_bar(
     cx: &mut App,
 ) -> Option<WindowHandle<bar::PinBar>> {
     let entity = entity.clone();
+    let margin = linux_shadow::margin();
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -926,7 +934,7 @@ fn open_wayland_bar(
             kind: WindowKind::AnchoredPopup(gpui::popup::PopupOptions {
                 parent: pin.into(),
                 anchor_rect: Bounds {
-                    origin: point(px(0.), px(0.)),
+                    origin: point(px(margin), px(margin)),
                     size: size(px(pin_width.max(1.)), px(1.)),
                 },
                 anchor: gpui::popup::PopupAnchor::Top,
@@ -1165,6 +1173,10 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
         origin: point(px(x), px(y)),
         size: size(px(window_size.0), px(window_size.1)),
     };
+    // Linux: the window has room around the image for its shadow; the image
+    // stays at `bounds`.
+    #[cfg(target_os = "linux")]
+    let bounds = linux_shadow::outset(bounds, linux_shadow::margin());
     let display_id = crate::app_windows::gpui_display_id(display.as_ref(), cx);
     // Wayland: a layer-shell overlay, or a normal window where there is none.
     #[cfg(target_os = "linux")]
@@ -1236,6 +1248,12 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
             ..Default::default()
         },
         |window, cx| {
+            // A normal Wayland window: the desktop places, moves and keeps on
+            // screen the image, not its shadow's margin.
+            #[cfg(target_os = "linux")]
+            if wayland == WaylandPin::Window && linux_shadow::active() {
+                window.set_client_inset(px(linux_shadow::margin()));
+            }
             cx.new(|cx| {
                 PinView::new(id, view_png, base, zoom, max_zoom, settings, bounds, window, cx)
             })
@@ -1264,9 +1282,12 @@ fn finish_open(
 ) {
     #[cfg(target_os = "linux")]
     {
-        tracing::info!(id, ?wayland, "pin window");
+        tracing::info!(id, ?wayland, margin = linux_shadow::margin(), "pin window");
         handle
-            .update(cx, |view, _, _| view.wayland = wayland)
+            .update(cx, |view, window, _| {
+                view.wayland = wayland;
+                view.limit_input_to_image(window);
+            })
             .ok();
     }
     let hidden = {
@@ -1777,6 +1798,10 @@ pub struct PinView {
     /// Hide Pins on Wayland: the pin draws nothing and takes no input.
     #[cfg(target_os = "linux")]
     wayland_hidden: bool,
+    /// The image size the window's input was last limited to (its shadow's
+    /// margin takes none).
+    #[cfg(target_os = "linux")]
+    input_size: Option<(f32, f32)>,
     lock_poll: Option<Task<()>>,
     /// Follows the pointer while the pin is not the key window, where gpui
     /// reports no hover.
@@ -1905,6 +1930,8 @@ impl PinView {
             wayland_bar_width: 0.,
             #[cfg(target_os = "linux")]
             wayland_hidden: false,
+            #[cfg(target_os = "linux")]
+            input_size: None,
             lock_poll: None,
             hover_poll: None,
             hover_polling: false,
@@ -1939,6 +1966,16 @@ impl PinView {
             backdrop: None,
             fills: [tint::fill(None); 3],
         };
+        // Linux: `frame` is the window, with the shadow's margin; the pin's
+        // frame is the image in it.
+        #[cfg(target_os = "linux")]
+        {
+            view.frame = linux_shadow::inset(view.frame, linux_shadow::margin());
+            view.controls_fit = controls_fit((
+                f32::from(view.frame.size.width),
+                f32::from(view.frame.size.height),
+            ));
+        }
         let source = view.png.clone();
         cx.spawn(async move |this, cx| {
             let backdrop = cx
@@ -2017,7 +2054,7 @@ impl PinView {
         // origin there.
         #[cfg(target_os = "linux")]
         if self.wayland != WaylandPin::No {
-            self.frame.size = window.bounds().size;
+            self.frame.size = linux_shadow::image_size(window.bounds().size, linux_shadow::margin());
             return;
         }
         if self.applied.get() == self.generation.get() {
@@ -2030,9 +2067,10 @@ impl PinView {
         #[cfg(target_os = "linux")]
         if self.wayland != WaylandPin::No {
             let origin = self.origin();
+            let margin = linux_shadow::margin();
             return (
-                f32::from(position.x) + origin.0,
-                f32::from(position.y) + origin.1,
+                f32::from(position.x) - margin + origin.0,
+                f32::from(position.y) - margin + origin.1,
             );
         }
         screen_point(position, window)
@@ -2055,24 +2093,36 @@ impl PinView {
         // turn, below.
         #[cfg(target_os = "linux")]
         let native: Option<platform::NativeWindow> = {
+            let outer = linux_shadow::outset(self.frame, linux_shadow::margin());
+            let (left, top) = (f32::from(outer.origin.x), f32::from(outer.origin.y));
+            let outer_size = outer.size;
             match self.wayland {
                 WaylandPin::No => {
-                    platform::set_x11_window_frame(window, (origin.0, origin.1, width, height));
+                    platform::set_x11_window_frame(
+                        window,
+                        (
+                            left,
+                            top,
+                            f32::from(outer_size.width),
+                            f32::from(outer_size.height),
+                        ),
+                    );
                 }
                 WaylandPin::Layer { display } => {
                     let moved = window.set_layer_shell_margin(
-                        (origin.1 - display.1).round() as i32,
+                        (top - display.1).round() as i32,
                         0,
                         0,
-                        (origin.0 - display.0).round() as i32,
+                        (left - display.0).round() as i32,
                     );
                     if !moved {
                         tracing::warn!("the pin's layer surface did not take its margins");
                     }
-                    window.resize(size(px(width), px(height)));
+                    window.resize(outer_size);
                 }
-                WaylandPin::Window => window.resize(size(px(width), px(height))),
+                WaylandPin::Window => window.resize(outer_size),
             }
+            self.limit_input_to_image(window);
             cx.notify();
             None
         };
@@ -2688,7 +2738,9 @@ impl PinView {
             return;
         };
         let entity = cx.entity();
-        let pin_width = f32::from(window.bounds().size.width);
+        let pin_width = f32::from(
+            linux_shadow::image_size(window.bounds().size, linux_shadow::margin()).width,
+        );
         let width = self.bar_width;
         self.wayland_bar_width = width;
         // The pin's own window is mid-update here; a popup of it opens after.
@@ -2911,8 +2963,34 @@ impl PinView {
         } else {
             self.click_through = false;
             crate::linux_input::set_click_through(window, false);
+            self.input_size = None;
+            self.limit_input_to_image(window);
         }
         cx.notify();
+    }
+
+    /// Linux: only the image takes the pointer, not the shadow's margin
+    /// around it. Kept while the pin takes input as a whole: a locked or
+    /// hidden pin's input is set by its own code. Redone when the image's
+    /// size changes.
+    #[cfg(target_os = "linux")]
+    fn limit_input_to_image(&mut self, window: &mut Window) {
+        let margin = linux_shadow::margin();
+        if margin <= 0. || self.click_through || self.wayland_hidden {
+            return;
+        }
+        let image = self.frame.size;
+        let key = (f32::from(image.width), f32::from(image.height));
+        if self.input_size == Some(key) {
+            return;
+        }
+        self.input_size = Some(key);
+        let rect = linux_shadow::image_rect(image, margin);
+        if window.wayland_surface().is_some() {
+            window.set_input_region(Some(&[rect]));
+        } else if !linux_shadow::set_x11_input(window, rect) {
+            self.input_size = None;
+        }
     }
 
     /// Wayland tells a window nothing of a pointer outside its input region:
@@ -2920,8 +2998,10 @@ impl PinView {
     /// while the pointer is on one; every other click goes through it.
     #[cfg(target_os = "linux")]
     fn poll_locked_wayland(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let bounds = window.bounds();
-        let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        // The image, inside its shadow's margin.
+        let margin = linux_shadow::margin();
+        let image = linux_shadow::image_size(window.bounds().size, margin);
+        let size = (f32::from(image.width), f32::from(image.height));
         if !self.wayland_hidden && self.wayland_lock_size != Some(size) {
             self.wayland_lock_size = Some(size);
             self.click_through = true;
@@ -2929,13 +3009,13 @@ impl PinView {
                 let square = gpui::size(px(BUTTON_HIT), px(BUTTON_HIT));
                 [
                     gpui::Bounds {
-                        origin: gpui::point(px(BUTTON_HIT_INSET), px(BUTTON_HIT_INSET)),
+                        origin: gpui::point(px(margin + BUTTON_HIT_INSET), px(margin + BUTTON_HIT_INSET)),
                         size: square,
                     },
                     gpui::Bounds {
                         origin: gpui::point(
-                            px(size.0 - BUTTON_HIT_INSET - BUTTON_HIT),
-                            px(BUTTON_HIT_INSET),
+                            px(margin + size.0 - BUTTON_HIT_INSET - BUTTON_HIT),
+                            px(margin + BUTTON_HIT_INSET),
                         ),
                         size: square,
                     },
@@ -2983,6 +3063,12 @@ impl PinView {
         {
             let _ = cx;
             crate::linux_input::set_click_through(window, through);
+            // Giving the input back gives the whole window: limit it to the
+            // image again.
+            self.input_size = None;
+            if !through {
+                self.limit_input_to_image(window);
+            }
         }
         #[cfg(not(target_os = "linux"))]
         if let Some(native) = platform::native_window(window) {
@@ -3061,6 +3147,18 @@ impl PinView {
             settings: self.settings,
             shadow_option: SHADOW_SUPPORTED,
         });
+        // X11 with no compositing manager: the pin has no margin to draw a
+        // shadow in.
+        #[cfg(target_os = "linux")]
+        let rows = if linux_shadow::active() {
+            rows
+        } else {
+            menu_rows(MenuState {
+                locked: self.locked,
+                settings: self.settings,
+                shadow_option: false,
+            })
+        };
         #[cfg(target_os = "windows")]
         let hwnd = platform::window_number(window);
         #[cfg(target_os = "linux")]
@@ -3372,6 +3470,9 @@ fn pointer_inside(window: &Window) -> bool {
 
 fn screen_point(position: Point<Pixels>, window: &Window) -> (f32, f32) {
     let origin = global_bounds(window).origin;
+    // Linux: `position` is in the window, around the image by the margin.
+    #[cfg(target_os = "linux")]
+    let origin = origin - point(px(linux_shadow::margin()), px(linux_shadow::margin()));
     (
         f32::from(position.x + origin.x),
         f32::from(position.y + origin.y),
@@ -3400,6 +3501,11 @@ fn global_bounds(window: &Window) -> Bounds<Pixels> {
             origin: point(px(x as f32), px((primary_height() - (y + height)) as f32)),
             size: size(px(width as f32), px(height as f32)),
         };
+    }
+    // Linux: the image, inside the window's shadow margin.
+    #[cfg(target_os = "linux")]
+    if linux_shadow::active() {
+        return linux_shadow::inset(window.bounds(), linux_shadow::margin());
     }
     window.bounds()
 }
@@ -3478,11 +3584,29 @@ impl Render for PinView {
             f32::from(window.viewport_size().width),
             f32::from(window.viewport_size().height),
         ));
+        // Linux: the image is the window less its shadow's margin (with no
+        // margin, the window).
+        #[cfg(target_os = "linux")]
+        let margin = linux_shadow::margin();
+        #[cfg(target_os = "linux")]
+        let image_size = linux_shadow::image_size(window.viewport_size(), margin);
+        #[cfg(target_os = "linux")]
+        let fit = if margin > 0. {
+            controls_fit((f32::from(image_size.width), f32::from(image_size.height)))
+        } else {
+            fit
+        };
         self.controls_fit = fit;
         let pin = (
             f32::from(window.viewport_size().width),
             f32::from(window.viewport_size().height),
         );
+        #[cfg(target_os = "linux")]
+        let pin = if margin > 0. {
+            (f32::from(image_size.width), f32::from(image_size.height))
+        } else {
+            pin
+        };
         let button_centre = BUTTON_INSET + BUTTON_SIZE / 2.;
         self.fills = [
             (button_centre, button_centre),
@@ -3505,6 +3629,8 @@ impl Render for PinView {
         let opacity = self.opacity.min(dim);
         let viewport = window.viewport_size();
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
+        #[cfg(target_os = "linux")]
+        let (width, height) = if margin > 0. { pin } else { (width, height) };
         let stage = (
             width * (1. - scale) / 2.,
             height * (1. - scale) / 2.,
@@ -3530,6 +3656,8 @@ impl Render for PinView {
                 self.drive(cx);
             }
         }
+        #[cfg(target_os = "linux")]
+        let stage = (stage.0 + margin, stage.1 + margin, stage.2, stage.3);
         let theme = self.theme;
         let ink = gpui::rgb(0x151616);
 
@@ -3554,6 +3682,12 @@ impl Render for PinView {
                         .border_color(gpui::hsla(0., 0., 0., 0.1)),
                 )
             });
+        // Linux: the pin's shadow, in the window's margin around the image and
+        // never under it. It fades with the pin, as the macOS one does.
+        #[cfg(target_os = "linux")]
+        let image = image.when(self.settings.shadow && margin > 0., |this| {
+            this.child(linux_shadow::halo(radius))
+        });
 
         #[cfg(target_os = "linux")]
         let alpha = if self.wayland_hidden { 0. } else { alpha };
