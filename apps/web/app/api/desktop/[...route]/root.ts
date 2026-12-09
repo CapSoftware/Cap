@@ -297,7 +297,7 @@ app.post(
 		}
 
 		try {
-			await sendEmail({
+			const delivery = await sendEmail({
 				email: "hello@cap.so",
 				subject: `New Feedback from ${userEmail}`,
 				react: Feedback({
@@ -310,6 +310,9 @@ app.post(
 				replyTo: userEmail,
 				fromOverride: "Richie from Cap <richie@send.cap.so>",
 			});
+			if (delivery?.error || !delivery?.data?.id?.trim()) {
+				throw new Error("Email provider did not accept the feedback");
+			}
 
 			return c.json({
 				success: true,

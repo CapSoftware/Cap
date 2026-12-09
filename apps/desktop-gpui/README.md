@@ -647,8 +647,8 @@ Sizes are the Tauri app's, from `apps/desktop/src-tauri/src/windows.rs`.
 | Capture area | per display | Superseded — area selection is the target-select overlay's area variant; the Tauri app still registers a standalone `capture-area` window but nothing in its frontend opens it |
 | Recordings overlay | per display | Not started |
 | Mode select | 580×340 | **Done** — the real fixed-size window, opaque `bg-gray-1` with the native traffic lights at their default position, three cards with the selected one's blue border / tint / check badge, main window hidden while it is up and restored on close |
-| Settings | 782×775 (min 780×560) | **Done — General, Recordings** — window shell on the `"settings"` material (radius 26), native traffic lights at (22, 15) — the Tauri `(22, 22)` is a `position_window_controls` inset, not a top-left, resizable with the real min size, sidebar with all twelve pages, the General page in full against the shared Tauri store, and the Recordings page at 1:1: the library scan with real thumbnails, the three tab pills, the search field, mode / clip-count / in-progress / failed badges, the per-row action buttons, `PAGE_SIZE` pagination, both empty states, the 2s poll while a recording is still being written, click-through into the gpui editor, and delete behind a native confirm. The other ten pages are placeholder bodies |
-| Settings → Feedback → Diagnostic Report | — | **Done, with deviations** — the A/V sync self-test driven as a `cap selftest av-sync --progress-json` subprocess (it needs the process main thread gpui owns), a mode segmented control and a Test microphone toggle, live per-stage progress and Cancel, a PASS/WARN/FAIL/INCONCLUSIVE verdict chip with the run's summary, the full `cap_recording::diagnostics` environment report written to `<app data>/diagnostics/` and pruned to five, and Send to Cap / Show File. Upload Logs under Debug Information is live too, now that the app writes a rolling `cap-gpui.log`. Deviations: fixed 20s duration, no `--mic-name`, no in-flight-recording guard, inline status instead of a toast — see below |
+| Settings | 782×775 (min 780×560) | **Done — General, Recordings** — window shell on the `"settings"` material (radius 26), native traffic lights at (22, 15) — the Tauri `(22, 22)` is a `position_window_controls` inset, not a top-left, resizable with the real min size, sidebar with all twelve pages, the General page in full against the shared Tauri store, and the Recordings page at 1:1: the library scan with real thumbnails, the three tab pills, the search field, mode / clip-count / in-progress / failed badges, the per-row action buttons, `PAGE_SIZE` pagination, both empty states, the 2s poll while a recording is still being written, click-through into the gpui editor, and delete behind a native confirm. |
+| Settings → Feedback | — | **Done** — live performance charts, recent activity, a report you can review and copy, optional diagnostics with feedback, a separate audio and video sync test, and log uploads. |
 | Upgrade | 950×850 | Not started |
 | Onboarding | dynamic, 860–1080 wide | Not started |
 | Teleprompter | 560×320 | **Done, with deviations** — resizable to the 420×220 floor, level 101 on all Spaces, the `"teleprompter"` material at radius 22, traffic lights at (14, 11) — the Tauri `(14, 14)` is a `position_window_controls` inset, not a top-left, auto-scroll from the ported `teleprompter-utils` maths, the full footer and settings popover, native window opacity, the `teleprompter` store section, capture exclusion + content protection. The script editor is a real multi-line field and Mirror is inert — see below |
@@ -1012,12 +1012,38 @@ therefore runs first in the bubble phase. Verified both ways: clicking a row's
 folder button opens Finder and no editor, clicking the row body opens the
 editor.
 
+### Feedback and diagnostics
+
+![Cap Feedback with live performance charts and sharing controls](docs/feedback.png)
+
+Open **Settings → Feedback** and reproduce the problem. Cap samples its CPU
+and memory use every two seconds and checks free space on the recording
+drive every 30 seconds. The charts keep up to 30 process samples and the latest
+240 UI draws across Cap windows. For example, a p95 of 5 ms means
+Cap drew at least 95% of those frames in 5 ms or less. Recording FPS is a
+separate measure. **Pause**, **View report** and leaving the tab stop the monitor.
+
+- **View report** freezes the data. The report includes up to 12 recent
+  operations in this session and the most recent earlier failure still in
+  memory. **Resume** starts a fresh history and turns off **Attach diagnostics**.
+- **Copy metrics** copies the JSON. **Copy for agent** adds your message and
+  instructions to reproduce the bug, test a fix and prepare a Cap pull request.
+  Both work signed out.
+- **Attach diagnostics** is off by default. Sign in to send feedback. If you
+  leave it off, Cap sends your message, OS and app version. If you turn it
+  on, Cap also sends the report. Support and your account email both get a
+  copy. The report leaves out raw logs, file paths, device names and recordings.
+  If delivery fails, the draft stays in the window so you can try again.
+- **Upload logs** and **Send to Cap** in the sync test share more detail.
+  Both ask for confirmation. Redacted logs can still contain personal information.
+
 ### The Diagnostic Report
 
-The Feedback page's third section (`diagnostics.rs` plus `render_diagnostic`
-in `settings_pages.rs`), built on the same foundation the Tauri app's
-diagnostic uses: the `cap selftest av-sync` NDJSON protocol and
-`cap_recording::diagnostics::collect_report`.
+Under **Troubleshooting**, choose **Set up** beside **Audio & video sync test**.
+Choose 20, 40 or 60 seconds per recording mode. The test checks recording
+and export timing. It also collects device capabilities and recent recording
+metadata. It cannot start during a recording.
+The copyable report includes a summary of the latest completed test in this window.
 
 **The sync test cannot run in-process here.** `cap selftest av-sync` builds
 its own winit `EventLoop` for the flashing test pattern and needs the process
@@ -1039,7 +1065,7 @@ Sidecar resolution (`resolve_selftest_binary`), in order, with
 3. `/Applications/Cap.app/Contents/{Resources,MacOS}`. The gpui dev binary is
    unbundled and carries no sidecar of its own, so it borrows the installed
    app's — the same fallback the editor's wallpaper lookup makes.
-4. `target/{debug,release}/cap`, walking up from the working directory.
+4. In debug builds only, `target/{debug,release}/cap`, walking up from the working directory.
 
 Nothing found is not an error: the page says so up front, and Run Diagnostic
 still produces the environment half of the report with the reason recorded in
@@ -1055,10 +1081,8 @@ watchdog thread polls at 100ms and kills the child with; polling the flag
 between stdout lines instead would have made Cancel take as long as a
 recording leg.
 
-Reports are written to `<app data>/diagnostics/cap-diagnostic-<unix-ts>.json`
-— beside the shared `store`, not inside it — and pruned to the newest five,
-ordered by the timestamp in the file name rather than by mtime, because two
-reports written in the same second have indistinguishable mtimes.
+Cap keeps the five newest full reports in `<app data>/diagnostics/`.
+Use **Show file** to inspect a report before sharing it.
 
 ### File logging
 
@@ -1077,10 +1101,10 @@ Settings-specific deviations:
 
 | | |
 |---|---|
-| **Placeholder pages** | CLI, Automations, Transcription, Integrations, License, Experimental, Feedback and Changelog render their name, a one-line description and a card saying they are not part of the rewrite yet. The sidebar is real; those bodies are not. Shortcuts and Screenshots have since grown real bodies: the Shortcuts page edits the shared `hotkeys` store **and** re-registers the OS shortcuts through `crate::hotkeys` (the `global-hotkey` crate `tauri_plugin_global_shortcut` wraps, same pin), and the Screenshots page is the full library. |
-| **Diagnostics: subprocess, not a command** | The Tauri app runs the sync test from a Tauri command and streams progress to the webview as an event; here it is a spawned `cap` subprocess and a `flume` channel, because the test needs the process main thread that gpui owns. The stage names, the `AvSyncReport` shape, the `DiagnosticReport` envelope, the `/api/desktop/logs` form fields and the "newest five on disk" rule are identical. Deviations: **fixed 20s duration** (no duration control — the Tauri page's is not worth a second row here), **no `--mic-name`** (the Test microphone toggle always uses the default mic), and **no in-flight recording guard** — the Tauri command refuses to start while a recording is active, which this page does not check. |
-| **Diagnostics: no toast layer** | There is none in this window, so the upload result is an inline line under the button (`upload_note`) rather than a toast, the same stand-in the CLI page's errors use. |
-| **Upload Logs is live; the tray's is still disabled** | `commands.uploadLogs()` now has a counterpart: the app writes a rolling `cap-gpui.log` and the Feedback page's button posts the same multipart form the Tauri app posts (`log`, `os`, `version`, `diagnostics`), with the report attached only from the Diagnostic Report section's own button. Auth is optional on that route, so it works signed-out. The tray's Upload Logs item is unchanged and still renders disabled. |
+| **Placeholder pages** | CLI, Automations, Transcription, Integrations, License, Experimental and Changelog render their name, a one-line description and a card saying they are not part of the rewrite yet. The sidebar is real; those bodies are not. Shortcuts and Screenshots have since grown real bodies: the Shortcuts page edits the shared `hotkeys` store **and** re-registers the OS shortcuts through `crate::hotkeys` (the `global-hotkey` crate `tauri_plugin_global_shortcut` wraps, same pin), and the Screenshots page is the full library. |
+| **Sync test** | Each mode runs for 20, 40 or 60 seconds. The optional microphone check uses the default input. |
+| **Upload status** | The result appears below the button. |
+| **Upload logs** | The desktop app sends redacted logs, system details and operation history to `/api/desktop/logs`. Only **Send to Cap** from the sync test adds the full diagnostic report. Both actions work signed out. |
 | **Import and Reupload are disabled** | `importVideoFromPicker` remuxes the picked file through `commands.importVideoToProject`, and Reupload is `commands.uploadExportedVideo(path, "Reupload", ..)`. Neither has a counterpart in this app — no import remux, no upload infrastructure — so both buttons are drawn in their disabled state, the same precedent as the editor sidebar's transcription buttons. |
 | **No upload progress on a recording row** | The Tauri row draws a `ProgressCircle` while `uploadProgressEvent` is arriving for that video, and `hasActiveRecording` also keeps polling while `upload.state` is `MultipartUpload` / `SinglePartUpload`. There are no uploads here, so the ring is not drawn and the poll's upload half is not reproduced — only `InProgress` / `NeedsRemux` keep it running. |
 | **An instant bundle with no `content` directory is revealed, not opened** | `openRecordingFolder` treats *spawning* `open` as success, so an instant bundle missing its `content` directory opens nothing at all. Here the directory is stat'd first and the bundle is revealed instead. |

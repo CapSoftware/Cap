@@ -1654,6 +1654,7 @@ dependencies = [
  "sha2",
  "smallvec",
  "sys-locale",
+ "sysinfo 0.35.2",
  "tauri-winres",
  "tempfile",
  "tiny-skia",

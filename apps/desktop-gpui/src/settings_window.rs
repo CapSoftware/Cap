@@ -989,7 +989,7 @@ impl SettingsWindow {
         Self::new_with_theme(page, theme, window, cx)
     }
 
-    fn new_with_theme(
+    pub(crate) fn new_with_theme(
         page: Page,
         theme: Theme,
         window: &mut Window,
@@ -2626,6 +2626,7 @@ impl SettingsWindow {
             tracing::error!("failed to clear the auth session");
             return false;
         }
+        self.reset_feedback_session(window, cx);
         crate::meetings_ui::cap_ai::account_changed(cx);
         self.has_cap_pro = store::auth_snapshot().is_upgraded();
         self.instant_quality_notice = None;

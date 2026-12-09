@@ -520,6 +520,7 @@ fn main() {
         cap_editor::set_linux_output(cap_recording::sources::screen_capture::sound_server_output);
     }
     let previous_session = crash_capture::begin_session(&diagnostics::logs_dir());
+    diagnostics::snapshot::remember_previous_session(previous_session.as_ref());
     encoder_recovery::configure(previous_session.as_ref());
     blur_recovery::configure(previous_session.as_ref());
 
