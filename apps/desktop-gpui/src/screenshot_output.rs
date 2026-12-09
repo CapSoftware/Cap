@@ -1105,8 +1105,6 @@ mod tests {
         assert!(bundle_pixels(bundle).await.is_err());
     }
 
-    /// A capture turned on the canvas and then pixelated: the Done image,
-    /// which carries both, wins over re-applying the turn to the original.
     #[tokio::test]
     async fn canvas_output_checks_the_current_file_before_rendering() {
         use crate::screenshot_canvas::model::{CanvasEdit, IRect};
@@ -1133,6 +1131,8 @@ mod tests {
         assert_eq!(image.dimensions(), (32, 20));
     }
 
+    /// A capture turned on the canvas and then pixelated: the Done image,
+    /// which carries both, wins over re-applying the turn to the original.
     #[tokio::test]
     async fn a_rotated_redacted_capture_exports_its_edit() {
         let dir = tempfile::tempdir().unwrap();
