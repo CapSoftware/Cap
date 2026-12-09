@@ -17,6 +17,8 @@ use crate::{
 pub enum Action {
     Edit,
     OpenLink,
+    #[cfg(target_os = "linux")]
+    CopyLink,
     RetryUpload,
     SaveAudio,
     OpenFolder,
@@ -73,6 +75,15 @@ pub fn entries(target: &Target, active: Option<&Path>) -> Vec<Entry<Action>> {
                 entries.push(Entry::new(
                     tr::settings::recordings::open_link(),
                     Action::OpenLink,
+                ));
+            }
+            // Linux: the copy when a recording stops can fail where no Cap
+            // window can take focus, so the menu offers it too.
+            #[cfg(target_os = "linux")]
+            if item.sharing.is_some() {
+                entries.push(Entry::new(
+                    tr::recordings_overlay::copy_link(),
+                    Action::CopyLink,
                 ));
             }
             if item
@@ -157,6 +168,12 @@ pub fn run_plain(action: Action, target: Target, cx: &mut App) {
         (Action::OpenLink, Target::Recording { item, .. }) => {
             if let Some(url) = item.sharing {
                 cx.open_url(&url);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        (Action::CopyLink, Target::Recording { item, .. }) => {
+            if let Some(url) = item.sharing {
+                crate::wayland_clipboard::copy_link(url, None, cx);
             }
         }
         (Action::OpenFolder, Target::Recording { item, .. }) => {
@@ -353,16 +370,15 @@ mod tests {
             item: recording(RecordingMode::Studio, Some("https://cap.link/x"), true),
             in_progress: false,
         };
-        assert_eq!(
-            actions(&entries(&audio, None)),
-            [
-                Some(Action::Edit),
-                Some(Action::OpenLink),
-                Some(Action::SaveAudio),
-                Some(Action::OpenFolder),
-                Some(Action::Delete),
-            ]
-        );
+        let mut expected = vec![Some(Action::Edit), Some(Action::OpenLink)];
+        #[cfg(target_os = "linux")]
+        expected.push(Some(Action::CopyLink));
+        expected.extend([
+            Some(Action::SaveAudio),
+            Some(Action::OpenFolder),
+            Some(Action::Delete),
+        ]);
+        assert_eq!(actions(&entries(&audio, None)), expected);
         let shot = Target::Screenshot(ScreenshotItem {
             path: "/s/a.cap/original.png".into(),
             bundle: "/s/a.cap".into(),
