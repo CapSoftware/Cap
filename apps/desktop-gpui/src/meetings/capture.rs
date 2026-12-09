@@ -496,13 +496,21 @@ pub fn audio_file_name(source: Source, suffix: &str) -> String {
 }
 
 struct SourceThread {
+    register: Option<flume::Sender<()>>,
     stop: Option<flume::Sender<()>>,
     thread: Option<JoinHandle<SourceSummary>>,
     counters: Arc<SourceCounters>,
 }
 
 impl SourceThread {
+    fn start(&mut self) {
+        if let Some(register) = self.register.take() {
+            let _ = register.send(());
+        }
+    }
+
     fn finish(mut self) -> Option<SourceSummary> {
+        drop(self.register.take());
         drop(self.stop.take());
         self.thread.take().and_then(|t| t.join().ok())
     }
@@ -600,6 +608,12 @@ impl MeetingCapture {
         }
     }
 
+    pub fn start_registered_sources(&mut self) {
+        for source in self.mic.iter_mut().chain(&mut self.system) {
+            source.start();
+        }
+    }
+
     pub fn origin_wall(&self) -> chrono::DateTime<chrono::Utc> {
         self.origin_wall
     }
@@ -686,6 +700,9 @@ impl MeetingCapture {
 
 impl Drop for MeetingCapture {
     fn drop(&mut self) {
+        for source in self.mic.iter_mut().chain(&mut self.system) {
+            drop(source.register.take());
+        }
         drop(self.platform.take());
         if let Some(mic) = self.mic.take() {
             mic.finish();
@@ -726,6 +743,7 @@ enum Message {
 }
 
 fn spawn_source(source: Source, shared: Shared, input: SourceInput) -> SourceThread {
+    let (register, registered) = flume::bounded(1);
     let (stop_tx, stop_rx) = flume::bounded::<()>(1);
     let counters = Arc::new(SourceCounters::default());
     let thread = std::thread::Builder::new()
@@ -736,6 +754,11 @@ fn spawn_source(source: Source, shared: Shared, input: SourceInput) -> SourceThr
         .spawn({
             let counters = counters.clone();
             move || {
+                // Device callbacks can queue timestamped samples while the
+                // note is saved. A refused start must never create a track.
+                if registered.recv().is_err() {
+                    return SourceSummary::default();
+                }
                 crate::transcription::lower_thread_priority();
                 let mut worker = SourceWorker::new(source, shared, counters);
                 worker.run(input, stop_rx);
@@ -744,6 +767,7 @@ fn spawn_source(source: Source, shared: Shared, input: SourceInput) -> SourceThr
         })
         .ok();
     SourceThread {
+        register: Some(register),
         stop: Some(stop_tx),
         thread,
         counters,
@@ -3314,6 +3338,50 @@ mod tests {
                 noise * if i < RATE as usize { 0.002 } else { 0.5 }
             })
             .collect()
+    }
+
+    #[test]
+    fn source_registration_keeps_early_samples_only_for_accepted_takes() {
+        for accepted in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (send, input) = flume::bounded(2);
+            let (events, received) = flume::unbounded();
+            let mut config = shared(flume::bounded(1).0, flume::unbounded().0);
+            config.audio_dir = Some(dir.path().to_owned());
+            config.suffix = "-3".into();
+            config.events = events;
+            let samples = open_speech();
+            let batch = RawBatch {
+                data: samples.iter().flat_map(|v| v.to_ne_bytes()).collect(),
+                format: cpal::SampleFormat::F32,
+                sample_rate: RATE,
+                channels: 1,
+                captured: config.origin.instant(),
+            };
+            send.send(batch).unwrap();
+            drop(send);
+            let mut source = spawn_source(Source::Mic, config, SourceInput::Raw(input));
+            let path = dir.path().join("you-3.ogg");
+            if accepted {
+                source.start();
+                let summary = source.thread.take().unwrap().join().unwrap();
+                assert_eq!(summary.file.as_deref(), Some(path.as_path()));
+                assert_eq!(summary.duration_ms, 3_000);
+                assert!(summary.speech_ms > 0);
+            } else {
+                let early = received.recv_timeout(Duration::from_millis(100));
+                let (done, stopped) = flume::bounded(1);
+                let handle = std::thread::spawn(move || done.send(source.finish()).unwrap());
+                let summary = stopped
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .unwrap();
+                handle.join().unwrap();
+                assert!(!path.exists());
+                assert!(early.is_err());
+                assert!(summary.file.is_none());
+            }
+        }
     }
 
     #[test]

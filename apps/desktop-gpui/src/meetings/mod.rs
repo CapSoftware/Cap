@@ -4294,6 +4294,7 @@ impl Meetings {
                 let _ = engine.send(EngineCommand::AudioPart(part));
             }
             let _ = start_engine.send(());
+            capture.start_registered_sources();
             let low_disk = health::free_bytes(&persist::documents_dir())
                 .is_some_and(|free| free < health::LOW_DISK_BYTES);
             if low_disk {
