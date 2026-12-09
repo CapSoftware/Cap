@@ -112,9 +112,12 @@ fn security_descriptor(file: &File) -> io::Result<Vec<u32>> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    #[cfg(target_os = "macos")]
+    use super::{check, has_acl};
     use crate::mcp::write_config;
     use std::{fs, path::Path};
+    #[cfg(target_os = "linux")]
+    use std::{fs::File, io};
 
     #[cfg(target_os = "macos")]
     fn restrict(path: &Path) {
