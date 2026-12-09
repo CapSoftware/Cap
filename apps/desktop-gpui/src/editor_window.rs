@@ -9517,6 +9517,36 @@ impl EditorWindow {
         }
     }
 
+    /// Ctrl+W ([`crate::linux_close_key`]): the checks the window's close runs
+    /// (`on_window_should_close` in [`Self::new`]), then the close itself,
+    /// which Wayland gives an app no way to request of its own window.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn close_from_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let blocked = match self.busy_reason() {
+            Some(reason) => Some(reason.to_string()),
+            None => self.flush_pending_saves(cx).err(),
+        };
+        if let Some(message) = blocked {
+            if self.export.as_ref().is_some_and(|export| {
+                export.phase == crate::editor_export::ExportPhase::ChoosingFile
+            }) {
+                let response = crate::editor_modal::retained_alert(&message, window, cx);
+                cx.spawn(async move |_, _| response.await).detach();
+                return;
+            }
+            cx.spawn(async move |_, _| {
+                crate::platform::alert_dialog(tr::editor::modal::recording_retained(), &message);
+            })
+            .detach();
+            return;
+        }
+        let path = self.project_path.clone();
+        let window_id = window.window_handle().window_id();
+        crate::transcription::cancel_refinement(&path);
+        window.remove_window();
+        cx.defer(move |cx| crate::app_windows::editor_closed(&path, window_id, cx));
+    }
+
     pub(crate) fn busy_reason(&self) -> Option<&'static str> {
         if self
             .export
