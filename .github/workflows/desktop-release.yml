@@ -817,6 +817,7 @@ jobs:
           fi
           test "$(cat "$APPROOT/usr/lib/cap/package-format")" = appimage
           test -x "$APPROOT/usr/bin/pactl"
+          test -x "$APPROOT/usr/bin/parec"
           test -s "$APPROOT/usr/lib/alsa-lib/libasound_module_pcm_pulse.so"
           test -s "$APPROOT/usr/lib/cap/alsa-pulse.conf"
           grep -qx "<confdir:alsa.conf>" "$APPROOT/usr/lib/cap/alsa-pulse-appimage.conf"
