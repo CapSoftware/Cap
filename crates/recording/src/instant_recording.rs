@@ -354,7 +354,11 @@ impl ActorHandle {
     }
 
     pub async fn stop(&self) -> anyhow::Result<CompletedRecording> {
-        self.actor_ref.ask(Stop).await.map_err(handler_error)
+        #[cfg(target_os = "macos")]
+        let request = SaveInstant;
+        #[cfg(not(target_os = "macos"))]
+        let request = Stop;
+        self.actor_ref.ask(request).await.map_err(handler_error)
     }
 
     pub fn done_fut(&self) -> output_pipeline::DoneFut {
@@ -548,6 +552,40 @@ fn preserve_terminal_stop_error(
         *stored = Some(format!("{error:#}"));
     }
     result
+}
+
+#[cfg(target_os = "macos")]
+fn video_only_screen_capture(target: &ScreenCaptureTarget, has_audio_pipeline: bool) -> bool {
+    // Camera-only capture can mux a microphone into the video pipeline itself.
+    !has_audio_pipeline
+        && matches!(
+            target,
+            ScreenCaptureTarget::Display { .. }
+                | ScreenCaptureTarget::Window { .. }
+                | ScreenCaptureTarget::Area { .. }
+        )
+}
+
+#[cfg(target_os = "macos")]
+struct SaveInstant;
+
+#[cfg(target_os = "macos")]
+impl Message<SaveInstant> for Actor {
+    type Reply = anyhow::Result<CompletedRecording>;
+
+    async fn handle(
+        &mut self,
+        _: SaveInstant,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if let ActorState::Recording { pipeline, .. } | ActorState::Paused { pipeline, .. } =
+            &self.state
+            && video_only_screen_capture(&self.capture_target, pipeline.audio.is_some())
+        {
+            pipeline.video.request_instant_save();
+        }
+        Message::<Stop>::handle(self, Stop, ctx).await
+    }
 }
 
 impl Message<Stop> for Actor {
@@ -1780,6 +1818,39 @@ fn instant_capture_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_silent_screen_recordings_can_wait_for_a_delayed_video_finish() {
+        use scap_targets::bounds::{LogicalBounds, LogicalPosition, LogicalSize};
+
+        for target in [
+            ScreenCaptureTarget::Display {
+                id: "1".parse().unwrap(),
+            },
+            ScreenCaptureTarget::Window {
+                id: "2".parse().unwrap(),
+            },
+            ScreenCaptureTarget::Area {
+                screen: "3".parse().unwrap(),
+                bounds: LogicalBounds::new(
+                    LogicalPosition::new(0.0, 0.0),
+                    LogicalSize::new(32.0, 32.0),
+                ),
+            },
+        ] {
+            assert!(video_only_screen_capture(&target, false));
+            assert!(!video_only_screen_capture(&target, true));
+        }
+
+        for target in [
+            ScreenCaptureTarget::CameraOnly,
+            ScreenCaptureTarget::AudioOnly,
+        ] {
+            assert!(!video_only_screen_capture(&target, false));
+            assert!(!video_only_screen_capture(&target, true));
+        }
+    }
 
     #[test]
     fn instant_frame_rate_keeps_its_own_ceiling() {

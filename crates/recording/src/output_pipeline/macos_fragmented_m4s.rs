@@ -1,6 +1,7 @@
 use super::core::{
-    BlockingThreadFinish, DiskSpaceMonitor, HealthSender, PipelineHealthEvent, SharedHealthSender,
-    combine_finish_errors, frame_timing_log_threshold_ms, wait_for_blocking_thread_finish,
+    BlockingThreadFinish, DiskSpaceMonitor, HealthSender, InstantVideoFinish, PipelineHealthEvent,
+    SharedHealthSender, combine_finish_errors, frame_timing_log_threshold_ms,
+    wait_for_blocking_thread_finish,
 };
 use super::macos_frame_convert::{FramePool, fill_frame_from_sample_buf};
 use crate::{
@@ -317,6 +318,7 @@ fn finish_segmented_encoder(
     thread_label: &str,
     finish_label: &str,
     health_tx: &SharedHealthSender,
+    instant_finish: Option<&InstantVideoFinish>,
 ) -> anyhow::Result<()> {
     if let Err(error) = state.video_tx.send(None) {
         trace!("{thread_label} channel already closed during finish: {error}");
@@ -336,7 +338,26 @@ fn finish_segmented_encoder(
 
     let finalize_error = match state.encoder.lock() {
         Ok(mut encoder) => {
-            let result = encoder.finish_with_timestamp(timestamp).map_err(|error| {
+            let result = if let Some(finish) = instant_finish
+                && thread_error.is_none()
+            {
+                let claimed = finish.clone();
+                let (result, pending) = encoder.finish_with_pending(timestamp, move || {
+                    let _ = claimed.writer_claimed(false);
+                });
+                if let Some(pending) = pending
+                    && !pending.media_lost()
+                    && let Some(deadline) = finish.writer_claimed(pending.scheduling_delayed())
+                {
+                    warn!("Instant video finalization is still running after a scheduling delay");
+                    pending.wait_while(deadline, || finish.is_waiting())
+                } else {
+                    result
+                }
+            } else {
+                encoder.finish_with_timestamp(timestamp)
+            };
+            let result = result.map_err(|error| {
                 let message = format!("{finish_label}: {error:#}");
                 // A stalled writer may still write the segments, so Stop must see it.
                 match std::error::Error::source(&error) {
@@ -380,6 +401,7 @@ struct EncoderState {
 }
 
 pub struct MacOSFragmentedM4SMuxer {
+    instant_finish: Option<InstantVideoFinish>,
     timed_fragments: bool,
     base_path: PathBuf,
     video_config: VideoInfo,
@@ -462,6 +484,7 @@ impl Muxer for MacOSFragmentedM4SMuxer {
         }
 
         Ok(Self {
+            instant_finish: None,
             timed_fragments: config.timed_fragments,
             base_path: output_path,
             video_config,
@@ -510,6 +533,12 @@ impl Muxer for MacOSFragmentedM4SMuxer {
         }
     }
 
+    fn set_instant_video_finish(&mut self, finish: InstantVideoFinish) {
+        if !self.timed_fragments {
+            self.instant_finish = Some(finish);
+        }
+    }
+
     fn finish(&mut self, timestamp: Duration) -> anyhow::Result<anyhow::Result<()>> {
         let result = match self.state.take() {
             Some(state) => finish_segmented_encoder(
@@ -518,6 +547,7 @@ impl Muxer for MacOSFragmentedM4SMuxer {
                 "M4S encoder",
                 "Failed to finish segmented encoder",
                 &self.health_tx,
+                self.instant_finish.as_ref(),
             ),
             None => Ok(()),
         };
@@ -1035,6 +1065,7 @@ impl Muxer for MacOSFragmentedM4SCameraMuxer {
                 "M4S camera encoder",
                 "Failed to finish camera segmented encoder",
                 &self.health_tx,
+                None,
             )
         {
             return Ok(Err(error));

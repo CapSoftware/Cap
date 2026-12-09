@@ -2350,8 +2350,100 @@ const STOP_CONFIRMED_BY_JOINED_TASKS: bool = cfg!(any(test, target_os = "macos",
 struct CaptureExit {
     source_stop_failed: AtomicBool,
     joined: AtomicBool,
+    #[cfg(target_os = "macos")]
+    instant_video: OnceLock<InstantVideoFinish>,
     #[cfg(windows)]
     screen_not_delivering: AtomicBool,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone)]
+pub struct InstantVideoFinish(Arc<InstantVideoWait>);
+
+#[cfg(target_os = "macos")]
+struct InstantVideoWait {
+    deadline: Instant,
+    drain_delayed: AtomicBool,
+    state: atomic::AtomicU8,
+}
+
+#[cfg(target_os = "macos")]
+impl InstantVideoFinish {
+    const OPEN: u8 = 0;
+    const WAITING: u8 = 1;
+    const CLOSED: u8 = 2;
+
+    fn new(deadline: Instant) -> Self {
+        Self(Arc::new(InstantVideoWait {
+            deadline,
+            drain_delayed: AtomicBool::new(false),
+            state: atomic::AtomicU8::new(Self::OPEN),
+        }))
+    }
+
+    fn drain_timeout(&self, overrun: Duration) {
+        if overrun >= Duration::from_millis(500) {
+            self.0.drain_delayed.store(true, Ordering::Release);
+        }
+    }
+
+    async fn wait_for_completion(&self, done: DoneFut, timeout: Duration) -> anyhow::Result<()> {
+        struct Owner<'a>(&'a atomic::AtomicU8);
+        impl Drop for Owner<'_> {
+            fn drop(&mut self) {
+                self.0.store(InstantVideoFinish::CLOSED, Ordering::Release);
+            }
+        }
+        let _owner = Owner(&self.0.state);
+        if tokio::time::timeout(timeout, done.clone()).await.is_err() {
+            // A late claim must never reopen a Stop whose caller already left.
+            if self.0.state.compare_exchange(
+                Self::OPEN,
+                Self::CLOSED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) != Err(Self::WAITING)
+            {
+                anyhow::bail!(
+                    "Pipeline stop timed out after {}s — tasks may still be running",
+                    timeout.as_secs()
+                );
+            }
+            warn!("Capture stopped, waiting for the original Instant video writer");
+            if tokio::time::timeout_at(self.0.deadline.into(), done)
+                .await
+                .is_err()
+            {
+                anyhow::bail!(
+                    "Instant video finalization timed out; the writer may still be running"
+                );
+            }
+        }
+        // Stop reads the shared future again to classify the actual media result.
+        Ok(())
+    }
+
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.0.state.load(Ordering::Acquire) == Self::WAITING
+    }
+
+    pub(crate) fn writer_claimed(&self, writer_delayed: bool) -> Option<Instant> {
+        if (writer_delayed || self.0.drain_delayed.load(Ordering::Acquire))
+            && Instant::now() < self.0.deadline
+            && matches!(
+                self.0.state.compare_exchange(
+                    Self::OPEN,
+                    Self::WAITING,
+                    Ordering::AcqRel,
+                    Ordering::Acquire
+                ),
+                Ok(_) | Err(Self::WAITING)
+            )
+        {
+            return Some(self.0.deadline);
+        }
+        None
+    }
 }
 
 /// Where a screen source reports, when it answers Stop, whether it was still
@@ -3410,6 +3502,18 @@ async fn finish_build(
         }
         .then(async move |(res, tasks_exited)| {
             let muxer = muxer.lock_owned().await;
+            #[cfg(target_os = "macos")]
+            let muxer = {
+                let mut muxer = muxer;
+                if tasks_exited
+                    && res.is_ok()
+                    && !capture_exit.source_stop_failed.load(Ordering::Acquire)
+                    && let Some(finish) = capture_exit.instant_video.get()
+                {
+                    muxer.set_instant_video_finish(finish.clone());
+                }
+                muxer
+            };
             let muxer_res = match &scope {
                 Some(scope) if scope.requires_joined_stop() => {
                     finish_muxer_owned(muxer, timestamps.instant().elapsed(), scope).await
@@ -3807,6 +3911,8 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
         }
     });
 
+    #[cfg(target_os = "macos")]
+    let mux_exit = setup_ctx.capture_exit.clone();
     setup_ctx.tasks().spawn("mux-video", async move {
         use futures::StreamExt;
 
@@ -4199,6 +4305,10 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
                     Ok(None) => break,
                     Err(_) => {
                         hit_limit = true;
+                        #[cfg(target_os = "macos")]
+                        if let Some(finish) = mux_exit.instant_video.get() {
+                            finish.drain_timeout(drain_start.elapsed().saturating_sub(drain_timeout));
+                        }
                         warn!(
                             "mux-video drain timed out after {:?}, closing channel",
                             drain_start.elapsed()
@@ -5494,8 +5604,24 @@ impl OutputPipeline {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn request_instant_save(&self) {
+        self.capture_exit
+            .instant_video
+            .get_or_init(|| InstantVideoFinish::new(Instant::now() + Duration::from_secs(30)));
+    }
+
     pub(crate) async fn stop_with_outcome(mut self) -> anyhow::Result<OutputPipelineStopOutcome> {
         drop(self.stop_token.take());
+        #[cfg(target_os = "macos")]
+        if !self.joined_stop
+            && let Some(finish) = self.capture_exit.instant_video.get()
+        {
+            finish
+                .wait_for_completion(self.done_fut.clone(), PIPELINE_STOP_TIMEOUT)
+                .await?;
+            self.joined_stop = true;
+        }
 
         let mut pipeline_failed = false;
         let media_error = if self.joined_stop {
@@ -5855,6 +5981,9 @@ pub trait Muxer: Send + 'static {
         Self: Sized;
 
     fn stop(&mut self) {}
+
+    #[cfg(target_os = "macos")]
+    fn set_instant_video_finish(&mut self, _finish: InstantVideoFinish) {}
 
     fn finish(&mut self, timestamp: Duration) -> anyhow::Result<anyhow::Result<()>>;
 
@@ -8888,6 +9017,111 @@ mod tests {
                 max_skew < 0.2,
                 "repeated static gaps accumulated {max_skew:.3}s of video-vs-wall-clock skew"
             );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    mod instant_video_finish {
+        use super::*;
+
+        #[tokio::test]
+        async fn still_capturing_or_normally_scheduled_keeps_the_original_limit() {
+            for overrun in [
+                Duration::ZERO,
+                Duration::from_millis(499),
+                Duration::from_secs(2),
+            ] {
+                let finish = InstantVideoFinish::new(Instant::now() + Duration::from_secs(10));
+                finish.drain_timeout(overrun);
+                if overrun < Duration::from_millis(500) {
+                    assert!(finish.writer_claimed(false).is_none());
+                }
+                let done = future::pending().boxed().shared();
+                let error = tokio::time::timeout(
+                    Duration::from_secs(1),
+                    finish.wait_for_completion(done, Duration::ZERO),
+                )
+                .await
+                .unwrap()
+                .unwrap_err();
+                assert!(error.to_string().contains("tasks may still be running"));
+                assert!(finish.writer_claimed(true).is_none());
+                assert!(!finish.is_waiting());
+            }
+        }
+
+        #[tokio::test]
+        async fn late_finish_observes_the_same_result_including_errors() {
+            for delayed_writer in [false, true] {
+                for failure in [false, true] {
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    let finish = InstantVideoFinish::new(deadline);
+                    if !delayed_writer {
+                        finish.drain_timeout(Duration::from_millis(2507));
+                    }
+                    assert_eq!(finish.writer_claimed(delayed_writer), Some(deadline));
+                    let (release, blocked) = oneshot::channel();
+                    let done = async move {
+                        blocked.await.unwrap();
+                        if failure {
+                            Err(PipelineDoneError(Arc::new(anyhow!("late write failed"))))
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    .boxed()
+                    .shared();
+                    let wait = finish.wait_for_completion(done.clone(), Duration::ZERO);
+                    tokio::pin!(wait);
+                    assert!(
+                        tokio::time::timeout(Duration::from_millis(20), &mut wait)
+                            .await
+                            .is_err()
+                    );
+                    release.send(()).unwrap();
+                    wait.await.unwrap();
+                    if failure {
+                        assert_eq!(done.await.unwrap_err().to_string(), "late write failed");
+                    } else {
+                        done.await.unwrap();
+                    }
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn losing_the_owner_closes_both_pending_and_future_claims() {
+            for claimed in [false, true] {
+                let finish = InstantVideoFinish::new(Instant::now() + Duration::from_secs(30));
+                let done = future::pending().boxed().shared();
+                let mut wait = Box::pin(finish.wait_for_completion(done, PIPELINE_STOP_TIMEOUT));
+                assert!(futures::poll!(&mut wait).is_pending());
+                if claimed {
+                    assert!(finish.writer_claimed(true).is_some());
+                    assert!(finish.is_waiting());
+                }
+                drop(wait);
+                assert!(!finish.is_waiting());
+                assert!(finish.writer_claimed(true).is_none());
+            }
+        }
+
+        #[tokio::test]
+        async fn an_unresponsive_late_writer_cannot_renew_its_deadline() {
+            let deadline = Instant::now() + Duration::from_millis(40);
+            let finish = InstantVideoFinish::new(deadline);
+            assert_eq!(finish.writer_claimed(true), Some(deadline));
+            let done = future::pending().boxed().shared();
+            let error = tokio::time::timeout(
+                Duration::from_secs(1),
+                finish.wait_for_completion(done, Duration::ZERO),
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+            assert!(error.to_string().contains("writer may still be running"));
+            assert!(Instant::now() >= deadline);
+            assert!(finish.writer_claimed(true).is_none());
         }
     }
 

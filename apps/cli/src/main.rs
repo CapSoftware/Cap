@@ -625,6 +625,9 @@ fn main() {
             if _diagnostic_guard.is_some() {
                 drop(runtime.spawn(cap_utils::operation_diagnostics::run_checkpoints()));
             }
+            #[cfg(windows)]
+            let result = run_windows_command(&runtime, cli);
+            #[cfg(not(windows))]
             let result = runtime.block_on(run(cli));
             #[cfg(windows)]
             if let Err(failure) = &result {
@@ -714,6 +717,39 @@ impl CliFailure {
             Self::Api(error) => error.emit_json(),
         }
     }
+}
+
+#[cfg(windows)]
+fn run_windows_command(runtime: &tokio::runtime::Runtime, cli: Cli) -> Result<(), CliFailure> {
+    // Keep each root future in its own frame. Otherwise Windows commits stack for
+    // unrelated commands while the recorder is starting.
+    #[inline(never)]
+    fn execute<F: Future>(
+        runtime: &tokio::runtime::Runtime,
+        build: impl FnOnce() -> F,
+    ) -> F::Output {
+        runtime.block_on(build())
+    }
+
+    let json = cli.json;
+    let result = match cli.command {
+        Some(Commands::Record(
+            RecordArgs {
+                command: Some(RecordCommands::Start(args)),
+                ..
+            }
+            | RecordArgs {
+                command: None,
+                args,
+            },
+        )) => execute(runtime, || args.run(json)),
+        Some(Commands::Record(RecordArgs {
+            command: Some(RecordCommands::SessionRun(args)),
+            ..
+        })) => execute(runtime, || args.run()),
+        _ => return execute(runtime, || run(cli)),
+    };
+    result.map_err(CliFailure::from)
 }
 
 async fn run(cli: Cli) -> Result<(), CliFailure> {

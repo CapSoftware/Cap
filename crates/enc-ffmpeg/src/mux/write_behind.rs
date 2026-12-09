@@ -12,10 +12,10 @@
 //! runs the finalization (trailer, final manifest) itself. When storage is
 //! still accepting writes after [`FINISH_DRAIN_LIMIT`], the packets still
 //! queued are discarded so finalization can start. If finalization has not
-//! completed within [`FINISH_LIMIT`], finishing
-//! returns [`StorageStalled`]: finalization is cancelled, the files keep the
-//! state recovery expects from an interrupted recording, and the packets
-//! still queued reach disk once storage recovers, as they would from an
+//! completed within [`FINISH_LIMIT`], finishing returns [`StorageStalled`].
+//! A finalizer still in the queue is cancelled. One already running can
+//! still publish files, so its original owner can retain its result.
+//! Packets still queued reach disk once storage recovers, as they would from an
 //! encoder blocked in an inline write. Dropping a writer that was never
 //! finished discards its queue and touches nothing after its current call.
 
@@ -216,13 +216,22 @@ impl<M: MuxTarget> MuxSink<M> {
         flush: impl FnOnce(&mut Self) -> Result<(), ffmpeg::Error>,
         finalize: impl FnOnce(&mut M, Result<(), ffmpeg::Error>) -> R + Send + 'static,
     ) -> Result<R, StorageStalled> {
+        self.finish_tracking(flush, finalize, None)
+    }
+
+    pub(crate) fn finish_tracking<R: Send + 'static>(
+        &mut self,
+        flush: impl FnOnce(&mut Self) -> Result<(), ffmpeg::Error>,
+        finalize: impl FnOnce(&mut M, Result<(), ffmpeg::Error>) -> R + Send + 'static,
+        pending: Option<&mut Option<PendingFinish<R>>>,
+    ) -> Result<R, StorageStalled> {
         if let Self::Behind(writer) = self {
             writer.begin_finish();
         }
         let flush_result = flush(self);
         match self {
             Self::Direct(target) => Ok(finalize(target, flush_result)),
-            Self::Behind(writer) => writer.finish(flush_result, finalize),
+            Self::Behind(writer) => writer.finish(flush_result, finalize, pending),
             Self::Detached => unreachable!("mux sink detached"),
         }
     }
@@ -313,11 +322,55 @@ struct Queue<M> {
     end_of_stream_error: Option<ffmpeg::Error>,
 }
 
+pub(crate) struct PendingFinish<R> {
+    scheduling_delayed: bool,
+    result: mpsc::Receiver<R>,
+    thread: JoinHandle<()>,
+}
+
+impl<R> PendingFinish<R> {
+    pub(crate) fn scheduling_delayed(&self) -> bool {
+        self.scheduling_delayed
+    }
+
+    #[cfg(test)]
+    fn wait_until(self, deadline: Instant) -> Result<R, StorageStalled> {
+        self.wait_while(deadline, || true)
+    }
+
+    pub(crate) fn wait_while(
+        self,
+        deadline: Instant,
+        active: impl Fn() -> bool,
+    ) -> Result<R, StorageStalled> {
+        let remaining = || {
+            let time = deadline.saturating_duration_since(Instant::now());
+            if time.is_zero() || !active() {
+                return Err(StorageStalled);
+            }
+            Ok(time)
+        };
+        let result = loop {
+            match self.result.recv_timeout(remaining()?.min(WAIT_POLL)) {
+                Ok(result) => break result,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(StorageStalled),
+            }
+        };
+        while !self.thread.is_finished() {
+            std::thread::sleep(remaining()?.min(Duration::from_millis(2)));
+        }
+        self.thread.join().map_err(|_| StorageStalled)?;
+        remaining()?;
+        Ok(result)
+    }
+}
+
 struct Shared<M> {
     queue: Mutex<Queue<M>>,
     changed: Condvar,
     abandoned: AtomicBool,
-    finalize_cancelled: AtomicBool,
+    finalizer_claimed: AtomicBool,
     packets_written: Arc<AtomicU64>,
     packets_lost: Arc<AtomicU64>,
     target: Mutex<M>,
@@ -361,7 +414,7 @@ impl<M> Shared<M> {
 
     fn abandon(&self, queue: &mut Queue<M>) {
         self.abandoned.store(true, Ordering::Release);
-        self.finalize_cancelled.store(true, Ordering::Release);
+        self.finalizer_claimed.store(true, Ordering::Release);
         let queued = queue
             .jobs
             .iter()
@@ -410,7 +463,7 @@ impl<M: MuxTarget> WriteBehind<M> {
             }),
             changed: Condvar::new(),
             abandoned: AtomicBool::new(false),
-            finalize_cancelled: AtomicBool::new(false),
+            finalizer_claimed: AtomicBool::new(false),
             packets_written: Arc::new(AtomicU64::new(0)),
             packets_lost: Arc::new(AtomicU64::new(0)),
             target: Mutex::new(target),
@@ -505,6 +558,7 @@ impl<M: MuxTarget> WriteBehind<M> {
         &mut self,
         flush_result: Result<(), ffmpeg::Error>,
         finalize: impl FnOnce(&mut M, Result<(), ffmpeg::Error>) -> R + Send + 'static,
+        pending: Option<&mut Option<PendingFinish<R>>>,
     ) -> Result<R, StorageStalled> {
         let Some(thread) = self.thread.take() else {
             return Err(StorageStalled);
@@ -523,7 +577,9 @@ impl<M: MuxTarget> WriteBehind<M> {
 
         let started = Instant::now();
         let mut truncated = false;
+        let mut scheduling_delayed = false;
         loop {
+            let poll_started = (pending.is_some() && !scheduling_delayed).then(Instant::now);
             match result_rx.recv_timeout(WAIT_POLL) {
                 Ok(result) => {
                     let _ = thread.join();
@@ -534,7 +590,11 @@ impl<M: MuxTarget> WriteBehind<M> {
                     tracing::error!(writer = self.label, "Output writer exited before finishing");
                     return Err(StorageStalled);
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if let Some(poll_started) = poll_started {
+                        scheduling_delayed = poll_started.elapsed() >= Duration::from_millis(500);
+                    }
+                }
             }
             let storage_moving = lock(&self.shared.queue)
                 .last_write_completed
@@ -552,15 +612,27 @@ impl<M: MuxTarget> WriteBehind<M> {
                 }
             }
             if started.elapsed() >= self.limits.total {
-                self.shared
-                    .finalize_cancelled
-                    .store(true, Ordering::Release);
+                // The writer and the timeout compete for the same finalizer. Only
+                // the writer can have claimed it before this swap.
+                let running = self.shared.finalizer_claimed.swap(true, Ordering::AcqRel);
                 let queue = lock(&self.shared.queue);
                 // The writer can finish while the timed-out receiver waits for the queue.
                 if let Ok(result) = result_rx.try_recv() {
                     drop(queue);
                     let _ = thread.join();
                     return Ok(result);
+                }
+                if running && let Some(pending) = pending {
+                    *pending = Some(PendingFinish {
+                        scheduling_delayed,
+                        result: result_rx,
+                        thread,
+                    });
+                    tracing::warn!(
+                        writer = self.label,
+                        "Output finalization still running at the storage deadline"
+                    );
+                    return Err(StorageStalled);
                 }
                 tracing::error!(
                     writer = self.label,
@@ -645,7 +717,7 @@ fn run_writer<M: MuxTarget>(shared: &Shared<M>, label: &'static str) {
             Job::Finalize(finalize) => {
                 let end_of_stream_error = lock(&shared.queue).end_of_stream_error.take();
                 let mut target = lock(&shared.target);
-                if !shared.finalize_cancelled.load(Ordering::Acquire) {
+                if !shared.finalizer_claimed.swap(true, Ordering::AcqRel) {
                     finalize(&mut target, end_of_stream_error.map_or(Ok(()), Err));
                 }
                 drop(target);
@@ -1161,6 +1233,181 @@ mod tests {
         );
         blocker.join().unwrap();
         assert_eq!(result, Ok(Ok(())));
+    }
+
+    #[test]
+    fn pending_finish_stops_waiting_when_the_owner_leaves() {
+        let (sent, result) = mpsc::channel();
+        let (resume, blocked) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+            let _ = sent.send(());
+        });
+        let pending = PendingFinish {
+            result,
+            thread,
+            scheduling_delayed: true,
+        };
+        let checks = std::cell::Cell::new(0);
+        let started = Instant::now();
+        let result = pending.wait_while(started + Duration::from_secs(4), || {
+            checks.set(checks.get() + 1);
+            checks.get() == 1
+        });
+        assert_eq!(result, Err(StorageStalled));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(checks.get() >= 2);
+        resume.send(()).unwrap();
+    }
+
+    #[test]
+    fn pending_finish_reports_a_panic_after_the_result_was_sent() {
+        let (sent, result) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            sent.send(()).unwrap();
+            panic!("simulated writer teardown failure");
+        });
+        let pending = PendingFinish {
+            result,
+            thread,
+            scheduling_delayed: true,
+        };
+        assert_eq!(
+            pending.wait_until(Instant::now() + Duration::from_secs(2)),
+            Err(StorageStalled)
+        );
+    }
+
+    #[test]
+    fn pending_finish_preserves_the_original_flush_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let limits = FinishLimits {
+            drain: Duration::from_millis(100),
+            total: Duration::from_millis(300),
+        };
+        let mut sink = behind(
+            nut_target(&directory.path().join("out.nut")),
+            1 << 20,
+            limits,
+        );
+        let (resume, blocked) = mpsc::channel();
+        let mut pending = None;
+        let result = sink.finish_tracking(
+            |_| Err(ffmpeg::Error::InvalidData),
+            move |_, result| {
+                blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                result
+            },
+            Some(&mut pending),
+        );
+        assert_eq!(result, Err(StorageStalled));
+        drop(sink);
+        resume.send(()).unwrap();
+        assert_eq!(
+            pending
+                .unwrap()
+                .wait_until(Instant::now() + Duration::from_secs(2)),
+            Ok(Err(ffmpeg::Error::InvalidData))
+        );
+    }
+
+    #[test]
+    fn pending_finish_fails_when_the_original_writer_panics() {
+        let directory = tempfile::tempdir().unwrap();
+        let limits = FinishLimits {
+            drain: Duration::from_millis(100),
+            total: Duration::from_millis(300),
+        };
+        let mut sink = behind(
+            nut_target(&directory.path().join("out.nut")),
+            1 << 20,
+            limits,
+        );
+        let (resume, blocked) = mpsc::channel();
+        let mut pending = None;
+        let result: Result<(), _> = sink.finish_tracking(
+            |_| Ok(()),
+            move |_, _| {
+                blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                panic!("simulated trailer failure");
+            },
+            Some(&mut pending),
+        );
+        assert_eq!(result, Err(StorageStalled));
+        resume.send(()).unwrap();
+        assert_eq!(
+            pending
+                .unwrap()
+                .wait_until(Instant::now() + Duration::from_secs(2)),
+            Err(StorageStalled)
+        );
+    }
+
+    #[test]
+    fn pending_finish_never_waits_past_a_blocked_writer() {
+        let directory = tempfile::tempdir().unwrap();
+        let limits = FinishLimits {
+            drain: Duration::from_millis(100),
+            total: Duration::from_millis(300),
+        };
+        let mut sink = behind(
+            nut_target(&directory.path().join("out.nut")),
+            1 << 20,
+            limits,
+        );
+        let (resume, blocked) = mpsc::channel();
+        let (done, finished) = mpsc::channel();
+        let mut pending = None;
+        let result = sink.finish_tracking(
+            |_| Ok(()),
+            move |_, _| {
+                blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                done.send(()).unwrap();
+            },
+            Some(&mut pending),
+        );
+        assert_eq!(result, Err(StorageStalled));
+        let started = Instant::now();
+        assert_eq!(
+            pending
+                .unwrap()
+                .wait_until(started + Duration::from_millis(100)),
+            Err(StorageStalled)
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(finished.try_recv().is_err());
+        resume.send(()).unwrap();
+        finished.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn empty_queue_does_not_authorize_an_unstarted_finalizer() {
+        let directory = tempfile::tempdir().unwrap();
+        let limits = FinishLimits {
+            drain: Duration::from_millis(100),
+            total: Duration::from_millis(300),
+        };
+        let mut sink = behind(
+            nut_target(&directory.path().join("out.nut")),
+            1 << 20,
+            limits,
+        );
+        let shared = shared(&sink);
+        let held = lock(&shared.target);
+        let (started, called) = mpsc::channel();
+        let mut pending = None;
+        let result = sink.finish_tracking(
+            |_| Ok(()),
+            move |_, _| started.send(()).unwrap(),
+            Some(&mut pending),
+        );
+        assert_eq!(result, Err(StorageStalled));
+        assert!(pending.is_none());
+        drop(held);
+        assert_eq!(
+            called.recv_timeout(Duration::from_secs(2)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
     }
 
     #[test]
