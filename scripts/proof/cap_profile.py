@@ -28,8 +28,13 @@ def write(profile, url=None):
     general = store.setdefault("general_settings", {})
     if not isinstance(general, dict):
         raise SystemExit(f"cap-profile: general_settings in {store_path} is not an object")
+    if general.get("serverUrl") == url:
+        return
     general["serverUrl"] = url
-    store_path.write_text(json.dumps(store), encoding="utf-8")
+    # A Cap may already be running on this profile: replace the file whole.
+    tmp = store_path.with_name(store_path.name + ".cap-profile.tmp")
+    tmp.write_text(json.dumps(store), encoding="utf-8")
+    os.replace(tmp, store_path)
 
 
 def check(profile):

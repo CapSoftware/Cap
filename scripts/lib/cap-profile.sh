@@ -39,14 +39,20 @@ if not isinstance(store, dict):
 general = store.setdefault("general_settings", {})
 if not isinstance(general, dict):
     sys.exit(f"cap-profile: general_settings in {path} is not an object")
+if general.get("serverUrl") == url:
+    sys.exit(0)
 general["serverUrl"] = url
-with open(path, "w", encoding="utf-8", newline="") as f:
+# A Cap may already be running on this profile: replace the file whole.
+tmp = f"{path}.cap-profile.tmp"
+with open(tmp, "w", encoding="utf-8", newline="") as f:
     json.dump(store, f)
+os.replace(tmp, path)
 PY
   elif command -v jq >/dev/null 2>&1; then
     [[ -s $store ]] || printf '{}' >"$store"
+    [[ $(jq -r '.general_settings.serverUrl // ""' "$store" 2>/dev/null) == "$url" ]] && return 0
     jq -c --arg url "$url" '.general_settings = ((.general_settings // {}) + {serverUrl: $url})' \
-      "$store" >"$store.tmp" && mv "$store.tmp" "$store"
+      "$store" >"$store.cap-profile.tmp" && mv "$store.cap-profile.tmp" "$store"
   else
     echo "cap-profile: needs python3, python or jq to write $store" >&2
     return 1
@@ -68,7 +74,7 @@ print(url.strip() if isinstance(url, str) else "")
 PY
 )
     elif command -v jq >/dev/null 2>&1; then
-      url=$(jq -r '.general_settings.serverUrl // "" | strings' "$store" 2>/dev/null)
+      url=$(jq -r '.general_settings.serverUrl // "" | strings | select(test("\\S"))' "$store" 2>/dev/null)
     fi
   fi
   if [[ -z $url ]]; then
