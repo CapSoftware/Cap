@@ -87,7 +87,6 @@ export const howToScreenRecordOnMacContent = {
             <ul>
               <li>Files export as MP4 at 720p, 1080p or 4K, at 15, 30 or 60 frames per second. The free plan includes 4K export at 60 fps.</li>
               <li>You can also export a GIF, or a transparent MOV for compositing in another editor.</li>
-              <li>Studio recordings can be exported as separate screen, camera, microphone and system audio files for use in other video editors.</li>
               <li>Each shared link can be public, private to signed-in viewers with access, or password protected, and viewers can leave timestamped comments and reactions.</li>
             </ul>
           `,
@@ -100,7 +99,7 @@ export const howToScreenRecordOnMacContent = {
 		{
 			question: "Can you screen record on a Mac?",
 			answer:
-				"Yes. macOS has two built-in recorders, the Screenshot app (Shift-Command-5) and QuickTime Player, and both capture the whole screen or a selected part. Cap adds instant share links, a full editor, and separate microphone and system audio files from Studio recordings.",
+				"Yes. macOS has two built-in recorders, the Screenshot app (Shift-Command-5) and QuickTime Player, and both capture the whole screen or a selected part. Cap adds instant share links and a full editor.",
 		},
 		{
 			question: "How do I screen record on a Mac with audio?",

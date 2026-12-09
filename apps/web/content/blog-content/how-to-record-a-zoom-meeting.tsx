@@ -5,7 +5,7 @@ export const howToRecordAZoomMeetingContent = {
 		"Open Cap, pick the Zoom window, turn on your microphone and Record System Audio, and click Start Recording. Here is how to record a Zoom meeting on a Mac or Windows PC, then edit it or share a link.",
 	seoTitle: "How to record a Zoom meeting | Cap",
 	seoDescription:
-		"Record a Zoom meeting on a Mac or Windows PC with Cap. Record in Studio Mode to export your voice and the call as separate tracks, or export an MP4 or share a link.",
+		"Record a Zoom meeting on a Mac or Windows PC with Cap, then export an MP4 or share a link.",
 	publishedAt: "2026-12-04",
 	category: "Tutorials",
 	author: "Cap Team",
@@ -30,7 +30,7 @@ export const howToRecordAZoomMeetingContent = {
 					title: "Step 2: Choose Studio or Instant",
 					content: `
             <ul>
-              <li><strong>Studio</strong> records to your computer and opens the editor when you stop. Pick it for a full meeting you want to trim, caption or export as separate tracks. Studio Mode with the full editor is included on the free plan.</li>
+              <li><strong>Studio</strong> records to your computer and opens the editor when you stop. Pick it for a full meeting you want to trim, caption or export. Studio Mode with the full editor is included on the free plan.</li>
               <li><strong>Instant</strong> uploads while you record, so the share link is ready the moment you stop. The free plan includes 25 shareable links a month, each up to 5 minutes long. Cap Pro has no limit on the number or length of shareable links, and Instant Mode records at up to 4K on Cap Pro.</li>
             </ul>
           `,
@@ -59,7 +59,6 @@ export const howToRecordAZoomMeetingContent = {
             <p>Then open <strong>Export</strong> and choose <strong>Export to File</strong>, <strong>Export to Clipboard</strong> or <strong>Create shareable link</strong>.</p>
             <ul>
               <li>Files export as MP4 at up to 4K and 60 frames per second.</li>
-              <li>Set <strong>Format</strong> to <strong>Tracks</strong> to export the screen, your microphone and the system audio as separate files, so your voice and the rest of the call can be balanced on their own in another video editor.</li>
               <li>A shareable link can be public, private to signed-in viewers with access, or password protected. Viewers can leave timestamped comments and reactions.</li>
               <li>Cap transcribes uploaded recordings automatically, so the share page has captions and a transcript. On Cap Pro, Cap AI writes a title, a summary and clickable chapters.</li>
             </ul>
