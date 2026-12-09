@@ -38,6 +38,7 @@ fn recording_more_waits_for_the_worker_on_that_note(cx: &mut gpui::TestAppContex
             m.finishing.push(Finishing {
                 doc_id: "pending".into(),
                 engine: EngineHandle {
+                    dictionary: LiveDictionary::new(&[]),
                     segments: flume::unbounded().0,
                     partials: flume::unbounded().0,
                     missed: flume::unbounded().0,
@@ -353,8 +354,7 @@ fn run_with_audio(opts: Opts, tracks: Vec<AudioPart>) -> Ran {
         transcript_path: path.clone(),
         mode,
         fallback: fallback.then(local_model),
-        vocabulary: Vec::new(),
-        dictionary: Arc::new(cap_meetings::dictionary::Corrector::new(dictionary)),
+        dictionary: LiveDictionary::new(dictionary),
         live: true,
         slow_cloud_live,
         voices: None,
@@ -1172,6 +1172,125 @@ fn the_dictionary_spells_cloud_words_too() {
 }
 
 #[test]
+fn a_dictionary_change_during_local_decode_reaches_the_saved_line() {
+    let mut b = bench(tail_gap(START, 32_000), Vec::new());
+    let edited = b.worker.config.dictionary.clone();
+    b.worker.hooks.local = Some(Arc::new(move |_| {
+        edited.update(&[Entry::new("Blue Harbor").with_sounds_like(&["blue arbor"])]);
+        Ok(caption_words(&["Try", "blue", "arbor."]))
+    }));
+    b.worker.final_segment(job());
+    let (saved, _) = Transcript::load_jsonl(&b.path).unwrap();
+    let line = saved.get(&utterance_id(Source::Mic, START)).unwrap();
+    assert_eq!(line.text, "Try Blue Harbor.");
+    assert_eq!(line.words[1].start_ms, 1_400);
+    assert_eq!(line.words[2].end_ms, 2_100);
+}
+
+#[test]
+fn respelling_in_flight_preserves_later_words_and_never_restores_a_deleted_line() {
+    let mut b = bench(tail_gap(START, 32_000), Vec::new());
+    let corrected = Arc::new(Corrector::new(&[
+        Entry::new("Blue Harbor").with_sounds_like(&["blue arbor"])
+    ]));
+    let full = Arc::new(AtomicBool::new(false));
+    b.worker.hooks.disk_full = Some(full.clone());
+    let id = utterance_id(Source::Mic, START);
+    let mut latest = Utterance {
+        id: id.clone(),
+        text: "blue arbor".into(),
+        is_final: true,
+        ..Default::default()
+    };
+    b.worker.emit_final(latest.clone());
+    full.store(true, Ordering::Release);
+    latest.text = "We chose blue arbor yesterday.".into();
+    latest.speaker_id = Some(7);
+    b.worker.emit_final(latest);
+    b.worker.command(EngineCommand::Respell(corrected.clone()));
+    full.store(false, Ordering::Release);
+    b.worker.flush_unwritten();
+    let (loaded, _) = Transcript::load_jsonl(&b.path).unwrap();
+    let line = loaded.get(&id).unwrap();
+    assert_eq!(line.text, "We chose Blue Harbor yesterday.");
+    assert_eq!(line.speaker_id, Some(7));
+    b.worker
+        .command(EngineCommand::Append(vec![LogLine::Delete {
+            ids: vec![id.clone()],
+        }]));
+    b.worker.command(EngineCommand::Respell(corrected));
+    assert!(
+        Transcript::load_jsonl(&b.path)
+            .unwrap()
+            .0
+            .get(&id)
+            .is_none()
+    );
+}
+
+#[test]
+fn late_cloud_results_and_local_fallback_use_the_updated_dictionary() {
+    for cloud_answers in [false, true] {
+        let mut b = bench(tail_gap(START, 32_000), Vec::new());
+        let enabled = Arc::new(AtomicBool::new(true));
+        b.worker.config.cloud_live = test_cloud_access(&enabled);
+        b.worker.config.fallback = Some(local_model());
+        b.worker.set_mode(cloud_mode(), None);
+        b.worker.hooks.local = Some(Arc::new(|_| Ok(caption_words(&["local", "newtone."]))));
+        let dictionary = b.worker.config.dictionary.clone();
+        dictionary.update(&[Entry::new("NewTone").with_sounds_like(&["newtone"])]);
+        b.worker.final_segment(job());
+        let id = utterance_id(Source::Mic, START);
+        let saved = || {
+            Transcript::load_jsonl(&b.path)
+                .unwrap()
+                .0
+                .get(&id)
+                .unwrap()
+                .text
+                .clone()
+        };
+        assert_eq!(saved(), "local NewTone.");
+        let previous = dictionary.current();
+        b.worker.hooks.cloud = Some(Arc::new(move |_| {
+            dictionary.update(&[Entry::new("Newton").with_sounds_like(&["newtone"])]);
+            if !cloud_answers {
+                return Err(CloudError::UpgradeRequired);
+            }
+            Ok(cloud::CloudTranscript {
+                words: vec![
+                    cloud::CloudWord {
+                        text: "hosted".into(),
+                        start_ms: 0.0,
+                        end_ms: 300.0,
+                        ..Default::default()
+                    },
+                    cloud::CloudWord {
+                        text: "newtone.".into(),
+                        start_ms: 400.0,
+                        end_ms: 700.0,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            })
+        }));
+        b.worker.flush_batches(true);
+        b.worker.await_cloud();
+        assert_eq!(previous.vocabulary, ["NewTone"]);
+        assert_eq!(b.worker.config.dictionary.current().vocabulary, ["Newton"]);
+        assert_eq!(
+            saved(),
+            if cloud_answers {
+                "hosted Newton."
+            } else {
+                "local Newton."
+            }
+        );
+    }
+}
+
+#[test]
 fn an_empty_dictionary_leaves_words_as_heard() {
     let ran = run(
         EngineMode::Local(local_model()),
@@ -1269,8 +1388,7 @@ fn a_repair_never_writes_words_a_line_already_has() {
             transcript_path: path.clone(),
             mode: EngineMode::Local(local_model()),
             fallback: None,
-            vocabulary: Vec::new(),
-            dictionary: Arc::new(cap_meetings::dictionary::Corrector::new(&[])),
+            dictionary: LiveDictionary::new(&[]),
             live: false,
             slow_cloud_live: None,
             voices: None,
@@ -1513,8 +1631,7 @@ fn bench(gap: Gap, audio: Vec<AudioPart>) -> Bench {
             transcript_path: path.clone(),
             mode: EngineMode::Local(local_model()),
             fallback: None,
-            vocabulary: Vec::new(),
-            dictionary: Arc::new(cap_meetings::dictionary::Corrector::new(&[])),
+            dictionary: LiveDictionary::new(&[]),
             live: false,
             slow_cloud_live: None,
             voices: None,

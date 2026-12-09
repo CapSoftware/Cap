@@ -1252,12 +1252,21 @@ impl TranscriptView {
         if right.is_empty() || right == spell.wrong {
             return;
         }
-        meetings.update(cx, |m, cx| {
+        let saved = meetings.update(cx, |m, cx| {
             m.always_spell(&doc_id, &spell.wrong, &right, cx)
         });
         self.root
             .update(cx, |root, cx| {
-                root.show_toast(tr::documents::transcript::spelled(right), None, None, cx)
+                if saved {
+                    root.show_toast(tr::documents::transcript::spelled(right), None, None, cx);
+                } else {
+                    root.show_toast(
+                        tr::recordings_overlay::progress::save_failed(),
+                        None,
+                        None,
+                        cx,
+                    );
+                }
             })
             .ok();
     }

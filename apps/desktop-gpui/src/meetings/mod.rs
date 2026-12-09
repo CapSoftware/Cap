@@ -1400,6 +1400,16 @@ impl Meetings {
             return;
         }
         let mic_changed = next.recording.microphone != self.settings.recording.microphone;
+        if next.transcription.entries() != self.settings.transcription.entries() {
+            for engine in self
+                .recording
+                .iter()
+                .map(|r| &r.engine)
+                .chain(self.finishing.iter().map(|f| &f.engine))
+            {
+                engine.update_dictionary(next.transcription.entries());
+            }
+        }
         cloud::update_permission(
             &mut self.cloud_repair_enabled,
             next.transcription.engine == Engine::Cloud,
@@ -4263,10 +4273,7 @@ impl Meetings {
             transcript_path,
             mode: mode.clone(),
             fallback,
-            vocabulary: self.settings.transcription.vocabulary.clone(),
-            dictionary: std::sync::Arc::new(cap_meetings::dictionary::Corrector::new(
-                self.settings.transcription.entries(),
-            )),
+            dictionary: engine::LiveDictionary::new(self.settings.transcription.entries()),
             live,
             slow_cloud_live,
             voices: voices_config,
@@ -5151,6 +5158,22 @@ impl Meetings {
 
     fn on_engine_event(&mut self, event: EngineEvent, cx: &mut Context<Self>) {
         match event {
+            EngineEvent::Respell { doc_id, corrector } => {
+                if let Some((transcript, _)) = self.edit_target(&doc_id) {
+                    let changes: Vec<_> = transcript
+                        .utterances()
+                        .iter()
+                        .filter_map(|line| respell(&corrector, line))
+                        .collect();
+                    if !changes.is_empty() {
+                        for line in changes {
+                            transcript.upsert(line);
+                        }
+                        self.dirty_transcripts.insert(doc_id);
+                        self.schedule_notify(cx);
+                    }
+                }
+            }
             EngineEvent::Utterance { doc_id, utterance } => {
                 let is_final = utterance.is_final;
                 let source = utterance.source;
@@ -5457,10 +5480,7 @@ impl Meetings {
             transcript_path: path,
             mode,
             fallback,
-            vocabulary: self.settings.transcription.vocabulary.clone(),
-            dictionary: std::sync::Arc::new(cap_meetings::dictionary::Corrector::new(
-                self.settings.transcription.entries(),
-            )),
+            dictionary: engine::LiveDictionary::new(self.settings.transcription.entries()),
             live: false,
             slow_cloud_live: None,
             voices,
@@ -5620,16 +5640,19 @@ impl Meetings {
             .map(|(t, _)| Cow::Owned(t))
     }
 
-    fn edit_transcript(&mut self, doc_id: &str, line: LogLine, cx: &mut Context<Self>) {
-        let target = if let Some(r) = self.recording.as_mut().filter(|r| r.doc_id == doc_id) {
+    fn edit_target(&mut self, doc_id: &str) -> Option<(&mut Transcript, &EngineHandle)> {
+        if let Some(r) = self.recording.as_mut().filter(|r| r.doc_id == doc_id) {
             Some((&mut r.transcript, &r.engine))
         } else {
             self.finishing
                 .iter_mut()
                 .find(|f| f.doc_id == doc_id)
                 .map(|f| (&mut f.transcript, &f.engine))
-        };
-        match target {
+        }
+    }
+
+    fn edit_transcript(&mut self, doc_id: &str, line: LogLine, cx: &mut Context<Self>) {
+        match self.edit_target(doc_id) {
             Some((transcript, engine)) => {
                 transcript.apply(line.clone());
                 if let Err(EngineCommand::Append(lines)) =
@@ -5686,28 +5709,19 @@ impl Meetings {
         Self::library_changed_when(note, cx);
     }
 
-    /// "Always spell as": the dictionary learns `wrong` as a sounds-like form
-    /// of `right`, and this meeting's transcript is fixed in place. Returns
-    /// how many lines changed.
     pub fn always_spell(
         &mut self,
         doc_id: &str,
         wrong: &str,
         right: &str,
         cx: &mut Context<Self>,
-    ) -> usize {
+    ) -> bool {
         let (wrong, right) = (wrong.trim(), right.trim());
-        if wrong.is_empty() || right.is_empty() || wrong == right {
-            return 0;
+        let mut entries = self.settings.transcription.entries().to_vec();
+        if !cap_meetings::dictionary::learn_word(&mut entries, right, wrong) {
+            return false;
         }
-        self.update_settings(
-            |s| {
-                let mut entries = s.transcription.entries().to_vec();
-                cap_meetings::dictionary::learn(&mut entries, right, wrong);
-                s.transcription.dictionary = Some(entries);
-            },
-            cx,
-        );
+        self.update_settings(|s| s.transcription.dictionary = Some(entries), cx);
         crate::store::mirror_transcription_hints(&self.settings.transcription.vocabulary);
         let corrector =
             cap_meetings::dictionary::Corrector::new(&[cap_meetings::dictionary::Entry::new(
@@ -5723,11 +5737,23 @@ impl Meetings {
                     .collect()
             })
             .unwrap_or_default();
-        let count = fixed.len();
-        for utterance in fixed {
-            self.edit_transcript(doc_id, LogLine::Upsert { utterance }, cx);
+        if let Some((transcript, engine)) = self.edit_target(doc_id)
+            && engine
+                .send(EngineCommand::Respell(std::sync::Arc::new(corrector)))
+                .is_ok()
+        {
+            for line in fixed {
+                transcript.upsert(line);
+            }
+            cx.emit(MeetingEvent::TranscriptChanged {
+                doc_id: doc_id.to_string(),
+            });
+        } else {
+            for utterance in fixed.into_iter().filter(|u| u.is_final) {
+                self.edit_transcript(doc_id, LogLine::Upsert { utterance }, cx);
+            }
         }
-        count
+        true
     }
 
     pub fn delete_utterances(&mut self, doc_id: &str, ids: Vec<String>, cx: &mut Context<Self>) {

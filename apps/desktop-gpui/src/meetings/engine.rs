@@ -10,6 +10,7 @@ use std::{
 };
 
 use cap_meetings::{
+    dictionary::{Corrector, Entry, spellings},
     segment::{Segmenter, SegmenterConfig},
     transcript::{Gap, LogLine, Source, Utterance, Word, append_jsonl},
 };
@@ -149,6 +150,7 @@ pub struct Missed {
 pub enum EngineCommand {
     SetMode(EngineMode),
     Append(Vec<LogLine>),
+    Respell(Arc<Corrector>),
     /// Capture opened another file for a track (after a failed write).
     AudioPart(AudioPart),
     /// The meeting's echo stretches (start ms, call heard on the microphone),
@@ -159,6 +161,10 @@ pub enum EngineCommand {
 
 #[derive(Clone, Debug)]
 pub enum EngineEvent {
+    Respell {
+        doc_id: String,
+        corrector: Arc<Corrector>,
+    },
     Utterance {
         doc_id: String,
         utterance: Utterance,
@@ -217,15 +223,45 @@ impl RepairWait {
     }
 }
 
+struct Dictionary {
+    vocabulary: Vec<String>,
+    corrector: Corrector,
+}
+
+impl Dictionary {
+    fn new(entries: &[Entry]) -> Self {
+        Self {
+            vocabulary: spellings(entries),
+            corrector: Corrector::new(entries),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct LiveDictionary(tokio::sync::watch::Sender<Arc<Dictionary>>);
+
+impl LiveDictionary {
+    pub fn new(entries: &[Entry]) -> Self {
+        Self(tokio::sync::watch::Sender::new(Arc::new(Dictionary::new(
+            entries,
+        ))))
+    }
+
+    fn current(&self) -> Arc<Dictionary> {
+        self.0.borrow().clone()
+    }
+
+    fn update(&self, entries: &[Entry]) {
+        self.0.send_replace(Arc::new(Dictionary::new(entries)));
+    }
+}
+
 pub struct EngineConfig {
     pub doc_id: String,
     pub transcript_path: PathBuf,
     pub mode: EngineMode,
     pub fallback: Option<LocalModel>,
-    pub vocabulary: Vec<String>,
-    /// The user's dictionary: finished and live words are spelled with it,
-    /// so a name never changes between a caption and its final line.
-    pub dictionary: Arc<cap_meetings::dictionary::Corrector>,
+    pub dictionary: LiveDictionary,
     pub live: bool,
     /// Cloud mode on a computer too slow for live local captions
     /// (`super::device::slow`): whether the user turned them on there.
@@ -246,6 +282,7 @@ pub struct EngineConfig {
 }
 
 pub struct EngineHandle {
+    dictionary: LiveDictionary,
     pub segments: flume::Sender<SegmentJob>,
     pub partials: flume::Sender<SegmentJob>,
     /// Segments capture could not queue: they go in the ledger.
@@ -289,6 +326,7 @@ impl EngineHandle {
     // Dropping a running worker drains its queue. A refused capture must
     // instead discard everything it heard while the device was opening.
     pub fn prepare(config: EngineConfig) -> (Self, flume::Sender<()>) {
+        let dictionary = config.dictionary.clone();
         let (start, registered) = flume::bounded(1);
         if cfg!(debug_assertions) {
             DEBUG_EPOCH.get_or_init(Instant::now);
@@ -318,6 +356,7 @@ impl EngineHandle {
             })
             .ok();
         let engine = Self {
+            dictionary,
             segments: segments_tx,
             partials: partials_tx,
             missed: missed_tx,
@@ -345,6 +384,10 @@ impl EngineHandle {
             Some(tx) => tx.send(command).map_err(|e| e.into_inner()),
             None => Err(command),
         }
+    }
+
+    pub fn update_dictionary(&self, entries: &[Entry]) {
+        self.dictionary.update(entries);
     }
 
     pub fn queued(&self) -> usize {
@@ -725,7 +768,7 @@ fn current_token() -> Option<String> {
 impl CloudLane {
     fn spawn(
         source: Source,
-        vocabulary: Vec<String>,
+        dictionary: LiveDictionary,
         runtime: tokio::runtime::Handle,
         stub: Option<LocalModel>,
         answer: Option<CloudAnswer>,
@@ -745,21 +788,24 @@ impl CloudLane {
                     let mut token = current_token();
                     let result = loop {
                         attempt += 1;
+                        let terms = dictionary.current();
                         let result = match job.access.transcription_credentials() {
                             Err(error) => Err(error),
                             Ok(credentials) => match answer.as_ref() {
                                 Some(answer) => answer(&job.clip),
-                                None => match cloud_stub(stub.as_ref(), &job.clip, &vocabulary) {
-                                    Some(result) => result,
-                                    None => runtime.block_on(cloud::transcribe(
-                                        cloud::wav_bytes(&job.clip.samples),
-                                        &job.language,
-                                        &vocabulary,
-                                        job.speakers.as_ref(),
-                                        request_timeout(job.clip.duration_ms()),
-                                        credentials,
-                                    )),
-                                },
+                                None => {
+                                    match cloud_stub(stub.as_ref(), &job.clip, &terms.vocabulary) {
+                                        Some(result) => result,
+                                        None => runtime.block_on(cloud::transcribe(
+                                            cloud::wav_bytes(&job.clip.samples),
+                                            &job.language,
+                                            &terms.vocabulary,
+                                            job.speakers.as_ref(),
+                                            request_timeout(job.clip.duration_ms()),
+                                            credentials,
+                                        )),
+                                    }
+                                }
                             },
                         };
                         let Err(error) = &result else {
@@ -1050,6 +1096,7 @@ impl Worker {
         match command {
             EngineCommand::SetMode(mode) => self.set_mode(mode, None),
             EngineCommand::Append(lines) => self.append(&lines),
+            EngineCommand::Respell(corrector) => self.respell(corrector),
             EngineCommand::AudioPart(part) => {
                 if !self.config.audio.contains(&part) {
                     self.config.audio.push(part);
@@ -1116,6 +1163,36 @@ impl Worker {
             return Err(std::io::Error::other("no space left on device"));
         }
         append_jsonl(&self.config.transcript_path, lines)
+    }
+
+    // A cloud answer may have replaced the line that was on screen when
+    // the user corrected it. Only the worker knows the latest saved text.
+    fn respell(&mut self, corrector: Arc<Corrector>) {
+        let mut transcript =
+            match cap_meetings::transcript::Transcript::load_jsonl(&self.config.transcript_path) {
+                Ok((transcript, _)) => transcript,
+                Err(error) => {
+                    tracing::warn!(%error, "could not read the meeting to apply a spelling");
+                    self.status.disk_failed = true;
+                    self.publish_status();
+                    return;
+                }
+            };
+        for line in &self.unwritten {
+            transcript.apply(line.clone());
+        }
+        let changes: Vec<_> = transcript
+            .utterances()
+            .iter()
+            .filter(|u| u.is_final)
+            .filter_map(|line| super::respell(&corrector, line))
+            .map(|utterance| LogLine::Upsert { utterance })
+            .collect();
+        self.append(&changes);
+        let _ = self.config.events.send(EngineEvent::Respell {
+            doc_id: self.config.doc_id.clone(),
+            corrector,
+        });
     }
 
     /// Every line reaches the file: what could not be written waits and
@@ -1301,9 +1378,10 @@ impl Worker {
         &mut self,
         source: Source,
         start_sample: u64,
-        words: Vec<Word>,
+        mut words: Vec<Word>,
         is_final: bool,
     ) -> Vec<Utterance> {
+        self.spell(&mut words);
         if is_final {
             self.repairing.remove(&(source_index(source), start_sample));
         }
@@ -1429,7 +1507,7 @@ impl Worker {
             &local.model,
             &local.language,
             &job.samples,
-            &self.config.vocabulary,
+            &self.config.dictionary.current().vocabulary,
             retry,
         )
     }
@@ -1445,7 +1523,7 @@ impl Worker {
         self.busy.store(false, Ordering::Release);
         let base = job.start_ms();
         result.map(|words| {
-            let mut words = words
+            words
                 .iter()
                 .filter(|w| !w.text.trim().is_empty())
                 .map(|w| Word {
@@ -1453,17 +1531,16 @@ impl Worker {
                     start_ms: base + (f64::from(w.start.max(0.0)) * 1000.0) as u64,
                     end_ms: base + (f64::from(w.end.max(w.start).max(0.0)) * 1000.0) as u64,
                 })
-                .collect();
-            self.spell(&mut words);
-            words
+                .collect()
         })
     }
 
     fn spell(&self, words: &mut Vec<Word>) {
-        if self.config.dictionary.is_empty() {
+        let terms = self.config.dictionary.current();
+        if terms.corrector.is_empty() {
             return;
         }
-        self.config.dictionary.apply_timed(
+        terms.corrector.apply_timed(
             words,
             |w| w.text.as_str(),
             |_, text, start_ms, end_ms| Word {
@@ -1531,9 +1608,13 @@ impl Worker {
         let Ok(words) = self.transcribe(&local, job, None) else {
             return;
         };
+        // A late fallback reuses the raw words with the dictionary as it
+        // stands then, even if the user changed a spelling during the upload.
+        let mut shown = words.clone();
+        self.spell(&mut shown);
         let lines = match self.voices.as_mut() {
-            Some(voices) => voices.split_provisional(job.source, job.start_sample, words.clone()),
-            None => utterance(job.source, job.start_sample, words.clone(), true)
+            Some(voices) => voices.split_provisional(job.source, job.start_sample, shown),
+            None => utterance(job.source, job.start_sample, shown, true)
                 .into_iter()
                 .collect(),
         };
@@ -1695,7 +1776,7 @@ impl Worker {
         if self.lanes[index].is_none() {
             self.lanes[index] = CloudLane::spawn(
                 source,
-                self.config.vocabulary.clone(),
+                self.config.dictionary.clone(),
                 self.config.runtime.clone(),
                 if cfg!(debug_assertions) {
                     // CAP_GPUI_MEETING_STUB_MODEL answers stub clips when the
@@ -1903,10 +1984,9 @@ impl Worker {
                     voices.farm_clip(source, &words);
                 }
                 let parts: Vec<u64> = clip.parts.iter().map(|p| p.source_start_sample).collect();
-                for (start_sample, mut words) in
+                for (start_sample, words) in
                     parts.into_iter().zip(clip.words_by_part(&transcript.words))
                 {
-                    self.spell(&mut words);
                     self.commit(source, start_sample, words);
                 }
                 if let Some(gap) = clip.repair.as_ref() {
