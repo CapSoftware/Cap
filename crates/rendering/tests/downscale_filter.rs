@@ -293,6 +293,37 @@ fn zoom_preserves_source_texel_centres_and_bounds_halos() {
 }
 
 #[test]
+fn zoom_pan_stays_continuous_across_texel_centres() {
+    let Some(gpu) = gpu() else { return };
+    for transpose in [false, true] {
+        let source = Source::from_fn(64, 64, |x, y| {
+            let (x, y) = if transpose { (y, x) } else { (x, y) };
+            let v = match (x, y) {
+                (19, 12..=13) => 255,
+                (20, 12..=13) => 192,
+                _ => 0,
+            };
+            [v, v, v, 255]
+        });
+        let sample = |offset: f32| {
+            let mut draw = full_frame_draw(&source, [128, 128]);
+            let axis = usize::from(transpose);
+            draw.target[axis] += offset;
+            draw.target[axis + 2] += offset;
+            let pixels = render(&gpu, &source, &draw);
+            let (x, y) = if transpose { (25, 40) } else { (40, 25) };
+            pixels[(y * 128 + x) * 4]
+        };
+        let before = sample(-0.502);
+        let after = sample(-0.498);
+        assert!(
+            before.abs_diff(after) <= 2,
+            "transpose={transpose}: {before} to {after}"
+        );
+    }
+}
+
+#[test]
 fn double_zoom_keeps_checkerboard_contrast_close_to_lanczos() {
     let Some(gpu) = gpu() else { return };
     let source = Source::from_fn(64, 32, |x, y| {

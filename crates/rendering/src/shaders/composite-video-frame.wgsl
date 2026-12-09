@@ -639,8 +639,8 @@ fn sample_upscaled(
     let phase = round(fract(uv * uniforms.frame_size - vec2<f32>(0.5)) * 1024.0) / 1024.0;
     let basis = phase * (vec2<f32>(1.0) - phase);
     let amount = smoothstep(1.0, 1.35, ratio);
-    let strength = 0.53 * amount;
-    let shift = 0.49 * amount;
+    let strength = 0.555 * amount;
+    let shift = 0.465 * amount;
     let mid = uv + basis * (2.0 * phase - vec2<f32>(1.0)) * shift * texel;
     let lo = uv - (vec2<f32>(1.0) + phase) * texel;
     let hi = uv + (vec2<f32>(2.0) - phase) * texel;
@@ -650,15 +650,17 @@ fn sample_upscaled(
     let x1 = sample_clamped(vec2<f32>(hi.x, mid.y), safe_min, safe_max);
     let y0 = sample_clamped(vec2<f32>(mid.x, lo.y), safe_min, safe_max);
     let y1 = sample_clamped(vec2<f32>(mid.x, hi.y), safe_min, safe_max);
-    let x = mix(x0, x1, phase.x);
-    let y = mix(y0, y1, phase.y);
+    let outer = vec2<f32>(0.5) + (phase - vec2<f32>(0.5)) * 1.15;
+    let x = mix(x0, x1, outer.x);
+    let y = mix(y0, y1, outer.y);
     let weight = strength * basis;
-    // When only one axis crosses an edge, sharpening the other as well
-    // creates halos on thin strokes and makes checkerboards pulse during pans.
+    // The outer taps switch pairs at a texel centre. Fade their influence on
+    // the opposite axis there, or a slow pan can jump by 20 colour levels.
     let coverage = 1.0 - 0.65 * smoothstep(2.0, 2.6, ratio);
     let gradient = (coverage / 3.0) * dot(abs(x0 - x1) - abs(y0 - y1), vec3<f32>(1.0));
-    let wx = saturate(1.0 + gradient);
-    let wy = saturate(1.0 - gradient);
+    let fade = saturate(5.5 * basis);
+    let wx = 1.0 - fade.y * saturate(-gradient);
+    let wy = 1.0 - fade.x * saturate(gradient);
     return saturate(center + (center - x) * weight.x * wx + (center - y) * weight.y * wy);
 }
 
