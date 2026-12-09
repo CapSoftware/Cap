@@ -4474,6 +4474,8 @@ words_missing = "この会議の一部を文字起こしできなかったため
 [documents.ask]
 placeholder = "このミーティングについて質問"
 thinking = "考え中…"
+thought_for = "{seconds}秒考えました"
+elapsed = "{seconds}秒"
 suggest_decisions = "決定事項をまとめる"
 suggest_actions = "やることを一覧にする"
 suggest_follow_up = "フォローアップメールを下書き"

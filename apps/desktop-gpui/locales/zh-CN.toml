@@ -4474,6 +4474,8 @@ words_missing = "Cap 未能转写这场会议的一部分，可能缺少一些�
 [documents.ask]
 placeholder = "就这次会议提问"
 thinking = "正在思考…"
+thought_for = "思考了 {seconds} 秒"
+elapsed = "{seconds} 秒"
 suggest_decisions = "总结决定事项"
 suggest_actions = "列出待办事项"
 suggest_follow_up = "起草跟进邮件"

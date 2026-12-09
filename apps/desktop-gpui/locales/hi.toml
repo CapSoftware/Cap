@@ -4474,6 +4474,8 @@ words_missing = "Cap इस मीटिंग का कुछ हिस्स�
 [documents.ask]
 placeholder = "इस मीटिंग के बारे में पूछें"
 thinking = "सोच रहा है…"
+thought_for = "{seconds} सेकंड सोचा"
+elapsed = "{seconds} सेकंड"
 suggest_decisions = "फ़ैसलों का सारांश दें"
 suggest_actions = "करने वाले काम बताएँ"
 suggest_follow_up = "फ़ॉलो-अप ईमेल का मसौदा बनाएँ"
