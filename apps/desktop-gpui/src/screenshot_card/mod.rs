@@ -1142,6 +1142,13 @@ fn current_edit_fingerprint(bundle: &Path) -> Result<Option<String>, String> {
     Ok(fingerprint)
 }
 
+pub(crate) fn saved_share_image(bundle: &Path, link: &str) -> Option<PathBuf> {
+    let sharing = RecordingMeta::load_for_project(bundle).ok()?.sharing?;
+    let hash = current_edit_fingerprint(bundle).ok()??;
+    (sharing.link == link && sharing.content_hash.as_deref() == Some(hash.as_str()))
+        .then(|| crate::screenshot_canvas::output::edited_path(bundle))
+}
+
 /// How many times a turn uploads again because the capture's edit changed
 /// while its upload ran.
 const SHARE_ATTEMPTS: usize = 3;
@@ -6171,6 +6178,27 @@ mod share_turn_tests {
             read_share_image(&source.image, expected).unwrap(),
             Some(first)
         );
+    }
+
+    #[test]
+    fn a_closed_editor_only_runs_rules_for_the_saved_edit() {
+        let (dir, _) = capture();
+        let bundle = dir.path();
+        let image = edit(bundle, 20);
+        let link = "https://example.invalid/saved";
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "saved".into(),
+            link.into(),
+            edit_fingerprint(&image),
+        );
+        assert_eq!(saved_share_image(bundle, link), Some(image));
+        assert!(saved_share_image(bundle, "another link").is_none());
+        edit(bundle, 60);
+        assert!(saved_share_image(bundle, link).is_none());
+        edit(bundle, 20);
+        assert!(crate::screenshot_canvas::stale_edit::supersede(bundle, false));
+        assert!(saved_share_image(bundle, link).is_none());
     }
 
     fn saved(bundle: &Path) -> cap_project::SharingMeta {

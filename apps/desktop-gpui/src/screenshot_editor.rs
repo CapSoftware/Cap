@@ -2507,19 +2507,19 @@ impl ScreenshotEditorWindow {
                     .ok();
                 match shown {
                     Some(shown) => shown.await,
-                    None => crate::screenshot_canvas::output::display_image(&bundle),
+                    None => None,
                 }
             } else {
                 None
             };
-            this.update_in(cx, |this, window, cx| match (shared, image) {
+            let handled = this.update_in(cx, |this, window, cx| match (&shared, image) {
                 (Ok(Some(link)), Some(image))
                     if shared_edit.is_some()
                         && this.link_edit() == Ok(shared_edit)
                         && !crate::screenshot_canvas::stale_edit::is_stale(&this.bundle) =>
                 {
                     crate::automation::upload_completed(&bundle, Some(image), None);
-                    this.finish_share_success(toast, link, window, cx)
+                    this.finish_share_success(toast, link.clone(), window, cx)
                 }
                 (Ok(Some(_)), _) => this.finish_share_error(
                     toast,
@@ -2528,9 +2528,25 @@ impl ScreenshotEditorWindow {
                     cx,
                 ),
                 (Ok(None), _) => this.finish_share_superseded(toast, window, cx),
-                (Err(error), _) => this.finish_share_error(toast, error, window, cx),
-            })
-            .ok();
+                (Err(error), _) => this.finish_share_error(toast, error.clone(), window, cx),
+            });
+            if handled.is_err()
+                && let Ok(Some(link)) = shared
+            {
+                let source = bundle.clone();
+                let image = cx
+                    .background_executor()
+                    .spawn(async move { crate::screenshot_card::saved_share_image(&source, &link) })
+                    .await;
+                if let Some(image) = image
+                    && !gpui::AsyncApp::update(cx, |cx| {
+                        crate::app_windows::screenshot_editor_open(&bundle, cx)
+                    })
+                    && !crate::screenshot_canvas::stale_edit::is_stale(&bundle)
+                {
+                    crate::automation::upload_completed(&bundle, Some(image), None);
+                }
+            }
         })
         .detach();
     }
