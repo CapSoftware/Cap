@@ -2546,6 +2546,32 @@ mod mac {
         rerun_occlusion_handler_after_show(&native.0);
     }
 
+    /// [`show_native`] for an ordinary window, which lives on the Space it
+    /// opened on. Raised from Cap's main window, which is on every Space, a
+    /// window left on another Space would stay there while the main window
+    /// hides, so it moves to the active Space first. A fullscreen window
+    /// keeps its own Space.
+    pub fn show_native_on_active_space(native: &NativeWindow) {
+        use objc2::msg_send;
+        const MOVE_TO_ACTIVE_SPACE: usize = 1 << 1;
+        const FULL_SCREEN: usize = 1 << 14;
+        unsafe {
+            let on_active_space: bool = msg_send![&*native.0, isOnActiveSpace];
+            let miniaturized: bool = msg_send![&*native.0, isMiniaturized];
+            let mask: usize = msg_send![&*native.0, styleMask];
+            if on_active_space || miniaturized || mask & FULL_SCREEN != 0 {
+                show_native(native);
+                return;
+            }
+            let behavior: usize = msg_send![&*native.0, collectionBehavior];
+            let _: () =
+                msg_send![&*native.0, setCollectionBehavior: behavior | MOVE_TO_ACTIVE_SPACE];
+            show_native(native);
+            let _: () = msg_send![&*native.0, setCollectionBehavior: behavior];
+        }
+        tracing::info!("window moved from another Space to the active one");
+    }
+
     /// [`show_native`] without making the window key: it comes to the front
     /// (out of the Dock if it was there) and the app in use keeps the keyboard.
     pub fn show_native_quietly(native: &NativeWindow) {
@@ -4238,6 +4264,7 @@ mod stub {
         false
     }
     pub fn show_native(_native: &NativeWindow) {}
+    pub fn show_native_on_active_space(_native: &NativeWindow) {}
     pub fn show_native_quietly(_native: &NativeWindow) {}
 
     #[cfg(target_os = "linux")]

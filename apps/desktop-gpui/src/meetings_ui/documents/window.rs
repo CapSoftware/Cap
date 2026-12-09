@@ -4,11 +4,11 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, Render,
-    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task,
-    WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div,
-    point, prelude::FluentBuilder, px, size,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle,
+    Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    Point, Render, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Subscription,
+    Task, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+    div, point, prelude::FluentBuilder, px, size,
 };
 use serde_json::{Value, json};
 
@@ -171,7 +171,11 @@ fn open_with(doc_id: Option<String>, type_into: bool, activate: bool, cx: &mut A
     crate::app_windows::hide_main_for_meeting_window(cx);
     if let Some(handle) = MeetingWindows::get(cx).documents {
         let revealed = handle.update(cx, |root, window, cx| {
-            if let Ok(root) = root.downcast::<DocumentsWindow>() {
+            let root = root.downcast::<DocumentsWindow>().ok();
+            if root.as_ref().is_some_and(|root| root.read(cx).closing) {
+                return None;
+            }
+            if let Some(root) = root {
                 root.update(cx, |root, cx| {
                     if type_into && let Some(id) = &doc_id {
                         root.pane
@@ -180,22 +184,16 @@ fn open_with(doc_id: Option<String>, type_into: bool, activate: bool, cx: &mut A
                     root.reveal(doc_id.clone(), cx);
                 });
             }
-            if activate {
-                window.activate_window();
-            }
-            platform::native_window(window)
+            Some(platform::native_window(window))
         });
         match revealed {
-            Ok(Some(native)) if activate => cx
-                .spawn(async move |_| platform::show_native(&native))
-                .detach(),
-            Ok(Some(native)) => cx
+            Ok(Some(_)) if activate => crate::meetings_ui::bring_to_front(handle, cx),
+            Ok(Some(Some(native))) => cx
                 .spawn(async move |_| platform::show_native_quietly(&native))
                 .detach(),
-            // Off macOS there is no native handle to raise: the open window
-            // is already revealed and activated, and is the only one.
-            Ok(None) => {}
-            Err(_) => {
+            Ok(Some(None)) => {}
+            Ok(None) | Err(_) => {
+                tracing::info!("notes window is closing or gone; opening a new one");
                 MeetingWindows::get(cx).documents = None;
                 open_new(doc_id, type_into, activate, cx);
             }
@@ -373,6 +371,10 @@ fn open_new(doc_id: Option<String>, type_into: bool, activate: bool, cx: &mut Ap
     if !activate && let Some(native) = &native {
         platform::show_native_quietly(native);
     }
+    #[cfg(target_os = "macos")]
+    if activate {
+        crate::meetings_ui::bring_to_front(handle.into(), cx);
+    }
     cx.spawn(async move |cx| {
         if let Some(native) = &native {
             let kind = platform::install_window_material(native, style::MATERIAL_RADIUS);
@@ -466,14 +468,7 @@ impl DocumentsWindow {
             }),
             cx.on_release({
                 let this_window = window.window_handle();
-                move |_, cx| {
-                    // Only this window's own slot: a newer notes window
-                    // stays the one every open() reveals.
-                    let windows = MeetingWindows::get(cx);
-                    if windows.documents == Some(this_window) {
-                        windows.documents = None;
-                    }
-                }
+                move |_, cx| forget(this_window, cx)
             }),
             cx.observe_window_activation(window, |_, window, cx| {
                 if window.is_window_active()
@@ -729,6 +724,7 @@ impl DocumentsWindow {
             return;
         }
         self.closing = true;
+        forget(window.window_handle(), cx);
         self.frame_task = None;
         self.save_layout(window);
         self.flush(cx);
@@ -951,6 +947,16 @@ impl DocumentsWindow {
                 )
             })
             .into_any_element()
+    }
+}
+
+/// Clears the notes slot while it still holds `handle`: a newer notes
+/// window stays the one every open() reveals, and one that is closing is
+/// never revealed again.
+fn forget(handle: AnyWindowHandle, cx: &mut App) {
+    let windows = MeetingWindows::get(cx);
+    if windows.documents == Some(handle) {
+        windows.documents = None;
     }
 }
 
@@ -1188,6 +1194,56 @@ mod tests {
         }
         assert_eq!(notes_windows(cx), 1);
         assert_eq!(cx.update(|cx| MeetingWindows::get(cx).documents), first);
+    }
+
+    /// Notes opened again while the open window is closing gets a new
+    /// window instead of raising the one going away, and the old window's
+    /// release leaves the new one in place.
+    #[gpui::test]
+    fn opening_notes_while_the_window_closes_opens_a_new_one(cx: &mut TestAppContext) {
+        cx.update(|cx| super::open(None, cx));
+        cx.run_until_parked();
+        let old = cx.update(|cx| MeetingWindows::get(cx).documents).unwrap();
+        old.update(cx, |root, _, cx| {
+            let root = root.downcast::<super::DocumentsWindow>().unwrap();
+            root.update(cx, |root, _| root.closing = true);
+        })
+        .unwrap();
+
+        cx.update(|cx| super::open(None, cx));
+        cx.run_until_parked();
+        let reopened = cx.update(|cx| MeetingWindows::get(cx).documents).unwrap();
+        assert_ne!(reopened, old);
+        assert_eq!(notes_windows(cx), 2);
+
+        old.update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| MeetingWindows::get(cx).documents),
+            Some(reopened)
+        );
+        assert_eq!(notes_windows(cx), 1);
+    }
+
+    /// A closing window lets go of the notes slot at once, not when it is
+    /// finally released, and only its own slot.
+    #[gpui::test]
+    fn a_closing_notes_window_lets_go_of_only_its_own_slot(cx: &mut TestAppContext) {
+        cx.update(|cx| super::open(None, cx));
+        cx.run_until_parked();
+        let open = cx.update(|cx| MeetingWindows::get(cx).documents).unwrap();
+        let newer = cx
+            .add_empty_window()
+            .update(|window, _| window.window_handle());
+
+        cx.update(|cx| super::forget(newer, cx));
+        assert_eq!(
+            cx.update(|cx| MeetingWindows::get(cx).documents),
+            Some(open)
+        );
+        cx.update(|cx| super::forget(open, cx));
+        assert_eq!(cx.update(|cx| MeetingWindows::get(cx).documents), None);
     }
 
     /// A start that fails from the tray, a hotkey or by itself, with no

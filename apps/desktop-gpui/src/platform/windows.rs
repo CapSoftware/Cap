@@ -534,6 +534,10 @@ pub fn show_native(native: &NativeWindow) {
     }
 }
 
+pub fn show_native_on_active_space(native: &NativeWindow) {
+    show_native(native);
+}
+
 /// [`show_native`] without activating the window: it is shown (restored if
 /// minimized) and put on top, and the app in use keeps the foreground.
 pub fn show_native_quietly(native: &NativeWindow) {
