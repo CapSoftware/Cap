@@ -447,3 +447,56 @@ fn a_meeting_found_before_the_deadline_still_counts() {
         assert!(!probe.complete);
     });
 }
+
+#[test]
+fn a_window_showing_its_tabs_is_read_while_its_page_loads() {
+    run(async {
+        let items = vec![
+            (
+                REGISTRY,
+                Item {
+                    children: &["/b/app"],
+                    ..item(ROOT, ROLE_APPLICATION, "main")
+                },
+            ),
+            (
+                BROWSER,
+                Item {
+                    children: &["/b/window"],
+                    ..item("/b/app", ROLE_APPLICATION, "Firefox")
+                },
+            ),
+            (
+                BROWSER,
+                Item {
+                    children: &["/b/tabs"],
+                    ..item(
+                        "/b/window",
+                        ROLE_FRAME,
+                        "Voice notes \u{2014} Mozilla Firefox",
+                    )
+                },
+            ),
+            (
+                BROWSER,
+                Item {
+                    children: &["/b/tab"],
+                    ..item("/b/tabs", ROLE_PAGE_TAB_LIST, "")
+                },
+            ),
+            (BROWSER, item("/b/tab", ROLE_PAGE_TAB, "Voice notes")),
+        ];
+        let (_server, bus) = serve(items, &[(BROWSER, 200)]).await;
+        let probe = read(&bus, &[200]).await;
+        assert_eq!(
+            probe.titles,
+            vec!["Voice notes \u{2014} Mozilla Firefox", "Voice notes"]
+        );
+        assert!(probe.complete);
+    });
+}
+
+#[test]
+fn the_settings_check_needs_no_runtime_of_its_own() {
+    let _ = accessibility_bus_enabled();
+}
