@@ -168,6 +168,10 @@ pub(super) async fn open(
     .await
 }
 
+/// GNOME takes the share dialog down only after its session closes; a
+/// screenshot taken at once still shows the dialog's dock icon.
+pub(super) const DIALOG_GONE: std::time::Duration = std::time::Duration::from_millis(500);
+
 pub(super) enum Restored {
     Capture(WaylandPortalCapture),
     NoGrant,
@@ -240,6 +244,7 @@ pub(super) async fn restore_only_with(
         }
         Err(_) => {
             tracing::info!("the desktop asked again instead of restoring; closed it");
+            tokio::time::sleep(DIALOG_GONE).await;
         }
     }
     keep_wayland_grant(grants, &key, None);

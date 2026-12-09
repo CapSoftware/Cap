@@ -916,6 +916,7 @@ async fn cursor_restore_probe(case: &str) -> anyhow::Result<()> {
     match case {
         "no-grant" => {
             assert!(matches!(restored, portal_grants::Restored::NoGrant));
+            assert!(waited < Duration::from_millis(300), "no wait: {waited:?}");
             assert!(
                 sent.is_empty(),
                 "nothing may be asked without a kept approval"
@@ -923,11 +924,16 @@ async fn cursor_restore_probe(case: &str) -> anyhow::Result<()> {
         }
         "restored" => {
             assert!(matches!(restored, portal_grants::Restored::Capture(_)));
+            assert!(waited < Duration::from_millis(300), "no wait: {waited:?}");
             assert_eq!(sent, vec![(Some("kept".to_string()), 2)]);
             assert_eq!(kept.as_deref(), Some("token-1"));
         }
         "dialog" => {
             assert!(matches!(restored, portal_grants::Restored::Dropped));
+            assert!(
+                waited >= Duration::from_millis(400) + portal_grants::DIALOG_GONE,
+                "waits for the dialog to go: {waited:?}"
+            );
             assert!(
                 waited < Duration::from_secs(2),
                 "given up after the wait: {waited:?}"
@@ -946,6 +952,7 @@ async fn cursor_restore_probe(case: &str) -> anyhow::Result<()> {
         }
         "refused" => {
             assert!(matches!(restored, portal_grants::Restored::Dropped));
+            assert!(waited < Duration::from_millis(300), "no wait: {waited:?}");
             assert_eq!(kept, None);
         }
         _ => unreachable!("{case}"),
