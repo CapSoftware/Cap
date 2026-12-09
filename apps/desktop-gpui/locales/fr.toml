@@ -1039,7 +1039,7 @@ record_new = "Enregistrer un nouveau clip"
 [main.device]
 camera = "Caméra"
 fallback_camera = "Caméra"
-heading = "Choisissez votre caméra et votre micro"
+heading = "Choisissez vos réglages d'enregistrement"
 microphone = "Micro"
 no_camera = "Aucune caméra"
 no_cameras = "Aucune caméra trouvée"
@@ -1047,6 +1047,7 @@ no_matching_cameras = "Aucune caméra correspondante"
 no_matching_microphones = "Aucun micro correspondant"
 no_microphone = "Aucun micro"
 no_microphones = "Aucun micro trouvé"
+open_teleprompter = "Ouvrir le prompteur"
 
 [main.device.picture]
 label = "Image"
@@ -1101,7 +1102,6 @@ notes = "Notes"
 recordings = "Enregistrements"
 screenshots = "Captures d'écran"
 settings = "Paramètres"
-teleprompter = "Prompteur"
 
 [main.library]
 clips = { one = "{count} clip", many = "{count} de clips", other = "{count} clips" }
