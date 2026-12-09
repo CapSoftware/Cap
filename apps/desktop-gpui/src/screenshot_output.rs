@@ -813,6 +813,11 @@ fn copies_as_captured(bundle: &Path) -> bool {
 }
 
 pub fn copy_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<(), String>> {
+    let copied = try_copy_bundle(bundle, cx);
+    cx.spawn(async move |_| copied.await.map(drop))
+}
+
+pub(crate) fn try_copy_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<bool, String>> {
     let open = crate::app_windows::screenshot_editor_open(&bundle, cx);
     claimed_copy(open, bundle, cx, copy_bundle_now)
 }
@@ -834,17 +839,12 @@ pub(crate) fn copy_card_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<boo
         // The editor may have changed while it rendered the card's first save.
         let open = crate::app_windows::screenshot_editor_open(&bundle, cx);
         after_open_edits(open, bundle, cx, move |bundle, cx| {
-            try_copy_bundle_now(bundle, copy, cx)
+            copy_bundle_now(bundle, copy, cx)
         })
     })
 }
 
-fn copy_bundle_now(bundle: PathBuf, copy: u64, cx: &mut App) -> Task<Result<(), String>> {
-    let copied = try_copy_bundle_now(bundle, copy, cx);
-    cx.spawn(async move |_| copied.await.map(drop))
-}
-
-fn try_copy_bundle_now(bundle: PathBuf, copy: u64, cx: &mut App) -> Task<Result<bool, String>> {
+fn copy_bundle_now(bundle: PathBuf, copy: u64, cx: &mut App) -> Task<Result<bool, String>> {
     let settings = OutputSettings::load();
     let info = CaptureInfo::load(&bundle);
     let plain = copies_as_captured(&bundle);
