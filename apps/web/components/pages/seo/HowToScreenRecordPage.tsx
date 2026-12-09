@@ -39,7 +39,7 @@ export const howToScreenRecordContent: SeoPageContent = {
 		{
 			title: "How to Record a Specific Window or Region",
 			description:
-				"Cap Desktop can record a whole display, a single window or an area of the screen you select. The Cap Chrome extension can also record a window or a single browser tab. ",
+				"Cap Desktop can record a whole display, a single window or an area of the screen you select. The Cap Chrome extension can also record a window or a single browser tab.",
 		},
 	],
 
