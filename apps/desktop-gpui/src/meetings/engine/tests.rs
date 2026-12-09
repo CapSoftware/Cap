@@ -5,6 +5,82 @@ use super::*;
 
 const START: u64 = 16_000;
 
+#[gpui::test]
+fn recording_more_waits_for_the_worker_on_that_note(cx: &mut gpui::TestAppContext) {
+    use super::super::{Finishing, MeetingError, Meetings, StartSource};
+
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    meetings.update(cx, |m, cx| {
+        m.library = Some(cap_meetings::library::Library::open(dir.path().join("notes")).unwrap());
+        let library = m.library().unwrap().clone();
+        let mut unscanned = library
+            .create(
+                cap_meetings::library::DocKind::Meeting,
+                chrono::Utc::now(),
+                19,
+            )
+            .unwrap();
+        unscanned.meeting = Some(Default::default());
+        super::super::persist::mark_finishing(&mut unscanned);
+        library.save(&unscanned).unwrap();
+        let target = super::super::Origin {
+            resume_doc: Some(unscanned.id),
+            ..Default::default()
+        };
+        assert!(matches!(
+            m.open_doc(&target),
+            Err(MeetingError::NoAudioSource(_))
+        ));
+        for repair in [false, true] {
+            m.finishing.push(Finishing {
+                doc_id: "pending".into(),
+                engine: EngineHandle {
+                    segments: flume::unbounded().0,
+                    partials: flume::unbounded().0,
+                    missed: flume::unbounded().0,
+                    busy: Arc::new(AtomicBool::new(false)),
+                    commands: None,
+                    thread: None,
+                    done: flume::bounded(1).1,
+                },
+                _engine_pump: gpui::Task::ready(()),
+                transcript: Transcript::new(),
+                echo: Default::default(),
+                generate_notes: false,
+                voices: Default::default(),
+                open_gaps: 1,
+                unrepairable: 0,
+                disk_failed: false,
+                repair,
+                chars_before: 0,
+            });
+            let state = m.session.state();
+            assert!(matches!(
+                m.start_recording(StartSource::Resume("pending".into()), cx),
+                Err(MeetingError::NoAudioSource(reason)) if reason == super::super::STILL_STARTING
+            ));
+            assert_eq!(m.session.state(), state);
+            assert_eq!(m.finishing.len(), 1);
+            let target = super::super::Origin {
+                resume_doc: Some("pending".into()),
+                ..Default::default()
+            };
+            assert!(matches!(
+                m.open_doc(&target),
+                Err(MeetingError::NoAudioSource(_))
+            ));
+            assert!(matches!(
+                m.start_recording(StartSource::Resume("other".into()), cx),
+                Err(MeetingError::NotFound)
+            ));
+            m.finishing.clear();
+        }
+    });
+}
+
 fn job() -> SegmentJob {
     SegmentJob {
         source: Source::Mic,
@@ -219,6 +295,10 @@ fn test_cloud_access(enabled: &Arc<AtomicBool>) -> Option<cloud::RepairAccess> {
 }
 
 fn run_opts(opts: Opts) -> Ran {
+    run_with_audio(opts, Vec::new())
+}
+
+fn run_with_audio(opts: Opts, tracks: Vec<AudioPart>) -> Ran {
     let Opts {
         dictionary,
         mode,
@@ -263,6 +343,9 @@ fn run_opts(opts: Opts) -> Ran {
         .is_some_and(|(_, silent)| *silent);
     let closes =
         std::sync::Mutex::new(close_after_caption.map(|(job, _)| Some((job, segments_tx.clone()))));
+    if !tracks.is_empty() {
+        commands_tx.send(EngineCommand::Finish).unwrap();
+    }
     drop((segments_tx, partials_tx, commands_tx, missed_tx));
     let enabled = Arc::new(AtomicBool::new(true));
     let config = EngineConfig {
@@ -279,6 +362,7 @@ fn run_opts(opts: Opts) -> Ran {
         cloud_live: test_cloud_access(&enabled),
         cloud_repair: test_cloud_access(&enabled),
         gaps,
+        excluded: Vec::new(),
         runtime: runtime.handle().clone(),
         events: events_tx,
     };
@@ -290,6 +374,7 @@ fn run_opts(opts: Opts) -> Ran {
         commands_rx,
         Arc::new(AtomicBool::new(false)),
     );
+    worker.config.audio = tracks;
     worker.policy = RetryPolicy {
         first: Duration::from_millis(1),
         max: Duration::from_millis(2),
@@ -500,6 +585,114 @@ fn a_used_up_day_without_a_model_keeps_the_audio_for_later() {
         "the clip waits in the ledger"
     );
     assert_eq!(ran.transcript.gaps().len(), 1, "the audio is kept for after the reset");
+    assert!(matches!(ran.events.last(), Some(EngineEvent::Drained {
+        wait: Some(RepairWait::DailyLimit(until)), ..
+    }) if *until > chrono::Utc::now().timestamp()));
+}
+
+#[test]
+fn repair_deferral_is_independent_of_track_completion_order() {
+    use crate::meetings::persist;
+    use cap_meetings::library::{DocKind, DocMeta, MeetingDetails};
+
+    let result = |source, answer| {
+        let mut batch = Batcher::default();
+        assert!(batch.push(SegmentJob { source, ..job() }).is_none());
+        let mut clip = batch.take().unwrap();
+        clip.repair = Some(Gap::id_for(source, START));
+        CloudMsg::Done {
+            clip,
+            result: answer,
+            probe: false,
+        }
+    };
+    for denied_first in [false, true] {
+        for error in [
+            CloudError::DailyLimit {
+                retry_after_secs: 3_600,
+            },
+            CloudError::RateLimited {
+                retry_after_secs: 900,
+            },
+            CloudError::NotSignedIn,
+            CloudError::UpgradeRequired,
+            CloudError::NotConfigured,
+            CloudError::Failed("unavailable".into()),
+        ] {
+            let mut b = bench(tail_gap(START, 32_000), Vec::new());
+            let worker = &mut b.worker;
+            worker.set_mode(cloud_mode(), None);
+            worker.finishing = true;
+            worker.config.audio.push(AudioPart {
+                source: Source::System,
+                path: b._dir.path().join("others.ogg"),
+                offset_samples: 0,
+            });
+            worker.open_gap_for(Source::Mic, START, 32_000, reason::CLOUD);
+            for gap in &worker.gaps {
+                worker.repairs.insert(gap.id.clone(), 1);
+            }
+            worker.cloud_in_flight = 2;
+            let mic = result(Source::Mic, Ok(cloud::CloudTranscript::default()));
+            let system = result(Source::System, Err(error.clone()));
+            let answers = if denied_first {
+                [system, mic]
+            } else {
+                [mic, system]
+            };
+            for answer in answers {
+                worker.on_cloud(answer);
+            }
+            assert_eq!(worker.gaps.len(), 1);
+            assert_eq!(worker.gaps[0].source, Source::System);
+            let mut meta = DocMeta::new("doc".into(), DocKind::Meeting, chrono::Utc::now());
+            meta.meeting = Some(MeetingDetails::default());
+            for _ in 1..persist::REPAIR_TRIES_MAX {
+                assert_eq!(
+                    persist::after_drain(
+                        &mut meta,
+                        &[(Gap::id_for(Source::System, START), true)],
+                        false,
+                        None
+                    ),
+                    (true, false)
+                );
+            }
+            let wait = worker.repair_wait();
+            let open = worker.status.gaps > worker.status.unrepairable;
+            assert!(open);
+            let retained = persist::after_drain(&mut meta, &worker.repair_attempts(), false, wait);
+            match error {
+                CloudError::RateLimited { .. } | CloudError::DailyLimit { .. } => {
+                    assert_eq!(retained, (true, false));
+                    assert!(persist::waiting_for_reset(&meta));
+                }
+                CloudError::NotSignedIn => {
+                    assert_eq!(retained, (true, false));
+                    assert!(matches!(wait, Some(RepairWait::SignIn)));
+                }
+                CloudError::UpgradeRequired | CloudError::NotConfigured => {
+                    assert_eq!(retained, (true, false));
+                    assert!(wait.is_some());
+                }
+                _ => assert_eq!(retained, (false, true)),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_refused_upgrade_without_a_local_model_leaves_the_gap_waiting() {
+    let ran = run_opts(Opts {
+        cloud: Some(Answer::Upgrade),
+        segments: vec![job()],
+        ..Opts::default()
+    });
+    assert_eq!(ran.transcript.gaps().len(), 1);
+    assert!(matches!(
+        ran.events.last(),
+        Some(EngineEvent::Drained { wait: Some(_), .. })
+    ));
 }
 
 #[test]
@@ -1084,6 +1277,7 @@ fn a_repair_never_writes_words_a_line_already_has() {
             cloud_live: None,
             cloud_repair: None,
             gaps: vec![gap],
+            excluded: Vec::new(),
             runtime: runtime.handle().clone(),
             events: events_tx,
         },
@@ -1327,6 +1521,7 @@ fn bench(gap: Gap, audio: Vec<AudioPart>) -> Bench {
             cloud_live: None,
             cloud_repair: None,
             gaps: vec![gap],
+            excluded: Vec::new(),
             runtime: runtime.handle().clone(),
             events: events_tx,
         },
@@ -1348,6 +1543,345 @@ fn tail_gap(start: u64, len: u64) -> Gap {
         end_sample: start + len,
         segments: vec![(start, len)],
         reason: reason::SWEEP.into(),
+    }
+}
+
+#[test]
+fn a_refused_capture_discards_queued_speech_without_touching_the_ledger() {
+    for registered in [false, true] {
+        let b = bench(tail_gap(START, 32_000), Vec::new());
+        let before = std::fs::read(&b.path).unwrap();
+        let mut config = b.worker.config;
+        config.mode = EngineMode::Unavailable("offline".into());
+        let (events_tx, events) = flume::unbounded();
+        config.events = events_tx;
+        let (mut engine, start) = EngineHandle::prepare(config);
+        engine.segments.send(job()).unwrap();
+        if registered {
+            start.send(()).unwrap();
+        }
+        drop(start);
+        engine.close();
+        let written = engine.done.recv_timeout(Duration::from_secs(5)).unwrap();
+        engine.join();
+        if registered {
+            assert!(written);
+            let loaded = Transcript::load_jsonl(&b.path).unwrap().0;
+            assert!(loaded.gaps().iter().any(|gap| gap.source == Source::Mic));
+        } else {
+            assert_eq!(std::fs::read(&b.path).unwrap(), before);
+            assert!(!written);
+            assert!(events.try_recv().is_err());
+        }
+    }
+}
+
+#[test]
+fn a_failed_read_with_a_local_model_uses_one_attempt() {
+    let mut b = bench(tail_gap(START, 32_000), Vec::new());
+    b.worker.config.audio.push(AudioPart {
+        source: Source::System,
+        path: b._dir.path().join("missing.ogg"),
+        offset_samples: 0,
+    });
+    b.worker.drain();
+    assert_eq!(
+        b.worker.repair_attempts(),
+        [(Gap::id_for(Source::System, START), true)]
+    );
+}
+
+#[test]
+fn a_new_sweep_cannot_share_a_previous_repairs_last_attempt() {
+    let mut b = bench(tail_gap(START, 32_000), Vec::new());
+    let worker = &mut b.worker;
+    worker.hooks.audio = Some(Arc::new(|_, _, len| Some(vec![0.1; len as usize])));
+    worker.hooks.local = Some(Arc::new(|_| Err("model unavailable".into())));
+    worker.repair_after_stop();
+    assert!(worker.attempted_repairs.contains(&worker.gaps[0].id));
+    worker.open_gap(Source::System, vec![(96_000, 16_000)], reason::SWEEP, None);
+    assert_eq!(worker.gaps.len(), 2);
+    worker.open_gap(Source::System, vec![(128_000, 16_000)], reason::SWEEP, None);
+    assert_eq!(worker.gaps.len(), 2);
+    assert_eq!(worker.gaps[1].segments.len(), 2);
+    worker.repair_after_stop();
+    assert!(worker.attempted_repairs.contains(&worker.gaps[1].id));
+    worker.open_gap(Source::System, vec![(160_000, 16_000)], reason::SWEEP, None);
+    assert_eq!(worker.gaps.len(), 3);
+}
+
+#[test]
+fn a_new_gap_does_not_inherit_the_legacy_attempt_count() {
+    use super::super::persist;
+    use cap_meetings::library::{DocKind, Library, MeetingDetails};
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let mut meta = library
+        .create(DocKind::Meeting, chrono::Utc::now(), 17)
+        .unwrap();
+    let mut details = MeetingDetails::default();
+    details
+        .extra
+        .insert(persist::REPAIR_TRIES_KEY.into(), 2.into());
+    meta.meeting = Some(details);
+    persist::set_flag(&mut meta, persist::REPAIR_KEY, true);
+    library.save(&meta).unwrap();
+    let initial = tail_gap(START, 32_000);
+    let later = tail_gap(96_000, 16_000);
+    assert!(persist::migrate_repair_tries(
+        &library,
+        &meta,
+        std::slice::from_ref(&initial)
+    ));
+    let mut saved = library.load(&meta.id).unwrap();
+    assert_eq!(
+        persist::after_drain(
+            &mut saved,
+            &[(initial.id.clone(), true), (later.id.clone(), true)],
+            false,
+            None
+        ),
+        (true, false)
+    );
+    assert!(persist::exhausted(&saved, &initial));
+    assert!(!persist::exhausted(&saved, &later));
+}
+
+#[test]
+fn a_new_track_does_not_offer_audio_for_a_gap_before_it() {
+    let mut b = bench(tail_gap(START, 32_000), Vec::new());
+    let worker = &mut b.worker;
+    worker.config.audio.push(AudioPart {
+        source: Source::System,
+        path: b._dir.path().join("later.ogg"),
+        offset_samples: START + 32_000,
+    });
+    worker.publish_status();
+    assert!(worker.repair_attempts().is_empty());
+    assert_eq!(worker.status.unrepairable, 1);
+    assert!(super::super::persist::repairable(&worker.gaps, &worker.config.audio).is_empty());
+}
+
+#[test]
+fn a_failed_first_probe_leaves_the_other_track_its_own_attempts() {
+    use super::super::persist;
+    use cap_meetings::library::{DocKind, DocMeta, MeetingDetails};
+    let dir = tempfile::tempdir().unwrap();
+    let gaps = [Source::System, Source::Mic].map(|source| Gap {
+        source,
+        id: Gap::id_for(source, START),
+        ..tail_gap(START, 32_000)
+    });
+    let tracks = gaps
+        .iter()
+        .map(|gap| AudioPart {
+            source: gap.source,
+            path: dir.path().join("track.ogg"),
+            offset_samples: 0,
+        })
+        .collect();
+    let ran = run_with_audio(
+        Opts {
+            gaps: gaps.to_vec(),
+            cloud: Some(Answer::FailThen(usize::MAX, CLOUD)),
+            budget: Duration::ZERO,
+            ..Opts::default()
+        },
+        tracks,
+    );
+    let Some(EngineEvent::Drained { attempts, wait, .. }) = ran.events.last() else {
+        panic!("worker did not finish");
+    };
+    assert_eq!(
+        attempts,
+        &[(gaps[0].id.clone(), true), (gaps[1].id.clone(), false)]
+    );
+    let mut meta = DocMeta::new("doc".into(), DocKind::Meeting, chrono::Utc::now());
+    meta.meeting = Some(MeetingDetails::default());
+    for _ in 1..persist::REPAIR_TRIES_MAX {
+        assert_eq!(
+            persist::after_drain(
+                &mut meta,
+                &[(Gap::id_for(Source::System, START), true)],
+                false,
+                None
+            ),
+            (true, false)
+        );
+    }
+    assert_eq!(
+        persist::after_drain(&mut meta, attempts, false, *wait),
+        (true, false)
+    );
+    let pending = persist::pending_gaps(&meta, &gaps);
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].source, Source::Mic);
+    for attempt in 1..=persist::REPAIR_TRIES_MAX {
+        assert_eq!(
+            persist::after_drain(&mut meta, &[(pending[0].id.clone(), true)], false, None),
+            (
+                attempt < persist::REPAIR_TRIES_MAX,
+                attempt == persist::REPAIR_TRIES_MAX
+            )
+        );
+    }
+}
+
+#[test]
+fn a_saved_gap_does_not_spend_an_attempt_without_a_repair_engine() {
+    let mut b = bench(tail_gap(START, 32_000), Vec::new());
+    b.worker
+        .set_mode(EngineMode::Unavailable("offline".into()), None);
+    b.worker.config.audio.push(AudioPart {
+        source: Source::System,
+        path: b._dir.path().join("others.ogg"),
+        offset_samples: 0,
+    });
+    b.worker.drain();
+    assert!(matches!(
+        b._events.try_iter().last(),
+        Some(EngineEvent::Drained { wait: Some(_), .. })
+    ));
+}
+
+#[test]
+fn drain_reports_speech_still_waiting_after_silence() {
+    let mut b = bench(tail_gap(START, 32_000), Vec::new());
+    b.worker
+        .set_mode(EngineMode::Unavailable("offline".into()), None);
+    b.worker.config.audio.push(AudioPart {
+        source: Source::System,
+        path: b._dir.path().join("others.ogg"),
+        offset_samples: 0,
+    });
+    b.worker.publish_status();
+    let _ = b._events.try_iter().count();
+    b.worker.drain();
+    let events: Vec<_> = b._events.try_iter().collect();
+    assert!(matches!(events.as_slice(), [
+        ..,
+        EngineEvent::Status { status, .. },
+        EngineEvent::Drained { .. }
+    ] if status.gaps == 1 && status.unrepairable == 0 && !status.disk_failed));
+}
+
+#[test]
+fn drain_reports_a_failed_final_append_and_a_successful_retry() {
+    for recovers in [false, true] {
+        let mut b = bench(tail_gap(START, 32_000), Vec::new());
+        let full = Arc::new(AtomicBool::new(true));
+        b.worker.hooks.disk_full = Some(full.clone());
+        b.worker.hooks.audio = Some(Arc::new(|_, _, len| Some(vec![0.1; len as usize])));
+        b.worker.finishing = true;
+        b.worker.repair_after_stop();
+        assert!(b.worker.status.disk_failed);
+        full.store(!recovers, Ordering::Release);
+        let _ = b._events.try_iter().count();
+        b.worker.drain();
+        let events: Vec<_> = b._events.try_iter().collect();
+        assert!(matches!(events.as_slice(), [
+            ..,
+            EngineEvent::Status { status, .. },
+            EngineEvent::Drained { .. }
+        ] if status.gaps == 0 && status.disk_failed != recovers));
+        let (saved, _) = Transcript::load_jsonl(&b.path).unwrap();
+        assert_eq!(saved.gaps().is_empty(), recovers);
+        assert_eq!(saved.stats().total_chars > 0, recovers);
+    }
+}
+
+#[test]
+fn recovery_repairs_the_first_reply_and_a_later_missed_segment() {
+    let mut gap = tail_gap(48_000, 16_000);
+    gap.end_sample = 144_000;
+    gap.segments.push((128_000, 16_000));
+    let mut b = bench(gap, Vec::new());
+    let path = b._dir.path().join("others.ogg");
+    let samples: Vec<f32> = (0..144_000)
+        .map(|i| {
+            if (8_000..16_000).contains(&i)
+                || (48_000..64_000).contains(&i)
+                || (80_000..88_000).contains(&i)
+                || i >= 128_000
+            {
+                0.3 * (i as f32 * 0.37).sin()
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let mut writer = crate::meetings::audio_file::OpusOggWriter::create(&path).unwrap();
+    writer.write(&samples).unwrap();
+    writer.finish().unwrap();
+    drop(writer);
+    b.worker.config.audio.push(AudioPart {
+        source: Source::System,
+        path,
+        offset_samples: 0,
+    });
+    let (saved, _) = Transcript::load_jsonl(&b.path).unwrap();
+    let (missing, unreadable, _) =
+        crate::meetings::persist::tail_gaps(&b.worker.config.audio, &saved);
+    assert!(unreadable.is_empty());
+    assert_eq!(missing.len(), 2);
+    assert_eq!(
+        (missing[0].start_sample, missing[0].end_sample),
+        (0, 48_000)
+    );
+    assert_eq!(
+        (missing[1].start_sample, missing[1].end_sample),
+        (64_000, 128_000)
+    );
+    b.worker.gaps.extend(missing);
+    b.worker.finishing = true;
+    b.worker.hooks.local = Some(words_at_end(&["reply"], 0.4));
+    b.worker.repair_after_stop();
+    let (result, _) = Transcript::load_jsonl(&b.path).unwrap();
+    assert!(result.gaps().is_empty());
+    assert!(result.utterances().iter().any(|u| u.start_ms < 1_500));
+    assert!(
+        result
+            .utterances()
+            .iter()
+            .any(|u| (3_000..4_000).contains(&u.start_ms))
+    );
+    assert!(
+        result
+            .utterances()
+            .iter()
+            .any(|u| (5_000..6_000).contains(&u.start_ms))
+    );
+    assert!(result.utterances().iter().any(|u| u.start_ms >= 8_000));
+}
+
+#[test]
+fn recovery_includes_a_short_reply_before_a_clock_jump() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut parts = Vec::new();
+    for (file, offset_samples) in [("others.ogg", 0), ("others.r1.ogg", 160_000)] {
+        let path = dir.path().join(file);
+        let mut writer = crate::meetings::audio_file::OpusOggWriter::create(&path).unwrap();
+        writer.write(&[0.0; 1_280]).unwrap();
+        let reply: Vec<_> = (0..5_120).map(|i| 0.3 * (i as f32 * 0.37).sin()).collect();
+        writer.write(&reply).unwrap();
+        writer.finish().unwrap();
+        parts.push(AudioPart {
+            source: Source::System,
+            path,
+            offset_samples,
+        });
+    }
+    let (missing, unreadable, _) =
+        crate::meetings::persist::tail_gaps(&parts, &Transcript::default());
+    assert!(unreadable.is_empty());
+    let spans: Vec<_> = missing
+        .iter()
+        .map(|g| (g.start_sample, g.end_sample))
+        .collect();
+    assert_eq!(spans.len(), 2);
+    for ((start, end), offset) in spans.into_iter().zip([0, 160_000]) {
+        assert_eq!(start, offset);
+        assert!((6_400..=6_720).contains(&(end - start)));
     }
 }
 

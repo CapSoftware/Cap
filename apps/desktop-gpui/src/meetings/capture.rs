@@ -1,7 +1,7 @@
 use std::{
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
     },
     thread::JoinHandle,
@@ -496,14 +496,34 @@ pub fn audio_file_name(source: Source, suffix: &str) -> String {
 }
 
 struct SourceThread {
+    register: Option<flume::Sender<()>>,
+    input: Arc<Mutex<SourceInput>>,
     stop: Option<flume::Sender<()>>,
+    tail: flume::Sender<usize>,
     thread: Option<JoinHandle<SourceSummary>>,
     counters: Arc<SourceCounters>,
 }
 
 impl SourceThread {
+    fn start(&mut self) {
+        if let Some(register) = self.register.take() {
+            let _ = register.send(());
+        }
+    }
+
+    fn request_stop(&mut self) {
+        drop(self.register.take());
+        if let Some(stop) = self.stop.take() {
+            // Wake the selector before locking. The winning callback is already
+            // out of the queue, and no worker can dequeue again before the count.
+            drop(stop);
+            let input = self.input.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = self.tail.send(input.len());
+        }
+    }
+
     fn finish(mut self) -> Option<SourceSummary> {
-        drop(self.stop.take());
+        self.request_stop();
         self.thread.take().and_then(|t| t.join().ok())
     }
 }
@@ -600,6 +620,12 @@ impl MeetingCapture {
         }
     }
 
+    pub fn start_registered_sources(&mut self) {
+        for source in self.mic.iter_mut().chain(&mut self.system) {
+            source.start();
+        }
+    }
+
     pub fn origin_wall(&self) -> chrono::DateTime<chrono::Utc> {
         self.origin_wall
     }
@@ -675,6 +701,9 @@ impl MeetingCapture {
 
     pub fn stop(mut self) -> CaptureSummary {
         let tap = self.platform.as_ref().and_then(SystemPlatform::counters);
+        for source in self.mic.iter_mut().chain(&mut self.system) {
+            source.request_stop();
+        }
         drop(self.platform.take());
         CaptureSummary {
             mic: self.mic.take().and_then(SourceThread::finish),
@@ -686,6 +715,9 @@ impl MeetingCapture {
 
 impl Drop for MeetingCapture {
     fn drop(&mut self) {
+        for source in self.mic.iter_mut().chain(&mut self.system) {
+            source.request_stop();
+        }
         drop(self.platform.take());
         if let Some(mic) = self.mic.take() {
             mic.finish();
@@ -725,7 +757,82 @@ enum Message {
     Stop,
 }
 
+impl SourceInput {
+    fn len(&self) -> usize {
+        match self {
+            Self::Mic(rx) => rx.len(),
+            Self::Raw(rx) => rx.len(),
+            Self::System(rx) => rx.len(),
+        }
+    }
+
+    fn try_recv(&self) -> Result<Message, flume::TryRecvError> {
+        match self {
+            Self::Mic(rx) => rx.try_recv().map(Message::Mic),
+            Self::Raw(rx) => rx.try_recv().map(Message::Raw),
+            Self::System(rx) => rx.try_recv().map(Message::System),
+        }
+    }
+}
+
+impl Message {
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Mic(batch) => batch.data.capacity(),
+            Self::Raw(batch) => batch.data.capacity(),
+            Self::System(SystemChunk::Samples { samples, .. }) => {
+                samples.capacity() * size_of::<f32>()
+            }
+            Self::System(SystemChunk::Unavailable(HealthIssue::Failed(reason))) => {
+                reason.capacity()
+            }
+            _ => 0,
+        }
+    }
+}
+
+// The device queue can fill while a second device opens. Keep the first
+// callbacks in memory until registration permits writing to the note.
+fn stage_input(
+    input: &Mutex<SourceInput>,
+    registered: &flume::Receiver<()>,
+) -> Option<Vec<Message>> {
+    let mut staged = Vec::new();
+    let mut bytes = 0;
+    loop {
+        if bytes >= 16 * 1024 * 1024 || staged.len() >= 8192 {
+            break registered.recv().ok()?;
+        }
+        let next = {
+            let input = input.lock().unwrap_or_else(|e| e.into_inner());
+            match registered.try_recv() {
+                Ok(()) => break,
+                Err(flume::TryRecvError::Disconnected) => return None,
+                Err(flume::TryRecvError::Empty) => input.try_recv(),
+            }
+        };
+        match next {
+            Ok(message) => {
+                bytes += message.retained_bytes();
+                staged.push(message);
+            }
+            Err(flume::TryRecvError::Disconnected) => break registered.recv().ok()?,
+            Err(flume::TryRecvError::Empty) => {
+                match registered.recv_timeout(Duration::from_millis(2)) {
+                    Ok(()) => break,
+                    Err(flume::RecvTimeoutError::Disconnected) => return None,
+                    Err(flume::RecvTimeoutError::Timeout) => {}
+                }
+            }
+        }
+    }
+    Some(staged)
+}
+
 fn spawn_source(source: Source, shared: Shared, input: SourceInput) -> SourceThread {
+    let (register, registered) = flume::bounded(1);
+    let input = Arc::new(Mutex::new(input));
+    let (tail, remaining) = flume::bounded(1);
     let (stop_tx, stop_rx) = flume::bounded::<()>(1);
     let counters = Arc::new(SourceCounters::default());
     let thread = std::thread::Builder::new()
@@ -735,15 +842,22 @@ fn spawn_source(source: Source, shared: Shared, input: SourceInput) -> SourceThr
         })
         .spawn({
             let counters = counters.clone();
+            let input = input.clone();
             move || {
+                let Some(staged) = stage_input(&input, &registered) else {
+                    return SourceSummary::default();
+                };
                 crate::transcription::lower_thread_priority();
                 let mut worker = SourceWorker::new(source, shared, counters);
-                worker.run(input, stop_rx);
+                worker.run(&input, stop_rx, staged, remaining);
                 worker.finish()
             }
         })
         .ok();
     SourceThread {
+        register: Some(register),
+        input,
+        tail,
         stop: Some(stop_tx),
         thread,
         counters,
@@ -821,56 +935,92 @@ impl SourceWorker {
         }
     }
 
-    fn run(&mut self, input: SourceInput, stop: flume::Receiver<()>) {
+    fn run(
+        &mut self,
+        input: &Mutex<SourceInput>,
+        stop: flume::Receiver<()>,
+        staged: Vec<Message>,
+        remaining: flume::Receiver<usize>,
+    ) {
         self.set_health(SourceHealth::Starting);
+        for message in staged {
+            self.process(message);
+        }
         loop {
-            let wait = flume::Selector::new().recv(&stop, |_| Message::Stop);
-            let wait = match &input {
-                SourceInput::Mic(rx) => wait.recv(rx, |r| r.map_or(Message::Stop, Message::Mic)),
-                SourceInput::Raw(rx) => wait.recv(rx, |r| r.map_or(Message::Stop, Message::Raw)),
-                SourceInput::System(rx) => {
-                    wait.recv(rx, |r| r.map_or(Message::Stop, Message::System))
+            let message = {
+                let input = input.lock().unwrap_or_else(|e| e.into_inner());
+                if stop.is_disconnected() {
+                    break;
                 }
+                let wait = flume::Selector::new().recv(&stop, |_| Message::Stop);
+                let wait = match &*input {
+                    SourceInput::Mic(rx) => {
+                        wait.recv(rx, |r| r.map_or(Message::Stop, Message::Mic))
+                    }
+                    SourceInput::Raw(rx) => {
+                        wait.recv(rx, |r| r.map_or(Message::Stop, Message::Raw))
+                    }
+                    SourceInput::System(rx) => {
+                        wait.recv(rx, |r| r.map_or(Message::Stop, Message::System))
+                    }
+                };
+                wait.wait_timeout(Duration::from_secs(1))
             };
-            match wait.wait_timeout(Duration::from_secs(1)) {
+            match message {
                 Ok(Message::Stop) => break,
-                Ok(Message::Mic(batch)) => {
-                    let start_secs = batch
-                        .timestamp
-                        .signed_duration_since_secs(self.shared.origin);
-                    self.on_interleaved(
-                        &batch.data,
-                        batch.format,
-                        batch.channels,
-                        batch.sample_rate,
-                        start_secs,
-                    );
-                }
-                Ok(Message::Raw(batch)) => {
-                    let start_secs = match batch
-                        .captured
-                        .checked_duration_since(self.shared.origin.instant())
-                    {
-                        Some(after) => after.as_secs_f64(),
-                        None => -self
-                            .shared
-                            .origin
-                            .instant()
-                            .saturating_duration_since(batch.captured)
-                            .as_secs_f64(),
-                    };
-                    self.on_interleaved(
-                        &batch.data,
-                        batch.format,
-                        batch.channels,
-                        batch.sample_rate,
-                        start_secs,
-                    );
-                }
-                Ok(Message::System(chunk)) => self.on_system(chunk),
+                Ok(message) => self.process(message),
                 Err(_) => {}
             }
             self.check_health();
+        }
+        if stop.is_disconnected()
+            && let Ok(count) = remaining.recv()
+        {
+            let input = input.lock().unwrap_or_else(|e| e.into_inner());
+            for _ in 0..count {
+                let Ok(message) = input.try_recv() else { break };
+                self.process(message);
+            }
+        }
+    }
+
+    fn process(&mut self, message: Message) {
+        match message {
+            Message::Mic(batch) => {
+                let start_secs = batch
+                    .timestamp
+                    .signed_duration_since_secs(self.shared.origin);
+                self.on_interleaved(
+                    &batch.data,
+                    batch.format,
+                    batch.channels,
+                    batch.sample_rate,
+                    start_secs,
+                );
+            }
+            Message::Raw(batch) => {
+                let start_secs = match batch
+                    .captured
+                    .checked_duration_since(self.shared.origin.instant())
+                {
+                    Some(after) => after.as_secs_f64(),
+                    None => -self
+                        .shared
+                        .origin
+                        .instant()
+                        .saturating_duration_since(batch.captured)
+                        .as_secs_f64(),
+                };
+                self.on_interleaved(
+                    &batch.data,
+                    batch.format,
+                    batch.channels,
+                    batch.sample_rate,
+                    start_secs,
+                );
+            }
+            Message::System(chunk) => self.on_system(chunk),
+            Message::Stop => {}
         }
     }
 
@@ -3332,6 +3482,120 @@ mod tests {
                 noise * if i < RATE as usize { 0.002 } else { 0.5 }
             })
             .collect()
+    }
+
+    #[test]
+    fn source_registration_keeps_the_tail_queued_during_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let (send, input) = flume::bounded(4);
+        let (events, blocked) = flume::bounded(1);
+        let mut config = shared(flume::bounded(1).0, flume::unbounded().0);
+        config.audio_dir = Some(dir.path().to_owned());
+        config.events = events;
+        let origin = config.origin.instant();
+        let samples = open_speech();
+        let batch = |data: &[f32], second| RawBatch {
+            data: data.iter().flat_map(|v| v.to_ne_bytes()).collect(),
+            format: cpal::SampleFormat::F32,
+            sample_rate: RATE,
+            channels: 1,
+            captured: origin + Duration::from_secs(second),
+        };
+        send.send(batch(&samples[..RATE as usize], 0)).unwrap();
+        let mut source = spawn_source(Source::Mic, config, SourceInput::Raw(input));
+        source.start();
+        let started = Instant::now();
+        while source.counters.batches.load(Ordering::Relaxed) == 0 {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            std::thread::yield_now();
+        }
+        send.send(batch(&samples[RATE as usize..], 1)).unwrap();
+        source.request_stop();
+        send.send(batch(&samples, 3)).unwrap();
+        drop(blocked);
+        let summary = source.finish().unwrap();
+        assert_eq!(summary.duration_ms, 3_000);
+        assert!(summary.speech_ms > 0);
+    }
+
+    #[test]
+    fn source_registration_replays_short_callbacks_before_immediate_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let (send, input) = flume::bounded(256);
+        let mut config = shared(flume::bounded(1).0, flume::unbounded().0);
+        config.audio_dir = Some(dir.path().to_owned());
+        let origin = config.origin.instant();
+        let mut source = spawn_source(Source::Mic, config, SourceInput::Raw(input));
+        let samples: Vec<_> = open_speech().into_iter().flat_map(|v| [v; 3]).collect();
+        for (i, block) in samples.chunks(256).enumerate() {
+            let batch = RawBatch {
+                data: block.iter().flat_map(|v| v.to_ne_bytes()).collect(),
+                format: cpal::SampleFormat::F32,
+                sample_rate: 48_000,
+                channels: 1,
+                captured: origin + Duration::from_secs_f64((i * 256) as f64 / 48_000.0),
+            };
+            assert!(
+                send.send_timeout(batch, Duration::from_secs(1)).is_ok(),
+                "callback {i}"
+            );
+        }
+        let path = dir.path().join("you.ogg");
+        assert!(!path.exists());
+        source.start();
+        let summary = source.finish().unwrap();
+        assert_eq!(summary.file.as_deref(), Some(path.as_path()));
+        assert!(
+            (2_990..=3_010).contains(&summary.duration_ms),
+            "{}",
+            summary.duration_ms
+        );
+        assert!(summary.speech_ms > 0);
+        assert!(send.is_disconnected());
+    }
+
+    #[test]
+    fn source_registration_keeps_early_samples_only_for_accepted_takes() {
+        for accepted in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (send, input) = flume::bounded(2);
+            let (events, received) = flume::unbounded();
+            let mut config = shared(flume::bounded(1).0, flume::unbounded().0);
+            config.audio_dir = Some(dir.path().to_owned());
+            config.suffix = "-3".into();
+            config.events = events;
+            let samples = open_speech();
+            let batch = RawBatch {
+                data: samples.iter().flat_map(|v| v.to_ne_bytes()).collect(),
+                format: cpal::SampleFormat::F32,
+                sample_rate: RATE,
+                channels: 1,
+                captured: config.origin.instant(),
+            };
+            send.send(batch).unwrap();
+            drop(send);
+            let mut source = spawn_source(Source::Mic, config, SourceInput::Raw(input));
+            let path = dir.path().join("you-3.ogg");
+            if accepted {
+                source.start();
+                let summary = source.thread.take().unwrap().join().unwrap();
+                assert_eq!(summary.file.as_deref(), Some(path.as_path()));
+                assert_eq!(summary.duration_ms, 3_000);
+                assert!(summary.speech_ms > 0);
+            } else {
+                let early = received.recv_timeout(Duration::from_millis(100));
+                let (done, stopped) = flume::bounded(1);
+                let handle = std::thread::spawn(move || done.send(source.finish()).unwrap());
+                let summary = stopped
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .unwrap();
+                handle.join().unwrap();
+                assert!(!path.exists());
+                assert!(early.is_err());
+                assert!(summary.file.is_none());
+            }
+        }
     }
 
     #[test]
