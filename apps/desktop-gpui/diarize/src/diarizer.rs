@@ -2314,6 +2314,48 @@ impl MeetingDiarizer {
         total > 0 && hit as f64 >= total as f64 * ECHO_COVERAGE
     }
 
+    fn spoken_over_noise(&self, voices: &[(SpeakerId, u64, f64)]) -> Option<SpeakerId> {
+        let current = self.user?;
+        let &(id, ms, power) = voices.iter().max_by_key(|v| v.1)?;
+        if id == current || ms < self.config.user_min_ms {
+            return None;
+        }
+        let &(_, prior_ms, prior) = voices.iter().find(|v| v.0 == current)?;
+        if 10.0 * (power.max(1e-12) / prior.max(1e-12)).log10() < self.config.user_louder_db {
+            return None;
+        }
+
+        // The first confirmed cluster can be room noise. Only count audio
+        // with a final transcript, since a cloud result may still be in flight.
+        let mut quiet = 0;
+        let mut voiced = 0;
+        for p in &self.pieces {
+            let Some(words) = p.words else { continue };
+            if p.track != Track::Mic || p.echo {
+                continue;
+            }
+            if p.cluster == Some(current) {
+                if words != 0 {
+                    return None;
+                }
+                quiet += p.ms();
+            } else if p.cluster == Some(id) && words != 0 {
+                voiced += p.ms();
+            }
+        }
+        if quiet < WORDLESS_MIN_MS
+            || (quiet as f64) < prior_ms as f64 * WORDLESS_TRANSCRIBED
+            || voiced < WORDLESS_MIN_MS
+        {
+            return None;
+        }
+        let direct = self
+            .clusters
+            .iter()
+            .any(|c| c.id == id && c.leak == Some(false));
+        (direct || !self.heard_with_the_call(|_, p| p.cluster == Some(id))).then_some(id)
+    }
+
     /// Several people can share the microphone; the user is the one it hears
     /// clearly loudest, sitting at the computer. Without a voice profile the
     /// live choice follows that as soon as it is clear, so the end of the
@@ -2331,6 +2373,9 @@ impl MeetingDiarizer {
             .map(|c| (c.id, c.speech_ms, c.power_ms / c.speech_ms as f64))
             .collect();
         if loudest(&voices, &self.config).is_none() {
+            if let Some(id) = self.spoken_over_noise(&voices) {
+                self.user = Some(id);
+            }
             return;
         }
         voices.retain(|v| !self.heard_with_the_call(|_, p| p.cluster == Some(v.0)));
