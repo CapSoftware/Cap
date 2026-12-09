@@ -422,7 +422,7 @@ pub(crate) async fn capture_screen(
     {
         let image = cap_recording::screenshot::capture_screenshot(target.clone()).await;
         if let Ok(image) = &image {
-            crate::target_thumbnails::wayland_desktop::remember_screenshot(&target, image);
+            let _ = crate::target_thumbnails::wayland_desktop::remember_screenshot(&target, image);
         }
         return image;
     }
