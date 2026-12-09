@@ -2874,36 +2874,14 @@ impl SettingsWindow {
     fn render_screenshots(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let settings = div()
             .debug_selector(|| "screenshots-settings".into())
-            .child(
-                self.button(
-                    "screenshots-settings",
-                    (ui::ButtonVariant::Gray, Some("icons/settings.svg")),
-                    tr::settings::screenshots::screenshot_settings(),
-                    false,
-                    cx,
-                    |this, window, cx| this.show_screenshot_settings(window, cx),
-                )
-                .height(px(36.)),
-            )
-            .into_any_element();
-        let import = self
-            .button(
-                "screenshots-import",
-                (ui::ButtonVariant::Gray, Some("icons/import.svg")),
-                tr::settings::screenshots::import(),
+            .child(self.button(
+                "screenshots-settings",
+                (ui::ButtonVariant::Gray, Some("icons/settings.svg")),
+                tr::settings::screenshots::screenshot_settings(),
                 false,
                 cx,
-                |_, _, cx| crate::import::pick_and_import_image(cx),
-            )
-            .height(px(36.))
-            .into_any_element();
-        let actions = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.))
-            .child(settings)
-            .child(import)
+                |this, window, cx| this.show_screenshot_settings(window, cx),
+            ))
             .into_any_element();
 
         let empty_library = self
@@ -2914,12 +2892,16 @@ impl SettingsWindow {
 
         let children = if empty_library {
             vec![
-                self.empty_library_message(Page::Screenshots.icon(), tr::settings::screenshots::empty_library())
-                    .into_any_element(),
+                self.empty_library_message(
+                    Page::Screenshots.icon(),
+                    tr::settings::screenshots::empty_library(),
+                )
+                .child(self.screenshots_import_button(cx))
+                .into_any_element(),
             ]
         } else {
             vec![
-                self.render_screenshots_filters(cx).into_any_element(),
+                self.render_screenshots_toolbar(cx).into_any_element(),
                 self.render_screenshots_list(cx).into_any_element(),
             ]
         };
@@ -2928,37 +2910,58 @@ impl SettingsWindow {
             self.section(
                 tr::settings::screenshots::title(),
                 Some(tr::settings::screenshots::description()),
-                Some(actions),
+                Some(settings),
                 children,
             )
             .into_any_element(),
         ]
     }
 
-    fn render_screenshots_filters(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn screenshots_import_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let button = self
+            .button(
+                "screenshots-import",
+                (ui::ButtonVariant::Gray, Some("icons/import.svg")),
+                tr::settings::screenshots::import(),
+                false,
+                cx,
+                |_, _, cx| crate::import::pick_and_import_image(cx),
+            )
+            .height(px(32.));
+        div()
+            .debug_selector(|| "screenshots-import".into())
+            .child(button)
+    }
+
+    fn render_screenshots_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         self.screenshots
             .search_input
             .update(cx, |input, _| input.set_placeholder(tr::common::search()));
-        let search = div().flex().flex_row().items_center().w(px(260.)).child(
-            ui::TextInput::search(&theme, "screenshots-search", &self.screenshots.search_input)
-                .height(px(36.))
-                .radius(px(8.))
-                .bg(theme.settings_card_bg())
-                .border(theme.settings_border())
-                .text_color(theme.settings_text())
-                .placeholder_color(theme.settings_muted()),
-        );
+        let search = div()
+            .debug_selector(|| "screenshots-search".into())
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_w_0()
+            .child(
+                ui::TextInput::search(&theme, "screenshots-search", &self.screenshots.search_input)
+                    .height(px(32.))
+                    .radius(px(8.))
+                    .bg(theme.settings_card_bg())
+                    .border(theme.settings_border())
+                    .text_color(theme.settings_text())
+                    .placeholder_color(theme.settings_muted()),
+            );
 
         div()
             .flex()
-            .flex_col()
+            .flex_row()
+            .items_center()
             .w_full()
-            .gap(px(12.))
-            .pb(px(16.))
-            .border_b_1()
-            .border_color(theme.settings_border())
+            .gap(px(8.))
             .child(search)
+            .child(self.screenshots_import_button(cx))
     }
 
     fn render_screenshots_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
