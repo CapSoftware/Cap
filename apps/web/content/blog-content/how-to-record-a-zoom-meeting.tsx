@@ -87,7 +87,7 @@ export const howToRecordAZoomMeetingContent = {
 		{
 			question: "Can I get a transcript of a recorded Zoom meeting?",
 			answer:
-				"Cap transcribes uploaded recordings automatically in 25 languages and can detect the spoken language. In Studio Mode, captions are generated on your own computer after a one-time model download, and captions can be downloaded as SRT or VTT files. On Cap Pro, Cap AI also writes a title, a summary and clickable chapters.",
+				"Cap transcribes uploaded recordings automatically in 25 languages and can detect the spoken language. In Studio Mode, captions are generated on your own computer after a one-time model download. On Cap Pro, Cap AI also writes a title, a summary and clickable chapters.",
 		},
 		{
 			question: "Where are Cap recordings of a meeting stored?",

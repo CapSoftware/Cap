@@ -239,7 +239,7 @@ export const howToRecordSoftwareTutorialsContent = {
 		{
 			question: "How do I add captions to a tutorial video?",
 			answer:
-				"Open the Captions tab in the Studio editor, download a model the first time, then click Generate Captions. Captions are generated on your own computer, with styles such as Classic, Highlight, Karaoke, Minimal and Pop. You can download them as SRT or VTT files.",
+				"Open the Captions tab in the Studio editor, download a model the first time, then click Generate Captions. Captions are generated on your own computer, with styles such as Classic, Highlight, Karaoke, Minimal and Pop.",
 		},
 		{
 			question: "How do teammates ask questions about a tutorial?",
