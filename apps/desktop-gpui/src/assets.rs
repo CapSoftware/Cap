@@ -76,6 +76,9 @@ const ICONS: &[(&str, &[u8])] = assets!("icons":
     "clapperboard.svg",
     "chevron-down.svg",
     "chevrons-up-down.svg",
+    "select-chevron-windows.svg",
+    "select-pan-down-linux.svg",
+    "select-up-down-mac.svg",
     "crop.svg",
     "cursor.svg",
     "chevron-left.svg",
@@ -375,6 +378,7 @@ mod tests {
         // are named on `MediaKind`, next to the `Recents.tsx` lines they come
         // from, so the table has to scan here too.
         include_str!("library.rs"),
+        include_str!("library_window/mod.rs"),
         include_str!("controls_window.rs"),
         include_str!("live_draw.rs"),
         include_str!("camera_window.rs"),

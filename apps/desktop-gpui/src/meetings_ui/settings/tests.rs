@@ -14,7 +14,7 @@ use super::{
 use crate::{
     editor_tabs::CAPTION_LANGUAGES,
     meetings::Meetings,
-    settings_window::{Page, SettingsWindow, recording_action_tests::settings_fixture},
+    settings_window::{MenuKind, Page, SettingsWindow, recording_action_tests::settings_fixture},
 };
 
 struct Host {
@@ -267,6 +267,40 @@ fn every_menu_choice_lands_in_the_settings(cx: &mut TestAppContext) {
     assert_eq!(
         read(&meetings, &mut cx).recording.microphone,
         Microphone::Auto
+    );
+}
+
+#[gpui::test]
+fn a_system_menu_pick_applies_the_microphone_it_showed(cx: &mut TestAppContext) {
+    let (settings, meetings, mut cx, _dir) = open(cx, MeetingSettings::default());
+    let kind = MenuKind::Meetings(MeetingsMenu::Microphone);
+    let open_menu = |cx: &mut VisualTestContext| {
+        let shown = settings.read_with(cx, |s, _| s.meetings_menu_items(MeetingsMenu::Microphone));
+        SettingsWindow::native_pick(kind, &shown)
+    };
+    let set_microphones = |names: &[&str], cx: &mut VisualTestContext| {
+        settings.update(cx, |s, _| {
+            s.pages.meetings.microphones = names.iter().map(|name| name.to_string()).collect();
+        });
+    };
+
+    set_microphones(&["Desk Mic", "Headset"], &mut cx);
+    let pick = open_menu(&mut cx);
+    // A device arrives while the menu is open.
+    set_microphones(&["AirPods", "Desk Mic", "Headset"], &mut cx);
+    cx.update(|window, cx| settings.update(cx, |s, cx| pick(s, &2, window, cx)));
+    assert_eq!(
+        read(&meetings, &mut cx).recording.microphone,
+        Microphone::Named("Headset".into())
+    );
+
+    let pick = open_menu(&mut cx);
+    // The picked device leaves while the menu is open.
+    set_microphones(&["Desk Mic", "Headset"], &mut cx);
+    cx.update(|window, cx| settings.update(cx, |s, cx| pick(s, &1, window, cx)));
+    assert_eq!(
+        read(&meetings, &mut cx).recording.microphone,
+        Microphone::Named("Headset".into())
     );
 }
 

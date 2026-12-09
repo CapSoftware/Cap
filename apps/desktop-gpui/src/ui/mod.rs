@@ -55,6 +55,7 @@ mod kbd;
 mod kept_text;
 pub mod keyboard_nav;
 mod menu;
+pub mod native_menu;
 mod microphone_level;
 mod number_field;
 mod position_pad;
@@ -101,7 +102,7 @@ pub use hover_fade::{blend as hover_blend, hover_fade};
 pub use kbd::{KbdChip, KbdSize, kbd_symbol};
 pub use kept_text::{KeptText, SharedTextCache, TextCache, kept_text};
 #[allow(unused_imports)]
-pub use menu::{Menu, MenuItem, MenuKey, MenuState};
+pub use menu::{Menu, MenuItem, MenuKey, MenuState, menu_height};
 pub(crate) use microphone_level::{MicrophoneLevel, MicrophoneLevelKind, moves_a_device_pixel};
 #[allow(unused_imports)]
 pub use number_field::{
@@ -116,7 +117,7 @@ pub use radio_cards::{RadioCard, RadioCards};
 #[allow(unused_imports)]
 pub use segmented::{SegmentOption, SegmentedControl, option_at};
 #[allow(unused_imports)]
-pub use select::Select;
+pub use select::{Select, appkit_frame_for_label};
 #[allow(unused_imports)]
 pub use selection_header::{SelectionHeader, selection_label, zoom_selection_label};
 #[allow(unused_imports)]

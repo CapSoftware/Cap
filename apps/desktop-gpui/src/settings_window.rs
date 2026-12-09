@@ -244,9 +244,10 @@ pub(crate) enum MenuKind {
 struct OpenMenu {
     kind: MenuKind,
     return_focus: Option<FocusHandle>,
-    /// Anchor, row count and keyboard highlight. `Menu.popup()` with no
-    /// position argument opens at the pointer, so the origin is the faithful
-    /// anchor; the highlight is what makes arrows and Enter work.
+    /// Anchor, row count and keyboard highlight. A select places its menu
+    /// against itself; the other menus open at the pointer, where
+    /// `Menu.popup()` with no position argument puts them. The highlight is
+    /// what makes arrows and Enter work.
     state: ui::MenuState,
 }
 
@@ -1822,6 +1823,50 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_menu_state(kind, |items| ui::MenuState::new(origin, items), window, cx);
+    }
+
+    /// A select's menu, placed against the select the way the platform's own
+    /// pop-up button places it.
+    pub(crate) fn open_select(
+        &mut self,
+        kind: MenuKind,
+        trigger: gpui::Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = self.menu_items(kind);
+        let pick = cx.listener(Self::native_pick(kind, &items));
+        if ui::native_menu::pop_up_items(trigger, &items, window, cx, pick) {
+            return;
+        }
+        self.open_menu_state(
+            kind,
+            |items| ui::MenuState::popup(trigger, items),
+            window,
+            cx,
+        );
+    }
+
+    /// A pick from `kind`'s system menu, which showed `shown`.
+    pub(crate) fn native_pick(
+        kind: MenuKind,
+        shown: &[ui::MenuItem],
+    ) -> impl Fn(&mut Self, &usize, &mut Window, &mut Context<Self>) + 'static + use<> {
+        ui::native_menu::follow_row(
+            shown,
+            move |this: &Self| this.menu_items(kind),
+            move |this, index, window, cx| this.choose(kind, index, window, cx),
+        )
+    }
+
+    fn open_menu_state(
+        &mut self,
+        kind: MenuKind,
+        state: impl FnOnce(&[ui::MenuItem]) -> ui::MenuState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // The menu's arrows / Home / End / Enter / Escape are handled by the
         // root's `on_key_down`, and a focused text field would consume all of
         // them first -- its bindings sit deeper in the dispatch path. Opening
@@ -1836,7 +1881,7 @@ impl SettingsWindow {
         self.menu = Some(OpenMenu {
             kind,
             return_focus,
-            state: ui::MenuState::new(origin, &items),
+            state: state(&items),
         });
         cx.notify();
     }
@@ -5789,9 +5834,9 @@ impl SettingsWindow {
         kind: MenuKind,
         cx: &mut Context<Self>,
     ) -> ui::Select {
-        ui::Select::settings(&self.theme, id, label).on_click(cx.listener(
-            move |this, event: &gpui::ClickEvent, window, cx| {
-                this.open_menu(kind, event.position(), window, cx);
+        ui::Select::settings(&self.theme, id, label).on_open(cx.listener(
+            move |this, trigger: &gpui::Bounds<Pixels>, window, cx| {
+                this.open_select(kind, *trigger, window, cx);
             },
         ))
     }

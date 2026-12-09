@@ -21,12 +21,67 @@ use gpui::{
 
 use crate::theme::Theme;
 
-const MENU_ROW_HEIGHT: f32 = 24.;
-const MENU_PADDING: f32 = 4.;
+const MAC: bool = cfg!(target_os = "macos");
+const WINDOWS: bool = cfg!(target_os = "windows");
+const LINUX: bool = !MAC && !WINDOWS;
+/// Row pitch: `NSMenu` 24; the Fluent `ComboBox` drop-down 38.5 (a 34 fill
+/// with a gap, measured from WPF's Fluent theme); `GtkDropDown` 35 (measured
+/// on Ubuntu 24.04).
+const MENU_ROW_HEIGHT: f32 = if MAC {
+    24.
+} else if WINDOWS {
+    38.5
+} else {
+    35.
+};
+/// The part of the pitch a row's fill leaves empty above and below it.
+const ROW_INSET_Y: f32 = if WINDOWS { 2.25 } else { 0. };
+const MENU_TEXT_SIZE: f32 = if MAC { 13. } else { 14. };
+const MENU_PADDING: f32 = if MAC { 5. } else { 6. };
 const MENU_BORDER: f32 = 1.;
+/// Between a select and the menu dropped below it; Fluent's sits nearly flush.
+const MENU_GAP: f32 = if WINDOWS { 1. } else { 4. };
 const MENU_CHROME_HEIGHT: f32 = 2. * (MENU_PADDING + MENU_BORDER);
+const ROW_PADDING_X: f32 = if MAC {
+    8.
+} else if WINDOWS {
+    10.
+} else {
+    12.
+};
+/// The check mark leads on macOS and follows the label on Linux; Windows
+/// marks the value with a pill instead.
+const CHECK_WIDTH: f32 = if WINDOWS {
+    0.
+} else if MAC {
+    12.
+} else {
+    16.
+};
+const CHECK_LEADS: bool = MAC;
+const ROW_GAP: f32 = if WINDOWS {
+    0.
+} else if MAC {
+    6.
+} else {
+    10.
+};
+/// From the panel's outer edge to a row's text.
+const TEXT_INSET: f32 = MENU_BORDER
+    + MENU_PADDING
+    + ROW_PADDING_X
+    + if CHECK_LEADS {
+        CHECK_WIDTH + ROW_GAP
+    } else {
+        0.
+    };
 
 pub(crate) type OpenHandler = Box<dyn Fn(&Bounds<Pixels>, &mut Window, &mut App) + 'static>;
+
+/// The full height of a drawn menu with `rows` rows, before any `max_height` cap.
+pub fn menu_height(rows: usize) -> Pixels {
+    px(rows as f32 * MENU_ROW_HEIGHT + MENU_CHROME_HEIGHT)
+}
 
 /// One row: a label and whether it is the value currently in force.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +133,9 @@ pub struct MenuState {
     /// straight after opening still commits the current value, because
     /// `highlighted` is seeded either way.
     pub highlight_visible: bool,
+    /// Open the way a macOS pop-up button does: the current value's row
+    /// sits over the trigger, its text on the trigger's text.
+    pub over_trigger: bool,
 }
 
 impl MenuState {
@@ -91,6 +149,7 @@ impl MenuState {
             len: items.len(),
             highlighted: items.iter().position(|item| item.checked),
             highlight_visible: false,
+            over_trigger: false,
         }
     }
 
@@ -98,6 +157,16 @@ impl MenuState {
         Self {
             trigger_bounds: Some(trigger_bounds),
             ..Self::new(trigger_bounds.bottom_left(), items)
+        }
+    }
+
+    /// A select's menu: over the trigger on macOS, as `NSPopUpButton` opens;
+    /// dropped below it elsewhere, as the Fluent `ComboBox` and `GtkDropDown`
+    /// do.
+    pub fn popup(trigger_bounds: Bounds<Pixels>, items: &[MenuItem]) -> Self {
+        Self {
+            over_trigger: MAC,
+            ..Self::anchored(trigger_bounds, items)
         }
     }
 
@@ -175,6 +244,12 @@ pub struct Menu {
     border: Hsla,
     hover: Hsla,
     text: Hsla,
+    /// The text and check mark on a highlighted row.
+    highlight_text: Hsla,
+    /// The current value's own fill and marker, where the platform has them.
+    selected_bg: Option<Hsla>,
+    pill: Option<Hsla>,
+    over_trigger: bool,
     on_select: Option<SelectHandler>,
     on_dismiss: Option<crate::ui::button::ClickHandler>,
     /// Drawn without its click-catching backdrop, for a menu fading out.
@@ -182,21 +257,24 @@ pub struct Menu {
 }
 
 impl Menu {
-    /// The settings window's stand-in for `Menu.popup()`: a menu-shaped panel
-    /// at the pointer -- which is where `popup()` with no argument puts a real
-    /// `NSMenu` -- with the same check marks and the same click-away dismiss.
+    /// The settings window's menus: a menu-shaped panel with check marks and
+    /// a click-away dismiss, opened at the pointer or against a select (see
+    /// [`MenuState::popup`]).
     pub fn settings(
         theme: &Theme,
         id: impl Into<ElementId>,
         items: Vec<MenuItem>,
         state: &MenuState,
     ) -> Self {
-        let bg = if theme.is_dark() {
-            Hsla::from(gpui::rgb(0x2a2a2c))
-        } else {
-            gpui::white()
+        let dark = theme.is_dark();
+        let shadow = |alpha: f32, y: f32, blur: f32| gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., alpha),
+            offset: gpui::point(px(0.), px(y)),
+            blur_radius: px(blur),
+            spread_radius: px(0.),
+            inset: false,
         };
-        Self {
+        let base = Self {
             id: id.into(),
             items,
             origin: state.origin,
@@ -205,20 +283,77 @@ impl Menu {
             min_width: px(180.),
             max_height: px(320.),
             radius: px(10.),
-            shadow: vec![gpui::BoxShadow {
-                color: gpui::hsla(0., 0., 0., 0.18),
-                offset: gpui::point(px(0.), px(6.)),
-                blur_radius: px(18.),
-                spread_radius: px(0.),
-                inset: false,
-            }],
-            bg,
+            shadow: vec![shadow(0.18, 6., 18.)],
+            bg: if dark {
+                Hsla::from(gpui::rgb(0x2a2a2c))
+            } else {
+                gpui::white()
+            },
             border: theme.settings_border(),
             hover: theme.settings_hover(),
             text: theme.settings_text(),
+            highlight_text: theme.settings_text(),
+            selected_bg: None,
+            pill: None,
+            over_trigger: state.over_trigger,
             on_select: None,
             on_dismiss: None,
             passive: false,
+        };
+        if WINDOWS {
+            // WinUI 3 `ComboBox` drop-down: the acrylic fallback fill,
+            // SurfaceStrokeColorFlyout, OverlayCornerRadius, the flyout
+            // shadow, SubtleFillColorSecondary on the hovered and the current
+            // row, and the accent pill on the current one.
+            let subtle = if dark {
+                gpui::hsla(0., 0., 1., 0.061)
+            } else {
+                gpui::hsla(0., 0., 0., 0.037)
+            };
+            let text = if dark {
+                gpui::white()
+            } else {
+                gpui::hsla(0., 0., 0., 0.894)
+            };
+            Self {
+                min_width: px(0.),
+                radius: px(8.),
+                shadow: vec![shadow(if dark { 0.26 } else { 0.14 }, 8., 16.)],
+                bg: Hsla::from(gpui::rgb(if dark { 0x2c2c2c } else { 0xf9f9f9 })),
+                border: gpui::hsla(0., 0., 0., if dark { 0.2 } else { 0.058 }),
+                hover: subtle,
+                text,
+                highlight_text: text,
+                selected_bg: Some(subtle),
+                pill: Some(Hsla::from(gpui::rgb(if dark {
+                    0x60cdff
+                } else {
+                    0x005fb8
+                }))),
+                ..base
+            }
+        } else if cfg!(target_os = "linux") {
+            // `GtkDropDown`'s popover (measured on Ubuntu 24.04):
+            // popover_bg_color, 12 radius, 6 padding, the check right after
+            // the label, rows washed with alpha(currentColor, .07) on hover.
+            let text = if dark {
+                gpui::white()
+            } else {
+                gpui::hsla(240. / 360., 1., 0.012, 0.8)
+            };
+            Self {
+                min_width: px(0.),
+                radius: px(12.),
+                shadow: vec![shadow(0.09, 1., 6.), shadow(0.05, 2., 16.)],
+                bg: Hsla::from(gpui::rgb(if dark { 0x383838 } else { 0xffffff })),
+                border: gpui::hsla(0., 0., 0., if dark { 0.4 } else { 0.05 }),
+                hover: Hsla { a: 0.07, ..text },
+                text,
+                highlight_text: text,
+                ..base
+            }
+        } else {
+            base.native_highlight()
         }
     }
 
@@ -235,8 +370,10 @@ impl Menu {
             border: theme.gray(3),
             hover: theme.gray(3),
             text: theme.gray(12),
+            highlight_text: theme.gray(12),
             ..Self::settings(theme, id, items, state)
         }
+        .native_highlight()
     }
 
     /// The editor's popovers: an `ed-card` panel behind an `ed-line` hairline.
@@ -257,8 +394,20 @@ impl Menu {
             border: Hsla::from(theme.editor.line_strong),
             hover: Hsla::from(theme.editor.ctl_hover),
             text: Hsla::from(theme.editor.text_1),
+            highlight_text: Hsla::from(theme.editor.text_1),
             ..Self::settings(theme, id, items, state)
         }
+        .native_highlight()
+    }
+
+    /// macOS highlights the row under the pointer or keyboard in the accent
+    /// colour with white text, in every menu.
+    fn native_highlight(mut self) -> Self {
+        if MAC {
+            self.hover = gpui::rgb(Theme::SETTINGS_ACCENT).into();
+            self.highlight_text = gpui::white();
+        }
+        self
     }
 
     pub fn min_width(mut self, width: Pixels) -> Self {
@@ -321,17 +470,38 @@ impl Menu {
     }
 }
 
+/// Where a pop-up's panel goes so its checked row covers the trigger, with
+/// the row's text where the trigger's label was. `None` when nothing is
+/// checked or the list would scroll; the caller drops the menu below instead.
+fn popup_placement(
+    trigger: Bounds<Pixels>,
+    items: &[MenuItem],
+    max_height: Pixels,
+) -> Option<Point<Pixels>> {
+    let checked = items.iter().position(|item| item.checked)?;
+    if px(items.len() as f32 * MENU_ROW_HEIGHT + MENU_CHROME_HEIGHT) > max_height {
+        return None;
+    }
+    let label_inset = px(crate::ui::select::SETTINGS_LABEL_INSET);
+    Some(point(
+        trigger.left() + label_inset - px(TEXT_INSET),
+        trigger.top() + (trigger.size.height - px(MENU_ROW_HEIGHT)) / 2.
+            - px(MENU_BORDER + MENU_PADDING)
+            - px(checked as f32 * MENU_ROW_HEIGHT),
+    ))
+}
+
 fn anchored_placement(
     trigger: Bounds<Pixels>,
     item_count: usize,
     max_height: Pixels,
     viewport: Size<Pixels>,
 ) -> (Point<Pixels>, Anchor, Pixels) {
-    let gap = px(4.);
+    let gap = px(MENU_GAP);
     let margin = px(12.);
     let below = (viewport.height - margin - trigger.bottom() - gap).max(px(0.));
     let above = (trigger.top() - gap - margin).max(px(0.));
-    let height = px(item_count as f32 * MENU_ROW_HEIGHT + MENU_CHROME_HEIGHT).min(max_height);
+    let height = menu_height(item_count).min(max_height);
     if height <= below || below >= above {
         (
             trigger.bottom_left() + point(px(0.), gap),
@@ -355,6 +525,22 @@ struct MenuLayoutState {
     labels: Vec<SharedString>,
     style: Option<TextStyle>,
     widest: usize,
+    revealed: Option<usize>,
+}
+
+fn reveal_row(scroll: &ScrollHandle, index: usize, max_height: Pixels) {
+    let visible = max_height - px(2. * MENU_BORDER);
+    let low = px(index as f32 * MENU_ROW_HEIGHT);
+    let high = low + px(MENU_ROW_HEIGHT + 2. * MENU_PADDING);
+    let top = -scroll.offset().y;
+    let top = if low < top {
+        low
+    } else if high > top + visible {
+        high - visible
+    } else {
+        return;
+    };
+    scroll.set_offset(point(scroll.offset().x, -top));
 }
 
 impl MenuLayoutState {
@@ -373,7 +559,7 @@ impl MenuLayoutState {
                 let runs = [style.to_run(item.label.len())];
                 if let Ok(lines) = window.text_system().shape_text(
                     item.label.clone(),
-                    px(12.),
+                    px(MENU_TEXT_SIZE),
                     &runs,
                     None,
                     style.line_clamp,
@@ -411,6 +597,10 @@ impl RenderOnce for Menu {
             border,
             hover,
             text,
+            highlight_text,
+            selected_bg,
+            pill,
+            over_trigger,
             on_select,
             on_dismiss,
             passive,
@@ -424,19 +614,27 @@ impl RenderOnce for Menu {
         let viewport = window.viewport_size();
         let max_width = (viewport.width - px(24.)).max(px(0.));
         let max_height = max_height.min((viewport.height - px(24.)).max(px(0.)));
-        let min_width = trigger_bounds.map_or(min_width, |bounds| min_width.max(bounds.size.width));
-        let (origin, anchor, max_height) = trigger_bounds
-            .map_or((origin, Anchor::TopLeft, max_height), |bounds| {
-                anchored_placement(bounds, items.len(), max_height, viewport)
-            });
+        let over = trigger_bounds.filter(|_| over_trigger).and_then(|bounds| {
+            popup_placement(bounds, &items, max_height).map(|origin| (bounds, origin))
+        });
+        let min_width = match (over, trigger_bounds) {
+            (Some((bounds, origin)), _) => bounds.right() - origin.x + px(ROW_PADDING_X),
+            (None, Some(bounds)) => min_width.max(bounds.size.width),
+            (None, None) => min_width,
+        };
+        let (origin, anchor, max_height) = match (over, trigger_bounds) {
+            (Some((_, origin)), _) => (origin, Anchor::TopLeft, max_height),
+            (None, Some(bounds)) => anchored_placement(bounds, items.len(), max_height, viewport),
+            (None, None) => (origin, Anchor::TopLeft, max_height),
+        };
         let mut style = window.text_style();
-        style.font_size = px(12.).into();
+        style.font_size = px(MENU_TEXT_SIZE).into();
         style.color = text;
         style.white_space = WhiteSpace::Nowrap;
         let line_height = window.pixel_snap(
             style
                 .line_height
-                .to_pixels(px(12.).into(), window.rem_size()),
+                .to_pixels(px(MENU_TEXT_SIZE).into(), window.rem_size()),
         );
         // Tall labels can overlap adjacent rows, so row-box culling would hide visible text.
         let virtualized = !items.is_empty()
@@ -449,6 +647,12 @@ impl RenderOnce for Menu {
             window.with_global_id("menu-layout".into(), |global_id, window| {
                 window.with_element_state(global_id, |state: Option<MenuLayoutState>, window| {
                     let mut state = state.unwrap_or_default();
+                    if highlighted != state.revealed {
+                        state.revealed = highlighted;
+                        if let Some(index) = highlighted {
+                            reveal_row(&state.scroll, index, max_height);
+                        }
+                    }
                     // Keep GPUI's pending click state alive if a pressed row scrolls offscreen.
                     let widest = (virtualized && !state.pressed.get())
                         .then(|| state.widest(&items, style, window));
@@ -458,28 +662,89 @@ impl RenderOnce for Menu {
         });
         let row = move |row_prefix: &SharedString, index: usize, item: MenuItem| {
             let handler = handler.clone();
+            let group = SharedString::from(format!("{row_prefix}-row-{index}"));
+            let lit = highlighted == Some(index);
+            let check = || {
+                div().w(px(CHECK_WIDTH)).flex_shrink_0().children(
+                    (item.checked && CHECK_WIDTH > 0.).then(|| {
+                        svg()
+                            .path("icons/check.svg")
+                            .size(px(CHECK_WIDTH.min(12.)))
+                            .text_color(if lit { highlight_text } else { text })
+                            .group_hover(group.clone(), move |style| {
+                                style.text_color(highlight_text)
+                            })
+                    }),
+                )
+            };
+            let fill = div()
+                .relative()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .h_full()
+                .items_center()
+                .gap(px(ROW_GAP))
+                .px(px(ROW_PADDING_X))
+                .rounded(px(if MAC {
+                    5.
+                } else if WINDOWS {
+                    4.
+                } else {
+                    6.
+                }))
+                .when_some(selected_bg.filter(|_| item.checked), |this, bg| this.bg(bg))
+                .when(lit, |this| this.bg(hover).text_color(highlight_text))
+                .group_hover(group.clone(), move |style| {
+                    style.bg(hover).text_color(highlight_text)
+                })
+                .when_some(pill.filter(|_| item.checked), |this, pill| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px((MENU_ROW_HEIGHT - 2. * ROW_INSET_Y - 16.) / 2.))
+                            .w(px(3.))
+                            .h(px(16.))
+                            .rounded(px(1.5))
+                            .bg(pill),
+                    )
+                })
+                .when(CHECK_LEADS, |this| this.child(check()))
+                .child(
+                    div()
+                        .when(!LINUX, |this| this.flex_1())
+                        .min_w_0()
+                        .truncate()
+                        .child(item.label.clone()),
+                )
+                .when_some(item.keys.clone(), |this, keys| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .ml_auto()
+                            .pl(px(12.))
+                            .opacity(0.55)
+                            .child(keys),
+                    )
+                })
+                .when(!CHECK_LEADS, |this| this.child(check()));
             div()
                 .id(SharedString::from(format!("{row_prefix}-item-{index}")))
+                .group(group.clone())
+                .role(if item.checked {
+                    gpui::Role::MenuItemCheckBox
+                } else {
+                    gpui::Role::MenuItem
+                })
+                .aria_label(item.label.clone())
+                .when(item.checked, |this| this.aria_toggled(gpui::Toggled::True))
                 .flex()
                 .flex_row()
                 .flex_shrink_0()
-                .items_center()
-                .gap(px(6.))
                 .h(px(MENU_ROW_HEIGHT))
-                .px(px(6.))
-                .rounded(px(4.))
-                .when(highlighted == Some(index), |this| this.bg(hover))
-                .hover(move |style| style.bg(hover))
-                .child(
-                    div().w(px(12.)).flex_shrink_0().children(
-                        item.checked
-                            .then(|| svg().path("icons/check.svg").size(px(12.)).text_color(text)),
-                    ),
-                )
-                .child(div().flex_1().min_w_0().truncate().child(item.label))
-                .when_some(item.keys, |this, keys| {
-                    this.child(div().flex_none().pl(px(12.)).opacity(0.55).child(keys))
-                })
+                .py(px(ROW_INSET_Y))
+                .child(fill)
                 .when_some(handler, |this, handler| {
                     this.on_click(move |_, window, cx| handler(&index, window, cx))
                 })
@@ -511,9 +776,10 @@ impl RenderOnce for Menu {
             .shadow(shadow)
             .border(px(MENU_BORDER))
             .border_color(border)
+            .role(gpui::Role::Menu)
             .bg(bg)
             .text_color(text)
-            .text_size(px(12.));
+            .text_size(px(MENU_TEXT_SIZE));
         let panel = if let Some(widest) = widest {
             let scroll_top = (-scroll.offset().y).clamp(
                 px(0.),
@@ -609,7 +875,7 @@ mod tests {
         let bounds = Bounds::new(point(px(100.), px(80.)), gpui::size(px(160.), px(36.)));
         let (origin, anchor, height) =
             anchored_placement(bounds, 4, px(320.), gpui::size(px(800.), px(600.)));
-        assert_eq!(origin, point(px(100.), px(120.)));
+        assert_eq!(origin, point(px(100.), px(116. + MENU_GAP)));
         assert_eq!(anchor, Anchor::TopLeft);
         assert_eq!(height, px(320.));
     }
@@ -619,7 +885,7 @@ mod tests {
         let bounds = Bounds::new(point(px(100.), px(540.)), gpui::size(px(160.), px(36.)));
         let (origin, anchor, height) =
             anchored_placement(bounds, 4, px(320.), gpui::size(px(800.), px(600.)));
-        assert_eq!(origin, point(px(100.), px(536.)));
+        assert_eq!(origin, point(px(100.), px(540. - MENU_GAP)));
         assert_eq!(anchor, Anchor::BottomLeft);
         assert_eq!(height, px(320.));
     }
@@ -629,9 +895,40 @@ mod tests {
         let bounds = Bounds::new(point(px(100.), px(220.)), gpui::size(px(160.), px(36.)));
         let (origin, anchor, height) =
             anchored_placement(bounds, 40, px(320.), gpui::size(px(800.), px(420.)));
-        assert_eq!(origin, point(px(100.), px(216.)));
+        assert_eq!(origin, point(px(100.), px(220. - MENU_GAP)));
         assert_eq!(anchor, Anchor::BottomLeft);
-        assert_eq!(height, px(204.));
+        assert_eq!(height, px(208. - MENU_GAP));
+    }
+
+    #[test]
+    fn a_popup_lays_its_checked_row_over_the_trigger() {
+        let bounds = Bounds::new(point(px(300.), px(200.)), gpui::size(px(120.), px(26.)));
+        let origin = popup_placement(bounds, &items(Some(2)), px(320.)).unwrap();
+        let row_top = origin.y + px(MENU_BORDER + MENU_PADDING) + px(2. * MENU_ROW_HEIGHT);
+        let row_center = row_top + px(MENU_ROW_HEIGHT / 2.);
+        assert_eq!(row_center, bounds.center().y);
+        assert_eq!(
+            origin.x + px(TEXT_INSET),
+            bounds.left() + px(crate::ui::select::SETTINGS_LABEL_INSET)
+        );
+    }
+
+    #[test]
+    fn a_popup_with_no_value_or_too_many_rows_drops_below_instead() {
+        let bounds = Bounds::new(point(px(300.), px(200.)), gpui::size(px(120.), px(26.)));
+        assert_eq!(popup_placement(bounds, &items(None), px(320.)), None);
+        let many: Vec<MenuItem> = (0..40)
+            .map(|index| MenuItem::new(format!("item {index}"), index == 3))
+            .collect();
+        assert_eq!(popup_placement(bounds, &many, px(320.)), None);
+    }
+
+    #[test]
+    fn only_macos_opens_a_popup_over_its_trigger() {
+        let bounds = Bounds::new(point(px(300.), px(200.)), gpui::size(px(120.), px(26.)));
+        let state = MenuState::popup(bounds, &items(Some(1)));
+        assert_eq!(state.over_trigger, cfg!(target_os = "macos"));
+        assert_eq!(state.trigger_bounds, Some(bounds));
     }
 
     #[test]
@@ -744,14 +1041,14 @@ mod virtual_menu_tests {
             .flex_row()
             .flex_shrink_0()
             .items_center()
-            .gap(px(6.))
-            .h(px(24.))
-            .px(px(6.))
+            .gap(px(ROW_GAP))
+            .h(px(MENU_ROW_HEIGHT))
+            .px(px(ROW_PADDING_X))
             .font(style.font())
             .line_height(style.line_height)
-            .text_size(px(12.))
+            .text_size(px(MENU_TEXT_SIZE))
             .text_color(style.color)
-            .child(div().w(px(12.)).flex_shrink_0())
+            .child(div().w(px(CHECK_WIDTH)).flex_shrink_0())
             .child(label)
             .into_any_element();
         row.layout_as_root(
@@ -793,7 +1090,7 @@ mod virtual_menu_tests {
                         ])),
                         font_weight: FontWeight::BOLD,
                         font_style: FontStyle::Italic,
-                        font_size: px(12.).into(),
+                        font_size: px(MENU_TEXT_SIZE).into(),
                         white_space: WhiteSpace::Nowrap,
                         line_clamp,
                         ..TextStyle::default()
@@ -807,6 +1104,75 @@ mod virtual_menu_tests {
                 }
                 div()
             },
+        );
+    }
+
+    struct KeyboardMenu {
+        highlighted: usize,
+        selected: Option<usize>,
+    }
+
+    impl gpui::Render for KeyboardMenu {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let items = (0..40)
+                .map(|index| MenuItem::new(format!("Choice {index}"), false))
+                .collect::<Vec<_>>();
+            let mut state = MenuState::new(point(px(100.), px(100.)), &items);
+            state.highlighted = Some(self.highlighted);
+            state.highlight_visible = true;
+            div().size_full().relative().child(
+                Menu::settings(&Theme::light(), "keyboard-menu", items, &state).on_select(
+                    cx.listener(|this, index, _, cx| {
+                        this.selected = Some(*index);
+                        cx.notify();
+                    }),
+                ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn the_keyboard_highlight_scrolls_into_view(cx: &mut TestAppContext) {
+        let window = cx.open_window(size(px(1000.), px(700.)), |_, _| KeyboardMenu {
+            highlighted: 30,
+            selected: None,
+        });
+        let redraw = |cx: &mut TestAppContext| {
+            for _ in 0..3 {
+                VisualTestContext::from_window(window.into(), cx).update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear();
+                });
+            }
+        };
+        let last_visible_row = point(
+            px(140.),
+            px(100. + 320. - MENU_BORDER - MENU_PADDING - MENU_ROW_HEIGHT / 2.),
+        );
+        let first_visible_row = point(
+            px(140.),
+            px(100. + MENU_BORDER + MENU_PADDING + MENU_ROW_HEIGHT / 2.),
+        );
+        redraw(cx);
+        VisualTestContext::from_window(window.into(), cx)
+            .simulate_click(last_visible_row, Modifiers::none());
+        assert_eq!(
+            window.read_with(cx, |menu, _| menu.selected).unwrap(),
+            Some(30)
+        );
+
+        window
+            .update(cx, |menu, _, cx| {
+                menu.highlighted = 2;
+                cx.notify();
+            })
+            .unwrap();
+        redraw(cx);
+        VisualTestContext::from_window(window.into(), cx)
+            .simulate_click(first_visible_row, Modifiers::none());
+        assert_eq!(
+            window.read_with(cx, |menu, _| menu.selected).unwrap(),
+            Some(2)
         );
     }
 
@@ -859,7 +1225,10 @@ mod virtual_menu_tests {
     #[gpui::test]
     fn a_menu_click_survives_scrolling_away_and_back_while_held(cx: &mut TestAppContext) {
         let window = cx.open_window(size(px(1000.), px(700.)), |_, _| HeldClickMenu::default());
-        let fourth_row_center = point(px(140.), px(189.));
+        let fourth_row_center = point(
+            px(140.),
+            px(100. + MENU_BORDER + MENU_PADDING + 3.5 * MENU_ROW_HEIGHT),
+        );
         draw_held_menu(cx, window);
         {
             let mut visual = VisualTestContext::from_window(window.into(), cx);
@@ -886,7 +1255,10 @@ mod virtual_menu_tests {
         cx: &mut TestAppContext,
     ) {
         let window = cx.open_window(size(px(1000.), px(700.)), |_, _| HeldClickMenu::default());
-        let fourth_row_center = point(px(140.), px(189.));
+        let fourth_row_center = point(
+            px(140.),
+            px(100. + MENU_BORDER + MENU_PADDING + 3.5 * MENU_ROW_HEIGHT),
+        );
         draw_held_menu(cx, window);
         {
             let mut visual = VisualTestContext::from_window(window.into(), cx);

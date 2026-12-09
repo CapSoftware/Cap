@@ -923,9 +923,9 @@ impl SettingsWindow {
         kind: MenuKind,
         cx: &mut Context<Self>,
     ) -> ui::Select {
-        ui::Select::settings(&self.theme, id, label).on_click(cx.listener(
-            move |this, event: &gpui::ClickEvent, window, cx| {
-                this.open_menu(kind, event.position(), window, cx);
+        ui::Select::settings(&self.theme, id, label).on_open(cx.listener(
+            move |this, trigger: &gpui::Bounds<gpui::Pixels>, window, cx| {
+                this.open_select(kind, *trigger, window, cx);
             },
         ))
     }

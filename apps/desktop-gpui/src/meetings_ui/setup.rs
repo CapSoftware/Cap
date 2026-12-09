@@ -591,9 +591,9 @@ impl SetupWindow {
         cx.defer(|cx| {
             close(cx);
             // Back to the notes window when setup came from it.
-                if MeetingWindows::get(cx).documents.is_some() {
-                    super::documents::open(None, cx);
-                }
+            if MeetingWindows::get(cx).documents.is_some() {
+                super::documents::open(None, cx);
+            }
         });
     }
 
@@ -688,6 +688,30 @@ impl SetupWindow {
         self.menu = Some(OpenMenu {
             kind,
             state: ui::MenuState::new(origin, &items),
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn open_select(
+        &mut self,
+        kind: SetupMenu,
+        trigger: gpui::Bounds<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = self.menu_items(kind);
+        let pick = cx.listener(ui::native_menu::follow_row(
+            &items,
+            move |this: &Self| this.menu_items(kind),
+            move |this, index, _, cx| this.choose(kind, index, cx),
+        ));
+        if ui::native_menu::pop_up_items(trigger, &items, window, cx, pick) {
+            return;
+        }
+        self.focus_root(window, cx);
+        self.menu = Some(OpenMenu {
+            kind,
+            state: ui::MenuState::popup(trigger, &items),
         });
         cx.notify();
     }

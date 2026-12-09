@@ -246,6 +246,21 @@ pub(crate) enum CanvasMenu {
     More,
 }
 
+impl CanvasMenu {
+    /// Opened from a value-and-chevron dropdown, so it is a select and opens
+    /// the system menu where there is one.
+    fn is_select(self) -> bool {
+        matches!(
+            self,
+            Self::CropRatio
+                | Self::SizeUnit
+                | Self::Presets
+                | Self::DefaultPreset
+                | Self::BackgroundRatio
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum CanvasAnchor {
     Zoom,
@@ -416,6 +431,8 @@ pub(crate) fn pill(theme: &crate::theme::Theme, child: impl gpui::IntoElement) -
         .into_any_element()
 }
 
+const DROPDOWN_LABEL_INSET: f32 = 9.;
+
 /// A filled dropdown trigger: label on the left, chevron on the right.
 pub(crate) fn dropdown(
     theme: &crate::theme::Theme,
@@ -439,7 +456,7 @@ pub(crate) fn dropdown(
         .gap(px(6.))
         .w(px(size.0))
         .h(px(size.1))
-        .px(px(9.))
+        .px(px(DROPDOWN_LABEL_INSET))
         .rounded(px(7.))
         .bg(theme.gray_3)
         .hover(move |style| style.bg(hover))
@@ -717,7 +734,24 @@ impl ScreenshotEditorWindow {
             return;
         }
         self.dismiss_chrome_popups();
+        window.focus(&self.focus, cx);
         let items = self.canvas_menu_items(menu);
+        if menu.is_select()
+            && let Some(trigger) = self.canvas.anchor_bounds(anchor)
+        {
+            let bounds = ui::appkit_frame_for_label(trigger, gpui::px(DROPDOWN_LABEL_INSET));
+            let pick = cx.listener(ui::native_menu::follow_row(
+                &items,
+                move |this: &Self| this.canvas_menu_items(menu),
+                move |this, index, window, cx| {
+                    this.commit_canvas_menu_kind(menu, index, window, cx)
+                },
+            ));
+            if ui::native_menu::pop_up_items(bounds, &items, window, cx, pick) {
+                cx.notify();
+                return;
+            }
+        }
         let state = match self.canvas.anchor_bounds(anchor) {
             Some(bounds) => {
                 let mut state = ui::MenuState::anchored(bounds, &items);
@@ -732,7 +766,6 @@ impl ScreenshotEditorWindow {
             None => ui::MenuState::new(gpui::point(gpui::px(16.), gpui::px(64.)), &items),
         };
         self.canvas.menu = Some((menu, state));
-        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -761,6 +794,16 @@ impl ScreenshotEditorWindow {
         let Some((menu, _)) = self.canvas.menu.take() else {
             return;
         };
+        self.commit_canvas_menu_kind(menu, index, window, cx);
+    }
+
+    fn commit_canvas_menu_kind(
+        &mut self,
+        menu: CanvasMenu,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match menu {
             CanvasMenu::Zoom => self.commit_zoom_menu(index, window, cx),
             CanvasMenu::AddScreenshot => self.commit_add_menu(index, window, cx),

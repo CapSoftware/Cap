@@ -1274,9 +1274,17 @@ impl EditorWindow {
         // root's `on_key_down` ever saw them -- its bindings sit deeper in the
         // dispatch path -- so opening a menu takes focus back, exactly as
         // clicking a `<button>` blurs a focused `<input>` in the webview.
+        let items = self.sidebar_menu_items(kind);
+        let pick = cx.listener(ui::native_menu::follow_row(
+            &items,
+            move |this: &Self| this.sidebar_menu_items(kind),
+            move |this, index, window, cx| this.choose_sidebar_menu(kind, index, window, cx),
+        ));
+        if ui::native_menu::pop_up_items(trigger_bounds, &items, window, cx, pick) {
+            return;
+        }
         let focus = self.focus_handle_for_menu();
         window.focus(&focus, cx);
-        let items = self.sidebar_menu_items(kind);
         self.sidebar.menu = Some(OpenMenu {
             kind,
             state: ui::MenuState::anchored(trigger_bounds, &items),
