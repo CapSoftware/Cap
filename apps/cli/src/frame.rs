@@ -54,6 +54,12 @@ pub struct FrameArgs {
         help = "Use the original display timeline before edits, including before any redactions"
     )]
     source: bool,
+    #[arg(
+        long,
+        conflicts_with = "source",
+        help = "Preview the Studio export's screen enhancement"
+    )]
+    enhance_screen: bool,
     #[arg(long, help = "Decode with FFmpeg instead of the platform decoder")]
     force_ffmpeg_decoder: bool,
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
@@ -157,7 +163,13 @@ impl FrameArgs {
         if self.output.symlink_metadata().is_ok() {
             return Err(format!("Output already exists: {}", self.output.display()));
         }
-        let (meta, config, recording_type) = frame_input(&self.project_path, self.source)?;
+        let (meta, mut config, recording_type) = frame_input(&self.project_path, self.source)?;
+        if self.enhance_screen {
+            if recording_type != "studio" {
+                return Err("--enhance-screen requires a Studio project".into());
+            }
+            config.screen_enhancement = cap_project::ScreenEnhancement::on();
+        }
         let base = ExporterBase::for_timeline_frame(
             meta,
             config,

@@ -135,6 +135,8 @@ struct Frame {
     #[serde(default)]
     source: bool,
     #[serde(default)]
+    enhance_screen: bool,
+    #[serde(default)]
     force_ffmpeg_decoder: bool,
 }
 
@@ -173,6 +175,8 @@ struct Export {
     quality: Option<Quality>,
     #[serde(default)]
     optimize_filesize: bool,
+    #[serde(default)]
+    enhance_screen: bool,
     #[serde(default)]
     force_ffmpeg_decoder: bool,
 }
@@ -473,6 +477,9 @@ async fn frame(input: Frame) -> Result<CallToolResult, String> {
     )?;
     if input.source {
         cmd.arg("--source");
+    }
+    if input.enhance_screen {
+        cmd.arg("--enhance-screen");
     }
     let result = inline_png(cmd, "--output").await?;
     exports::project_revision(&input.project, Some(&revision))?;
@@ -847,10 +854,12 @@ impl CapMcpServer {
         )
     )]
     async fn studio_upload(&self, Parameters(input): Parameters<Upload>) -> CallToolResult {
-        if let Some(error) =
-            Self::require_confirmation(input.confirmed, "upload this MP4 and create a share link")
-        {
-            return error;
+        if !input.confirmed {
+            return CallToolResult::structured_error(json!({
+                "code": "APPROVAL_REQUIRED",
+                "message": "Ask the user to confirm this MP4 upload and share link, then retry with confirmed=true",
+                "retryable": false,
+            }));
         }
         local(upload(input).await)
     }

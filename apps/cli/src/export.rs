@@ -98,6 +98,11 @@ pub struct Export {
 struct ExportInput {
     #[arg(
         long,
+        help = "Enhance screen detail for this Studio export without changing the project"
+    )]
+    enhance_screen: bool,
+    #[arg(
+        long,
         help = "Decode source video with FFmpeg instead of the platform hardware decoder"
     )]
     force_ffmpeg_decoder: bool,
@@ -711,6 +716,9 @@ impl Export {
             return Err("Finish or recover the Studio recording before exporting".into());
         }
         if matches!(&meta.inner, RecordingMetaInner::Instant(_)) {
+            if input.enhance_screen {
+                return Err("--enhance-screen requires a Studio project".into());
+            }
             return export_instant_project(
                 project_path.to_path_buf(),
                 output,
@@ -736,6 +744,7 @@ impl Export {
         };
         let mut builder = ExporterBase::builder(project_path.to_path_buf())
             .with_config(config)
+            .with_screen_enhancement(input.enhance_screen)
             .with_force_ffmpeg_decoder(force_ffmpeg_decoder);
 
         if let Some(output_path) = output {
@@ -807,7 +816,11 @@ impl Export {
 
 impl Export {
     fn tracks_conflicts(&self) -> Option<&'static str> {
-        if self.settings_json.is_some() {
+        if self.input.no_recovery {
+            Some("--no-recovery")
+        } else if self.input.enhance_screen {
+            Some("--enhance-screen")
+        } else if self.settings_json.is_some() {
             Some("--settings-json")
         } else if self.format.is_some() {
             Some("--format")

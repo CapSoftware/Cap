@@ -914,7 +914,7 @@ impl CapMcpServer {
                         "retryable": true,
                     })
                 });
-                CallToolResult::structured_error(value)
+                CallToolResult::error(vec![ContentBlock::text(value.to_string())])
             }
         }
     }

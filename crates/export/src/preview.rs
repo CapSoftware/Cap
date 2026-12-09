@@ -33,7 +33,9 @@ impl ExporterBase {
         Self::builder(recording_meta.project_path.clone())
             .with_force_ffmpeg_decoder(force_ffmpeg_decoder)
             .with_output_path(output_path)
-            .build_from_media(recording_meta, config, None, false)
+            .with_config(config)
+            .keep_playback_audio()
+            .build_inner(None, false, Some(recording_meta))
             .await
     }
 

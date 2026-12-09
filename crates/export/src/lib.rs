@@ -108,18 +108,18 @@ impl ExporterBuilder {
     }
 
     pub async fn build(self) -> Result<ExporterBase, ExporterBuildError> {
-        self.build_inner(None, true).await
+        self.build_inner(None, true, None).await
     }
 
     pub async fn build_video_only(self) -> Result<ExporterBase, ExporterBuildError> {
-        self.build_inner(None, false).await
+        self.build_inner(None, false, None).await
     }
 
     pub async fn build_for_mp4(
         self,
         cancellation: Arc<AtomicBool>,
     ) -> Result<Mp4ExporterBase, ExporterBuildError> {
-        self.build_inner(Some(cancellation), true)
+        self.build_inner(Some(cancellation), true, None)
             .await
             .map(Mp4ExporterBase)
     }
@@ -138,6 +138,7 @@ impl ExporterBuilder {
         mut self,
         cancellation: Option<Arc<AtomicBool>>,
         include_audio: bool,
+        media: Option<RecordingMeta>,
     ) -> Result<ExporterBase, ExporterBuildError> {
         if !self.keep_playback_audio {
             cap_editor::release_playback_audio_caches();
@@ -150,19 +151,11 @@ impl ExporterBuilder {
                 Default::default()
             };
         }
-        let recording_meta = RecordingMeta::load_for_project(&self.project_path)
-            .map_err(ExporterBuildError::MetaLoad)?;
-        self.build_from_media(recording_meta, project_config, cancellation, include_audio)
-            .await
-    }
-
-    async fn build_from_media(
-        self,
-        recording_meta: RecordingMeta,
-        mut project_config: ProjectConfiguration,
-        cancellation: Option<Arc<AtomicBool>>,
-        include_audio: bool,
-    ) -> Result<ExporterBase, ExporterBuildError> {
+        let recording_meta = match media {
+            Some(meta) => meta,
+            None => RecordingMeta::load_for_project(&self.project_path)
+                .map_err(ExporterBuildError::MetaLoad)?,
+        };
         type Error = ExporterBuildError;
         let studio_meta = recording_meta
             .studio_meta()

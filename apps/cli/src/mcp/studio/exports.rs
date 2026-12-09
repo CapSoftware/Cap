@@ -139,6 +139,9 @@ impl Render {
             input.resolution.as_deref(),
             input.force_ffmpeg_decoder,
         )?;
+        if input.enhance_screen {
+            command.arg("--enhance-screen");
+        }
         if let Some(quality) = input.quality {
             command.arg("--quality").arg(match quality {
                 Quality::Maximum => "maximum",
