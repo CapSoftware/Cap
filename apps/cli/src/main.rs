@@ -313,7 +313,7 @@ struct RecordArgs {
     command: Option<RecordCommands>,
 
     #[command(flatten)]
-    args: RecordStart,
+    args: Box<RecordStart>,
 }
 
 #[derive(Subcommand)]
@@ -733,16 +733,14 @@ fn run_windows_command(runtime: &tokio::runtime::Runtime, cli: Cli) -> Result<()
 
     let json = cli.json;
     let result = match cli.command {
-        Some(Commands::Record(
-            RecordArgs {
-                command: Some(RecordCommands::Start(args)),
-                ..
-            }
-            | RecordArgs {
-                command: None,
-                args,
-            },
-        )) => execute(runtime, || args.run(json)),
+        Some(Commands::Record(RecordArgs {
+            command: Some(RecordCommands::Start(args)),
+            ..
+        })) => execute(runtime, || args.run(json)),
+        Some(Commands::Record(RecordArgs {
+            command: None,
+            args,
+        })) => execute(runtime, || args.run(json)),
         Some(Commands::Record(RecordArgs {
             command: Some(RecordCommands::SessionRun(args)),
             ..

@@ -947,23 +947,19 @@ pub fn spawn_cursor_recorder(
             let crop_bounds = last_window_crop.unwrap_or(crop_bounds);
 
             let position_changed = position_changed || boundary.as_ref().is_some_and(|b| b.outside);
-            let normalized_position = || {
-                let cropped_norm_pos = position
+            let normalized_position = std::cell::LazyCell::new(|| {
+                #[cfg(target_os = "linux")]
+                if target.window.is_some() {
+                    return window_position;
+                }
+                position
                     .relative_to_display(display)
                     .and_then(|p| p.normalize())
                     .map(|p| p.with_crop(crop_bounds))
-                    .map(|p| (p.x(), p.y()));
-                #[cfg(target_os = "linux")]
-                let cropped_norm_pos = if target.window.is_some() {
-                    window_position
-                } else {
-                    cropped_norm_pos
-                };
-
-                cropped_norm_pos
-            };
+                    .map(|p| (p.x(), p.y()))
+            });
             if boundary.as_mut().is_none_or(|boundary| {
-                boundary.includes(normalized_position(), elapsed, &mut response)
+                boundary.includes(*normalized_position, elapsed, &mut response)
             }) {
                 // Reading the cursor image builds a full TIFF of every
                 // representation (~0.5 ms, ~580 KB on a Retina Mac), so a still
@@ -1035,18 +1031,16 @@ pub fn spawn_cursor_recorder(
                         position_changed,
                         previous_cursor_id.as_deref(),
                         &cursor_id,
-                    ) {
-                        let cropped_norm_pos = normalized_position();
-                        if let Some((x, y)) = cropped_norm_pos {
-                            let mouse_event = CursorMoveEvent {
-                                active_modifiers: vec![],
-                                cursor_id: cursor_id.clone(),
-                                time_ms: elapsed,
-                                x,
-                                y,
-                            };
-                            response.moves.push(mouse_event);
-                        }
+                    ) && let Some((x, y)) = *normalized_position
+                    {
+                        let mouse_event = CursorMoveEvent {
+                            active_modifiers: vec![],
+                            cursor_id: cursor_id.clone(),
+                            time_ms: elapsed,
+                            x,
+                            y,
+                        };
+                        response.moves.push(mouse_event);
                     }
 
                     for (num, &pressed) in mouse_state.button_pressed.iter().enumerate() {

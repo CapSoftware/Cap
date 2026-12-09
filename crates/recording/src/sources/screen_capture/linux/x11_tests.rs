@@ -1,5 +1,5 @@
 use super::*;
-use x11rb::protocol::xproto::{ChangeGCAux, CreateGCAux, Rectangle};
+use x11rb::protocol::xproto::{ChangeGCAux, CreateGCAux, CreateWindowAux, Rectangle, WindowClass};
 
 async fn configured_source(
     crop: Option<CropBounds>,
@@ -48,6 +48,84 @@ async fn capture_frame(
 }
 
 static DISPLAY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tokio::test]
+#[ignore = "requires a dedicated Xvfb display with Composite and no compositor"]
+async fn x11_first_frame_waits_for_a_covered_window_to_repaint() {
+    let _guard = DISPLAY.lock().await;
+    let (client, screen) = x11rb::connect(None).unwrap();
+    let root = client.setup().roots[screen].root;
+    let target = client.generate_id().unwrap();
+    let cover = client.generate_id().unwrap();
+    for (window, background) in [(target, 0x00ff00), (cover, 0xff0000)] {
+        client
+            .create_window(
+                x11rb::COPY_DEPTH_FROM_PARENT,
+                window,
+                root,
+                0,
+                0,
+                64,
+                64,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                x11rb::COPY_FROM_PARENT,
+                &CreateWindowAux::new().background_pixel(background),
+            )
+            .unwrap()
+            .check()
+            .unwrap();
+        client.map_window(window).unwrap().check().unwrap();
+    }
+    client
+        .change_window_attributes(
+            target,
+            &ChangeWindowAttributesAux::new().event_mask(EventMask::EXPOSURE),
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+    let repaint = std::thread::spawn(move || {
+        let start = Instant::now();
+        loop {
+            if let Some(Event::Expose(event)) = client.poll_for_event().unwrap()
+                && event.window == target
+            {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        client
+            .change_window_attributes(
+                target,
+                &ChangeWindowAttributesAux::new().background_pixel(0x0000ffu32),
+            )
+            .unwrap()
+            .check()
+            .unwrap();
+        client
+            .clear_area(false, target, 0, 0, 0, 0)
+            .unwrap()
+            .check()
+            .unwrap();
+        client
+    });
+    let config = X11InputConfig {
+        display_name: std::env::var("DISPLAY").unwrap(),
+        window_id: Some(target),
+        x: 0,
+        y: 0,
+        width: 64,
+        height: 64,
+        fps: 30,
+        show_cursor: false,
+    };
+    let frame = X11Grabber::new(&config).unwrap().grab().unwrap();
+    let _client = repaint.join().unwrap();
+    assert_eq!(&frame.data(0)[..3], &[255, 0, 0]);
+}
 
 /// The tests share one root window, so each holds the display from painting
 /// until its last capture.
