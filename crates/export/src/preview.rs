@@ -980,6 +980,12 @@ mod video_only_preview_tests {
                 "libx264",
                 "-preset",
                 "ultrafast",
+                "-g",
+                "15",
+                "-bf",
+                "0",
+                "-sc_threshold",
+                "0",
                 "-threads",
                 "1",
             ])
@@ -1026,6 +1032,57 @@ mod video_only_preview_tests {
             actual.estimated_size_mb.to_bits(),
             expected.estimated_size_mb.to_bits()
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ffmpeg and a wgpu adapter"]
+    async fn exact_previews_never_cross_a_cut_to_recover_a_broken_keyframe() {
+        let project = studio_project();
+        let movie = project.path().join("display.mp4");
+        let config: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [{"recordingSegment":0,"start":0.0,"end":0.75,"timescale":1.0}],
+                "zoomSegments": []
+            }
+        }))
+        .unwrap();
+        let render = async |force_ffmpeg| {
+            ExporterBase::builder(project.path().to_path_buf())
+                .with_config(config.clone())
+                .with_force_ffmpeg_decoder(force_ffmpeg)
+                .build_video_only()
+                .await
+                .unwrap()
+                .render_timeline_frames(&[0, 7, 10], 15, XY::new(64, 64))
+                .await
+        };
+        assert_eq!(render(true).await.unwrap().len(), 3);
+        let mut data = std::fs::read(&movie).unwrap();
+        let packets: Vec<_> = ffmpeg::format::input(&movie)
+            .unwrap()
+            .packets()
+            .map(|(_, packet)| {
+                let start = usize::try_from(packet.position()).unwrap();
+                (start..start + packet.size(), packet.is_key())
+            })
+            .collect();
+        assert!(packets[0].1 && packets[15].1);
+        data[packets[0].0.clone()].fill(0);
+        std::fs::write(&movie, &data).unwrap();
+        for force_ffmpeg in [true, false] {
+            assert!(render(force_ffmpeg).await.is_err());
+        }
+        for (range, _) in packets {
+            data[range].fill(0);
+        }
+        std::fs::write(&movie, &data).unwrap();
+        assert!(render(true).await.is_err());
+        let path = project.path().join("recording-meta.json");
+        let mut meta: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        meta["blank"] = true.into();
+        std::fs::write(path, serde_json::to_vec(&meta).unwrap()).unwrap();
+        assert_eq!(render(true).await.unwrap().len(), 3);
     }
 
     #[tokio::test]

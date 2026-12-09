@@ -601,12 +601,18 @@ pub struct PreparedMask {
     pub output_size: XY<u32>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum FrameFetch {
     Playback,
     PlaybackInitial,
     Still,
+    Offline(OfflineFetch),
+}
+
+#[derive(Clone, Copy)]
+enum OfflineFetch {
     Export { initial: bool },
+    ExactPreview { initial: bool, end: f64 },
 }
 
 impl FrameFetch {
@@ -614,11 +620,18 @@ impl FrameFetch {
         self,
         decoder: &AsyncVideoDecoderHandle,
         time: f32,
+        track_offset: f32,
     ) -> Result<Option<DecodedFrame>, decoder::ExportDecodeError> {
         match self {
             Self::Playback => Ok(decoder.get_frame(time).await),
             Self::PlaybackInitial | Self::Still => Ok(decoder.get_frame_initial(time).await),
-            Self::Export { initial } => decoder.get_frame_for_export(time, initial).await,
+            Self::Offline(OfflineFetch::Export { initial }) => {
+                decoder.get_frame_for_export(time, initial).await
+            }
+            Self::Offline(OfflineFetch::ExactPreview { initial, end }) => decoder
+                .get_frame_for_exact_preview(time, initial, end + f64::from(track_offset))
+                .await
+                .map(Some),
         }
     }
 }
@@ -817,7 +830,7 @@ impl RecordingSegmentDecoders {
 
         Ok(Self {
             screen,
-            display_placeholder: meta.is_blank() && segment_i == 0,
+            display_placeholder: meta.is_audio_only() || (meta.is_blank() && segment_i == 0),
             camera,
             source_video: SourceVideo::find(&screen_source, force_ffmpeg),
             segment_offset: latest_start_time.unwrap_or(0.0),
@@ -963,7 +976,7 @@ impl RecordingSegmentDecoders {
             needs_camera,
             needs_display,
             offsets,
-            FrameFetch::Export { initial },
+            FrameFetch::Offline(OfflineFetch::Export { initial }),
         )
         .await
     }
@@ -988,7 +1001,9 @@ impl RecordingSegmentDecoders {
             needs_display,
             offsets,
             frame_number,
-            is_initial_frame,
+            OfflineFetch::Export {
+                initial: is_initial_frame,
+            },
             fps,
         )
         .await
@@ -1014,8 +1029,12 @@ impl RecordingSegmentDecoders {
                 _ => &self.screen,
             };
             let (screen, camera) = tokio::join!(
-                fetch.frame(screen_decoder, segment_time),
-                OptionFuture::from(camera.map(|d| fetch.frame(d, camera_request_time)))
+                fetch.frame(screen_decoder, segment_time, 0.0),
+                OptionFuture::from(camera.map(|d| fetch.frame(
+                    d,
+                    camera_request_time,
+                    offsets.camera
+                )))
             );
 
             let camera_frame = camera.transpose()?.flatten();
@@ -1040,11 +1059,12 @@ impl RecordingSegmentDecoders {
                 display_placeholder: self.display_placeholder,
             }))
         } else {
-            let camera_frame =
-                OptionFuture::from(camera.map(|d| fetch.frame(d, camera_request_time)))
-                    .await
-                    .transpose()?
-                    .flatten();
+            let camera_frame = OptionFuture::from(
+                camera.map(|d| fetch.frame(d, camera_request_time, offsets.camera)),
+            )
+            .await
+            .transpose()?
+            .flatten();
 
             tracing::debug!(
                 segment_time,
@@ -1321,6 +1341,13 @@ impl From<Option<FrameWindows>> for FrameSelection {
 }
 
 impl FrameSelection {
+    fn fetch(&self, initial: bool, end: f64) -> OfflineFetch {
+        match self {
+            Self::Export(_) => OfflineFetch::Export { initial },
+            Self::Exact(_) => OfflineFetch::ExactPreview { initial, end },
+        }
+    }
+
     fn windows(&self, total_frames: u32) -> FrameWindows {
         match self {
             Self::Export(None) => FrameWindows::all(total_frames),
@@ -1525,7 +1552,7 @@ pub async fn render_video_to_channel(
                         render_segment.render_display,
                         clip_config.map(|v| v.offsets).unwrap_or_default(),
                         current_frame_number,
-                        is_initial_frame,
+                        selection.fetch(is_initial_frame, segment.end),
                         fps,
                     )
                     .await
@@ -1538,7 +1565,7 @@ pub async fn render_video_to_channel(
                     render_segment.render_display,
                     clip_config.map(|v| v.offsets).unwrap_or_default(),
                     current_frame_number,
-                    is_initial_frame,
+                    selection.fetch(is_initial_frame, segment.end),
                     fps,
                 )
                 .await
@@ -1554,7 +1581,7 @@ pub async fn render_video_to_channel(
                     segment_clip_index,
                     needs_camera,
                     current_frame_number,
-                    is_initial_frame,
+                    selection.fetch(is_initial_frame, outgoing.segment.end),
                     fps,
                 )
             );
@@ -1612,7 +1639,7 @@ pub async fn render_video_to_channel(
                         next_render_segment.render_display,
                         next_clip_config.map(|v| v.offsets).unwrap_or_default(),
                         next_frame_number,
-                        next_is_initial,
+                        selection.fetch(next_is_initial, next_segment.end),
                         fps,
                     ))
                 } else {
@@ -2147,7 +2174,9 @@ pub async fn render_video_to_channel_nv12(
                         render_segment.render_display,
                         clip_config.map(|v| v.offsets).unwrap_or_default(),
                         current_frame_number,
-                        is_initial_frame,
+                        OfflineFetch::Export {
+                            initial: is_initial_frame,
+                        },
                         fps,
                     )
                     .await
@@ -2160,7 +2189,9 @@ pub async fn render_video_to_channel_nv12(
                     render_segment.render_display,
                     clip_config.map(|v| v.offsets).unwrap_or_default(),
                     current_frame_number,
-                    is_initial_frame,
+                    OfflineFetch::Export {
+                        initial: is_initial_frame,
+                    },
                     fps,
                 )
                 .await
@@ -2176,7 +2207,9 @@ pub async fn render_video_to_channel_nv12(
                     segment_clip_index,
                     needs_camera,
                     current_frame_number,
-                    is_initial_frame,
+                    OfflineFetch::Export {
+                        initial: is_initial_frame
+                    },
                     fps,
                 )
             );
@@ -2231,7 +2264,9 @@ pub async fn render_video_to_channel_nv12(
                         next_render_segment.render_display,
                         next_clip_config.map(|v| v.offsets).unwrap_or_default(),
                         next_frame_number,
-                        next_is_initial,
+                        OfflineFetch::Export {
+                            initial: next_is_initial,
+                        },
                         fps,
                     ))
                 } else {
@@ -2731,7 +2766,7 @@ async fn decode_transition_outgoing_frames(
     incoming_clip_index: usize,
     needs_camera: bool,
     current_frame_number: u32,
-    is_initial_frame: bool,
+    fetch: OfflineFetch,
     fps: u32,
 ) -> Result<Option<DecodedSegmentFrames>, RenderingError> {
     let clip_index = source.segment.recording_clip as usize;
@@ -2752,7 +2787,7 @@ async fn decode_transition_outgoing_frames(
         render_segment.render_display,
         clip_config.map(|clip| clip.offsets).unwrap_or_default(),
         current_frame_number,
-        is_initial_frame,
+        fetch,
         fps,
     )
     .await
@@ -2955,9 +2990,24 @@ async fn decode_segment_frames_with_retry(
     needs_display: bool,
     offsets: cap_project::ClipOffsets,
     current_frame_number: u32,
-    is_initial_frame: bool,
+    fetch: OfflineFetch,
     fps: u32,
 ) -> Result<Option<DecodedSegmentFrames>, RenderingError> {
+    let is_initial_frame = match fetch {
+        OfflineFetch::Export { initial } => initial,
+        OfflineFetch::ExactPreview { .. } => {
+            return decoders
+                .fetch_frames(
+                    segment_time as f32,
+                    needs_camera,
+                    needs_display && !decoders.display_placeholder,
+                    offsets,
+                    FrameFetch::Offline(fetch),
+                )
+                .await
+                .map_err(|error| RenderingError::export_decode(current_frame_number, error));
+        }
+    };
     let mut result = None;
     let mut retry_count = 0u32;
     let max_retries = if is_initial_frame {
@@ -8021,7 +8071,7 @@ mod next_index_tests {
             true,
             Default::default(),
             10,
-            false,
+            OfflineFetch::Export { initial: false },
             FPS,
         )
         .await;
@@ -8090,7 +8140,7 @@ mod next_index_tests {
                 true,
                 Default::default(),
                 10,
-                false,
+                OfflineFetch::Export { initial: false },
                 FPS,
             )
             .await;
@@ -8213,11 +8263,10 @@ mod export_order_tests {
                     std::thread::sleep(delay);
                 }
                 let level = (frame * 5 % 256) as u8;
-                let _ = reply.send(DecodedFrame::new(
-                    vec![level; (SIZE * SIZE * 4) as usize],
-                    SIZE,
-                    SIZE,
-                ));
+                let _ = reply.send(
+                    DecodedFrame::new(vec![level; (SIZE * SIZE * 4) as usize], SIZE, SIZE)
+                        .with_presentation_secs(f64::from(time)),
+                );
             }
         });
         AsyncVideoDecoderHandle::for_test(sender, SIZE, SIZE)
@@ -10514,7 +10563,9 @@ impl RendererLayers {
                 uniforms.display,
                 encoder,
             );
-            if !display_ready {
+            let hidden_placeholder =
+                segment_frames.display_placeholder && segment_frames.screen_frame.is_none();
+            if !display_ready && !hidden_placeholder {
                 return Err(RenderingError::DisplayFrameUploadFailed {
                     frame_number: uniforms.frame_number,
                     recording_time: segment_frames.recording_time,

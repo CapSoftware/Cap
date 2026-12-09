@@ -38,6 +38,7 @@ mod tests;
 struct ProcessedFrame {
     number: u32,
     presentation_secs: f64,
+    damaged: bool,
     data: Arc<Vec<u8>>,
     width: u32,
     height: u32,
@@ -90,11 +91,20 @@ impl ProcessedFrame {
     }
 
     fn to_decoded_frame(&self) -> DecodedFrame {
+        let mut frame = self
+            .decoded_pixels()
+            .with_presentation_secs(self.presentation_secs);
+        if let Some(sample) = &mut frame.presentation {
+            sample.damaged = self.damaged;
+        }
+        frame
+    }
+
+    fn decoded_pixels(&self) -> DecodedFrame {
         #[cfg(target_os = "linux")]
         if let Some(cuda) = &self.cuda {
             return DecodedFrame::new_nv12_cuda(Arc::clone(cuda), Arc::clone(&self.data))
-                .with_matrix(self.matrix)
-                .with_presentation_secs(self.presentation_secs);
+                .with_matrix(self.matrix);
         }
         if let Some(backing) = &self.ffmpeg_backing {
             let frame = match self.format {
@@ -114,9 +124,7 @@ impl ProcessedFrame {
                 ),
                 PixelFormat::Rgba => unreachable!("RGBA frames are copied out of FFmpeg"),
             };
-            return frame
-                .with_matrix(self.matrix)
-                .with_presentation_secs(self.presentation_secs);
+            return frame.with_matrix(self.matrix);
         }
         let frame = match self.format {
             PixelFormat::Rgba => {
@@ -137,9 +145,7 @@ impl ProcessedFrame {
                 self.uv_stride,
             ),
         };
-        frame
-            .with_matrix(self.matrix)
-            .with_presentation_secs(self.presentation_secs)
+        frame.with_matrix(self.matrix)
     }
 }
 
@@ -307,6 +313,7 @@ impl CachedFrame {
                 number,
                 presentation_secs,
             } => {
+                let damaged = frame.pts().is_none() || frame.is_corrupt();
                 #[cfg(target_os = "linux")]
                 if crate::linux_gpu::enabled() && frame.format() == format::Pixel::CUDA {
                     // Keep NVDEC's surface: a new reference holds it alive
@@ -328,6 +335,7 @@ impl CachedFrame {
                             data: Arc::new(Vec::new()),
                             number: *number,
                             presentation_secs: *presentation_secs,
+                            damaged,
                             width: frame.width(),
                             height: frame.height(),
                             format: PixelFormat::Nv12,
@@ -354,6 +362,7 @@ impl CachedFrame {
                         data: empty_plane_slot(),
                         number: *number,
                         presentation_secs: *presentation_secs,
+                        damaged,
                         width,
                         height,
                         format: pixel_format,
@@ -379,6 +388,7 @@ impl CachedFrame {
                         data: Arc::new(yuv_data),
                         number: *number,
                         presentation_secs: *presentation_secs,
+                        damaged,
                         width,
                         height,
                         format: pixel_format,
@@ -396,6 +406,7 @@ impl CachedFrame {
                         data: Arc::new(frame_buffer),
                         number: *number,
                         presentation_secs: *presentation_secs,
+                        damaged,
                         width,
                         height,
                         format: PixelFormat::Rgba,
@@ -841,6 +852,7 @@ impl FfmpegDecoder {
         };
 
         let time_base = this.decoder().time_base();
+        let stream_start = this.start_time();
         let video_width = this.decoder().width();
         let video_height = this.decoder().height();
         let is_hw = this.is_hardware_accelerated();
@@ -923,6 +935,7 @@ impl FfmpegDecoder {
             };
 
             let sw_time_base = sw_this.decoder().time_base();
+            let sw_stream_start = sw_this.start_time();
 
             let mut sw_cache = BTreeMap::<u32, CachedFrame>::new();
             let mut sw_last_active_frame = None::<u32>;
@@ -944,7 +957,11 @@ impl FfmpegDecoder {
             let mut sw_frames = sw_this.frames();
             let mut sw_converter = FrameConverter::new();
 
-            let first_software_frame = match first_frame(&mut sw_frames, managed.as_ref()) {
+            let mut sw_opening_error = false;
+            let first_software_frame = match first_frame(
+                &mut (&mut sw_frames).inspect(|frame| sw_opening_error |= frame.is_err()),
+                managed.as_ref(),
+            ) {
                 Ok(frame) => frame,
                 Err(error) => {
                     let _ = ready_tx.send(Err(error.to_string()));
@@ -959,6 +976,9 @@ impl FfmpegDecoder {
                 return;
             }
             if let Some(frame) = first_software_frame {
+                let verified_start = !sw_opening_error
+                    && frame.pts() == Some(sw_stream_start)
+                    && !frame.is_corrupt();
                 let current_frame = pts_to_frame(frame.pts().unwrap_or(0), sw_time_base, fps);
                 let current_secs = super::pts_secs(frame.pts().unwrap_or(0), sw_time_base);
                 let mut cache_frame = CachedFrame::Raw {
@@ -966,7 +986,10 @@ impl FfmpegDecoder {
                     number: current_frame,
                     presentation_secs: current_secs,
                 };
-                let output = cache_frame.produce(&mut sw_converter);
+                let mut output = cache_frame.produce(&mut sw_converter);
+                if verified_start {
+                    output.frame = output.frame.with_verified_start();
+                }
                 sw_cache.insert(current_frame, cache_frame);
                 *sw_first_ever_frame.borrow_mut() = Some(output.clone());
                 *sw_last_sent_frame.borrow_mut() = Some(output);
@@ -1499,6 +1522,8 @@ impl FfmpegDecoder {
             return;
         }
         if let Some(frame) = first_frame_result {
+            let verified_start =
+                !opening_error && frame.pts() == Some(stream_start) && !frame.is_corrupt();
             let current_frame = pts_to_frame(frame.pts().unwrap_or(0), time_base, fps);
             let current_secs = super::pts_secs(frame.pts().unwrap_or(0), time_base);
             let mut cache_frame = CachedFrame::Raw {
@@ -1506,7 +1531,10 @@ impl FfmpegDecoder {
                 number: current_frame,
                 presentation_secs: current_secs,
             };
-            let output = cache_frame.produce(&mut converter);
+            let mut output = cache_frame.produce(&mut converter);
+            if verified_start {
+                output.frame = output.frame.with_verified_start();
+            }
 
             cache.insert(current_frame, cache_frame);
             *first_ever_frame.borrow_mut() = Some(output.clone());
@@ -2161,6 +2189,7 @@ mod cache_tests {
         CachedFrame::Processed(ProcessedFrame {
             number,
             presentation_secs: f64::from(number),
+            damaged: false,
             data: Arc::new(vec![0; bytes]),
             width: 2,
             height: 2,
@@ -2303,6 +2332,21 @@ mod cache_tests {
         assert_ne!(next.frame.data().as_ptr() as usize, ptr);
         assert_eq!(output.frame.data(), rgba.as_slice());
         assert_eq!(output.frame.data()[0], 7);
+    }
+
+    #[test]
+    fn exact_preview_does_not_trust_a_missing_timestamp_after_caching() {
+        let mut converter = FrameConverter::new();
+        let (mut cached, output) = decoded_packed(&mut converter, format::Pixel::YUV420P, 7);
+        assert!(output.frame.presentation.unwrap().damaged);
+        assert!(
+            cached
+                .produce(&mut converter)
+                .frame
+                .presentation
+                .unwrap()
+                .damaged
+        );
     }
 
     #[test]
