@@ -31,6 +31,9 @@ use super::{
     pts_to_frame, record_pts_hole,
 };
 
+mod presentation;
+use presentation::{ClipRequest, ClipSamples};
+
 #[cfg(test)]
 mod tests;
 
@@ -1007,6 +1010,10 @@ impl FfmpegDecoder {
             };
             let _ = ready_tx.send(Ok(sw_init_result));
 
+            let mut sw_clips = ClipSamples::new(
+                sw_first_ever_frame.borrow().as_ref(),
+                sw_cache.values().next(),
+            );
             while let Ok(r) = rx.recv() {
                 if managed_stopped(managed.as_ref()) {
                     return;
@@ -1064,11 +1071,35 @@ impl FfmpegDecoder {
                         continue;
                     }
 
-                    let last_sent_number = sw_last_sent_frame.borrow().as_ref().map(|f| f.number);
-                    let is_backward_seek = last_sent_number
-                        .map(|last| requested_frame < last)
-                        .unwrap_or(false);
+                    if let Some(exact) = &exact
+                        && let Some(end) = exact.clip_end
+                    {
+                        sw_cache.clear();
+                        let result = sw_clips.read(
+                            name,
+                            &input,
+                            &mut sw_this,
+                            &mut sw_converter,
+                            ClipRequest {
+                                time_base: sw_time_base,
+                                time: requested_time,
+                                end,
+                                fps,
+                            },
+                        );
+                        sw_frames = sw_this.frames();
 
+                        match result {
+                            Ok(frame) => {
+                                let _ = reply.send(frame);
+                            }
+                            Err(error) => {
+                                tracing::warn!(name, requested_time, %error, "Could not decode clip sample");
+                                exact.fail();
+                            }
+                        }
+                        continue;
+                    }
                     if let Some(cached) = sw_cache.get_mut(&requested_frame) {
                         let data = cached.produce(&mut sw_converter);
                         if reply.send(data.frame.clone()).is_err() {
@@ -1110,6 +1141,13 @@ impl FfmpegDecoder {
                             continue;
                         }
                     }
+
+                    let returning_from_clip = sw_clips.leave();
+                    let last_sent_number = sw_last_sent_frame.borrow().as_ref().map(|f| f.number);
+                    let is_backward_seek = returning_from_clip
+                        || last_sent_number
+                            .map(|last| requested_frame < last)
+                            .unwrap_or(false);
 
                     if is_backward_seek {
                         if let Err(error) = sw_this.reset(requested_time)
@@ -1581,6 +1619,7 @@ impl FfmpegDecoder {
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or(0)
             .min(readahead_limit);
+        let mut clips = ClipSamples::new(first_ever_frame.borrow().as_ref(), cache.values().next());
         let mut readahead_exhausted = false;
         loop {
             let r = if readahead > 0 {
@@ -1596,6 +1635,7 @@ impl FfmpegDecoder {
                             .map(|sent| sent.number)
                             .or(last_active_frame);
                         if !readahead_exhausted && wants_readahead(&cache, anchor, readahead) {
+                            clips.leave();
                             if managed_stopped(managed.as_ref()) {
                                 return;
                             }
@@ -1708,11 +1748,36 @@ impl FfmpegDecoder {
                     continue;
                 }
 
-                let last_sent_number = last_sent_frame.borrow().as_ref().map(|f| f.number);
-                let is_backward_seek = last_sent_number
-                    .map(|last| requested_frame < last)
-                    .unwrap_or(false);
-
+                if let Some(exact) = &exact
+                    && let Some(end) = exact.clip_end
+                {
+                    cache.clear();
+                    let result = clips.read(
+                        name,
+                        &input,
+                        &mut this,
+                        &mut converter,
+                        ClipRequest {
+                            time_base,
+                            time: requested_time,
+                            end,
+                            fps,
+                        },
+                    );
+                    frames = this.frames();
+                    hardware = frames.is_hardware_accelerated();
+                    readahead_exhausted = true;
+                    match result {
+                        Ok(frame) => {
+                            let _ = reply.send(frame);
+                        }
+                        Err(error) => {
+                            tracing::warn!(name, requested_time, %error, "Could not decode clip sample");
+                            exact.fail();
+                        }
+                    }
+                    continue;
+                }
                 if let Some(cached) = cache.get_mut(&requested_frame) {
                     let data = cached.produce(&mut converter);
 
@@ -1760,6 +1825,13 @@ impl FfmpegDecoder {
                         continue;
                     }
                 }
+
+                let returning_from_clip = clips.leave();
+                let last_sent_number = last_sent_frame.borrow().as_ref().map(|f| f.number);
+                let is_backward_seek = returning_from_clip
+                    || last_sent_number
+                        .map(|last| requested_frame < last)
+                        .unwrap_or(false);
 
                 if is_backward_seek {
                     if let Err(error) = this.reset(requested_time)

@@ -627,13 +627,20 @@ impl FFmpegDecoder {
     }
 
     pub fn reset(&mut self, requested_time: f32) -> Result<(), ffmpeg::Error> {
-        use ffmpeg::rescale;
         // avformat rounds the target to the stream's tick, so a request just
         // before a keyframe landed on that keyframe, past the request. The
         // reader decodes forward to the request from wherever the seek lands.
         const SEEK_MARGIN_US: i64 = 2_000;
-        let timestamp_us =
-            ((f64::from(requested_time) * 1_000_000.0) as i64 - SEEK_MARGIN_US).max(0);
+        self.seek_us((f64::from(requested_time) * 1_000_000.0) as i64 - SEEK_MARGIN_US)
+    }
+
+    pub fn retry_at_keyframe(&mut self, requested_time: f32) -> Result<(), ffmpeg::Error> {
+        self.seek_us((f64::from(requested_time) * 1_000_000.0).round() as i64)
+    }
+
+    fn seek_us(&mut self, timestamp_us: i64) -> Result<(), ffmpeg::Error> {
+        use ffmpeg::rescale;
+        let timestamp_us = timestamp_us.max(0);
         let position = rescale::Rescale::rescale(&timestamp_us, (1, 1_000_000), rescale::TIME_BASE);
 
         self.decoder.flush();

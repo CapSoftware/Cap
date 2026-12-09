@@ -630,10 +630,11 @@ impl FrameFetch {
                     .get_frame_for_clip(time, initial, end + f64::from(track_offset))
                     .await
             }
-            Self::Offline(OfflineFetch::ExactPreview { initial, end }) => decoder
-                .get_frame_for_exact_preview(time, initial, end + f64::from(track_offset))
-                .await
-                .map(Some),
+            Self::Offline(OfflineFetch::ExactPreview { initial, end }) => {
+                decoder
+                    .get_frame_for_exact_preview(time, initial, end + f64::from(track_offset))
+                    .await
+            }
         }
     }
 }
@@ -963,25 +964,33 @@ impl RecordingSegmentDecoders {
         self.source_video.is_some()
     }
 
-    /// Offline export variant: screen and camera requests wait past their
-    /// playback deadlines for the same frame (see `EXPORT_STALL_LIMIT`).
-    async fn get_frames_for_export(
+    async fn get_offline_frames(
         &self,
         segment_time: f32,
         needs_camera: bool,
         needs_display: bool,
         offsets: ClipOffsets,
-        initial: bool,
-        end: f64,
+        fetch: OfflineFetch,
     ) -> Result<Option<DecodedSegmentFrames>, decoder::ExportDecodeError> {
-        self.fetch_frames(
-            segment_time,
-            needs_camera,
-            needs_display,
-            offsets,
-            FrameFetch::Offline(OfflineFetch::Export { initial, end }),
-        )
-        .await
+        let exact = matches!(fetch, OfflineFetch::ExactPreview { .. });
+        let frames = self
+            .fetch_frames(
+                segment_time,
+                needs_camera,
+                needs_display && !(exact && self.display_placeholder),
+                offsets,
+                FrameFetch::Offline(fetch),
+            )
+            .await?;
+        if exact
+            && needs_camera
+            && frames
+                .as_ref()
+                .is_some_and(|frames| frames.segment_has_camera && frames.camera_frame.is_none())
+        {
+            return Ok(None);
+        }
+        Ok(frames)
     }
 
     /// The raw frames the rendered export would composite at the start of the remaining clip,
@@ -2945,62 +2954,6 @@ fn initial_decode_recovery_times(segment_time: f32, fps: u32) -> Vec<f32> {
         .collect()
 }
 
-async fn recover_initial_frames_with_backtrack(
-    decoders: &RecordingSegmentDecoders,
-    remaining: std::ops::Range<f64>,
-    needs_camera: bool,
-    needs_display: bool,
-    offsets: cap_project::ClipOffsets,
-    current_frame_number: u32,
-    fps: u32,
-) -> Result<Option<DecodedSegmentFrames>, RenderingError> {
-    let segment_time = remaining.start;
-    let stalled = |error: decoder::ExportDecodeError| {
-        RenderingError::export_decode(current_frame_number, error)
-    };
-    for recovery_time in initial_decode_recovery_times(segment_time as f32, fps) {
-        let Some(_) = decoders
-            .get_frames_for_export(
-                recovery_time,
-                needs_camera,
-                needs_display,
-                offsets,
-                false,
-                remaining.end,
-            )
-            .await
-            .map_err(stalled)?
-        else {
-            continue;
-        };
-
-        tracing::warn!(
-            frame_number = current_frame_number,
-            segment_time = segment_time,
-            recovery_time = recovery_time,
-            backtrack_ms = ((segment_time as f32 - recovery_time) * 1000.0).round(),
-            "Recovered initial frame by backtracking decode"
-        );
-
-        if let Some(recovered) = decoders
-            .get_frames_for_export(
-                segment_time as f32,
-                needs_camera,
-                needs_display,
-                offsets,
-                false,
-                remaining.end,
-            )
-            .await
-            .map_err(stalled)?
-        {
-            return Ok(Some(recovered));
-        }
-    }
-
-    Ok(None)
-}
-
 /// Offline export decode. A decode that is merely slow is waited for (see
 /// `EXPORT_STALL_LIMIT`); retries and `Ok(None)` are only for requests the
 /// decoder answered without a frame.
@@ -3015,21 +2968,14 @@ async fn decode_segment_frames_with_retry(
     fetch: OfflineFetch,
     fps: u32,
 ) -> Result<Option<DecodedSegmentFrames>, RenderingError> {
-    let (is_initial_frame, end) = match fetch {
-        OfflineFetch::Export { initial, end } => (initial, end),
-        OfflineFetch::ExactPreview { .. } => {
-            return decoders
-                .fetch_frames(
-                    segment_time as f32,
-                    needs_camera,
-                    needs_display && !decoders.display_placeholder,
-                    offsets,
-                    FrameFetch::Offline(fetch),
-                )
-                .await
-                .map_err(|error| RenderingError::export_decode(current_frame_number, error));
+    let is_initial_frame = match fetch {
+        OfflineFetch::Export { initial, .. } | OfflineFetch::ExactPreview { initial, .. } => {
+            initial
         }
     };
+    let request =
+        |time, kind| decoders.get_offline_frames(time, needs_camera, needs_display, offsets, kind);
+    let failed = |error| RenderingError::export_decode(current_frame_number, error);
     let mut result = None;
     let mut retry_count = 0u32;
     let max_retries = if is_initial_frame {
@@ -3048,17 +2994,7 @@ async fn decode_segment_frames_with_retry(
             tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
         }
 
-        result = decoders
-            .get_frames_for_export(
-                segment_time as f32,
-                needs_camera,
-                needs_display,
-                offsets,
-                is_initial_frame,
-                end,
-            )
-            .await
-            .map_err(|error| RenderingError::export_decode(current_frame_number, error))?;
+        result = request(segment_time as f32, fetch).await.map_err(failed)?;
 
         if result.is_none() {
             retry_count += 1;
@@ -3075,16 +3011,38 @@ async fn decode_segment_frames_with_retry(
     }
 
     if result.is_none() && is_initial_frame {
-        return recover_initial_frames_with_backtrack(
-            decoders,
-            segment_time..end,
-            needs_camera,
-            needs_display,
-            offsets,
-            current_frame_number,
-            fps,
-        )
-        .await;
+        let recovery = match fetch {
+            OfflineFetch::Export { end, .. } => OfflineFetch::Export {
+                initial: false,
+                end,
+            },
+            OfflineFetch::ExactPreview { end, .. } => OfflineFetch::ExactPreview {
+                initial: false,
+                end,
+            },
+        };
+        for recovery_time in initial_decode_recovery_times(segment_time as f32, fps) {
+            if request(recovery_time, recovery)
+                .await
+                .map_err(failed)?
+                .is_none()
+            {
+                continue;
+            }
+            if let Some(frame) = request(segment_time as f32, recovery)
+                .await
+                .map_err(failed)?
+            {
+                tracing::warn!(
+                    frame_number = current_frame_number,
+                    segment_time,
+                    recovery_time,
+                    backtrack_ms = ((segment_time as f32 - recovery_time) * 1000.0).round(),
+                    "Recovered initial frame by backtracking decode"
+                );
+                return Ok(Some(frame));
+            }
+        }
     }
 
     Ok(result)
@@ -8093,6 +8051,70 @@ mod next_index_tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn exact_frames_retry_unmarked_drops_and_only_return_the_requested_sample() {
+        for camera in [false, true] {
+            for misses in [1, DECODE_MAX_RETRIES_INITIAL] {
+                let (sender, receiver) = std::sync::mpsc::channel::<decoder::VideoDecoderMessage>();
+                let reader = AsyncVideoDecoderHandle::for_test(sender, 16, 16).with_test_fps(FPS);
+                let mut decoders = decoder(&[]);
+                if camera {
+                    decoders.camera = Some(reader);
+                } else {
+                    decoders.screen = reader;
+                }
+                let worker = tokio::spawn(async move {
+                    let mut requests = Vec::new();
+                    loop {
+                        match receiver.try_recv() {
+                            Ok(decoder::VideoDecoderMessage::GetFrame(time, _, reply)) => {
+                                let index = decoder::request_frame(time, FPS);
+                                requests.push(index);
+                                if requests.len() > misses as usize {
+                                    let _ = reply.send(
+                                        DecodedFrame::new(vec![index as u8; 16 * 16 * 4], 16, 16)
+                                            .with_presentation_secs(f64::from(time)),
+                                    );
+                                }
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                tokio::time::sleep(Duration::from_millis(10)).await;
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => return requests,
+                        }
+                    }
+                });
+                let frames = decode_segment_frames_with_retry(
+                    &decoders,
+                    0.5,
+                    camera,
+                    true,
+                    ClipOffsets::default(),
+                    30,
+                    OfflineFetch::ExactPreview {
+                        initial: true,
+                        end: 1.0,
+                    },
+                    FPS,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                drop(decoders);
+                let requests = worker.await.unwrap();
+                if misses == 1 {
+                    assert_eq!(requests, [30, 30]);
+                } else {
+                    assert_eq!(requests, [30, 30, 30, 30, 30, 29, 30]);
+                }
+                assert_eq!(shown(&frames), 30);
+                if camera {
+                    assert_eq!(frames.camera_frame.unwrap().data()[0], 30);
+                }
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn an_undecodable_frame_fails_the_export() {
         let (sender, receiver) = std::sync::mpsc::channel::<decoder::VideoDecoderMessage>();
         tokio::spawn(async move {
@@ -8155,7 +8177,16 @@ mod next_index_tests {
         let decoders = decoder(&[]);
         let offsets = cap_project::ClipOffsets::default();
         let frames = decoders
-            .get_frames_for_export(OFF_GRID, false, true, offsets, false, f64::INFINITY)
+            .get_offline_frames(
+                OFF_GRID,
+                false,
+                true,
+                offsets,
+                OfflineFetch::Export {
+                    initial: false,
+                    end: f64::INFINITY,
+                },
+            )
             .await
             .unwrap()
             .unwrap();
@@ -8165,13 +8196,15 @@ mod next_index_tests {
             "sample 11 is captured at 10.75, before 10.98"
         );
         let frames = decoders
-            .get_frames_for_export(
+            .get_offline_frames(
                 10.0 / FPS as f32,
                 false,
                 true,
                 offsets,
-                false,
-                f64::INFINITY,
+                OfflineFetch::Export {
+                    initial: false,
+                    end: f64::INFINITY,
+                },
             )
             .await
             .unwrap()
@@ -8183,13 +8216,15 @@ mod next_index_tests {
     async fn a_sample_captured_after_the_request_is_not_shown() {
         let decoders = decoder(&[]);
         let frames = decoders
-            .get_frames_for_export(
+            .get_offline_frames(
                 10.6 / FPS as f32,
                 false,
                 true,
                 Default::default(),
-                false,
-                f64::INFINITY,
+                OfflineFetch::Export {
+                    initial: false,
+                    end: f64::INFINITY,
+                },
             )
             .await
             .unwrap()
@@ -14220,7 +14255,16 @@ mod source_video_tests {
             200
         );
         let exported = segment
-            .get_frames_for_export(0.5, false, true, offsets, true, f64::INFINITY)
+            .get_offline_frames(
+                0.5,
+                false,
+                true,
+                offsets,
+                OfflineFetch::Export {
+                    initial: true,
+                    end: f64::INFINITY,
+                },
+            )
             .await
             .unwrap();
         assert_eq!(level(exported), 10);
@@ -14236,7 +14280,16 @@ mod source_video_tests {
             10
         );
         let exported = segment
-            .get_frames_for_export(0.5, false, true, offsets, true, f64::INFINITY)
+            .get_offline_frames(
+                0.5,
+                false,
+                true,
+                offsets,
+                OfflineFetch::Export {
+                    initial: true,
+                    end: f64::INFINITY,
+                },
+            )
             .await
             .unwrap();
         assert_eq!(level(exported), 10);

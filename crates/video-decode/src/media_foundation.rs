@@ -141,6 +141,7 @@ pub struct MFDecodedFrame {
     pub width: u32,
     pub height: u32,
     pub pts: i64,
+    pub duration_100ns: i64,
     pub plane_time: Duration,
 }
 
@@ -152,10 +153,13 @@ struct DecoderSurface {
     texture: ID3D11Texture2D,
     subresource: u32,
     pts: i64,
+    duration_100ns: i64,
 }
 
+#[derive(Clone)]
 pub struct NV12Sample {
     pub pts: i64,
+    pub duration_100ns: i64,
     pub data: NV12Data,
 }
 
@@ -648,7 +652,7 @@ pub struct MediaFoundationDecoder {
     frame_rate_num: u32,
     frame_rate_den: u32,
     readback_free: Vec<ID3D11Texture2D>,
-    readback_queue: VecDeque<(i64, ID3D11Texture2D)>,
+    readback_queue: VecDeque<(i64, i64, ID3D11Texture2D)>,
     cpu_readback_pool: CpuReadbackPool,
     // How the stream stopped, reported once the queued readbacks are drained.
     readback_end: Option<Result<(), String>>,
@@ -792,7 +796,8 @@ impl MediaFoundationDecoder {
                             None,
                         );
                     }
-                    self.readback_queue.push_back((surface.pts, staging));
+                    self.readback_queue
+                        .push_back((surface.pts, surface.duration_100ns, staging));
                 }
                 end => {
                     self.readback_free.push(staging);
@@ -801,7 +806,7 @@ impl MediaFoundationDecoder {
             }
         }
 
-        let Some((pts, staging)) = self.readback_queue.pop_front() else {
+        let Some((pts, duration_100ns, staging)) = self.readback_queue.pop_front() else {
             return self
                 .readback_end
                 .take()
@@ -810,7 +815,11 @@ impl MediaFoundationDecoder {
         };
         let data = unsafe { self.map_staging(&staging) };
         self.readback_free.push(staging);
-        Ok(Some(NV12Sample { pts, data: data? }))
+        Ok(Some(NV12Sample {
+            pts,
+            duration_100ns,
+            data: data?,
+        }))
     }
 
     unsafe fn map_staging(&mut self, staging: &ID3D11Texture2D) -> Result<NV12Data, String> {
@@ -923,11 +932,13 @@ impl MediaFoundationDecoder {
                 .map_err(|e| format!("GetSubresourceIndex failed: {e:?}"))?
         };
 
+        let duration_100ns = unsafe { sample.GetSampleDuration() }.unwrap_or_default();
         Ok(Some(DecoderSurface {
             _sample: sample,
             texture,
             subresource: subresource_index,
             pts: timestamp,
+            duration_100ns,
         }))
     }
 
@@ -971,6 +982,7 @@ impl MediaFoundationDecoder {
             width: self.width,
             height: self.height,
             pts: surface.pts,
+            duration_100ns: surface.duration_100ns,
             plane_time,
         }))
     }
@@ -994,7 +1006,7 @@ impl MediaFoundationDecoder {
         }
 
         self.readback_free
-            .extend(self.readback_queue.drain(..).map(|(_, staging)| staging));
+            .extend(self.readback_queue.drain(..).map(|(_, _, staging)| staging));
         self.readback_end = None;
         Ok(())
     }
@@ -1329,7 +1341,11 @@ mod tests {
                         surface.subresource,
                         None,
                     );
-                    expected.push((surface.pts, decoder.map_staging(&staging).unwrap().data));
+                    expected.push((
+                        surface.pts,
+                        surface.duration_100ns,
+                        decoder.map_staging(&staging).unwrap().data,
+                    ));
                 },
                 end => break end.is_err(),
             }
@@ -1340,7 +1356,9 @@ mod tests {
         let mut read = Vec::new();
         let end = loop {
             match decoder.read_nv12() {
-                Ok(Some(sample)) => read.push((sample.pts, sample.data.data)),
+                Ok(Some(sample)) => {
+                    read.push((sample.pts, sample.duration_100ns, sample.data.data))
+                }
                 end => break end.is_err(),
             }
         };
@@ -1350,7 +1368,7 @@ mod tests {
 
         let first = |decoder: &mut MediaFoundationDecoder| {
             let sample = decoder.read_nv12().unwrap().unwrap();
-            (sample.pts, sample.data.data)
+            (sample.pts, sample.duration_100ns, sample.data.data)
         };
         decoder.seek(0).unwrap();
         assert!(first(&mut decoder) == expected[0]);
