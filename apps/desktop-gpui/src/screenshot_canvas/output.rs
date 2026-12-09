@@ -462,12 +462,33 @@ fn write_edit_marked(
     Ok(path)
 }
 
+fn write_export_image(
+    bundle: &Path,
+    image: &RgbaImage,
+    format: SaveFormat,
+    path: &Path,
+) -> Result<(), String> {
+    let bytes = encode_image(image, format, &file_meta(bundle))?;
+    crate::library::check_screenshot_destination(bundle, path)
+        .map_err(|error| error.to_string())?;
+    std::fs::write(path, bytes).map_err(|error| error.to_string())
+}
+
 pub fn write_image(
     image: &RgbaImage,
     format: SaveFormat,
     path: &Path,
     meta: &ImageMeta,
 ) -> Result<(), String> {
+    let bytes = encode_image(image, format, meta)?;
+    std::fs::write(path, bytes).map_err(|error| error.to_string())
+}
+
+fn encode_image(
+    image: &RgbaImage,
+    format: SaveFormat,
+    meta: &ImageMeta,
+) -> Result<Vec<u8>, String> {
     let bytes = match format {
         SaveFormat::Png => {
             let (width, height) = image.dimensions();
@@ -488,36 +509,40 @@ pub fn write_image(
                 .map_err(|error| error.to_string())?;
             image_meta::tag_webp(bytes, meta)
         }
-        SaveFormat::Heic => return write_heic(image, path, meta),
+        SaveFormat::Heic => return encode_heic(image, meta),
         SaveFormat::Project => return Err("A project is not an image".into()),
     };
-    std::fs::write(path, bytes).map_err(|error| error.to_string())
+    Ok(bytes)
 }
 
 /// HEIC through the system's own encoder (`sips`), from a PNG.
 #[cfg(target_os = "macos")]
-fn write_heic(image: &RgbaImage, path: &Path, meta: &ImageMeta) -> Result<(), String> {
+fn encode_heic(image: &RgbaImage, meta: &ImageMeta) -> Result<Vec<u8>, String> {
     let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
     let png = dir.path().join("image.png");
+    let heic = dir.path().join("image.heic");
     write_image(image, SaveFormat::Png, &png, meta)?;
     let status = std::process::Command::new("/usr/bin/sips")
         .args(["-s", "format", "heic"])
         .arg(&png)
         .arg("--out")
-        .arg(path)
+        .arg(&heic)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
         .map_err(|error| error.to_string())?;
-    if status.success() && path.exists() {
-        Ok(())
-    } else {
-        Err("HEIC encoding failed".into())
+    if !status.success() {
+        return Err("HEIC encoding failed".into());
     }
+    let bytes = std::fs::read(heic).map_err(|error| error.to_string())?;
+    if bytes.is_empty() {
+        return Err("HEIC encoding failed".into());
+    }
+    Ok(bytes)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn write_heic(_image: &RgbaImage, _path: &Path, _meta: &ImageMeta) -> Result<(), String> {
+fn encode_heic(_image: &RgbaImage, _meta: &ImageMeta) -> Result<Vec<u8>, String> {
     Err("HEIC is only available on macOS".into())
 }
 
@@ -724,7 +749,7 @@ impl ScreenshotEditorWindow {
             .any(|annotation| annotation.annotation_type == cap_project::AnnotationType::Mask)
     }
 
-    fn output_name(&self) -> String {
+    pub(super) fn output_name(&self) -> String {
         self.bundle
             .file_stem()
             .and_then(|stem| stem.to_str())
@@ -1354,7 +1379,7 @@ impl ScreenshotEditorWindow {
             cx.spawn_in(window, async move |this, cx| {
                 let saved = cx
                     .background_executor()
-                    .spawn(async move { write_image(&image, format, &dest, &file_meta(&bundle)) })
+                    .spawn(async move { write_export_image(&bundle, &image, format, &dest) })
                     .await;
                 this.update_in(cx, |this, window, cx| match saved {
                     Ok(()) => this.toast_success(tr::screenshot_editor::toast::saved(), window, cx),
@@ -1521,7 +1546,7 @@ impl ScreenshotEditorWindow {
                         cx.background_executor()
                             .spawn(async move {
                                 let path = unique_path(&dir, &name, format.extension());
-                                write_image(&image, format, &path, &file_meta(&bundle))
+                                write_export_image(&bundle, &image, format, &path)
                                     .map(|()| Some(path))
                             })
                             .await
@@ -1966,7 +1991,7 @@ async fn save_with_panel(
         return Ok(false);
     };
     cx.background_executor()
-        .spawn(async move { write_image(&image, format, &dest, &file_meta(&bundle)) })
+        .spawn(async move { write_export_image(&bundle, &image, format, &dest) })
         .await
         .map(|()| true)
 }
@@ -4576,6 +4601,61 @@ mod tests {
         assert_eq!(all.contains(&SaveFormat::Heic), cfg!(target_os = "macos"));
         let items = save_as_menu_items();
         assert!(items[2].checked && !items[0].checked);
+    }
+
+    #[test]
+    fn edited_exports_preserve_the_capture_and_its_hdr_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("shot.cap");
+        std::fs::create_dir(&bundle).unwrap();
+        let png = bundle.join("original.png");
+        let heic = bundle.join("original.heic");
+        std::fs::write(&png, b"original").unwrap();
+        std::fs::write(&heic, b"hdr").unwrap();
+        let image = RgbaImage::from_pixel(8, 4, image::Rgba([16, 32, 64, 255]));
+        let export = |dest: &Path| write_export_image(&bundle, &image, SaveFormat::Png, dest);
+        for source in [&png, &heic] {
+            assert!(export(source).is_err());
+            let link = dir.path().join(source.file_name().unwrap());
+            std::fs::hard_link(source, &link).unwrap();
+            assert!(export(&link).is_err());
+            #[cfg(unix)]
+            {
+                std::fs::remove_file(&link).unwrap();
+                std::os::unix::fs::symlink(source, &link).unwrap();
+                assert!(export(&link).is_err());
+            }
+        }
+        let edited = dir.path().join("edited.png");
+        std::fs::write(&edited, b"prior").unwrap();
+        export(&edited).unwrap();
+        assert_eq!(image::open(&edited).unwrap().to_rgba8(), image);
+        assert_eq!(std::fs::read(&png).unwrap(), b"original");
+        assert_eq!(std::fs::read(&heic).unwrap(), b"hdr");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn edited_exports_respect_the_selected_files_access() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Shot.cap");
+        std::fs::create_dir(&bundle).unwrap();
+        let dest = dir.path().join("saved.png");
+        std::fs::write(&dest, b"prior").unwrap();
+        let inode = dest.metadata().unwrap().ino();
+        let export = || write_export_image(&bundle, &RgbaImage::new(2, 2), SaveFormat::Png, &dest);
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o444)).unwrap();
+        if std::fs::File::options().write(true).open(&dest).is_err() {
+            assert!(export().is_err());
+            assert_eq!(std::fs::read(&dest).unwrap(), b"prior");
+        }
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o600)).unwrap();
+        export().unwrap();
+        let after = dest.metadata().unwrap();
+        assert_eq!(after.ino(), inode);
+        assert_eq!(after.mode() & 0o777, 0o600);
     }
 
     #[test]

@@ -306,6 +306,7 @@ fn screenshot_row(name: &str) -> ScreenshotRow {
     ScreenshotRow {
         item: ScreenshotItem {
             path: PathBuf::from(format!("/s/{name}.cap/original.png")),
+            hdr_original: None,
             bundle: PathBuf::from(format!("/s/{name}.cap")),
             pretty_name: name.into(),
             sort_time_millis: 0.,

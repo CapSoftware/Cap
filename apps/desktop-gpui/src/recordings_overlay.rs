@@ -1019,18 +1019,16 @@ impl Overlay {
                 .await
                 .map(|_| ()),
                 MediaKind::Screenshot => match crate::screenshot_editor::resolve_bundle(&path) {
-                    Some(bundle) => {
-                        cx.update(|cx| {
+                    Some(bundle) => cx
+                        .update(|cx| {
                             crate::screenshot_output::save_bundle_to(bundle, destination, cx)
                         })
                         .await
-                        .map(|_| ())
-                    }
+                        .map(|_| ()),
                     None => {
                         cx.background_executor()
                             .spawn(async move {
-                                std::fs::copy(&path, &destination)
-                                    .map(|_| ())
+                                crate::library::copy_file_to_path(&path, &destination)
                                     .map_err(|error| error.to_string())
                             })
                             .await

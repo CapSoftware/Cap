@@ -366,8 +366,13 @@ import = "Bild importieren"
 load_more = "Mehr laden"
 open_folder = "Ordner öffnen"
 save_as = "Exportieren…"
+save_hdr_original = "HDR-Original speichern (unbearbeitet)"
 screenshot_settings = "Bildschirmfoto-Optionen"
 title = "Bildschirmfotos"
+
+[settings.screenshots.hdr]
+description = "Wenn verfügbar, speichert Cap das HDR-Original zusätzlich zur PNG-Datei. Zum Bearbeiten, Kopieren und Teilen verwendet Cap die SDR-Version."
+label = "HDR-Bildschirmfotos"
 
 [settings.quality]
 save_failed = "Ihre Aufnahmeeinstellungen konnten nicht gespeichert werden. Bitte versuchen Sie es erneut."

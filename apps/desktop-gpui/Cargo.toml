@@ -144,6 +144,7 @@ chrono = "0.4"
 # The JSON `store` file in the app-data directory (`src/store.rs`).
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
+same-file = "1.0.6"
 sanitize-filename = "0.6.0"
 tempfile = "3"
 # Moves media of clips removed from a project to the OS trash, so the user
@@ -245,7 +246,6 @@ windows = { version = "0.60", features = [
     "Win32_UI_Shell",
 ] }
 raw-window-handle = "0.6"
-same-file = "1.0.6"
 scap-cpal = { path = "../../crates/scap-cpal" }
 tray-icon = { version = "0.21.1", default-features = false }
 windows-sys = { version = "0.59", features = [

@@ -41,20 +41,31 @@ pub(crate) enum BarTip {
     Upload,
 }
 
-/// What the bottom bar's ⋯ holds: Share (macOS) and Pin, when Cap can pin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MoreAction {
     Share,
     Pin,
+    SaveHdrOriginal,
 }
 
-pub(crate) fn more_actions(cx: &gpui::App) -> Vec<MoreAction> {
+fn hdr_original(bundle: &std::path::Path) -> Option<std::path::PathBuf> {
+    let png = bundle.join("original.png");
+    if !png.is_file() {
+        return None;
+    }
+    crate::screenshot::hdr_original_path(&png)
+}
+
+fn more_actions(bundle: &std::path::Path, can_pin: bool) -> Vec<MoreAction> {
     let mut actions = Vec::new();
     if cfg!(target_os = "macos") {
         actions.push(MoreAction::Share);
     }
-    if super::output::pin_hook(cx).is_some() {
+    if can_pin {
         actions.push(MoreAction::Pin);
+    }
+    if hdr_original(bundle).is_some() {
+        actions.push(MoreAction::SaveHdrOriginal);
     }
     actions
 }
@@ -66,6 +77,7 @@ pub(crate) fn more_menu_items(actions: &[MoreAction]) -> Vec<ui::MenuItem> {
             let label = match action {
                 MoreAction::Share => tr::screenshot_canvas::bottom::share(),
                 MoreAction::Pin => tr::screenshot_canvas::bottom::pin(),
+                MoreAction::SaveHdrOriginal => tr::settings::screenshots::save_hdr_original(),
             };
             ui::MenuItem::new(label, false)
         })
@@ -138,6 +150,15 @@ impl ScreenshotEditorWindow {
         match self.canvas.more_actions.get(index) {
             Some(MoreAction::Share) => self.share_output(window, cx),
             Some(MoreAction::Pin) => self.pin_output(window, cx),
+            Some(MoreAction::SaveHdrOriginal) => {
+                if !self.project_unavailable()
+                    && let Some(original) = hdr_original(&self.bundle)
+                {
+                    crate::screenshot::save_original(original, self.output_name(), window, cx);
+                } else {
+                    self.toast_error(tr::screenshot_editor::project_lost(), window, cx);
+                }
+            }
             None => {}
         }
     }
@@ -454,7 +475,7 @@ impl ScreenshotEditorWindow {
                 ),
             );
         }
-        if !more_actions(cx).is_empty() {
+        if cfg!(target_os = "macos") || super::output::pin_hook(cx).is_some() {
             let cell = self.canvas.anchor(CanvasAnchor::More);
             buttons.push(super::anchored(
                 cell,
@@ -467,7 +488,8 @@ impl ScreenshotEditorWindow {
                     .pressed(self.canvas_menu_open(CanvasMenu::More))
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
-                        this.canvas.more_actions = more_actions(cx);
+                        this.canvas.more_actions =
+                            more_actions(&this.bundle, super::output::pin_hook(cx).is_some());
                         this.toggle_canvas_menu(CanvasMenu::More, CanvasAnchor::More, window, cx);
                     })),
             ));
@@ -628,6 +650,34 @@ impl ScreenshotEditorWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn more_only_offers_the_unedited_hdr_original_for_a_paired_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path();
+        let png = bundle.join("original.png");
+        let heic = bundle.join("original.heic");
+        std::fs::write(&png, b"standard").unwrap();
+        let standard = more_actions(bundle, true);
+        assert_eq!(standard.last(), Some(&MoreAction::Pin));
+        std::fs::write(&heic, b"").unwrap();
+        assert_eq!(more_actions(bundle, true), standard);
+        std::fs::write(&heic, b"original").unwrap();
+        let hdr = more_actions(bundle, true);
+        assert_eq!(
+            hdr.strip_suffix(&[MoreAction::SaveHdrOriginal]),
+            Some(standard.as_slice())
+        );
+        assert_eq!(
+            more_menu_items(&hdr).last(),
+            Some(&ui::MenuItem::new(
+                tr::settings::screenshots::save_hdr_original(),
+                false,
+            ))
+        );
+        std::fs::remove_file(png).unwrap();
+        assert_eq!(more_actions(bundle, true), standard);
+    }
 
     #[test]
     fn the_zoom_menu_matches_the_reference_rows() {

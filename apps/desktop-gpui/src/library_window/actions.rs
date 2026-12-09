@@ -24,6 +24,7 @@ pub enum Action {
     OpenFolder,
     Copy,
     SaveAs,
+    SaveHdrOriginal,
     Delete,
 }
 
@@ -110,10 +111,16 @@ pub fn entries(target: &Target, active: Option<&Path>) -> Vec<Entry<Action>> {
                 Entry::new(tr::settings::recordings::delete(), Action::Delete).danger()
             });
         }
-        Target::Screenshot(_) => {
+        Target::Screenshot(shot) => {
             entries.push(Entry::new(tr::settings::recordings::edit(), Action::Edit));
             entries.push(Entry::new(tr::settings::screenshots::copy(), Action::Copy));
             entries.push(Entry::new(tr::library::save_as(), Action::SaveAs));
+            if shot.hdr_original.is_some() {
+                entries.push(Entry::new(
+                    tr::settings::screenshots::save_hdr_original(),
+                    Action::SaveHdrOriginal,
+                ));
+            }
             entries.push(Entry::new(
                 tr::settings::screenshots::open_folder(),
                 Action::OpenFolder,
@@ -143,6 +150,11 @@ impl LibraryWindow {
             (Action::Copy, Target::Screenshot(shot)) => copy_screenshot(shot.bundle, cx),
             (Action::SaveAs, Target::Screenshot(shot)) => {
                 save_screenshot(shot.bundle, shot.pretty_name, window, cx)
+            }
+            (Action::SaveHdrOriginal, Target::Screenshot(shot)) => {
+                if let Some(original) = shot.hdr_original {
+                    crate::screenshot::save_original(original, shot.pretty_name, window, cx);
+                }
             }
             (Action::Delete, Target::Recording { item, in_progress }) => {
                 if !in_progress {
@@ -379,7 +391,8 @@ mod tests {
             Some(Action::Delete),
         ]);
         assert_eq!(actions(&entries(&audio, None)), expected);
-        let shot = Target::Screenshot(ScreenshotItem {
+        let mut shot = Target::Screenshot(ScreenshotItem {
+            hdr_original: None,
             path: "/s/a.cap/original.png".into(),
             bundle: "/s/a.cap".into(),
             pretty_name: "Shot".into(),
@@ -393,6 +406,20 @@ mod tests {
                 Some(Action::Edit),
                 Some(Action::Copy),
                 Some(Action::SaveAs),
+                Some(Action::OpenFolder),
+                Some(Action::Delete),
+            ]
+        );
+        if let Target::Screenshot(item) = &mut shot {
+            item.hdr_original = Some(item.path.with_extension("heic"));
+        }
+        assert_eq!(
+            actions(&entries(&shot, None)),
+            [
+                Some(Action::Edit),
+                Some(Action::Copy),
+                Some(Action::SaveAs),
+                Some(Action::SaveHdrOriginal),
                 Some(Action::OpenFolder),
                 Some(Action::Delete),
             ]

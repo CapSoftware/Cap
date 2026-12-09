@@ -135,12 +135,7 @@ pub(crate) fn bundle_image_path(bundle: &Path) -> Option<PathBuf> {
     if original.exists() {
         return Some(original);
     }
-    std::fs::read_dir(bundle).ok().and_then(|dir| {
-        dir.flatten().map(|entry| entry.path()).find(|path| {
-            path.extension().and_then(|ext| ext.to_str()) == Some("png")
-                && !crate::screenshot_canvas::output::is_canvas_file(path)
-        })
-    })
+    crate::library::legacy_screenshot_png(bundle)
 }
 
 /// Read `original.png` (or the first PNG in the bundle), the recording meta

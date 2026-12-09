@@ -366,8 +366,13 @@ import = "导入图片"
 load_more = "加载更多"
 open_folder = "打开文件夹"
 save_as = "导出…"
+save_hdr_original = "保存 HDR 原图（未经编辑）"
 screenshot_settings = "截图设置"
 title = "截图"
+
+[settings.screenshots.hdr]
+description = "支持 HDR 时，在保存 PNG 的同时保留 HDR 原图。Cap 使用 SDR 版本进行编辑、复制和分享。"
+label = "HDR 截图"
 
 [settings.quality]
 save_failed = "无法保存你的录制设置，请重试。"

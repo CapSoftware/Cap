@@ -2890,7 +2890,7 @@ impl SettingsWindow {
             .as_ref()
             .is_none_or(|items| items.is_empty());
 
-        let children = if empty_library {
+        let mut children = if empty_library {
             vec![
                 self.empty_library_message(
                     Page::Screenshots.icon(),
@@ -2905,6 +2905,27 @@ impl SettingsWindow {
                 self.render_screenshots_list(cx).into_any_element(),
             ]
         };
+
+        if crate::screenshot::hdr_capture_supported() {
+            let label = tr::settings::screenshots::hdr::label();
+            let row = self.setting_row(
+                label,
+                Some(tr::settings::screenshots::hdr::description()),
+                self.toggle(
+                    "capture-hdr-screenshots",
+                    label,
+                    self.settings.capture_hdr_screenshots,
+                    cx,
+                    |this, cx| {
+                        let enabled = !this.settings.capture_hdr_screenshots;
+                        this.settings.capture_hdr_screenshots = enabled;
+                        this.write_bool(store::CAPTURE_HDR_SCREENSHOTS_KEY, enabled, cx);
+                    },
+                )
+                .into_any_element(),
+            );
+            children.insert(0, self.rows(vec![row]).into_any_element());
+        }
 
         vec![
             self.section(
@@ -3120,6 +3141,19 @@ impl SettingsWindow {
                     }
                 },
             ))
+            .when_some(item.hdr_original.clone(), |actions, hdr| {
+                let name = item.pretty_name.clone();
+                actions.child(self.row_button(
+                    "screenshot-save-hdr",
+                    "icons/hdr.svg",
+                    tr::settings::screenshots::save_hdr_original(),
+                    false,
+                    cx,
+                    move |_, window, cx| {
+                        crate::screenshot::save_original(hdr.clone(), name.clone(), window, cx);
+                    },
+                ))
+            })
             .child(self.row_button(
                 "screenshot-folder",
                 "icons/folder.svg",
@@ -6177,6 +6211,7 @@ mod tests {
     fn a_screenshot_row_keeps_its_image_only_for_the_same_thumbnail() {
         let shot = |thumbnail: &str, version: u128| ScreenshotItem {
             path: PathBuf::from("/s/a.cap/original.png"),
+            hdr_original: None,
             bundle: PathBuf::from("/s/a.cap"),
             pretty_name: "a".into(),
             sort_time_millis: 0.,

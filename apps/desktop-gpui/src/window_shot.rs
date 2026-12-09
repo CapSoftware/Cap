@@ -613,6 +613,15 @@ pub async fn capture(
     let shot = cap_recording::screenshot::capture_window_screenshot(target, settings.shadow)
         .await
         .context("capturing the window")?;
+    compose_captured(id, shot, settings, wallpaper).await
+}
+
+pub(crate) async fn compose_captured(
+    id: scap_targets::WindowId,
+    shot: cap_recording::screenshot::WindowScreenshot,
+    settings: Settings,
+    wallpaper: crate::capture_wallpaper::Source,
+) -> anyhow::Result<(DynamicImage, Option<Sidecar>)> {
     if settings.leaves_capture_as_is(shot.has_system_shadow) {
         return Ok((shot.image, None));
     }

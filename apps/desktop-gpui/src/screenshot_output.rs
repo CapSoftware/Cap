@@ -737,6 +737,10 @@ pub fn write_to(
     let path = with_extension(path, settings.file_format);
     let (image, meta) = finish_with_meta(image, settings, info, bundle);
     let bytes = encode_file(&image, settings, &meta)?;
+    if let Some(bundle) = bundle {
+        crate::library::check_screenshot_destination(bundle, &path)
+            .map_err(|error| format!("Could not write {}: {error}", path.display()))?;
+    }
     replace_file(&path, &bytes)
         .map(|()| path.clone())
         .map_err(|error| format!("Could not write {}: {error}", path.display()))
@@ -1592,6 +1596,42 @@ mod tests {
             output_meta(&srgb, &info(), None).colour,
             image_meta::Colour::Srgb
         );
+    }
+
+    #[test]
+    fn edited_exports_cannot_replace_either_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Shot.cap");
+        std::fs::create_dir(&bundle).unwrap();
+        let png = bundle.join("original.png");
+        let heic = bundle.join("original.heic");
+        std::fs::write(&png, b"original SDR").unwrap();
+        std::fs::write(&heic, b"original HDR").unwrap();
+        let alias = dir.path().join("alias.png");
+        std::fs::hard_link(&heic, &alias).unwrap();
+        let export = |path| {
+            write_to(
+                path,
+                RgbaImage::new(4, 8),
+                &OutputSettings::default(),
+                &info(),
+                Some(&bundle),
+            )
+        };
+
+        assert!(export(bundle.join("original")).is_err());
+        assert!(export(alias.clone()).is_err());
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.png");
+            std::os::unix::fs::symlink(&heic, &link).unwrap();
+            assert!(export(link).is_err());
+        }
+        let saved = export(dir.path().join("edited.png")).unwrap();
+        assert_eq!(image::image_dimensions(saved).unwrap(), (4, 8));
+        assert_eq!(std::fs::read(png).unwrap(), b"original SDR");
+        assert_eq!(std::fs::read(heic).unwrap(), b"original HDR");
+        assert_eq!(std::fs::read(alias).unwrap(), b"original HDR");
     }
 
     #[test]

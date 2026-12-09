@@ -607,38 +607,51 @@ impl gpui::RenderOnce for ModeHoverCard {
                     .text_color(theme.gray_4)
                     .child(description),
             )
-            .when_some((mode != Mode::Screenshot).then_some(mode), |this, mode| {
-                this.child(
-                    div()
-                        .id("mode-quality-settings")
-                        .group("mode-quality-settings")
-                        .tab_index(0)
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .mx(px(-4.))
-                        .px(px(8.))
-                        .py(px(4.))
-                        .rounded(px(6.))
-                        .text_size(px(11.))
-                        .text_color(theme.gray_4)
-                        .hover(|style| style.bg(theme.gray_11).text_color(theme.gray_1))
-                        .child(
-                            svg()
-                                .path("icons/settings.svg")
-                                .size(px(12.))
-                                .text_color(theme.gray_4)
-                                .group_hover("mode-quality-settings", |style| {
-                                    style.text_color(theme.gray_1)
-                                }),
-                        )
-                        .child(tr::main::mode::hover::quality_settings())
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            cx.defer(move |cx| app_windows::open_quality_settings(mode, cx));
-                        }),
-                )
-            })
+            .when(
+                mode != Mode::Screenshot || crate::screenshot::hdr_capture_supported(),
+                |this| {
+                    this.child(
+                        div()
+                            .id("mode-quality-settings")
+                            .group("mode-quality-settings")
+                            .tab_index(0)
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .mx(px(-4.))
+                            .px(px(8.))
+                            .py(px(4.))
+                            .rounded(px(6.))
+                            .text_size(px(11.))
+                            .text_color(theme.gray_4)
+                            .hover(|style| style.bg(theme.gray_11).text_color(theme.gray_1))
+                            .child(
+                                svg()
+                                    .path("icons/settings.svg")
+                                    .size(px(12.))
+                                    .text_color(theme.gray_4)
+                                    .group_hover("mode-quality-settings", |style| {
+                                        style.text_color(theme.gray_1)
+                                    }),
+                            )
+                            .child(if mode == Mode::Screenshot {
+                                tr::settings::screenshots::hdr::label()
+                            } else {
+                                tr::main::mode::hover::quality_settings()
+                            })
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                cx.defer(move |cx| {
+                                    if mode == Mode::Screenshot {
+                                        app_windows::open_settings(Page::Screenshots, cx);
+                                    } else {
+                                        app_windows::open_quality_settings(mode, cx);
+                                    }
+                                });
+                            }),
+                    )
+                },
+            )
     }
 }
 
@@ -6999,6 +7012,17 @@ impl MainWindow {
                     }
                 }),
             ))
+            .when_some(item.hdr_original.clone(), |actions, hdr| {
+                let name = item.pretty_name.clone();
+                actions.child(self.library_action(
+                    "lib-ss-save-hdr",
+                    "icons/hdr.svg",
+                    tr::settings::screenshots::save_hdr_original(),
+                    cx.listener(move |_, _, window, cx| {
+                        crate::screenshot::save_original(hdr.clone(), name.clone(), window, cx);
+                    }),
+                ))
+            })
             .child(self.library_action(
                 "lib-ss-open",
                 "icons/folder.svg",

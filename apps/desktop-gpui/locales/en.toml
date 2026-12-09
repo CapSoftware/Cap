@@ -368,8 +368,13 @@ import = "Import image"
 load_more = "Load more"
 open_folder = "Open folder"
 save_as = "Export…"
+save_hdr_original = "Save HDR original (unedited)"
 screenshot_settings = "Screenshot settings"
 title = "Screenshots"
+
+[settings.screenshots.hdr]
+description = "Keep the HDR original alongside the PNG when available. Cap uses the SDR version for editing, copying and sharing."
+label = "HDR screenshots"
 
 [settings.quality]
 save_failed = "Couldn't save your recording settings. Please try again."

@@ -10,15 +10,67 @@
 //! background is transparent white with no shadow (`recording.rs:2963-2985`).
 //! Known deviation from that command: no native notification.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow};
 use cap_recording::sources::screen_capture::ScreenCaptureTarget;
-use gpui::App;
+use gpui::{App, Context, Window};
 
 use crate::app_windows;
 use crate::capture_overlay::{CaptureOptions, FrozenCrop};
+use capture::Screenshot;
+pub use hdr::{hdr_capture_supported, hdr_original_path};
+
+mod capture;
+mod hdr;
+
+pub fn save_original<V: 'static>(
+    src: PathBuf,
+    name: String,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) {
+    cx.spawn_in(window, async move |this, cx| {
+        let extension = src
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("png");
+        let Some(dest) = crate::platform::save_file_panel_async(
+            &crate::editor_export::export_file_name(&name, extension),
+            &[extension],
+            cx,
+        )
+        .await
+        else {
+            return;
+        };
+        if this.update_in(cx, |_, _, _| ()).is_err() {
+            return;
+        }
+        let saved = cx
+            .background_executor()
+            .spawn(async move { save_original_to_path(&src, &dest) })
+            .await;
+        if let Err(error) = saved {
+            tracing::error!("saving screenshot failed: {error}");
+            crate::platform::alert_dialog(crate::i18n::tr::common::save(), &error.to_string());
+        }
+    })
+    .detach();
+}
+
+fn save_original_to_path(src: &Path, dest: &Path) -> std::io::Result<()> {
+    let bundle = src.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    if !src.symlink_metadata()?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    if src == dest || (dest.try_exists()? && crate::automation::is_same_file(src, dest)?) {
+        return Ok(());
+    }
+    crate::library::check_screenshot_destination(bundle, dest)?;
+    crate::library::copy_file_to_path(src, dest)
+}
 
 pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
     take_screenshot_with(target, CaptureOptions::default(), cx);
@@ -341,7 +393,14 @@ pub(crate) fn save_captured(
             crate::screenshot_output::ScreenshotSound::Shutter,
         );
         let capture_info = crate::screenshot_output::capture_info(&target);
-        write_bundle(&target, image, capture_info, None).await
+        write_bundle(
+            &crate::library::screenshots_dir(),
+            &target,
+            Screenshot::Standard(image),
+            capture_info,
+            None,
+        )
+        .await
     });
     deliver(
         task,
@@ -507,14 +566,39 @@ fn without_controls(target: &ScreenCaptureTarget) -> Option<image::DynamicImage>
     image::RgbImage::from_raw(width, height, rgb).map(image::DynamicImage::ImageRgb8)
 }
 
+type CaptureCursor = (
+    crate::capture_overlay::cursor::CursorShot,
+    ((f64, f64), f64),
+);
+
 async fn capture_and_write(
     target: ScreenCaptureTarget,
     frozen: Option<FrozenCrop>,
-    cursor: Option<(crate::capture_overlay::cursor::CursorShot, ((f64, f64), f64))>,
+    cursor: Option<CaptureCursor>,
     wayland_cursor: bool,
     window_shot: Option<WindowShotPlan>,
     notch: Option<crate::notch_crop::Band>,
 ) -> anyhow::Result<PathBuf> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if capture::can_capture_hdr(
+        &target,
+        frozen.is_some(),
+        crate::overlay_backdrop::controls_window().is_some(),
+    ) && hdr_capture_supported()
+        && crate::store::GeneralSettings::load().capture_hdr_screenshots
+        && let Some(pair) = capture::capture_hdr(&target).await
+    {
+        let (image, bare_window) = pair.prepare(&target, window_shot, cursor, notch).await?;
+        return write_bundle(
+            &crate::library::screenshots_dir(),
+            &target,
+            image,
+            crate::screenshot_output::capture_info(&target),
+            bare_window,
+        )
+        .await;
+    }
+
     let (image, bare_window) = match (window_shot, frozen) {
         // The desktop clicked in the window picker: the wallpaper and icons,
         // placed with the window screenshot's padding, shadow and background.
@@ -530,17 +614,7 @@ async fn capture_and_write(
                     .await
                     .context("capturing the desktop")?,
             };
-            let display = target.display().map(|display| display.id());
-            let composed = tokio::task::spawn_blocking(move || {
-                crate::window_shot::compose_desktop(
-                    desktop,
-                    display.as_ref(),
-                    plan.settings,
-                    &plan.wallpaper,
-                )
-            })
-            .await
-            .context("the desktop placement task died")?;
+            let composed = place_desktop(desktop, &target, plan).await?;
             (composed, None)
         }
         // A window screenshot grabs the window alone, for its background and
@@ -576,6 +650,40 @@ async fn capture_and_write(
             )
         }
     };
+    let image = finish_capture(image, cursor, notch);
+    write_bundle(
+        &crate::library::screenshots_dir(),
+        &target,
+        Screenshot::Standard(image),
+        crate::screenshot_output::capture_info(&target),
+        bare_window,
+    )
+    .await
+}
+
+async fn place_desktop(
+    desktop: image::DynamicImage,
+    target: &ScreenCaptureTarget,
+    plan: WindowShotPlan,
+) -> anyhow::Result<image::DynamicImage> {
+    let display = target.display().map(|display| display.id());
+    tokio::task::spawn_blocking(move || {
+        crate::window_shot::compose_desktop(
+            desktop,
+            display.as_ref(),
+            plan.settings,
+            &plan.wallpaper,
+        )
+    })
+    .await
+    .context("the desktop placement task died")
+}
+
+fn finish_capture(
+    image: image::DynamicImage,
+    cursor: Option<CaptureCursor>,
+    notch: Option<crate::notch_crop::Band>,
+) -> image::DynamicImage {
     // Read before the pointer is drawn in, so a pointer over the strip
     // does not keep it.
     let notch_rows = crate::notch_crop::rows_to_crop(&image, notch);
@@ -586,10 +694,7 @@ async fn capture_and_write(
         }
         _ => image,
     };
-    let image = crate::notch_crop::crop(image, notch_rows);
-
-    let capture_info = crate::screenshot_output::capture_info(&target);
-    write_bundle(&target, image, capture_info, bare_window).await
+    crate::notch_crop::crop(image, notch_rows)
 }
 
 /// The new capture's name in the UI language. Only new captures take it:
@@ -615,13 +720,14 @@ fn capture_name(
 }
 
 async fn write_bundle(
+    base: &std::path::Path,
     target: &ScreenCaptureTarget,
-    image: image::DynamicImage,
+    image: Screenshot,
     capture_info: crate::screenshot_output::CaptureInfo,
     bare_window: Option<crate::window_shot::Sidecar>,
 ) -> anyhow::Result<PathBuf> {
-    let base = crate::library::screenshots_dir();
-    std::fs::create_dir_all(&base)
+    let (dimensions, capture_info) = image.dimensions_and_info(capture_info)?;
+    std::fs::create_dir_all(base)
         .with_context(|| format!("creating screenshots dir {}", base.display()))?;
 
     // The same naming chain `create_project_dir` uses for recordings: default
@@ -630,7 +736,7 @@ async fn write_bundle(
     let target_name = target.title().unwrap_or_else(|| "Unknown".into());
     let pretty_name = capture_name(&target_name, target, chrono::Local::now().naive_local());
     let filename = crate::recording::project_bundle_filename(&pretty_name);
-    let bundle = crate::screenshot_output::claim_new_dir(&base, &filename)
+    let bundle = crate::screenshot_output::claim_new_dir(base, &filename)
         .map_err(|e| anyhow!("creating screenshot bundle: {e}"))?;
 
     let meta = cap_project::RecordingMeta {
@@ -666,19 +772,18 @@ async fn write_bundle(
     config.background.shadow = 0.0;
     // The Settings preset wins; the editor's Default Preset fills in when
     // Settings has none. ⇧ at capture skips both.
-    if crate::screenshot_output::prepare_capture(
-        &bundle,
-        &capture_info,
-        &mut config,
-        (image.width(), image.height()),
-    ) {
-        crate::screenshot_canvas::background::apply_default_preset(&mut config, (image.width(), image.height()));
+    if crate::screenshot_output::prepare_capture(&bundle, &capture_info, &mut config, dimensions) {
+        crate::screenshot_canvas::background::apply_default_preset(&mut config, dimensions);
     }
     config
         .write(&bundle)
         .map_err(|e| anyhow!("saving screenshot project config: {e}"))?;
 
-    let meta = crate::screenshot_output::capture_meta(&capture_info);
+    let meta = if capture_info.srgb {
+        crate::screenshot_output::pixel_meta(None, &capture_info)
+    } else {
+        crate::screenshot_output::capture_meta(&capture_info)
+    };
     write_image_and_sidecar(&bundle, image, bare_window, meta).await
 }
 
@@ -688,7 +793,7 @@ async fn write_bundle(
 /// the wait is the slower of the two writes, not both.
 async fn write_image_and_sidecar(
     bundle: &std::path::Path,
-    image: image::DynamicImage,
+    image: Screenshot,
     bare_window: Option<crate::window_shot::Sidecar>,
     meta: cap_gpui_kernels::image_meta::ImageMeta,
 ) -> anyhow::Result<PathBuf> {
@@ -697,7 +802,20 @@ async fn write_image_and_sidecar(
         tokio::task::spawn_blocking(move || crate::window_shot::write_sidecar(&bundle, sidecar))
     });
     let png = bundle.join("original.png");
-    write_png(png.clone(), image, meta).await?;
+    match image {
+        Screenshot::Standard(image) => write_png(png.clone(), image, meta).await?,
+        #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+        Screenshot::Encoded(pair) => {
+            let path = png.clone();
+            tokio::task::spawn_blocking(move || {
+                let standard = cap_gpui_kernels::image_meta::tag_png(pair.png, &meta);
+                hdr::write_encoded(&path, &standard, pair.heic.as_deref())
+            })
+            .await
+            .context("the HDR screenshot write task died")?
+            .context("saving the screenshot")?;
+        }
+    }
     if let Some(sidecar) = sidecar {
         match sidecar.await {
             Ok(Some(wallpaper)) => {
@@ -756,6 +874,58 @@ async fn write_png(
 mod write_tests {
     use super::*;
 
+    #[test]
+    fn hdr_export_preserves_both_originals_and_their_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("original.png");
+        let heic = dir.path().join("original.heic");
+        let alias = dir.path().join("alias.heic");
+        let export = dir.path().join("export.heic");
+        std::fs::write(&png, b"standard").unwrap();
+        std::fs::write(&heic, b"hdr").unwrap();
+        std::fs::hard_link(&png, &alias).unwrap();
+        assert!(save_original_to_path(&heic, &png).is_err());
+        assert!(save_original_to_path(&heic, &alias).is_err());
+        save_original_to_path(&heic, &heic).unwrap();
+        save_original_to_path(&heic, &export).unwrap();
+        assert_eq!(std::fs::read(&png).unwrap(), b"standard");
+        assert_eq!(std::fs::read(&alias).unwrap(), b"standard");
+        assert_eq!(std::fs::read(&heic).unwrap(), b"hdr");
+        assert_eq!(std::fs::read(&export).unwrap(), b"hdr");
+    }
+
+    #[tokio::test]
+    async fn hdr_preview_preserves_scale_and_srgb_with_the_original_beside_it() {
+        use cap_gpui_kernels::image_meta::{Colour, POINT_DPI, read_png};
+
+        let dir = tempfile::tempdir().unwrap();
+        let pixels = [11, 22, 33, 255, 44, 55, 66, 255];
+        let image = Screenshot::Encoded(capture::Encoded {
+            png: cap_gpui_kernels::codec::encode_png_rgba(&pixels, 2, 1).unwrap(),
+            heic: Some(b"hdr".to_vec()),
+        });
+        let (size, info) = image
+            .dimensions_and_info(crate::screenshot_output::CaptureInfo {
+                scale: Some(2.0),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(size, (2, 1));
+        assert!(info.srgb);
+        let meta = crate::screenshot_output::pixel_meta(None, &info);
+        let png = write_image_and_sidecar(dir.path(), image, None, meta)
+            .await
+            .unwrap();
+        assert_eq!(image::open(&png).unwrap().into_rgba8().as_raw(), &pixels);
+        let written = read_png(&std::fs::read(&png).unwrap());
+        assert_eq!(written.colour, Colour::Srgb);
+        assert!((written.dpi.unwrap() - POINT_DPI * 2.).abs() < 0.1);
+        assert_eq!(
+            std::fs::read(hdr_original_path(&png).unwrap()).unwrap(),
+            b"hdr"
+        );
+    }
+
     /// A window capture's bundle is handed on only when the screenshot, the
     /// bare window and its placement are all whole on disk, with no part
     /// files left: the editor opening it next always finds the window.
@@ -779,9 +949,14 @@ mod write_tests {
             meta: placement.clone(),
             wallpaper: None,
         };
-        let png = write_image_and_sidecar(dir.path(), shot, Some(sidecar), Default::default())
-            .await
-            .unwrap();
+        let png = write_image_and_sidecar(
+            dir.path(),
+            Screenshot::Standard(shot),
+            Some(sidecar),
+            Default::default(),
+        )
+        .await
+        .unwrap();
 
         assert_eq!(image::image_dimensions(&png).unwrap(), (640, 400));
         let bare = dir.path().join(crate::window_shot::SIDECAR_IMAGE);
@@ -919,5 +1094,76 @@ mod failure_message_tests {
         assert!(!portal_cancelled(
             &denied.context("screenshot").unwrap_err()
         ));
+    }
+}
+
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+#[tokio::test]
+#[ignore = "requires screen capture permission and CAP_HDR_TEST_WINDOW_ID on macOS 26+"]
+async fn hdr_window_capture_round_trips_through_the_library_and_editor() {
+    assert!(hdr_capture_supported());
+    let id = std::env::var("CAP_HDR_TEST_WINDOW_ID")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let target = ScreenCaptureTarget::Window { id };
+    let base = tempfile::tempdir().unwrap();
+    for request_hdr in [false, true] {
+        let image = if request_hdr {
+            Screenshot::Encoded(capture::capture_hdr(&target).await.unwrap())
+        } else {
+            Screenshot::Standard(capture_screen(target.clone()).await.unwrap())
+        };
+        let png = write_bundle(
+            base.path(),
+            &target,
+            image,
+            crate::screenshot_output::capture_info(&target),
+            None,
+        )
+        .await
+        .unwrap();
+        let item = crate::library::list_screenshots_in(base.path())
+            .into_iter()
+            .find(|item| item.path == png)
+            .unwrap();
+        assert_eq!(item.hdr_original.is_some(), request_hdr);
+        let source = crate::screenshot_editor::load_source(&item.bundle).unwrap();
+        assert_eq!(
+            image::image_dimensions(&png).unwrap(),
+            (source.width, source.height)
+        );
+        if let Some(original) = item.hdr_original {
+            let export = base.path().join("export.heic");
+            save_original_to_path(&original, &export).unwrap();
+            assert_eq!(
+                std::fs::read(original).unwrap(),
+                std::fs::read(&export).unwrap()
+            );
+            let info = std::process::Command::new("/usr/bin/sips")
+                .args([
+                    "-g",
+                    "bitsPerSample",
+                    "-g",
+                    "profile",
+                    "-g",
+                    "pixelWidth",
+                    "-g",
+                    "pixelHeight",
+                ])
+                .arg(export)
+                .output()
+                .unwrap();
+            let properties = String::from_utf8(info.stdout).unwrap();
+            assert!(info.status.success());
+            for expected in [
+                "bitsPerSample: 10".to_string(),
+                "2100 PQ".to_string(),
+                format!("pixelWidth: {}", source.width),
+                format!("pixelHeight: {}", source.height),
+            ] {
+                assert!(properties.contains(&expected), "{properties}");
+            }
+        }
     }
 }

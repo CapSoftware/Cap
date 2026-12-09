@@ -13,6 +13,16 @@ fn main() {
             .compile("cap_exception_guard");
         println!("cargo:rustc-link-lib=framework=Foundation");
         build_live_text();
+        if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64") {
+            println!("cargo:rerun-if-changed=native/hdr_screenshot.m");
+            cc::Build::new()
+                .file("native/hdr_screenshot.m")
+                .flag("-fobjc-arc")
+                .compile("cap_hdr_screenshot");
+            for framework in ["ScreenCaptureKit", "ImageIO", "CoreImage", "CoreGraphics"] {
+                println!("cargo:rustc-link-lib=framework={framework}");
+            }
+        }
     }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
