@@ -1308,13 +1308,39 @@ async fn capture_wayland_layout_display(
 #[cfg(target_os = "linux")]
 pub async fn capture_wayland_displays() -> anyhow::Result<Vec<(scap_targets::DisplayId, RgbImage)>>
 {
+    cut_wayland_displays(take_wayland_desktop_screenshot()).await
+}
+
+/// KWin only, never the portal: a display thumbnail must not cost a portal
+/// question, flash or file. A refusal or stall here turns KWin off for
+/// screenshots too, as one there does.
+#[cfg(target_os = "linux")]
+pub async fn capture_kwin_displays() -> anyhow::Result<Vec<(scap_targets::DisplayId, RgbImage)>> {
+    anyhow::ensure!(kwin_screenshots_wanted(), "KWin screenshots are not in use");
+    cut_wayland_displays(async {
+        let shot = tokio::time::timeout(KWIN_SCREENSHOT_TIMEOUT, kwin_workspace_screenshot())
+            .await
+            .map_err(|_| anyhow!("KWin did not answer a screenshot"))
+            .and_then(|shot| shot);
+        if shot.is_err() {
+            KWIN_REFUSED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        shot
+    })
+    .await
+}
+
+#[cfg(target_os = "linux")]
+async fn cut_wayland_displays(
+    screenshot: impl std::future::Future<Output = anyhow::Result<RgbImage>>,
+) -> anyhow::Result<Vec<(scap_targets::DisplayId, RgbImage)>> {
     let displays = scap_targets::Display::list();
     anyhow::ensure!(!displays.is_empty(), "No Wayland displays to capture");
     let outputs = displays
         .iter()
         .map(wayland_output_layout)
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let image = take_wayland_desktop_screenshot().await?;
+    let image = screenshot.await?;
     let crops = (0..outputs.len())
         .map(|selected| {
             wayland_layout_crop(&outputs, selected, image.width(), image.height(), None)
@@ -1575,8 +1601,7 @@ fn wayland_layout_crop(
 /// `CAP_KWIN_SCREENSHOTS=off` keeps Cap on the portal.
 #[cfg(target_os = "linux")]
 async fn take_wayland_desktop_screenshot() -> anyhow::Result<RgbImage> {
-    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-    static KWIN_REFUSED: AtomicBool = AtomicBool::new(false);
+    use std::sync::atomic::{AtomicU8, Ordering};
     static LAST_PATH: AtomicU8 = AtomicU8::new(0);
     let log_path = |path: u8, name: &str| {
         if LAST_PATH.swap(path, Ordering::Relaxed) != path {
@@ -1584,10 +1609,7 @@ async fn take_wayland_desktop_screenshot() -> anyhow::Result<RgbImage> {
         }
     };
 
-    if is_kde_session()
-        && !KWIN_REFUSED.load(Ordering::Relaxed)
-        && std::env::var_os("CAP_KWIN_SCREENSHOTS").is_none_or(|value| value != "off")
-    {
+    if kwin_screenshots_wanted() {
         match tokio::time::timeout(KWIN_SCREENSHOT_TIMEOUT, kwin_workspace_screenshot()).await {
             Ok(Ok(image)) => {
                 log_path(1, "KWin");
@@ -1612,6 +1634,16 @@ async fn take_wayland_desktop_screenshot() -> anyhow::Result<RgbImage> {
 /// gives its whole grab 1.5 s) time for the portal.
 #[cfg(target_os = "linux")]
 const KWIN_SCREENSHOT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+
+#[cfg(target_os = "linux")]
+static KWIN_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "linux")]
+pub fn kwin_screenshots_wanted() -> bool {
+    is_kde_session()
+        && !KWIN_REFUSED.load(std::sync::atomic::Ordering::Relaxed)
+        && std::env::var_os("CAP_KWIN_SCREENSHOTS").is_none_or(|value| value != "off")
+}
 
 #[cfg(target_os = "linux")]
 fn is_kde_session() -> bool {

@@ -91,11 +91,18 @@ async fn capture_wayland_bgra(
     cx: &mut AsyncApp,
 ) -> Vec<(DisplayId, image::RgbaImage)> {
     let captured = gpui_tokio::Tokio::spawn(cx, async move {
-        tokio::time::timeout(
+        let captured = tokio::time::timeout(
             TIMEOUT,
             cap_recording::screenshot::capture_wayland_displays(),
         )
-        .await
+        .await;
+        if let Ok(Ok(images)) = &captured {
+            let images = images.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::target_thumbnails::wayland_desktop::remember(images)
+            });
+        }
+        captured
     })
     .await;
     let images = match captured {
