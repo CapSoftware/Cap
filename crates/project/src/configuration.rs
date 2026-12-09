@@ -1501,9 +1501,116 @@ pub struct ZoomSegment {
     pub instant_animation: bool,
     #[serde(default = "ZoomSegment::default_edge_snap_ratio")]
     pub edge_snap_ratio: f64,
+    /// How fast the camera moves into this zoom, as a multiple of the
+    /// project's zoom spring: 0.5 takes twice as long, 2.0 half as long.
+    /// Written only when it differs from 1.0, so default segments save
+    /// exactly as before.
+    #[serde(
+        default = "ZoomSegment::default_transition_speed",
+        deserialize_with = "ZoomSegment::read_transition_speed",
+        skip_serializing_if = "ZoomSegment::is_default_transition_speed"
+    )]
+    pub in_speed: f64,
+    /// The same for the move back out to the full frame.
+    #[serde(
+        default = "ZoomSegment::default_transition_speed",
+        deserialize_with = "ZoomSegment::read_transition_speed",
+        skip_serializing_if = "ZoomSegment::is_default_transition_speed"
+    )]
+    pub out_speed: f64,
+    /// Cuts into the zoom with no transition. `instant_animation` is both
+    /// sides at once and is what released versions read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub instant_in: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub instant_out: bool,
+}
+
+/// The move into a zoom segment or the move back out of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoomSide {
+    In,
+    Out,
 }
 
 impl ZoomSegment {
+    pub const TRANSITION_SPEED_SLOW: f64 = 0.5;
+    pub const TRANSITION_SPEED_NORMAL: f64 = 1.0;
+    pub const TRANSITION_SPEED_FAST: f64 = 2.0;
+    pub const TRANSITION_SPEED_MIN: f64 = 0.25;
+    pub const TRANSITION_SPEED_MAX: f64 = 4.0;
+    /// A stored speed this close to normal plays as normal. A file carrying
+    /// 1.0000001 is not asking for a speed, and one zoom with a speed changes
+    /// how every pair of zooms in the project meets.
+    const TRANSITION_SPEED_NORMAL_WITHIN: f64 = 1e-4;
+
+    pub fn default_transition_speed() -> f64 {
+        Self::TRANSITION_SPEED_NORMAL
+    }
+
+    // serde_json writes a non-finite number as `null`, which a plain f64
+    // field then refuses to read and the whole project fails to open. Such a
+    // speed plays as normal, so it is left out of the file instead.
+    fn is_default_transition_speed(speed: &f64) -> bool {
+        !speed.is_finite() || *speed == Self::TRANSITION_SPEED_NORMAL
+    }
+
+    fn read_transition_speed<'de, D>(deserializer: D) -> Result<f64, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Ok(lenient_option(deserializer)?.unwrap_or(Self::TRANSITION_SPEED_NORMAL))
+    }
+
+    fn effective_transition_speed(speed: f64) -> f64 {
+        if !speed.is_finite()
+            || (speed - Self::TRANSITION_SPEED_NORMAL).abs() < Self::TRANSITION_SPEED_NORMAL_WITHIN
+        {
+            return Self::TRANSITION_SPEED_NORMAL;
+        }
+        speed.clamp(Self::TRANSITION_SPEED_MIN, Self::TRANSITION_SPEED_MAX)
+    }
+
+    pub fn transition_speed(&self, side: ZoomSide) -> f64 {
+        Self::effective_transition_speed(match side {
+            ZoomSide::In => self.in_speed,
+            ZoomSide::Out => self.out_speed,
+        })
+    }
+
+    /// Both sides cut, the way released versions play `instant_animation`.
+    pub fn cuts_both_sides(&self) -> bool {
+        self.instant_animation || (self.instant_in && self.instant_out)
+    }
+
+    pub fn cuts(&self, side: ZoomSide) -> bool {
+        self.instant_animation
+            || match side {
+                ZoomSide::In => self.instant_in,
+                ZoomSide::Out => self.instant_out,
+            }
+    }
+
+    /// Sets one side to cut or to ease. Both sides cutting is always stored
+    /// as `instant_animation` alone, so it plays the same in every version
+    /// and one choice never has two stored forms.
+    pub fn set_cut(&mut self, side: ZoomSide, cut: bool) {
+        let (cut_in, cut_out) = match side {
+            ZoomSide::In => (cut, self.cuts(ZoomSide::Out)),
+            ZoomSide::Out => (self.cuts(ZoomSide::In), cut),
+        };
+        self.instant_animation = cut_in && cut_out;
+        self.instant_in = cut_in && !cut_out;
+        self.instant_out = cut_out && !cut_in;
+    }
+
+    pub fn set_transition_speed(&mut self, side: ZoomSide, speed: f64) {
+        match side {
+            ZoomSide::In => self.in_speed = speed,
+            ZoomSide::Out => self.out_speed = speed,
+        }
+    }
+
     fn default_glide_speed() -> f64 {
         0.5
     }
@@ -6883,6 +6990,131 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(segment.background_color.as_deref(), Some("#102030"));
+    }
+
+    #[test]
+    fn zoom_transition_fields_are_only_written_when_not_default() {
+        let legacy_json = serde_json::json!({
+            "start": 1.0, "end": 3.0, "amount": 2.0, "mode": "auto"
+        });
+        let legacy: ZoomSegment = serde_json::from_value(legacy_json).unwrap();
+        for side in [ZoomSide::In, ZoomSide::Out] {
+            assert_eq!(legacy.transition_speed(side), 1.0);
+            assert!(!legacy.cuts(side));
+        }
+        let saved = serde_json::to_value(&legacy).unwrap();
+        for key in ["inSpeed", "outSpeed", "instantIn", "instantOut"] {
+            assert!(saved.get(key).is_none(), "{key} in {saved}");
+        }
+
+        let mut shaped = legacy.clone();
+        shaped.set_transition_speed(ZoomSide::In, ZoomSegment::TRANSITION_SPEED_FAST);
+        shaped.set_transition_speed(ZoomSide::Out, ZoomSegment::TRANSITION_SPEED_SLOW);
+        let saved = serde_json::to_value(&shaped).unwrap();
+        assert_eq!(saved["inSpeed"], 2.0);
+        assert_eq!(saved["outSpeed"], 0.5);
+        let reloaded: ZoomSegment = serde_json::from_value(saved).unwrap();
+        assert_eq!(reloaded, shaped);
+
+        for (speed, effective) in [
+            (f64::NAN, 1.0),
+            (f64::INFINITY, 1.0),
+            (f64::NEG_INFINITY, 1.0),
+            (0.0, ZoomSegment::TRANSITION_SPEED_MIN),
+            (-3.0, ZoomSegment::TRANSITION_SPEED_MIN),
+            (100.0, ZoomSegment::TRANSITION_SPEED_MAX),
+            (2.0, 2.0),
+            (1.0000001, 1.0),
+            (0.99995, 1.0),
+            (1.0002, 1.0002),
+            (0.5000001, 0.5000001),
+        ] {
+            for side in [ZoomSide::In, ZoomSide::Out] {
+                let mut segment = legacy.clone();
+                segment.set_transition_speed(side, speed);
+                assert_eq!(segment.transition_speed(side), effective);
+                let saved = serde_json::to_string(&segment).unwrap();
+                let reloaded: ZoomSegment = serde_json::from_str(&saved).unwrap();
+                assert_eq!(reloaded.transition_speed(side), effective, "{saved}");
+            }
+        }
+    }
+
+    #[test]
+    fn zoom_speeds_that_are_not_numbers_read_as_normal() {
+        for value in [
+            serde_json::Value::Null,
+            serde_json::json!("fast"),
+            serde_json::json!(true),
+            serde_json::json!({ "speed": 2.0 }),
+            serde_json::json!([2.0]),
+        ] {
+            let segment: ZoomSegment = serde_json::from_value(serde_json::json!({
+                "start": 1.0, "end": 3.0, "amount": 2.0, "mode": "auto",
+                "inSpeed": value, "outSpeed": value,
+            }))
+            .unwrap();
+            assert_eq!(segment.transition_speed(ZoomSide::In), 1.0);
+            assert_eq!(segment.transition_speed(ZoomSide::Out), 1.0);
+        }
+        let whole: ZoomSegment = serde_json::from_value(serde_json::json!({
+            "start": 1.0, "end": 3.0, "amount": 2.0, "mode": "auto", "inSpeed": 2
+        }))
+        .unwrap();
+        assert_eq!(whole.transition_speed(ZoomSide::In), 2.0);
+    }
+
+    #[test]
+    fn zoom_cut_on_both_sides_is_stored_as_the_released_flag() {
+        let eased: ZoomSegment = serde_json::from_value(serde_json::json!({
+            "start": 1.0, "end": 3.0, "amount": 2.0, "mode": "auto"
+        }))
+        .unwrap();
+        let flags = |segment: &ZoomSegment| {
+            (
+                segment.instant_animation,
+                segment.instant_in,
+                segment.instant_out,
+            )
+        };
+
+        let mut segment = eased.clone();
+        segment.set_cut(ZoomSide::In, true);
+        assert_eq!(flags(&segment), (false, true, false));
+        assert!(segment.cuts(ZoomSide::In) && !segment.cuts(ZoomSide::Out));
+        assert!(!segment.cuts_both_sides());
+        let saved = serde_json::to_value(&segment).unwrap();
+        assert_eq!(saved["instantIn"], true);
+        assert_eq!(saved["instantAnimation"], false);
+        assert!(saved.get("instantOut").is_none());
+
+        segment.set_cut(ZoomSide::Out, true);
+        assert_eq!(flags(&segment), (true, false, false));
+        assert!(segment.cuts_both_sides());
+        let saved = serde_json::to_value(&segment).unwrap();
+        assert_eq!(saved["instantAnimation"], true);
+        assert!(saved.get("instantIn").is_none() && saved.get("instantOut").is_none());
+
+        segment.set_cut(ZoomSide::In, false);
+        assert_eq!(flags(&segment), (false, false, true));
+        segment.set_cut(ZoomSide::Out, false);
+        assert_eq!(segment, eased);
+
+        let released: ZoomSegment = serde_json::from_value(serde_json::json!({
+            "start": 1.0, "end": 3.0, "amount": 2.0, "mode": "auto", "instantAnimation": true
+        }))
+        .unwrap();
+        assert!(released.cuts(ZoomSide::In) && released.cuts(ZoomSide::Out));
+        let mut one_side = released.clone();
+        one_side.set_cut(ZoomSide::Out, false);
+        assert_eq!(flags(&one_side), (false, true, false));
+
+        let by_hand: ZoomSegment = serde_json::from_value(serde_json::json!({
+            "start": 1.0, "end": 3.0, "amount": 2.0, "mode": "auto",
+            "instantIn": true, "instantOut": true
+        }))
+        .unwrap();
+        assert!(by_hand.cuts_both_sides());
     }
 
     #[test]

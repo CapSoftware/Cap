@@ -62,6 +62,12 @@ fn editor_panels_match_the_literals_they_replaced() {
         (tr::editor::panel::zoom::amount(), "Zoom amount"),
         (tr::editor::panel::zoom::mixed(), "Mixed"),
         (tr::editor::panel::zoom::start_early(), "Start zooms early"),
+        (tr::editor::panel::zoom::speed_in(), "Zoom in"),
+        (tr::editor::panel::zoom::speed_out(), "Zoom out"),
+        (tr::editor::panel::zoom::speed_slow(), "Slow"),
+        (tr::editor::panel::zoom::speed_normal(), "Normal"),
+        (tr::editor::panel::zoom::speed_fast(), "Fast"),
+        (tr::editor::panel::zoom::speed_instant(), "Instant"),
         (
             tr::editor::panel::zoom::positions_mixed(),
             "Segments zoom into different spots. Drag to move them all to the same one.",

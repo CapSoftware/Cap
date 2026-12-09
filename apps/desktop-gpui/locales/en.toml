@@ -2409,6 +2409,12 @@ manual_help = "Manual zoom stays on a fixed spot you pick below."
 mixed = "Mixed"
 mode = "Zoom mode"
 positions_mixed = "Segments zoom into different spots. Drag to move them all to the same one."
+speed_fast = "Fast"
+speed_in = { text = "Zoom in", context = "Label above the speed choices (Slow, Normal, Fast, Instant) for the camera's move into a zoom." }
+speed_instant = { text = "Instant", context = "Zoom speed choice with no transition: that side of the zoom is a cut. Not the Instant recording mode." }
+speed_normal = "Normal"
+speed_out = { text = "Zoom out", context = "Label above the speed choices (Slow, Normal, Fast, Instant) for the camera's move back out of a zoom." }
+speed_slow = "Slow"
 start_early = "Start zooms early"
 title = { text = "Zoom {number}", context = "{number} is the segment's position on the track, starting at 1." }
 
