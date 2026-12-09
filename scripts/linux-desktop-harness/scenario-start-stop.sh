@@ -122,8 +122,24 @@ attempt() {
     if [[ $(tray_items) -gt 0 ]]; then control=tray; break; fi
     if [[ -n "${PRESS_AFTER:-}" && $((SECONDS - began)) -ge $PRESS_AFTER ]]; then control=shortcut; break; fi
   done
+  # Cap can keep its controls on screen, outside the capture: the recording
+  # then starts by itself, and its tray icon or shortcut, once ready, stops.
+  local on_screen=no
+  if [[ $(count "recording with the controls on screen") -gt 0 ]]; then
+    on_screen=yes
+    for _ in $(seq 40); do
+      [[ $control == tray || $control == shortcut ]] && break
+      if [[ $(count "recording Stop control ready") -gt 0 ]]; then
+        if grep "recording Stop control ready" "$log" | tail -1 | grep -q "tray icon"; then control=tray; else control=shortcut; fi
+        break
+      fi
+      if [[ $(tray_items) -gt 0 ]]; then control=tray; break; fi
+      sleep 0.5
+    done
+    echo "controls on screen; $control only stops" >>"$out/actions.log"
+  fi
   result "attempt${n}_control" "$control"
-  [[ $control == tray || $control == shortcut ]] && use_control "$control"
+  [[ $on_screen == no ]] && [[ $control == tray || $control == shortcut ]] && use_control "$control"
   # The screen-share dialog: a person picks the screen and presses Share.
   # GNOME's portal draws this dialog on GNOME, and on niri, which uses it;
   # KDE's portal on Plasma.

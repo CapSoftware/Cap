@@ -419,6 +419,10 @@ async fn create_wayland_source_config(
         Some(&config.config.display),
     )
     .await?;
+    record_wayland_share_place(WaylandSharePlace {
+        position: portal.stream.position(),
+        size: portal.stream.size(),
+    });
     if matches!(config.config.linux_source, LinuxCaptureSource::Area) {
         let displays = Display::list();
         let display = displays
@@ -516,6 +520,34 @@ async fn wayland_window_frame_size(portal: &WaylandPortalCapture) -> anyhow::Res
         .context("open PipeWire remote to size the Wayland window")?;
     let frame = first_wayland_window_frame(fd, portal.stream.pipe_wire_node_id()).await?;
     Ok((frame.inner.width() & !1, frame.inner.height() & !1))
+}
+
+/// Where the screen share the portal last started sits on the desktop, in
+/// logical points, as the portal reported it (either half may be missing).
+/// The app reads it before a recording is armed, so none of its own windows
+/// is left on a display that is being recorded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WaylandSharePlace {
+    pub position: Option<(i32, i32)>,
+    pub size: Option<(i32, i32)>,
+}
+
+static LAST_WAYLAND_SHARE: std::sync::Mutex<Option<WaylandSharePlace>> =
+    std::sync::Mutex::new(None);
+
+fn record_wayland_share_place(place: WaylandSharePlace) {
+    if let Ok(mut last) = LAST_WAYLAND_SHARE.lock() {
+        *last = Some(place);
+    }
+}
+
+/// The place [`create_wayland_source_config`] last recorded, taken so a later
+/// start never reads an earlier share.
+pub fn take_wayland_share_place() -> Option<WaylandSharePlace> {
+    LAST_WAYLAND_SHARE
+        .lock()
+        .ok()
+        .and_then(|mut last| last.take())
 }
 
 async fn open_wayland_portal(
@@ -6112,5 +6144,22 @@ mod wayland_window_frame_tests {
     fn frames_in_other_formats_are_not_misread() {
         let frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB24, 2, 2);
         assert!(bgrz_frame_to_rgb(&frame).is_err());
+    }
+}
+
+#[cfg(test)]
+mod wayland_share_place_tests {
+    use super::{WaylandSharePlace, record_wayland_share_place, take_wayland_share_place};
+
+    #[test]
+    fn a_share_place_is_read_once() {
+        let place = WaylandSharePlace {
+            position: Some((1920, 0)),
+            size: Some((1920, 1080)),
+        };
+        record_wayland_share_place(place);
+        assert_eq!(take_wayland_share_place(), Some(place));
+        // A later start never reads an earlier share.
+        assert_eq!(take_wayland_share_place(), None);
     }
 }

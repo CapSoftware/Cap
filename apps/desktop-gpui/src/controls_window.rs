@@ -1379,7 +1379,11 @@ impl ControlsWindow {
                     .border_color(theme.gray_5)
                     .p(px(4.))
                     .hover(|style| style.bg(Theme::with_alpha(theme.gray_12, 0.04)))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    .on_mouse_down(MouseButton::Left, |_, window, _cx| {
+                        #[cfg(target_os = "linux")]
+                        if crate::app_windows::controls_drag_locked(_cx) {
+                            return;
+                        }
                         window.start_window_move();
                     })
                     .child(
