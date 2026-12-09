@@ -206,6 +206,11 @@ label = "新しい録画でStudio Soundを使用"
 description = "録画が始まったときのメインウィンドウの動作。"
 label = "録画開始時のメインウィンドウ"
 
+[settings.general.recording.hide_desktop_icons]
+description = "Macのデスクトップにはアイコンが表示されたままになります。"
+description_windows = "録画を停止するまで、Capがデスクトップのアイコンを隠します。"
+label = "録画でデスクトップアイコンを隠す"
+
 [settings.general.recording.window_capture]
 description = "ウィンドウ録画で選んだウィンドウをどのようにキャプチャするか。「フォーカスしたウィンドウ」はそのウィンドウだけを中央に配置し、移動しても追従して録画します。「画面の範囲」はウィンドウが覆う画面の範囲を録画します。"
 label = "ウィンドウのキャプチャ方法"

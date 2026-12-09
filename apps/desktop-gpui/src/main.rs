@@ -446,6 +446,9 @@ fn capture_startup(cx: &mut gpui::App) {
 }
 
 fn main() {
+    #[cfg(windows)]
+    desktop_icons::run_restore_helper();
+
     // A copy of Cap started to self-test a hardware H264 encoder runs only
     // that test and exits, before logging, crash capture or single-instance.
     cap_enc_ffmpeg::isolated_self_test::run_child_or_register_host();

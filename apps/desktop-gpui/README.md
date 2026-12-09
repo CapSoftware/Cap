@@ -786,6 +786,16 @@ merge (`new-main/index.tsx:2217-2263`):
 set, it is the *only* directory listed. A verification run that redirects the
 library would otherwise still be reading the user's real one.
 
+## Hide desktop icons in recordings
+
+Turn on **Settings → General → Recording → Hide desktop icons in recordings**
+to leave desktop files out of Studio and Instant videos. The setting starts
+off and is separate from the screenshot setting.
+
+On macOS, you can still see the icons on your desktop. On Windows, Cap hides
+them while it records the screen and restores them when recording ends.
+Icons that were already hidden stay hidden. Cap leaves the files in place.
+
 ## HDR screenshots
 
 On Apple silicon Macs running macOS 26 or later, turn on **Settings →

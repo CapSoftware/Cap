@@ -206,6 +206,11 @@ label = "Studio Sound en las grabaciones nuevas"
 description = "Qué ocurre con la ventana principal cuando empieza una grabación."
 label = "Ventana principal al empezar a grabar"
 
+[settings.general.recording.hide_desktop_icons]
+description = "Los iconos siguen visibles en el escritorio de tu Mac."
+description_windows = "Cap oculta los iconos del escritorio hasta que dejas de grabar."
+label = "Ocultar los iconos del escritorio en las grabaciones"
+
 [settings.general.recording.window_capture]
 description = "Cómo captura una grabación de ventana la ventana que eliges. Ventana enfocada graba solo esa ventana, centrada y siguiéndola si se mueve; Región de pantalla graba el área de la pantalla que ocupa."
 label = "Captura de ventanas"

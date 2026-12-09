@@ -4659,7 +4659,6 @@ impl SettingsWindow {
         )
     }
 
-    /// The Recording card: thirteen rows, in TSX order.
     fn render_recording(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let settings = &self.settings;
@@ -4754,6 +4753,29 @@ impl SettingsWindow {
                                 settings.main_window_recording_start_behaviour.label(),
                                 MenuKind::MainWindowStart,
                                 cx,
+                            )
+                            .into_any_element(),
+                        ));
+                    }
+                    if cfg!(any(target_os = "macos", windows)) {
+                        let description = if cfg!(target_os = "windows") {
+                            tr::settings::general::recording::hide_desktop_icons::description_windows()
+                        } else {
+                            tr::settings::general::recording::hide_desktop_icons::description()
+                        };
+                        rows.push(self.setting_row(
+                            tr::settings::general::recording::hide_desktop_icons::label(),
+                            Some(description),
+                            self.toggle(
+                                "hide-desktop-icons-in-recordings",
+                                tr::settings::general::recording::hide_desktop_icons::label(),
+                                settings.hide_desktop_icons,
+                                cx,
+                                |this, cx| {
+                                    let enabled = !this.settings.hide_desktop_icons;
+                                    this.settings.hide_desktop_icons = enabled;
+                                    this.write_bool(store::HIDE_DESKTOP_ICONS_KEY, enabled, cx);
+                                },
                             )
                             .into_any_element(),
                         ));

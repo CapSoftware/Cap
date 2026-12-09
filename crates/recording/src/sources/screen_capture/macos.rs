@@ -177,12 +177,20 @@ fn source_rect(captures_window: bool, crop_bounds: super::CropBounds) -> cg::Rec
     )
 }
 
+fn is_desktop_icon_window(window: &sc::Window) -> bool {
+    window.window_layer() == cg::WindowLevel::DESKTOP_ICON.0 as isize
+        && window
+            .owning_app()
+            .is_some_and(|app| app.bundle_id().as_ref() == "com.apple.finder")
+}
+
 fn excluded_shareable_windows(
     excluded_windows: &[WindowId],
+    hide_desktop_icons: bool,
     content: &sc::ShareableContent,
     capture_phase: &'static str,
 ) -> Vec<arc::R<sc::Window>> {
-    if excluded_windows.is_empty() {
+    if excluded_windows.is_empty() && !hide_desktop_icons {
         return Vec::new();
     }
 
@@ -204,6 +212,18 @@ fn excluded_shareable_windows(
                 capture_phase,
                 "Excluded window missing from ScreenCaptureKit shareable content"
             );
+        }
+    }
+
+    if hide_desktop_icons {
+        for window in windows.iter() {
+            if is_desktop_icon_window(window)
+                && !collected
+                    .iter()
+                    .any(|excluded| excluded.id() == window.id())
+            {
+                collected.push(window.retained());
+            }
         }
     }
 
@@ -477,6 +497,7 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
             None => {
                 let mut excluded_sc_windows = excluded_shareable_windows(
                     &self.excluded_windows,
+                    self.hide_desktop_icons,
                     &self.shareable_content,
                     "initial",
                 );
@@ -541,6 +562,7 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
             system_audio: self.system_audio,
             leave_out_hidden_sinks: self.leave_out_hidden_sinks,
             excluded_windows: self.excluded_windows.clone(),
+            hide_desktop_icons: self.hide_desktop_icons,
             video_info: self.video_info,
             video_tx: video_tx.clone(),
             audio_tx: audio_tx.clone(),
@@ -1431,6 +1453,7 @@ struct CapturerRebuildParams {
     system_audio: bool,
     leave_out_hidden_sinks: bool,
     excluded_windows: Vec<WindowId>,
+    hide_desktop_icons: bool,
     video_info: VideoInfo,
     video_tx: flume::Sender<VideoFrame>,
     audio_tx: Option<mpsc::Sender<AudioFrame>>,
@@ -1560,8 +1583,12 @@ async fn refresh_hidden_sink_filter(
             .ok_or_else(|| anyhow!("Display not found: {:?}", params.display_id))?;
         let windows = hidden_sink::off_screen_windows(&shareable_content, &writers, false);
         let exclusion = HiddenSinkExclusion::new(writers, &windows);
-        let mut excluded_sc_windows =
-            excluded_shareable_windows(&params.excluded_windows, &shareable_content, "hidden-sink");
+        let mut excluded_sc_windows = excluded_shareable_windows(
+            &params.excluded_windows,
+            params.hide_desktop_icons,
+            &shareable_content,
+            "hidden-sink",
+        );
         excluded_sc_windows.extend(windows);
         let filter = display
             .raw_handle()
@@ -1604,8 +1631,12 @@ async fn rebuild_capturer(
     let content_filter = match window_filter {
         Some(filter) => filter,
         None => {
-            let mut excluded_sc_windows =
-                excluded_shareable_windows(&params.excluded_windows, &shareable_content, "restart");
+            let mut excluded_sc_windows = excluded_shareable_windows(
+                &params.excluded_windows,
+                params.hide_desktop_icons,
+                &shareable_content,
+                "restart",
+            );
             if params.system_audio && params.leave_out_hidden_sinks {
                 for pid in hidden_sink::writers() {
                     if !writers.contains(&pid) {
@@ -2095,6 +2126,42 @@ mod tests {
     fn focus_reads_a_partly_offscreen_window_from_its_top_left() {
         let crop = window_crop(-1440., -120., 1440., 900., 2.0);
         assert_eq!(rect(source_rect(true, crop)), (0., 0., 1440., 900.));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Screen Recording permission and visible Finder desktop icons"]
+    async fn desktop_icon_filter_keeps_other_windows_and_existing_exclusions() {
+        let content = sc::ShareableContent::current().await.unwrap();
+        assert!(excluded_shareable_windows(&[], false, &content, "initial").is_empty());
+
+        let icons = excluded_shareable_windows(&[], true, &content, "initial");
+        assert!(!icons.is_empty());
+        for icon in &icons {
+            assert_eq!(
+                icon.window_layer(),
+                cg::WindowLevel::DESKTOP_ICON.0 as isize
+            );
+            assert!(icon.owning_app().unwrap().bundle_id().as_ref() == "com.apple.finder");
+        }
+
+        let other = content
+            .windows()
+            .iter()
+            .find(|window| window.window_layer() == 0)
+            .expect("a regular window")
+            .id();
+        let configured = [
+            window_id(&other.to_string()),
+            window_id(&icons[0].id().to_string()),
+        ];
+        for phase in ["hidden-sink", "restart"] {
+            let excluded = excluded_shareable_windows(&configured, true, &content, phase);
+            assert_eq!(excluded.len(), icons.len() + 1);
+            assert!(excluded.iter().any(|window| window.id() == other));
+            for icon in &icons {
+                assert!(excluded.iter().any(|window| window.id() == icon.id()));
+            }
+        }
     }
 
     #[test]

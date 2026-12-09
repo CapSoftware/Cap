@@ -34,7 +34,7 @@ struct DesktopIcons {
     shown: bool,
     painted: bool,
     #[cfg(target_os = "windows")]
-    hid_icon_list: bool,
+    hidden_icons: Option<windows::HiddenIcons>,
     #[cfg(target_os = "macos")]
     covers: Vec<gpui::WindowHandle<IconCover>>,
     #[cfg(target_os = "macos")]
@@ -173,146 +173,66 @@ fn mark_painted(cx: &mut App) {
     }
 }
 
-#[cfg(target_os = "windows")]
-fn show(cx: &mut App) {
-    let hid = windows_listview::set_visible(false);
-    if hid {
-        write_marker(true);
+#[cfg(windows)]
+mod windows;
+
+#[cfg(windows)]
+pub(crate) fn marker_path() -> std::path::PathBuf {
+    store::app_data_dir().join("desktop-icons-hidden")
+}
+
+#[cfg(windows)]
+pub use windows::RecordingIcons;
+
+#[cfg(windows)]
+pub fn hide_for_recording() -> std::io::Result<RecordingIcons> {
+    RecordingIcons::acquire(&marker_path())
+}
+
+#[cfg(windows)]
+pub fn run_restore_helper() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(windows::WATCH_ARG)) {
+        windows::wait_for_parent(&marker_path());
+        std::process::exit(0);
     }
+}
+
+#[cfg(windows)]
+fn show(cx: &mut App) {
     let state = state(cx);
-    state.hid_icon_list = hid;
+    match windows::HiddenIcons::acquire(&marker_path()) {
+        Ok(icons) => state.hidden_icons = Some(icons),
+        Err(error) => {
+            tracing::warn!(%error, "Could not hide desktop icons");
+            state.by_user = false;
+            state.waiting.clear();
+            return;
+        }
+    }
     state.shown = true;
     mark_painted(cx);
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(windows)]
 fn hide(cx: &mut App) {
     let state = state(cx);
     state.shown = false;
     state.painted = false;
-    if std::mem::take(&mut state.hid_icon_list) {
-        windows_listview::set_visible(true);
-        write_marker(false);
-    }
+    state.hidden_icons = None;
 }
 
-/// Puts the icons back if a previous run hid them and did not get to. Also
-/// arranges for this run to put them back when it quits.
 pub fn init(cx: &mut App) {
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     {
-        if marker_path().is_file() {
-            tracing::info!("showing the desktop icons a previous run left hidden");
-            windows_listview::set_visible(true);
-            write_marker(false);
-        }
-        cx.on_app_quit(|cx| {
-            let hid = cx
-                .try_global::<DesktopIcons>()
-                .is_some_and(|state| state.hid_icon_list);
-            if hid {
-                windows_listview::set_visible(true);
-                write_marker(false);
-            }
+        windows::restore_previous(&marker_path());
+        cx.on_app_quit(|_| {
+            windows::restore_on_quit();
             async {}
         })
         .detach();
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(windows))]
     let _ = cx;
-}
-
-#[cfg(target_os = "windows")]
-fn marker_path() -> std::path::PathBuf {
-    store::app_data_dir().join("desktop-icons-hidden")
-}
-
-#[cfg(target_os = "windows")]
-fn write_marker(hidden: bool) {
-    let path = marker_path();
-    let result = if hidden {
-        std::fs::write(&path, b"1")
-    } else {
-        match std::fs::remove_file(&path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            other => other,
-        }
-    };
-    if let Err(error) = result {
-        tracing::warn!("desktop icons marker {}: {error}", path.display());
-    }
-}
-
-#[cfg(target_os = "windows")]
-mod windows_listview {
-    use windows_sys::Win32::Foundation::HWND;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowExW, FindWindowW, IsWindowVisible, SW_HIDE, SW_SHOW, ShowWindow,
-    };
-
-    fn wide(text: &str) -> Vec<u16> {
-        text.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
-    /// `SHELLDLL_DefView` lives under `Progman`, or under one of the
-    /// `WorkerW` windows once the wallpaper has animated.
-    fn icon_list() -> Option<HWND> {
-        let progman = wide("Progman");
-        let worker = wide("WorkerW");
-        let defview = wide("SHELLDLL_DefView");
-        let listview = wide("SysListView32");
-        unsafe {
-            let mut view = std::ptr::null_mut();
-            let progman_window = FindWindowW(progman.as_ptr(), std::ptr::null());
-            if !progman_window.is_null() {
-                view = FindWindowExW(
-                    progman_window,
-                    std::ptr::null_mut(),
-                    defview.as_ptr(),
-                    std::ptr::null(),
-                );
-            }
-            let mut after = std::ptr::null_mut();
-            while view.is_null() {
-                after = FindWindowExW(
-                    std::ptr::null_mut(),
-                    after,
-                    worker.as_ptr(),
-                    std::ptr::null(),
-                );
-                if after.is_null() {
-                    return None;
-                }
-                view = FindWindowExW(
-                    after,
-                    std::ptr::null_mut(),
-                    defview.as_ptr(),
-                    std::ptr::null(),
-                );
-            }
-            let list = FindWindowExW(
-                view,
-                std::ptr::null_mut(),
-                listview.as_ptr(),
-                std::ptr::null(),
-            );
-            (!list.is_null()).then_some(list)
-        }
-    }
-
-    pub fn set_visible(visible: bool) -> bool {
-        let Some(list) = icon_list() else {
-            tracing::warn!("the desktop icon list was not found");
-            return false;
-        };
-        unsafe {
-            if (IsWindowVisible(list) != 0) == visible {
-                return false;
-            }
-            ShowWindow(list, if visible { SW_SHOW } else { SW_HIDE });
-        }
-        true
-    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
