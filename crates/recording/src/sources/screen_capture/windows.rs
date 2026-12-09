@@ -144,7 +144,7 @@ impl ScreenFrame {
                     scap_direct3d::PixelFormat::B8G8R8A8Unorm => ffmpeg::format::Pixel::BGRA,
                 };
                 let mut ff_frame =
-                    ffmpeg::frame::Video::new(ffmpeg_pixel, scaled.width, scaled.height);
+                    allocate_screen_frame(ffmpeg_pixel, scaled.width, scaled.height)?;
                 let dest_stride = ff_frame.stride(0);
                 let dest_bytes = ff_frame.data_mut(0);
                 let row_length = (scaled.width * 4) as usize;
@@ -251,7 +251,7 @@ impl WindowsFrameScaler {
             scap_direct3d::PixelFormat::B8G8R8A8Unorm => ffmpeg::format::Pixel::BGRA,
         };
 
-        let mut src_frame = ffmpeg::frame::Video::new(src_pixel, src_width, src_height);
+        let mut src_frame = allocate_screen_frame(src_pixel, src_width, src_height).ok()?;
         let ff_stride = src_frame.stride(0);
         let ff_data = src_frame.data_mut(0);
 
@@ -274,13 +274,15 @@ impl WindowsFrameScaler {
 
         let state = self.state.as_mut()?;
         let mut dst_frame =
-            ffmpeg::frame::Video::new(src_pixel, self.target_width, self.target_height);
+            allocate_screen_frame(src_pixel, self.target_width, self.target_height).ok()?;
         state.context.run(&src_frame, &mut dst_frame).ok()?;
 
         let dst_stride = dst_frame.stride(0);
         let dst_row_length = (self.target_width * 4) as usize;
         let total_bytes = dst_row_length * self.target_height as usize;
-        let mut pixel_data = vec![0u8; total_bytes];
+        let mut pixel_data = Vec::new();
+        pixel_data.try_reserve_exact(total_bytes).ok()?;
+        pixel_data.resize(total_bytes, 0);
         let dst_data = dst_frame.data(0);
 
         for row in 0..self.target_height as usize {

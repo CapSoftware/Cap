@@ -1,5 +1,7 @@
-use ffmpeg::format::Pixel;
+use cap_media_info::{try_empty_video_frame, try_video_frame};
+use ffmpeg::{format::Pixel, frame::Video};
 use scap_direct3d::PixelFormat;
+use windows::Win32::Foundation::{E_INVALIDARG, E_OUTOFMEMORY};
 
 pub type AsFFmpegError = windows::core::Error;
 
@@ -11,39 +13,42 @@ fn copy_frame_data(
     dest_stride: usize,
     row_length: usize,
     height: usize,
-) {
-    debug_assert!(height > 0, "height must be positive");
-    debug_assert!(
-        src_bytes.len()
-            >= (height - 1)
-                .saturating_mul(src_stride)
-                .saturating_add(row_length),
-        "source buffer too small"
-    );
-    debug_assert!(
-        dest_bytes.len()
-            >= (height - 1)
-                .saturating_mul(dest_stride)
-                .saturating_add(row_length),
-        "destination buffer too small"
-    );
-
+) -> Result<(), AsFFmpegError> {
+    if row_length == 0
+        || height == 0
+        || src_stride < row_length
+        || dest_stride < row_length
+        || src_bytes.len() < src_stride.checked_mul(height).ok_or(E_INVALIDARG)?
+        || dest_bytes.len() < dest_stride.checked_mul(height).ok_or(E_INVALIDARG)?
+    {
+        return Err(E_INVALIDARG.into());
+    }
     if src_stride == row_length && dest_stride == row_length {
-        let total_bytes = row_length.saturating_mul(height);
-        unsafe {
-            std::ptr::copy_nonoverlapping(src_bytes.as_ptr(), dest_bytes.as_mut_ptr(), total_bytes);
-        }
+        let bytes = row_length * height;
+        dest_bytes[..bytes].copy_from_slice(&src_bytes[..bytes]);
     } else {
-        for i in 0..height {
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    src_bytes.as_ptr().add(i * src_stride),
-                    dest_bytes.as_mut_ptr().add(i * dest_stride),
-                    row_length,
-                );
-            }
+        for (src, dest) in src_bytes
+            .chunks_exact(src_stride)
+            .zip(dest_bytes.chunks_exact_mut(dest_stride))
+            .take(height)
+        {
+            dest[..row_length].copy_from_slice(&src[..row_length]);
         }
     }
+    Ok(())
+}
+
+pub fn allocate_screen_frame(
+    format: Pixel,
+    width: u32,
+    height: u32,
+) -> Result<Video, AsFFmpegError> {
+    try_video_frame(format, width, height).map_err(|error| match error {
+        ffmpeg::Error::Other {
+            errno: ffmpeg::error::ENOMEM,
+        } => E_OUTOFMEMORY.into(),
+        _ => E_INVALIDARG.into(),
+    })
 }
 
 struct FramePool {
@@ -65,20 +70,25 @@ thread_local! {
 
 // A fresh multi-megabyte allocation per frame is served by fresh OS pages on Windows, so every
 // capture paid page-fault and zeroing costs several times the copy itself (~2ms per 1080p frame).
-fn pooled_frame(format: Pixel, width: u32, height: u32) -> ffmpeg::frame::Video {
+fn pooled_frame(format: Pixel, width: u32, height: u32) -> Result<Video, AsFFmpegError> {
     debug_assert!(matches!(format, Pixel::RGBA | Pixel::BGRA));
     FRAME_POOL.with_borrow_mut(|slot| {
         if slot
             .as_ref()
             .is_none_or(|pool| pool.key != (format, width, height))
         {
+            if unsafe { ffmpeg::ffi::av_image_check_size(width, height, 0, std::ptr::null_mut()) }
+                < 0
+            {
+                return Err(E_INVALIDARG.into());
+            }
             *slot = None;
             let linesize = (width as usize).next_multiple_of(32) * 4;
             let size =
                 linesize * height as usize + ffmpeg::ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize;
             let pool = unsafe { ffmpeg::ffi::av_buffer_pool_init(size, None) };
             if pool.is_null() {
-                return ffmpeg::frame::Video::new(format, width, height);
+                return allocate_screen_frame(format, width, height);
             }
             *slot = Some(FramePool {
                 key: (format, width, height),
@@ -87,12 +97,12 @@ fn pooled_frame(format: Pixel, width: u32, height: u32) -> ffmpeg::frame::Video 
             });
         }
         let pool = slot.as_ref().expect("frame pool initialized above");
+        let mut frame = try_empty_video_frame().map_err(|_| E_OUTOFMEMORY)?;
         unsafe {
             let buffer = ffmpeg::ffi::av_buffer_pool_get(pool.pool);
             if buffer.is_null() {
-                return ffmpeg::frame::Video::new(format, width, height);
+                return allocate_screen_frame(format, width, height);
             }
-            let mut frame = ffmpeg::frame::Video::empty();
             frame.set_format(format);
             frame.set_width(width);
             frame.set_height(height);
@@ -100,7 +110,7 @@ fn pooled_frame(format: Pixel, width: u32, height: u32) -> ffmpeg::frame::Video 
             (*raw).buf[0] = buffer;
             (*raw).data[0] = (*buffer).data;
             (*raw).linesize[0] = pool.linesize as i32;
-            frame
+            Ok(frame)
         }
     })
 }
@@ -116,42 +126,17 @@ impl super::AsFFmpeg for scap_direct3d::Frame {
         let src_stride = buffer.stride() as usize;
         let row_length = width * 4;
 
-        match self.pixel_format() {
-            PixelFormat::R8G8B8A8Unorm => {
-                let mut ff_frame = pooled_frame(Pixel::RGBA, self.width(), self.height());
-
-                let dest_stride = ff_frame.stride(0);
-                let dest_bytes = ff_frame.data_mut(0);
-
-                copy_frame_data(
-                    src_bytes,
-                    src_stride,
-                    dest_bytes,
-                    dest_stride,
-                    row_length,
-                    height,
-                );
-
-                Ok(ff_frame)
-            }
-            PixelFormat::B8G8R8A8Unorm => {
-                let mut ff_frame = pooled_frame(Pixel::BGRA, self.width(), self.height());
-
-                let dest_stride = ff_frame.stride(0);
-                let dest_bytes = ff_frame.data_mut(0);
-
-                copy_frame_data(
-                    src_bytes,
-                    src_stride,
-                    dest_bytes,
-                    dest_stride,
-                    row_length,
-                    height,
-                );
-
-                Ok(ff_frame)
-            }
-        }
+        let mut frame = pooled_frame(self.pixel_format().as_ffmpeg(), self.width(), self.height())?;
+        let dest_stride = frame.stride(0);
+        copy_frame_data(
+            src_bytes,
+            src_stride,
+            frame.data_mut(0),
+            dest_stride,
+            row_length,
+            height,
+        )?;
+        Ok(frame)
     }
 }
 
@@ -173,8 +158,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn invalid_frames_do_not_poison_the_pool() {
+        assert!(pooled_frame(Pixel::BGRA, 0, 2).is_err());
+        assert!(pooled_frame(Pixel::RGBA, u32::MAX, 2).is_err());
+        assert_eq!(pooled_frame(Pixel::BGRA, 3, 2).unwrap().planes(), 1);
+    }
+
+    #[test]
+    fn copy_rejects_missing_pixels_and_respects_padding() {
+        let mut dest = [0; 6];
+        assert!(copy_frame_data(&[1; 3], 2, &mut dest, 3, 2, 2).is_err());
+        assert!(copy_frame_data(&[1; 6], 3, &mut dest, 1, 2, 2).is_err());
+        copy_frame_data(&[1, 2, 3, 4], 2, &mut dest, 3, 2, 2).unwrap();
+        assert_eq!(dest, [1, 2, 0, 3, 4, 0]);
+    }
+
+    #[test]
     fn pooled_frames_recycle_released_buffers() {
-        let first = pooled_frame(Pixel::BGRA, 1001, 3);
+        let first = pooled_frame(Pixel::BGRA, 1001, 3).unwrap();
         assert_eq!(
             (first.format(), first.width(), first.height()),
             (Pixel::BGRA, 1001, 3)
@@ -183,14 +184,14 @@ mod tests {
         assert!(first.data(0).len() >= first.stride(0) * 3);
         let held = first.data(0).as_ptr();
 
-        let second = pooled_frame(Pixel::BGRA, 1001, 3);
+        let second = pooled_frame(Pixel::BGRA, 1001, 3).unwrap();
         assert_ne!(second.data(0).as_ptr(), held);
 
         drop(first);
-        let third = pooled_frame(Pixel::BGRA, 1001, 3);
+        let third = pooled_frame(Pixel::BGRA, 1001, 3).unwrap();
         assert_eq!(third.data(0).as_ptr(), held);
 
-        let resized = pooled_frame(Pixel::BGRA, 640, 2);
+        let resized = pooled_frame(Pixel::BGRA, 640, 2).unwrap();
         assert_eq!((resized.width(), resized.height()), (640, 2));
         drop((second, third));
     }

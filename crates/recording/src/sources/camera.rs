@@ -53,7 +53,9 @@ impl CameraFrameScaler {
     }
 
     fn scale(&mut self, input: &ffmpeg::frame::Video) -> anyhow::Result<ffmpeg::frame::Video> {
-        let mut output = ffmpeg::frame::Video::empty();
+        let target = self.context.output();
+        let mut output =
+            cap_media_info::try_video_frame(target.format, target.width, target.height)?;
         self.context.run(input, &mut output)?;
         output.set_pts(input.pts());
         Ok(output)
