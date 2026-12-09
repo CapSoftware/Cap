@@ -163,6 +163,7 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (tr::main::target::notes(), "Notes"),
         (tr::main::target::choose_camera(), "Choose a camera"),
         (tr::main::target::choose_display(), "Choose a display"),
+        (tr::main::target::choose_microphone(), "Choose a microphone"),
         (tr::main::target::choose_window(), "Choose a window"),
         (tr::main::target::no_displays(), "No displays found"),
         (

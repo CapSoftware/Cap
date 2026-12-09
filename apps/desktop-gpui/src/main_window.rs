@@ -868,6 +868,23 @@ impl TargetType {
             Self::AudioOnly => "icons/tile-audio.svg",
         }
     }
+
+    fn chevron_panel(self) -> Option<Panel> {
+        match self {
+            Self::Display | Self::Window => Some(Panel::Target(self)),
+            Self::CameraOnly => Some(Panel::Device(DeviceMenu::Camera)),
+            Self::AudioOnly => Some(Panel::Device(DeviceMenu::Microphone)),
+            Self::Area => None,
+        }
+    }
+}
+
+fn device_pick_arms(
+    armed_from: Option<TargetType>,
+    menu: DeviceMenu,
+    picked: bool,
+) -> Option<TargetType> {
+    armed_from.filter(|target| picked && *target == menu.target())
 }
 
 /// Which device picker has taken over the window body, if any.
@@ -1129,6 +1146,13 @@ fn save_device_format(target: &DeviceFormatTarget, format: DeviceFormat) -> bool
 }
 
 impl DeviceMenu {
+    fn target(self) -> TargetType {
+        match self {
+            Self::Camera => TargetType::CameraOnly,
+            Self::Microphone => TargetType::AudioOnly,
+        }
+    }
+
     fn permission(self) -> OSPermission {
         match self {
             Self::Camera => OSPermission::Camera,
@@ -1461,10 +1485,10 @@ pub struct MainWindow {
     mode_hover_task: Option<Task<()>>,
     mode_hover_bounds: [Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>; 3],
     pub(crate) target: Option<TargetType>,
-    /// The camera list was opened from the Camera tile's chevron, so a
-    /// camera picked there also arms Camera, the way picking a display or a
-    /// window from theirs does.
-    arm_camera_on_pick: bool,
+    /// The device list was opened from the Camera or Audio tile's chevron, so
+    /// a device picked there also arms that tile, the way picking a display or
+    /// a window from theirs does.
+    arm_target_on_pick: Option<TargetType>,
     /// Camera or Audio, armed when screenshot mode hid it; armed again when
     /// the grid comes back.
     screenshot_hidden_target: Option<TargetType>,
@@ -1906,7 +1930,7 @@ impl MainWindow {
             app_menu: crate::linux_app_menu::HeaderMenu::new(cx),
             mode_hover_bounds: std::array::from_fn(|_| Rc::new(Cell::new(None))),
             target: None,
-            arm_camera_on_pick: false,
+            arm_target_on_pick: None,
             screenshot_hidden_target: None,
             tile_morph: TileMorph {
                 from: 0.,
@@ -6053,7 +6077,7 @@ impl MainWindow {
     }
 
     pub(crate) fn close_panel(&mut self, cx: &mut Context<Self>) {
-        self.arm_camera_on_pick = false;
+        self.arm_target_on_pick = None;
         self.input_poll_task = None;
         self.input_poll_generation = self.input_poll_generation.wrapping_add(1);
         self.device_format_target = None;
@@ -6118,7 +6142,7 @@ impl MainWindow {
 
     pub fn open_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
         self.recording_options = None;
-        self.arm_camera_on_pick = false;
+        self.arm_target_on_pick = None;
         self.input_poll_task = None;
         self.input_poll_generation = self.input_poll_generation.wrapping_add(1);
         self.clear_mode_hover();
@@ -7241,7 +7265,7 @@ impl MainWindow {
                             this.set_microphone_selection(None, cx);
                         }
                     }
-                    this.close_panel(cx);
+                    this.finish_device_pick(menu, false, cx);
                 }),
             )
             .into_any_element(),
@@ -7304,11 +7328,7 @@ impl MainWindow {
                                         }
                                         this.ensure_media_access(OSPermission::Camera, cx);
                                         this.set_camera_selection(Some(chosen.clone()), cx);
-                                        let arm = this.arm_camera_on_pick;
-                                        this.close_panel(cx);
-                                        if arm {
-                                            this.arm_target(TargetType::CameraOnly, cx);
-                                        }
+                                        this.finish_device_pick(menu, true, cx);
                                     }),
                                 )
                                 .flex_1()
@@ -7372,7 +7392,7 @@ impl MainWindow {
                                         }
                                         this.ensure_media_access(OSPermission::Microphone, cx);
                                         this.set_microphone_selection(Some(chosen.clone()), cx);
-                                        this.close_panel(cx);
+                                        this.finish_device_pick(menu, true, cx);
                                     }),
                                 )
                                 .flex_1()
@@ -7804,6 +7824,14 @@ impl MainWindow {
                 )
             }))
             .on_click(cx.listener(move |this, _, _, cx| this.choose_device_format(format, cx)))
+    }
+
+    fn finish_device_pick(&mut self, menu: DeviceMenu, picked: bool, cx: &mut Context<Self>) {
+        let arm = device_pick_arms(self.arm_target_on_pick, menu, picked);
+        self.close_panel(cx);
+        if let Some(target) = arm {
+            self.arm_target(target, cx);
+        }
     }
 
     fn render_camera_picture_row(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -9257,7 +9285,7 @@ impl MainWindow {
 
     fn render_source_tile(&self, tile: SourceTile, cx: &mut Context<Self>) -> gpui::AnyElement {
         match tile.target() {
-            Some(target @ (TargetType::Display | TargetType::Window | TargetType::CameraOnly)) => {
+            Some(target) if target.chevron_panel().is_some() => {
                 self.render_split_target(target, tile, cx)
                     .into_any_element()
             }
@@ -9282,8 +9310,8 @@ impl MainWindow {
             .child(tile.number_label())
     }
 
-    /// Display, Window and Camera are split controls: the tile plus a 20px
-    /// chevron button, sharing one rounded border.
+    /// Display, Window, Camera and Audio are split controls: the tile plus a
+    /// 20px chevron button, sharing one rounded border.
     fn render_split_target(
         &self,
         target: TargetType,
@@ -9313,6 +9341,7 @@ impl MainWindow {
                     .aria_label(match target {
                         TargetType::Display => "Choose a display",
                         TargetType::Window => "Choose a window",
+                        TargetType::AudioOnly => "Choose a microphone",
                         _ => "Choose a camera",
                     })
                     .flex()
@@ -9353,19 +9382,20 @@ impl MainWindow {
                             match target {
                                 TargetType::Display => tr::main::target::choose_display(),
                                 TargetType::Window => tr::main::target::choose_window(),
+                                TargetType::AudioOnly => tr::main::target::choose_microphone(),
                                 _ => tr::main::target::choose_camera(),
                             },
                         )
                         .view(cx)
                     })
                     .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
-                    .on_click(cx.listener(move |this, _, window, cx| match target {
-                        TargetType::Display | TargetType::Window => {
-                            this.open_panel(Panel::Target(target), window, cx);
-                        }
-                        _ => {
-                            this.open_panel(Panel::Device(DeviceMenu::Camera), window, cx);
-                            this.arm_camera_on_pick = true;
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let Some(panel) = target.chevron_panel() else {
+                            return;
+                        };
+                        this.open_panel(panel, window, cx);
+                        if matches!(panel, Panel::Device(_)) {
+                            this.arm_target_on_pick = Some(target);
                         }
                     })),
             )
@@ -9373,7 +9403,7 @@ impl MainWindow {
             .children(chip)
     }
 
-    /// Area and Audio are plain tiles with their own border.
+    /// Area is a plain tile with its own border.
     fn render_target_tile(
         &self,
         target: TargetType,
@@ -10834,6 +10864,43 @@ mod tile_key_tests {
                 "{key}"
             );
         }
+    }
+
+    #[test]
+    fn every_tile_but_area_has_a_chevron() {
+        assert_eq!(
+            TargetType::Display.chevron_panel(),
+            Some(Panel::Target(TargetType::Display))
+        );
+        assert_eq!(
+            TargetType::Window.chevron_panel(),
+            Some(Panel::Target(TargetType::Window))
+        );
+        assert_eq!(
+            TargetType::CameraOnly.chevron_panel(),
+            Some(Panel::Device(DeviceMenu::Camera))
+        );
+        assert_eq!(
+            TargetType::AudioOnly.chevron_panel(),
+            Some(Panel::Device(DeviceMenu::Microphone))
+        );
+        assert_eq!(TargetType::Area.chevron_panel(), None);
+    }
+
+    #[test]
+    fn a_device_picked_from_a_tile_chevron_arms_that_tile() {
+        let audio = Some(TargetType::AudioOnly);
+        let camera = Some(TargetType::CameraOnly);
+        let mic = DeviceMenu::Microphone;
+        let cam = DeviceMenu::Camera;
+        assert_eq!(device_pick_arms(audio, mic, true), audio);
+        assert_eq!(device_pick_arms(camera, cam, true), camera);
+        assert_eq!(device_pick_arms(None, mic, true), None);
+        assert_eq!(device_pick_arms(None, cam, true), None);
+        assert_eq!(device_pick_arms(audio, mic, false), None);
+        assert_eq!(device_pick_arms(camera, cam, false), None);
+        assert_eq!(device_pick_arms(camera, mic, true), None);
+        assert_eq!(device_pick_arms(audio, cam, true), None);
     }
 
     #[test]

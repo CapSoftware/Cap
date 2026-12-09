@@ -1230,12 +1230,13 @@ title = "Low storage"
 
 [main.target]
 area = { text = "Area", max_px = 84, size = 12 }
-audio = { text = "Audio", max_px = 84, size = 12 }
+audio = { text = "Audio", max_px = 82, size = 12 }
 audio_only = { text = "Audio only", max_px = 84, size = 12 }
 camera = { text = "Camera", max_px = 82, size = 12 }
 camera_only = { text = "Camera only", max_px = 84, size = 12 }
 choose_camera = "Choose a camera"
 choose_display = "Choose a display"
+choose_microphone = "Choose a microphone"
 choose_window = "Choose a window"
 display = { text = "Display", max_px = 82, size = 12 }
 heading = "Choose a capture source"
