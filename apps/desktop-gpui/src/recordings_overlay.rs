@@ -1187,6 +1187,7 @@ fn update_stage(
 /// written for people pass through.
 pub fn failure_message(kind: ActionKind, error: String) -> String {
     if error == tr::editor::export::sign_in_required()
+        || error == tr::screenshot_card::editor_busy()
         || error == tr::editor::export::upgrade_message()
         || cap_utils::export_resources::is_resource_stop(&error)
     {
@@ -1413,6 +1414,7 @@ async fn share_recording(
 
 /// A screenshot file's upload, before its link is saved on the bundle.
 pub(crate) enum ScreenshotUpload {
+    Changed,
     Uploaded {
         id: String,
         link: String,
@@ -1423,23 +1425,12 @@ pub(crate) enum ScreenshotUpload {
     Gone,
 }
 
-/// Uploads `png` (into the saved record `video_id`, when given) without
-/// saving the link: the caller decides whether it is still current. An
-/// `update` never makes a deleted record again.
-pub(crate) async fn upload_screenshot_file(
-    png: PathBuf,
+pub(crate) async fn upload_screenshot_bytes(
+    bytes: Vec<u8>,
     video_id: Option<String>,
     update: bool,
     cx: &mut AsyncApp,
 ) -> Result<ScreenshotUpload, String> {
-    if let Some(bundle) = png.parent() {
-        crate::screenshot_canvas::stale_edit::ensure(bundle, cx).await?;
-    }
-    let bytes = cx
-        .background_executor()
-        .spawn(async move { std::fs::read(&png) })
-        .await
-        .map_err(|error| format!("Could not read the screenshot: {error}"))?;
     let upload = gpui_tokio::Tokio::spawn(cx, async move {
         match video_id {
             Some(video_id) if update => {

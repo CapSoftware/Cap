@@ -2614,6 +2614,13 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
+    pub(crate) fn link_edit(&self) -> Result<Option<u64>, String> {
+        if self.write_pending() || self.canvas.reloading || !self.edits_on_disk() {
+            return Err(tr::screenshot_card::editor_busy().to_string());
+        }
+        Ok(self.written_edit)
+    }
+
     /// `copy_screenshot_share_link`: the link onto the clipboard, the loading
     /// toast flipped to "Link copied to clipboard".
     fn finish_share_success(
@@ -2704,27 +2711,43 @@ impl ScreenshotEditorWindow {
         cx.spawn_in(window, async move |this, cx| {
             let shared =
                 crate::screenshot_card::share_link(bundle.clone(), shown.clone(), cx).await;
-            if let Ok(Some(_)) = &shared {
+            let shared_edit = this.update(cx, |this, _| this.written_edit).ok().flatten();
+            let image = if matches!(&shared, Ok(Some(_))) {
                 let shown = this
                     .update_in(cx, |this, window, cx| this.shown_for_rules(window, cx))
                     .ok();
-                let image = match shown {
+                match shown {
                     Some(shown) => shown.await,
-                    None => crate::screenshot_canvas::output::display_image(&bundle),
-                };
-                match image {
-                    Some(image) => {
-                        crate::automation::upload_completed(&bundle, Some(image), None);
-                    }
-                    None => tracing::warn!("upload rules skipped: the editor's edits were not written"),
+                    None => None,
                 }
+            } else {
+                None
+            };
+            let handled = this.update_in(cx, |this, window, cx| match (&shared, image) {
+                (Ok(Some(share)), Some(_))
+                    if shared_edit.is_some()
+                        && this.link_edit() == Ok(shared_edit)
+                        && share.run_rules(&bundle) =>
+                {
+                    this.finish_share_success(toast, share.link.clone(), window, cx)
+                }
+                (Ok(Some(_)), _) => this.finish_share_error(
+                    toast,
+                    tr::screenshot_card::editor_busy().to_string(),
+                    window,
+                    cx,
+                ),
+                (Ok(None), _) => this.finish_share_superseded(toast, window, cx),
+                (Err(error), _) => this.finish_share_error(toast, error.clone(), window, cx),
+            });
+            if handled.is_err()
+                && let Ok(Some(share)) = shared
+                && !gpui::AsyncApp::update(cx, |cx| {
+                    crate::app_windows::screenshot_editor_open(&bundle, cx)
+                })
+            {
+                share.run_rules(&bundle);
             }
-            this.update_in(cx, |this, window, cx| match shared {
-                Ok(Some(link)) => this.finish_share_success(toast, link, window, cx),
-                Ok(None) => this.finish_share_superseded(toast, window, cx),
-                Err(error) => this.finish_share_error(toast, error, window, cx),
-            })
-            .ok();
         })
         .detach();
     }
