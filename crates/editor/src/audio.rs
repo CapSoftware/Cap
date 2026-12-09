@@ -1983,6 +1983,8 @@ pub fn release_playback_audio_caches() {
 pub struct PlaybackAudioCache {
     entry: CacheEntry,
     idle_release: std::time::Duration,
+    #[cfg(test)]
+    reject_frame_after_ready: Option<std::sync::mpsc::SyncSender<()>>,
 }
 
 impl Default for PlaybackAudioCache {
@@ -2002,6 +2004,8 @@ impl PlaybackAudioCache {
         Self {
             entry,
             idle_release,
+            #[cfg(test)]
+            reject_frame_after_ready: None,
         }
     }
 
@@ -2699,6 +2703,8 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> ProgressiveAudioBuffer<T> {
             pass1_start_secs,
             ready_at_index,
             ready_tx,
+            #[cfg(test)]
+            cache.and_then(|cache| cache.reject_frame_after_ready.clone()),
         ) {
             timeline.shut_down();
             let mut slot = lock(&timeline.retain_slot);
@@ -3363,6 +3369,7 @@ fn spawn_progressive_render(
     pass1_start_secs: f64,
     ready_at_index: usize,
     ready_tx: std::sync::mpsc::Sender<()>,
+    #[cfg(test)] reject_frame_after_ready: Option<std::sync::mpsc::SyncSender<()>>,
 ) -> bool {
     let spawn_result = std::thread::Builder::new()
         .name("cap-audio-prerender".into())
@@ -3428,6 +3435,14 @@ fn spawn_progressive_render(
                         && out_idx >= ready_at
                     {
                         send_ready(ready_sent);
+                        #[cfg(test)]
+                        if let Some(trigger) = &reject_frame_after_ready
+                            && trigger.send(()).is_ok()
+                        {
+                            resampler
+                                .output_frame
+                                .set_channel_layout(ChannelLayout::MONO);
+                        }
                     }
                 }
 
@@ -5820,6 +5835,60 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn audio_resampler_failure_evicts_a_partially_rendered_cache_entry() {
+        use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+
+        let _reuse = CACHE_RELEASE.read().unwrap_or_else(PoisonError::into_inner);
+        let fixture = ProgressiveFixture::new();
+        let output_info = stereo_48k();
+        let cache = PlaybackAudioCache::default();
+        let (reject, trigger) = sync_channel(0);
+        let first = fixture.cached(
+            &PlaybackAudioCache {
+                reject_frame_after_ready: Some(reject),
+                ..cache.clone()
+            },
+            output_info,
+            0.0,
+        );
+        let PrerenderedAudioBufferMode::Progressive(buffer) = &first.mode else {
+            panic!("expected progressive audio");
+        };
+        let timeline = &buffer.render.timeline;
+        let ready = buffer.ready_rx.as_ref().unwrap();
+        let timeout = std::time::Duration::from_secs(10);
+        ready.recv_timeout(timeout).unwrap();
+        assert!(timeline.covers(
+            0,
+            ProgressiveAudioBuffer::<f32>::ready_window_samples(output_info)
+        ));
+        assert!(
+            lock(&cache.entry)
+                .as_ref()
+                .is_some_and(|cached| Arc::ptr_eq(&cached.render.timeline, timeline))
+        );
+
+        trigger.recv_timeout(timeout).unwrap();
+        drop(trigger);
+        assert_eq!(
+            ready.recv_timeout(timeout),
+            Err(RecvTimeoutError::Disconnected)
+        );
+        assert!(timeline.stop.load(Ordering::Acquire));
+        assert!(!timeline.complete.load(Ordering::Acquire));
+        assert!(!timeline.retained.load(Ordering::Acquire));
+        assert!(lock(&cache.entry).is_none());
+
+        let mut replay = fixture.cached(&cache, output_info, 0.0);
+        assert!(!Arc::ptr_eq(timeline, &progressive_timeline(&replay)));
+        assert_bit_identical(
+            &read_everything(&mut replay),
+            &fixture.reference(output_info, 0.0),
+            "replay after a failed render",
+        );
     }
 
     #[test]
