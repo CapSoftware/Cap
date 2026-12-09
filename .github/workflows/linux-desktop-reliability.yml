@@ -505,17 +505,25 @@ jobs:
             "$RUNNER_TEMP/out/gnome-wayland-features" GNOME_UNSAFE=1 "VIRTUAL_MONITORS=1920x1080 1920x1080" \
             "STEPS=freeze magnifier text timer pin scroll copy"
           cat "$result"
+          # Checks that never use the harness pointer come first, so a Cap
+          # failure in them is named even when the pointer failed.
           for line in displays=2 freeze0_pickers_on_their_displays=yes freeze0=pixels-match-frozen \
             freeze1_pickers_on_their_displays=yes freeze1=pixels-match-frozen text_cer=0.0000 qr=link-read \
-            timer_fired=yes timer_click_reached_window=yes timer_ring_cancel=yes timer_cancel_took_nothing=yes \
-            pin_hidden=yes pin_locked_click_through=1 pin_hidden_unlocked_click_through=2 copy_pixels=0 copy_clipboard=image \
-            capture_failed=0 panics=0; do
+            pin_hidden=yes capture_failed=0 panics=0; do
+            grep -qx "$line" "$result"
+          done
+          grep -q '^pin_shown=at=' "$result"
+          grep -q '^pin_shown_again=at=[0-9]' "$result"
+          if grep -qx 'harness_pointer=dead' "$result"; then
+            echo "::error title=INCONCLUSIVE (harness pointer dead)::The harness's own control clicks never reached its test window, so the pointer checks say nothing about Cap. It does not count as a pass: rerun the job."
+            exit 1
+          fi
+          for line in timer_fired=yes timer_click_reached_window=yes timer_ring_cancel=yes timer_cancel_took_nothing=yes \
+            pin_locked_click_through=1 pin_hidden_unlocked_click_through=2 copy_pixels=0 copy_clipboard=image; do
             grep -qx "$line" "$result"
           done
           grep -Eq '^magnifier=loupe=[1-9]' "$result"
           grep -q '^text_clipboard=copied' "$result"
-          grep -q '^pin_shown=at=' "$result"
-          grep -q '^pin_shown_again=at=[0-9]' "$result"
           # One unbroken run of the window's rows, well past one screen of it.
           grep -Eq '^scroll=first=[0-9]+ last=[0-9]+ rows=[0-9]{4,} breaks=0$' "$result"
 
