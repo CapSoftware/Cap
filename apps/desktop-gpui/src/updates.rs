@@ -670,8 +670,6 @@ pub(crate) fn update_download_policy_changed(policy: UpdateDownloadPolicy, cx: &
 #[cfg(target_os = "linux")]
 const DOWNLOAD_PAGE_URL: &str = "https://cap.so/download";
 
-/// The download-page notice: this install cannot replace itself with
-/// `version`, so Cap says how to update it and offers the download page.
 #[cfg(target_os = "linux")]
 fn download_page_notice(version: &Version, reason: String) -> bool {
     crate::platform::activate_app();

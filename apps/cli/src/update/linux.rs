@@ -10,31 +10,27 @@ use minisign_verify::{PublicKey, Signature, StreamVerifier};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
-use super::{Command, UpdateReport, print_output, update_error};
 use crate::{OutputFormat, write_json};
 
 const UPDATE_ENDPOINT: &str = "https://cdn.crabnebula.app/update/cap/cap";
 /// The key Cap Desktop's updater trusts. Compiled in; never read from the
 /// network or the environment.
 const UPDATER_PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEUyOTAzOTdFNzJFQkRFOTMKUldTVDN1dHlmam1RNHFXb1VYTXlrQk1iMFFkcjN0YitqZlA5WnZNY0ZtQ1dvM1dxK211M3VIYUQK";
-const DEB_INSTALLER: &str = "https://cap.so/install-cli.sh";
-const DEB_UPDATE_SCRIPT: &str = r#"set -eu
-tmp="$(mktemp "${TMPDIR:-/tmp}/cap-update.XXXXXX")"
-trap 'rm -f "$tmp"' EXIT HUP INT TERM
-curl -fsSL https://cap.so/install-cli.sh -o "$tmp"
-CAP_DESKTOP_FORCE_INSTALL=1 sh "$tmp"
-"#;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 const METADATA_TIMEOUT: Duration = Duration::from_secs(20);
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct AppImageReport {
+struct LinuxUpdateReport {
     updated: bool,
     version: String,
-    path: String,
+    package: &'static str,
 }
+
+const APPIMAGE_HEADER: &[u8] = b"\x7fELF";
+const DEB_HEADER: &[u8] = b"!<arch>\n";
 
 #[derive(Deserialize)]
 struct RemoteRelease {
@@ -63,68 +59,38 @@ pub(super) fn run(format: OutputFormat) -> Result<(), String> {
     let current = current_version()?;
     let release = block_on(fetch_release(UPDATE_ENDPOINT, &platform, &current))?;
 
-    if platform.ends_with("-appimage") {
-        let image = cap_cli_install::appimage::current_path()
-            .ok_or_else(|| "This copy of Cap isn't running from an AppImage".to_string())?;
-        let report = match release {
-            Some(release) => {
-                block_on(install_appimage(&release, UPDATER_PUBLIC_KEY, &image))?;
-                AppImageReport {
-                    updated: true,
-                    version: release.version.to_string(),
-                    path: image.display().to_string(),
-                }
-            }
-            None => AppImageReport {
-                updated: false,
-                version: current.to_string(),
-                path: image.display().to_string(),
-            },
-        };
-        return match format {
-            OutputFormat::Json => write_json(&report),
-            OutputFormat::Text => {
-                if report.updated {
-                    println!(
-                        "Cap updated to {}. Quit and reopen Cap to use it.",
-                        report.version
-                    );
-                } else {
-                    println!("Cap {} is the latest version.", report.version);
-                }
-                Ok(())
-            }
-        };
+    let package = if platform.ends_with("-appimage") {
+        "appimage"
+    } else {
+        "deb"
+    };
+    if let Some(release) = &release {
+        if package == "appimage" {
+            let image = cap_cli_install::appimage::current_path()
+                .ok_or_else(|| "This copy of Cap isn't running from an AppImage".to_string())?;
+            block_on(install_appimage(release, UPDATER_PUBLIC_KEY, &image))?;
+        } else {
+            block_on(install_deb(release, UPDATER_PUBLIC_KEY))?;
+        }
     }
-
-    if release.is_none() {
-        return match format {
-            OutputFormat::Json => write_json(&UpdateReport {
-                started: false,
-                completed: true,
-                installer: DEB_INSTALLER,
-            }),
-            OutputFormat::Text => {
-                println!("Cap {current} is the latest version.");
-                Ok(())
-            }
-        };
-    }
-    let output = Command::new("sh")
-        .args(["-c", DEB_UPDATE_SCRIPT])
-        .output()
-        .map_err(|e| format!("Could not start Cap update installer: {e}"))?;
-    if !output.status.success() {
-        return Err(update_error(&output));
-    }
+    let report = LinuxUpdateReport {
+        updated: release.is_some(),
+        version: release
+            .map_or(current, |release| release.version)
+            .to_string(),
+        package,
+    };
     match format {
-        OutputFormat::Json => write_json(&UpdateReport {
-            started: true,
-            completed: true,
-            installer: DEB_INSTALLER,
-        }),
+        OutputFormat::Json => write_json(&report),
         OutputFormat::Text => {
-            print_output(&output);
+            if report.updated {
+                println!(
+                    "Cap updated to {}. Quit and reopen Cap to use it.",
+                    report.version
+                );
+            } else {
+                println!("Cap {} is the latest version.", report.version);
+            }
             Ok(())
         }
     }
@@ -260,7 +226,10 @@ fn staged_path(image: &Path) -> Result<PathBuf, String> {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    Ok(parent.join(format!(".{name}.cli-update-{}", std::process::id())))
+    Ok(parent.join(format!(
+        ".{name}.cli-update-{}",
+        uuid::Uuid::new_v4().simple()
+    )))
 }
 
 /// Downloads next to the AppImage, checks the signature against the
@@ -272,7 +241,7 @@ async fn install_appimage(
     image: &Path,
 ) -> Result<(), String> {
     let staged = staged_path(image)?;
-    let result = download_verified(release, encoded_key, &staged)
+    let result = download_verified(release, encoded_key, &staged, APPIMAGE_HEADER)
         .await
         .and_then(|()| replace_with(&staged, image));
     if result.is_err() {
@@ -281,24 +250,67 @@ async fn install_appimage(
     result
 }
 
+/// Downloads the signed .deb into a new private folder, checks it, then has
+/// dpkg install that exact file.
+async fn install_deb(release: &Release, encoded_key: &str) -> Result<(), String> {
+    let folder = std::env::temp_dir().join(format!("cap-update-{}", uuid::Uuid::new_v4().simple()));
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&folder)
+            .map_err(|error| error.to_string())?;
+    }
+    let package = folder.join("Cap.deb");
+    let result = match download_verified(release, encoded_key, &package, DEB_HEADER).await {
+        Ok(()) => run_dpkg(&package),
+        Err(error) => Err(error),
+    };
+    let _ = std::fs::remove_dir_all(&folder);
+    result
+}
+
+fn run_dpkg(package: &Path) -> Result<(), String> {
+    let status = std::process::Command::new("/usr/bin/pkexec")
+        .arg("/usr/bin/dpkg")
+        .arg("-i")
+        .arg(package)
+        .status()
+        .map_err(|error| format!("Could not ask for permission to install: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("The package wasn't installed. Approve the system prompt, or install it from Cap.so/download.".to_string())
+    }
+}
+
 async fn download_verified(
     release: &Release,
     encoded_key: &str,
     staged: &Path,
+    header: &[u8],
 ) -> Result<(), String> {
+    use std::os::unix::fs::OpenOptionsExt as _;
     let key = trusted_key(encoded_key)?;
     let signature = decode_signature(&release.signature)?;
     let mut verifier = Verifier::new(&key, &signature)?;
-    let response = client()?
+    let request = client()?
         .get(&release.url)
         .header(reqwest::header::ACCEPT, "application/octet-stream")
-        .send()
+        .send();
+    let response = tokio::time::timeout(RESPONSE_TIMEOUT, request)
         .await
+        .map_err(|_| "The download did not start".to_string())?
         .map_err(|error| format!("Couldn't download version {}: {error}", release.version))?
         .error_for_status()
         .map_err(|error| format!("Couldn't download version {}: {error}", release.version))?;
     let total = response.content_length();
-    let mut file = std::fs::File::create(staged).map_err(|error| error.to_string())?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(staged)
+        .map_err(|error| error.to_string())?;
     let mut stream = response.bytes_stream();
     let mut downloaded = 0_u64;
     loop {
@@ -319,18 +331,18 @@ async fn download_verified(
         return Err("The download ended early".to_string());
     }
     verifier.finish(&key, &signature, staged)?;
-    is_appimage(staged)
+    has_header(staged, header)
 }
 
-fn is_appimage(file: &Path) -> Result<(), String> {
-    let mut header = [0_u8; 4];
+fn has_header(file: &Path, expected: &[u8]) -> Result<(), String> {
+    let mut header = [0_u8; 8];
     let read = std::fs::File::open(file)
         .and_then(|mut reader| reader.read(&mut header))
         .map_err(|error| error.to_string())?;
-    if header[..read].starts_with(b"\x7fELF") {
+    if header[..read].starts_with(expected) {
         Ok(())
     } else {
-        Err("The downloaded file is not a Cap AppImage".to_string())
+        Err("The downloaded file is not a Cap package for this install".to_string())
     }
 }
 
@@ -355,7 +367,6 @@ mod tests {
         base64::engine::general_purpose::STANDARD.encode(text)
     }
 
-    /// Serves one response: `body` with a Content-Length of `length`.
     fn serve_once(body: &'static [u8], length: usize) -> String {
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let url = format!("http://{}/artifact", listener.local_addr().unwrap());
@@ -517,9 +528,37 @@ mod tests {
         let error = install_appimage(&release(url), &encode(TEST_KEY), &image)
             .await
             .unwrap_err();
-        assert!(error.contains("not a Cap AppImage"), "{error}");
+        assert!(error.contains("not a Cap package"), "{error}");
         assert_eq!(std::fs::read(&image).unwrap(), ORIGINAL);
         assert!(leftovers(directory.path()).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_download_never_writes_through_a_planted_link() {
+        let (directory, image) = installed_image();
+        let target = directory.path().join("elsewhere");
+        std::fs::write(&target, b"keep").unwrap();
+        let staged = directory.path().join("staged");
+        std::os::unix::fs::symlink(&target, &staged).unwrap();
+        let url = serve_once(b"test", 4);
+        assert!(
+            download_verified(&release(url), &encode(TEST_KEY), &staged, APPIMAGE_HEADER)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+        assert_eq!(std::fs::read(&image).unwrap(), ORIGINAL);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_deb_download_must_be_a_debian_package() {
+        let directory = tempfile::tempdir().unwrap();
+        let staged = directory.path().join("Cap.deb");
+        let url = serve_once(b"test", 4);
+        let error = download_verified(&release(url), &encode(TEST_KEY), &staged, DEB_HEADER)
+            .await
+            .unwrap_err();
+        assert!(error.contains("not a Cap package"), "{error}");
     }
 
     #[test]
