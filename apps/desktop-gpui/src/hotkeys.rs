@@ -675,16 +675,42 @@ pub(crate) fn portal_bind(
 
 #[cfg(target_os = "linux")]
 fn reserve_wayland_stop(generation: u64, cx: &mut App) -> anyhow::Result<()> {
+    reserve_wayland_stop_for(generation, false, cx)
+}
+
+/// A Wayland Stop control is still reserved or being cleaned up.
+#[cfg(target_os = "linux")]
+pub fn wayland_stop_reserved(cx: &App) -> bool {
+    cx.has_global::<WaylandStop>()
+}
+
+/// The Stop control of a Wayland recording that keeps its controls on
+/// screen: the tray Stop icon wherever a hidden recording would land on it,
+/// and no shortcut that would have to be approved. Start does not wait.
+#[cfg(target_os = "linux")]
+pub fn reserve_visible_wayland_stop(generation: u64, cx: &mut App) -> anyhow::Result<()> {
+    reserve_wayland_stop_for(generation, true, cx)
+}
+
+#[cfg(target_os = "linux")]
+fn reserve_wayland_stop_for(generation: u64, visible: bool, cx: &mut App) -> anyhow::Result<()> {
     anyhow::ensure!(
         !cx.has_global::<WaylandStop>(),
         "A recording Stop control is already reserved"
     );
-    let hold = crate::wayland_shortcuts::hold_for_recording(cx);
+    // A recording with its controls on screen binds no shortcut, so the
+    // screenshot shortcuts keep their session.
+    let hold = if visible {
+        crate::wayland_shortcuts::RecordingHold::default()
+    } else {
+        crate::wayland_shortcuts::hold_for_recording(cx)
+    };
     let (cancel, cancelled) = flume::bounded(1);
     let (ended, capture_ended) = flume::bounded(1);
     let (events, received) = flume::unbounded();
     let worker = gpui_tokio::Tokio::handle(cx).spawn(run_wayland_stop(
         generation,
+        visible,
         hold,
         cancelled,
         capture_ended,
@@ -779,11 +805,45 @@ fn reserve_wayland_stop(generation: u64, cx: &mut App) -> anyhow::Result<()> {
 #[cfg(target_os = "linux")]
 async fn run_wayland_stop(
     generation: u64,
+    visible: bool,
     hold: crate::wayland_shortcuts::RecordingHold,
     cancel: flume::Receiver<()>,
     capture_ended: flume::Receiver<()>,
     events: flume::Sender<WaylandStopEvent>,
 ) -> Result<(), String> {
+    if visible {
+        // Binding the shortcut may ask the person, and no question may come
+        // up while a recording runs. GNOME and KDE ask; where their portal
+        // opens a session a hidden recording would use the shortcut, so none
+        // then. Everywhere else a hidden recording ends on the tray (Hyprland
+        // binds without describing the shortcut), and so does this one.
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        if asks_before_binding(&desktop) {
+            match portal_session_opens().await {
+                Ok(()) => {
+                    tracing::info!(
+                        "the Stop shortcut needs the person's approval; the controls stop this recording"
+                    );
+                    return Ok(());
+                }
+                Err(error) => {
+                    tracing::info!(%error, "the shortcut portal is unavailable");
+                }
+            }
+        }
+        tracing::info!("Using the recording Stop tray while the controls are on screen");
+        return match run_tray_stop(generation, &cancel, &capture_ended, &events).await {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let _ = events.send(WaylandStopEvent::Unavailable(error.to_string()));
+                if error.is::<StopTrayNeverRegistered>() {
+                    Ok(())
+                } else {
+                    Err(error.to_string())
+                }
+            }
+        };
+    }
     let mut ready = false;
     let mut fallback_safe = true;
     // Two Cap sessions binding the same shortcuts must not overlap: without a
@@ -972,6 +1032,34 @@ async fn run_tray_stop(
     }.await;
     let closed = tray.close().await.map_err(anyhow::Error::msg);
     outcome.and(closed)
+}
+
+/// Whether the desktop asks the person before a GlobalShortcuts bind: GNOME
+/// and KDE do, from `XDG_CURRENT_DESKTOP` (a `:`-separated list).
+#[cfg(any(target_os = "linux", test))]
+fn asks_before_binding(current_desktop: &str) -> bool {
+    current_desktop
+        .split(':')
+        .any(|desktop| desktop.eq_ignore_ascii_case("GNOME") || desktop.eq_ignore_ascii_case("KDE"))
+}
+
+/// Whether the GlobalShortcuts portal opens a session for Cap, closed again
+/// at once. Nothing is bound, so nothing is asked or stored.
+#[cfg(target_os = "linux")]
+async fn portal_session_opens() -> anyhow::Result<()> {
+    use ashpd::desktop::global_shortcuts::GlobalShortcuts;
+    use std::time::Duration;
+    let portal = tokio::time::timeout(Duration::from_secs(5), GlobalShortcuts::new()).await??;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        portal.get_property::<u32>("version"),
+    )
+    .await??;
+    let session = tokio::time::timeout(Duration::from_secs(5), portal.create_session()).await??;
+    if let Err(error) = tokio::time::timeout(Duration::from_secs(3), session.close()).await {
+        tracing::warn!(%error, "the probe shortcut session did not close in time");
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -1721,6 +1809,16 @@ fn stored_target() -> Option<ScreenCaptureTarget> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn only_gnome_and_kde_ask_before_a_shortcut_bind() {
+        for desktop in ["GNOME", "ubuntu:GNOME", "KDE", "kde"] {
+            assert!(super::asks_before_binding(desktop), "{desktop}");
+        }
+        for desktop in ["Hyprland", "sway", "niri", "wlroots", ""] {
+            assert!(!super::asks_before_binding(desktop), "{desktop}");
+        }
+    }
+
+    #[test]
     fn only_capture_shortcuts_cut_a_self_timer_countdown_short() {
         use super::{HotkeyAction, starts_a_capture};
         use crate::screenshot_entry::ShotAction;
@@ -1901,7 +1999,7 @@ mod tests {
         };
         let ended = tokio::time::timeout(
             std::time::Duration::from_secs(20),
-            super::run_wayland_stop(1, hold, cancelled, capture_ended, events),
+            super::run_wayland_stop(1, false, hold, cancelled, capture_ended, events),
         )
         .await;
         assert_eq!(ended, Ok(Ok(())));

@@ -142,8 +142,13 @@ record() {
   launch "$name" "$@"
   if [[ $shortcut == yes ]]; then
     wait_log "$log" "auto-record start requested" 30
-    sleep 2
-    xdotool key ctrl+shift+F9
+    # An area with room around it keeps Cap's controls on screen, outside
+    # the capture: the recording starts at once, and Ctrl+Shift+F9 only stops.
+    if wait_log "$log" "recording started" 2; then
+      echo "$name: started without the shortcut" >>"$out/actions.log"
+    else
+      xdotool key ctrl+shift+F9
+    fi
   fi
   local started=no finished=no
   wait_log "$log" "recording started" 20 && started=yes

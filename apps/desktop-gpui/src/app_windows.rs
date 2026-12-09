@@ -493,6 +493,14 @@ pub struct AppWindows {
     /// the stopped start then leaves it closed.
     #[cfg(target_os = "linux")]
     main_closed_during_count: Option<std::time::Instant>,
+    /// A display or area recording that keeps the controls on screen where
+    /// they are not in the video, instead of hiding Cap.
+    #[cfg(target_os = "linux")]
+    visible_capture: Option<VisibleCapture>,
+    /// The last start's controls turned out to be on the shared display: the
+    /// next start hides Cap instead.
+    #[cfg(target_os = "linux")]
+    hide_next_capture: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -816,6 +824,10 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
         clean_capture_generation: 0,
         #[cfg(target_os = "linux")]
         main_closed_during_count: None,
+        #[cfg(target_os = "linux")]
+        visible_capture: None,
+        #[cfg(target_os = "linux")]
+        hide_next_capture: false,
     });
 
     // The global-Escape drain: the Carbon hotkey (registered only while the
@@ -1186,6 +1198,13 @@ pub fn broadcast_theme(cx: &mut App) {
 /// Public because the tray's "Open Main Window" is exactly this
 /// (`ShowCapWindow::Main { init_target_mode: None }`).
 pub fn show_main_window(cx: &mut App) {
+    // During a visible Wayland recording the main window could open on the
+    // recorded display: the recording pauses first, and main opens on the
+    // next ask.
+    #[cfg(target_os = "linux")]
+    if pause_visible_capture_for_window(cx) {
+        return;
+    }
     #[cfg(target_os = "linux")]
     crate::tray::login_window_shown();
     #[cfg(target_os = "linux")]
@@ -4478,6 +4497,10 @@ fn own_windows(cx: &mut App) -> Vec<OwnWindowHandle> {
             clean_capture_generation: _,
         #[cfg(target_os = "linux")]
             main_closed_during_count: _,
+        #[cfg(target_os = "linux")]
+            visible_capture: _,
+        #[cfg(target_os = "linux")]
+            hide_next_capture: _,
     } = cx.global::<AppWindows>();
     let main = *main;
     let controls = *controls;
@@ -5064,9 +5087,16 @@ pub fn notify_clean_capture_preflight(cx: &mut App) {
 
 #[cfg(target_os = "linux")]
 fn clean_capture_generation_matches(generation: u64, cx: &App) -> bool {
-    cx.try_global::<AppWindows>()
-        .and_then(|windows| windows.clean_capture.as_ref())
-        .is_some_and(|lease| lease.generation == generation)
+    cx.try_global::<AppWindows>().is_some_and(|windows| {
+        windows
+            .clean_capture
+            .as_ref()
+            .is_some_and(|lease| lease.generation == generation)
+            || windows
+                .visible_capture
+                .as_ref()
+                .is_some_and(|visible| visible.stop_generation == Some(generation))
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -5088,6 +5118,12 @@ pub fn clean_capture_stop_unavailable(
     cx: &mut App,
 ) {
     if !clean_capture_generation_matches(generation, cx) {
+        return;
+    }
+    // A recording with its controls on screen keeps them: losing the extra
+    // Stop control changes nothing else.
+    if cx.global::<AppWindows>().clean_capture.is_none() {
+        tracing::info!(%error, stop_was_ready, "the extra Stop control is gone; the controls still stop the recording");
         return;
     }
     if cx
@@ -5161,6 +5197,11 @@ fn visible_fallback_allowed(error: &str, stop_was_ready: bool) -> bool {
 
 #[cfg(target_os = "linux")]
 fn defer_window_until_capture_safe(cx: &mut App) -> bool {
+    // The pause is not in effect yet: the window stays closed, and opens on
+    // the next press with the recording paused.
+    if pause_visible_capture_for_window(cx) {
+        return true;
+    }
     if !cx
         .try_global::<AppWindows>()
         .and_then(|windows| windows.clean_capture.as_ref())
@@ -5706,6 +5747,18 @@ fn main_window_on_screen(window: &gpui::Window) -> bool {
 
 #[cfg(target_os = "linux")]
 pub fn handle_clean_capture_shortcut(state: global_hotkey::HotKeyState, cx: &mut App) {
+    if cx.global::<AppWindows>().clean_capture.is_none()
+        && cx.global::<AppWindows>().visible_capture.is_some()
+    {
+        if state == global_hotkey::HotKeyState::Pressed {
+            let session = RecordingSession::global(cx);
+            if session.read(cx).phase != Phase::Idle {
+                tracing::info!("Ctrl+Shift+F9 stops a recording with its controls on screen");
+                session.update(cx, |session, cx| session.stop(cx));
+            }
+        }
+        return;
+    }
     let Some(lease) = cx.global_mut::<AppWindows>().clean_capture.as_mut() else {
         return;
     };
@@ -5903,6 +5956,807 @@ fn hide_and_begin_clean_capture(generation: u64, cx: &mut App) {
     .detach();
 }
 
+/// A display or area recording that keeps Cap's controls on screen, where the
+/// video cannot show them, instead of hiding Cap for the whole recording.
+#[cfg(target_os = "linux")]
+struct VisibleCapture {
+    desktop: crate::linux_controls_place::Desktop,
+    /// The display Cap was asked to record. On Wayland the screen-sharing
+    /// dialog can pick another, so the share itself is checked before the
+    /// recording is armed.
+    display: scap_targets::Display,
+    area: bool,
+    place: crate::linux_controls_place::Place<scap_targets::DisplayId>,
+    /// X11: what is recorded, in physical pixels.
+    x11_recorded: Option<camera_window::LinuxCameraPhysicalRect>,
+    /// The display the share turned out to be, once the portal said.
+    shared: Option<scap_targets::DisplayId>,
+    /// Windows put away for this recording, back when it ends.
+    hidden: Vec<gpui::AnyWindowHandle>,
+    /// Wayland outputs and the displays they show.
+    outputs: OutputMap,
+    /// Capture pixels per gpui point (X11 at 2x: 2).
+    capture_scale: f64,
+    /// The temporary Stop control reserved for this recording, by generation.
+    stop_generation: Option<u64>,
+    /// The start as asked for, to run again with Cap hidden if the share
+    /// turns out to be the controls' display.
+    config: StartConfig,
+}
+
+#[cfg(target_os = "linux")]
+fn capture_screens() -> Vec<crate::linux_controls_place::Screen<scap_targets::DisplayId>> {
+    use crate::linux_controls_place::{Rect, Screen};
+    scap_targets::Display::list()
+        .into_iter()
+        .filter_map(|display| {
+            let bounds = display.raw_handle().logical_bounds()?;
+            Some(Screen {
+                id: display.id(),
+                bounds: Rect::new(
+                    bounds.position().x(),
+                    bounds.position().y(),
+                    bounds.size().width(),
+                    bounds.size().height(),
+                ),
+            })
+        })
+        .collect()
+}
+
+/// Each Wayland output with the capture display it shows. Built once per
+/// recording: listing displays opens a connection to the compositor.
+#[cfg(target_os = "linux")]
+type OutputMap = Vec<(gpui::DisplayId, scap_targets::DisplayId)>;
+
+#[cfg(target_os = "linux")]
+fn output_map(cx: &App) -> Option<OutputMap> {
+    scap_targets::Display::list()
+        .into_iter()
+        .map(|display| {
+            platform_display_for_capture(&display, cx).map(|output| (output.id(), display.id()))
+        })
+        .collect()
+}
+
+/// The capture displays a window is on (Wayland), from the outputs it has
+/// entered. `None` where the window cannot say, or is on an output Cap
+/// cannot vouch for.
+#[cfg(target_os = "linux")]
+fn window_capture_displays(
+    window: gpui::AnyWindowHandle,
+    outputs: &OutputMap,
+    cx: &mut App,
+) -> Option<Vec<scap_targets::DisplayId>> {
+    let entered = window
+        .update(cx, |_, window, _| window.entered_displays())
+        .ok()
+        .flatten()?;
+    entered
+        .iter()
+        .map(|output| {
+            outputs
+                .iter()
+                .find(|(candidate, _)| candidate == output)
+                .map(|(_, display)| display.clone())
+        })
+        .collect()
+}
+
+/// The display the person is working on: the main window's.
+#[cfg(target_os = "linux")]
+fn display_in_use(
+    wayland: bool,
+    outputs: &OutputMap,
+    cx: &mut App,
+) -> Option<scap_targets::DisplayId> {
+    let main = cx.global::<AppWindows>().main;
+    if wayland {
+        let displays = window_capture_displays(main.into(), outputs, cx)?;
+        let [only] = displays.as_slice() else {
+            return None;
+        };
+        return Some(only.clone());
+    }
+    let (bounds, scale) = main
+        .update(cx, |_, window, _| {
+            (
+                window.bounds(),
+                crate::target_overlay::capture_scale_factor(window),
+            )
+        })
+        .ok()?;
+    camera_window::display_for_point(
+        f64::from(f32::from(bounds.origin.x + bounds.size.width / 2.)),
+        f64::from(f32::from(bounds.origin.y + bounds.size.height / 2.)),
+        f64::from(scale),
+    )
+    .map(|display| display.id())
+}
+
+/// The X11 window's frame on the root window, in physical pixels.
+#[cfg(target_os = "linux")]
+fn x11_root_rect(window: &gpui::Window) -> Option<crate::linux_controls_place::Rect> {
+    use x11rb::protocol::xproto::ConnectionExt as _;
+    let id = platform::x11_window_id(window)?;
+    let (connection, _) = x11rb::connect(None).ok()?;
+    let geometry = connection.get_geometry(id).ok()?.reply().ok()?;
+    let origin = connection
+        .translate_coordinates(id, geometry.root, 0, 0)
+        .ok()?
+        .reply()
+        .ok()?;
+    Some(crate::linux_controls_place::Rect::new(
+        f64::from(origin.dst_x),
+        f64::from(origin.dst_y),
+        f64::from(geometry.width),
+        f64::from(geometry.height),
+    ))
+}
+
+/// How the controls' window opens for a visible capture.
+#[cfg(target_os = "linux")]
+struct VisibleControlsWindow {
+    bounds: Bounds<Pixels>,
+    display_id: Option<gpui::DisplayId>,
+    /// A layer-shell overlay where the desktop has one; the usual popup
+    /// elsewhere.
+    kind: Option<WindowKind>,
+    /// GNOME places a new window itself, on the display in use. A window
+    /// opened full screen goes to the output it names, and stays on that
+    /// output when it leaves full screen.
+    pin_to_output: bool,
+}
+
+#[cfg(target_os = "linux")]
+fn controls_window_for(
+    desktop: crate::linux_controls_place::Desktop,
+    place: &crate::linux_controls_place::Place<scap_targets::DisplayId>,
+    scale: f64,
+    height: f32,
+    cx: &App,
+) -> Option<VisibleControlsWindow> {
+    use crate::linux_controls_place::{Desktop, Place, to_points};
+    use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
+
+    let size = size(px(CONTROLS_WIDTH), px(height));
+    let screen = scap_targets::Display::from_id(place.screen())?;
+    match (desktop, place) {
+        (Desktop::X11, Place::At { origin, .. }) => {
+            let (x, y) = to_points(*origin, scale);
+            Some(VisibleControlsWindow {
+                bounds: Bounds {
+                    origin: point(
+                        px(x as f32),
+                        px((y + f64::from(CONTROLS_HEIGHT - height)) as f32),
+                    ),
+                    size,
+                },
+                display_id: None,
+                kind: None,
+                pin_to_output: false,
+            })
+        }
+        (Desktop::LayerShell, Place::At { origin, .. }) => {
+            let output = platform_display_for_capture(&screen, cx)?;
+            let display = screen.raw_handle().logical_bounds()?;
+            let (left, top) = to_points(
+                (
+                    origin.0 - display.position().x(),
+                    origin.1 - display.position().y(),
+                ),
+                scale,
+            );
+            let left = left.round() as f32;
+            let top = (top + f64::from(CONTROLS_HEIGHT - height)).round() as f32;
+            Some(VisibleControlsWindow {
+                bounds: Bounds {
+                    origin: point(px(origin.0 as f32), px(origin.1 as f32)),
+                    size,
+                },
+                display_id: Some(output.id()),
+                kind: Some(WindowKind::LayerShell(LayerShellOptions {
+                    namespace: "cap-recording-controls".into(),
+                    layer: Layer::Overlay,
+                    anchor: Anchor::TOP | Anchor::LEFT,
+                    margin: Some((px(top), px(0.), px(0.), px(left))),
+                    keyboard_interactivity: KeyboardInteractivity::None,
+                    ..Default::default()
+                })),
+                pin_to_output: false,
+            })
+        }
+        (Desktop::Placed, Place::OnScreen { .. }) => Some(VisibleControlsWindow {
+            bounds: Bounds {
+                origin: point(px(0.), px(0.)),
+                size,
+            },
+            display_id: Some(platform_display_for_capture(&screen, cx)?.id()),
+            kind: None,
+            pin_to_output: true,
+        }),
+        _ => None,
+    }
+}
+
+/// The controls' window for the visible capture under way, if one is.
+#[cfg(target_os = "linux")]
+fn visible_controls_window(height: f32, cx: &App) -> Option<VisibleControlsWindow> {
+    let visible = cx.global::<AppWindows>().visible_capture.as_ref()?;
+    controls_window_for(visible.desktop, &visible.place, visible.capture_scale, height, cx)
+}
+
+/// Where a display or area recording can keep the controls on screen, or
+/// `None` where Cap has to hide while it records.
+#[cfg(target_os = "linux")]
+fn visible_capture_for(config: &StartConfig, wayland: bool, cx: &mut App) -> Option<VisibleCapture> {
+    use crate::linux_controls_place::{Desktop, Rect, Request, controls_place};
+
+    let area = match &config.target {
+        ScreenCaptureTarget::Display { .. } => None,
+        ScreenCaptureTarget::Area { bounds, .. } => Some(*bounds),
+        _ => return None,
+    };
+    // Instant draws the camera where its bubble sits, so the bubble has to
+    // leave the screen while it records. On Wayland an Instant start cannot
+    // be taken back once the share is open, which a share of the controls'
+    // display would need.
+    if config.mode == RecordingMode::Instant
+        && (wayland || config.camera.is_some() || config.camera_picture.is_some())
+    {
+        return None;
+    }
+    let Some((display, display_bounds)) = config
+        .target
+        .display()
+        .and_then(|display| {
+            let bounds = display.raw_handle().logical_bounds()?;
+            Some((display, bounds))
+        })
+    else {
+        tracing::info!("the recorded display has no bounds; Cap hides while it records");
+        return None;
+    };
+    let desktop = if !wayland {
+        Desktop::X11
+    } else if crate::linux_controls_place::wayland_has_layer_shell() {
+        Desktop::LayerShell
+    } else {
+        Desktop::Placed
+    };
+    tracing::info!(?desktop, "looking for a place for the controls outside the capture");
+    let screens = capture_screens();
+    // On Wayland every display has to be one Cap can name to the desktop.
+    let outputs = if wayland {
+        let Some(outputs) = output_map(cx) else {
+            tracing::info!("a display has no matching Wayland output; Cap hides while it records");
+            return None;
+        };
+        outputs
+    } else {
+        Vec::new()
+    };
+    // GNOME keeps the controls only on its primary display (see below).
+    let main = cx.global::<AppWindows>().main;
+    let capture_scale = main
+        .update(cx, |_, window, _| {
+            f64::from(crate::target_overlay::capture_scale_factor(window))
+        })
+        .unwrap_or(1.);
+    let preferred = if desktop == Desktop::Placed {
+        Some(scap_targets::Display::primary().id())
+    } else {
+        display_in_use(wayland, &outputs, cx)
+    };
+    let recorded = display.id();
+    let Some(place) = controls_place(&Request {
+        desktop,
+        screens: &screens,
+        recorded: &recorded,
+        area: area.map(|bounds| {
+            Rect::new(
+                display_bounds.position().x() + bounds.position().x(),
+                display_bounds.position().y() + bounds.position().y(),
+                bounds.size().width(),
+                bounds.size().height(),
+            )
+        }),
+        preferred: preferred.as_ref(),
+        // Capture coordinates are pixels on X11: the controls' size too.
+        size: (
+            f64::from(CONTROLS_WIDTH) * capture_scale,
+            f64::from(CONTROLS_HEIGHT) * capture_scale,
+        ),
+        bottom_offset: CONTROLS_BOTTOM_OFFSET * capture_scale,
+        gap: 16. * capture_scale,
+        growth: f64::from(crate::controls_window::linux_settings_growth()) * capture_scale,
+    }) else {
+        tracing::info!(?desktop, ?preferred, "no place for the controls outside the capture; Cap hides while it records");
+        return None;
+    };
+    let x11_recorded = if wayland {
+        None
+    } else {
+        match linux_capture_bounds(&config.target) {
+            Ok(bounds) => Some(bounds),
+            Err(error) => {
+                tracing::info!(%error, "no X11 capture bounds; Cap hides while it records");
+                return None;
+            }
+        }
+    };
+    // GNOME puts a window that leaves full screen back on its primary
+    // display, so only the primary display can hold the controls there.
+    if desktop == Desktop::Placed && place.screen() != &scap_targets::Display::primary().id() {
+        tracing::info!(?place, "GNOME keeps the controls on its primary display only; Cap hides while it records");
+        return None;
+    }
+    // The window has to be one Cap can open where it decided.
+    if controls_window_for(desktop, &place, capture_scale, CONTROLS_HEIGHT, cx).is_none() {
+        tracing::info!(?desktop, ?place, "the controls' display has no matching output; Cap hides while it records");
+        return None;
+    }
+    tracing::info!(?desktop, ?place, "recording with the controls on screen, outside the capture");
+    Some(VisibleCapture {
+        desktop,
+        display,
+        area: area.is_some(),
+        place,
+        x11_recorded,
+        shared: None,
+        hidden: Vec::new(),
+        outputs,
+        capture_scale,
+        stop_generation: None,
+        config: config.clone(),
+    })
+}
+
+/// Cap's windows other than the main window (it goes away at every start)
+/// and the controls: the bubble, the teleprompter, Settings, editors.
+#[cfg(target_os = "linux")]
+fn capture_neighbours(cx: &App) -> Vec<gpui::AnyWindowHandle> {
+    let windows = cx.global::<AppWindows>();
+    let main: gpui::AnyWindowHandle = windows.main.into();
+    let controls: Option<gpui::AnyWindowHandle> = windows.controls.map(Into::into);
+    cx.windows()
+        .into_iter()
+        .filter(|window| *window != main && Some(*window) != controls)
+        .collect()
+}
+
+/// Cap's other windows (the bubble, the teleprompter, Settings, editors)
+/// stay where the video cannot show them and are put away for the recording
+/// anywhere else. X11 knows now; on Wayland
+/// anything on Cap's chosen display goes now, and the share is checked again
+/// before the recording is armed.
+#[cfg(target_os = "linux")]
+fn hide_capture_neighbours(cx: &mut App) {
+    let Some(visible) = cx.global::<AppWindows>().visible_capture.as_ref() else {
+        return;
+    };
+    let recorded = visible.display.id();
+    let x11_recorded = visible.x11_recorded;
+    let outputs = visible.outputs.clone();
+    for window in capture_neighbours(cx) {
+        let clear = match x11_recorded {
+            Some(recorded) => window
+                .update(cx, |_, window, _| x11_root_rect(window))
+                .ok()
+                .flatten()
+                .is_some_and(|rect| {
+                    crate::linux_controls_place::clear_of(
+                        rect,
+                        crate::linux_controls_place::Rect::new(
+                            f64::from(recorded.x),
+                            f64::from(recorded.y),
+                            f64::from(recorded.width),
+                            f64::from(recorded.height),
+                        ),
+                    )
+                }),
+            None => window_capture_displays(window, &outputs, cx)
+                .is_some_and(|on| !on.is_empty() && !on.contains(&recorded)),
+        };
+        if !clear {
+            put_away_for_capture(window, cx);
+        }
+    }
+}
+
+/// Hides a window for the rest of a visible capture.
+#[cfg(target_os = "linux")]
+fn put_away_for_capture(window: gpui::AnyWindowHandle, cx: &mut App) -> Option<CleanVisibility> {
+    let wayland = cx
+        .global::<AppWindows>()
+        .visible_capture
+        .as_ref()
+        .is_some_and(|visible| visible.x11_recorded.is_none());
+    // `None`: the window was already off screen; it stays as it is and is
+    // not brought back afterwards. Wayland hands back the hide's receipt.
+    let receipt = window
+        .update(cx, |_, window, _| {
+            let shown = if wayland {
+                window.retained_visibility().unwrap_or(false)
+            } else {
+                x11_window_visible(window).unwrap_or(false)
+            };
+            if !shown {
+                return Ok(None);
+            }
+            if wayland {
+                let receipt = window.set_retained_visibility(false)?;
+                let hidden: CleanVisibility = Box::pin(async move {
+                    let (_, visible) = receipt.await??;
+                    anyhow::ensure!(!visible, "The compositor did not hide a Cap window");
+                    Ok(())
+                });
+                Ok(Some(Some(hidden)))
+            } else {
+                platform::set_x11_window_visible(window, false)?;
+                Ok::<_, anyhow::Error>(Some(None))
+            }
+        })
+        .ok()?;
+    match receipt {
+        Ok(None) => None,
+        Ok(Some(receipt)) => {
+            if let Some(visible) = cx.global_mut::<AppWindows>().visible_capture.as_mut()
+                && !visible.hidden.contains(&window)
+            {
+                visible.hidden.push(window);
+            }
+            tracing::info!("a Cap window on the recorded display is hidden while it records");
+            receipt
+        }
+        Err(error) => {
+            tracing::warn!(%error, "could not hide a Cap window on the recorded display");
+            None
+        }
+    }
+}
+
+/// Ends a visible capture: windows it put away come back.
+#[cfg(target_os = "linux")]
+fn end_visible_capture(cx: &mut App) {
+    let Some(visible) = cx.global_mut::<AppWindows>().visible_capture.take() else {
+        return;
+    };
+    let wayland = visible.x11_recorded.is_none();
+    if let Some(generation) = visible.stop_generation
+        && cx.global::<AppWindows>().clean_capture.is_none()
+    {
+        if wayland {
+            let cleanup = crate::hotkeys::begin_wayland_stop_cleanup(cx);
+            let cleanup = gpui_tokio::Tokio::spawn(cx, cleanup);
+            cx.spawn(async move |cx| {
+                let result = cleanup.await.map_err(|error| error.to_string()).and_then(|result| result);
+                if let Err(error) = &result {
+                    tracing::warn!(%error, "the extra Stop control was not cleaned up");
+                }
+                cx.update(|cx| crate::hotkeys::complete_clean_capture_stop(generation, cx));
+            })
+            .detach();
+        } else {
+            crate::hotkeys::release_clean_capture_stop(cx);
+        }
+    }
+    for window in visible.hidden {
+        let shown = window.update(cx, |_, window, cx| {
+            if wayland {
+                observe_visibility(window.set_retained_visibility(true)?, true, cx);
+            } else {
+                platform::set_x11_window_visible(window, true)?;
+            }
+            window.refresh();
+            Ok::<_, anyhow::Error>(())
+        });
+        if let Err(error) = shown.and_then(|result| result) {
+            tracing::warn!(%error, "could not bring back a Cap window after the recording");
+        }
+    }
+    tracing::info!("recording UI restored after a recording with the controls on screen");
+}
+
+/// What a visible Wayland recording does before it is armed, once the portal
+/// has said which display it shares.
+#[cfg(target_os = "linux")]
+pub(crate) enum VisibleArm {
+    /// Nothing of Cap's is on the shared display.
+    Ready,
+    /// Ready once these windows are hidden.
+    After(CleanVisibility),
+    /// The controls are on the shared display: start again with Cap hidden.
+    HideCap(StartConfig),
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn visible_capture_before_arm(cx: &mut App) -> VisibleArm {
+    use crate::linux_controls_place::{Desktop, controls_clear_of_share, shared_screen};
+
+    let Some(visible) = cx.global::<AppWindows>().visible_capture.as_ref() else {
+        return VisibleArm::Ready;
+    };
+    if visible.x11_recorded.is_some() {
+        return VisibleArm::Ready;
+    }
+    let share = cap_recording::sources::screen_capture::take_wayland_share_place();
+    let screens = capture_screens();
+    let shared = share.and_then(|share| shared_screen(&screens, share.position, share.size));
+    let desktop = visible.desktop;
+    let area = visible.area;
+    let recorded = visible.display.id();
+    let place = visible.place.clone();
+    let config = visible.config.clone();
+    let outputs = visible.outputs.clone();
+    let controls_on = match desktop {
+        Desktop::LayerShell | Desktop::X11 => Some(vec![place.screen().clone()]),
+        Desktop::Placed => cx
+            .global::<AppWindows>()
+            .controls
+            .and_then(|controls| window_capture_displays(controls.into(), &outputs, cx)),
+    }
+    .unwrap_or_default();
+    tracing::info!(?share, ?shared, ?controls_on, "checking the screen share against Cap's controls");
+    let Some(shared) = shared.filter(|shared| {
+        controls_clear_of_share(&place, area, &recorded, Some(shared), &controls_on)
+    }) else {
+        tracing::warn!("Cap's controls are on the shared display; recording with Cap hidden instead");
+        return VisibleArm::HideCap(config);
+    };
+    if let Some(visible) = cx.global_mut::<AppWindows>().visible_capture.as_mut() {
+        visible.shared = Some(shared.clone());
+    }
+    let neighbours = capture_neighbours(cx);
+    let hidden = cx
+        .global::<AppWindows>()
+        .visible_capture
+        .as_ref()
+        .map(|visible| visible.hidden.clone())
+        .unwrap_or_default();
+    let mut receipts = Vec::new();
+    for window in neighbours {
+        if hidden.contains(&window) {
+            continue;
+        }
+        let clear = window_capture_displays(window, &outputs, cx)
+            .is_some_and(|on| !on.is_empty() && !on.contains(&shared));
+        if !clear && let Some(receipt) = put_away_for_capture(window, cx) {
+            receipts.push(receipt);
+        }
+    }
+    if receipts.is_empty() {
+        return VisibleArm::Ready;
+    }
+    VisibleArm::After(Box::pin(async move {
+        tokio::time::timeout(std::time::Duration::from_secs(3), async move {
+            for receipt in receipts {
+                receipt.await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await?
+    }))
+}
+
+/// The config of the visible capture under way, to start again with Cap
+/// hidden.
+#[cfg(target_os = "linux")]
+pub(crate) fn visible_capture_config(cx: &App) -> Option<StartConfig> {
+    cx.global::<AppWindows>()
+        .visible_capture
+        .as_ref()
+        .map(|visible| visible.config.clone())
+}
+
+/// A visible start that could not keep the controls out of the share runs
+/// again the way Cap always records a display: hidden, with a Stop control.
+#[cfg(target_os = "linux")]
+pub(crate) fn start_with_cap_hidden(config: StartConfig, cx: &mut App) {
+    let session = RecordingSession::global(cx);
+    if session.read(cx).phase != Phase::Idle {
+        return;
+    }
+    close_controls(&session, cx);
+    end_visible_capture(cx);
+    cx.global_mut::<AppWindows>().hide_next_capture = true;
+    begin_recording(config, cx);
+}
+
+/// Where the recording controls stay on screen during a display or area
+/// recording that keeps them out of the video. `None` when no such recording
+/// runs: Cap is hidden for it, or the recording is of a window, the camera or
+/// audio, where the controls open as on any platform.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub(crate) struct VisibleControls {
+    pub desktop: crate::linux_controls_place::Desktop,
+    /// The display the controls are on.
+    pub display: scap_targets::DisplayId,
+    /// The controls' window origin in global gpui points, where Cap placed
+    /// it (X11, layer-shell). `None` on GNOME, which places it.
+    pub origin: Option<(f64, f64)>,
+}
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code)] // For the drawing tools, which place themselves by the controls.
+pub(crate) fn visible_controls(cx: &App) -> Option<VisibleControls> {
+    use crate::linux_controls_place::Place;
+    let visible = cx.try_global::<AppWindows>()?.visible_capture.as_ref()?;
+    cx.global::<AppWindows>().controls?;
+    Some(VisibleControls {
+        desktop: visible.desktop,
+        display: visible.place.screen().clone(),
+        origin: match &visible.place {
+            Place::At { origin, .. } => Some(crate::linux_controls_place::to_points(
+                *origin,
+                visible.capture_scale,
+            )),
+            Place::OnScreen { .. } => None,
+        },
+    })
+}
+
+/// A dragged bar could land on the recorded display or area, and nothing
+/// would take it out of the video: during a visible capture the controls stay
+/// where Cap put them.
+#[cfg(target_os = "linux")]
+pub(crate) fn controls_drag_locked(cx: &App) -> bool {
+    cx.try_global::<AppWindows>()
+        .is_some_and(|windows| windows.visible_capture.is_some())
+}
+
+/// While a visible Wayland capture records, a Cap window opening may land on
+/// the recorded display: the recording pauses first, and the controls resume
+/// it. True when a pause was asked for, so the window waits.
+#[cfg(target_os = "linux")]
+fn pause_visible_capture_for_window(cx: &mut App) -> bool {
+    if !cx
+        .try_global::<AppWindows>()
+        .and_then(|windows| windows.visible_capture.as_ref())
+        .is_some_and(|visible| visible.x11_recorded.is_none())
+    {
+        return false;
+    }
+    let session = RecordingSession::global(cx);
+    if session.read(cx).phase == (Phase::Recording { paused: false }) {
+        tracing::info!(
+            "a Cap window was asked for during a recording; pausing first, it opens on the next press"
+        );
+        session.update(cx, |session, cx| session.toggle_pause(cx));
+        return true;
+    }
+    false
+}
+
+/// GNOME can still move the controls (Super and drag), and a display can go
+/// away under them: the moment they touch the shared display the recording
+/// pauses.
+#[cfg(target_os = "linux")]
+fn watch_placed_controls(
+    handle: WindowHandle<ControlsWindow>,
+    output: Option<gpui::DisplayId>,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        // GNOME at times opens a full-screen window on the output in use, as
+        // with the pickers: ask again for its own output until it is there,
+        // then leave full screen.
+        let mut pinned = false;
+        for attempt in 0..40 {
+            let on_output = handle
+                .update(cx, |_, window, _| {
+                    let on_output = window.entered_displays().is_some_and(|entered| {
+                        entered.len() == 1 && output.is_some_and(|output| entered.contains(&output))
+                    });
+                    if !on_output && attempt % 3 == 2 && window.fullscreen_on_preferred_output() {
+                        tracing::info!("the controls moved to their own output");
+                    }
+                    on_output
+                })
+                .unwrap_or(false);
+            if on_output {
+                pinned = true;
+                break;
+            }
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(50))
+                .await;
+        }
+        tracing::info!(pinned, "controls placed for a visible capture");
+        handle
+            .update(cx, |_, window, _| {
+                if window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                }
+            })
+            .ok();
+        // Leaving full screen hands the window the display's size: back to
+        // the controls' own, as a pin on GNOME resizes itself.
+        for wait in [250, 600] {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(wait))
+                .await;
+            handle
+                .update(cx, |_, window, _| {
+                    window.resize(size(px(CONTROLS_WIDTH), px(CONTROLS_HEIGHT)));
+                })
+                .ok();
+        }
+        loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(100))
+                .await;
+            let keep_watching = cx.update(|cx| {
+                if cx.global::<AppWindows>().controls != Some(handle) {
+                    return false;
+                }
+                let Some((watched, outputs)) =
+                    cx.global::<AppWindows>().visible_capture.as_ref().map(|visible| {
+                        (
+                            visible.shared.clone().unwrap_or_else(|| visible.display.id()),
+                            visible.outputs.clone(),
+                        )
+                    })
+                else {
+                    return false;
+                };
+                let on = window_capture_displays(handle.into(), &outputs, cx);
+                let session = RecordingSession::global(cx);
+                if on.is_some_and(|on| on.contains(&watched))
+                    && session.read(cx).phase == (Phase::Recording { paused: false })
+                {
+                    tracing::warn!("the controls moved onto the recorded display; pausing");
+                    session.update(cx, |session, cx| session.toggle_pause(cx));
+                }
+                true
+            });
+            if !keep_watching {
+                return;
+            }
+        }
+    })
+    .detach();
+}
+
+/// A start is waiting for the last visible recording's Stop control to be
+/// released (see [`begin_recording`]).
+#[cfg(target_os = "linux")]
+static STOP_RELEASE_WAIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AfterStopRelease {
+    Wait,
+    Start,
+    /// A recording or another start got there first.
+    Leave,
+    GiveUp,
+}
+
+/// What a start waiting for the last Stop control does on each check.
+#[cfg(any(target_os = "linux", test))]
+fn after_stop_release(stop_reserved: bool, capture_busy: bool) -> AfterStopRelease {
+    if capture_busy {
+        AfterStopRelease::Leave
+    } else if stop_reserved {
+        AfterStopRelease::Wait
+    } else {
+        AfterStopRelease::Start
+    }
+}
+
+/// A recording is starting or running, or a capture flow holds Cap's windows.
+#[cfg(target_os = "linux")]
+fn capture_busy(cx: &App) -> bool {
+    let windows = cx.global::<AppWindows>();
+    RecordingSession::global(cx).read(cx).phase != Phase::Idle
+        || windows.clean_capture.is_some()
+        || windows.visible_capture.is_some()
+}
+
 /// The whole start flow: bar up (in its Starting state), main window hidden,
 /// engine started with the bar excluded from capture.
 pub fn begin_recording(mut config: StartConfig, cx: &mut App) {
@@ -5915,6 +6769,52 @@ pub fn begin_recording(mut config: StartConfig, cx: &mut App) {
     }
     #[cfg(target_os = "linux")]
     {
+        // The extra Stop control of a recording that kept its controls on
+        // screen is cleaned up after it ends; the next start waits for that.
+        if cx.global::<AppWindows>().clean_capture.is_none()
+            && cx.global::<AppWindows>().visible_capture.is_none()
+            && crate::hotkeys::wayland_stop_reserved(cx)
+        {
+            // One press waits; more presses while it waits change nothing.
+            if STOP_RELEASE_WAIT.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                return;
+            }
+            cx.spawn(async move |cx| {
+                let mut outcome = AfterStopRelease::GiveUp;
+                for _ in 0..60 {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(50))
+                        .await;
+                    outcome = cx.update(|cx| {
+                        after_stop_release(
+                            crate::hotkeys::wayland_stop_reserved(cx),
+                            capture_busy(cx),
+                        )
+                    });
+                    if outcome != AfterStopRelease::Wait {
+                        break;
+                    }
+                }
+                cx.update(|cx| {
+                    STOP_RELEASE_WAIT.store(false, std::sync::atomic::Ordering::Release);
+                    match outcome {
+                        AfterStopRelease::Start => begin_recording(config, cx),
+                        // Something else started meanwhile: this press is spent.
+                        AfterStopRelease::Leave => {}
+                        AfterStopRelease::Wait | AfterStopRelease::GiveUp => {
+                            report_clean_capture_error(
+                                anyhow::anyhow!(tr::dialog::capture::cleanup_incomplete(
+                                    "the last recording's Stop control is still being released"
+                                )),
+                                cx,
+                            )
+                        }
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
         if let Some(lease) = cx.global::<AppWindows>().clean_capture.as_ref() {
             if let Some(error) = lease.restoration_error.clone() {
                 session.update(cx, |session, cx| {
@@ -5925,6 +6825,47 @@ pub fn begin_recording(mut config: StartConfig, cx: &mut App) {
             return;
         }
         let wayland = cap_recording::screenshot::uses_wayland_portal();
+        let hide_cap = std::mem::take(&mut cx.global_mut::<AppWindows>().hide_next_capture);
+        if !hide_cap
+            && cx.global::<AppWindows>().controls.is_none()
+            && let Some(visible) = visible_capture_for(&config, wayland, cx)
+        {
+            if let Err(error) = refresh_linux_instant_camera(&mut config, cx) {
+                report_clean_capture_error(error, cx);
+                return;
+            }
+            cx.global_mut::<AppWindows>().visible_capture = Some(visible);
+            // The Stop control a hidden recording would have stays, as one
+            // more way to stop: Ctrl+Shift+F9 on X11, the tray Stop icon on
+            // Wayland where a hidden recording would use it. Start does not
+            // wait for it.
+            let generation = cx
+                .global::<AppWindows>()
+                .clean_capture_generation
+                .wrapping_add(1);
+            cx.global_mut::<AppWindows>().clean_capture_generation = generation;
+            let reserved = if wayland {
+                crate::hotkeys::reserve_visible_wayland_stop(generation, cx)
+            } else {
+                crate::hotkeys::reserve_clean_capture_stop(generation, false, cx)
+            };
+            match reserved {
+                Ok(()) => {
+                    if let Some(visible) = cx.global_mut::<AppWindows>().visible_capture.as_mut() {
+                        visible.stop_generation = Some(generation);
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "no Stop shortcut or tray is reserved; the controls' Stop stops the recording");
+                }
+            }
+            hide_capture_neighbours(cx);
+            begin_recording_after_preflight(config, cx);
+            if session.read(cx).phase == Phase::Idle {
+                end_visible_capture(cx);
+            }
+            return;
+        }
         if clean_capture_supported(
             config.mode,
             &config.target,
@@ -9685,6 +10626,19 @@ fn open_controls(
         .or_else(scap_targets::Display::get_containing_cursor)
         .or_else(|| Some(scap_targets::Display::primary()));
     let display_id = gpui_display_id(display.as_ref(), cx);
+    #[cfg(target_os = "linux")]
+    let visible = visible_controls_window(height, cx);
+    #[cfg(target_os = "linux")]
+    let (bounds, display_id) = match &visible {
+        Some(visible) => (visible.bounds, visible.display_id),
+        None => (
+            display_work_area(display.as_ref(), cx)
+                .map(|available| fit_window_bounds(bounds, inset_work_area(available)))
+                .unwrap_or(bounds),
+            display_id,
+        ),
+    };
+    #[cfg(not(target_os = "linux"))]
     let bounds = display_work_area(display.as_ref(), cx)
         .map(|available| fit_window_bounds(bounds, inset_work_area(available)))
         .unwrap_or(bounds);
@@ -9699,14 +10653,29 @@ fn open_controls(
             // screen for a screenshot.
             #[cfg(target_os = "linux")]
             window_decorations: Some(gpui::WindowDecorations::Client),
+            #[cfg(not(target_os = "linux"))]
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            #[cfg(target_os = "linux")]
+            window_bounds: Some(
+                if visible.as_ref().is_some_and(|visible| visible.pin_to_output) {
+                    WindowBounds::Fullscreen(bounds)
+                } else {
+                    WindowBounds::Windowed(bounds)
+                },
+            ),
             display_id,
             // No titlebar at all: with one, the panel still draws standard
             // window buttons floating in the transparent top of the window.
             titlebar: None,
             // Non-activating panel: clickable without pulling focus from the
             // app being recorded -- the tauri_nspanel behavior.
+            #[cfg(not(target_os = "linux"))]
             kind: WindowKind::PopUp,
+            #[cfg(target_os = "linux")]
+            kind: visible
+                .as_ref()
+                .and_then(|visible| visible.kind.clone())
+                .unwrap_or(WindowKind::PopUp),
             focus: false,
             show: true,
             is_resizable: false,
@@ -9716,6 +10685,16 @@ fn open_controls(
         },
         |window, cx| cx.new(|cx| ControlsWindow::new(session, has_microphone, window, cx)),
     );
+    #[cfg(target_os = "linux")]
+    if let Ok(handle) = &handle
+        && cx
+            .global::<AppWindows>()
+            .visible_capture
+            .as_ref()
+            .is_some_and(|visible| visible.desktop == crate::linux_controls_place::Desktop::Placed)
+    {
+        watch_placed_controls(*handle, display_id, cx);
+    }
 
     match handle {
         Ok(handle) => {
@@ -10612,6 +11591,8 @@ fn close_controls(session: &Entity<RecordingSession>, cx: &mut App) {
             .update(cx, |_, window, _| window.remove_window())
             .ok();
     }
+    #[cfg(target_os = "linux")]
+    end_visible_capture(cx);
     session.update(cx, |session, cx| session.set_controls_open(false, cx));
 }
 
@@ -10721,6 +11702,18 @@ mod tests {
         assert!(restored_main_visibility(true, false));
         assert!(!restored_main_visibility(true, true));
         assert!(!restored_main_visibility(false, false));
+    }
+
+    #[test]
+    fn a_start_waiting_on_the_last_stop_never_runs_over_a_recording() {
+        // Released and nothing running: this press starts.
+        assert_eq!(after_stop_release(false, false), AfterStopRelease::Start);
+        assert_eq!(after_stop_release(true, false), AfterStopRelease::Wait);
+        // Another press or a recording got there first: leave quietly, even
+        // while the old Stop control is still held, so no error lands on the
+        // running recording.
+        assert_eq!(after_stop_release(true, true), AfterStopRelease::Leave);
+        assert_eq!(after_stop_release(false, true), AfterStopRelease::Leave);
     }
 
     #[cfg(target_os = "linux")]
@@ -11099,6 +12092,8 @@ mod tests {
             clean_capture: None,
             clean_capture_generation: 0,
             main_closed_during_count: None,
+            visible_capture: None,
+            hide_next_capture: false,
         }
     }
 
