@@ -104,6 +104,10 @@ impl SettingsWindow {
                     cx,
                     move |_, cx| {
                         capture::set_show_cursor(!settings.show_cursor);
+                        #[cfg(target_os = "linux")]
+                        if !settings.show_cursor {
+                            crate::wayland_cursor_grant::ask(cx);
+                        }
                         cx.notify();
                     },
                 )
