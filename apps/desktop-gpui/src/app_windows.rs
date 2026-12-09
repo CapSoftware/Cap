@@ -508,6 +508,7 @@ struct CleanCaptureUi {
     /// A start that had no Stop control to hide behind: it runs with Cap's
     /// controls visible once the windows this lease hid are back.
     visible_fallback: Option<StartConfig>,
+    keep_main_away: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -532,6 +533,7 @@ impl CleanCaptureUi {
         self.config = None;
         self.restoration_error = None;
         self.restoring = false;
+        self.keep_main_away = false;
         true
     }
 
@@ -839,6 +841,8 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
             }
             close_controls(&session, cx);
             close_target_overlays(cx);
+            #[cfg(target_os = "linux")]
+            keep_main_away_after_recording(&session, cx);
             // The clean-capture lease keeps the bubble closed until it is
             // released, so the hidden preview reopens only after it.
             #[cfg(target_os = "linux")]
@@ -906,28 +910,23 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
                 let settings = crate::store::GeneralSettings::load();
                 let behaviour =
                     studio_behaviour.unwrap_or(settings.post_studio_recording_behaviour);
-                // Linux restores the main window through the clean-capture
-                // lease before this runs, so it keeps reshowing as before. A
-                // main window reopened mid-recording (even if minimized since)
-                // takes the reshow too, which resumes its inputs.
+                // A main window reopened mid-recording (even if minimized
+                // since) takes the reshow too, which resumes its inputs.
                 let main_away = |cx: &mut App| {
-                    cfg!(not(target_os = "linux"))
-                        && cx.global::<AppWindows>().main_hidden_by_app
+                    cx.global::<AppWindows>().main_hidden_by_app
                         && !main
-                            .update(cx, |_, window, _| {
-                                // Windows counts a minimised window as visible.
-                                platform::window_is_visible(window)
-                                    && !platform::window_is_minimized(window)
-                            })
+                            .update(cx, |_, window, _| main_window_on_screen(window))
                             .unwrap_or(true)
                 };
                 let keep_hidden_after_instant = finished_instant
                     && settings.post_instant_behaviour()
                         != crate::store::PostInstantBehaviour::ShowCap
+                    && instant_away_chosen(&settings)
                     && main_away(cx);
                 let keep_hidden_after_delete = deleted
                     && settings.post_deletion_behaviour
                         == crate::store::PostDeletionBehaviour::DoNothing
+                    && deletion_away_chosen()
                     && main_away(cx);
                 match (finished_studio, behaviour) {
                     (Some(project_dir), crate::store::PostStudioBehaviour::OpenEditor) => {
@@ -4923,6 +4922,7 @@ fn prepare_clean_capture(config: StartConfig, cx: &mut App) -> anyhow::Result<()
         restoring: false,
         restoration_error: None,
         visible_fallback: None,
+        keep_main_away: false,
         retained_windows: if wayland {
             vec![(main.into(), main_was_visible)]
         } else {
@@ -5142,14 +5142,21 @@ fn begin_retained_capture_restore(cx: &mut App) {
     let generation = lease.generation;
     let windows = lease.retained_windows.clone();
     let rendering = lease.preview_was_rendering;
+    let keep_main_away = lease.keep_main_away;
     if let Some(rendering) = rendering {
         crate::feeds::Feeds::global(cx)
             .read(cx)
             .set_camera_preview_rendering(rendering);
     }
+    let main: gpui::AnyWindowHandle = cx.global::<AppWindows>().main.into();
     let mut receipts = Vec::new();
     let mut errors = Vec::new();
     for (handle, visible) in windows {
+        let visible = if handle == main {
+            restored_main_visibility(visible, keep_main_away)
+        } else {
+            visible
+        };
         match handle
             .update(cx, |_, window, _| {
                 let receipt = window.set_retained_visibility(visible)?;
@@ -5257,8 +5264,9 @@ fn restore_clean_capture_ui(cx: &mut App) -> bool {
         }
     }
     let main = cx.global::<AppWindows>().main;
+    let main_visible = restored_main_visibility(lease.main_was_visible, lease.keep_main_away);
     let result = main.update(cx, |_, window, cx| {
-        platform::set_x11_window_visible(window, lease.main_was_visible)?;
+        platform::set_x11_window_visible(window, main_visible)?;
         cx.notify();
         Ok::<_, anyhow::Error>(())
     });
@@ -5268,6 +5276,83 @@ fn restore_clean_capture_ui(cx: &mut App) -> bool {
     update_camera_presentation(true, cx);
     tracing::info!("recording UI restored after a clean capture");
     true
+}
+
+/// The lease gives the main window back only when the finished recording
+/// would show it: Cap stays away after an Instant recording or a deletion
+/// the person set to leave it away. Launching Cap again brings it back.
+#[cfg(target_os = "linux")]
+fn keep_main_away_after_recording(session: &Entity<RecordingSession>, cx: &mut App) {
+    let session = session.read(cx);
+    let keep = main_stays_away_after(
+        session.finished_instant,
+        session.deleted_recording,
+        &crate::store::GeneralSettings::load(),
+        deletion_away_chosen(),
+    );
+    if keep && let Some(lease) = cx.global_mut::<AppWindows>().clean_capture.as_mut() {
+        lease.keep_main_away = true;
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn main_stays_away_after(
+    finished_instant: bool,
+    deleted: bool,
+    settings: &crate::store::GeneralSettings,
+    deletion_chosen: bool,
+) -> bool {
+    (finished_instant
+        && settings.post_instant_behaviour() != crate::store::PostInstantBehaviour::ShowCap
+        && instant_away_chosen(settings))
+        || (deleted
+            && settings.post_deletion_behaviour == crate::store::PostDeletionBehaviour::DoNothing
+            && deletion_chosen)
+}
+
+// Linux has no Dock (and often no tray) to bring a hidden main window back,
+// so it stays away only when the person picked that outcome in Settings;
+// the defaults keep showing it. Every Instant choice stores
+// `showMainWindowAfterInstantRecording`, and a deletion choice stores
+// `postDeletionBehaviour`.
+#[cfg(target_os = "linux")]
+fn instant_away_chosen(settings: &crate::store::GeneralSettings) -> bool {
+    settings.show_main_window_after_instant.is_some()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn instant_away_chosen(_settings: &crate::store::GeneralSettings) -> bool {
+    true
+}
+
+#[cfg(target_os = "linux")]
+fn deletion_away_chosen() -> bool {
+    crate::store::store_section(crate::store::GENERAL_SETTINGS)
+        .contains_key("postDeletionBehaviour")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn deletion_away_chosen() -> bool {
+    true
+}
+
+#[cfg(target_os = "linux")]
+fn restored_main_visibility(was_visible: bool, keep_main_away: bool) -> bool {
+    was_visible && !keep_main_away
+}
+
+#[cfg(target_os = "linux")]
+fn main_window_on_screen(window: &gpui::Window) -> bool {
+    match window.retained_visibility() {
+        Some(visible) => visible,
+        None => x11_window_visible(window).unwrap_or(true),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main_window_on_screen(window: &gpui::Window) -> bool {
+    // Windows counts a minimised window as visible.
+    platform::window_is_visible(window) && !platform::window_is_minimized(window)
 }
 
 #[cfg(target_os = "linux")]
@@ -9971,6 +10056,50 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn linux_main_window_stays_away_when_the_finished_recording_asks() {
+        use crate::store::{GeneralSettings, PostDeletionBehaviour};
+        let defaults = GeneralSettings::default();
+        let open_link = GeneralSettings {
+            show_main_window_after_instant: Some(false),
+            ..GeneralSettings::default()
+        };
+        let show_cap = GeneralSettings {
+            disable_auto_open_links: true,
+            show_main_window_after_instant: Some(true),
+            ..GeneralSettings::default()
+        };
+        let copy_link = GeneralSettings {
+            disable_auto_open_links: true,
+            show_main_window_after_instant: Some(false),
+            ..GeneralSettings::default()
+        };
+        let reopen = GeneralSettings {
+            post_deletion_behaviour: PostDeletionBehaviour::ReopenRecordingWindow,
+            ..GeneralSettings::default()
+        };
+
+        assert!(
+            !main_stays_away_after(true, false, &defaults, false),
+            "the default Instant outcome keeps showing Cap"
+        );
+        assert!(main_stays_away_after(true, false, &open_link, false));
+        assert!(main_stays_away_after(true, false, &copy_link, false));
+        assert!(!main_stays_away_after(true, false, &show_cap, false));
+        assert!(
+            !main_stays_away_after(false, true, &defaults, false),
+            "the default deletion outcome keeps showing Cap"
+        );
+        assert!(main_stays_away_after(false, true, &defaults, true));
+        assert!(!main_stays_away_after(false, true, &reopen, true));
+        assert!(!main_stays_away_after(false, false, &open_link, true));
+
+        assert!(restored_main_visibility(true, false));
+        assert!(!restored_main_visibility(true, true));
+        assert!(!restored_main_visibility(false, false));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn a_start_without_any_stop_control_records_with_visible_controls() {
         // No tray watcher and no granted shortcut, before either ever worked.
         assert!(visible_fallback_allowed(
@@ -10712,6 +10841,7 @@ mod tests {
             restoring: false,
             restoration_error: None,
             visible_fallback: None,
+            keep_main_away: false,
         }
     }
 
@@ -10857,8 +10987,13 @@ mod tests {
                 assert!(lease.begin_restore());
                 for error in ["Window restoration failed", "Stop cleanup failed"] {
                     lease.restoration_error = Some(error.into());
+                    lease.keep_main_away = true;
                     assert!(!lease.begin_restore());
                     assert!(lease.prepare_restore_retry(Phase::Idle, true));
+                    assert!(
+                        !lease.keep_main_away,
+                        "a retry asked for by reopening Cap brings the main window back"
+                    );
                     assert!(lease.begin_restore());
                     assert!(!lease.prepare_restore_retry(Phase::Idle, true));
                     assert!(!lease.begin_restore());
