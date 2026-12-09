@@ -47,6 +47,20 @@ select_all = "Select All"
 title = "Edit"
 undo = "Undo"
 
+[menu.timeline]
+clear_range = "Clear In and Out"
+delete_range = "Delete Range"
+mark_in = "Mark In"
+mark_out = "Mark Out"
+select_tool = "Select Range Tool"
+split = "Split at Playhead"
+title = "Timeline"
+trim_end = "Trim End to Playhead"
+trim_start = "Trim Start to Playhead"
+zoom_in = "Zoom In"
+zoom_out = "Zoom Out"
+zoom_to_fit = "Zoom to Fit"
+
 [menu.view]
 enter_full_screen = "Enter Full Screen"
 title = "View"
@@ -3380,8 +3394,6 @@ how_many = "How many shots?"
 prompt = "Add cinematic 3D shots to your recording"
 
 [editor.window.clip_menu]
-audio = { text = "AUDIO", context = "Section heading in the clip menu, written in capitals." }
-cursor = { text = "CURSOR", context = "Section heading in the clip menu, written in capitals." }
 delete = "Delete clip"
 delete_only_clip = "Can't delete the only clip"
 hide_cursor = "Hide cursor"
@@ -3394,11 +3406,10 @@ mute = "Mute"
 mute_clip = "Mute clip"
 mute_clip_description = "Silence this clip's audio"
 rename = "Rename clip"
-speed = { text = "SPEED", context = "Section heading in the clip menu, written in capitals." }
 split = "Split at playhead"
 split_hint = "Move the playhead into this clip"
 volume = "Volume"
-transition = { text = "TRANSITION", context = "Section heading in the clip menu, written in capitals." }
+transition = { text = "Transition", context = "Row label in the clip menu that opens the transition picker; the current transition shows at the right of the row." }
 transition_none = { text = "None", context = "Transition chip: no transition before this clip." }
 transition_seconds = { text = "{seconds}s", context = "Transition length chip; {seconds} is a number such as 0.5." }
 voice_eq = "Voice EQ"
@@ -3535,8 +3546,24 @@ wipe_up = { text = "Wipe up", context = "Transition type: an edge sweeping upwar
 wipe_down = { text = "Wipe down", context = "Transition type: an edge sweeping downward uncovers the next clip." }
 zoom = { text = "Zoom", context = "Transition type: the picture zooms through the cut into the next clip." }
 
+[editor.window.timeline_menu]
+clear_range = "Clear in and out"
+delete_range = "Delete range"
+delete_selected = "Delete selected"
+mark_in = "Mark in"
+mark_out = "Mark out"
+playhead_hint = "Move the playhead into a clip"
+refused_everything = "That would cut the whole video."
+refused_hold = "A fullscreen text card holds part of that range."
+refused_transition = "That range touches a transition. Remove the transition first."
+trim_end = "Trim end to playhead"
+trim_start = "Trim start to playhead"
+zoom_to_fit = "Zoom to fit"
+zoom_to_range = "Zoom to range"
+
 [editor.window.transport]
-done_splitting = "Done splitting"
+select = "Select"
+select_tooltip = "Drag to select. Esc to finish."
 enhance = "Enhance"
 enhance_card_body = "Uses an AI model to sharpen small text and fine detail in every frame, so your video stays crisp when it is zoomed in or scaled down."
 enhance_card_export = "Applies to your export, which can take a little longer."
@@ -3545,6 +3572,7 @@ enhance_card_preview = "Pause the video to see it in the preview."
 enhance_off = "Off"
 enhance_on = "On"
 play_pause = "Play/Pause video"
+pointer = "Pointer"
 speed = { text = "Preview speed", context = "Tooltip for the menu in the editor transport bar that sets how fast the preview plays. It never changes the exported video." }
 split = "Split"
 split_tooltip = "Click a segment to split. Esc to finish."
@@ -3559,13 +3587,11 @@ prompt = "Add zooms automatically"
 
 [editor.markers]
 add = "Add marker"
-button = { one = "{count} marker", other = "{count} markers" }
 default_name = { text = "Marker {number}", context = "{number} counts the markers in timeline order, starting at 1." }
 delete = "Delete marker"
 done = "Done"
 edit = "Edit marker"
 empty = "No markers yet. Press M to mark the playhead, or add markers while you record."
-finish = "Done marking"
 hidden = { one = "{count} marker is in a part you cut out.", other = "{count} markers are in parts you cut out." }
 list = "Show all markers"
 mode_tooltip = "Click the timeline to add a marker. Esc to finish."

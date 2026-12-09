@@ -33,7 +33,6 @@ const FORMATTED: &[&str] = &[
     "editor.transcript.skipped_transition",
     "editor.transcript.words",
     "editor.window.clip_menu.transition_seconds",
-    "editor.markers.button",
     "editor.markers.default_name",
     "editor.markers.hidden",
     "editor.markers.stack",
@@ -1191,8 +1190,6 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::window::camera3d_lane::prompt(),
             "Add cinematic 3D shots to your recording",
         ),
-        (tr::editor::window::clip_menu::audio(), "AUDIO"),
-        (tr::editor::window::clip_menu::cursor(), "CURSOR"),
         (tr::editor::window::clip_menu::delete(), "Delete clip"),
         (
             tr::editor::window::clip_menu::delete_only_clip(),
@@ -1220,7 +1217,6 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             "Silence this clip's audio",
         ),
         (tr::editor::window::clip_menu::rename(), "Rename clip"),
-        (tr::editor::window::clip_menu::speed(), "SPEED"),
         (tr::editor::window::clip_menu::split(), "Split at playhead"),
         (
             tr::editor::window::clip_menu::split_hint(),
@@ -1509,13 +1505,10 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         (tr::editor::window::track::clear_all(), "Clear all"),
         (tr::editor::window::track::delete(), "Delete"),
         (
-            tr::editor::window::transport::done_splitting(),
-            "Done splitting",
-        ),
-        (
             tr::editor::window::transport::play_pause(),
             "Play/Pause video",
         ),
+        (tr::editor::window::transport::pointer(), "Pointer"),
         (tr::editor::window::transport::speed(), "Preview speed"),
         (tr::editor::window::transport::split(), "Split"),
         (tr::editor::markers::title(), "Markers"),
@@ -1526,7 +1519,6 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         (tr::editor::markers::delete(), "Delete marker"),
         (tr::editor::markers::done(), "Done"),
         (tr::editor::markers::split(), "Split clips at markers"),
-        (tr::editor::markers::finish(), "Done marking"),
         (tr::editor::markers::list(), "Show all markers"),
         (
             tr::editor::markers::mode_tooltip(),
@@ -1559,6 +1551,57 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::window::transport::enhance_card_preview(),
             "Pause the video to see it in the preview.",
         ),
+        (
+            tr::editor::window::timeline_menu::clear_range(),
+            "Clear in and out",
+        ),
+        (
+            tr::editor::window::timeline_menu::delete_range(),
+            "Delete range",
+        ),
+        (
+            tr::editor::window::timeline_menu::delete_selected(),
+            "Delete selected",
+        ),
+        (tr::editor::window::timeline_menu::mark_in(), "Mark in"),
+        (tr::editor::window::timeline_menu::mark_out(), "Mark out"),
+        (
+            tr::editor::window::timeline_menu::playhead_hint(),
+            "Move the playhead into a clip",
+        ),
+        (
+            tr::editor::window::timeline_menu::refused_everything(),
+            "That would cut the whole video.",
+        ),
+        (
+            tr::editor::window::timeline_menu::refused_hold(),
+            "A fullscreen text card holds part of that range.",
+        ),
+        (
+            tr::editor::window::timeline_menu::refused_transition(),
+            "That range touches a transition. Remove the transition first.",
+        ),
+        (
+            tr::editor::window::timeline_menu::trim_end(),
+            "Trim end to playhead",
+        ),
+        (
+            tr::editor::window::timeline_menu::trim_start(),
+            "Trim start to playhead",
+        ),
+        (
+            tr::editor::window::timeline_menu::zoom_to_fit(),
+            "Zoom to fit",
+        ),
+        (
+            tr::editor::window::timeline_menu::zoom_to_range(),
+            "Zoom to range",
+        ),
+        (tr::editor::window::transport::select(), "Select"),
+        (
+            tr::editor::window::transport::select_tooltip(),
+            "Drag to select. Esc to finish.",
+        ),
         (tr::editor::window::transport::zoom_in(), "Zoom in"),
         (tr::editor::window::transport::zoom_out(), "Zoom out"),
         (tr::editor::window::undo(), "Undo"),
@@ -1588,7 +1631,7 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::export::turbo::warning(),
             "Other apps may feel a little slower until the export finishes.",
         ),
-        (tr::editor::window::clip_menu::transition(), "TRANSITION"),
+        (tr::editor::window::clip_menu::transition(), "Transition"),
         (tr::editor::window::clip_menu::transition_none(), "None"),
         (tr::editor::window::transition::title(), "Transition"),
         (tr::editor::window::transition::add(), "Add transition"),
@@ -1798,8 +1841,6 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
     }
     assert_eq!(tr::editor::clips::count(1), "1 clip");
     assert_eq!(tr::editor::clips::count(3), "3 clips");
-    assert_eq!(tr::editor::markers::button(1), "1 marker");
-    assert_eq!(tr::editor::markers::button(12), "12 markers");
     assert_eq!(tr::editor::markers::default_name(3), "Marker 3");
     assert_eq!(
         tr::editor::markers::hidden(2),

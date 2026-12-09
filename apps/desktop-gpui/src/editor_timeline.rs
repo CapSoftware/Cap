@@ -144,7 +144,9 @@ const SEGMENT_RENDER_PADDING: f64 = 2.;
 /// `MAX_TIMELINE_MARKINGS` (`TL/context.ts:11`).
 const MAX_TIMELINE_MARKINGS: f64 = 20.;
 /// `TIMELINE_MARKING_RESOLUTIONS` (`TL/context.ts:12`).
-const TIMELINE_MARKING_RESOLUTIONS: [f64; 6] = [0.5, 1.0, 2.5, 5.0, 10.0, 30.0];
+const TIMELINE_MARKING_RESOLUTIONS: [f64; 13] = [
+    0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0,
+];
 
 /// `SEGMENT_LABEL_FULL_PX` / `SEGMENT_LABEL_COMPACT_PX` (`TL/Track.tsx:140-141`),
 /// and the glyph tier's own floor (`TL/Track.tsx:214`).
@@ -172,7 +174,6 @@ pub fn new_segment_min_duration(secs_per_pixel: f64) -> f64 {
 const MINIMAP_MIN_CHIP_WIDTH: f32 = 20.;
 pub const MINIMAP_HEIGHT: f32 = 10.;
 pub const MINIMAP_BAR_HEIGHT: f32 = 4.;
-pub const MINIMAP_MAX_WIDTH: f32 = 78.;
 
 /// The edge fade (`TL/index.tsx:1103-1106`).
 
@@ -317,9 +318,8 @@ pub(crate) fn tabular_numerals() -> gpui::FontFeatures {
 
 /// `MAX_ZOOM_IN = 3` seconds visible (`ED/context.ts:184`).
 pub const MAX_ZOOM_IN: f64 = 3.;
-/// `zoomOutLimit() = Math.min(totalDuration(), 60 * 10)` (`ED/context.ts:1387`).
 pub fn zoom_out_limit(total_duration: f64) -> f64 {
-    total_duration.min(600.)
+    total_duration
 }
 
 /// The timeline's viewport: how many seconds are visible, and which second is
@@ -401,29 +401,43 @@ impl Transform {
         self.set_position(new_position, total_duration);
     }
 
-    /// The transport slider's value: `min(max(1 - zoom / zoomOutLimit, 0), 1)`
-    /// (`Player.tsx:450-457`). Fully left is fully zoomed out.
+    /// Logarithmic: on a long recording a linear slider puts every useful
+    /// zoom level in its last few pixels.
     pub fn slider_fraction(&self, total_duration: f64) -> f32 {
         let limit = zoom_out_limit(total_duration);
-        if limit <= 0. {
+        if limit <= MAX_ZOOM_IN || self.zoom <= 0. {
             return 0.;
         }
-        ((1. - self.zoom / limit).clamp(0., 1.)) as f32
+        ((limit / self.zoom).ln() / (limit / MAX_ZOOM_IN).ln()).clamp(0., 1.) as f32
     }
 
-    /// The inverse: `updateZoom((1 - v) * zoomOutLimit(), playbackTime)`
-    /// (`Player.tsx:458-463`).
     pub fn apply_slider(&mut self, fraction: f32, origin: f64, total_duration: f64) {
-        self.update_zoom(
-            (1. - fraction as f64) * zoom_out_limit(total_duration),
-            origin,
-            total_duration,
-        );
+        let limit = zoom_out_limit(total_duration);
+        let zoom = if limit <= MAX_ZOOM_IN {
+            limit
+        } else {
+            limit * (MAX_ZOOM_IN / limit).powf(f64::from(fraction.clamp(0., 1.)))
+        };
+        self.update_zoom(zoom, origin, total_duration);
     }
 
-    /// The on-mount clamp: a project whose whole duration fits in fewer than
-    /// 80 px per second is zoomed in until it does not
-    /// (`TL/index.tsx:689-703`). `desiredZoom = timelineBounds.width / 80`.
+    pub fn fit_all(total_duration: f64) -> Self {
+        let mut transform = Self::initial(total_duration);
+        transform.set_position(0., total_duration);
+        transform
+    }
+
+    pub fn fit_range(start: f64, end: f64, total_duration: f64) -> Self {
+        let (start, end) = (start.min(end), start.max(end));
+        let span = (end - start).max(MAX_ZOOM_IN);
+        let mut transform = Self::initial(total_duration);
+        transform.update_zoom(span * 1.1, start, total_duration);
+        transform.set_position(start - span * 0.05, total_duration);
+        transform
+    }
+
+    /// The source zoomed in to 80 px per second here (`TL/index.tsx:689-703`),
+    /// which opened a long recording on its first few seconds.
     pub fn fit_on_mount(&mut self, content_width: f32, total_duration: f64) {
         if content_width <= 0. {
             return;
@@ -432,10 +446,6 @@ impl Transform {
         // the viewport uninitialized even after the project is ready.
         if self.zoom <= 0. {
             *self = Self::initial(total_duration);
-        }
-        let desired = content_width as f64 / 80.;
-        if self.zoom > desired {
-            self.update_zoom(desired, 0., total_duration);
         }
     }
 
@@ -524,16 +534,15 @@ pub fn preview_time_from_x(x: f32, viewport_width: f32, transform: Transform) ->
     })
 }
 
-/// `markingResolution` (`TL/context.ts:50-55`): the first of
-/// `[0.5, 1, 2.5, 5, 10, 30]` whose `zoom / r <= MAX_TIMELINE_MARKINGS (20)`,
-/// else 30.
+/// `markingResolution` (`TL/context.ts:50-55`), with the ladder carried on
+/// past 30 s so a zoomed-out long recording keeps readable labels.
 pub fn marking_resolution(zoom: f64) -> f64 {
     for candidate in TIMELINE_MARKING_RESOLUTIONS {
         if zoom / candidate <= MAX_TIMELINE_MARKINGS {
             return candidate;
         }
     }
-    30.0
+    TIMELINE_MARKING_RESOLUTIONS[TIMELINE_MARKING_RESOLUTIONS.len() - 1]
 }
 
 /// `formatTime` (`routes/editor/utils.ts:1-13`) -- `M:SS`, which is both the
@@ -2093,6 +2102,7 @@ impl Default for TimelineView {
 pub struct SegmentUi<'a> {
     /// `editorState.timeline.selection`.
     pub selection: Option<&'a Selection>,
+    pub group: &'a [Selection],
     /// `editorState.timeline.interactMode === "split"`, which swaps the cursor
     /// and turns a segment press into a cut.
     pub split_mode: bool,
@@ -2127,6 +2137,10 @@ impl SegmentUi<'_> {
     fn is_selected(&self, kind: TrackKind, index: usize) -> bool {
         self.selection
             .is_some_and(|selection| selection.contains(kind, index))
+            || self
+                .group
+                .iter()
+                .any(|selection| selection.contains(kind, index))
     }
 
     fn is_hovered(&self, kind: TrackKind, lane: u32, index: usize) -> bool {
@@ -2134,16 +2148,19 @@ impl SegmentUi<'_> {
     }
 
     fn row_selected(&self, model: &TimelineModel, row: TrackRow) -> bool {
-        self.selection.is_some_and(|selection| {
-            selection.track == row.kind
-                && model
-                    .segments_for(row)
-                    .iter()
-                    .enumerate()
-                    .any(|(index, segment)| {
-                        segment.lane == row.lane && selection.indices.contains(&index)
-                    })
-        })
+        self.selection
+            .into_iter()
+            .chain(self.group)
+            .any(|selection| {
+                selection.track == row.kind
+                    && model
+                        .segments_for(row)
+                        .iter()
+                        .enumerate()
+                        .any(|(index, segment)| {
+                            segment.lane == row.lane && selection.indices.contains(&index)
+                        })
+            })
     }
 }
 
@@ -2292,13 +2309,10 @@ pub fn render_ruler(theme: &Theme, view: TimelineView, viewport_width: f32) -> A
         .into_any_element()
 }
 
-/// The minimap's strip: pinned to the card's inner right edge, at most
-/// [`MINIMAP_MAX_WIDTH`] wide. Returns its window x and its width, which the
-/// drag maths and the drawn bar have to agree on.
+/// Returns the strip's window x and width, which the drag maths and the
+/// drawn bar have to agree on.
 pub fn minimap_bounds(viewport_width: f32) -> (f32, f32) {
-    let strip = ruler_width(viewport_width);
-    let width = MINIMAP_MAX_WIDTH.min(strip);
-    (content_left() + strip - width, width)
+    (content_left(), ruler_width(viewport_width))
 }
 
 pub fn minimap_chip(transform: Transform, total_duration: f64, bar_width: f32) -> (f32, f32) {
@@ -2536,7 +2550,7 @@ pub fn render_segment_glows(
     ui: SegmentUi<'_>,
     scroll_y: f32,
 ) -> Vec<AnyElement> {
-    if ui.selection.is_none() && ui.hovered.is_none() {
+    if ui.selection.is_none() && ui.group.is_empty() && ui.hovered.is_none() {
         return Vec::new();
     }
     let width = content_width(viewport_width);
@@ -4882,12 +4896,12 @@ mod tests {
     #[test]
     fn clip_markings_stop_at_the_clip_edge() {
         // A 30s clip 10 minutes into a fully zoomed-out 30-minute timeline:
-        // the 30s grid spans the viewport, only the clip's own hairlines draw.
+        // only the line on the clip's own first frame draws inside it.
         let secs_per_pixel = 1800. / 1400.;
         let width = (30. / secs_per_pixel) as f32;
         let xs = clip_marking_xs(600., 600., &[], 0., 1800., secs_per_pixel, width);
         assert!(xs.iter().all(|x| (0. ..=width).contains(x)));
-        assert_eq!(xs.len(), 2);
+        assert_eq!(xs.len(), 1);
 
         // With a hold the grid is still mapped through it, and still clipped.
         let holds = [(605., 610.)];
@@ -4911,11 +4925,34 @@ mod tests {
         assert_eq!(marking_resolution(100.5), 10.0);
         assert_eq!(marking_resolution(200.0), 10.0);
         assert_eq!(marking_resolution(200.5), 30.0);
-        // Past the ladder's end it stays at 30 rather than growing.
-        assert_eq!(marking_resolution(5000.0), 30.0);
+        assert_eq!(marking_resolution(600.5), 60.0);
+        assert_eq!(marking_resolution(2_400.0), 120.0);
+        assert_eq!(marking_resolution(5_000.0), 300.0);
+        assert_eq!(marking_resolution(7_200.0), 600.0);
+        assert_eq!(marking_resolution(500_000.0), 3_600.0);
         // Degenerate zooms must not panic or pick something absurd.
         assert_eq!(marking_resolution(0.0), 0.5);
-        assert_eq!(marking_resolution(f64::INFINITY), 30.0);
+        assert_eq!(marking_resolution(f64::INFINITY), 3_600.0);
+    }
+
+    #[test]
+    fn a_long_recording_fits_with_a_readable_ruler() {
+        let total = 2_400.0;
+        let transform = Transform::fit_all(total);
+        assert_eq!(transform.zoom, total);
+        assert_eq!(transform.position, 0.0);
+        let resolution = marking_resolution(transform.zoom);
+        assert!(transform.zoom / resolution <= MAX_TIMELINE_MARKINGS);
+    }
+
+    #[test]
+    fn fitting_a_range_puts_it_in_view_with_room_either_side() {
+        let total = 2_400.0;
+        let transform = Transform::fit_range(600.0, 900.0, total);
+        assert!((transform.zoom - 330.0).abs() < 1e-9, "{transform:?}");
+        assert!((transform.position - 585.0).abs() < 1e-9, "{transform:?}");
+        assert_eq!(Transform::fit_range(900.0, 600.0, total), transform);
+        assert!(Transform::fit_range(10.0, 10.1, total).zoom >= MAX_ZOOM_IN);
     }
 
     /// The ruler's tick grid is absolute, not viewport-relative: panning by a
@@ -4939,8 +4976,7 @@ mod tests {
     fn initial_zoom_is_the_zoom_out_limit() {
         assert_eq!(Transform::initial(15.9).zoom, 15.9);
         assert_eq!(Transform::initial(0.0).position, 0.0);
-        // `Math.min(totalDuration(), 60 * 10)`.
-        assert_eq!(Transform::initial(3_600.0).zoom, 600.0);
+        assert_eq!(Transform::initial(3_600.0).zoom, 3_600.0);
     }
 
     #[test]
@@ -5043,31 +5079,36 @@ mod tests {
         assert_eq!(wide.position, 4.);
     }
 
-    /// A project longer than the 600s zoom-out limit can still be panned to
-    /// its end: the clamp uses `max(zoomOutLimit, totalDuration)`.
     #[test]
-    fn a_long_project_can_pan_past_the_zoom_out_limit() {
+    fn a_long_project_zooms_out_whole_and_pans_to_its_end() {
         let total = 1_800.0;
         let mut transform = Transform::initial(total);
-        assert_eq!(transform.zoom, 600.);
+        assert_eq!(transform.zoom, total);
+        transform.update_zoom(600., 0., total);
         transform.set_position(10_000., total);
         assert_eq!(transform.position, 1_800. + 4. - 600.);
     }
 
     #[test]
-    fn the_slider_maps_zoom_to_its_inverse_fraction() {
+    fn the_slider_is_logarithmic_between_the_whole_recording_and_the_floor() {
         let total = 60.0;
         let out = Transform::initial(total);
         assert_eq!(out.slider_fraction(total), 0.0, "fully out is fully left");
         let mut halfway = out;
         halfway.apply_slider(0.5, 0., total);
-        assert_eq!(halfway.zoom, 30.);
+        assert!((halfway.zoom - (60.0f64 * 3.0).sqrt()).abs() < 1e-9);
         assert!((halfway.slider_fraction(total) - 0.5).abs() < 1e-6);
-        // The top of the slider asks for zoom 0, which the clamp lifts to
-        // MAX_ZOOM_IN -- so the readout does not reach 1.
         let mut all_the_way = out;
         all_the_way.apply_slider(1.0, 0., total);
-        assert_eq!(all_the_way.zoom, MAX_ZOOM_IN);
+        assert!((all_the_way.zoom - MAX_ZOOM_IN).abs() < 1e-9);
+        assert!((all_the_way.slider_fraction(total) - 1.0).abs() < 1e-6);
+
+        let long = 2_400.0;
+        let mut middle = Transform::initial(long);
+        middle.apply_slider(0.5, 0., long);
+        assert!((middle.zoom - (2_400.0f64 * 3.0).sqrt()).abs() < 1e-6);
+
+        assert_eq!(Transform::initial(2.0).slider_fraction(2.0), 0.0);
     }
 
     /// `Mod+=` is `zoom / 1.1` and `Mod+-` is `zoom * 1.1`, both anchored on
@@ -5100,22 +5141,13 @@ mod tests {
     }
 
     #[test]
-    fn the_on_mount_fit_leaves_a_short_project_alone() {
-        // 1111px of content and 15.9s: 15.9 < 1111/80 = 13.9? No -- 15.9 is
-        // larger, so it zooms in to 13.89.
-        let total = 15.9;
-        let mut transform = Transform::initial(total);
-        transform.fit_on_mount(1111., total);
-        assert!(
-            (transform.zoom - 1111. / 80.).abs() < 1e-9,
-            "{}",
-            transform.zoom
-        );
-        // A project that already fits is untouched.
-        let mut wide = Transform::initial(5.0);
-        let before = wide.zoom;
-        wide.fit_on_mount(1111., 5.0);
-        assert_eq!(wide.zoom, before);
+    fn a_project_opens_on_the_whole_recording() {
+        for total in [5.0, 15.9, 2_520.0, 8_637.0] {
+            let mut transform = Transform::initial(total);
+            transform.fit_on_mount(1111., total);
+            assert_eq!(transform.zoom, total, "duration {total}");
+            assert_eq!(transform.position, 0.0, "duration {total}");
+        }
     }
 
     #[test]
