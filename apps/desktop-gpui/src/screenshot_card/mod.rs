@@ -1727,10 +1727,8 @@ pub fn close_all(cx: &mut App) {
     });
 }
 
-/// Where the system can leave one window out of screen captures (macOS
-/// sharing type none, Windows display affinity), the cards never appear in
-/// one: a screenshot taken with cards up neither hides them nor waits for
-/// them to go, and a recording never shows them.
+/// Keep native capture protection on between screenshots. ScreenCaptureKit
+/// can still record a window with NSWindowSharingNone.
 const ALWAYS_EXCLUDED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
 /// Whether captures leave the cards out on their own, so a screenshot need
@@ -1750,12 +1748,13 @@ pub fn stays_out_of_captures(cx: &mut App) -> bool {
     })
 }
 
-/// Leaves every card window (stack, tooltip, preview, tip) out of screen
-/// captures, or puts them back: cards stay usable during a recording without
-/// appearing in it. Where [`ALWAYS_EXCLUDED`], they stay out either way.
 pub fn set_capture_excluded(excluded: bool, cx: &mut App) {
-    let excluded = excluded || ALWAYS_EXCLUDED;
     let model = model(cx);
+    if cfg!(target_os = "macos") && excluded {
+        hide_for(Capture::Recording, cx);
+        return;
+    }
+    let excluded = excluded || ALWAYS_EXCLUDED;
     let windows = model.update(cx, |stack, _| {
         stack.capture_excluded = excluded;
         (
@@ -2098,6 +2097,13 @@ pub fn hide_for(capture: Capture, cx: &mut App) -> bool {
     let visible = model.read(cx).window.is_some();
     let (handle, preview, note) = model.update(cx, |stack, cx| {
         stack.set_hidden(capture, true, cx);
+        if cfg!(target_os = "macos")
+            && capture == Capture::Recording
+            && let Some(id) = stack.hovered
+        {
+            stack.set_hovered(id, false, cx);
+            stack.shown_hovered = None;
+        }
         stack.close_tip_now(cx);
         stack.release_keys(cx);
         stack.shape = None;
@@ -4405,7 +4411,8 @@ impl Stack {
             cx.update(|cx| {
                 let still_wanted = weak.upgrade().is_some_and(|model| {
                     model.update(cx, |stack, _| {
-                        let wanted = stack.preview_opening == Some(id);
+                        let wanted = stack.preview_opening == Some(id)
+                            && !(cfg!(target_os = "macos") && stack.hidden_for_recording);
                         stack.preview_opening = None;
                         wanted
                     })
@@ -6345,6 +6352,68 @@ mod editor_done_tests {
 mod picker_capture_tests {
     use super::*;
     use gpui::AppContext as _;
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn cards_wait_for_the_recording_to_end_even_after_a_screenshot(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("shot.png");
+        image::RgbaImage::new(4, 4).save(&png).unwrap();
+        let stack = cx.update(|cx| {
+            let stack = cx.new(|_| Stack::default());
+            cx.set_global(StackGlobal(stack.clone()));
+            set_capture_excluded(true, cx);
+            hide_for(Capture::Screenshot, cx);
+            stack.update(cx, |stack, cx| stack.add(png, true, cx));
+            show_after(Capture::Screenshot, cx);
+            stack
+        });
+        cx.run_until_parked();
+        stack.read_with(cx, |stack, cx| {
+            assert!(stack.hidden_for_recording);
+            assert!(!stack.hidden_for_screenshot);
+            assert!(stack.wanted_shape(cx).is_none());
+        });
+        cx.update(|cx| {
+            set_capture_excluded(false, cx);
+            show_after(Capture::Recording, cx);
+        });
+        cx.run_until_parked();
+        stack.read_with(cx, |stack, cx| {
+            assert!(!stack.hidden());
+            assert_eq!(stack.visible_cards().count(), 1);
+            assert!(stack.wanted_shape(cx).is_some());
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn recording_releases_a_hovered_card_and_restarts_its_timer(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("shot.png");
+        image::RgbaImage::new(4, 4).save(&png).unwrap();
+        cx.update(|cx| {
+            let stack = cx.new(|_| Stack::default());
+            cx.set_global(StackGlobal(stack.clone()));
+            let id = stack.update(cx, |stack, cx| {
+                let id = stack.add(png, true, cx);
+                stack.prefs.auto_close = true;
+                stack.hovered = Some(id);
+                let card = stack.card_mut(id).unwrap();
+                card.auto_close = None;
+                card.hover.set(true, Instant::now());
+                stack.auto_close(id, cx);
+                id
+            });
+            set_capture_excluded(true, cx);
+            let stack = stack.read(cx);
+            assert!(stack.hovered.is_none());
+            let card = stack.card(id).unwrap();
+            assert!(card.auto_close.is_some());
+            let settled = Instant::now() + Duration::from_secs(1);
+            assert_eq!(card.hover.level(settled), 0.);
+        });
+    }
 
     /// The picker takes the stack off screen; a capture another feature
     /// finishes itself (Capture Text, with or without text) must put it back.
