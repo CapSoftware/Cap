@@ -205,18 +205,18 @@ jobs:
         env:
           LD_LIBRARY_PATH: ${{ github.workspace }}/target/native-deps/lib
         run: |
-          sudo apt-get install -y -qq pipewire wireplumber libpipewire-0.3-dev dbus >/dev/null
+          APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh pipewire wireplumber libpipewire-0.3-dev dbus
           RUSTUP_TOOLCHAIN=1.95.0 bash scripts/linux-desktop-harness/niri-screencast/run.sh
 
       - name: Confirmation dialog without zenity (X11 input)
         run: |
-          sudo apt-get install -y -qq xdotool xvfb >/dev/null
+          APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh xdotool xvfb
           bash scripts/linux-desktop-harness/dialog-x11.sh \
             apps/desktop-gpui/target/debug/cap-gpui target/native-deps/lib
 
       - name: X11 display, area and window recordings, audio and a screenshot
         run: |
-          sudo apt-get install -y -qq x11-utils pulseaudio pulseaudio-utils libasound2-plugins ffmpeg >/dev/null
+          APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh x11-utils pulseaudio pulseaudio-utils libasound2-plugins ffmpeg
           bash scripts/linux-desktop-harness/x11-capture.sh \
             apps/desktop-gpui/target/debug/cap-gpui target/native-deps/lib "$RUNNER_TEMP/out/x11-capture"
 
@@ -544,12 +544,11 @@ jobs:
         run: |
           chmod +x "$RUNNER_TEMP/build/cap-gpui"
           if ! sudo modprobe vkms 2>/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh "linux-modules-extra-$(uname -r)"
             sudo modprobe vkms
           fi
           sudo modprobe uinput
-          sudo apt-get install -y -qq python3-evdev
+          APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh python3-evdev
           mkdir -p "$RUNNER_TEMP/uinput"
           sudo nohup python3 scripts/linux-desktop-harness/uinput-pointer.py "$RUNNER_TEMP/uinput" 1920 1080 \
             >"$RUNNER_TEMP/uinput.log" 2>&1 &
@@ -609,8 +608,7 @@ jobs:
           # Newer runner kernels ship vkms in the base modules package and
           # have no linux-modules-extra package at all.
           if ! sudo modprobe vkms 2>/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh "linux-modules-extra-$(uname -r)"
             sudo modprobe vkms
           fi
           ls -la /dev/dri
@@ -684,8 +682,11 @@ jobs:
 
       - name: Install camera test dependencies
         timeout-minutes: 10
+        env:
+          APT_ATTEMPT_SECONDS: "120"
+          APT_INSTALL_RECOMMENDS: "1"
         run: |
-          sudo apt-get install -y -qq "linux-headers-$(uname -r)" v4l2loopback-dkms xvfb xdotool ffmpeg dbus >/dev/null
+          bash .github/actions/install-desktop-deps/apt-install.sh "linux-headers-$(uname -r)" v4l2loopback-dkms xvfb xdotool ffmpeg dbus
 
       - name: X11 recording with a camera
         run: |
@@ -829,8 +830,7 @@ jobs:
           # Newer runner kernels ship vkms in the base modules package and
           # have no linux-modules-extra package at all.
           if ! sudo modprobe vkms 2>/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh "linux-modules-extra-$(uname -r)"
             sudo modprobe vkms
           fi
           ls -la /dev/dri

@@ -18,6 +18,8 @@
 # their own mirrors and only get the time limits.
 #
 # Usage: apt-install.sh <package>...
+# APT_INSTALL_RECOMMENDS=1 also installs recommended packages, like a plain
+# `apt-get install`.
 set -euo pipefail
 
 mirrors=/etc/apt/apt-mirrors.txt
@@ -147,8 +149,21 @@ if [ -f "$mirrors" ]; then
 	cat "$mirrors" || true
 fi
 
+# Another apt or dpkg already running would hold the lock or the disk; show it.
+others=$(ps -eo pid,etimes,args | grep -E '[a]pt-get|[a]pt\.systemd|[d]pkg|[u]nattended-upgr' || true)
+if [ -n "$others" ]; then
+	echo "apt/dpkg already running (pid, seconds, command):"
+	echo "$others"
+fi
+
 fetch update
-fetch install -y --no-install-recommends --download-only "$@"
+recommends=--no-install-recommends
+if [ "${APT_INSTALL_RECOMMENDS:-}" = 1 ]; then
+	recommends=--install-recommends
+fi
+fetch install -y "$recommends" --download-only "$@"
 # Everything is downloaded, so this only unpacks and configures. It must not be
 # interrupted, or dpkg is left half-configured.
-sudo apt-get install -y --no-install-recommends "$@"
+# needrestart would restart or query the runner's services after installing;
+# a CI runner needs none of that.
+sudo env NEEDRESTART_SUSPEND=1 apt-get install -y "$recommends" "$@"
