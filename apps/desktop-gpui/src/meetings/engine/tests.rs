@@ -199,6 +199,23 @@ impl Default for Opts {
     }
 }
 
+fn test_cloud_access(enabled: &Arc<AtomicBool>) -> Option<cloud::RepairAccess> {
+    cloud::RepairAccess::for_meeting(
+        &cap_meetings::library::MeetingDetails {
+            engine: Some("cloud".into()),
+            ..Default::default()
+        },
+        &crate::store::AuthSnapshot {
+            server_url: "https://example.invalid".into(),
+            user_id: Some("test".into()),
+            token: Some("stub".into()),
+            plan_upgraded: true,
+            ..Default::default()
+        },
+        enabled,
+    )
+}
+
 fn run_opts(opts: Opts) -> Ran {
     let Opts {
         dictionary,
@@ -245,6 +262,7 @@ fn run_opts(opts: Opts) -> Ran {
     let closes =
         std::sync::Mutex::new(close_after_caption.map(|(job, _)| Some((job, segments_tx.clone()))));
     drop((segments_tx, partials_tx, commands_tx, missed_tx));
+    let enabled = Arc::new(AtomicBool::new(true));
     let config = EngineConfig {
         doc_id: "doc".into(),
         transcript_path: path.clone(),
@@ -256,20 +274,8 @@ fn run_opts(opts: Opts) -> Ran {
         slow_cloud_live,
         voices: None,
         audio: Vec::new(),
-        cloud_repair: cloud::RepairAccess::for_meeting(
-            &cap_meetings::library::MeetingDetails {
-                engine: Some("cloud".into()),
-                ..Default::default()
-            },
-            &crate::store::AuthSnapshot {
-                server_url: "https://example.invalid".into(),
-                user_id: Some("test".into()),
-                token: Some("stub".into()),
-                plan_upgraded: true,
-                ..Default::default()
-            },
-            &Arc::new(AtomicBool::new(true)),
-        ),
+        cloud_live: test_cloud_access(&enabled),
+        cloud_repair: test_cloud_access(&enabled),
         gaps,
         runtime: runtime.handle().clone(),
         events: events_tx,
@@ -1073,6 +1079,7 @@ fn a_repair_never_writes_words_a_line_already_has() {
             slow_cloud_live: None,
             voices: None,
             audio: Vec::new(),
+            cloud_live: None,
             cloud_repair: None,
             gaps: vec![gap],
             runtime: runtime.handle().clone(),
@@ -1315,6 +1322,7 @@ fn bench(gap: Gap, audio: Vec<AudioPart>) -> Bench {
             slow_cloud_live: None,
             voices: None,
             audio,
+            cloud_live: None,
             cloud_repair: None,
             gaps: vec![gap],
             runtime: runtime.handle().clone(),
@@ -1672,4 +1680,28 @@ fn cloud_on_resume_does_not_send_earlier_audio_without_permission() {
     b.worker.drain();
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(b.worker.gaps.len(), 1);
+}
+
+#[test]
+fn a_queued_clip_rechecks_permission_before_the_transport_runs() {
+    let mut b = bench(tail_gap(START, 32_000), Vec::new());
+    let enabled = Arc::new(AtomicBool::new(true));
+    b.worker.config.cloud_repair = test_cloud_access(&enabled);
+    b.worker.config.cloud_live = test_cloud_access(&enabled);
+    b.worker.set_mode(cloud_mode(), None);
+    b.worker.hooks.audio = Some(Arc::new(|_, _, len| Some(vec![0.1; len as usize])));
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let sent = calls.clone();
+    b.worker.hooks.cloud = Some(Arc::new(move |_| {
+        sent.fetch_add(1, Ordering::SeqCst);
+        Ok(cloud::CloudTranscript::default())
+    }));
+    enabled.store(false, Ordering::Release);
+    b.worker.final_segment(job());
+    b.worker.flush_batches(true);
+    b.worker.repair_live();
+    b.worker.await_cloud();
+    b.worker.drain();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(b.worker.gaps.len(), 2);
 }

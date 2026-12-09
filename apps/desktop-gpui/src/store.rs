@@ -19,7 +19,10 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 
@@ -604,6 +607,41 @@ pub fn update_store_section(
     })
 }
 
+// A request spanning sign-out and sign-in must stay revoked even if the same
+// account is back by the time the request runs.
+static AUTH_SESSIONS: LazyLock<Mutex<HashMap<PathBuf, Weak<AtomicBool>>>> =
+    LazyLock::new(Default::default);
+
+pub(crate) fn watch_auth_session() -> Arc<AtomicBool> {
+    let _guard = STORE_UPDATE_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let mut sessions = AUTH_SESSIONS.lock().unwrap_or_else(PoisonError::into_inner);
+    let session = sessions.entry(tauri_store_path()).or_default();
+    if let Some(current) = session.upgrade() {
+        return current;
+    }
+    let current = Arc::new(AtomicBool::new(true));
+    *session = Arc::downgrade(&current);
+    current
+}
+
+fn signed_in_owner(store: &Map<String, Value>) -> Option<(String, String)> {
+    let auth = store.get("auth")?;
+    let secret = auth.get("secret")?;
+    let token = secret
+        .get("api_key")
+        .or_else(|| secret.get("token"))?
+        .as_str()?;
+    let id = auth.get("user_id")?.as_str()?;
+    let server = store
+        .get(GENERAL_SETTINGS)
+        .and_then(|general| general.get("serverUrl"))
+        .and_then(Value::as_str)
+        .unwrap_or(DEFAULT_SERVER_URL);
+    (!token.trim().is_empty()).then(|| (server.trim_end_matches('/').to_owned(), id.to_owned()))
+}
+
 /// Reads, mutates and rewrites the store as one step, so two writers cannot
 /// both start from the same snapshot and drop each other's changes. Returning
 /// false from `mutate` leaves the file untouched.
@@ -615,8 +653,18 @@ fn update_store(mutate: impl FnOnce(&mut Map<String, Value>) -> bool) -> bool {
     let Some(mut store) = read_store(&path) else {
         return false;
     };
+    let owner = signed_in_owner(&store);
     if !mutate(&mut store) {
         return false;
+    }
+    if owner != signed_in_owner(&store)
+        && let Some(session) = AUTH_SESSIONS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&path)
+            .and_then(|session| session.upgrade())
+    {
+        session.store(false, Ordering::Release);
     }
     let written = write_store(&path, &Value::Object(store));
     store_cache().remove(&path);

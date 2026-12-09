@@ -211,6 +211,7 @@ pub struct EngineConfig {
     pub voices: Option<VoicesConfig>,
     /// The meeting's saved tracks, read again to repair gaps.
     pub audio: Vec<AudioPart>,
+    pub cloud_live: Option<cloud::RepairAccess>,
     pub cloud_repair: Option<cloud::RepairAccess>,
     /// Gaps already in the transcript (a resumed or recovered meeting).
     pub gaps: Vec<Gap>,
@@ -651,7 +652,7 @@ struct CloudLane {
 
 struct LaneJob {
     clip: Clip,
-    repair: Option<cloud::RepairAccess>,
+    access: cloud::RepairAccess,
     language: String,
     speakers: Option<cloud::SpeakerSession>,
     /// Time this clip may spend in retries.
@@ -699,18 +700,21 @@ impl CloudLane {
                     let mut token = current_token();
                     let result = loop {
                         attempt += 1;
-                        let result = match answer.as_ref() {
-                            Some(answer) => answer(&job.clip),
-                            None => match cloud_stub(stub.as_ref(), &job.clip, &vocabulary) {
-                                Some(result) => result,
-                                None => runtime.block_on(cloud::transcribe(
-                                    cloud::wav_bytes(&job.clip.samples),
-                                    &job.language,
-                                    &vocabulary,
-                                    job.speakers.as_ref(),
-                                    request_timeout(job.clip.duration_ms()),
-                                    job.repair.as_ref(),
-                                )),
+                        let result = match job.access.transcription_credentials() {
+                            Err(error) => Err(error),
+                            Ok(credentials) => match answer.as_ref() {
+                                Some(answer) => answer(&job.clip),
+                                None => match cloud_stub(stub.as_ref(), &job.clip, &vocabulary) {
+                                    Some(result) => result,
+                                    None => runtime.block_on(cloud::transcribe(
+                                        cloud::wav_bytes(&job.clip.samples),
+                                        &job.language,
+                                        &vocabulary,
+                                        job.speakers.as_ref(),
+                                        request_timeout(job.clip.duration_ms()),
+                                        credentials,
+                                    )),
+                                },
                             },
                         };
                         let Err(error) = &result else {
@@ -1653,11 +1657,12 @@ impl Worker {
             .map(|p| (p.source_start_sample, p.len))
             .collect();
         let live = clip.repair.is_none();
-        let repair = if live {
-            None
-        } else if let Some(access) = &self.config.cloud_repair {
-            Some(access.clone())
+        let access = if live {
+            self.config.cloud_live.as_ref()
         } else {
+            self.config.cloud_repair.as_ref()
+        };
+        let Some(access) = access.cloned() else {
             return Err(clip);
         };
         let Some(lane) = self.lane(source) else {
@@ -1665,7 +1670,7 @@ impl Worker {
         };
         let job = LaneJob {
             clip,
-            repair,
+            access,
             language,
             speakers,
             budget,

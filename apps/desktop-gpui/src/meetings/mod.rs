@@ -28,10 +28,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
@@ -679,7 +676,8 @@ struct Recording {
     lid_line_from: (u64, bool),
     restore_mic: Option<(Option<String>, Option<String>)>,
     awaiting_mode: bool,
-    cloud_repair_account: Option<String>,
+    cloud_repair: Option<cloud::RepairAccess>,
+    auto_notes_access: Option<cloud::RepairAccess>,
     voices: LiveVoices,
     audio_dir: Option<PathBuf>,
     health: health::Hysteresis,
@@ -753,6 +751,7 @@ struct Finishing {
 pub struct Meetings {
     settings: MeetingSettings,
     cloud_repair_enabled: Arc<AtomicBool>,
+    auto_notes_enabled: Arc<AtomicBool>,
     persist_settings: bool,
     library: Option<Library>,
     origin: Instant,
@@ -1179,6 +1178,7 @@ impl Meetings {
             detector: Detector::new(platform(), DetectConfig::default()),
             planner: PromptPlanner::new(settings.prompt_config()),
             session: Session::new(settings.session_config()),
+            auto_notes_enabled: Arc::new(AtomicBool::new(settings.notes.auto_generate)),
             cloud_repair_enabled: Arc::new(AtomicBool::new(
                 settings.transcription.engine == Engine::Cloud,
             )),
@@ -1299,10 +1299,11 @@ impl Meetings {
             return;
         }
         let mic_changed = next.recording.microphone != self.settings.recording.microphone;
-        self.cloud_repair_enabled.store(
+        cloud::update_permission(
+            &mut self.cloud_repair_enabled,
             next.transcription.engine == Engine::Cloud,
-            Ordering::Release,
         );
+        cloud::update_permission(&mut self.auto_notes_enabled, next.notes.auto_generate);
         self.settings = next;
         if self.persist_settings
             && let Err(error) = persist::save_settings(&self.settings)
@@ -4060,17 +4061,23 @@ impl Meetings {
         let start_title = meta.title.clone();
 
         let (mode, fallback, awaiting_mode) = self.engine_plan(cx);
-        let cloud_repair = match (&mode, &meta.meeting) {
-            (EngineMode::Cloud { .. } | EngineMode::Pending, Some(meeting)) => {
-                cloud::RepairAccess::for_meeting(
-                    meeting,
-                    &crate::store::auth_snapshot(),
-                    &self.cloud_repair_enabled,
-                )
-            }
-            _ => None,
-        };
-        let cloud_repair_account = cloud_repair.as_ref().map(|access| access.account.clone());
+        let auth = crate::store::auth_snapshot();
+        let cloud_live = cloud::RepairAccess::for_live(&auth, &self.cloud_repair_enabled);
+        let cloud_repair = meta
+            .meeting
+            .as_ref()
+            .and_then(|meeting| {
+                cloud::RepairAccess::for_meeting(meeting, &auth, &self.cloud_repair_enabled)
+            })
+            .filter(|_| matches!(mode, EngineMode::Cloud { .. } | EngineMode::Pending));
+        let auto_notes_access = meta.meeting.as_ref().and_then(|meeting| {
+            cloud::RepairAccess::for_summary(
+                meeting,
+                &auth,
+                &self.auto_notes_enabled,
+                origin.resume_doc.is_none(),
+            )
+        });
         let live = self.settings.transcription.live;
         // Cap Cloud on a computer too slow for live local captions: off
         // unless the user turned them on (the cloud's lines come instead).
@@ -4096,7 +4103,8 @@ impl Meetings {
             slow_cloud_live,
             voices: voices_config,
             audio: persist::audio_parts(&library, &meta),
-            cloud_repair,
+            cloud_live,
+            cloud_repair: cloud_repair.clone(),
             gaps: transcript.gaps().to_vec(),
             runtime: gpui_tokio::Tokio::handle(cx),
             events: engine_tx,
@@ -4227,6 +4235,7 @@ impl Meetings {
                 meta = saved;
             }
             if let Some(meeting) = meta.meeting.as_mut() {
+                cloud::clear_summary_access(meeting);
                 if offset_ms == 0 {
                     meeting.started_at = Some(capture.origin_wall());
                 }
@@ -4254,7 +4263,6 @@ impl Meetings {
                                 "file": if scratch { name } else { format!("{}/{name}", cap_meetings::library::AUDIO_DIR) },
                                 "source": source,
                                 "offsetMs": offset_ms,
-                                "cloudRepairAccount": cloud_repair_account,
                             }));
                         }
                     }
@@ -4363,7 +4371,8 @@ impl Meetings {
                 lid_line_from: (0, false),
                 restore_mic,
                 awaiting_mode,
-                cloud_repair_account,
+                cloud_repair,
+                auto_notes_access,
                 voices: live_voices,
                 audio_dir,
                 health: health::Hysteresis::default(),
@@ -4620,6 +4629,12 @@ impl Meetings {
                 meeting.transcript_chars = chars;
                 meeting.set_speaker_count(speakers);
                 meeting.audio = tracks;
+                cloud::finish_capture(
+                    meeting,
+                    recording.cloud_repair.as_ref(),
+                    recording.auto_notes_access.as_ref(),
+                    &crate::store::auth_snapshot(),
+                );
             }
             // One hold-up stops both tracks, so the longer track's total is
             // what the meeting missed.
@@ -4902,7 +4917,6 @@ impl Meetings {
             return;
         };
         let doc_id = recording.doc_id.clone();
-        let cloud_repair_account = recording.cloud_repair_account.clone();
         let _ = recording.engine.send(EngineCommand::AudioPart(AudioPart {
             source,
             path: path.clone(),
@@ -4934,7 +4948,6 @@ impl Meetings {
                 "file": if scratch { name.to_string() } else { format!("{}/{name}", cap_meetings::library::AUDIO_DIR) },
                 "source": source,
                 "offsetMs": timeline::samples_to_ms(offset_samples),
-                "cloudRepairAccount": cloud_repair_account,
             }));
             meeting
                 .extra
@@ -5179,17 +5192,20 @@ impl Meetings {
             .unwrap_or_else(|| language_code(&self.settings.transcription.language));
         let local = self.resolve_local_model(&language);
         let auth = crate::store::auth_snapshot();
-        let cloud_repair = meta
-            .meeting
-            .as_ref()
-            .and_then(|meeting| {
-                cloud::RepairAccess::for_meeting(meeting, &auth, &self.cloud_repair_enabled)
-            })
-            .filter(|_| self.capabilities().is_none_or(|c| c.transcription));
-        let (mode, fallback) = match (cloud_repair.is_some(), local) {
+        let cloud_repair = meta.meeting.as_ref().and_then(|meeting| {
+            cloud::RepairAccess::for_meeting(meeting, &auth, &self.cloud_repair_enabled)
+        });
+        // Gaps whose audio was never kept stay in the ledger as a record;
+        // only the rest can be filled.
+        let parts = persist::audio_parts(&library, &meta);
+        let repairable = persist::repairable(transcript.gaps(), &parts);
+        let cloud = !parts.is_empty()
+            && cloud_repair.is_some()
+            && self.capabilities().is_none_or(|c| c.transcription);
+        let (mode, fallback) = match (cloud, local) {
             (true, local) => (EngineMode::Cloud { language }, local),
             (false, Some(local)) => (EngineMode::Local(local), None),
-            (false, None) if persist::repairable(transcript.gaps(), &persist::audio_parts(&library, &meta)).is_empty() => {
+            (false, None) if repairable.is_empty() => {
                 (EngineMode::Unavailable("nothing to repair".into()), None)
             }
             (false, None) => {
@@ -5197,10 +5213,6 @@ impl Meetings {
                 return false;
             }
         };
-        // Gaps whose audio was never kept stay in the ledger as a record;
-        // only the rest can be filled.
-        let parts = persist::audio_parts(&library, &meta);
-        let repairable = persist::repairable(transcript.gaps(), &parts);
         let gaps = repairable.len();
         tracing::info!(doc_id, gaps, ledger = transcript.gaps().len(), ?mode, "finishing a meeting from its saved audio");
         // Repaired lines get voices like live ones: new voices numbered after
@@ -5220,6 +5232,7 @@ impl Meetings {
             slow_cloud_live: None,
             voices,
             audio: parts.clone(),
+            cloud_live: None,
             cloud_repair,
             gaps: repairable,
             runtime: gpui_tokio::Tokio::handle(cx),
@@ -6830,12 +6843,22 @@ impl Meetings {
         self.auto_notes_for(doc_id, cx);
     }
 
+    pub fn generate_notes(
+        &mut self,
+        doc_id: &str,
+        options: GenerateOptions,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), NotesError>> {
+        self.generate_notes_for(None, doc_id, options, cx)
+    }
+
     fn self_name(meta: &DocMeta) -> Option<String> {
         speakers::user_name(meta)
     }
 
-    pub fn generate_notes(
+    fn generate_notes_for(
         &mut self,
+        access: Option<cloud::RepairAccess>,
         doc_id: &str,
         options: GenerateOptions,
         cx: &mut Context<Self>,
@@ -6876,8 +6899,10 @@ impl Meetings {
             let mut attempt = 0usize;
             let result = loop {
                 let (tx, rx) = flume::unbounded();
-                let request =
-                    gpui_tokio::Tokio::spawn(cx, generate::stream(NOTES_PATH, body.clone(), tx));
+                let request = gpui_tokio::Tokio::spawn(
+                    cx,
+                    generate::stream(NOTES_PATH, body.clone(), tx, access.clone()),
+                );
                 let mut heard = false;
                 while let Ok(event) = rx.recv_async().await {
                     heard |= matches!(
@@ -7185,7 +7210,7 @@ impl Meetings {
         let doc = doc_id.to_string();
         cx.spawn(async move |this, cx| {
             let (tx, rx) = flume::unbounded();
-            let request = gpui_tokio::Tokio::spawn(cx, generate::stream(ASK_PATH, body, tx));
+            let request = gpui_tokio::Tokio::spawn(cx, generate::stream(ASK_PATH, body, tx, None));
             let mut answer = String::new();
             while let Ok(event) = rx.recv_async().await {
                 if let generate::SseEvent::Delta(text) = event {
