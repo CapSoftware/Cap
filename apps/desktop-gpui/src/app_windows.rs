@@ -215,6 +215,19 @@ pub(crate) fn gpui_display_id(
     }
 }
 
+/// The Wayland output showing `display`, matched the way the picker overlays
+/// are; `None` off Wayland or when no output matches.
+#[cfg(target_os = "linux")]
+pub(crate) fn wayland_output_id(
+    display: &scap_targets::Display,
+    cx: &App,
+) -> Option<gpui::DisplayId> {
+    if !uses_wayland() {
+        return None;
+    }
+    platform_display_for_capture(display, cx).map(|output| output.id())
+}
+
 /// `display`'s bounds in gpui's points on an X11 screen with more than one
 /// monitor; `None` with one, where the screen is the monitor.
 #[cfg(target_os = "linux")]
