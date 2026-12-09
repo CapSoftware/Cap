@@ -133,8 +133,22 @@ pub struct RecoverableSegment {
 }
 
 impl IncompleteRecording {
-    /// Whether any segment kept picture of its own. A recording without any is
-    /// only recovered by [`RecoveryManager::salvage`], over stand-in pictures.
+    fn is_audio_only(&self) -> bool {
+        self.meta
+            .studio_meta()
+            .is_some_and(StudioRecordingMeta::is_audio_only)
+    }
+
+    pub fn has_recorded_primary_track(&self) -> bool {
+        if self.is_audio_only() {
+            self.recoverable_segments.iter().any(|segment| {
+                segment.mic_fragments.is_some() || segment.system_audio_fragments.is_some()
+            })
+        } else {
+            self.has_recorded_picture()
+        }
+    }
+
     pub fn has_recorded_picture(&self) -> bool {
         self.recoverable_segments
             .iter()
@@ -143,10 +157,6 @@ impl IncompleteRecording {
 }
 
 impl RecoverableSegment {
-    /// The segment kept sound but nothing of its display track that recovery
-    /// can read. [`RecoveryManager::salvage`] recovers it over a stand-in
-    /// picture; every other caller treats it as a segment that was not
-    /// collected.
     fn has_sound_without_picture(&self) -> bool {
         self.display_fragments.is_empty()
             && (self.mic_fragments.is_some() || self.system_audio_fragments.is_some())
@@ -197,8 +207,8 @@ impl RecoveryPurpose {
         !matches!(self, Self::Salvage | Self::SalvagePicture)
     }
 
-    fn stands_in_for_missing_picture(self) -> bool {
-        matches!(self, Self::Salvage)
+    fn stands_in_for_missing_picture(self, recording: &IncompleteRecording) -> bool {
+        matches!(self, Self::Salvage) || recording.is_audio_only()
     }
 
     fn success_message(self) -> &'static str {
@@ -470,7 +480,7 @@ impl RecoveryManager {
             return Ok(false);
         };
 
-        if !incomplete.has_recorded_picture() {
+        if !incomplete.has_recorded_primary_track() {
             return Ok(false);
         }
 
@@ -577,9 +587,6 @@ impl RecoveryManager {
 
         let mut recoverable_segments = Vec::new();
         let mut total_duration = Duration::ZERO;
-        let audio_only = meta
-            .studio_meta()
-            .is_some_and(StudioRecordingMeta::is_audio_only);
 
         let mut segment_dirs: Vec<_> = std::fs::read_dir(&segments_dir)
             .ok()?
@@ -602,10 +609,6 @@ impl RecoveryManager {
                 .strip_prefix("segment-")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0);
-
-            if audio_only {
-                Self::restore_audio_only_standin(&segment_path);
-            }
 
             let display_info = Self::segment_track_fragments(&segment_path, "display", true);
             let display_fragments = display_info.fragments;
@@ -693,7 +696,12 @@ impl RecoveryManager {
             mic.as_deref(),
             system_audio.as_deref(),
         )
-        .filter(|span| *span >= MIN_SOUND_WITHOUT_PICTURE)?;
+        .filter(|span| {
+            *span >= MIN_SOUND_WITHOUT_PICTURE
+                || meta
+                    .studio_meta()
+                    .is_some_and(StudioRecordingMeta::is_audio_only)
+        })?;
         let camera = Self::segment_track_fragments(segment_path, "camera", false);
         Some((
             RecoverableSegment {
@@ -783,10 +791,13 @@ impl RecoveryManager {
         video_validation: VideoValidation,
         restore: &mut dyn FnMut(u32) -> Result<(), RecoveryError>,
     ) -> Result<Vec<u32>, RecoveryError> {
-        let picture_recorded = recording.has_recorded_picture();
+        let audio_only = recording.is_audio_only();
+        let picture_recorded = !audio_only && recording.has_recorded_picture();
         let mut stand_ins = Vec::new();
         for mut segment in std::mem::take(&mut recording.recoverable_segments) {
-            if segment.has_sound_without_picture() {
+            if segment.has_sound_without_picture()
+                || (audio_only && Self::audio_outlasts_standin(recording, &segment))
+            {
                 match Self::stand_in_for_missing_picture(
                     &recording.project_path,
                     &recording.meta,
@@ -841,7 +852,7 @@ impl RecoveryManager {
         )
         .ok_or(RecoveryError::NoRecoverableSegments)?;
         let scratch = segment_dir.join(STAND_IN_SCRATCH_DIR);
-        std::fs::create_dir(&scratch)?;
+        create_private_recovery_dir(&scratch)?;
         let stand_in = scratch.join("display.mp4");
         let made = (|| -> Result<(), RecoveryError> {
             crate::sources::standin_for_span(&stand_in, span)
@@ -894,25 +905,30 @@ impl RecoveryManager {
         Ok(())
     }
 
-    /// An audio-only segment's display stand-in is written when the segment
-    /// finishes, so a recording that was killed has none. It is rebuilt here
-    /// as long as the audio the segment kept.
-    fn restore_audio_only_standin(segment_path: &Path) {
-        let standin = segment_path.join("display.mp4");
-        if standin.is_file() {
-            return;
+    fn audio_outlasts_standin(
+        recording: &IncompleteRecording,
+        segment: &RecoverableSegment,
+    ) -> bool {
+        let directory = recording
+            .project_path
+            .join(format!("content/segments/segment-{}", segment.index));
+        let display = directory.join("display.mp4");
+        if segment.display_fragments.as_slice() != [display.as_path()] {
+            return false;
         }
-        let duration = ["audio-input", "system_audio"]
-            .iter()
-            .filter_map(|track| Self::find_audio_fragments(&segment_path.join(track)))
-            .filter_map(|fragments| Self::estimate_fragments_duration(&fragments))
-            .max();
-        let Some(duration) = duration else {
-            return;
-        };
-        if let Err(error) = crate::sources::standin_for_span(&standin, duration) {
-            warn!(%error, segment = %segment_path.display(), "Could not rebuild the audio-only display track");
-        }
+        let audio = Self::sound_span(
+            &recording.meta,
+            &directory,
+            segment.index,
+            segment.mic_fragments.as_deref(),
+            segment.system_audio_fragments.as_deref(),
+        );
+        audio
+            .zip(get_media_duration(&display))
+            .is_some_and(|(audio, video)| {
+                audio.saturating_sub(video)
+                    > Duration::from_secs(1) / cap_project::AUDIO_ONLY_CANVAS_FPS
+            })
     }
 
     fn find_studio_fragments_with_init(dir: &Path) -> FragmentsInfo {
@@ -1663,9 +1679,7 @@ impl RecoveryManager {
         Self::finalize_with_purpose(recording, RecoveryPurpose::Salvage)
     }
 
-    /// [`Self::salvage`] for a caller that must not show a stand-in where no
-    /// picture was recorded: a segment that kept only sound is left out, and a
-    /// recording without any recorded picture is not recovered.
+    /// Salvage for callers that require recorded picture in video mode.
     pub fn salvage_recorded_picture(
         recording: &IncompleteRecording,
     ) -> Result<RecoveredRecording, RecoveryError> {
@@ -1855,7 +1869,7 @@ impl RecoveryManager {
                     staging_durability,
                 )
             };
-            let mut stand_ins = if purpose.stands_in_for_missing_picture() {
+            let mut stand_ins = if purpose.stands_in_for_missing_picture(&staged_recording) {
                 Self::stand_in_for_missing_pictures(
                     &mut staged_recording,
                     video_validation,
@@ -2075,7 +2089,8 @@ impl RecoveryManager {
         }
         if recording.recoverable_segments.iter().all(|segment| {
             segment.display_fragments.is_empty()
-                && !(purpose.stands_in_for_missing_picture() && segment.has_sound_without_picture())
+                && !(purpose.stands_in_for_missing_picture(recording)
+                    && segment.has_sound_without_picture())
         }) {
             return Err(RecoveryError::NoRecoverableSegments);
         }
@@ -2092,10 +2107,12 @@ impl RecoveryManager {
         let legacy_omitted = legacy_omitted_tracks(&recording.meta, &recording.project_path)?;
         let mut indexes = std::collections::BTreeSet::new();
         for segment in &recording.recoverable_segments {
-            if segment.has_sound_without_picture() {
+            if segment.has_sound_without_picture() && !inner.audio_only {
                 continue;
             }
-            if !indexes.insert(segment.index) || segment.display_fragments.is_empty() {
+            if !indexes.insert(segment.index)
+                || (segment.display_fragments.is_empty() && !segment.has_sound_without_picture())
+            {
                 return Err(RecoveryError::Validation(
                     "Missing or duplicate display segment".into(),
                 ));
@@ -2537,10 +2554,11 @@ impl RecoveryManager {
             return Err(RecoveryError::NoRecoverableSegments);
         }
 
-        let picture_recorded = recording
-            .recoverable_segments
-            .iter()
-            .any(|segment| !stand_ins.contains(&segment.index));
+        let picture_recorded = !recording.is_audio_only()
+            && recording
+                .recoverable_segments
+                .iter()
+                .any(|segment| !stand_ins.contains(&segment.index));
         let can_be_left_out = |index: u32| picture_recorded && stand_ins.contains(&index);
         let mut left_out = Vec::new();
 
@@ -4111,7 +4129,7 @@ impl RecoveryLock {
         project: &Path,
         reconcile: impl FnOnce(&Path) -> Result<(), RecoveryError>,
     ) -> Result<Self, RecoveryError> {
-        reject_recovery_link(&project.symlink_metadata()?)?;
+        validate_recovery_paths(project)?;
         let recording = recording_lock::probe(project)?;
         let path = project.join(".recovery.lock");
         let mut options = std::fs::OpenOptions::new();
@@ -4134,6 +4152,8 @@ impl RecoveryLock {
         let file = options.open(&path)?;
         let metadata = file.metadata()?;
         reject_recovery_link(&metadata)?;
+        #[cfg(windows)]
+        require_single_link(&file)?;
         if !metadata.is_file() || metadata.len() != 0 {
             return Err(RecoveryError::Validation(
                 "Invalid recovery lock file".into(),
@@ -4193,6 +4213,152 @@ impl Drop for RecoveryLock {
             warn!(error = %std::io::Error::last_os_error(), "Failed to release recovery lock");
         }
     }
+}
+
+fn validate_recovery_track_paths(studio: &StudioRecordingMeta) -> Result<(), RecoveryError> {
+    let StudioRecordingMeta::MultipleSegments { inner } = studio else {
+        return Ok(());
+    };
+    if matches!(studio.status(), StudioRecordingStatus::Complete) {
+        return Ok(());
+    }
+    for segment in &inner.segments {
+        for path in [
+            Some(&segment.display.path),
+            segment.camera.as_ref().map(|track| &track.path),
+            segment.mic.as_ref().map(|track| &track.path),
+            segment.system_audio.as_ref().map(|track| &track.path),
+            segment.cursor.as_ref(),
+            segment.keyboard.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let path = path.as_str();
+            if !path.starts_with("content/")
+                || path.contains(':')
+                || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+            {
+                return Err(RecoveryError::Validation(
+                    "Invalid recording track path".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_recovery_paths(project: &Path) -> Result<(), RecoveryError> {
+    let absolute = std::path::absolute(project)?;
+    let mut directory = PathBuf::new();
+    for component in absolute.components() {
+        directory.push(component);
+        if !directory.is_absolute() {
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        if (directory == Path::new("/var")
+            && directory.canonicalize()? == Path::new("/private/var"))
+            || (directory == Path::new("/tmp")
+                && directory.canonicalize()? == Path::new("/private/tmp"))
+        {
+            continue;
+        }
+        let metadata = directory.symlink_metadata()?;
+        reject_recovery_link(&metadata)?;
+        if !metadata.is_dir() {
+            return Err(RecoveryError::Validation(
+                "Invalid recovery directory".into(),
+            ));
+        }
+    }
+
+    let mut pending = Vec::new();
+    for name in RECOVERY_INPUTS
+        .into_iter()
+        .chain([RECOVERED_DIAGNOSTICS_FILE, RECOVERY_PUBLICATION])
+    {
+        let path = project.join(name);
+        match path.symlink_metadata() {
+            Ok(metadata) => {
+                reject_recovery_link(&metadata)?;
+                if (name == "content") != metadata.is_dir()
+                    || (!metadata.is_dir() && !metadata.is_file())
+                {
+                    return Err(RecoveryError::Validation(
+                        "Invalid recovery input type".into(),
+                    ));
+                }
+                pending.push((path, metadata));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    for entry in std::fs::read_dir(project)? {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix(".recovery-"))
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+        {
+            pending.push((entry.path(), entry.metadata()?));
+        }
+    }
+    let meta = RecordingMeta::load_for_project(project).ok();
+    if let Some(studio) = meta.as_ref().and_then(RecordingMeta::studio_meta) {
+        validate_recovery_track_paths(studio)?;
+    }
+    let instant_output = meta.and_then(|meta| {
+        matches!(
+            meta.inner,
+            RecordingMetaInner::Instant(cap_project::InstantRecordingMeta::Complete { .. })
+        )
+        .then(|| project.join("content/output.mp4"))
+    });
+    while let Some((path, metadata)) = pending.pop() {
+        reject_recovery_link(&metadata)?;
+        if metadata.is_dir() {
+            for entry in std::fs::read_dir(path)? {
+                let entry = entry?;
+                pending.push((entry.path(), entry.metadata()?));
+            }
+        } else if !metadata.is_file() {
+            return Err(RecoveryError::Validation("Invalid recovery file".into()));
+        } else if Some(&path) != instant_output.as_ref() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if metadata.nlink() != 1 {
+                    return Err(RecoveryError::Validation(
+                        "Recovery input has multiple links".into(),
+                    ));
+                }
+            }
+            #[cfg(windows)]
+            require_single_link(&open_recovery_publication_file(&path)?)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn require_single_link(file: &std::fs::File) -> Result<(), RecoveryError> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
+        .map_err(std::io::Error::other)?;
+    if info.nNumberOfLinks != 1 {
+        return Err(RecoveryError::Validation(
+            "Recovery input has multiple links".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn reject_recovery_link(metadata: &std::fs::Metadata) -> Result<(), RecoveryError> {
@@ -8745,6 +8911,52 @@ mod sound_without_picture_tests {
             "{picture:?}"
         );
         probe_video_seek_points(&display, EXPORT_SEEK_PROBE_SAMPLE_COUNT).unwrap();
+    }
+
+    #[test]
+    fn interrupted_audio_only_recovery_waits_for_all_tracks_and_keeps_the_longer_one() {
+        for earlier_display in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let project = directory.path();
+            let segment = sound_only_segment(project, 0, None);
+            finished_ogg(&segment.join("audio-input.ogg"), 0.5);
+            write_recording_meta(project, 1);
+            let mut meta = RecordingMeta::load_for_project(project).unwrap();
+            let RecordingMetaInner::Studio(studio) = &mut meta.inner else {
+                panic!()
+            };
+            let StudioRecordingMeta::MultipleSegments { inner } = studio.as_mut() else {
+                panic!()
+            };
+            inner.audio_only = true;
+            inner.segments[0].system_audio = Some(AudioMeta {
+                path: "content/segments/segment-0/system_audio.ogg".into(),
+                start_time: None,
+                device_id: None,
+                gap_summary: None,
+                digital_silence_ms: None,
+            });
+            meta.save_for_project().unwrap();
+            let display = segment.join("display.mp4");
+            if earlier_display {
+                crate::sources::standin_for_span(&display, Duration::from_millis(500)).unwrap();
+            }
+            let before = files(&segment);
+            let inspected = RecoveryManager::inspect_recording(project).unwrap();
+            assert!(!inspected.estimated_duration.is_zero());
+            assert!(files(&segment) == before);
+            assert!(RecoveryManager::remux_if_needed(project).is_err());
+            assert!(files(&segment) == before);
+
+            finished_ogg(&segment.join("system_audio.ogg"), 3.0);
+            assert!(RecoveryManager::remux_if_needed(project).unwrap());
+            let span = get_media_duration(&display).unwrap();
+            assert!(
+                span.abs_diff(Duration::from_secs(3)) <= TOLERANCE,
+                "{span:?}"
+            );
+            assert!(!RecoveryManager::remux_if_needed(project).unwrap());
+        }
     }
 
     #[test]
