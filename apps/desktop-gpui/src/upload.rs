@@ -848,34 +848,37 @@ impl ReusableUploadTarget {
 }
 
 #[derive(Default)]
+struct ManifestSigning {
+    pending: bool,
+    target: Option<ReusableUploadTarget>,
+}
+
+#[derive(Default)]
 struct LiveSegmentTransport {
-    manifest_target: Mutex<Option<ReusableUploadTarget>>,
+    manifest_signing: Mutex<ManifestSigning>,
     manifest_ready: tokio::sync::Notify,
     monitor: Option<Arc<bandwidth::Monitor>>,
 }
 
 impl LiveSegmentTransport {
-    async fn reusable_manifest_target(&self) -> ReusableUploadTarget {
+    fn manifest_signing(&self) -> std::sync::MutexGuard<'_, ManifestSigning> {
+        self.manifest_signing
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    async fn reusable_manifest_target(&self) -> Option<ReusableUploadTarget> {
         loop {
             let ready = self.manifest_ready.notified();
-            if let Some(target) = self
-                .manifest_target
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .take()
-                .filter(ReusableUploadTarget::is_fresh)
             {
-                return target;
+                let mut signing = self.manifest_signing();
+                let target = signing.target.take().filter(ReusableUploadTarget::is_fresh);
+                if target.is_some() || !signing.pending {
+                    return target;
+                }
             }
             ready.await;
         }
-    }
-
-    fn keep_manifest_target(&self, target: Option<ReusableUploadTarget>) {
-        *self
-            .manifest_target
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = target;
     }
 }
 
@@ -922,20 +925,34 @@ impl SegmentTransport for LiveSegmentTransport {
         count: u32,
     ) -> Result<HashMap<String, String>, String> {
         let signed_at = tokio::time::Instant::now();
-        let mut urls = prefetch_segment_urls(video_id, start, count)
-            .await
-            .map_err(|error| error.to_string())?;
-        if let Some(url) = urls.remove(MANIFEST_SUBPATH) {
-            self.keep_manifest_target(ReusableUploadTarget::new(
-                SignedUploadTarget {
-                    url,
-                    headers: HashMap::new(),
-                },
-                signed_at,
-            ));
+        if start == 1 {
+            self.manifest_signing().pending = true;
+        }
+        let mut result = prefetch_segment_urls(video_id, start, count).await;
+        if start == 1 {
+            let target = result
+                .as_mut()
+                .ok()
+                .and_then(|urls| urls.remove(MANIFEST_SUBPATH))
+                .and_then(|url| {
+                    ReusableUploadTarget::new(
+                        SignedUploadTarget {
+                            url,
+                            headers: HashMap::new(),
+                        },
+                        signed_at,
+                    )
+                });
+            {
+                let mut signing = self.manifest_signing();
+                signing.pending = false;
+                if target.is_some() {
+                    signing.target = target;
+                }
+            }
             self.manifest_ready.notify_waiters();
         }
-        Ok(urls)
+        result.map_err(|error| error.to_string())
     }
     async fn segment(
         &self,
@@ -1440,13 +1457,14 @@ async fn upload_segment_manifest(
     video_id: &str,
     bytes: bytes::Bytes,
     cancel: &AtomicBool,
+    last_attempt: bool,
 ) -> Result<(), String> {
     let signed_at = tokio::time::Instant::now();
     let individual = presign_put_target(video_id, MANIFEST_SUBPATH, Some(cancel));
     tokio::pin!(individual);
     let target = tokio::select! {
         biased;
-        reusable = transport.reusable_manifest_target() => {
+        Some(reusable) = transport.reusable_manifest_target() => {
             match upload_signed_bytes_inner(
                 reusable.target.clone(),
                 MANIFEST_SUBPATH,
@@ -1454,7 +1472,7 @@ async fn upload_segment_manifest(
                 Some(cancel),
             ).await {
                 Ok(()) => {
-                    transport.keep_manifest_target(Some(reusable));
+                    transport.manifest_signing().target = Some(reusable);
                     return Ok(());
                 }
                 Err(error) if is_google_drive_full(&error) => return Err(GOOGLE_DRIVE_FULL.into()),
@@ -1473,13 +1491,30 @@ async fn upload_segment_manifest(
             }
         }
         signed = &mut individual => signed,
-    }
-    .map_err(|error| format!("Failed to upload instant recording manifest: {error}"))?;
+    };
+    let (target, signed_at) = match target {
+        Ok(target) => (target, signed_at),
+        Err(error) => {
+            check_segment_cancelled(cancel)?;
+            if last_attempt
+                && segment_error_is_retryable(&error)
+                && !is_google_drive_full(&error)
+                && let Some(late) = transport.reusable_manifest_target().await
+            {
+                check_segment_cancelled(cancel)?;
+                (late.target, late.signed_at)
+            } else {
+                return Err(format!(
+                    "Failed to upload instant recording manifest: {error}"
+                ));
+            }
+        }
+    };
     let reusable = ReusableUploadTarget::new(target.clone(), signed_at);
     upload_signed_bytes_inner(target, MANIFEST_SUBPATH, bytes, Some(cancel))
         .await
         .map_err(|error| format!("Failed to upload instant recording manifest: {error}"))?;
-    transport.keep_manifest_target(reusable);
+    transport.manifest_signing().target = reusable;
     Ok(())
 }
 
@@ -1494,7 +1529,13 @@ async fn upload_segment_manifest_with_retry(
             return Err("Instant recording upload cancelled".to_string());
         }
         match checked_segment_step(cancel, || {
-            upload_segment_manifest(transport, video_id, manifest.clone(), cancel)
+            upload_segment_manifest(
+                transport,
+                video_id,
+                manifest.clone(),
+                cancel,
+                attempt + 1 == SEGMENT_UPLOAD_ATTEMPTS,
+            )
         })
         .await
         {

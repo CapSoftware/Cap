@@ -2302,6 +2302,75 @@ fn instant_live_late_batch_can_sign_the_final_manifest_after_individual_media() 
 }
 
 #[test]
+fn instant_live_failed_manifest_signing_waits_only_for_the_original_batch() {
+    for (cancel, hang) in [(false, false), (true, false), (false, true)] {
+        let scratch = Scratch::new("instant_late_manifest_retry");
+        virtual_time(async {
+            let batch = if hang {
+                Fault::Hang
+            } else {
+                Fault::Delay(Duration::from_secs(18))
+            };
+            let mock = MockCap::start(vec![
+                rule(Route::Api("signed/batch"), batch),
+                Rule {
+                    skip: 2,
+                    ..rule(Route::Api("/api/upload/signed"), Fault::Status(503)).times(3)
+                },
+            ])
+            .await;
+            scratch.sign_in(&mock.url);
+            let (video, _) = instant_tracks(&scratch.0, 1);
+            let (sender, events) = flume::unbounded();
+            for event in &video {
+                sender.send(event.clone()).unwrap();
+            }
+            drop(sender);
+            let started = tokio::time::Instant::now();
+            let transport = LiveSegmentTransport::default();
+            let upload = upload_segments(
+                &transport,
+                INSTANT_VIDEO_ID,
+                events,
+                mock.cancel_flag(),
+                None,
+            );
+            let interrupt = async {
+                if cancel {
+                    tokio::time::sleep(Duration::from_secs(15)).await;
+                    mock.cancel_flag().store(true, Ordering::Release);
+                }
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(48), async {
+                tokio::join!(upload, interrupt)
+            })
+            .await
+            .expect("the initial batch deadline must bound the wait");
+            assert_eq!(mock.lock().rules[1].fired, 3);
+            assert_eq!(mock.count("PUT", "/segments/video/"), video.len());
+            if cancel || hang {
+                let error = result.unwrap_err();
+                if cancel {
+                    assert!(error.contains("cancelled"));
+                } else {
+                    assert!(error.contains("503"));
+                    assert!(started.elapsed() >= Duration::from_secs(45));
+                }
+                assert_eq!(mock.count("PUT", "/segments/manifest.json"), 0);
+                assert!(mock.confirmations().is_empty());
+            } else {
+                result.unwrap();
+                assert!(started.elapsed() < Duration::from_secs(20));
+                assert_eq!(mock.count("PUT", "/segments/manifest.json"), 1);
+                assert_segments_stored(&mock, INSTANT_VIDEO_ID, &video, &[]);
+                assert_eq!(mock.confirmations().len(), 1);
+            }
+            mock.assert_clean();
+        });
+    }
+}
+
+#[test]
 fn instant_live_hung_batch_falls_back_to_individual_urls() {
     for (skip, pairs, seconds) in [(0, 3, 15), (1, 24, 52)] {
         let scratch = Scratch::new("instant_batch_timeout");
