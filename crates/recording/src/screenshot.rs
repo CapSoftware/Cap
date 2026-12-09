@@ -1089,12 +1089,19 @@ fn capture_screenshot_fallback(target: ScreenCaptureTarget) -> anyhow::Result<Rg
 }
 
 #[cfg(target_os = "windows")]
+impl ScreenshotOptions {
+    fn requires_isolated_window(self, target: &ScreenCaptureTarget) -> bool {
+        self.require_window_isolation && matches!(target, ScreenCaptureTarget::Window { .. })
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn gdi_or_error(
     options: ScreenshotOptions,
     target: &ScreenCaptureTarget,
     base_error: anyhow::Error,
 ) -> anyhow::Result<RgbImage> {
-    if options.require_window_isolation && matches!(target, ScreenCaptureTarget::Window { .. }) {
+    if options.requires_isolated_window(target) {
         return Err(
             base_error.context("Windows Graphics Capture could not isolate the selected window")
         );
@@ -2149,7 +2156,7 @@ pub async fn capture_screenshot_with_options(
 
     #[cfg(target_os = "windows")]
     {
-        if !windows_fast_path_available() {
+        if !windows_fast_path_available() && !_options.requires_isolated_window(&target) {
             let fallback_image = gdi_or_error(
                 _options,
                 &target,

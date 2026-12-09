@@ -50,7 +50,7 @@ impl Screenshot {
         };
         let image = capture_screenshot_with_options(target.clone(), options)
             .await
-            .map_err(|e| format!("Screenshot failed: {e}"))?;
+            .map_err(|e| format!("Screenshot failed: {e:#}"))?;
         let (width, height) = (image.width(), image.height());
         image
             .save(&self.path)

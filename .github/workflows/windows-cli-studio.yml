@@ -46,7 +46,8 @@ jobs:
         with:
           target: x86_64-pc-windows-msvc
           prefix-key: v1-windows-cli-studio
-          save-on-failure: "true"
+          save-cache: "true"
+          cache-on-failure: "true"
       - name: Prepare native libraries
         shell: pwsh
         run: |
