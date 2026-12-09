@@ -43,9 +43,12 @@ pub(crate) fn lock_failed_studio(
         .studio_meta()
         .is_some_and(|studio| matches!(studio.status(), StudioRecordingStatus::Failed { .. }))
     {
-        let lock = cap_recording::recovery::RecordingLock::acquire(&meta.project_path).map_err(
-            |error| format!("Cannot lock the failed recording for editing or recovery: {error}"),
-        )?;
+        let lock = cap_recording::recovery::RecordingLock::acquire(&meta.project_path)
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem =>
+                    "Cannot lock this recording in its current folder. Copy it to a folder you can write to and try again.",
+                _ => "Cannot lock this recording. Wait for any other recording or recovery to finish and try again.",
+            })?;
         return Ok(Some(lock));
     }
     Ok(None)
