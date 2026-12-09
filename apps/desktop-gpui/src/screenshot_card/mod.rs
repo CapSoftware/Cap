@@ -978,6 +978,12 @@ fn upload_slot(bundle: &Path) -> std::sync::Arc<UploadSlot> {
         .clone()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ShareDestination {
+    New(Option<LinkOptions>),
+    Record { id: String, require_existing: bool },
+}
+
 /// The capture's state and the network, for a turn.
 trait ShareOps {
     fn options(&self) -> Option<&LinkOptions>;
@@ -989,8 +995,7 @@ trait ShareOps {
         &self,
         image: PathBuf,
         expected: Option<&str>,
-        video_id: Option<String>,
-        update: bool,
+        destination: ShareDestination,
     ) -> Result<crate::recordings_overlay::ScreenshotUpload, String>;
     fn save(&self, bundle: &Path, id: String, link: String, content_hash: Option<String>);
     /// See [`crate::recordings_overlay::forget_share_link`].
@@ -1086,8 +1091,7 @@ impl ShareOps for AppShare {
         &self,
         image: PathBuf,
         expected: Option<&str>,
-        video_id: Option<String>,
-        update: bool,
+        destination: ShareDestination,
     ) -> Result<crate::recordings_overlay::ScreenshotUpload, String> {
         let mut cx = self.0.clone();
         if let Some(bundle) = image.parent() {
@@ -1112,11 +1116,25 @@ impl ShareOps for AppShare {
                 link: "https://example.invalid/test".into(),
             });
         }
-        match (&self.1, &video_id) {
-            (Some(options), None) => upload_with_options(bytes, options.clone(), &mut cx).await,
-            _ => {
-                crate::recordings_overlay::upload_screenshot_bytes(bytes, video_id, update, &mut cx)
+        match destination {
+            ShareDestination::New(Some(options)) => {
+                upload_with_options(bytes, options, &mut cx).await
+            }
+            ShareDestination::New(None) => {
+                crate::recordings_overlay::upload_screenshot_bytes(bytes, None, false, &mut cx)
                     .await
+            }
+            ShareDestination::Record {
+                id,
+                require_existing,
+            } => {
+                crate::recordings_overlay::upload_screenshot_bytes(
+                    bytes,
+                    Some(id),
+                    require_existing,
+                    &mut cx,
+                )
+                .await
             }
         }
     }
@@ -1294,6 +1312,7 @@ async fn share_turn_as(
                 Shared::Link(saved)
             });
         }
+        let has_saved_record = source.saved_id.is_some();
         let video_id = source.saved_id.or_else(|| {
             record
                 .filter(|pending| pending.options.as_ref() == ops.options())
@@ -1303,22 +1322,26 @@ async fn share_turn_as(
             slot.remember(id, ops.options());
             ops.distrust(bundle, id)?;
         }
-        // A link update never brings back a record deleted on the web.
-        let update = !take_over && video_id.is_some();
         let into_saved = video_id.is_some();
+        let destination = match &video_id {
+            Some(id) => ShareDestination::Record {
+                id: id.clone(),
+                require_existing: !take_over || !has_saved_record,
+            },
+            None => ShareDestination::New(ops.options().cloned()),
+        };
         let (id, link) = match ops
-            .upload(
-                source.image,
-                source.content_hash.as_deref(),
-                video_id.clone(),
-                update,
-            )
+            .upload(source.image, source.content_hash.as_deref(), destination)
             .await?
         {
             ScreenshotUpload::Changed => continue,
             ScreenshotUpload::Uploaded { id, link } => (id, link),
             ScreenshotUpload::SignIn => return Ok(Shared::SignIn),
             ScreenshotUpload::Upgrade => return Ok(Shared::Upgrade),
+            ScreenshotUpload::Gone if take_over && !has_saved_record && into_saved => {
+                *slot.pending() = None;
+                continue;
+            }
             ScreenshotUpload::Gone => {
                 if let Some(id) = &video_id {
                     ops.forget(bundle, id);
@@ -5868,6 +5891,8 @@ mod share_turn_tests {
     struct FakeShare {
         options: Option<LinkOptions>,
         uploads: Mutex<Vec<(String, Option<String>)>>,
+        destinations: Mutex<Vec<ShareDestination>>,
+        skip_save: bool,
         started: tokio::sync::Notify,
         release: tokio::sync::Notify,
         /// The upload (1-based) that fails, as a dropped connection would.
@@ -5886,6 +5911,8 @@ mod share_turn_tests {
             Self {
                 options: None,
                 uploads: Mutex::new(Vec::new()),
+                destinations: Mutex::new(Vec::new()),
+                skip_save: false,
                 started: tokio::sync::Notify::new(),
                 release: tokio::sync::Notify::new(),
                 fail: Mutex::new(None),
@@ -5918,12 +5945,21 @@ mod share_turn_tests {
             &self,
             image: PathBuf,
             expected: Option<&str>,
-            video_id: Option<String>,
-            update: bool,
+            destination: ShareDestination,
         ) -> Result<ScreenshotUpload, String> {
-            if update && *self.gone.lock().unwrap() {
-                return Ok(ScreenshotUpload::Gone);
-            }
+            self.destinations.lock().unwrap().push(destination.clone());
+            let video_id = match destination {
+                ShareDestination::New(_) => None,
+                ShareDestination::Record {
+                    id,
+                    require_existing,
+                } => {
+                    if require_existing && *self.gone.lock().unwrap() {
+                        return Ok(ScreenshotUpload::Gone);
+                    }
+                    Some(id)
+                }
+            };
             let Some(bytes) = read_share_image(&image, expected)? else {
                 return Ok(ScreenshotUpload::Changed);
             };
@@ -5947,7 +5983,9 @@ mod share_turn_tests {
         }
 
         fn save(&self, bundle: &Path, id: String, link: String, content_hash: Option<String>) {
-            crate::recordings_overlay::save_share_link(bundle, id, link, content_hash);
+            if !self.skip_save {
+                crate::recordings_overlay::save_share_link(bundle, id, link, content_hash);
+            }
         }
 
         fn forget(&self, bundle: &Path, id: &str) {
@@ -6251,6 +6289,46 @@ mod share_turn_tests {
             assert_eq!(uploads.len(), 2);
             assert_eq!(uploads[1].1.as_deref(), reuse.then_some("shot1"));
         }
+    }
+
+    #[tokio::test]
+    async fn a_removed_pending_record_retries_with_the_chosen_name_and_organization() {
+        let (dir, original) = capture();
+        let bundle = dir.path();
+        edit(bundle, 20);
+        let options = LinkOptions {
+            name: Some("Example".into()),
+            organization_id: Some("chosen".into()),
+        };
+        let mut ops = FakeShare::new();
+        ops.options = Some(options.clone());
+        ops.skip_save = true;
+        ops.release.notify_one();
+        let slot = UploadSlot::new();
+        assert!(share_turn(&slot, bundle, &original, &ops).await.is_err());
+        assert!(
+            RecordingMeta::load_for_project(bundle)
+                .unwrap()
+                .sharing
+                .is_none()
+        );
+        ops.skip_save = false;
+        *ops.gone.lock().unwrap() = true;
+        let result = share_turn(&slot, bundle, &original, &ops).await;
+        assert_eq!(returned_link(&result), "https://cap.link/shot2");
+        assert_eq!(saved(bundle).id, "shot2");
+        assert_eq!(
+            *ops.destinations.lock().unwrap(),
+            [
+                ShareDestination::New(Some(options.clone())),
+                ShareDestination::Record {
+                    id: "shot1".into(),
+                    require_existing: true
+                },
+                ShareDestination::New(Some(options)),
+            ]
+        );
+        assert!(slot.pending().is_none());
     }
 
     #[test]
