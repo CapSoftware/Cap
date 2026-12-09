@@ -3922,7 +3922,7 @@ impl Meetings {
             .ok_or_else(|| MeetingError::Library("the library is unavailable".into()))?;
         if let Some(doc_id) = &origin.resume_doc {
             self.check_recording_target(origin)?;
-            self.opened_here.mark(doc_id);
+            let mut opened = self.opened_here.lock();
             let lock = lock_meta();
             let mut meta = library.load(doc_id).map_err(|_| MeetingError::NotFound)?;
             if meta.is_trashed() {
@@ -3964,12 +3964,13 @@ impl Meetings {
                     meeting.language = Some(language.clone());
                 }
             }
-            let transcript = library
+            let path = library
                 .transcript_path(doc_id)
-                .ok()
-                .and_then(|p| Transcript::load_jsonl(&p).ok())
-                .map(|(t, _)| t)
-                .unwrap_or_default();
+                .map_err(|e| MeetingError::Library(e.to_string()))?;
+            let (transcript, _) =
+                Transcript::load_jsonl(&path).map_err(|e| MeetingError::Library(e.to_string()))?;
+            opened.insert(doc_id.clone());
+            drop(opened);
             persist::seed_repair_tries(&mut meta, transcript.gaps());
             let meeting = meta.meeting.get_or_insert_with(MeetingDetails::default);
             let previous_ms = meeting
@@ -3977,8 +3978,6 @@ impl Meetings {
                 .max(transcript.stats().last_speech_end_ms.unwrap_or(0))
                 .max(persist::ledger_end_ms(transcript.gaps()));
             let suffix = persist::resume_suffix(meeting);
-            meeting.ended_at = None;
-            meeting.stop_reason = None;
             if meeting.started_at.is_none() {
                 meeting.started_at = Some(Utc::now());
             }
@@ -4217,6 +4216,7 @@ impl Meetings {
             .map(|i| i.describe())
             .unwrap_or_else(|| "no audio source is available".into());
         let waited = doc_id.clone();
+        let awaiting_open = first_open.is_some();
         let rest = move |this: &mut Self,
                          restore_mic: Option<(Option<String>, Option<String>)>,
                          cx: &mut Context<Self>| {
@@ -4271,7 +4271,20 @@ impl Meetings {
                     EngineMode::Unavailable(_) => "none".into(),
                 });
             }
-            if let Err(error) = library.save(&meta) {
+            if let Err(error) = persist::register_capture(&library, &mut meta) {
+                if !created {
+                    drop(lock);
+                    drop(capture);
+                    drop(engine);
+                    this.give_back_microphone(restore_mic, cx);
+                    let error = MeetingError::Library(error.to_string());
+                    if awaiting_open {
+                        this.refuse_late_start(Some(error), cx);
+                    } else {
+                        this.fail_start(error, cx);
+                    }
+                    return;
+                }
                 tracing::warn!(%error, "could not save the meeting before recording");
             }
             drop(lock);

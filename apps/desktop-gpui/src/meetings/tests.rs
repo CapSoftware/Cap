@@ -1835,6 +1835,143 @@ fn recovery_precedes_recording_more_into_an_interrupted_take(cx: &mut gpui::Test
     }
 }
 
+#[test]
+fn recovery_distinguishes_an_empty_writer_from_an_unknown_track() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("you.ogg");
+    let writer = OpusOggWriter::create(&path).unwrap();
+    let copy = dir.path().join("snapshot.ogg");
+    std::fs::copy(&path, &copy).unwrap();
+    drop(writer);
+    let part = engine::AudioPart {
+        source: Source::Mic,
+        path: copy.clone(),
+        offset_samples: 0,
+    };
+    let scan = || persist::tail_gaps(std::slice::from_ref(&part), &Transcript::default());
+    let mut bytes = std::fs::read(&copy).unwrap();
+    assert!(!bytes.is_empty());
+    assert!(scan().1.is_empty());
+    bytes.push(1);
+    std::fs::write(&copy, &bytes).unwrap();
+    assert_eq!(scan().1, [(Source::Mic, 0)]);
+    let _ = bytes.pop();
+    bytes[22] ^= 1;
+    std::fs::write(&copy, &bytes).unwrap();
+    assert_eq!(scan().1, [(Source::Mic, 0)]);
+}
+
+#[test]
+fn recovery_preserves_attempts_while_a_track_waits_for_a_scan() {
+    let mut meta = DocMeta::new("doc".into(), DocKind::Meeting, Utc::now());
+    meta.meeting = Some(MeetingDetails::default());
+    for _ in 1..persist::REPAIR_TRIES_MAX {
+        persist::after_repair(&mut meta, true);
+    }
+    meta.meeting
+        .as_mut()
+        .unwrap()
+        .extra
+        .insert("tailScanParts".into(), serde_json::json!([["mic", 0]]));
+    assert_eq!(
+        persist::after_drain(&mut meta, &[], false, None),
+        (true, false)
+    );
+    meta.meeting.as_mut().unwrap().extra.remove("tailScanParts");
+    assert_eq!(persist::after_repair(&mut meta, true), (false, true));
+}
+
+#[gpui::test]
+fn recovery_refuses_unreadable_ledgers_but_allows_an_absent_one(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let mut meta = interrupted_take(&library, dir.path(), false);
+    meta.meeting.as_mut().unwrap().ended_at = Some(Utc::now());
+    persist::set_flag(&mut meta, persist::REPAIR_KEY, true);
+    library.save(&meta).unwrap();
+    let audio = persist::scratch_dir_in(dir.path(), &meta.id).join("you.ogg");
+    let original = std::fs::read(&audio).unwrap();
+    let path = library.transcript_path(&meta.id).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let before = library.load(&meta.id).unwrap();
+    meetings.update(cx, |m, _| {
+        m.library = Some(library.clone());
+        let origin = super::Origin {
+            resume_doc: Some(meta.id.clone()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            m.open_doc(&origin),
+            Err(super::MeetingError::Library(_))
+        ));
+        assert_eq!(library.load(&meta.id).unwrap(), before);
+        assert_eq!(std::fs::read(&audio).unwrap(), original);
+        std::fs::remove_dir(&path).unwrap();
+        assert!(m.open_doc(&origin).is_ok());
+        let plain = library.create(DocKind::Note, Utc::now(), 28).unwrap();
+        let plain_origin = super::Origin {
+            resume_doc: Some(plain.id),
+            ..Default::default()
+        };
+        assert!(m.open_doc(&plain_origin).is_ok());
+    });
+}
+
+#[gpui::test]
+fn recovery_allows_another_resume_after_the_devices_refuse_to_open(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let mut meta = interrupted_take(&library, dir.path(), true);
+    let ended = Utc::now();
+    let meeting = meta.meeting.as_mut().unwrap();
+    meeting.ended_at = Some(ended);
+    meeting.stop_reason = Some(cap_meetings::session::StopReason::Quit);
+    meeting.duration_ms = 10_000;
+    library.save(&meta).unwrap();
+    let origin = super::Origin {
+        resume_doc: Some(meta.id.clone()),
+        ..Default::default()
+    };
+    meetings.update(cx, |m, cx| {
+        m.library = Some(library.clone());
+        m.open_doc(&origin).unwrap();
+        m.fail_start(super::MeetingError::NoAudioSource("unavailable".into()), cx);
+        let retry = m.open_doc(&origin).unwrap();
+        assert_eq!(retry.2, 10_000 + super::RESUME_GAP_MS);
+        let mut accepted = library.load(&meta.id).unwrap();
+        let saved = accepted.meeting.as_mut().unwrap();
+        assert_eq!(saved.ended_at, Some(ended));
+        assert_eq!(
+            saved.stop_reason,
+            Some(cap_meetings::session::StopReason::Quit)
+        );
+        let path = library
+            .doc_dir(&meta.id)
+            .unwrap()
+            .join(cap_meetings::library::DOC_FILE);
+        let original = path.with_extension("original");
+        std::fs::rename(&path, &original).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(persist::register_capture(&library, &mut accepted).is_err());
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(&original, &path).unwrap();
+        assert_eq!(
+            library.load(&meta.id).unwrap().meeting.unwrap().ended_at,
+            Some(ended)
+        );
+        persist::register_capture(&library, &mut accepted).unwrap();
+        let active = library.load(&meta.id).unwrap();
+        assert!(persist::resume_pending(&active));
+        assert!(active.meeting.unwrap().stop_reason.is_none());
+    });
+}
+
 #[gpui::test]
 fn recovery_resumes_after_the_last_gap_even_with_an_old_zero_duration(
     cx: &mut gpui::TestAppContext,
@@ -1896,7 +2033,7 @@ fn recovery_resumes_after_the_last_gap_even_with_an_old_zero_duration(
             .as_array_mut()
             .unwrap()
             .push(serde_json::json!({"file":file,"source":"mic","offsetMs":offset_ms}));
-        library.save(&resumed).unwrap();
+        persist::register_capture(&library, &mut resumed).unwrap();
         let second = recover();
         assert_eq!(second.gaps().len(), 2, "resume offset {offset_ms} ms");
         assert_eq!(offset_ms, end_ms + super::RESUME_GAP_MS);

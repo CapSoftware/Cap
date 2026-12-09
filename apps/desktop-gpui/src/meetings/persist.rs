@@ -366,6 +366,17 @@ pub fn has_audio(gap: &Gap, parts: &[AudioPart]) -> bool {
         .any(|p| p.source == gap.source && p.offset_samples < gap.end_sample)
 }
 
+pub fn register_capture(
+    library: &Library,
+    meta: &mut DocMeta,
+) -> cap_meetings::library::Result<()> {
+    if let Some(meeting) = meta.meeting.as_mut() {
+        meeting.ended_at = None;
+        meeting.stop_reason = None;
+    }
+    library.save(meta)
+}
+
 pub fn resume_pending(meta: &DocMeta) -> bool {
     flag(meta, FINISH_KEY)
         || scan_pending(meta)
@@ -677,6 +688,52 @@ fn parts_under(meta: &DocMeta, key: &str, base: &Path) -> Vec<AudioPart> {
         .unwrap_or_default()
 }
 
+// A writer flushes both Opus headers before its first packet. A crash
+// there leaves no duration for the decoder and no audio to recover.
+fn empty_opus_recording(path: &Path) -> bool {
+    fn complete_page(page: &[u8], flags: u8, number: u32) -> bool {
+        if page.len() < 28
+            || !page.starts_with(b"OggS\0")
+            || page[5] != flags
+            || page[6..14] != [0; 8]
+            || page[18..22] != number.to_le_bytes()
+            || page[26] != 1
+            || page[27] == 255
+            || page.len() != 28 + usize::from(page[27])
+        {
+            return false;
+        }
+        let mut crc = 0u32;
+        for (index, &byte) in page.iter().enumerate() {
+            if !(22..26).contains(&index) {
+                crc ^= u32::from(byte) << 24;
+            }
+            for _ in 0..8 {
+                crc = if crc & 0x8000_0000 == 0 {
+                    crc << 1
+                } else {
+                    (crc << 1) ^ 0x04c1_1db7
+                };
+            }
+        }
+        page[22..26] == crc.to_le_bytes()
+    }
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    let Some((head, tags)) = bytes.split_at_checked(47) else {
+        return false;
+    };
+    complete_page(head, 2, 0)
+        && complete_page(tags, 0, 1)
+        && head[14..18] == tags[14..18]
+        && head[28..].starts_with(b"OpusHead\x01\x01")
+        && head[40..44] == 16_000u32.to_le_bytes()
+        && head[46] == 0
+        && tags[28..].starts_with(b"OpusTags")
+        && tags.get(40..44) == Some(b"Lavf")
+}
+
 /// What each track recorded after its last written line: the part a crash
 /// cut off before it was transcribed.
 pub(super) fn tail_gaps(
@@ -722,6 +779,7 @@ pub(super) fn tail_gaps(
             let Some(duration_ms) = audio_file::probe_duration_ms(&part.path) else {
                 match fs::metadata(&part.path) {
                     Ok(file) if file.len() == 0 => continue,
+                    Ok(file) if file.len() <= 329 && empty_opus_recording(&part.path) => continue,
                     Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                     _ => {
                         unreadable.push((source, part.offset_samples));
@@ -1057,6 +1115,7 @@ pub fn after_drain(
         mark_finishing(meta);
         return (true, false);
     }
+    let awaiting_scan = scan_pending(meta);
     let Some(meeting) = meta.meeting.as_mut() else {
         return (false, false);
     };
@@ -1073,7 +1132,8 @@ pub fn after_drain(
         .cloned()
         .unwrap_or_default();
     counts.retain(|id, count| {
-        count.as_u64().is_some_and(|n| n >= REPAIR_TRIES_MAX)
+        awaiting_scan
+            || count.as_u64().is_some_and(|n| n >= REPAIR_TRIES_MAX)
             || open.iter().any(|(gap, _)| gap == id)
     });
     let mut pending = false;
@@ -1103,7 +1163,7 @@ pub fn after_drain(
     if pending && let Some(super::engine::RepairWait::DailyLimit(until)) = wait {
         meeting.extra.insert(REPAIR_AFTER_KEY.into(), until.into());
     }
-    if !pending && scan_pending(meta) {
+    if !pending && awaiting_scan {
         mark_finishing(meta);
         return (true, false);
     }
@@ -1158,7 +1218,7 @@ pub fn append_edits(path: PathBuf, lines: Vec<LogLine>) {
 pub struct OpenedHere(Arc<Mutex<std::collections::HashSet<String>>>);
 
 impl OpenedHere {
-    fn lock(&self) -> MutexGuard<'_, std::collections::HashSet<String>> {
+    pub(super) fn lock(&self) -> MutexGuard<'_, std::collections::HashSet<String>> {
         self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
