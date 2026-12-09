@@ -800,7 +800,6 @@ impl SettingsWindow {
         .into_any_element()
     }
 
-    /// The one speech model Cap Notes needs: what it is, and where it is.
     pub(crate) fn meetings_model_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = Palette::new(&self.theme);
         let notes = shared::notes_model(&self.pages.meetings.settings);
@@ -883,6 +882,9 @@ impl SettingsWindow {
         };
         let body = match notes.why {
             shared::NotesModelWhy::Slow => tr::settings::meetings::transcription::slow_model(),
+            shared::NotesModelWhy::Tuned if name == crate::transcription::NANO_MODEL => {
+                tr::settings::meetings::transcription::model_body_nano()
+            }
             shared::NotesModelWhy::Tuned => tr::settings::meetings::transcription::model_body(),
             shared::NotesModelWhy::NeedsAppleSilicon => {
                 tr::settings::meetings::transcription::model_body_intel()
@@ -911,12 +913,20 @@ impl SettingsWindow {
                             .flex_row()
                             .items_baseline()
                             .gap(px(6.))
-                            .child(
+                            .child(if notes.choices.len() > 1 {
+                                self.meetings_select(
+                                    "meetings-model",
+                                    notes.label(),
+                                    MeetingsMenu::Model,
+                                    cx,
+                                )
+                            } else {
                                 div()
                                     .text_size(px(13.))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child(tr::settings::meetings::transcription::model_title()),
-                            )
+                                    .child(tr::settings::meetings::transcription::model_title())
+                                    .into_any_element()
+                            })
                             .child(
                                 div()
                                     .text_size(px(11.))
@@ -931,6 +941,13 @@ impl SettingsWindow {
                             .text_color(palette.muted)
                             .child(body),
                     )
+                    .children(notes.ready_note().map(|note| {
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(palette.green)
+                            .child(note)
+                    }))
                     .children(
                         cap_ai.map(|button| div().flex().flex_row().pt(px(6.)).child(button)),
                     ),

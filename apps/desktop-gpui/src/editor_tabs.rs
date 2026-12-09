@@ -200,14 +200,20 @@ pub struct CaptionModel {
     pub description: Label,
 }
 
-/// `MODEL_OPTIONS` (`CaptionsTab.tsx:87-116`).
 pub static CAPTION_MODELS: &[CaptionModel] = &[
     CaptionModel {
+        name: transcription::NANO_MODEL,
+        label: || "Cohere Nano",
+        model_name: "Cohere Transcribe 2.0 Nano · Metal",
+        size: "486MB",
+        description: tr::editor::tabs::captions::model::nano_description,
+    },
+    CaptionModel {
         name: "best",
-        label: tr::editor::tabs::captions::model::recommended,
+        label: || "Parakeet",
         model_name: "parakeet-tdt-0.6b-v3 8-bit",
-        size: "~870MB",
-        description: tr::editor::tabs::captions::model::recommended_description,
+        size: "914MB",
+        description: tr::editor::tabs::captions::model::parakeet_description,
     },
     CaptionModel {
         name: "best-max",
@@ -232,14 +238,51 @@ pub static CAPTION_MODELS: &[CaptionModel] = &[
     },
 ];
 
-/// `availableModelOptions` (`CaptionsTab.tsx:416-420`): the two Parakeet
-/// entries are hidden on Intel macOS.
-pub fn available_caption_models() -> &'static [CaptionModel] {
-    if transcription::supports_parakeet() {
-        CAPTION_MODELS
-    } else {
-        &CAPTION_MODELS[2..]
+impl CaptionModel {
+    pub fn picker_label(&self, recommended: bool) -> String {
+        let name = (self.label)();
+        if recommended {
+            format!(
+                "{name} · {}",
+                tr::editor::tabs::captions::model::recommended()
+            )
+        } else {
+            name.to_string()
+        }
     }
+}
+
+pub(crate) fn available_caption_models(
+    language: &str,
+) -> impl Iterator<Item = &'static CaptionModel> {
+    CAPTION_MODELS
+        .iter()
+        .filter(move |model| transcription::model_supports_language(model.name, language))
+}
+
+fn resolve_caption_model(
+    requested: Option<&str>,
+    models: impl Iterator<Item = &'static CaptionModel>,
+    downloaded: &HashSet<String>,
+) -> &'static CaptionModel {
+    let mut recommended = None;
+    let mut installed = None;
+    for model in models {
+        if Some(model.name) == requested {
+            return model;
+        }
+        recommended.get_or_insert(model);
+        if downloaded.contains(model.name)
+            && installed.is_none_or(|current: &CaptionModel| {
+                current.name == "small" && model.name == "medium"
+            })
+        {
+            installed = Some(model);
+        }
+    }
+    installed
+        .or(recommended)
+        .expect("Whisper supports every caption language")
 }
 
 /// `LANGUAGE_OPTIONS` (`CaptionsTab.tsx:118-148`), de-duplicated: the array
@@ -1206,13 +1249,13 @@ impl EditorWindow {
                 .collect(),
             SidebarMenu::CaptionModel => {
                 let selected = self.selected_caption_model().name;
-                available_caption_models()
-                    .iter()
-                    .map(|model| {
+                available_caption_models(self.sidebar.caption_language)
+                    .enumerate()
+                    .map(|(index, model)| {
                         ui::MenuItem::new(
                             SharedString::from(format!(
                                 "{} · {} · {}",
-                                (model.label)(),
+                                model.picker_label(index == 0),
                                 crate::i18n::decimal(model.size),
                                 (model.description)()
                             )),
@@ -1414,16 +1457,10 @@ impl EditorWindow {
             // `CaptionsTab.tsx:622-641`), not project config; the store's
             // `gpui` section is this app's `localStorage`.
             SidebarMenu::CaptionModel => {
-                if let Some(model) = available_caption_models().get(index) {
-                    self.sidebar.caption_model = model.name;
-                    if !store::set_store_setting(
-                        transcription::GPUI_STORE_SECTION,
-                        transcription::SELECTED_MODEL_KEY,
-                        Value::String(model.name.to_string()),
-                    ) {
-                        tracing::warn!("the store refused the transcription model write");
-                    }
-                    cx.notify();
+                if let Some(model) =
+                    available_caption_models(self.sidebar.caption_language).nth(index)
+                {
+                    self.select_caption_model(model.name, cx);
                 }
             }
             SidebarMenu::CaptionLanguage => {
@@ -1436,6 +1473,7 @@ impl EditorWindow {
                     ) {
                         tracing::warn!("the store refused the transcription language write");
                     }
+                    self.repaint_caption_download(cx);
                     cx.notify();
                 }
             }
@@ -4193,8 +4231,10 @@ impl EditorWindow {
 
         self.ensure_captions_init(cx);
         let snapshot = transcription::ui_snapshot(&self.project_path);
-        let models = available_caption_models();
-        let model = self.selected_caption_model();
+        let model = self.caption_model_for(&snapshot);
+        let recommended = available_caption_models(self.sidebar.caption_language)
+            .next()
+            .is_some_and(|first| first.name == model.name);
 
         let language_label = CAPTION_LANGUAGES
             .iter()
@@ -4239,7 +4279,11 @@ impl EditorWindow {
             download.progress.clamp(0.0, 100.0).round() as u32
         });
         let downloading_label = active_download
-            .and_then(|download| models.iter().find(|entry| entry.name == download.model))
+            .and_then(|download| {
+                CAPTION_MODELS
+                    .iter()
+                    .find(|entry| entry.name == download.model)
+            })
             .map_or((model.label)(), |entry| (entry.label)());
         let download_message = active_download
             .map(|download| download.message.clone())
@@ -4289,7 +4333,7 @@ impl EditorWindow {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(Hsla::from(theme.gray_12))
                             .truncate()
-                            .child((model.label)()),
+                            .child(model.picker_label(recommended)),
                     )
                     .child(
                         div()
@@ -4400,9 +4444,11 @@ impl EditorWindow {
                             tr::editor::tabs::captions::delete()
                         })
                         .disabled(generating || is_downloading || deleting)
-                        .on_click(cx.listener(|this, _, _window, cx| {
-                            this.delete_caption_model(cx);
-                        })),
+                        .on_click(cx.listener(
+                            move |this, _, _window, cx| {
+                                this.delete_caption_model(model.name, cx);
+                            },
+                        )),
                     ),
             );
             if let Some(error) = snapshot.generation_error.clone() {
@@ -4445,8 +4491,8 @@ impl EditorWindow {
             )
             .full_width()
             .disabled(is_downloading)
-            .on_click(cx.listener(|this, _, _window, cx| {
-                this.start_caption_model_download(cx);
+            .on_click(cx.listener(move |this, _, _window, cx| {
+                this.start_caption_model_download(model.name, cx);
             }));
             let download_button = if is_downloading {
                 download_button.label(tr::editor::tabs::captions::downloading(
@@ -5044,15 +5090,32 @@ impl EditorWindow {
 
     // -- Transcription glue ---------------------------------------------------
 
-    /// `resolveCaptionModel` (`captions.ts:58-68`): the selected name if this
-    /// platform offers it, otherwise the platform default -- the first
-    /// available entry, which is `best` everywhere and `small` on Intel macOS.
-    pub(crate) fn selected_caption_model(&self) -> &'static CaptionModel {
-        let models = available_caption_models();
-        models
-            .iter()
-            .find(|model| model.name == self.sidebar.caption_model)
-            .unwrap_or(&models[0])
+    pub(crate) fn caption_model_for(
+        &self,
+        snapshot: &transcription::CaptionsUiSnapshot,
+    ) -> &'static CaptionModel {
+        resolve_caption_model(
+            self.sidebar.caption_model,
+            available_caption_models(self.sidebar.caption_language),
+            &snapshot.downloaded,
+        )
+    }
+
+    pub(crate) fn select_caption_model(&mut self, model: &'static str, cx: &mut Context<Self>) {
+        self.sidebar.caption_model = Some(model);
+        if !store::set_store_setting(
+            transcription::GPUI_STORE_SECTION,
+            transcription::SELECTED_MODEL_KEY,
+            Value::String(model.to_string()),
+        ) {
+            tracing::warn!("the store refused the transcription model write");
+        }
+        self.repaint_caption_download(cx);
+        cx.notify();
+    }
+
+    fn selected_caption_model(&self) -> &'static CaptionModel {
+        self.caption_model_for(&transcription::ui_snapshot(&self.project_path))
     }
 
     /// The Captions tab's `onMount` (`CaptionsTab.tsx:557-615`): scan the
@@ -5081,11 +5144,10 @@ impl EditorWindow {
                 if let Some(saved) = section
                     .get(transcription::SELECTED_MODEL_KEY)
                     .and_then(Value::as_str)
-                    && let Some(saved_model) = available_caption_models()
-                        .iter()
-                        .find(|model| model.name == saved)
+                    && let Some(saved_model) =
+                        CAPTION_MODELS.iter().find(|model| model.name == saved)
                 {
-                    this.sidebar.caption_model = saved_model.name;
+                    this.sidebar.caption_model = Some(saved_model.name);
                 }
                 if let Some(saved) = section
                     .get(transcription::SELECTED_LANGUAGE_KEY)
@@ -5139,8 +5201,11 @@ impl EditorWindow {
 
     /// `downloadModel` (`CaptionsTab.tsx:643-690`). The download runs on the
     /// tokio runtime and survives this window; the poll task repaints.
-    pub(crate) fn start_caption_model_download(&mut self, cx: &mut Context<Self>) {
-        let model = self.selected_caption_model().name;
+    pub(crate) fn start_caption_model_download(
+        &mut self,
+        model: &'static str,
+        cx: &mut Context<Self>,
+    ) {
         if !transcription::begin_download(model) {
             return;
         }
@@ -5150,8 +5215,7 @@ impl EditorWindow {
     }
 
     /// `deleteModel` (`CaptionsTab.tsx:692-713`).
-    fn delete_caption_model(&mut self, cx: &mut Context<Self>) {
-        let model = self.selected_caption_model().name;
+    fn delete_caption_model(&mut self, model: &'static str, cx: &mut Context<Self>) {
         if !transcription::begin_delete(model) {
             return;
         }
@@ -5915,19 +5979,44 @@ mod tests {
             CAMERA_BLUR_MODES.len(),
             if cfg!(target_os = "macos") { 4 } else { 3 }
         );
-        // `MODEL_OPTIONS` (`CaptionsTab.tsx:87-116`): two Parakeet entries in
-        // front of the two Whisper ones, so the Intel-macOS slice keeps
-        // exactly the Whisper pair.
-        assert_eq!(CAPTION_MODELS.len(), 4);
-        assert_eq!(CAPTION_MODELS[0].name, "best");
-        assert_eq!(CAPTION_MODELS[1].name, "best-max");
-        assert_eq!(CAPTION_MODELS[2].name, "small");
-        assert_eq!(CAPTION_MODELS[3].name, "medium");
-        assert!(
-            CAPTION_MODELS[2..]
-                .iter()
-                .all(|model| !transcription::is_parakeet_model(model.name))
+        assert_eq!(
+            CAPTION_MODELS.iter().map(|m| m.name).collect::<Vec<_>>(),
+            [
+                transcription::NANO_MODEL,
+                "best",
+                "best-max",
+                "small",
+                "medium"
+            ]
         );
+    }
+
+    #[test]
+    fn caption_preference_survives_language_and_hardware_fallbacks() {
+        let nano = transcription::NANO_MODEL;
+        let choose = |requested, supported: &[&str], installed: &[&str]| {
+            resolve_caption_model(
+                requested,
+                CAPTION_MODELS
+                    .iter()
+                    .filter(|m| supported.contains(&m.name)),
+                &installed.iter().map(|m| m.to_string()).collect(),
+            )
+            .name
+        };
+        let all = [nano, "best", "best-max", "small", "medium"];
+        assert_eq!(choose(None, &all, &[]), nano);
+        assert_eq!(choose(None, &all, &["best"]), "best");
+        assert_eq!(choose(None, &all, &["best", nano]), nano);
+        assert_eq!(choose(Some("best"), &all, &[nano]), "best");
+        assert_eq!(choose(Some(nano), &all, &["best"]), nano);
+        assert_eq!(choose(Some(nano), &all[1..], &[]), "best");
+        assert_eq!(
+            choose(Some("best"), &all[3..], &["medium", "small"]),
+            "medium"
+        );
+        assert_eq!(choose(None, &all[3..], &[]), "small");
+        assert_eq!(choose(Some("medium"), &all, &[nano]), "medium");
     }
 
     #[test]
