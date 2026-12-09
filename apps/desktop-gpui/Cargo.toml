@@ -283,6 +283,9 @@ wayland-client = "0.31"
 # Already in the tree through gpui.
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+# Converts X11 captures from the display's colour profile to sRGB
+# (`src/screenshot_output/encode.rs`). Already in the tree through `image`.
+moxcms = "0.8"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 raw-window-handle = "0.6"

@@ -158,12 +158,13 @@ fn compression_for(width: u32, height: u32) -> image::codecs::png::CompressionTy
 }
 
 pub fn srgb_conversion_available() -> bool {
-    cfg!(target_os = "macos")
+    cfg!(any(target_os = "macos", target_os = "linux"))
 }
 
 /// The colour profile of the display `display_id` names, as an ICC profile:
 /// what a capture's pixels are in until the sRGB option converts them. `None`
-/// off macOS, where captures are sRGB already, or when the display is gone.
+/// off macOS, where the capture file stays untagged, or when the display is
+/// gone.
 pub fn display_profile(display_id: Option<&str>) -> Option<Arc<[u8]>> {
     #[cfg(target_os = "macos")]
     {
@@ -176,8 +177,9 @@ pub fn display_profile(display_id: Option<&str>) -> Option<Arc<[u8]>> {
     }
 }
 
-/// Converts pixels from the capturing display's colour profile to sRGB.
-/// Captures elsewhere are already sRGB, so this is macOS only; a failed
+/// Converts pixels from the capturing display's colour profile to sRGB, on
+/// macOS and on an X11 desktop that publishes the display's profile. Pixels
+/// with no such profile are sRGB already and stay as they are; a failed
 /// conversion keeps the pixels as they were.
 pub fn convert_to_srgb(image: RgbaImage, display_id: Option<&str>) -> RgbaImage {
     try_convert_to_srgb(image, display_id).unwrap_or_else(|image| image)
@@ -199,10 +201,120 @@ pub fn try_convert_to_srgb(
             }
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        let Some(profile) = linux::display_profile(display_id) else {
+            return Ok(image);
+        };
+        linux::convert_to_srgb(image, &profile).inspect_err(|_| {
+            tracing::warn!("sRGB conversion failed; saving the capture's own colours");
+        })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = display_id;
         Ok(image)
+    }
+}
+
+/// X11 desktops publish each display's colour profile on the root window:
+/// `_ICC_PROFILE` for the first display and `_ICC_PROFILE_<n>` after it, set
+/// by colord and the desktop's colour settings. Wayland has no such property
+/// for clients, so captures there stay as the compositor drew them.
+#[cfg(target_os = "linux")]
+mod linux {
+    use image::RgbaImage;
+    use moxcms::{ColorProfile, Layout, RenderingIntent, TransformOptions};
+
+    pub fn display_profile(display_id: Option<&str>) -> Option<Vec<u8>> {
+        if crate::app_windows::uses_wayland() {
+            return None;
+        }
+        root_profile(&atom_name(display_index(display_id)?))
+    }
+
+    /// The display a capture was taken on. An image with no display, such as
+    /// an imported file, has no display profile to convert from.
+    pub(super) fn display_index(display_id: Option<&str>) -> Option<u32> {
+        display_id?.parse().ok()
+    }
+
+    pub(super) fn atom_name(index: u32) -> String {
+        if index == 0 {
+            "_ICC_PROFILE".to_string()
+        } else {
+            format!("_ICC_PROFILE_{index}")
+        }
+    }
+
+    fn root_profile(name: &str) -> Option<Vec<u8>> {
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+
+        let (conn, screen) = x11rb::connect(None).ok()?;
+        let root = conn.setup().roots.get(screen)?.root;
+        let atom = conn
+            .intern_atom(true, name.as_bytes())
+            .ok()?
+            .reply()
+            .ok()?
+            .atom;
+        if atom == x11rb::NONE {
+            return None;
+        }
+        let reply = conn
+            .get_property(false, root, atom, AtomEnum::ANY, 0, u32::MAX / 4)
+            .ok()?
+            .reply()
+            .ok()?;
+        (reply.format == 8 && !reply.value.is_empty()).then_some(reply.value)
+    }
+
+    /// Converts `image` from the ICC profile `icc` to sRGB. A profile that
+    /// moves no primary or grey level by more than one step is sRGB already,
+    /// and those pixels come back untouched.
+    pub fn convert_to_srgb(image: RgbaImage, icc: &[u8]) -> Result<RgbaImage, RgbaImage> {
+        let Ok(source) = ColorProfile::new_from_slice(icc) else {
+            return Err(image);
+        };
+        let options = TransformOptions {
+            rendering_intent: RenderingIntent::RelativeColorimetric,
+            ..TransformOptions::default()
+        };
+        let Ok(transform) = source.create_transform_8bit(
+            Layout::Rgba,
+            &ColorProfile::new_srgb(),
+            Layout::Rgba,
+            options,
+        ) else {
+            return Err(image);
+        };
+
+        let probe: Vec<u8> = (0..=255u8)
+            .flat_map(|v| {
+                [
+                    [v, 0, 0, 255],
+                    [0, v, 0, 255],
+                    [0, 0, v, 255],
+                    [v, v, v, 255],
+                ]
+            })
+            .flatten()
+            .collect();
+        let mut probed = vec![0u8; probe.len()];
+        if transform.transform(&probe, &mut probed).is_err() {
+            return Err(image);
+        }
+        if probe.iter().zip(&probed).all(|(a, b)| a.abs_diff(*b) <= 1) {
+            return Ok(image);
+        }
+
+        let (width, height) = image.dimensions();
+        let mut out = vec![0u8; image.as_raw().len()];
+        if transform.transform(image.as_raw(), &mut out).is_err() {
+            return Err(image);
+        }
+        RgbaImage::from_raw(width, height, out).ok_or(image)
     }
 }
 
@@ -530,5 +642,66 @@ mod tests {
         let translucent = checker(5, 4, 128);
         let converted = convert_to_srgb(translucent, None);
         assert!(converted.pixels().all(|p| p.0[3] == 128));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_offers_the_srgb_option() {
+        assert!(srgb_conversion_available());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_display_p3_capture_converts_to_srgb() {
+        let p3 = moxcms::ColorProfile::new_display_p3().encode().unwrap();
+        let image = RgbaImage::from_fn(2, 1, |x, _| {
+            image::Rgba([200, 100, 50, if x == 0 { 255 } else { 128 }])
+        });
+        let converted = linux::convert_to_srgb(image, &p3).unwrap();
+        // Little CMS gives 214.9, 92.6, 31.0 for the same colour.
+        assert_eq!(converted.get_pixel(0, 0).0, [215, 93, 31, 255]);
+        assert_eq!(converted.get_pixel(1, 0).0, [215, 93, 31, 128]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_srgb_display_leaves_the_pixels_alone() {
+        let srgb = moxcms::ColorProfile::new_srgb().encode().unwrap();
+        let image = RgbaImage::from_fn(256, 4, |x, y| {
+            image::Rgba([
+                x as u8,
+                (x as u8).wrapping_mul(7) ^ y as u8,
+                255 - x as u8,
+                255,
+            ])
+        });
+        assert_eq!(linux::convert_to_srgb(image.clone(), &srgb).unwrap(), image);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_broken_profile_keeps_the_capture() {
+        let image = checker(3, 3, 255);
+        assert_eq!(
+            linux::convert_to_srgb(image.clone(), b"not a profile").unwrap_err(),
+            image
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn each_display_reads_its_own_profile_atom() {
+        assert_eq!(linux::atom_name(0), "_ICC_PROFILE");
+        assert_eq!(linux::atom_name(2), "_ICC_PROFILE_2");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_image_from_no_display_keeps_its_colours() {
+        assert_eq!(linux::display_index(None), None);
+        assert_eq!(linux::display_index(Some("not a display")), None);
+        assert_eq!(linux::display_index(Some("1")), Some(1));
+        let image = checker(3, 3, 255);
+        assert_eq!(try_convert_to_srgb(image.clone(), None).unwrap(), image);
     }
 }
