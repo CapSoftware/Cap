@@ -2544,6 +2544,7 @@ struct SystemPlatform {
     first: Option<flume::Receiver<Result<(), HealthIssue>>>,
     /// The default output and the one followed, as the watch last saw them.
     outputs: Arc<std::sync::Mutex<Option<String>>>,
+    mirror: MirrorSlot,
     dropped: Arc<AtomicU64>,
     callbacks: Arc<AtomicU64>,
     frames: Arc<AtomicU64>,
@@ -2557,10 +2558,17 @@ const MONITOR_RATE: u32 = 48_000;
 #[cfg(target_os = "linux")]
 static FIRST_LOOK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+#[cfg(target_os = "linux")]
+mod mirror;
 #[cfg(any(target_os = "linux", test))]
 mod reader_free;
 #[cfg(any(target_os = "linux", test))]
 mod sink;
+
+/// The capture of the output without Cap's own sounds (PipeWire), while it
+/// delivers. `None`: the output's monitor is read.
+#[cfg(target_os = "linux")]
+type MirrorSlot = Arc<std::sync::Mutex<Option<mirror::Mirror>>>;
 
 /// The output a meeting's computer audio is read from: `None` is the default.
 #[cfg(target_os = "linux")]
@@ -2746,6 +2754,7 @@ impl SystemPlatform {
         let target: SinkTarget = Arc::new(std::sync::Mutex::new(None));
         let outputs = Arc::new(std::sync::Mutex::new(None));
         let watch = Arc::new(std::sync::Mutex::new(None));
+        let mirror: MirrorSlot = Arc::new(std::sync::Mutex::new(None));
         let starting = Arc::new(AtomicBool::new(true));
         let (first_tx, first) = flume::bounded(1);
         // The first look at the sound server can take seconds (pactl, and a
@@ -2761,13 +2770,20 @@ impl SystemPlatform {
                     counters.clone(),
                     target.clone(),
                 );
-                let (outputs, watch, starting) = (outputs.clone(), watch.clone(), starting.clone());
+                let (outputs, watch, starting, mirror) = (
+                    outputs.clone(),
+                    watch.clone(),
+                    starting.clone(),
+                    mirror.clone(),
+                );
                 move || {
                     // One first look at a time: a stopped meeting's undoes
                     // its reader-free capture before the next one's looks,
                     // so the two never overlap.
                     let look = FIRST_LOOK.lock().unwrap_or_else(|e| e.into_inner());
-                    let reader = open_first(&stop, &child, &target, &tx, &counters, &first_tx);
+                    let reader = open_first(
+                        &stop, &child, &target, &tx, &counters, &first_tx, &mirror, &watch,
+                    );
                     drop(first_tx);
                     // Under the watch's lock, so Drop sees either a first
                     // look still running or the watch it has to wait for.
@@ -2784,13 +2800,17 @@ impl SystemPlatform {
                     *slot = std::thread::Builder::new()
                         .name("cap-meeting-sink-watch".into())
                         .spawn({
-                            let (stop, child, target) =
-                                (stop.clone(), child.clone(), target.clone());
-                            move || watch_sink(&stop, &child, &target, &outputs, &monitor, reader)
+                            let (stop, child, target, mirror) =
+                                (stop.clone(), child.clone(), target.clone(), mirror.clone());
+                            move || {
+                                watch_sink(
+                                    &stop, &child, &target, &outputs, &monitor, &mirror, reader,
+                                )
+                            }
                         })
                         .ok();
                     drop(slot);
-                    run_monitor(&stop, &child, &tx, &counters, &target)
+                    run_monitor(&stop, &child, &tx, &counters, &target, &mirror)
                 }
             })
             .map_err(|e| HealthIssue::Failed(e.to_string()))?;
@@ -2803,6 +2823,7 @@ impl SystemPlatform {
                 starting,
                 first: Some(first),
                 outputs,
+                mirror,
                 dropped: counters.dropped,
                 callbacks: counters.callbacks,
                 frames: counters.frames,
@@ -2823,7 +2844,15 @@ impl SystemPlatform {
     }
 
     /// Ends the reader; the monitor loop opens a new one a second later.
+    /// The capture without Cap's sounds gives way to the monitor reader at
+    /// once.
     fn restart(&self) {
+        if let Ok(slot) = self.mirror.lock()
+            && let Some(mirror) = slot.as_ref()
+        {
+            mirror.give_up();
+            return;
+        }
         if let Ok(mut slot) = self.child.lock()
             && let Some(child) = slot.as_mut()
         {
@@ -2844,12 +2873,16 @@ struct MonitorCounters {
     reader_free: Arc<AtomicU64>,
 }
 
-/// The meeting's first reading of computer audio. A screen reader already
-/// speaking (PipeWire): Cap's reader-free capture comes first, so its speech
-/// never reaches the meeting even for a moment. Otherwise the default; the
-/// watch looks again at once. What came of it goes to `first`; a reader
-/// that cannot open is also told, and the monitor loop keeps trying.
+/// The meeting's first reading of computer audio. PipeWire: Cap's capture
+/// without its own sounds (and without a screen reader's speech while one
+/// speaks), as macOS reads it. Where that cannot run, as before: a screen
+/// reader already speaking (PipeWire) gets Cap's reader-free capture first,
+/// so its speech never reaches the meeting even for a moment; otherwise the
+/// default output's monitor. The watch looks again at once. What came of it
+/// goes to `first`; a reader that cannot open is also told, and the monitor
+/// loop keeps trying.
 #[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
 fn open_first(
     stop: &AtomicBool,
     child: &std::sync::Mutex<Option<std::process::Child>>,
@@ -2857,18 +2890,67 @@ fn open_first(
     tx: &flume::Sender<SystemChunk>,
     counters: &MonitorCounters,
     first: &flume::Sender<Result<(), HealthIssue>>,
+    mirror: &MirrorSlot,
+    watch: &Arc<std::sync::Mutex<Option<JoinHandle<()>>>>,
 ) -> ReaderState {
     let info = pactl(&["info"], stop);
     let pipewire = reader_free::on_pipewire(&info);
-    let mut free = None;
-    let mut told = false;
-    if pipewire
+    let reading_aloud = pipewire
         && sink::parse_streams(&pactl(&["list", "sink-inputs"], stop), "Sink")
             .iter()
             .any(|stream| reader_free::is_reader_stream(&stream.app))
-        && reader_free::screen_reader_running()
+        && reader_free::screen_reader_running();
+    if pipewire
+        && !stop.load(Ordering::Acquire)
         && let Some(default) = sink::parse_default_sink(&info)
     {
+        let monitor = std::thread::current();
+        let watch = watch.clone();
+        match mirror::Mirror::start(
+            &default,
+            reading_aloud,
+            mirror_sink(tx, counters),
+            // The monitor loop opens the output's monitor at once.
+            move || monitor.unpark(),
+            // The output went away: the watch looks for the next at once.
+            move || {
+                if let Ok(slot) = watch.lock()
+                    && let Some(watch) = slot.as_ref()
+                {
+                    watch.thread().unpark();
+                }
+            },
+        ) {
+            Ok(made) => {
+                tracing::info!("computer audio is read without Cap's own sounds");
+                // Checked under the lock Drop takes, so a capture started
+                // while stopping is never left behind.
+                if let Ok(mut slot) = mirror.lock() {
+                    if stop.load(Ordering::Acquire) {
+                        drop(slot);
+                        drop(made);
+                    } else {
+                        *slot = Some(made);
+                        let _ = first.try_send(Ok(()));
+                    }
+                }
+                return ReaderState {
+                    pipewire,
+                    free: None,
+                    told: false,
+                    skipping: reading_aloud,
+                    tx: tx.clone(),
+                    counters: counters.clone(),
+                };
+            }
+            Err(error) => {
+                tracing::info!(%error, "computer audio is read from the output's monitor; Cap's own sounds stay in it");
+            }
+        }
+    }
+    let mut free = None;
+    let mut told = false;
+    if reading_aloud && let Some(default) = sink::parse_default_sink(&info) {
         match reader_free::ReaderFree::start(&default, reader_free_sink(tx, counters), stop) {
             Ok(made) => {
                 tracing::info!(
@@ -2914,8 +2996,35 @@ fn open_first(
         pipewire,
         free,
         told,
+        skipping: false,
         tx: tx.clone(),
         counters: counters.clone(),
+    }
+}
+
+/// Where Cap's capture without its own sounds delivers: the meeting's
+/// channel, counted as the monitor reader's deliveries, since it reads in
+/// the reader's place.
+#[cfg(target_os = "linux")]
+fn mirror_sink(
+    tx: &flume::Sender<SystemChunk>,
+    counters: &MonitorCounters,
+) -> impl FnMut(&[f32]) + Send + 'static {
+    let (tx, counters) = (tx.clone(), counters.clone());
+    move |samples| {
+        counters.callbacks.fetch_add(1, Ordering::Relaxed);
+        counters
+            .frames
+            .fetch_add(samples.len() as u64, Ordering::Relaxed);
+        let message = SystemChunk::Samples {
+            samples: samples.to_vec(),
+            sample_rate: MONITOR_RATE,
+            synthetic: false,
+            received: Instant::now(),
+        };
+        if tx.try_send(message).is_err() {
+            counters.dropped.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -2953,6 +3062,9 @@ struct ReaderState {
     free: Option<reader_free::ReaderFree>,
     /// A refusal was already logged.
     told: bool,
+    /// Cap's capture without its own sounds also leaves the screen reader
+    /// out.
+    skipping: bool,
     /// The meeting's channel and counters, for a reader-free capture made
     /// later.
     tx: flume::Sender<SystemChunk>,
@@ -2968,15 +3080,18 @@ fn watch_sink(
     target: &SinkTarget,
     outputs: &std::sync::Mutex<Option<String>>,
     monitor: &std::thread::Thread,
+    mirror: &MirrorSlot,
     reader: ReaderState,
 ) {
     let ReaderState {
         pipewire,
         mut free,
         mut told,
+        mut skipping,
         tx,
         counters,
     } = reader;
+    let mut followed: Option<String> = None;
     // While a screen reader speaks (PipeWire only), the meeting reads a sink
     // that has everything but the reader's speech. Built before the monitor
     // moves to it, so a failure leaves today's reading untouched. A refusal
@@ -3004,6 +3119,46 @@ fn watch_sink(
             return;
         }
         let reading = next.clone().or(default.clone());
+        // Cap's capture without its own sounds follows the output itself
+        // (and the screen reader); the monitor reader's steps below are for
+        // when it is not running.
+        if let Ok(slot) = mirror.lock()
+            && let Some(mirror) = slot.as_ref().filter(|mirror| !mirror.failed())
+        {
+            if let Some(output) = reading.as_deref()
+                && followed.as_deref() != Some(output)
+            {
+                if followed.is_some() {
+                    tracing::info!(
+                        to = output,
+                        "the meeting's computer audio follows the call to another output"
+                    );
+                }
+                mirror.follow(output);
+                followed = Some(output.to_string());
+            }
+            if reading_aloud != skipping {
+                tracing::info!(
+                    reading_aloud,
+                    "the screen reader's speech is left out of computer audio while it speaks"
+                );
+                mirror.skip_readers(reading_aloud);
+                skipping = reading_aloud;
+            }
+            drop(slot);
+            if let Ok(mut seen) = outputs.lock() {
+                *seen = default.map(|default| match &next {
+                    Some(followed) => format!("{default} > {followed}"),
+                    None => default,
+                });
+            }
+            // A monitor reader taking over opens the output followed now.
+            if let Ok(mut current) = target.lock() {
+                *current = next;
+            }
+            std::thread::park_timeout(SINK_CHECK_EVERY);
+            continue;
+        }
         if reading_aloud && !pipewire && !told_pulse {
             told_pulse = true;
             tracing::info!(
@@ -3119,6 +3274,7 @@ fn run_monitor(
     tx: &flume::Sender<SystemChunk>,
     counters: &MonitorCounters,
     target: &SinkTarget,
+    mirror: &MirrorSlot,
 ) {
     use std::io::Read;
     const READ: usize = (MONITOR_RATE as usize / 50) * 4;
@@ -3126,6 +3282,28 @@ fn run_monitor(
     for _ in 0.. {
         if stop.load(Ordering::Acquire) {
             return;
+        }
+        // Cap's capture without its own sounds delivers meanwhile. When it
+        // stops (it wakes this thread), the output's monitor is opened at
+        // once, as at the start.
+        let gave_way = match mirror.lock() {
+            Ok(mut slot) => match slot.as_ref() {
+                Some(made) if made.failed() => slot.take(),
+                Some(_) => {
+                    drop(slot);
+                    std::thread::park_timeout(Duration::from_secs(1));
+                    continue;
+                }
+                None => None,
+            },
+            Err(_) => None,
+        };
+        if let Some(gone) = gave_way {
+            drop(gone);
+            let sink = target.lock().ok().and_then(|t| t.clone());
+            if !open_monitor_reader(sink.as_deref(), stop, child, counters) {
+                return;
+            }
         }
         let stdout = child
             .lock()
@@ -3170,22 +3348,39 @@ fn run_monitor(
             // Cap's reader-free capture delivers meanwhile.
             continue;
         }
-        match spawn_monitor_reader(sink.as_deref(), stop) {
-            Ok(mut next) => {
-                counters.restarts.fetch_add(1, Ordering::Relaxed);
-                // Checked under the lock Drop takes, so a reader started while
-                // stopping is never left behind.
-                let Ok(mut slot) = child.lock() else { return };
-                if stop.load(Ordering::Acquire) {
-                    let _ = next.kill();
-                    let _ = next.wait();
-                    return;
-                }
-                *slot = Some(next);
-            }
-            Err(error) => tracing::warn!(%error, "meeting monitor restart failed"),
+        if !open_monitor_reader(sink.as_deref(), stop, child, counters) {
+            return;
         }
     }
+}
+
+/// Opens a monitor reader on `sink` (`None`: the default output) in
+/// `child`. `false` when the meeting stopped meanwhile.
+#[cfg(target_os = "linux")]
+fn open_monitor_reader(
+    sink: Option<&str>,
+    stop: &AtomicBool,
+    child: &std::sync::Mutex<Option<std::process::Child>>,
+    counters: &MonitorCounters,
+) -> bool {
+    match spawn_monitor_reader(sink, stop) {
+        Ok(mut next) => {
+            counters.restarts.fetch_add(1, Ordering::Relaxed);
+            // Checked under the lock Drop takes, so a reader started while
+            // stopping is never left behind.
+            let Ok(mut slot) = child.lock() else {
+                return false;
+            };
+            if stop.load(Ordering::Acquire) {
+                let _ = next.kill();
+                let _ = next.wait();
+                return false;
+            }
+            *slot = Some(next);
+        }
+        Err(error) => tracing::warn!(%error, "meeting monitor restart failed"),
+    }
+    true
 }
 
 #[cfg(target_os = "linux")]
@@ -3199,6 +3394,9 @@ impl Drop for SystemPlatform {
             let _ = child.kill();
             let _ = child.wait();
         }
+        // Cap's capture without its own sounds goes, and its links with it.
+        let made = self.mirror.lock().ok().and_then(|mut slot| slot.take());
+        drop(made);
         // A first look still running is not waited for: the sound server may
         // not answer for a long time, and this runs on the app's thread. It
         // sees `stop` and leaves nothing behind, and FIRST_LOOK keeps the next
@@ -3933,6 +4131,604 @@ mod tests {
         // The stopped meetings' looks end as they stop.
         let next_ms: u128 = field("next_ms").parse().unwrap();
         assert!(next_ms < 4_000, "{result}");
+    }
+
+    /// The power of `freq` Hz in `samples` (48 kHz), Goertzel.
+    #[cfg(target_os = "linux")]
+    fn tone_power(samples: &[f32], freq: f32) -> f32 {
+        let w = 2.0 * std::f32::consts::PI * freq / MONITOR_RATE as f32;
+        let coeff = 2.0 * w.cos();
+        let (mut s1, mut s2) = (0f32, 0f32);
+        for &x in samples {
+            let s0 = x + coeff * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+        }
+        (s1 * s1 + s2 * s2 - coeff * s1 * s2) / samples.len().max(1) as f32
+    }
+
+    /// A WAV of `freq` Hz, stereo 48 kHz, `secs` long.
+    #[cfg(target_os = "linux")]
+    fn tone_wav(path: &std::path::Path, freq: f32, secs: f32) {
+        let frames = (MONITOR_RATE as f32 * secs) as u32;
+        let mut bytes = Vec::with_capacity(44 + frames as usize * 4);
+        let data = frames * 4;
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&MONITOR_RATE.to_le_bytes());
+        bytes.extend_from_slice(&(MONITOR_RATE * 4).to_le_bytes());
+        bytes.extend_from_slice(&4u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data.to_le_bytes());
+        for i in 0..frames {
+            let t = i as f32 / MONITOR_RATE as f32;
+            let v = ((2.0 * std::f32::consts::PI * freq * t).sin() * 8000.0) as i16;
+            bytes.extend_from_slice(&v.to_le_bytes());
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    /// Everything a meeting's computer audio delivered until `until`.
+    #[cfg(target_os = "linux")]
+    fn collect(chunks: &flume::Receiver<SystemChunk>, until: Instant) -> Vec<(Instant, Vec<f32>)> {
+        let mut out = Vec::new();
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            if let Ok(SystemChunk::Samples {
+                samples, received, ..
+            }) = chunks.recv_timeout(left)
+            {
+                out.push((received, samples));
+            }
+        }
+        out
+    }
+
+    /// Needs a PipeWire session: Cap's own sound playing during a meeting
+    /// stays out of its computer audio (as on macOS); another app's stays in.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs a PipeWire sound server"]
+    fn linux_caps_own_sounds_stay_out_of_computer_audio() {
+        use rodio::Source as _;
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other.wav");
+        tone_wav(&other, 440.0, 3.0);
+        let (mut platform, chunks) = SystemPlatform::start().unwrap();
+        let first = platform.first.take().unwrap();
+        assert_eq!(first.recv_timeout(Duration::from_secs(10)), Ok(Ok(())));
+        let _ = collect(&chunks, Instant::now() + Duration::from_millis(500));
+        let played = Instant::now();
+        let mut app = std::process::Command::new("pw-play")
+            .arg(&other)
+            .spawn()
+            .unwrap();
+        let (_output, handle) = crate::app_sounds::open_output().unwrap();
+        let cap = rodio::Sink::try_new(&handle).unwrap();
+        cap.append(
+            rodio::source::SineWave::new(1000.0)
+                .take_duration(Duration::from_secs(3))
+                .amplify(0.25),
+        );
+        let got = collect(&chunks, Instant::now() + Duration::from_millis(2500));
+        // When the other app's sound first arrived, after it started.
+        let first_ms = got
+            .iter()
+            .find(|(_, samples)| tone_power(samples, 440.0) > 1e-4)
+            .map(|(at, _)| at.saturating_duration_since(played).as_millis());
+        let timeline: String = got
+            .chunks(5)
+            .map(|chunks| {
+                let samples: Vec<f32> = chunks.iter().flat_map(|(_, s)| s.iter().copied()).collect();
+                match (tone_power(&samples, 440.0) > 1e-4, tone_power(&samples, 1000.0) > 1e-4) {
+                    (true, true) => 'B',
+                    (true, false) => 'O',
+                    (false, true) => 'C',
+                    (false, false) => '.',
+                }
+            })
+            .collect();
+        let heard: Vec<f32> = got
+            .into_iter()
+            .skip(25)
+            .flat_map(|(_, samples)| samples)
+            .collect();
+        let _ = app.kill();
+        let _ = app.wait();
+        drop(platform);
+        let (others, caps) = (tone_power(&heard, 440.0), tone_power(&heard, 1000.0));
+        println!(
+            "OWN_SOUNDS other_app={others:.3e} cap={caps:.3e} samples={} other_first_ms={first_ms:?} timeline={timeline}",
+            heard.len()
+        );
+        assert!(
+            others > 1e-4,
+            "the other app's sound is missing: {others:.3e}"
+        );
+        assert!(
+            caps < others / 1000.0,
+            "Cap's own sound is in computer audio: cap {caps:.3e}, other app {others:.3e}"
+        );
+    }
+
+    /// Needs a PipeWire session: the copy and a monitor reader of the same
+    /// output, side by side, while another app starts 20 short sounds
+    /// (different noise left and right). Each start the copy misses at most
+    /// one 21 ms cycle of what the monitor hears, and past the start the
+    /// two are the same samples.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs a PipeWire sound server"]
+    fn linux_the_copy_hears_what_the_monitor_hears() {
+        use std::io::Read;
+        let never = AtomicBool::new(false);
+        let output = sink::parse_default_sink(&pactl(&["info"], &never)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let burst = dir.path().join("burst.wav");
+        {
+            let frames = MONITOR_RATE / 2;
+            let mut bytes = Vec::new();
+            let data = frames * 4;
+            bytes.extend_from_slice(b"RIFF");
+            bytes.extend_from_slice(&(36 + data).to_le_bytes());
+            bytes.extend_from_slice(b"WAVEfmt ");
+            bytes.extend_from_slice(&16u32.to_le_bytes());
+            for v in [1u16, 2] {
+                bytes.extend_from_slice(&v.to_le_bytes());
+            }
+            bytes.extend_from_slice(&MONITOR_RATE.to_le_bytes());
+            bytes.extend_from_slice(&(MONITOR_RATE * 4).to_le_bytes());
+            for v in [4u16, 16] {
+                bytes.extend_from_slice(&v.to_le_bytes());
+            }
+            bytes.extend_from_slice(b"data");
+            bytes.extend_from_slice(&data.to_le_bytes());
+            let mut seed = 0x1234_5678u32;
+            let mut noise = || {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((seed >> 16) as i16 / 4).to_le_bytes()
+            };
+            for _ in 0..frames {
+                let (l, r) = (noise(), noise());
+                bytes.extend_from_slice(&l);
+                bytes.extend_from_slice(&r);
+            }
+            std::fs::write(&burst, bytes).unwrap();
+        }
+        let (tx, rx) = flume::unbounded::<Vec<f32>>();
+        let copy = mirror::Mirror::start(
+            &output,
+            false,
+            move |samples| {
+                let _ = tx.send(samples.to_vec());
+            },
+            || {},
+            || {},
+        )
+        .unwrap();
+        let mut monitor = spawn_monitor_reader(Some(output.as_str()), &never).unwrap();
+        let mut stdout = monitor.stdout.take().unwrap();
+        let reader = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stdout.read_to_end(&mut bytes);
+            bytes
+                .chunks_exact(4)
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .collect::<Vec<f32>>()
+        });
+        std::thread::sleep(Duration::from_millis(800));
+        for _ in 0..20 {
+            let _ = std::process::Command::new("pw-play")
+                .arg(&burst)
+                .status()
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        drop(copy);
+        let _ = monitor.kill();
+        let _ = monitor.wait();
+        let heard_monitor = reader.join().unwrap();
+        let heard_copy: Vec<f32> = rx.drain().flatten().collect();
+        // Each sound as a run of 10 ms windows with sound in them.
+        let bursts = |x: &[f32]| {
+            let loud: Vec<bool> = x
+                .chunks(480)
+                .map(|w| w.iter().map(|v| v * v).sum::<f32>() / w.len() as f32 > 1e-5)
+                .collect();
+            // Runs of sound; a hole under 150 ms inside one is a dropout,
+            // counted, not a new sound.
+            let mut out: Vec<(usize, usize)> = Vec::new();
+            let mut holes: Vec<usize> = Vec::new();
+            let mut start = None;
+            for (i, l) in loud.iter().enumerate() {
+                match (start, *l) {
+                    (None, true) => {
+                        if let Some(last) = out.last_mut()
+                            && i * 480 - last.1 < MONITOR_RATE as usize * 15 / 100
+                        {
+                            start = Some(last.0 / 480);
+                            holes.push((last.1 - last.0) * 1000 / MONITOR_RATE as usize);
+                            out.pop();
+                        } else {
+                            start = Some(i);
+                        }
+                    }
+                    (Some(s), false) => {
+                        out.push((s * 480, i * 480));
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+            (out, holes)
+        };
+        // Samples of a sound actually heard, from its first loud sample.
+        let heard_from = |x: &[f32], (s, e): (usize, usize)| {
+            let from = s.saturating_sub(480);
+            from + x[from..e]
+                .iter()
+                .position(|v| v.abs() > 1e-3)
+                .unwrap_or(e - from)
+        };
+        let ((bm, holes_monitor), (bc, holes_copy)) = (bursts(&heard_monitor), bursts(&heard_copy));
+        assert_eq!(bm.len(), 20, "monitor heard {} sounds", bm.len());
+        assert_eq!(bc.len(), 20, "the copy heard {} sounds", bc.len());
+        // Each sound on its own: how much of its start the copy misses (the
+        // monitor hears it whole), and, lined up on the sound's tail, how
+        // far the samples differ past the start.
+        let span = |x: &[f32], (s, e): (usize, usize)| {
+            let first = heard_from(x, (s, e));
+            let last = s + x[s..e].iter().rposition(|v| v.abs() > 1e-3).unwrap_or(0);
+            (first, last)
+        };
+        let mut late_ms = Vec::new();
+        let mut per_sound_db = Vec::new();
+        let (mut diff, mut power) = (0f64, 0f64);
+        for (m, c) in bm.iter().zip(&bc) {
+            let (diff_before, power_before) = (diff, power);
+            let (m_first, m_last) = span(&heard_monitor, *m);
+            let (c_first, c_last) = span(&heard_copy, *c);
+            late_ms.push(
+                ((m_last - m_first) as f32 - (c_last - c_first) as f32) * 1000.0
+                    / MONITOR_RATE as f32,
+            );
+            // The offset where the sound's tail agrees best.
+            let tail = m_last.saturating_sub(4800);
+            let guess = c_last as i64 - m_last as i64;
+            let error = |offset: i64| {
+                (0..2400)
+                    .map(|i| {
+                        let a = heard_monitor[tail + i];
+                        let b = (tail as i64 + offset + i as i64)
+                            .try_into()
+                            .ok()
+                            .and_then(|j: usize| heard_copy.get(j).copied())
+                            .unwrap_or(1.0);
+                        (a - b) * (a - b)
+                    })
+                    .sum::<f32>()
+            };
+            let offset = (guess - 960..=guess + 960)
+                .min_by(|a, b| error(*a).total_cmp(&error(*b)))
+                .unwrap();
+            for (i, &a) in heard_monitor
+                .iter()
+                .enumerate()
+                .take(m_last)
+                .skip(m_first + 1024)
+            {
+                let a = a as f64;
+                let b = (i as i64 + offset)
+                    .try_into()
+                    .ok()
+                    .and_then(|j: usize| heard_copy.get(j).copied())
+                    .unwrap_or(0.0) as f64;
+                diff += (a - b) * (a - b);
+                power += a * a;
+            }
+            per_sound_db.push(
+                (10.0
+                    * ((diff - diff_before) / (power - power_before).max(1e-30))
+                        .max(1e-30)
+                        .log10())
+                .round() as i32,
+            );
+        }
+        let worst = late_ms.iter().copied().fold(f32::MIN, f32::max);
+        let mean = late_ms.iter().sum::<f32>() / late_ms.len() as f32;
+        let residual_db = 10.0 * (diff / power.max(1e-30)).max(1e-30).log10();
+        println!(
+            "COPY starts=20 late_ms_worst={worst:.1} late_ms_mean={mean:.1} late_ms={late_ms:?} residual_db={residual_db:.1} per_sound_db={per_sound_db:?} samples_monitor={} samples_copy={} holes_ms_into_sound_monitor={holes_monitor:?} holes_ms_into_sound_copy={holes_copy:?}",
+            heard_monitor.len(),
+            heard_copy.len()
+        );
+        assert!(worst <= 21.4, "a start was heard {worst:.1} ms late");
+        // A dropout in either reader (the graph's, both have them) moves
+        // the samples of that one sound; the sounds without one are the
+        // same samples.
+        let mut sorted = per_sound_db.clone();
+        sorted.sort();
+        let median = sorted[sorted.len() / 2];
+        assert!(
+            median < -60,
+            "the copy differs: median {median} dB, {per_sound_db:?}"
+        );
+    }
+
+    /// Needs a PipeWire session: ending the copy (the meeting stops, or it
+    /// gives way to the monitor reader) never stops what another app plays
+    /// from reaching the speakers.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs a PipeWire sound server"]
+    fn linux_ending_the_copy_leaves_other_apps_playing() {
+        use std::io::Read;
+        let never = AtomicBool::new(false);
+        let output = sink::parse_default_sink(&pactl(&["info"], &never)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let steady = dir.path().join("steady.wav");
+        tone_wav(&steady, 440.0, 12.0);
+        let mut monitor = spawn_monitor_reader(Some(output.as_str()), &never).unwrap();
+        let mut stdout = monitor.stdout.take().unwrap();
+        let reader = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stdout.read_to_end(&mut bytes);
+            bytes
+                .chunks_exact(4)
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .collect::<Vec<f32>>()
+        });
+        let mut app = std::process::Command::new("pw-play")
+            .arg(&steady)
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        for give_up in [false, true] {
+            let copy = mirror::Mirror::start(&output, false, |_| {}, || {}, || {}).unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+            if give_up {
+                copy.give_up();
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            drop(copy);
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+        // A meeting whose copy gives way to the monitor reader mid-way.
+        let (mut platform, _chunks) = SystemPlatform::start().unwrap();
+        let first = platform.first.take().unwrap();
+        assert_eq!(first.recv_timeout(Duration::from_secs(10)), Ok(Ok(())));
+        std::thread::sleep(Duration::from_millis(1500));
+        platform.restart();
+        std::thread::sleep(Duration::from_millis(1500));
+        drop(platform);
+        let _ = app.kill();
+        let _ = app.wait();
+        let _ = monitor.kill();
+        let _ = monitor.wait();
+        let heard = reader.join().unwrap();
+        let windows: Vec<bool> = heard
+            .chunks(480)
+            .map(|w| w.iter().map(|v| v * v).sum::<f32>() / w.len() as f32 > 1e-4)
+            .collect();
+        let first = windows.iter().position(|l| *l).unwrap_or(windows.len());
+        let last = windows.iter().rposition(|l| *l).unwrap_or(0);
+        let quiet = windows[first..=last.max(first)]
+            .iter()
+            .filter(|l| !**l)
+            .count();
+        let seconds = (last.saturating_sub(first)) as f32 / 100.0;
+        println!("ENDING heard_s={seconds:.1} quiet_ms={}", quiet * 10);
+        assert!(
+            seconds > 9.5,
+            "the other app went quiet after {seconds:.1} s"
+        );
+        assert!(
+            quiet * 10 <= 40,
+            "{} ms of the other app missing",
+            quiet * 10
+        );
+    }
+
+    /// Needs a PipeWire session, and a debug build: a copy that hears
+    /// nothing while the output plays gives way to the output's monitor
+    /// within about a second, and the meeting keeps the other app's sound.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs a PipeWire sound server"]
+    fn linux_a_copy_that_hears_nothing_gives_way_to_the_monitor() {
+        const CHILD: &str = "CAP_GPUI_TEST_MIRROR_ZEROS";
+        if std::env::var_os(CHILD).is_none() {
+            // Its own process, so the variable reaches no other test.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "meetings::capture::tests::linux_a_copy_that_hears_nothing_gives_way_to_the_monitor",
+                    "--exact",
+                    "--nocapture",
+                    "--ignored",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let line = stdout
+                .lines()
+                .find_map(|line| line.split_once("SILENT_GUARD ").map(|(_, rest)| rest))
+                .unwrap_or_else(|| panic!("no result from the child: {stdout}"));
+            println!("SILENT_GUARD {line}");
+            assert!(output.status.success(), "{stdout}");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let steady = dir.path().join("steady.wav");
+        tone_wav(&steady, 440.0, 6.0);
+        let (mut platform, chunks) = SystemPlatform::start().unwrap();
+        let first = platform.first.take().unwrap();
+        assert_eq!(first.recv_timeout(Duration::from_secs(10)), Ok(Ok(())));
+        let _ = collect(&chunks, Instant::now() + Duration::from_millis(300));
+        let played = Instant::now();
+        let mut app = std::process::Command::new("pw-play")
+            .arg(&steady)
+            .spawn()
+            .unwrap();
+        let got = collect(&chunks, Instant::now() + Duration::from_secs(4));
+        let _ = app.kill();
+        let _ = app.wait();
+        let restarts = platform.counters().map(|c| c.restarts).unwrap_or(0);
+        drop(platform);
+        let loud = |samples: &[f32]| tone_power(samples, 440.0) > 1e-4;
+        let heard_ms = got
+            .iter()
+            .find(|(_, samples)| loud(samples))
+            .map(|(at, _)| at.saturating_duration_since(played).as_millis());
+        // The last second: the other app's sound is in the meeting.
+        let tail: Vec<f32> = got
+            .iter()
+            .rev()
+            .take(50)
+            .flat_map(|(_, s)| s.iter().copied())
+            .collect();
+        println!(
+            "SILENT_GUARD heard_after_ms={heard_ms:?} restarts={restarts} tail_loud={}",
+            loud(&tail)
+        );
+        let heard_ms = heard_ms.expect("the other app was never heard");
+        assert!(heard_ms <= 1_600, "the monitor took over only after {heard_ms} ms");
+        assert!(restarts >= 1, "the monitor reader never took over");
+        assert!(loud(&tail), "the other app's sound is missing at the end");
+    }
+
+    /// Needs a PipeWire session: Cap killed mid-meeting leaves no capture
+    /// process and no capture node behind (within a second), so nothing
+    /// keeps capturing what the computer plays.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs a PipeWire sound server"]
+    fn linux_the_capture_process_never_outlives_cap() {
+        use std::io::BufRead;
+        const CHILD: &str = "CAP_GPUI_TEST_MIRROR_CHILD";
+        let never = AtomicBool::new(false);
+        let output = sink::parse_default_sink(&pactl(&["info"], &never)).unwrap();
+        if std::env::var_os(CHILD).is_some() {
+            let copy = mirror::Mirror::start(&output, false, |_| {}, || {}, || {}).unwrap();
+            println!("\nRECORDER {}", copy.recorder_pid());
+            std::thread::sleep(Duration::from_secs(30));
+            drop(copy);
+            return;
+        }
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "meetings::capture::tests::linux_the_capture_process_never_outlives_cap",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let recorder: i32 = std::io::BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|line| line.strip_prefix("RECORDER ").and_then(|pid| pid.trim().parse().ok()))
+            .expect("the child never started its capture");
+        let alive = |pid: i32| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+                stat.rsplit(") ")
+                    .next()
+                    .is_some_and(|rest| !rest.starts_with('Z'))
+            })
+        };
+        assert!(alive(recorder), "the capture process is not running");
+        let cap = child.id() as i32;
+        let killed = Instant::now();
+        // SAFETY: a plain signal to our own child.
+        unsafe { libc::kill(cap, libc::SIGKILL) };
+        let _ = child.wait();
+        let mut gone_ms = None;
+        while killed.elapsed() < Duration::from_secs(1) {
+            if !alive(recorder) {
+                gone_ms = Some(killed.elapsed().as_millis());
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let graph = std::process::Command::new("pw-dump").output().unwrap().stdout;
+        let left = String::from_utf8_lossy(&graph)
+            .matches(&format!("\"cap-meeting-audio-{cap}-"))
+            .count();
+        println!("ORPHAN recorder_gone_ms={gone_ms:?} nodes_left={left}");
+        assert!(gone_ms.is_some(), "the capture process outlived Cap by over 1 s");
+        assert_eq!(left, 0, "Cap's capture node outlived Cap");
+    }
+
+    /// Needs a PipeWire session: when the capture without Cap's sounds
+    /// stops mid-meeting, the output's monitor takes over in the same
+    /// meeting, and nothing of the capture is left in the graph. Prints the
+    /// longest silence while a steady tone plays.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs a PipeWire sound server"]
+    fn linux_computer_audio_falls_back_to_the_monitor_mid_meeting() {
+        let dir = tempfile::tempdir().unwrap();
+        let steady = dir.path().join("steady.wav");
+        tone_wav(&steady, 440.0, 8.0);
+        let mut app = std::process::Command::new("pw-play")
+            .arg(&steady)
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let (mut platform, chunks) = SystemPlatform::start().unwrap();
+        let first = platform.first.take().unwrap();
+        assert_eq!(first.recv_timeout(Duration::from_secs(10)), Ok(Ok(())));
+        let mut got = collect(&chunks, Instant::now() + Duration::from_secs(2));
+        // Gives way to the monitor reader, as on any failure.
+        platform.restart();
+        got.extend(collect(&chunks, Instant::now() + Duration::from_secs(3)));
+        let _ = app.kill();
+        let _ = app.wait();
+        let restarts = platform.counters().map(|c| c.restarts).unwrap_or(0);
+        // Nothing of the capture that stopped is left in the graph.
+        let graph = std::process::Command::new("pw-dump")
+            .output()
+            .unwrap()
+            .stdout;
+        let left = String::from_utf8_lossy(&graph)
+            .matches(&format!("\"cap-meeting-audio-{}-", std::process::id()))
+            .count();
+        drop(platform);
+        // 10 ms windows: the longest run with no tone, after the first.
+        let samples: Vec<f32> = got.into_iter().flat_map(|(_, s)| s).collect();
+        let windows: Vec<bool> = samples
+            .chunks(480)
+            .map(|w| w.iter().map(|v| v * v).sum::<f32>() / w.len() as f32 > 1e-4)
+            .collect();
+        let start = windows
+            .iter()
+            .position(|loud| *loud)
+            .unwrap_or(windows.len());
+        let mut longest = 0;
+        let mut run = 0;
+        for loud in &windows[start..] {
+            run = if *loud { 0 } else { run + 1 };
+            longest = longest.max(run);
+        }
+        println!(
+            "FALLBACK gap_ms={} restarts={restarts} left_in_graph={left} seconds={:.1}",
+            longest * 10,
+            samples.len() as f32 / MONITOR_RATE as f32
+        );
+        assert!(restarts >= 1, "the monitor reader never took over");
+        assert_eq!(left, 0, "the stopped capture is still in the graph");
+        assert!(longest * 10 <= 300, "{} ms without sound", longest * 10);
     }
 
     fn level(db: f32) -> f32 {
