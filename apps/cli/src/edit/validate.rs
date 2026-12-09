@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use cap_project::{
     BackgroundSource, CaptionSegment, ClipTransitionType, MAX_CAPTION_WORD_DURATION,
-    ProjectConfiguration, ZoomMode, caption_text_from_words,
+    ProjectConfiguration, TimelineConfiguration, ZoomMode, caption_text_from_words,
 };
 use serde_json::{Value, json};
 
@@ -83,6 +83,89 @@ fn check_source(source: &BackgroundSource) -> Result<(), String> {
     }
 }
 
+fn reconcile_caption_words(
+    index: usize,
+    previous: &CaptionSegment,
+    caption: &mut CaptionSegment,
+    supplied_words: bool,
+    timeline: &TimelineConfiguration,
+    display_durations: &[f64],
+) -> Result<(), String> {
+    if previous.words.is_empty()
+        || !previous
+            .text
+            .split_whitespace()
+            .eq(caption.text.split_whitespace())
+    {
+        return Ok(());
+    }
+    if !supplied_words {
+        caption.words.clone_from(&previous.words);
+        if caption.start != previous.start {
+            caption.words[0].start = caption.start;
+        }
+        if caption.end != previous.end {
+            let last = caption.words.len() - 1;
+            caption.words[last].end = caption.end;
+        }
+    }
+    let word_end =
+        |word: &cap_project::CaptionWord| word.end.min(word.start + MAX_CAPTION_WORD_DURATION);
+    let same_tokens = previous.words.len() == caption.words.len()
+        && previous
+            .words
+            .iter()
+            .zip(&caption.words)
+            .all(|(old, new)| old.text == new.text);
+    if same_tokens
+        && previous.recording_clip == caption.recording_clip
+        && previous
+            .words
+            .iter()
+            .zip(&caption.words)
+            .all(|(old, new)| old.start <= new.start && word_end(new) <= word_end(old))
+    {
+        return Ok(());
+    }
+
+    // Check each occurrence separately. A full take can be followed by a repeat
+    // of just its tail, where flattening the original caption would leak cut words.
+    for clip in &timeline.segments {
+        let recording = clip.recording_clip as usize;
+        let offset: f64 = display_durations.iter().take(recording).sum();
+        let overlaps = |start: f32, end: f32, tied: Option<u32>| {
+            let clip_end = if let Some(tied) = tied {
+                if tied != clip.recording_clip {
+                    return false;
+                }
+                clip.end
+            } else if recording + 1 < display_durations.len() {
+                clip.end.min(display_durations[recording])
+            } else {
+                clip.end
+            };
+            f64::from(start) < offset + clip_end && f64::from(end) > offset + clip.start
+        };
+        let newly_visible = previous.words.iter().enumerate().any(|(i, old)| {
+            if overlaps(old.start, word_end(old), previous.recording_clip) {
+                return false;
+            }
+            if same_tokens {
+                let new = &caption.words[i];
+                overlaps(new.start, word_end(new), caption.recording_clip)
+            } else {
+                overlaps(caption.start, caption.end, caption.recording_clip)
+            }
+        });
+        if newly_visible {
+            return Err(format!(
+                "captions.segments[{index}] would reveal words from a cut. Keep their original timings or replace the caption with the intended visible text"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn caption_words(
     index: usize,
     caption: &CaptionSegment,
@@ -124,7 +207,7 @@ fn caption_words(
         })
     {
         return Err(format!(
-            "captions.segments[{index}].words would override the supplied time range. Supply matching word timings or omit words"
+            "captions.segments[{index}].words would override the supplied time range. Supply matching word timings or split the caption"
         ));
     }
     Ok(())
@@ -133,8 +216,9 @@ fn caption_words(
 pub(super) fn check(
     document: &Value,
     original: &ProjectConfiguration,
-    config: &ProjectConfiguration,
+    config: &mut ProjectConfiguration,
     durations: &[f64],
+    display_durations: &[f64],
 ) -> Result<(), String> {
     let timeline = config
         .timeline
@@ -294,7 +378,7 @@ pub(super) fn check(
             ));
         }
     }
-    if let Some(captions) = &config.captions {
+    if let Some(captions) = &mut config.captions {
         let previous = original
             .captions
             .iter()
@@ -303,9 +387,9 @@ pub(super) fn check(
             .collect::<HashMap<_, _>>();
         let mut ids = HashSet::new();
         let source_duration = durations.iter().sum::<f64>() as f32;
-        for (i, caption) in captions.segments.iter().enumerate() {
+        for (i, caption) in captions.segments.iter_mut().enumerate() {
             if caption.id.is_empty()
-                || !ids.insert(&caption.id)
+                || !ids.insert(caption.id.clone())
                 || !(0.0 <= caption.start
                     && caption.start < caption.end
                     && caption.end <= source_duration + 0.001)
@@ -314,7 +398,22 @@ pub(super) fn check(
                     "captions.segments[{i}] requires a unique id and a valid source range"
                 ));
             }
-            caption_words(i, caption, previous.get(caption.id.as_str()).copied())?;
+            let prior = previous.get(caption.id.as_str()).copied().or_else(|| {
+                original.captions.as_ref()?.segments.get(i).filter(|old| {
+                    old.text == caption.text && old.start == caption.start && old.end == caption.end
+                })
+            });
+            if let Some(prior) = prior {
+                reconcile_caption_words(
+                    i,
+                    prior,
+                    caption,
+                    document["captions"]["segments"][i].get("words").is_some(),
+                    timeline,
+                    display_durations,
+                )?;
+            }
+            caption_words(i, caption, prior)?;
         }
     }
     Ok(())

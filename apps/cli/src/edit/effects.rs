@@ -148,7 +148,7 @@ fn entries(wallpapers: &[std::path::PathBuf]) -> Vec<Value> {
             json!({
                 "time":"Source seconds across concatenated takes. Edits target captions.segments. Cap derives timeline.captionSegments after cuts and speed changes.",
                 "words":[{"text":"Welcome","start":0,"end":1}],
-                "update":"Setting text, start or end clears previous word timings. To keep word highlighting, include replacement words that match the caption text and time range."
+                "update":"Changing text clears old word timings. Changing start or end adjusts the first or last word. Include matching words for precise timing. Edits that would reveal a word from a cut are rejected."
             }),
         ),
         entry(

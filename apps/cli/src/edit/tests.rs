@@ -94,7 +94,14 @@ fn caption_updates_invalidate_old_words_and_keep_explicit_replacements() {
         );
         let source = &after.captions.as_ref().unwrap().segments[0];
         let rendered = &after.timeline.as_ref().unwrap().caption_segments[0];
-        assert!(source.words.is_empty() && rendered.words.is_empty());
+        if text == "REDACTED" {
+            assert!(source.words.is_empty() && rendered.words.is_empty());
+        } else {
+            assert_eq!(source.words.len(), 1);
+            assert_eq!(rendered.words.len(), 1);
+            assert_eq!(f64::from(rendered.words[0].start), start);
+            assert_eq!(f64::from(rendered.words[0].end), end);
+        }
         assert_eq!(
             (rendered.start, rendered.end, rendered.text.as_str()),
             (start, end, text)
@@ -115,6 +122,107 @@ fn caption_updates_invalidate_old_words_and_keep_explicit_replacements() {
     let master = cleared.captions.unwrap();
     assert!(!master.settings.enabled && master.segments.is_empty());
     assert!(cleared.timeline.unwrap().caption_segments.is_empty());
+}
+
+#[test]
+fn caption_no_ops_and_shorter_ranges_preserve_cut_words_in_every_repeat() {
+    let caption = json!({
+        "id":"spoken","start":0.125,"end":1.875,"text":"SECRET visible",
+        "words":[
+            {"start":0.125,"end":0.875,"text":"SECRET"},
+            {"start":1.125,"end":1.875,"text":"visible"}
+        ]
+    });
+    for clips in [
+        json!([{"start":1,"end":2,"timescale":1}]),
+        json!([
+            {"start":0,"end":2,"timescale":1},
+            {"start":1,"end":2,"timescale":1},
+            {"start":1,"end":2,"timescale":2}
+        ]),
+    ] {
+        let before = change(
+            &config(),
+            json!({"set":{"timeline":{"segments":clips},"captions":{"segments":[caption]}}}),
+        );
+        let source = &before.captions.as_ref().unwrap().segments[0];
+        let original = &before.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!(original.last().unwrap().text, "visible");
+        for fields in [
+            json!({"text":"SECRET visible"}),
+            json!({"end":1.875}),
+            json!({"start":0.125000001,"end":1.87500001}),
+        ] {
+            let same = change(
+                &before,
+                json!({"update":{"captionSegments":[{"index":0,"set":fields}]}}),
+            );
+            assert_eq!(json!(same), json!(before));
+        }
+        let mut replacement = caption.clone();
+        replacement.as_object_mut().unwrap().remove("words");
+        let same = change(
+            &before,
+            json!({"set":{"captions":{"segments":[replacement]}}}),
+        );
+        assert_eq!(json!(same), json!(before));
+        replacement["end"] = json!(1.75);
+        for edits in [
+            json!({"update":{"captionSegments":[{"index":0,"set":{"end":1.75}}]}}),
+            json!({"set":{"captions":{"segments":[replacement]}}}),
+        ] {
+            let after = change(&before, edits);
+            let words = &after.captions.as_ref().unwrap().segments[0].words;
+            assert_eq!(json!(words[0]), json!(source.words[0]));
+            assert_eq!(words[1].end, 1.75);
+            let projected = &after.timeline.as_ref().unwrap().caption_segments;
+            assert_eq!(projected.len(), original.len());
+            for (new, old) in projected.iter().zip(original) {
+                assert_eq!(new.text, old.text);
+            }
+        }
+        replacement["words"] = json!([]);
+        let mut exposed = caption.clone();
+        exposed["words"][0]["end"] = json!(1.0625);
+        for edits in [
+            json!({"update":{"captionSegments":[{"index":0,"set":{"words":[]}}]}}),
+            json!({"set":{"captions":{"segments":[replacement]}}}),
+            json!({"set":{"captions":{"segments":[exposed]}}}),
+        ] {
+            let error = prepare(&before, edits, &[8.0], &[8.0]).unwrap_err();
+            assert!(error.contains("would reveal words from a cut"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn integer_caption_no_ops_preserve_words_and_crossing_a_cut_is_rejected() {
+    let before = change(
+        &config(),
+        json!({
+            "set":{"timeline":{"segments":[
+                {"start":0,"end":1.5,"timescale":1},
+                {"start":2.5,"end":4,"timescale":1}
+            ]}},
+            "append":{"captionSegments":[{
+                "id":"spoken","start":1,"end":2,"text":"SECRET",
+                "words":[{"start":1,"end":2,"text":"SECRET"}]
+            }]}
+        }),
+    );
+    let same = change(
+        &before,
+        json!({"update":{"captionSegments":[{"index":0,"set":{"start":1,"end":2}}]}}),
+    );
+    assert_eq!(json!(same), json!(before));
+    let error = prepare(
+        &before,
+        json!({"update":{"captionSegments":[{"index":0,"set":{"end":3}}]}}),
+        &[8.0],
+        &[8.0],
+    )
+    .unwrap_err();
+    assert!(error.contains("would reveal words from a cut"), "{error}");
 }
 
 #[test]

@@ -1781,32 +1781,35 @@ fn project_edit_cli_handles_stdin_and_rejects_silent_typos() {
     assert!(!project.join("project-config.json").exists());
 }
 
+fn edit_and_reopen(project: &Path, changes: Value, changed: bool) -> Value {
+    let path = project.to_str().unwrap();
+    let saved = run(&[
+        "project",
+        "edit",
+        path,
+        "--changes-json",
+        &changes.to_string(),
+        "--json",
+    ]);
+    assert!(saved.status.success(), "{}", stderr(&saved));
+    let saved = parse_json(&saved);
+    assert_eq!(saved["changed"], changed, "{changes}");
+    assert_eq!(saved["revision"] != saved["previousRevision"], changed);
+    let inspected = run(&["project", "inspect", path, "--json"]);
+    assert!(inspected.status.success(), "{}", stderr(&inspected));
+    let mut inspected = parse_json(&inspected);
+    assert_eq!(inspected["revision"], saved["revision"]);
+    inspected["config"].take()
+}
+
 fn check_caption_edits(mut observe: impl FnMut(&Path, &str)) {
     use serde_json::json;
 
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("captions.cap");
     write_single_segment_meta(&project);
-    write_sized_test_media(&project.join("content/display.mp4"), 640, 360);
-    let path = project.to_str().unwrap();
-    let edit = |changes: Value| {
-        let saved = run(&[
-            "project",
-            "edit",
-            path,
-            "--changes-json",
-            &changes.to_string(),
-            "--json",
-        ]);
-        assert!(saved.status.success(), "{}", stderr(&saved));
-        let saved = parse_json(&saved);
-        assert_eq!(saved["changed"], true, "{changes}");
-        let inspected = run(&["project", "inspect", path, "--json"]);
-        assert!(inspected.status.success(), "{}", stderr(&inspected));
-        let mut inspected = parse_json(&inspected);
-        assert_eq!(inspected["revision"], saved["revision"]);
-        inspected["config"].take()
-    };
+    write_sized_test_media(&project.join("content/display.mp4"), 640, 360, 30);
+    let edit = |changes| edit_and_reopen(&project, changes, true);
 
     edit(json!({"set":{"background":{"padding":7.25}}}));
     observe(&project, "empty");
@@ -1849,36 +1852,139 @@ fn caption_edits_survive_reopen_with_a_legacy_sidecar() {
     check_caption_edits(|_, _| {});
 }
 
+fn caption_frame(project: &Path, time: &str, expected_source_time: f64) -> Vec<u8> {
+    let output = tempfile::tempdir().unwrap();
+    let path = output.path().join("frame.png");
+    let result = cap()
+        .args(["project", "frame"])
+        .arg(project)
+        .args([
+            "--time",
+            time,
+            "--resolution",
+            "640x360",
+            "--force-ffmpeg-decoder",
+            "--json",
+            "--output",
+        ])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{time}: {}", stderr(&result));
+    assert_eq!(parse_json(&result)["sourceTime"], expected_source_time);
+    std::fs::read(path).unwrap()
+}
+
 #[test]
 #[ignore = "requires a wgpu adapter"]
 fn caption_frames_follow_text_timing_and_clear_edits() {
-    let output = tempfile::tempdir().unwrap();
     let mut frames = std::collections::HashMap::new();
     check_caption_edits(|project, label| {
-        let path = output.path().join(format!("{label}.png"));
-        let result = cap()
-            .args(["project", "frame"])
-            .arg(project)
-            .args([
-                "--time",
-                "0.5",
-                "--resolution",
-                "640x360",
-                "--force-ffmpeg-decoder",
-                "--json",
-                "--output",
-            ])
-            .arg(&path)
-            .output()
-            .unwrap();
-        assert!(result.status.success(), "{label}: {}", stderr(&result));
-        frames.insert(label.to_owned(), std::fs::read(path).unwrap());
+        frames.insert(label.to_owned(), caption_frame(project, "0.5", 0.5));
     });
     assert!(frames["private"] != frames["empty"]);
     assert!(frames["redacted"] != frames["private"]);
     assert!(frames["redacted"] != frames["empty"]);
     assert!(frames["retimed"] == frames["empty"]);
     assert!(frames["cleared"] == frames["empty"]);
+}
+
+fn check_caption_cuts(mut observe: impl FnMut(&Path, &str, &str)) {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("cut.cap");
+    write_single_segment_meta(&project);
+    write_sized_test_media(&project.join("content/display.mp4"), 640, 360, 60);
+    let original = edit_and_reopen(
+        &project,
+        json!({"set":{"captions":{
+            "settings":{"enabled":true,"fadeDuration":0,"lingerDuration":0,"activeWordHighlight":false},
+            "segments":[{"id":"spoken","text":"SECRET visible","start":0.125,"end":1.875,
+                "words":[
+                    {"text":"SECRET","start":0.125,"end":0.875},
+                    {"text":"visible","start":1.125,"end":1.875}
+                ]}]
+        }}}),
+        true,
+    );
+    assert_eq!(
+        original["timeline"]["captionSegments"][0]["text"],
+        "SECRET visible"
+    );
+    observe(&project, "full", "1.5");
+
+    for (label, time, index) in [("trim", "0.5", 0_usize), ("repeat", "2.5", 1)] {
+        let changes = if index == 0 {
+            json!({"update":{"segments":[{"index":0,"set":{"start":1}}]}})
+        } else {
+            json!({"set":{
+                "captions":original["captions"],
+                "timeline":{"segments":[
+                    {"start":0,"end":2,"timescale":1},
+                    {"start":1,"end":2,"timescale":1}
+                ]}
+            }})
+        };
+        let trimmed = edit_and_reopen(&project, changes, true);
+        assert_eq!(
+            trimmed["timeline"]["captionSegments"][index]["text"],
+            "visible"
+        );
+        assert_eq!(
+            trimmed["captions"]["segments"],
+            original["captions"]["segments"]
+        );
+        observe(&project, label, time);
+
+        let update_end =
+            |end: f64| json!({"update":{"captionSegments":[{"index":0,"set":{"end":end}}]}});
+        let unchanged = edit_and_reopen(&project, update_end(1.875), false);
+        assert_eq!(unchanged, trimmed);
+        observe(&project, &format!("{label}-unchanged"), time);
+
+        let retimed = edit_and_reopen(&project, update_end(1.75), true);
+        let words = &retimed["captions"]["segments"][0]["words"];
+        assert_eq!(words[0], original["captions"]["segments"][0]["words"][0]);
+        assert_eq!(words[1]["end"], 1.75);
+        let projected = &retimed["timeline"]["captionSegments"];
+        assert_eq!(projected[index]["text"], "visible");
+        assert_eq!(
+            projected[index]["end"],
+            if index == 0 { 0.75 } else { 2.75 }
+        );
+        if index == 1 {
+            assert_eq!(projected[0]["text"], "SECRET visible");
+        }
+        observe(&project, &format!("{label}-retimed"), time);
+    }
+}
+
+#[test]
+fn caption_cut_edits_preserve_only_visible_words_after_reopen() {
+    check_caption_cuts(|_, _, _| {});
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn caption_cut_frames_never_restore_trimmed_words() {
+    let mut frames = std::collections::HashMap::new();
+    check_caption_cuts(|project, label, time| {
+        frames.insert(label.to_owned(), caption_frame(project, time, 1.5));
+    });
+    assert!(frames["full"] != frames["trim"]);
+    for label in [
+        "trim-unchanged",
+        "trim-retimed",
+        "repeat",
+        "repeat-unchanged",
+        "repeat-retimed",
+    ] {
+        assert!(
+            frames[label] == frames["trim"],
+            "{label} changed the visible caption"
+        );
+    }
 }
 
 #[test]
@@ -2209,10 +2315,10 @@ fn auth_login_defaults_to_the_creator_profile() {
 }
 
 fn write_test_media(path: &Path) {
-    write_sized_test_media(path, 32, 32);
+    write_sized_test_media(path, 32, 32, 30);
 }
 
-fn write_sized_test_media(path: &Path, width: u32, height: u32) {
+fn write_sized_test_media(path: &Path, width: u32, height: u32, frames: i64) {
     use ffmpeg::format::Pixel;
     ffmpeg::init().unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2238,6 +2344,7 @@ fn write_sized_test_media(path: &Path, width: u32, height: u32) {
             match encoder.receive_packet(&mut packet) {
                 Ok(()) => {
                     packet.set_stream(0);
+                    packet.set_duration(1);
                     packet.rescale_ts((1, 30), output_time_base);
                     packet.write_interleaved(&mut output).unwrap();
                 }
@@ -2250,7 +2357,7 @@ fn write_sized_test_media(path: &Path, width: u32, height: u32) {
                 Err(error) => panic!("test media encoding failed: {error}"),
             }
         };
-        for index in 0..30 {
+        for index in 0..frames {
             let mut frame = ffmpeg::frame::Video::new(Pixel::YUV420P, width, height);
             frame.data_mut(0).fill(32 + index as u8);
             frame.data_mut(1).fill(128);

@@ -322,7 +322,7 @@ fn patch(document: &mut Value, mut changes: Changes) -> Result<(), String> {
                     .iter()
                     .any(|key| edit.set.contains_key(*key))
             {
-                // Projection derives both the text and the range from words when present.
+                // Keep omitted words distinct from an explicit empty list until times decode to f32.
                 fields.remove("words");
             }
             if name == "segments" {
@@ -414,7 +414,7 @@ fn prepare(
     let mut document = json!(config);
     patch(&mut document, changes)?;
     let mut edited = decode(&document)?;
-    validate::check(&document, config, &edited, durations)?;
+    validate::check(&document, config, &mut edited, durations, display_durations)?;
     edited.set_overlay_order(edited.overlay_order().to_vec());
     cap_project::synchronize_captions(&mut edited, display_durations);
     Ok(edited)
