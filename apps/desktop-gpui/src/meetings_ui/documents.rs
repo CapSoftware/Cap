@@ -98,17 +98,21 @@ actions!(
         DeleteSelection,
         SearchNext,
         SearchPrevious,
+        AskCopy,
+        AskSelectAll,
     ]
 );
 
 pub const KEY_CONTEXT: &str = "DocumentsWindow";
 pub const TRANSCRIPT_CONTEXT: &str = "DocumentsTranscript";
 pub const SEARCH_CONTEXT: &str = "DocumentsSearch";
+pub const ASK_THREAD_CONTEXT: &str = "AskThread";
 
 pub fn bind_keys(cx: &mut App) {
     let window = Some(KEY_CONTEXT);
     let transcript = Some(TRANSCRIPT_CONTEXT);
     let search = Some("DocumentsSearch > TextInput");
+    let ask_thread = Some(ASK_THREAD_CONTEXT);
     cx.bind_keys([
         KeyBinding::new("secondary-f", FocusSearch, window),
         KeyBinding::new("secondary-k", FocusSearch, window),
@@ -138,6 +142,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("delete", DeleteSelection, transcript),
         KeyBinding::new("down", SearchNext, search),
         KeyBinding::new("up", SearchPrevious, search),
+        KeyBinding::new("secondary-c", AskCopy, ask_thread),
+        KeyBinding::new("secondary-a", AskSelectAll, ask_thread),
     ]);
 }
 
