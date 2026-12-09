@@ -591,6 +591,28 @@ mod tests {
     }
 
     #[test]
+    fn a_complete_recording_waits_for_stop_to_finish_writing_the_edit() {
+        let recordings = tempfile::tempdir().unwrap();
+        let project = needs_remux_project(recordings.path(), "studio", 3);
+        assert!(RecoveryManager::remux_if_needed(&project).unwrap());
+        assert!(matches!(
+            studio_status(&project),
+            StudioRecordingStatus::Complete
+        ));
+        let child = record_in_child(&[&project], &recordings.path().join("ready"));
+        assert!(matches!(
+            RecoveryManager::remux_if_needed(&project),
+            Err(RecoveryError::RecordingInProgress)
+        ));
+        assert!(matches!(
+            RecoveryManager::restore_interrupted_recovery(&project),
+            Err(RecoveryError::RecordingInProgress)
+        ));
+        drop(child);
+        assert!(!RecoveryManager::remux_if_needed(&project).unwrap());
+    }
+
+    #[test]
     fn recording_in_another_process_leaves_every_project_untouched_until_it_ends() {
         let recordings = tempfile::tempdir().unwrap();
         let signals = tempfile::tempdir().unwrap();

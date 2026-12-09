@@ -452,10 +452,7 @@ impl RecoveryManager {
         if finishing::contains(project_path) {
             return Ok(());
         }
-        if completed_without_pending_recovery(project_path)? {
-            return Ok(());
-        }
-        RecoveryLock::acquire(project_path).map(drop)
+        RecoveryLock::acquire_for_open(project_path).map(drop)
     }
 
     pub fn remux_if_needed(project_path: &Path) -> Result<bool, RecoveryError> {
@@ -474,11 +471,8 @@ impl RecoveryManager {
             return Err(finishing::busy());
         }
         let _release = recording_lock::ReleaseWhenDone(project_path);
-        if completed_without_pending_recovery(project_path)? {
-            return Ok(false);
-        }
         let incomplete = {
-            let _lock = RecoveryLock::acquire(project_path)?;
+            let _lock = RecoveryLock::acquire_for_open(project_path)?;
             let Ok(meta) = RecordingMeta::load_for_project(project_path) else {
                 return Ok(false);
             };
@@ -3536,23 +3530,33 @@ impl RecoveryManager {
         if recording.is_audio_only()
             && let Some(saved) = &mut config.timeline
         {
+            let recovered_index = |original| {
+                recording
+                    .recoverable_segments
+                    .iter()
+                    .position(|segment| segment.index == original)
+            };
             for clip in &mut saved.segments {
-                let index = clip.recording_clip as usize;
-                let Some(source) = timeline_segments
-                    .get(index)
-                    .filter(|_| recording.recoverable_segments[index].index == clip.recording_clip)
-                else {
+                let Some(index) = recovered_index(clip.recording_clip) else {
                     return Err(RecoveryError::Validation(
                         "Missing source for a saved audio clip".into(),
                     ));
                 };
-                clip.end = clip.end.min(source.end);
+                clip.recording_clip = index as u32;
+                clip.end = clip.end.min(timeline_segments[index].end);
                 if clip.start >= clip.end {
                     return Err(RecoveryError::Validation(
                         "Saved audio clip is outside the recording".into(),
                     ));
                 }
             }
+            config.clips.retain_mut(|clip| {
+                let Some(index) = recovered_index(clip.index) else {
+                    return false;
+                };
+                clip.index = index as u32;
+                true
+            });
         } else {
             config.timeline = Some(TimelineConfiguration {
                 segments: timeline_segments,
@@ -4174,6 +4178,18 @@ struct RecoveryLock {
 }
 
 impl RecoveryLock {
+    fn acquire_for_open(project: &Path) -> Result<Self, RecoveryError> {
+        let root = recovery_root(project)?;
+        if completed_without_pending_recovery(&root)? {
+            // Stop can save Complete before it finishes writing the edit. Keep both locks.
+            let lock = Self::lock(&root)?;
+            if completed_without_pending_recovery(&root)? {
+                return Ok(lock);
+            }
+        }
+        Self::acquire(project)
+    }
+
     fn acquire(project: &Path) -> Result<Self, RecoveryError> {
         Self::acquire_with(project, reconcile_recovery_publication)
     }
@@ -4196,6 +4212,15 @@ impl RecoveryLock {
         reconcile: impl FnOnce(&Path) -> Result<(), RecoveryError>,
     ) -> Result<Self, RecoveryError> {
         validate_recovery_paths(project)?;
+        let lock = Self::lock(project)?;
+        if let Err(error) = reconcile(project) {
+            warn!(path = %project.display(), %error, "Interrupted recovery publication requires attention; all files retained");
+            return Err(error);
+        }
+        Ok(lock)
+    }
+
+    fn lock(project: &Path) -> Result<Self, RecoveryError> {
         let recording = recording_lock::probe(project)?;
         let path = project.join(".recovery.lock");
         let mut options = std::fs::OpenOptions::new();
@@ -4238,17 +4263,12 @@ impl RecoveryLock {
                 return Err(std::io::Error::last_os_error().into());
             }
         }
-        let lock = Self {
+        Ok(Self {
             _file: file,
             #[cfg(unix)]
             owner_pid: unsafe { libc::getpid() },
             _recording: recording,
-        };
-        if let Err(error) = reconcile(project) {
-            warn!(path = %project.display(), %error, "Interrupted recovery publication requires attention; all files retained");
-            return Err(error);
-        }
-        Ok(lock)
+        })
     }
 }
 
@@ -4324,19 +4344,17 @@ fn completed_without_pending_recovery(project: &Path) -> Result<bool, RecoveryEr
     let Ok(meta) = RecordingMeta::load_for_project(project) else {
         return Ok(false);
     };
-    if !meta
-        .studio_meta()
-        .is_some_and(|studio| matches!(studio.status(), StudioRecordingStatus::Complete))
-        && !matches!(
-            meta.inner,
-            RecordingMetaInner::Instant(cap_project::InstantRecordingMeta::Complete { .. })
-        )
-    {
-        return Ok(false);
-    }
     if !matches!(project.join(RECOVERY_PUBLICATION).symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
     {
         return Ok(false);
+    }
+    match &meta.inner {
+        RecordingMetaInner::Instant(cap_project::InstantRecordingMeta::Complete { .. }) => {
+            return Ok(true);
+        }
+        RecordingMetaInner::Studio(studio)
+            if matches!(studio.status(), StudioRecordingStatus::Complete) => {}
+        _ => return Ok(false),
     }
     for entry in std::fs::read_dir(project)? {
         let entry = entry?;
@@ -9117,6 +9135,51 @@ mod sound_without_picture_tests {
             assert!(segment.mic.is_some());
             assert!(segment.system_audio.is_none());
         }
+    }
+
+    #[test]
+    fn a_saved_audio_clip_follows_its_source_past_an_empty_segment() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = directory.path();
+        sound_only_segment(project, 0, None);
+        let segment = sound_only_segment(project, 1, None);
+        finished_ogg(&segment.join("audio-input.ogg"), 3.0);
+        write_recording_meta(project, 2);
+        let mut meta = RecordingMeta::load_for_project(project).unwrap();
+        let RecordingMetaInner::Studio(studio) = &mut meta.inner else {
+            panic!()
+        };
+        let StudioRecordingMeta::MultipleSegments { inner } = studio.as_mut() else {
+            panic!()
+        };
+        inner.audio_only = true;
+        inner.status = Some(StudioRecordingStatus::Failed {
+            error: "capture".into(),
+        });
+        meta.save_for_project().unwrap();
+        let mut config = ProjectConfiguration::for_new_project();
+        config.timeline = Some(
+            serde_json::from_value(serde_json::json!({
+                "segments": [{"recordingSegment": 1, "start": 1.0, "end": 2.0, "timescale": 1.0}],
+                "zoomSegments": []
+            }))
+            .unwrap(),
+        );
+        config.clips = serde_json::from_value(serde_json::json!([
+            {"index": 0}, {"index": 1, "offsets": {"mic": 0.25}}
+        ]))
+        .unwrap();
+        config.write(project).unwrap();
+        let inspected = RecoveryManager::inspect_recording(project).unwrap();
+        RecoveryManager::salvage(&inspected).unwrap();
+        let saved = ProjectConfiguration::load(project).unwrap();
+        let clip = &saved.timeline.unwrap().segments[0];
+        assert_eq!((clip.recording_clip, clip.start, clip.end), (0, 1.0, 2.0));
+        assert_eq!(saved.clips.len(), 1);
+        assert_eq!(
+            (saved.clips[0].index, saved.clips[0].offsets.mic),
+            (0, 0.25)
+        );
     }
 
     #[test]
