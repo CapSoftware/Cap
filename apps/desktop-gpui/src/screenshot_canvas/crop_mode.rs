@@ -556,7 +556,7 @@ impl ScreenshotEditorWindow {
         };
         mode.ratio = ratio;
         mode.touched = true;
-        if let Some(value) = ratio.value(mode.composed_size) {
+        if let Some(value) = ratio.value(mode.oriented_size()) {
             mode.rect = model::fit_ratio(mode.rect, value);
         }
         cx.notify();
@@ -646,7 +646,7 @@ impl ScreenshotEditorWindow {
             match field {
                 SizeField::CropWidth | SizeField::CropHeight => {
                     let (mut w, mut h) = (mode.rect.width, mode.rect.height);
-                    let ratio = mode.ratio.value(mode.composed_size);
+                    let ratio = mode.ratio.value(mode.oriented_size());
                     if field == SizeField::CropWidth {
                         w = whole;
                         if let Some(ratio) = ratio {
@@ -756,7 +756,7 @@ impl ScreenshotEditorWindow {
             ratio: if event.modifiers.shift && mode.ratio == CropRatio::Freeform {
                 Some(f64::from(drag.start_rect.width) / f64::from(drag.start_rect.height.max(1)))
             } else {
-                mode.ratio.value(mode.composed_size)
+                mode.ratio.value(image)
             },
             snap_to: snapping.then_some(image),
             snap_distance: SNAP_SCREEN_DISTANCE / scale,
@@ -1561,5 +1561,90 @@ mod tests {
         let reference = Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(990.), px(399.)));
         let fitted = fit_view(reference, (600, 300), IRect::of_size((600, 300)));
         assert!((fitted.scale - 0.87).abs() < 0.005, "{fitted:?}");
+    }
+
+    struct CropShell(gpui::Entity<ScreenshotEditorWindow>);
+
+    impl gpui::Render for CropShell {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn original_crop_ratio_uses_oriented_size_after_rotation(cx: &mut gpui::TestAppContext) {
+        let project = tempfile::tempdir().unwrap();
+        let bundle = project.path().to_path_buf();
+        let (shell, cx) = cx.add_window_view(move |window, cx| {
+            CropShell(cx.new(|cx| ScreenshotEditorWindow::new(bundle.clone(), window, cx)))
+        });
+        let editor = shell.read_with(cx, |shell, _| shell.0.clone());
+
+        editor.update_in(cx, |editor, window, cx| {
+            editor.canvas.info = Some(super::super::CanvasInfo {
+                edit: CanvasEdit::default(),
+                inset: 0,
+                original: (400, 200),
+                layer_sizes: Vec::new(),
+                transform: model::Affine::IDENTITY,
+            });
+            editor.enter_crop_mode(window, cx);
+            editor.rotate_crop(true, window, cx);
+            assert_eq!(editor.canvas.crop.as_ref().unwrap().oriented_size(), (200, 400));
+
+            editor.commit_crop_ratio(2, cx);
+            let rect = editor.canvas.crop.as_ref().unwrap().rect();
+            assert_eq!((rect.width, rect.height), (200, 400));
+
+            let width_input = editor
+                .canvas
+                .crop
+                .as_ref()
+                .unwrap()
+                .fields
+                .iter()
+                .find(|(field, _)| *field == SizeField::CropWidth)
+                .map(|(_, input)| input.clone())
+                .unwrap();
+            width_input.update(cx, |input, cx| input.set_text("100", cx));
+            editor.commit_size_field(SizeField::CropWidth, cx);
+            let rect = editor.canvas.crop.as_ref().unwrap().rect();
+            assert_eq!((rect.width, rect.height), (100, 200));
+
+            let mode = editor.canvas.crop.as_mut().unwrap();
+            mode.set_rect(IRect::new(0, 0, 200, 400));
+            mode.area.set(Some(Bounds::new(
+                gpui::point(px(0.), px(0.)),
+                gpui::size(px(1000.), px(800.)),
+            )));
+            editor.begin_crop_drag(
+                Some(Handle::new(false, false, true, true)),
+                &MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: gpui::point(px(600.), px(600.)),
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                },
+                cx,
+            );
+            editor.crop_drag_move(
+                &MouseMoveEvent {
+                    position: gpui::point(px(550.), px(500.)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::default(),
+                },
+                cx,
+            );
+            let rect = editor.canvas.crop.as_ref().unwrap().rect();
+            assert!(
+                rect.height > rect.width
+                    && (f64::from(rect.height) / f64::from(rect.width) - 2.).abs() < 0.05,
+                "{rect:?}"
+            );
+
+            editor.cancel_crop_mode(window, cx);
+        });
+        drop(project);
     }
 }
