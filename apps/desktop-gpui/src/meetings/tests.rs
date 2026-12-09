@@ -4560,14 +4560,15 @@ fn failed_auto_notes_prepare_does_not_block_later_cancel_notes(cx: &mut gpui::Te
         m.auto_notes_for("doc-missing".into(), cx);
         assert!(
             !m.auto_notes.contains_key("doc-missing"),
-            "failed prepare_notes in auto_notes_for must not leave a zombie auto_notes entry"
+            "a missing document must not queue automatic notes"
         );
+        assert!(m.notes_state("doc-missing").is_none());
+        m.write_notes_now("doc-missing", cx);
         assert!(
             m.notes_state("doc-missing")
                 .is_some_and(|s| !s.running && s.error.is_some()),
             "failed prepare_notes records an error without running"
         );
-        m.write_notes_now("doc-missing", cx);
         assert!(
             !m.auto_notes.contains_key("doc-missing"),
             "failed prepare_notes in write_notes_now must not leave a zombie auto_notes entry"
