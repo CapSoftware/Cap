@@ -646,7 +646,20 @@ pub fn copy_image_to_clipboard(
     path: std::path::PathBuf,
     cx: &gpui::App,
 ) -> gpui::Task<Result<(), String>> {
-    copy_image_to_clipboard_while(path, cx, || true)
+    let copy = crate::screenshot_output::clipboard::begin_copy();
+    copy_claimed_image_to_clipboard(path, copy, cx)
+}
+
+pub fn copy_claimed_image_to_clipboard(
+    path: std::path::PathBuf,
+    copy: u64,
+    cx: &gpui::App,
+) -> gpui::Task<Result<(), String>> {
+    let current = move || crate::screenshot_output::clipboard::is_latest(copy);
+    if !current() {
+        return gpui::Task::ready(Ok(()));
+    }
+    copy_image_to_clipboard_while(path, cx, current)
 }
 
 /// [`copy_image_to_clipboard`] whose write also goes only if `current`,

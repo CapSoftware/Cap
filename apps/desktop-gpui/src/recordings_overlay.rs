@@ -945,9 +945,17 @@ impl Overlay {
         };
         let path = entry.path.clone();
         let cancel = entry.cancel.clone();
+        let screenshot = match kind {
+            MediaKind::Recording => None,
+            MediaKind::Screenshot => Some(match crate::screenshot_editor::resolve_bundle(&path) {
+                Some(bundle) => crate::screenshot_output::copy_bundle(bundle, cx),
+                None => platform::copy_image_to_clipboard(path.clone(), cx),
+            }),
+        };
         let task = cx.spawn(async move |this, cx| {
-            let result = match kind {
-                MediaKind::Recording => {
+            let result = match screenshot {
+                Some(copied) => copied.await,
+                None => {
                     match render_for_project(&this, id, ActionKind::Copy, &path, None, &cancel, cx)
                         .await
                     {
@@ -958,14 +966,6 @@ impl Overlay {
                         }
                         Err(error) => Err(error),
                     }
-                }
-                MediaKind::Screenshot => {
-                    let bundle = crate::screenshot_editor::resolve_bundle(&path);
-                    let copied = cx.update(|cx| match bundle {
-                        Some(bundle) => crate::screenshot_output::copy_bundle(bundle, cx),
-                        None => platform::copy_image_to_clipboard(path, cx),
-                    });
-                    copied.await
                 }
             };
             finish(&this, id, ActionKind::Copy, result.map(|_| ()), &cancel, cx);

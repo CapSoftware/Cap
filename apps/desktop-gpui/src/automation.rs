@@ -17,7 +17,7 @@ const EDITOR_LOAD_WAIT: Duration = Duration::from_secs(60);
 pub(crate) const EDITOR_LOADING: &str = "The editor is still opening this recording";
 
 enum UiRequest {
-    CopyImage(PathBuf),
+    CopyImage(PathBuf, u64),
     CopyText(String),
     CopyRecognized(crate::text_capture::Clip),
     OpenUrl(String),
@@ -74,9 +74,9 @@ pub fn init(cx: &mut App) {
 
 fn handle_ui_request(request: UiRequest, cx: &mut App) -> UiOutcome {
     match request {
-        UiRequest::CopyImage(path) => {
-            UiOutcome::Pending(crate::platform::copy_image_to_clipboard(path, cx))
-        }
+        UiRequest::CopyImage(path, copy) => UiOutcome::Pending(
+            crate::platform::copy_claimed_image_to_clipboard(path, copy, cx),
+        ),
         UiRequest::CopyText(text) => {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             UiOutcome::Done(Ok(()))
@@ -877,7 +877,9 @@ impl AutomationHost for GpuiAutomationHost {
         ctx: &TriggerContext,
         source: &ClipboardSource,
     ) -> Result<(), String> {
-        ui(UiRequest::CopyImage(clipboard_image(ctx, *source)?)).await
+        let path = clipboard_image(ctx, *source)?;
+        let copy = crate::screenshot_output::clipboard::begin_copy();
+        ui(UiRequest::CopyImage(path, copy)).await
     }
 
     async fn save_to_location(
