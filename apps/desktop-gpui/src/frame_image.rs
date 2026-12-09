@@ -166,7 +166,7 @@ pub fn is_latest_copy(copy: u64) -> bool {
     screenshot_output::clipboard::is_latest(copy)
 }
 
-pub fn copy(image: RgbaImage, copy: u64, cx: &mut App) -> Task<Result<(), String>> {
+pub fn copy(image: RgbaImage, copy: u64, cx: &mut App) -> Task<Result<bool, String>> {
     cx.spawn(async move |cx| {
         let png = cx
             .background_executor()
@@ -178,7 +178,7 @@ pub fn copy(image: RgbaImage, copy: u64, cx: &mut App) -> Task<Result<(), String
             .spawn(async move { crate::platform::prepare_clipboard_image(png) })
             .await?;
         if !screenshot_output::clipboard::is_latest(copy) {
-            return Ok(());
+            return Ok(false);
         }
         cx.update(|cx| {
             #[cfg(target_os = "macos")]
@@ -191,6 +191,7 @@ pub fn copy(image: RgbaImage, copy: u64, cx: &mut App) -> Task<Result<(), String
                 crate::platform::write_clipboard_image(png, cx)
             }
         })
+        .map(|()| true)
     })
 }
 

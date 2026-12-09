@@ -2467,6 +2467,8 @@ impl ScreenshotEditorWindow {
         let Some(export_tx) = self.export_tx.clone() else {
             return;
         };
+        let copy = (destination == ExportDestination::Clipboard)
+            .then(crate::screenshot_output::clipboard::begin_copy);
         self.exporting = true;
         self.export_status = ExportStatus::Rendering;
         cx.notify();
@@ -2508,7 +2510,7 @@ impl ScreenshotEditorWindow {
                 destination,
                 ExportDestination::Clipboard | ExportDestination::File
             ) {
-                let for_clipboard = destination == ExportDestination::Clipboard;
+                let for_clipboard = copy.is_some();
                 let copy_config = config.clone();
                 let image = match composited {
                     Ok(out) => {
@@ -2529,11 +2531,11 @@ impl ScreenshotEditorWindow {
                 let done = match image {
                     Ok(image) => {
                         let bundle = Some(bundle);
-                        if for_clipboard {
+                        if let Some(copy) = copy {
                             match this.update_in(cx, |_, _, cx| {
-                                crate::screenshot_output::copy_image(image, bundle, cx)
+                                crate::screenshot_output::copy_image(image, bundle, copy, cx)
                             }) {
-                                Ok(task) => task.await.map(|()| true),
+                                Ok(task) => task.await,
                                 Err(_) => return,
                             }
                         } else {
