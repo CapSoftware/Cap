@@ -1942,6 +1942,60 @@ fn each_resume_of_a_meeting_without_kept_audio_gets_its_own_files() {
     assert_eq!(persist::resume_suffix(&MeetingDetails::default()), "-2");
 }
 
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_failed_pactl_start_leaves_detection_free_to_retry(cx: &mut gpui::TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+
+    const CHILD: &str = "CAP_TEST_PACTL_EXEC_FAILURE";
+    let dir = tempfile::tempdir().unwrap();
+    if std::env::var_os(CHILD).is_none() {
+        let pactl = dir.path().join("pactl");
+        std::fs::write(&pactl, "#!/no-such-interpreter\n").unwrap();
+        std::fs::set_permissions(&pactl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "meetings::tests::a_failed_pactl_start_leaves_detection_free_to_retry",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("PATH", dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    cx.executor().allow_parking();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    meetings.update(cx, |m, cx| {
+        m.start_watch(cx);
+        assert!(m.watch.is_some());
+    });
+    let started = Instant::now();
+    while meetings.read_with(cx, |m, _| m.watch.is_some())
+        && started.elapsed() < Duration::from_secs(5)
+    {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    meetings.read_with(cx, |m, _| {
+        assert!(m.watch.is_none(), "the failed watcher still blocks retry");
+        assert!(
+            m.watcher_error()
+                .is_some_and(|message| message.contains("pactl"))
+        );
+    });
+}
+
 /// Accepting a meeting prompt whose start fails reports why to the caller,
 /// so the notes window can say so, through the real planner path. A failure
 /// left by an earlier (automatic) start never counts for a later accept.

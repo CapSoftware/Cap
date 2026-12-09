@@ -1719,6 +1719,17 @@ impl Meetings {
                             return;
                         }
                     }
+                    #[cfg(target_os = "linux")]
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(error) =
+                            this.watch.as_ref().and_then(|w| w._watcher.startup_error())
+                        {
+                            tracing::warn!(%error, "meeting detection is unavailable");
+                            this.watch_error = Some(error.to_string());
+                            this.watch = None;
+                            cx.notify();
+                        }
+                    });
                 });
                 self.watch = Some(Watch {
                     _watcher: watcher,

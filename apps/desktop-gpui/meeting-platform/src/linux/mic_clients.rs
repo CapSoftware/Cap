@@ -3,7 +3,7 @@ use std::{
     io::{BufRead, BufReader},
     process::{Child, Command, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     thread::JoinHandle,
@@ -150,6 +150,7 @@ fn die_with_parent(command: &mut Command) {
 pub struct Watcher {
     child: Arc<Mutex<Option<Child>>>,
     stopped: Arc<AtomicBool>,
+    startup_error: Arc<OnceLock<WatchError>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -164,6 +165,12 @@ fn on_path(name: &str) -> bool {
     })
 }
 
+impl crate::MicWatcher {
+    pub fn startup_error(&self) -> Option<&WatchError> {
+        self._inner.startup_error.get()
+    }
+}
+
 impl Watcher {
     pub fn spawn(updates: flume::Sender<MicSnapshot>) -> Result<Self, WatchError> {
         // The child is started on the watcher's own thread: its fork copies the page tables,
@@ -176,11 +183,13 @@ impl Watcher {
         }
         let child = Arc::new(Mutex::new(None));
         let stopped = Arc::new(AtomicBool::new(false));
+        let startup_error = Arc::new(OnceLock::new());
 
         let thread = std::thread::Builder::new()
             .name("cap-mic-activity".into())
             .spawn({
                 let (child, stopped) = (child.clone(), stopped.clone());
+                let startup_error = startup_error.clone();
                 move || {
                     let mut command = Command::new("pactl");
                     command
@@ -194,11 +203,15 @@ impl Watcher {
                     let mut subscription = match command.spawn() {
                         Ok(subscription) => subscription,
                         Err(error) => {
-                            tracing::warn!(%error, "meeting detection could not start pactl");
+                            let _ = startup_error.set(WatchError::Unsupported(format!(
+                                "pactl is not available: {error}"
+                            )));
                             return;
                         }
                     };
                     let Some(stdout) = subscription.stdout.take() else {
+                        let _ = startup_error
+                            .set(WatchError::Start("pactl produced no output stream".into()));
                         let _ = subscription.kill();
                         let _ = subscription.wait();
                         return;
@@ -246,6 +259,7 @@ impl Watcher {
         Ok(Self {
             child,
             stopped,
+            startup_error,
             thread: Some(thread),
         })
     }
