@@ -184,6 +184,7 @@ impl Pane {
         }
         let include = match op {
             ShareOp::Transcript(on) => on,
+            ShareOp::Stop => false,
             _ => self.share.include_transcript,
         };
         if !crate::store::auth_snapshot().signed_in() {
@@ -287,6 +288,9 @@ impl Pane {
             }
             (ShareOp::Auto, _) => {}
             (ShareOp::Stop, Ok(_)) => self.toast(tr::documents::share::stopped(), cx),
+            (ShareOp::Stop, Err(ShareError::NotSignedIn)) => {
+                self.share_signed_out(doc_id.clone(), ShareOp::Stop, false, !after_sign_in, cx);
+            }
             (ShareOp::Stop, Err(error)) => self.toast(share_error_text(error, false, true), cx),
             (
                 _,
@@ -352,7 +356,11 @@ impl Pane {
             .ok();
     }
 
-    fn stop_sharing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::meetings_ui::documents) fn stop_sharing(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(id) = self.doc_id() else {
             return;
         };
@@ -375,7 +383,11 @@ impl Pane {
             this.update(cx, |this, cx| {
                 this.share_asking = None;
                 if confirmed {
-                    this.request_share(doc, ShareOp::Stop, false, cx);
+                    if crate::store::auth_snapshot().signed_in() {
+                        this.request_share(doc, ShareOp::Stop, false, cx);
+                    } else {
+                        this.share_signed_out(doc, ShareOp::Stop, false, true, cx);
+                    }
                 }
                 cx.notify();
             })

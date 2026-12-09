@@ -3370,6 +3370,90 @@ fn a_share_refused_right_after_signing_in_does_not_sign_in_again(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn stop_sharing_without_a_working_sign_in_signs_in_and_then_stops(cx: &mut TestAppContext) {
+    use crate::meetings::share::{Call, ShareError, ShareOp, ShareState, Sharing};
+    use crate::sign_in::{SignIn, SignInEvent, SignInOrigin, SignInOutcome};
+    let account = tempfile::tempdir().unwrap();
+    crate::store::set_test_tauri_store_path(Some(account.path().join("store")));
+    let sign_in = || {
+        assert!(crate::store::set_auth(Some(serde_json::json!({
+            "user_id": "user",
+            "secret": { "api_key": "key" }
+        }))));
+    };
+    sign_in();
+    cx.update(SignIn::init);
+    let (f, cx) = fixture(cx);
+    let id = meeting_id(&f, cx);
+    f.store.update(cx, |s, cx| s.open(Some(id.clone()), cx));
+    cx.run_until_parked();
+    let script = cx.update(|_, cx| Sharing::script(cx));
+    let share = |link: &str, cx: &mut VisualTestContext| {
+        script.answer_now(Ok(Some(shared(link))));
+        f.pane.update(cx, |pane, cx| {
+            pane.request_share(id.clone(), ShareOp::Create, false, cx)
+        });
+        settle(cx);
+        assert!(f.pane.read_with(cx, |pane, _| pane.share_status().0));
+    };
+    let stop = |cx: &mut VisualTestContext| {
+        f.pane
+            .update_in(cx, |pane, window, cx| pane.stop_sharing(window, cx));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer(crate::i18n::tr::documents::share::stop());
+        settle(cx);
+    };
+    // Finish the sign-in by hand, then drop the browser attempt it opened so no
+    // sign-in session outlives this step.
+    let signed_in = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            SignIn::global(cx).update(cx, |sign_in, cx| {
+                cx.emit(SignInEvent::Finished {
+                    origin: SignInOrigin::Settings,
+                    outcome: SignInOutcome::SignedIn,
+                });
+                sign_in.cancel(cx);
+            })
+        });
+        settle(cx);
+    };
+    let asks = |cx: &mut VisualTestContext| f.pane.read_with(cx, |pane, _| pane.asks_to_sign_in());
+    let unpublished = || {
+        script
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, Call::Unpublish(doc) if *doc == id))
+            .count()
+    };
+
+    // The server no longer takes the key: Stop asks to sign in, then stops.
+    share("cap1", cx);
+    script.answer_now(Err(ShareError::NotSignedIn));
+    stop(cx);
+    assert!(asks(cx));
+    assert_eq!(unpublished(), 1);
+    script.answer_now(Ok(None));
+    signed_in(cx);
+    assert!(!asks(cx));
+    assert_eq!(unpublished(), 2);
+    assert!(ShareState::of(&f.library.load(&id).unwrap()).link.is_none());
+
+    // Signed out on this computer: Stop sends nothing until sign-in, then stops.
+    share("cap2", cx);
+    assert!(crate::store::set_auth(None));
+    stop(cx);
+    assert!(asks(cx));
+    assert_eq!(unpublished(), 2);
+    sign_in();
+    script.answer_now(Ok(None));
+    signed_in(cx);
+    assert!(!asks(cx));
+    assert_eq!(unpublished(), 3);
+    assert!(ShareState::of(&f.library.load(&id).unwrap()).link.is_none());
+    crate::store::set_test_tauri_store_path(None);
+}
+
+#[gpui::test]
 fn a_share_waiting_its_turn_is_not_sent_for_another_account(cx: &mut TestAppContext) {
     use crate::meetings::share::{Outcome, ShareError, ShareOp, Sharing, SharingEvent};
     let account = tempfile::tempdir().unwrap();
