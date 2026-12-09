@@ -1580,6 +1580,8 @@ impl RecordingSession {
             }
         };
         #[cfg(target_os = "linux")]
+        let stop_future = crate::linux_session_end::track_capture_stop(stop_future);
+        #[cfg(target_os = "linux")]
         {
             self.clean_control.invalidate();
             self.stop_requested = false;
