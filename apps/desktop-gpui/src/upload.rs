@@ -850,16 +850,25 @@ impl ReusableUploadTarget {
 #[derive(Default)]
 struct LiveSegmentTransport {
     manifest_target: Mutex<Option<ReusableUploadTarget>>,
+    manifest_ready: tokio::sync::Notify,
     monitor: Option<Arc<bandwidth::Monitor>>,
 }
 
 impl LiveSegmentTransport {
-    fn reusable_manifest_target(&self) -> Option<ReusableUploadTarget> {
-        self.manifest_target
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .take()
-            .filter(ReusableUploadTarget::is_fresh)
+    async fn reusable_manifest_target(&self) -> ReusableUploadTarget {
+        loop {
+            let ready = self.manifest_ready.notified();
+            if let Some(target) = self
+                .manifest_target
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take()
+                .filter(ReusableUploadTarget::is_fresh)
+            {
+                return target;
+            }
+            ready.await;
+        }
     }
 
     fn keep_manifest_target(&self, target: Option<ReusableUploadTarget>) {
@@ -924,6 +933,7 @@ impl SegmentTransport for LiveSegmentTransport {
                 },
                 signed_at,
             ));
+            self.manifest_ready.notify_waiters();
         }
         Ok(urls)
     }
@@ -1191,7 +1201,6 @@ async fn upload_segments(
         }
     }
 
-    drop(refill);
     drop(preparation_request);
     if cancel.load(Ordering::Acquire) {
         return Err("Instant recording upload cancelled".to_string());
@@ -1217,10 +1226,17 @@ async fn upload_segments(
         return Err("Uploaded segments do not match the complete local recording".into());
     }
     let final_manifest = manifest.encoded()?;
-    checked_segment_step(&cancel, || {
+    let publish = checked_segment_step(&cancel, || {
         transport.manifest(video_id, final_manifest, &cancel)
-    })
-    .await?;
+    });
+    if let Some(initial_batch) = refill.filter(|_| next_prefetch == 1) {
+        alongside(publish, async {
+            let _ = initial_batch.await;
+        })
+        .await?;
+    } else {
+        publish.await?;
+    }
     if expected.is_some() {
         return Ok(());
     }
@@ -1425,37 +1441,40 @@ async fn upload_segment_manifest(
     bytes: bytes::Bytes,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
-    if let Some(reusable) = transport.reusable_manifest_target() {
-        match upload_signed_bytes_inner(
-            reusable.target.clone(),
-            MANIFEST_SUBPATH,
-            bytes.clone(),
-            Some(cancel),
-        )
-        .await
-        {
-            Ok(()) => {
-                transport.keep_manifest_target(Some(reusable));
-                return Ok(());
-            }
-            Err(error) if is_google_drive_full(&error) => return Err(GOOGLE_DRIVE_FULL.into()),
-            Err(error @ AuthApiError::Status(..)) => {
-                check_segment_cancelled(cancel)?;
-                tracing::debug!(
-                    "Reused instant manifest URL was rejected; signing a new one: {error}"
-                );
-            }
-            Err(error) => {
-                return Err(format!(
-                    "Failed to upload instant recording manifest: {error}"
-                ));
+    let signed_at = tokio::time::Instant::now();
+    let individual = presign_put_target(video_id, MANIFEST_SUBPATH, Some(cancel));
+    tokio::pin!(individual);
+    let target = tokio::select! {
+        biased;
+        reusable = transport.reusable_manifest_target() => {
+            match upload_signed_bytes_inner(
+                reusable.target.clone(),
+                MANIFEST_SUBPATH,
+                bytes.clone(),
+                Some(cancel),
+            ).await {
+                Ok(()) => {
+                    transport.keep_manifest_target(Some(reusable));
+                    return Ok(());
+                }
+                Err(error) if is_google_drive_full(&error) => return Err(GOOGLE_DRIVE_FULL.into()),
+                Err(error @ AuthApiError::Status(..)) => {
+                    check_segment_cancelled(cancel)?;
+                    tracing::debug!(
+                        "Reused instant manifest URL was rejected; signing a new one: {error}"
+                    );
+                    individual.await
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "Failed to upload instant recording manifest: {error}"
+                    ));
+                }
             }
         }
+        signed = &mut individual => signed,
     }
-    let signed_at = tokio::time::Instant::now();
-    let target = presign_put_target(video_id, MANIFEST_SUBPATH, Some(cancel))
-        .await
-        .map_err(|error| format!("Failed to upload instant recording manifest: {error}"))?;
+    .map_err(|error| format!("Failed to upload instant recording manifest: {error}"))?;
     let reusable = ReusableUploadTarget::new(target.clone(), signed_at);
     upload_signed_bytes_inner(target, MANIFEST_SUBPATH, bytes, Some(cancel))
         .await

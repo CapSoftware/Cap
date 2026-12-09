@@ -2255,6 +2255,53 @@ fn instant_live_late_batch_supplies_pending_individual_signers() {
 }
 
 #[test]
+fn instant_live_late_batch_can_sign_the_final_manifest_after_individual_media() {
+    let scratch = Scratch::new("instant_late_manifest");
+    virtual_time(async {
+        let mock = MockCap::start(vec![
+            rule(
+                Route::Api("signed/batch"),
+                Fault::Delay(Duration::from_secs(18)),
+            ),
+            rule(
+                Route::Api("/api/upload/signed"),
+                Fault::Delay(Duration::from_secs(5)),
+            )
+            .times(3),
+        ])
+        .await;
+        scratch.sign_in(&mock.url);
+        let (video, _) = instant_tracks(&scratch.0, 1);
+        let (sender, events) = flume::unbounded();
+        for event in &video {
+            sender.send(event.clone()).unwrap();
+        }
+        drop(sender);
+        let started = tokio::time::Instant::now();
+        upload_segments(
+            &LiveSegmentTransport::default(),
+            INSTANT_VIDEO_ID,
+            events,
+            mock.cancel_flag(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(mock.lock().rules[1].fired, 3);
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{}",
+            mock.timeline()
+        );
+        assert_eq!(mock.count("PUT", "/segments/video/"), video.len());
+        assert_eq!(mock.count("PUT", "/segments/manifest.json"), 1);
+        assert_segments_stored(&mock, INSTANT_VIDEO_ID, &video, &[]);
+        assert_eq!(mock.confirmations().len(), 1);
+        mock.assert_clean();
+    });
+}
+
+#[test]
 fn instant_live_hung_batch_falls_back_to_individual_urls() {
     for (skip, pairs, seconds) in [(0, 3, 15), (1, 24, 52)] {
         let scratch = Scratch::new("instant_batch_timeout");
