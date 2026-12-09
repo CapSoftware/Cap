@@ -4968,7 +4968,7 @@ disabled = "关闭"
 always = "始终"
 hold_command = "按住 ⌘ 时"
 hold_windows = "按住 Win 时"
-hold_super = "按住 Super 时"
+hold_ctrl = "按住 Ctrl 时"
 
 [capture_overlay.timer]
 hint_title = "定时"

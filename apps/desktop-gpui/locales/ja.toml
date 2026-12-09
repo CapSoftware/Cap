@@ -4968,7 +4968,7 @@ disabled = "オフ"
 always = "常に"
 hold_command = "⌘を押している間"
 hold_windows = "Winを押している間"
-hold_super = "Superを押している間"
+hold_ctrl = "Ctrlを押している間"
 
 [capture_overlay.timer]
 hint_title = "タイマー"

@@ -4968,7 +4968,7 @@ disabled = "बंद"
 always = "हमेशा"
 hold_command = "⌘ दबाए रखने पर"
 hold_windows = "Win दबाए रखने पर"
-hold_super = "Super दबाए रखने पर"
+hold_ctrl = "Ctrl दबाए रखने पर"
 
 [capture_overlay.timer]
 hint_title = "टाइमर"

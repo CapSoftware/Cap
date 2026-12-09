@@ -4968,7 +4968,7 @@ disabled = "Aus"
 always = "Immer"
 hold_command = "Bei gedrückter ⌘-Taste"
 hold_windows = "Bei gedrückter Win-Taste"
-hold_super = "Bei gedrückter Super-Taste"
+hold_ctrl = "Bei gedrückter Strg-Taste"
 
 [capture_overlay.timer]
 hint_title = "Timer"
