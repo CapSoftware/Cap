@@ -836,3 +836,128 @@ fn a_held_read_closes_only_its_own_picker(cx: &mut gpui::TestAppContext) {
         "the newer picker stays up"
     );
 }
+
+fn sample_frozen_crop(
+    rect: crate::capture_overlay::PixelRect,
+) -> crate::capture_overlay::FrozenCrop {
+    let mut bytes = Vec::new();
+    for index in 0..6u8 {
+        bytes.extend_from_slice(&[index, 80, 160, 255]);
+    }
+    let frame = image::RgbaImage::from_raw(3, 2, bytes).unwrap();
+    let render = std::sync::Arc::new(gpui::RenderImage::new(smallvec::smallvec![
+        image::Frame::new(frame)
+    ]));
+    crate::capture_overlay::FrozenCrop {
+        image: render,
+        rect,
+    }
+}
+
+#[test]
+fn frozen_crop_is_used_without_settle_or_live_grab() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    assert!(!should_settle(true, true));
+    assert!(should_settle(true, false));
+    assert!(!should_settle(false, true));
+    assert!(!should_settle(false, false));
+
+    let crop = sample_frozen_crop(crate::capture_overlay::PixelRect {
+        x: 1,
+        y: 1,
+        width: 2,
+        height: 1,
+    });
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let live_called = Arc::new(AtomicBool::new(false));
+    let called = live_called.clone();
+    let frozen_img = rt
+        .block_on(grab_image(Some(crop), move || async move {
+            called.store(true, Ordering::SeqCst);
+            Ok(image::DynamicImage::new_rgb8(1, 1))
+        }))
+        .unwrap()
+        .into_rgb8();
+    assert!(!live_called.load(Ordering::SeqCst));
+    assert_eq!(frozen_img.dimensions(), (2, 1));
+    assert_eq!(frozen_img.get_pixel(0, 0).0, [160, 80, 4]);
+    assert_eq!(frozen_img.get_pixel(1, 0).0, [160, 80, 5]);
+
+    let live_called_none = Arc::new(AtomicBool::new(false));
+    let called_none = live_called_none.clone();
+    let live_img = rt
+        .block_on(grab_image(None, move || async move {
+            called_none.store(true, Ordering::SeqCst);
+            Ok(image::DynamicImage::new_rgb8(4, 3))
+        }))
+        .unwrap();
+    assert!(live_called_none.load(Ordering::SeqCst));
+    assert_eq!((live_img.width(), live_img.height()), (4, 3));
+}
+
+#[test]
+fn usable_frozen_drops_window_targets_and_keeps_area_and_display() {
+    use scap_targets::bounds::{LogicalBounds, LogicalPosition, LogicalSize};
+
+    let crop = sample_frozen_crop(crate::capture_overlay::PixelRect {
+        x: 0,
+        y: 0,
+        width: 3,
+        height: 2,
+    });
+
+    let window = ScreenCaptureTarget::Window {
+        id: "42".parse().unwrap(),
+    };
+    assert!(usable_frozen(&window, Some(crop.clone())).is_none());
+
+    let area = ScreenCaptureTarget::Area {
+        screen: "7".parse().unwrap(),
+        bounds: LogicalBounds::new(LogicalPosition::new(0., 0.), LogicalSize::new(640., 400.)),
+    };
+    assert!(usable_frozen(&area, Some(crop.clone())).is_some());
+
+    let display = ScreenCaptureTarget::Display {
+        id: "7".parse().unwrap(),
+    };
+    assert!(usable_frozen(&display, Some(crop)).is_some());
+    assert!(usable_frozen(&display, None).is_none());
+}
+
+#[test]
+fn grab_image_errors_on_out_of_bounds_frozen_crop_without_live_grab() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let out_of_bounds = sample_frozen_crop(crate::capture_overlay::PixelRect {
+        x: 2,
+        y: 0,
+        width: 2,
+        height: 1,
+    });
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let live_called = Arc::new(AtomicBool::new(false));
+    let called = live_called.clone();
+    let result = rt.block_on(grab_image(Some(out_of_bounds), move || async move {
+        called.store(true, Ordering::SeqCst);
+        Ok(image::DynamicImage::new_rgb8(1, 1))
+    }));
+    assert!(result.is_err());
+    assert!(!live_called.load(Ordering::SeqCst));
+}

@@ -372,7 +372,10 @@ impl OverlayWindow {
     }
 
     fn hud_mode_enabled(&self, mode: HudMode, cx: &App) -> bool {
-        !mode.uses_hook() || all_in_one::hook(mode, cx).is_some()
+        match mode {
+            HudMode::Text => all_in_one::text_hook(cx).is_some(),
+            _ => !mode.uses_hook() || all_in_one::hook(mode, cx).is_some(),
+        }
     }
 
     /// `modifiers` are the keys held with the click or key that picked:
@@ -398,7 +401,7 @@ impl OverlayWindow {
             }
             HudMode::Window => cx.defer(all_in_one::open_window_picker),
             HudMode::Scrolling if area.is_none() => return,
-            HudMode::Scrolling | HudMode::Timer | HudMode::Text => {
+            HudMode::Scrolling | HudMode::Timer => {
                 let Some(hook) = all_in_one::hook(mode, cx) else {
                     return;
                 };
@@ -412,6 +415,22 @@ impl OverlayWindow {
                 self.hud.edit = None;
                 all_in_one::stop_display_watch(cx);
                 cx.defer(move |cx: &mut App| hook(target, cx));
+            }
+            HudMode::Text => {
+                let Some(hook) = all_in_one::text_hook(cx) else {
+                    return;
+                };
+                if area.is_some() {
+                    self.hud_remember();
+                }
+                let target = area.unwrap_or_else(|| ScreenCaptureTarget::Display {
+                    id: self.display_id.clone(),
+                });
+                let frozen = self.frozen_crop(&target, cx);
+                self.hud.handed_off = true;
+                self.hud.edit = None;
+                all_in_one::stop_display_watch(cx);
+                cx.defer(move |cx: &mut App| hook(target, frozen, cx));
             }
             HudMode::Record => {
                 if area.is_some() {
