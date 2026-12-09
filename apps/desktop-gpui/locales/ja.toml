@@ -179,6 +179,7 @@ label = "システム通知"
 [settings.general.app.open_at_login]
 description = "ログイン時にCapをバックグラウンドで起動し、ショートカットをすぐに使えるようにします。"
 description_linux = "ログイン時にCapを開きます。"
+description_linux_tray = "ログイン時にCapをバックグラウンドで起動します。トレイのアイコンから開けます。"
 label = "ログイン時に開く"
 
 [settings.general.recording]

@@ -179,6 +179,7 @@ label = "Notifications système"
 [settings.general.app.open_at_login]
 description = "Lancer Cap en arrière-plan à l’ouverture de session pour que vos raccourcis marchent tout de suite."
 description_linux = "Ouvrir Cap à l’ouverture de session."
+description_linux_tray = "Lancer Cap en arrière-plan à l’ouverture de session. Ouvrez-le depuis son icône dans la zone de notification."
 label = "Ouvrir à la connexion"
 
 [settings.general.recording]
