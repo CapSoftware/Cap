@@ -109,12 +109,15 @@ pub(super) fn drag_step(
 /// one its surface lives on. None on X11 (one window crosses displays) and
 /// for a drop that lands off every display.
 pub(super) fn other_display(
+    dismissed: bool,
     place: Place,
     own: Option<&str>,
     frame: Rect,
     screens: &[native::Screen],
 ) -> Option<native::Screen> {
-    if !matches!(place, Place::Layer { .. }) {
+    // A dismissed indicator (the x) is on its way out: reopening it would
+    // drop the hiding that turns the setting off.
+    if dismissed || !matches!(place, Place::Layer { .. }) {
         return None;
     }
     let (x, y) = frame.center();
@@ -339,7 +342,9 @@ impl Indicator {
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.moves_itself() {
-            return false;
+            // The desktop moves it here, but a press a button took is still
+            // that button's, once: the ordinary path never clears the flag.
+            return std::mem::take(&mut self.button_pressed);
         }
         if std::mem::take(&mut self.button_pressed) || self.linux.hidden {
             return true;
@@ -398,9 +403,13 @@ impl Indicator {
         }
         let frame = self.linux.frame;
         let screens = native::screens(cx);
-        if let Some(other) =
-            other_display(self.linux.place, self.screen.as_deref(), frame, &screens)
-        {
+        if let Some(other) = other_display(
+            self.hiding.is_some(),
+            self.linux.place,
+            self.screen.as_deref(),
+            frame,
+            &screens,
+        ) {
             self.move_to_display(other, frame, cx);
             return true;
         }
@@ -727,22 +736,30 @@ mod tests {
         let over_a = Rect::new(300., 400., model::INDICATOR_WIDTH, model::INDICATOR_HEIGHT);
         let off = Rect::new(5000., 400., model::INDICATOR_WIDTH, model::INDICATOR_HEIGHT);
         assert_eq!(
-            other_display(layer, Some("A"), over_b, &screens).map(|s| s.id),
+            other_display(false, layer, Some("A"), over_b, &screens).map(|s| s.id),
             Some("B".into())
         );
         assert_eq!(
-            other_display(layer, Some("A"), over_a, &screens),
+            other_display(false, layer, Some("A"), over_a, &screens),
             None,
             "its own display"
         );
         assert_eq!(
-            other_display(layer, Some("A"), off, &screens),
+            other_display(false, layer, Some("A"), off, &screens),
             None,
             "off every display"
         );
-        assert_eq!(other_display(Place::X11, Some("A"), over_b, &screens), None);
         assert_eq!(
-            other_display(Place::Window, Some("A"), over_b, &screens),
+            other_display(false, Place::X11, Some("A"), over_b, &screens),
+            None
+        );
+        assert_eq!(
+            other_display(true, layer, Some("A"), over_b, &screens),
+            None,
+            "a dismissed indicator never reopens on another display"
+        );
+        assert_eq!(
+            other_display(false, Place::Window, Some("A"), over_b, &screens),
             None
         );
     }
