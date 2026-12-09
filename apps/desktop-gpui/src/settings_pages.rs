@@ -9,6 +9,8 @@
 //! two apps keep reading each other's state. Web calls run on the gpui_tokio
 //! runtime (reqwest needs tokio); persistence goes through [`crate::store`].
 
+mod feedback;
+
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -101,6 +103,7 @@ enum DiagnosticStatus {
 /// The finished report, kept whole so "Send to Cap" never re-collects it.
 #[derive(Debug, Clone)]
 struct DiagnosticPayload {
+    summary: Value,
     report_json: String,
     diagnostics_json: String,
 }
@@ -315,8 +318,8 @@ pub(crate) struct PagesState {
     feedback_input: Entity<ui::TextInputState>,
     feedback_draft: String,
     feedback: FeedbackStatus,
-    /// Best-effort local stand-in for `commands.getSystemDiagnostics`.
-    os_version: Option<Option<String>>,
+    feedback_session: u64,
+    monitor: feedback::Monitor,
     /// Filled in when the session answers, so a slow portal never holds
     /// the page back.
     #[cfg(target_os = "linux")]
@@ -440,7 +443,8 @@ impl PagesState {
             feedback_input,
             feedback_draft: String::new(),
             feedback: FeedbackStatus::Idle,
-            os_version: None,
+            feedback_session: 0,
+            monitor: feedback::Monitor::default(),
             #[cfg(target_os = "linux")]
             capture_supported: None,
             #[cfg(target_os = "linux")]
@@ -505,6 +509,10 @@ impl SettingsWindow {
     /// Per-page fetch/reset on navigation -- what each route's mount effects
     /// do. Called from [`SettingsWindow::page_shown`].
     pub(crate) fn pages_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::Feedback {
+            self.pages.monitor.stop();
+            self.pages.monitor.detach();
+        }
         match self.page {
             Page::Shortcuts => {
                 self.pages.hotkeys = store::hotkeys_raw();
@@ -522,11 +530,7 @@ impl SettingsWindow {
                 self.pages.meetings.sounds_for = None;
             }
             Page::Feedback => {
-                self.pages.feedback = FeedbackStatus::Idle;
-                self.pages.feedback_draft.clear();
-                let input = self.pages.feedback_input.clone();
-                input.update(cx, |input, cx| input.set_text("", cx));
-                self.feedback_load_os_version(window, cx);
+                self.feedback_open(window, cx);
                 #[cfg(target_os = "linux")]
                 self.feedback_load_capture_support(window, cx);
             }
@@ -568,7 +572,12 @@ impl SettingsWindow {
             ui::TextInputEvent::Changed => {
                 let value = input.read(cx).text().to_string();
                 match field {
-                    PageField::Feedback => self.pages.feedback_draft = value,
+                    PageField::Feedback => {
+                        if self.pages.feedback != FeedbackStatus::Pending {
+                            self.pages.feedback = FeedbackStatus::Idle;
+                        }
+                        self.pages.feedback_draft = value;
+                    }
                     PageField::LicenseKey => self.pages.license_draft = value,
                     PageField::S3(index) => self.pages.s3.drafts[index] = value,
                 }
@@ -3367,30 +3376,6 @@ const NO_SELFTEST_BINARY: &str =
     "The Cap command-line tool was not found next to this build, so the sync test could not run.";
 
 impl SettingsWindow {
-    /// The page's two one-shot probes: the OS string and whether there is a
-    /// `cap` sidecar to run the sync test with. Both stat the filesystem, so
-    /// neither runs on the UI thread and neither is repeated per frame.
-    fn feedback_load_os_version(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pages.os_version.is_some() {
-            return;
-        }
-        cx.spawn_in(window, async move |this, cx| {
-            let version = cx.background_executor().spawn(async { os_version() }).await;
-            let selftest = cx
-                .background_executor()
-                .spawn(async { diagnostics::resolve_selftest_binary() })
-                .await;
-            this.update_in(cx, |this, window, cx| {
-                this.pages.os_version = Some(version);
-                this.pages.selftest_binary = Some(selftest);
-                cx.notify();
-                window.refresh();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     #[cfg(target_os = "linux")]
     fn feedback_load_capture_support(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pages.capture_supported.is_some() || self.pages.capture_probing {
@@ -3430,7 +3415,9 @@ impl SettingsWindow {
             return;
         };
 
-        let feedback = self.pages.feedback_draft.clone();
+        let Some(feedback) = self.feedback_message() else {
+            return;
+        };
         let url = format!("{}/api/desktop/feedback", self.settings.server_url);
         let os = if cfg!(target_os = "macos") {
             "macos"
@@ -3439,6 +3426,7 @@ impl SettingsWindow {
         } else {
             "linux"
         };
+        let session = self.pages.feedback_session;
         self.pages.feedback = FeedbackStatus::Pending;
         let input = self.pages.feedback_input.clone();
         input.update(cx, |input, cx| input.set_disabled(true, cx));
@@ -3459,15 +3447,21 @@ impl SettingsWindow {
                         ("os", os.to_string()),
                         ("version", env!("CARGO_PKG_VERSION").to_string()),
                     ]),
-                    None,
+                    Some(Duration::from_secs(30)),
                 )
                 .await
             },
-            |this, result, _window, cx| {
+            move |this, result, _window, cx| {
+                if this.pages.feedback_session != session {
+                    return;
+                }
                 let input = this.pages.feedback_input.clone();
                 input.update(cx, |input, cx| input.set_disabled(false, cx));
                 this.pages.feedback = match result {
-                    Ok((200, _)) => FeedbackStatus::Success,
+                    Ok((200, body)) if body["success"] == true => {
+                        this.pages.monitor.detach();
+                        FeedbackStatus::Success
+                    }
                     Ok(_) => {
                         FeedbackStatus::Error(tr::settings::feedback::submit_failed().to_string())
                     }
@@ -3477,54 +3471,75 @@ impl SettingsWindow {
         );
     }
 
-    /// Run the A/V sync self-test, then collect the environment report around
-    /// it and write it next to the store.
-    ///
-    /// The self-test is a subprocess by necessity -- it builds its own event
-    /// loop and needs the process main thread, which gpui owns -- and the
-    /// environment probes block for tens of seconds, so the whole thing lives
-    /// on the background executor and reports back over a channel, the same
-    /// shape the editor's export progress uses.
-    fn diagnostic_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.pages.diagnostic, DiagnosticStatus::Running { .. }) {
-            return;
+    fn diagnostic_options(&self) -> diagnostics::SyncTestOptions {
+        diagnostics::SyncTestOptions {
+            mode: self.pages.diagnostic_mode,
+            microphone: self.pages.diagnostic_mic,
+            duration_secs: self.pages.diagnostic_duration_secs,
         }
+    }
 
-        // The test starts its own recording and flashes the screen, which
-        // would land in whatever the user is currently recording.
+    fn diagnostic_can_run(&mut self, cx: &mut Context<Self>) -> bool {
+        if matches!(self.pages.diagnostic, DiagnosticStatus::Running { .. }) {
+            return false;
+        }
         if crate::session::RecordingSession::recording_in_flight(cx) {
             self.pages.diagnostic = DiagnosticStatus::Error(
                 tr::settings::feedback::diagnostic::stop_recording_first().to_string(),
             );
             cx.notify();
+            return false;
+        }
+        true
+    }
+
+    fn diagnostic_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.diagnostic_can_run(cx) {
             return;
         }
-
-        // A stray click costs a couple of minutes of hijacked screen and loud
-        // beeps, so it is confirmed the way the Tauri app confirms it.
-        let message =
-            tr::settings::feedback::diagnostic::confirm_body(self.pages.diagnostic_duration_secs);
+        let options = self.diagnostic_options();
+        let session = self.pages.feedback_session;
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            tr::settings::feedback::diagnostic::confirm_title(),
+            Some(&tr::settings::feedback::diagnostic::confirm_body(
+                options.duration_secs,
+            )),
+            &[
+                gpui::PromptButton::ok(tr::settings::feedback::diagnostic::run()),
+                gpui::PromptButton::cancel(tr::common::cancel()),
+            ],
+            cx,
+        );
         cx.spawn_in(window, async move |this, cx| {
-            if !crate::platform::confirm_dialog(
-                tr::settings::feedback::diagnostic::confirm_title(),
-                &message,
-                tr::settings::feedback::diagnostic::run(),
-                tr::common::cancel(),
-                true,
-            ) {
+            if answer.await.ok() != Some(0) {
                 return;
             }
-            this.update_in(cx, |this, window, cx| this.diagnostic_start(window, cx))
-                .ok();
+            this.update_in(cx, |this, window, cx| {
+                if this.pages.feedback_session == session
+                    && this.page == Page::Feedback
+                    && this.diagnostic_options() == options
+                    && this.diagnostic_can_run(cx)
+                {
+                    this.diagnostic_start(options, window, cx);
+                }
+            })
+            .ok();
         })
         .detach();
     }
 
-    fn diagnostic_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn diagnostic_start(
+        &mut self,
+        options: diagnostics::SyncTestOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Process-global, not per-page: Settings builds a fresh state every
         // time it opens while the run is a detached task that outlives the
         // window, so `self.pages.diagnostic` alone cannot see the run started
         // by a previous Settings window.
+        let session = self.pages.feedback_session;
         let guard = match diagnostics::RunGuard::acquire() {
             Ok(guard) => guard,
             Err(error) => {
@@ -3534,15 +3549,11 @@ impl SettingsWindow {
             }
         };
 
-        let options = diagnostics::SyncTestOptions {
-            mode: self.pages.diagnostic_mode,
-            microphone: self.pages.diagnostic_mic,
-            duration_secs: self.pages.diagnostic_duration_secs,
-        };
         let cancel = Arc::new(AtomicBool::new(false));
         self.pages.diagnostic_cancel = Some(cancel.clone());
         self.pages.diagnostic_cancelling = false;
         self.pages.diagnostic_payload = None;
+        self.pages.monitor.test_changed();
         self.pages.diagnostic_upload = UploadStatus::Idle;
         self.pages.diagnostic = DiagnosticStatus::Running {
             stage: diagnostics::START_STAGE.to_string(),
@@ -3607,6 +3618,7 @@ impl SettingsWindow {
                         path,
                         sync_test_error,
                         DiagnosticPayload {
+                            summary: diagnostics::agent_report::summarize(&report),
                             report_json,
                             diagnostics_json,
                         },
@@ -3626,7 +3638,8 @@ impl SettingsWindow {
                     this.update_in(cx, |this, window, cx| {
                         // A stage still in flight when Cancel was pressed must
                         // not walk the label back off "Cancelling".
-                        if this.pages.diagnostic_cancelling
+                        if this.pages.feedback_session != session
+                            || this.pages.diagnostic_cancelling
                             || this.pages.diagnostic_cancel.is_none()
                         {
                             return;
@@ -3650,11 +3663,15 @@ impl SettingsWindow {
 
             let outcome = run.await;
             this.update_in(cx, |this, window, cx| {
+                if this.pages.feedback_session != session {
+                    return;
+                }
                 this.pages.diagnostic_cancel = None;
                 this.pages.diagnostic_cancelling = false;
                 this.pages.diagnostic = match outcome {
                     Ok((verdict, summary, report_path, sync_test_error, payload)) => {
                         this.pages.diagnostic_payload = Some(payload);
+                        this.pages.monitor.test_changed();
                         DiagnosticStatus::Done {
                             verdict,
                             summary,
@@ -3709,6 +3726,52 @@ impl SettingsWindow {
         if self.upload_status(target) == &UploadStatus::Pending {
             return;
         }
+        let session = self.pages.feedback_session;
+        let (title, notice, action) = match target {
+            UploadTarget::Diagnostic => (
+                tr::settings::feedback::confirm_report(),
+                tr::settings::feedback::full_report_notice(),
+                tr::settings::feedback::diagnostic::send(),
+            ),
+            UploadTarget::Logs => (
+                tr::settings::feedback::confirm_logs(),
+                tr::settings::feedback::debug_description(),
+                tr::settings::feedback::upload_logs(),
+            ),
+        };
+        let answer = window.prompt(
+            gpui::PromptLevel::Info,
+            title,
+            Some(notice),
+            &[
+                gpui::PromptButton::ok(action),
+                gpui::PromptButton::cancel(tr::common::cancel()),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await.ok() == Some(0) {
+                this.update_in(cx, |this, window, cx| {
+                    if this.pages.feedback_session == session {
+                        this.upload_confirmed(target, window, cx);
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn upload_confirmed(
+        &mut self,
+        target: UploadTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.upload_status(target) == &UploadStatus::Pending {
+            return;
+        }
+        let session = self.pages.feedback_session;
         let payload = match target {
             UploadTarget::Diagnostic => match self.pages.diagnostic_payload.clone() {
                 Some(payload) => Some(payload),
@@ -3754,6 +3817,9 @@ impl SettingsWindow {
                 .unwrap_or_else(|_| Err(tr::settings::feedback::upload_interrupted().to_string()));
 
             this.update_in(cx, |this, window, cx| {
+                if this.pages.feedback_session != session {
+                    return;
+                }
                 *this.upload_status_mut(target) = match result {
                     Ok(()) => UploadStatus::Success,
                     Err(error) => UploadStatus::Error(error),
@@ -3878,6 +3944,7 @@ impl SettingsWindow {
                         cx.notify();
                     },
                 )
+                .disabled(&theme, running)
                 .into_any_element(),
             ),
         ]);
@@ -3967,7 +4034,7 @@ impl SettingsWindow {
                     );
                 }
 
-                let mut buttons = div().flex().flex_row().gap(px(8.)).child(
+                let mut buttons = div().flex().flex_row().flex_wrap().gap(px(8.)).child(
                     ui::Button::settings(
                         &theme,
                         "diagnostic-send",
@@ -4051,13 +4118,8 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    /// PASS / WARN / FAIL / INCONCLUSIVE, in the same pill shape the System
-    /// Information block's capture-support chip uses.
     fn verdict_chip(&self, verdict: Option<&str>) -> gpui::AnyElement {
         let theme = self.theme;
-        // The same green/red pair the capture-support chip below uses, plus an
-        // amber for `warn`; `inconclusive` and "no sync test at all" are not
-        // failures, so they stay in the muted grey.
         let (label, fill, text): (&str, Hsla, Hsla) = match verdict {
             Some("pass") => (
                 tr::settings::feedback::diagnostic::verdict::pass(),
@@ -4104,244 +4166,6 @@ impl SettingsWindow {
             )
             .into_any_element()
     }
-
-    pub(crate) fn render_feedback(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let theme = self.theme;
-        let pending = self.pages.feedback == FeedbackStatus::Pending;
-        // `disabled={feedback().trim().length < 4}`.
-        let submit_disabled = pending || self.pages.feedback_draft.trim().chars().count() < 4;
-        self.pages.feedback_input.update(cx, |input, _| {
-            input.set_placeholder(tr::settings::feedback::placeholder())
-        });
-
-        // The `<textarea>`: `p-2 w-full h-32 text-[13px] rounded-md border
-        // bg-gray-2 border-gray-3`. The chrome lives on the container; the
-        // multi-line field inside is bare and scrolls.
-        let textarea = div()
-            .id("feedback-box")
-            .w_full()
-            .h(px(128.))
-            .p(px(8.))
-            .rounded(px(6.))
-            .bg(theme.settings_card_bg())
-            .border_1()
-            .border_color(theme.settings_border())
-            .overflow_y_scroll()
-            .child(
-                ui::TextInput::bare(&theme, "feedback-input", &self.pages.feedback_input)
-                    .text_size(px(13.))
-                    .text_color(theme.settings_text())
-                    .placeholder_color(theme.settings_muted()),
-            );
-
-        let mut form = div().flex().flex_col().gap(px(8.)).child(textarea);
-        if let FeedbackStatus::Error(error) = &self.pages.feedback {
-            form = form.child(
-                div()
-                    .text_size(px(13.))
-                    .text_color(Hsla::from(theme.red_9))
-                    .child(error.clone()),
-            );
-        }
-        if self.pages.feedback == FeedbackStatus::Success {
-            form = form.child(
-                div()
-                    .text_size(px(13.))
-                    .child(tr::settings::feedback::thanks()),
-            );
-        }
-        form = form.child(
-            div().flex().flex_row().justify_end().child(
-                ui::Button::settings(
-                    &theme,
-                    "feedback-submit",
-                    ui::ButtonVariant::Dark,
-                    ui::ButtonSize::Md,
-                )
-                .label(if pending {
-                    tr::settings::feedback::submitting()
-                } else {
-                    tr::settings::feedback::submit()
-                })
-                .disabled_settings(&theme, submit_disabled)
-                .on_click(cx.listener(|this, _, window, cx| this.feedback_submit(window, cx))),
-            ),
-        );
-
-        let discord = div().flex().flex_row().child(
-            ui::Button::settings(
-                &theme,
-                "feedback-discord",
-                ui::ButtonVariant::Gray,
-                ui::ButtonSize::Md,
-            )
-            .label(tr::settings::feedback::join_discord())
-            .on_click(|_, _, cx| cx.open_url("https://cap.link/discord")),
-        );
-
-        // `commands.uploadLogs()`. The gpui app writes a rolling log file of
-        // its own (`main.rs`), so this posts the same multipart form the Tauri
-        // app posts -- minus the diagnostic report, which the section above
-        // owns.
-        let logs_pending = self.pages.logs_upload == UploadStatus::Pending;
-        let upload_logs = div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(
-                div().flex().flex_row().child(
-                    ui::Button::settings(
-                        &theme,
-                        "feedback-upload-logs",
-                        ui::ButtonVariant::Gray,
-                        ui::ButtonSize::Md,
-                    )
-                    .label(if logs_pending {
-                        tr::settings::feedback::uploading()
-                    } else {
-                        tr::settings::feedback::upload_logs()
-                    })
-                    .disabled_settings(&theme, logs_pending)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.upload_to_cap(UploadTarget::Logs, window, cx)
-                    })),
-                ),
-            )
-            .children(self.upload_note(UploadTarget::Logs));
-
-        let system_info: gpui::AnyElement = match &self.pages.os_version {
-            None => div()
-                .text_size(px(12.))
-                .line_height(px(18.))
-                .text_color(theme.settings_muted())
-                .child(tr::settings::feedback::system_loading())
-                .into_any_element(),
-            Some(version) => {
-                let info_block = |label: &'static str, value: String| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.settings_muted())
-                                .child(label),
-                        )
-                        .child(
-                            div()
-                                .px(px(8.))
-                                .py(px(6.))
-                                .rounded(px(4.))
-                                .bg(theme.settings_card_bg())
-                                .font_family(MONO_FONT)
-                                .text_size(px(12.))
-                                .text_color(theme.settings_muted())
-                                .child(value),
-                        )
-                };
-                // ScreenCaptureKit / Windows Graphics Capture are both a given
-                // on the OS versions this app runs on.
-                #[cfg(not(target_os = "linux"))]
-                let capture_supported = Some(cfg!(any(target_os = "macos", target_os = "windows")));
-                #[cfg(target_os = "linux")]
-                let capture_supported = self.pages.capture_supported;
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.))
-                    .children(version.clone().map(|version| {
-                        info_block(tr::settings::feedback::operating_system(), version)
-                    }))
-                    .when_some(capture_supported, |this, capture_supported| {
-                        this.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.))
-                                .child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.settings_muted())
-                                        .child(tr::settings::feedback::capture_support()),
-                                )
-                                .child(
-                                    div().flex().flex_row().child(
-                                        div()
-                                            .px(px(8.))
-                                            .py(px(4.))
-                                            .rounded(px(4.))
-                                            .text_size(px(12.))
-                                            .bg(Theme::with_alpha(
-                                                if capture_supported {
-                                                    gpui::rgb(0x22c55e)
-                                                } else {
-                                                    theme.red_9
-                                                },
-                                                0.2,
-                                            ))
-                                            .text_color(Hsla::from(if capture_supported {
-                                                gpui::rgb(0x4ade80)
-                                            } else {
-                                                theme.red_9
-                                            }))
-                                            .child(if capture_supported {
-                                                tr::settings::feedback::capture_supported()
-                                            } else {
-                                                tr::settings::feedback::capture_unsupported()
-                                            }),
-                                    ),
-                                ),
-                        )
-                    })
-                    .child(info_block(
-                        tr::settings::feedback::app_version(),
-                        format!("v{}", env!("CARGO_PKG_VERSION")),
-                    ))
-                    .into_any_element()
-            }
-        };
-
-        vec![
-            self.section(
-                tr::settings::feedback::title(),
-                Some(tr::settings::feedback::description()),
-                None,
-                vec![form.into_any_element()],
-            )
-            .into_any_element(),
-            self.section(
-                tr::settings::feedback::community_title(),
-                Some(tr::settings::feedback::community_description()),
-                None,
-                vec![discord.into_any_element()],
-            )
-            .into_any_element(),
-            self.section(
-                tr::settings::feedback::diagnostic::title(),
-                Some(tr::settings::feedback::diagnostic::description()),
-                None,
-                vec![self.render_diagnostic(cx)],
-            )
-            .into_any_element(),
-            self.section(
-                tr::settings::feedback::debug_title(),
-                Some(tr::settings::feedback::debug_description()),
-                None,
-                vec![upload_logs.into_any_element()],
-            )
-            .into_any_element(),
-            self.section(
-                tr::settings::feedback::system_title(),
-                None,
-                None,
-                vec![system_info],
-            )
-            .into_any_element(),
-        ]
-    }
 }
 
 /// Linux capture depends on the session: X11 capture needs the X server, and
@@ -4374,39 +4198,6 @@ fn portal_can_share_a_screen(
     sources: Option<ashpd::enumflags2::BitFlags<ashpd::desktop::screencast::SourceType>>,
 ) -> bool {
     sources.is_some_and(|sources| sources.contains(ashpd::desktop::screencast::SourceType::Monitor))
-}
-
-/// Best-effort `SystemDiagnostics.{macos,linux}Version.displayName`.
-fn os_version() -> Option<String> {
-    #[cfg(target_os = "macos")]
-    {
-        let read = |arg: &str| {
-            std::process::Command::new("sw_vers")
-                .arg(arg)
-                .output()
-                .ok()
-                .filter(|output| output.status.success())
-                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-                .filter(|value| !value.is_empty())
-        };
-        let version = read("-productVersion")?;
-        Some(match read("-buildVersion") {
-            Some(build) => format!("macOS {version} ({build})"),
-            None => format!("macOS {version}"),
-        })
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::fs::read_to_string("/etc/os-release")
-            .ok()?
-            .lines()
-            .find_map(|line| line.strip_prefix("PRETTY_NAME=").map(str::to_string))
-            .map(|value| value.trim_matches('"').to_string())
-    }
-    #[cfg(target_os = "windows")]
-    {
-        None
-    }
 }
 
 // ---------------------------------------------------------------------------

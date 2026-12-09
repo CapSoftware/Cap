@@ -16,6 +16,10 @@
 //! recording permission), so every entry point here is written to be called
 //! from a background thread and never from the UI one.
 
+pub mod agent_report;
+pub mod frames;
+pub mod snapshot;
+
 use std::{
     io::{BufRead as _, BufReader},
     path::{Path, PathBuf},

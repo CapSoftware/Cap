@@ -141,6 +141,7 @@ flume = "0.11.0"
 lyon_tessellation = "1.0"
 anyhow = "1"
 chrono = "0.4"
+sysinfo = "0.35.2"
 # The JSON `store` file in the app-data directory (`src/store.rs`).
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
