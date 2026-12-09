@@ -151,6 +151,9 @@ impl StudioOutput {
         }
         let destination = self.destination;
         let error = |e| format!("Could not publish export to {}: {e}", destination.display());
+        let stage = self.stage;
+        #[cfg(windows)]
+        let mut stage = stage;
         let replace = self.existing.is_some();
         if let Some(existing) = self.existing {
             let current = Existing::open(&destination).map_err(error)?;
@@ -165,11 +168,13 @@ impl StudioOutput {
             }
             drop(current);
             #[cfg(unix)]
-            existing
-                .copy_permissions(self.stage.file())
+            existing.copy_permissions(stage.file()).map_err(error)?;
+            #[cfg(windows)]
+            stage
+                .expect_original(existing.identity.as_file())
                 .map_err(error)?;
         }
-        self.stage.publish(&destination, replace).map_err(error)?;
+        stage.publish(&destination, replace).map_err(error)?;
         Ok(destination)
     }
 }
