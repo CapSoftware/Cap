@@ -1,11 +1,17 @@
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index 7dd2d38..b597e4d 100644
+index 7dd2d38..5fc769f 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
-@@ -844,6 +844,14 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+@@ -844,6 +844,20 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
          anyhow::bail!("Retained window visibility is unsupported by this backend")
      }
      fn activate(&self);
++    /// Hands this window's activation on to the next other window of the
++    /// app that is activated within a moment, while this window still has
++    /// the person's input. Wayland compositors raise a window only with a
++    /// token requested from the surface the person used, which a window
++    /// raised from another one does not have. Does nothing elsewhere.
++    fn offer_activation(&self) {}
 +    /// Activates the window with a token the compositor issued to another
 +    /// client, such as the `XDG_ACTIVATION_TOKEN` a launcher gave a second
 +    /// instance of the app. Focus stealing prevention honours it where a
@@ -18,13 +24,19 @@ index 7dd2d38..b597e4d 100644
      fn request_attention(&self) {}
      fn is_active(&self) -> bool;
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 75c3539..c543c6b 100644
+index 6b7fa3f..ebbeb9c 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
-@@ -5810,6 +5810,12 @@ impl Window {
+@@ -5857,6 +5857,18 @@ impl Window {
          self.platform_window.activate();
      }
  
++    /// Hands this window's activation on to the next other window that is
++    /// activated. See [`PlatformWindow::offer_activation`].
++    pub fn offer_activation(&self) {
++        self.platform_window.offer_activation();
++    }
++
 +    /// Activates this window with a token the compositor issued to another
 +    /// client. See [`PlatformWindow::activate_with_token`].
 +    pub fn activate_window_with_token(&self, token: String) {
@@ -34,11 +46,308 @@ index 75c3539..c543c6b 100644
      /// Requests that the operating system draw attention to this window.
      pub fn request_attention(&self) {
          self.platform_window.request_attention();
+diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
+index c52fd34..6d4942c 100644
+--- a/crates/gpui_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_linux/src/linux/wayland/client.rs
+@@ -354,6 +354,7 @@ pub(crate) struct WaylandClientState {
+     primary_data_offer: Option<DataOffer<ZwpPrimarySelectionOfferV1>>,
+     cursor: Cursor,
+     pending_activation: Option<PendingActivation>,
++    activation_offer: Option<ActivationOffer<ObjectId>>,
+     startup_activation_token: Option<String>,
+     event_loop: Option<EventLoop<'static, WaylandClientStatePtr>>,
+     pub common: LinuxCommon,
+@@ -389,6 +390,95 @@ pub(crate) enum PendingActivation {
+     Window(ObjectId),
+ }
+ 
++/// How long an offered activation waits for another window to take it.
++const ACTIVATION_OFFER_LIFETIME: Duration = Duration::from_secs(1);
++
++/// User data of the token an [`ActivationOffer`] requests, so its `done`
++/// event never takes another request's `pending_activation`.
++pub(crate) struct ActivationOfferToken;
++
++/// An activation token requested from the surface the person used, for the
++/// next other window of the app that is activated.
++pub(crate) struct ActivationOffer<Id> {
++    source: Id,
++    request: Id,
++    made: Instant,
++    token: Option<String>,
++    target: Option<Id>,
++}
++
++impl<Id> ActivationOffer<Id> {
++    pub(crate) fn new(source: Id, request: Id, made: Instant) -> Self {
++        Self {
++            source,
++            request,
++            made,
++            token: None,
++            target: None,
++        }
++    }
++}
++
++/// What activating a window does with the offer.
++#[derive(Debug, PartialEq)]
++pub(crate) enum OfferClaim {
++    /// No fresh offer from another window: activate as before.
++    None,
++    /// The token is in: activate with it now.
++    Token(String),
++    /// The token is on its way: the window is activated when it arrives.
++    Pending,
++}
++
++/// `target` is being activated: takes the offer when another window made it
++/// within [`ACTIVATION_OFFER_LIFETIME`] and no window took it yet.
++pub(crate) fn claim_activation_offer<Id: PartialEq>(
++    offer: &mut Option<ActivationOffer<Id>>,
++    target: Id,
++    now: Instant,
++) -> OfferClaim {
++    let Some(current) = offer.as_mut() else {
++        return OfferClaim::None;
++    };
++    if current.target.is_some() || current.source == target {
++        return OfferClaim::None;
++    }
++    if now.saturating_duration_since(current.made) > ACTIVATION_OFFER_LIFETIME {
++        *offer = None;
++        return OfferClaim::None;
++    }
++    match current.token.take() {
++        Some(token) => {
++            *offer = None;
++            OfferClaim::Token(token)
++        }
++        None => {
++            current.target = Some(target);
++            OfferClaim::Pending
++        }
++    }
++}
++
++/// The offer's token arrived: the window waiting for it, if one is, with the
++/// token. Otherwise the offer keeps the token for the next claim.
++pub(crate) fn deliver_activation_offer<Id: PartialEq>(
++    offer: &mut Option<ActivationOffer<Id>>,
++    request: &Id,
++    token: String,
++) -> Option<(Id, String)> {
++    let current = offer.as_mut().filter(|offer| offer.request == *request)?;
++    match current.target.take() {
++        Some(target) => {
++            *offer = None;
++            Some((target, token))
++        }
++        None => {
++            current.token = Some(token);
++            None
++        }
++    }
++}
++
+ impl WaylandClientState {
+     fn consume_startup_activation_token(&mut self, surface: &wl_surface::WlSurface) {
+         let Some(startup_activation_token) = self.startup_activation_token.take() else {
+@@ -417,6 +507,27 @@ impl WaylandClientStatePtr {
+         self.0.upgrade().unwrap().borrow().serial_tracker.get(kind)
+     }
+ 
++    /// The serial of the person's latest press, of a button or a key.
++    pub fn latest_press_serial(&self) -> u32 {
++        let client = self.0.upgrade().unwrap();
++        let state = client.borrow();
++        state
++            .serial_tracker
++            .get(SerialKind::MousePress)
++            .max(state.serial_tracker.get(SerialKind::KeyPress))
++    }
++
++    pub fn set_activation_offer(&self, source: ObjectId, request: ObjectId) {
++        self.0.upgrade().unwrap().borrow_mut().activation_offer =
++            Some(ActivationOffer::new(source, request, Instant::now()));
++    }
++
++    pub fn claim_activation_offer(&self, target: ObjectId) -> OfferClaim {
++        let client = self.0.upgrade().unwrap();
++        let mut state = client.borrow_mut();
++        claim_activation_offer(&mut state.activation_offer, target, Instant::now())
++    }
++
+     pub fn set_pending_activation(&self, window: ObjectId) {
+         self.0.upgrade().unwrap().borrow_mut().pending_activation =
+             Some(PendingActivation::Window(window));
+@@ -843,6 +954,7 @@ impl WaylandClient {
+             primary_data_offer: None,
+             cursor,
+             pending_activation: None,
++            activation_offer: None,
+             startup_activation_token,
+             event_loop: Some(event_loop),
+             ime_enabled: None,
+@@ -1550,6 +1662,32 @@ impl Dispatch<xdg_wm_base::XdgWmBase, ()> for WaylandClientStatePtr {
+     }
+ }
+ 
++impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, ActivationOfferToken>
++    for WaylandClientStatePtr
++{
++    fn event(
++        this: &mut Self,
++        token: &xdg_activation_token_v1::XdgActivationTokenV1,
++        event: <xdg_activation_token_v1::XdgActivationTokenV1 as Proxy>::Event,
++        _: &ActivationOfferToken,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        if let xdg_activation_token_v1::Event::Done { token: value } = event {
++            let client = this.get_client();
++            let mut state = client.borrow_mut();
++            if let Some((target, value)) =
++                deliver_activation_offer(&mut state.activation_offer, &token.id(), value)
++                && let Some(window) = get_window(&mut state, &target)
++                && let Some(activation) = state.globals.activation.as_ref()
++            {
++                activation.activate(value, &window.surface());
++            }
++        }
++        token.destroy();
++    }
++}
++
+ impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, ()> for WaylandClientStatePtr {
+     fn event(
+         this: &mut Self,
+@@ -2868,3 +3006,68 @@ mod tests {
+         );
+     }
+ }
++
++#[cfg(test)]
++mod activation_offer_tests {
++    use std::time::{Duration, Instant};
++
++    use super::{ActivationOffer, OfferClaim, claim_activation_offer, deliver_activation_offer};
++
++    const MAIN: u32 = 1;
++    const NOTES: u32 = 2;
++    const REQUEST: u32 = 9;
++
++    #[test]
++    fn activation_offer_token_in_before_the_claim() {
++        let now = Instant::now();
++        let mut offer = Some(ActivationOffer::new(MAIN, REQUEST, now));
++        assert_eq!(deliver_activation_offer(&mut offer, &REQUEST, "t".into()), None);
++        assert_eq!(
++            claim_activation_offer(&mut offer, NOTES, now),
++            OfferClaim::Token("t".into())
++        );
++        assert!(offer.is_none());
++    }
++
++    #[test]
++    fn activation_offer_claimed_before_the_token_arrives() {
++        let now = Instant::now();
++        let mut offer = Some(ActivationOffer::new(MAIN, REQUEST, now));
++        assert_eq!(claim_activation_offer(&mut offer, NOTES, now), OfferClaim::Pending);
++        assert_eq!(
++            deliver_activation_offer(&mut offer, &REQUEST, "t".into()),
++            Some((NOTES, "t".into()))
++        );
++        assert!(offer.is_none());
++    }
++
++    #[test]
++    fn activation_offer_is_not_for_its_own_window_or_a_second_one() {
++        let now = Instant::now();
++        let mut offer = Some(ActivationOffer::new(MAIN, REQUEST, now));
++        assert_eq!(claim_activation_offer(&mut offer, MAIN, now), OfferClaim::None);
++        assert_eq!(claim_activation_offer(&mut offer, NOTES, now), OfferClaim::Pending);
++        assert_eq!(claim_activation_offer(&mut offer, 3, now), OfferClaim::None);
++    }
++
++    #[test]
++    fn activation_offer_expires_unclaimed() {
++        let now = Instant::now();
++        let mut offer = Some(ActivationOffer::new(MAIN, REQUEST, now));
++        let later = now + Duration::from_millis(1500);
++        assert_eq!(claim_activation_offer(&mut offer, NOTES, later), OfferClaim::None);
++        assert!(offer.is_none());
++    }
++
++    #[test]
++    fn activation_offer_ignores_another_requests_token() {
++        let now = Instant::now();
++        let mut offer = Some(ActivationOffer::new(MAIN, REQUEST, now));
++        assert_eq!(claim_activation_offer(&mut offer, NOTES, now), OfferClaim::Pending);
++        assert_eq!(deliver_activation_offer(&mut offer, &7, "other".into()), None);
++        assert_eq!(
++            deliver_activation_offer(&mut offer, &REQUEST, "t".into()),
++            Some((NOTES, "t".into()))
++        );
++    }
++}
 diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
-index 5d8e991..e98c640 100644
+index 10843b9..e27561b 100644
 --- a/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/crates/gpui_linux/src/linux/wayland/window.rs
-@@ -2134,6 +2134,16 @@ impl PlatformWindow for WaylandWindow {
+@@ -29,7 +29,11 @@ use wayland_protocols::{
+ use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
+ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
+ 
+-use crate::linux::wayland::{display::WaylandDisplay, serial::SerialKind};
++use crate::linux::wayland::{
++    client::{ActivationOfferToken, OfferClaim},
++    display::WaylandDisplay,
++    serial::SerialKind,
++};
+ use crate::linux::{Globals, Output, WaylandClientStatePtr, get_window};
+ use gpui::{
+     AnyWindowHandle, Bounds, Capslock, Decorations, DevicePixels, GpuSpecs, Modifiers, Pixels,
+@@ -2121,7 +2125,37 @@ impl PlatformWindow for WaylandWindow {
+         self.0.request_visibility(visible)
+     }
+ 
++    fn offer_activation(&self) {
++        let state = self.borrow();
++        let (Some(activation), Some(app_id)) = (&state.globals.activation, state.app_id.clone())
++        else {
++            return;
++        };
++        let token = activation.get_activation_token(&state.globals.qh, ActivationOfferToken);
++        token.set_app_id(app_id);
++        token.set_serial(state.client.latest_press_serial(), &state.globals.seat);
++        token.set_surface(&state.surface);
++        token.commit();
++        state.client.set_activation_offer(state.surface.id(), token.id());
++    }
++
+     fn activate(&self) {
++        // A window raised from another of this app's windows takes the token
++        // that window offered: compositors refuse a token requested by a
++        // surface without the person's input.
++        {
++            let state = self.borrow();
++            match state.client.claim_activation_offer(state.surface.id()) {
++                OfferClaim::Token(token) => {
++                    if let Some(activation) = &state.globals.activation {
++                        activation.activate(token, &state.surface);
++                    }
++                    return;
++                }
++                OfferClaim::Pending => return,
++                OfferClaim::None => {}
++            }
++        }
+         // Try to request an activation token. Even though the activation is likely going to be rejected,
+         // KWin and Mutter can use the app_id to visually indicate we're requesting attention.
+         let state = self.borrow();
+@@ -2138,6 +2172,16 @@ impl PlatformWindow for WaylandWindow {
          }
      }
  
