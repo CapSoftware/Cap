@@ -173,6 +173,7 @@ pub struct DocStore {
     pub selection: BTreeSet<String>,
     pub selection_anchor: Option<String>,
     pending_open: Option<String>,
+    pub(super) new_plain_note: Option<String>,
     refresh: Option<Task<()>>,
     refresh_again: bool,
     pub last_list_ms: Option<f64>,
@@ -214,6 +215,7 @@ impl DocStore {
             selection: BTreeSet::new(),
             selection_anchor: None,
             pending_open: None,
+            new_plain_note: None,
             refresh: None,
             refresh_again: false,
             last_list_ms: None,
@@ -501,8 +503,11 @@ impl DocStore {
             .await;
             match created {
                 Some(Ok(meta)) => {
-                    this.update(cx, |this, cx| this.insert_created(meta, cx))
-                        .ok();
+                    this.update(cx, |this, cx| {
+                        this.new_plain_note = (meta.kind == DocKind::Note).then(|| meta.id.clone());
+                        this.insert_created(meta, cx);
+                    })
+                    .ok();
                 }
                 Some(Err(error)) => tracing::warn!(%error, "could not create a note"),
                 None => {}

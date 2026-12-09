@@ -612,6 +612,85 @@ fn opening_a_note_loads_its_body(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn automatic_notes_require_an_untouched_note_after_a_list_refresh(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(cx);
+    let other = f.store.read_with(cx, |s, _| s.open.clone().unwrap());
+    f.store
+        .update(cx, |s, cx| s.create(DocKind::Note, None, cx));
+    cx.run_until_parked();
+    let id = f.store.read_with(cx, |s, _| s.open.clone().unwrap());
+    assert!(f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));
+
+    let mut changed = f.library.load(&other).unwrap();
+    changed.title = "Renamed".into();
+    f.library.save(&changed).unwrap();
+    f.store.update(cx, |s, cx| s.refresh(cx));
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+    f.store.read_with(cx, |s, _| {
+        assert_eq!(s.get(&other).unwrap().title, "Renamed");
+    });
+    assert!(f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));
+
+    for title in ["First draft", ""] {
+        f.store.update(cx, |s, cx| s.rename(&id, title, None, cx));
+        cx.run_until_parked();
+        assert!(!f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));
+    }
+    f.store
+        .update(cx, |s, cx| s.create(DocKind::Note, None, cx));
+    cx.run_until_parked();
+    assert!(f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));
+    f.store.update(cx, |s, cx| s.open(Some(other), cx));
+    cx.run_until_parked();
+    assert!(!f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));
+}
+
+#[gpui::test]
+fn automatic_notes_require_a_new_plain_note_with_no_queued_edits(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(cx);
+    assert!(!f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));
+    f.store
+        .update(cx, |s, cx| s.create(DocKind::Note, None, cx));
+    cx.run_until_parked();
+    assert!(f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));
+    f.pane.update_in(cx, |pane, _, cx| {
+        pane.notes
+            .update(cx, |e, cx| e.apply(|ed| ed.insert_text("Private"), cx));
+    });
+    cx.run_until_parked();
+    assert!(!f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));
+    super::writer::hold();
+    f.pane.update_in(cx, |pane, _, cx| pane.flush_saves(cx));
+    f.pane.update_in(cx, |pane, _, cx| {
+        pane.notes.update(cx, |e, cx| {
+            e.apply(
+                |ed| {
+                    ed.select_all();
+                    ed.delete_selection()
+                },
+                cx,
+            )
+        });
+    });
+    cx.run_until_parked();
+    f.pane.update_in(cx, |pane, _, cx| pane.flush_saves(cx));
+    let fresh = f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx));
+    super::writer::release();
+    assert!(!fresh);
+
+    f.store
+        .update(cx, |s, cx| s.create(DocKind::Note, None, cx));
+    cx.run_until_parked();
+    let id = f.store.read_with(cx, |s, _| s.open.clone().unwrap());
+    f.store.update(cx, |s, cx| s.duplicate(&id, cx));
+    cx.run_until_parked();
+    assert!(!f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));
+}
+
+#[gpui::test]
 fn edits_save_after_the_debounce_and_on_switch(cx: &mut TestAppContext) {
     let (f, cx) = fixture(cx);
     let first = f.store.read_with(cx, |s, _| s.open.clone().unwrap());
@@ -2067,6 +2146,61 @@ fn an_answer_that_stops_partway_does_not_blame_the_connection() {
         text,
         super::pane::notes_error_text(&NotesError::Offline("cut".into()))
     );
+}
+
+#[gpui::test]
+fn a_sign_in_request_does_not_follow_a_different_note(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(cx);
+    let meeting = f.store.read_with(cx, |s, _| {
+        s.snapshot
+            .docs
+            .iter()
+            .find(|d| d.kind == DocKind::Meeting)
+            .unwrap()
+            .id
+            .clone()
+    });
+    f.pane.update(cx, |p, _| p.write_after_sign_in = true);
+    f.store.update(cx, |s, cx| s.open(Some(meeting), cx));
+    cx.run_until_parked();
+    assert!(!f.pane.read_with(cx, |p, _| p.write_after_sign_in));
+}
+
+#[gpui::test]
+fn a_background_notes_failure_does_not_start_a_manual_retry(cx: &mut TestAppContext) {
+    use crate::meetings::{MeetingEvent, Meetings, NotesError, NotesStage};
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    let (f, cx) = fixture(cx);
+    let id = f.store.read_with(cx, |s, _| {
+        s.snapshot
+            .docs
+            .iter()
+            .find(|d| d.kind == DocKind::Meeting)
+            .unwrap()
+            .id
+            .clone()
+    });
+    f.store.update(cx, |s, cx| s.open(Some(id.clone()), cx));
+    after_queued_saves(cx);
+    for stage in [
+        NotesStage::Started,
+        NotesStage::Failed(NotesError::Interrupted("offline".into())),
+    ] {
+        meetings.update(cx, |_, cx| {
+            cx.emit(MeetingEvent::NotesProgress {
+                doc_id: id.clone(),
+                stage,
+            });
+        });
+        cx.run_until_parked();
+    }
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(4));
+    after_queued_saves(cx);
+    assert!(!notes_started(&id, cx));
 }
 
 #[gpui::test]
