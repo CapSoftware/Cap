@@ -68,20 +68,23 @@ const HEADER_TOOLTIP_OFFSET: f32 = 3.;
 const HEADER_TOOLTIP_SLIDE: f32 = 4.;
 /// The closest the bubble comes to a window edge.
 const HEADER_TOOLTIP_MARGIN: f32 = 6.;
-/// Help first, then the right-hand actions in order. Slots index the label
-/// tooltip's state.
-const HEADER_SLOTS: [(&str, &str); 4] = [
-    ("help", "icons/circle-help.svg"),
+/// Left group (Editor, Help), then the right-hand actions (Notes, Library,
+/// Settings) in visual left-to-right order. Slots index the label tooltip's
+/// state.
+const HEADER_SLOTS: [(&str, &str); 5] = [
     ("editor", "icons/header-editor.svg"),
+    ("help", "icons/circle-help.svg"),
+    ("notes", "icons/tile-notes.svg"),
     ("library", "icons/header-library.svg"),
     ("settings", "icons/settings.svg"),
 ];
 
 fn header_label(slot: usize) -> &'static str {
     match slot {
-        0 => tr::main::header::help(),
-        1 => tr::main::header::editor(),
-        2 => tr::main::header::library(),
+        0 => tr::main::header::editor(),
+        1 => tr::main::header::help(),
+        2 => tr::main::header::notes(),
+        3 => tr::main::header::library(),
         _ => tr::main::header::settings(),
     }
 }
@@ -646,6 +649,26 @@ pub enum TargetType {
     Area,
     CameraOnly,
     AudioOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoteStart {
+    OpenLive,
+    Record,
+}
+
+impl NoteStart {
+    fn for_click(has_active: bool) -> Self {
+        if has_active {
+            Self::OpenLive
+        } else {
+            Self::Record
+        }
+    }
+
+    fn for_key() -> Self {
+        Self::OpenLive
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1549,12 +1572,12 @@ pub struct MainWindow {
     focus: gpui::FocusHandle,
     header_label: ui::hover_label::HoverLabel,
     header_frame: Option<ui::hover_label::Frame>,
-    header_geometry: [ui::hover_label::Geometry; 4],
+    header_geometry: [ui::hover_label::Geometry; HEADER_SLOTS.len()],
     header_pointer: Option<usize>,
     header_reduce_motion: bool,
-    header_focus: [gpui::FocusHandle; 4],
+    header_focus: [gpui::FocusHandle; HEADER_SLOTS.len()],
     header_label_widths: std::collections::HashMap<&'static str, f32>,
-    header_button_bounds: [Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>; 4],
+    header_button_bounds: [Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>; HEADER_SLOTS.len()],
     window_width: f32,
     window_corner_radius: f32,
     pub(crate) mode_info_focused: Option<Mode>,
@@ -2010,7 +2033,7 @@ impl MainWindow {
             header_geometry: [ui::hover_label::Geometry {
                 center: 0.,
                 width: 0.,
-            }; 4],
+            }; HEADER_SLOTS.len()],
             header_pointer: None,
             header_reduce_motion: false,
             header_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -4988,9 +5011,9 @@ impl MainWindow {
             )
     }
 
-    /// The teleported header content: a help button, a drag spacer, then the
-    /// right-hand cluster. 20px hit targets (`size-5`) 4px apart (`gap-1`),
-    /// 8px from the window edges (`mx-2`).
+    /// The teleported header content: Editor and Help on the left, a drag
+    /// spacer, then Notes, Library and Settings on the right. 20px hit targets
+    /// (`size-5`) 4px apart (`gap-1`), 8px from the window edges (`mx-2`).
     fn render_header_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let library_open = matches!(self.panel, Some(Panel::Library(_)));
         let actions =
@@ -5002,6 +5025,9 @@ impl MainWindow {
                 .mx(px(8.))
                 .min_w_0()
                 .child(self.header_button(0, false, cx).on_click(cx.listener(
+                    |_, _, _, cx| cx.defer(crate::audio_project::open_blank_in_editor),
+                )))
+                .child(self.header_button(1, false, cx).on_click(cx.listener(
                     |_, _, _window, cx| {
                         cx.defer(app_windows::open_onboarding);
                     },
@@ -5027,11 +5053,11 @@ impl MainWindow {
                         .items_center()
                         .gap(px(HEADER_BUTTON_GAP))
                         .flex_shrink_0()
-                        .child(self.header_button(1, false, cx).on_click(cx.listener(
-                            |_, _, _, cx| cx.defer(crate::audio_project::open_blank_in_editor),
+                        .child(self.header_button(2, false, cx).on_click(cx.listener(
+                            |_, _, _, cx| Self::open_notes(cx),
                         )))
                         .child(
-                            self.header_button(2, library_open, cx)
+                            self.header_button(3, library_open, cx)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     if crate::library_window::enabled() {
                                         cx.defer(crate::library_window::open);
@@ -5041,7 +5067,7 @@ impl MainWindow {
                                     this.open_panel(Panel::Library(kind), window, cx);
                                 })),
                         )
-                        .child(self.header_button(3, false, cx).on_click(cx.listener(
+                        .child(self.header_button(4, false, cx).on_click(cx.listener(
                             |_, _, _window, cx| {
                                 cx.defer(|cx: &mut gpui::App| {
                                     app_windows::open_settings(
@@ -5301,8 +5327,11 @@ impl MainWindow {
         )
     }
 
-    fn measure_header_geometry(&mut self, window: &Window) -> [ui::hover_label::Geometry; 4] {
-        let widths: [f32; 4] =
+    fn measure_header_geometry(
+        &mut self,
+        window: &Window,
+    ) -> [ui::hover_label::Geometry; HEADER_SLOTS.len()] {
+        let widths: [f32; HEADER_SLOTS.len()] =
             std::array::from_fn(|slot| self.header_label_width(header_label(slot), window));
         std::array::from_fn(|slot| ui::hover_label::Geometry {
             center: self.header_button_bounds[slot]
@@ -9428,7 +9457,7 @@ impl MainWindow {
 
     fn render_notes_tile(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        let label = tr::main::target::notes();
+        let label = tr::main::target::start_note();
         div()
             .relative()
             .flex()
@@ -9440,7 +9469,7 @@ impl MainWindow {
             .child(
                 self.tile_body("notes-tile", "icons/tile-notes.svg", label, false, false)
                     .aria_label(label)
-                    .on_click(cx.listener(|_, _, _, cx| Self::open_notes(cx))),
+                    .on_click(cx.listener(|_, _, _, cx| Self::start_note(cx))),
             )
             .child(self.render_tile_number(SourceTile::Notes, false))
     }
@@ -9585,6 +9614,27 @@ impl MainWindow {
         cx.defer(|cx| crate::meetings_ui::documents::open(None, cx));
     }
 
+    /// Notes opens already listening, or opens the active/offered note without
+    /// replacing it. Does not overwrite the saved Notes start preference.
+    fn start_note(cx: &mut Context<Self>) {
+        cx.defer(Self::start_note_in_app);
+    }
+
+    fn start_note_in_app(cx: &mut gpui::App) {
+        let active = crate::meetings_ui::live::active(cx);
+        match NoteStart::for_click(active.is_some()) {
+            NoteStart::OpenLive => {
+                crate::meetings_ui::documents::open(active.map(|meeting| meeting.doc_id), cx);
+            }
+            NoteStart::Record => {
+                crate::meetings_ui::documents::start_listening(
+                    crate::meetings::StartSource::Manual,
+                    cx,
+                );
+            }
+        }
+    }
+
     fn activate_tile(&mut self, tile: SourceTile, cx: &mut Context<Self>) {
         if let Some(slot) = self.screenshot_tile_slot(tile, cx) {
             self.run_screenshot_tile(slot, cx);
@@ -9596,7 +9646,10 @@ impl MainWindow {
                     self.toggle_target(target, cx);
                 }
             }
-            None => Self::open_notes(cx),
+            None => match NoteStart::for_key() {
+                NoteStart::OpenLive => Self::open_notes(cx),
+                NoteStart::Record => Self::start_note(cx),
+            },
         }
     }
 
@@ -11070,12 +11123,45 @@ mod after_screenshot_tests {
     }
 
     #[test]
-    fn header_slots_place_library_beside_settings_without_teleprompter() {
+    fn header_slots_place_editor_far_left_and_notes_with_right_icons() {
         let ids = HEADER_SLOTS.map(|(id, _)| id);
-        assert_eq!(ids, ["help", "editor", "library", "settings"]);
-        assert_eq!(header_label(0), tr::main::header::help());
-        assert_eq!(header_label(1), tr::main::header::editor());
-        assert_eq!(header_label(2), tr::main::header::library());
-        assert_eq!(header_label(3), tr::main::header::settings());
+        assert_eq!(ids, ["editor", "help", "notes", "library", "settings"]);
+        assert_eq!(header_label(0), tr::main::header::editor());
+        assert_eq!(header_label(1), tr::main::header::help());
+        assert_eq!(header_label(2), tr::main::header::notes());
+        assert_eq!(header_label(3), tr::main::header::library());
+        assert_eq!(header_label(4), tr::main::header::settings());
+    }
+
+    #[test]
+    fn notes_tile_click_starts_a_note_and_key_six_opens_notes() {
+        assert_eq!(SourceTile::for_key("6"), Some(SourceTile::Notes));
+        assert_eq!(SourceTile::Notes.target(), None);
+        assert_eq!(NoteStart::for_click(false), NoteStart::Record);
+        assert_eq!(NoteStart::for_click(true), NoteStart::OpenLive);
+        assert_eq!(NoteStart::for_key(), NoteStart::OpenLive);
+    }
+
+    #[gpui::test]
+    fn start_note_tile_leaves_saved_notes_start_preference_unchanged(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use cap_meetings::settings::StartChoice;
+        let dir = tempfile::tempdir().unwrap();
+        let meetings = cx.update(|cx| {
+            let meetings = crate::meetings::Meetings::install_for_tests(
+                Default::default(),
+                dir.path().join("calendar"),
+                cx,
+            );
+            crate::meetings_ui::documents::remember_start(StartChoice::Blank, cx);
+            meetings
+        });
+        cx.update(MainWindow::start_note_in_app);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| meetings.read(cx).settings().notes.start),
+            StartChoice::Blank
+        );
     }
 }

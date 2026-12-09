@@ -160,7 +160,7 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (tr::main::target::audio_only(), "Audio only"),
         (tr::main::target::camera(), "Camera"),
         (tr::main::target::audio(), "Audio"),
-        (tr::main::target::notes(), "Notes"),
+        (tr::main::target::start_note(), "Start note"),
         (tr::main::target::choose_camera(), "Choose a camera"),
         (tr::main::target::choose_display(), "Choose a display"),
         (tr::main::target::choose_microphone(), "Choose a microphone"),
