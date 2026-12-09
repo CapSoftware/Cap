@@ -90,6 +90,9 @@ pub struct Request<'a, Id> {
     pub bottom_offset: f64,
     /// Space left between the controls and a recorded area.
     pub gap: f64,
+    /// How far the controls' window can grow downward (its settings panel).
+    /// Above an area that room is kept clear of the area too.
+    pub growth: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -180,16 +183,22 @@ fn outside_area<Id>(screen: Rect, area: Rect, request: &Request<'_, Id>) -> Opti
         .clamp(screen.x, (screen.right() - width).max(screen.x));
     let centre_y = (area.y + (area.height - height) / 2.)
         .clamp(screen.y, (screen.bottom() - height).max(screen.y));
+    let growth = request.growth.max(0.);
+    // The window grows downward: above the area that growth must stay clear
+    // of it too; below and beside it the growth moves away from the area.
     let candidates = [
-        (centre_x, area.bottom() + gap),
-        (centre_x, area.y - gap - height),
-        (area.right() + gap, centre_y),
-        (area.x - gap - width, centre_y),
+        (centre_x, area.bottom() + gap, 0.),
+        (centre_x, area.y - gap - height - growth, growth),
+        (area.right() + gap, centre_y, 0.),
+        (area.x - gap - width, centre_y, 0.),
     ];
-    candidates.into_iter().find(|&(x, y)| {
-        let bar = Rect::new(x, y, width, height);
-        screen.contains(&bar) && !bar.overlaps(&area)
-    })
+    candidates
+        .into_iter()
+        .find(|&(x, y, reserved)| {
+            let bar = Rect::new(x, y, width, height + reserved);
+            screen.contains(&bar) && !bar.overlaps(&area)
+        })
+        .map(|(x, y, _)| (x, y))
 }
 
 /// A point in capture pixels as gpui points: capture coordinates on X11 are
@@ -329,6 +338,7 @@ mod tests {
             size: SIZE,
             bottom_offset: 120.,
             gap: 16.,
+            growth: 0.,
         }
     }
 
@@ -437,6 +447,29 @@ mod tests {
             panic!("expected a place");
         };
         assert_eq!(origin.0, 700. - 16. - 300.);
+    }
+
+    #[test]
+    fn the_settings_panel_never_grows_into_the_area() {
+        let screens = &screens()[..1];
+        let mut request = request(Desktop::X11, screens, &1, None, None);
+        request.growth = 250.;
+        // Room above for the bar and its panel: above, with the panel's room.
+        request.area = Some(Rect::new(200., 500., 800., 580.));
+        let Some(Place::At { origin, .. }) = controls_place(&request) else {
+            panic!("expected a place");
+        };
+        assert_eq!(origin.1, 500. - 16. - 150. - 250.);
+        // Room above for the bar only: right of the area, where the panel
+        // grows beside it.
+        let area = Rect::new(0., 300., 1200., 780.);
+        request.area = Some(area);
+        let Some(Place::At { origin, .. }) = controls_place(&request) else {
+            panic!("expected a place");
+        };
+        assert_eq!(origin.0, 1216.);
+        let grown = Rect::new(origin.0, origin.1, SIZE.0, SIZE.1 + 250.);
+        assert!(clear_of(grown, area));
     }
 
     #[test]

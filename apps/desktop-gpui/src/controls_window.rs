@@ -123,6 +123,15 @@ fn controls_height(issue: bool, draw_tools: bool, settings_panel: Option<f32>) -
     height
 }
 
+/// The most the bar's window grows past its opening height on Linux: the
+/// issue card and the tallest settings panel.
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_settings_growth() -> f32 {
+    (controls_height(true, false, Some(SETTINGS_PANEL_MAX_HEIGHT))
+        - crate::app_windows::CONTROLS_HEIGHT)
+        .max(0.)
+}
+
 #[derive(Clone, Copy)]
 enum DestructiveAction {
     Restart,

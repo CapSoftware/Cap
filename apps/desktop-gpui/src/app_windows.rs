@@ -4774,7 +4774,11 @@ fn visible_fallback_allowed(error: &str, stop_was_ready: bool) -> bool {
 
 #[cfg(target_os = "linux")]
 fn defer_window_until_capture_safe(cx: &mut App) -> bool {
-    pause_visible_capture_for_window(cx);
+    // The pause is not in effect yet: the window stays closed, and opens on
+    // the next press with the recording paused.
+    if pause_visible_capture_for_window(cx) {
+        return true;
+    }
     if !cx
         .try_global::<AppWindows>()
         .and_then(|windows| windows.clean_capture.as_ref())
@@ -5612,6 +5616,7 @@ fn visible_capture_for(config: &StartConfig, wayland: bool, cx: &mut App) -> Opt
         ),
         bottom_offset: CONTROLS_BOTTOM_OFFSET * capture_scale,
         gap: 16. * capture_scale,
+        growth: f64::from(crate::controls_window::linux_settings_growth()) * capture_scale,
     }) else {
         tracing::info!(?desktop, ?preferred, "no place for the controls outside the capture; Cap hides while it records");
         return None;
@@ -5940,32 +5945,36 @@ pub(crate) fn visible_controls(cx: &App) -> Option<VisibleControls> {
     })
 }
 
-/// GNOME moves the controls for a drag, so Cap could not keep them off the
-/// recorded display: during a visible capture there they stay where they are.
+/// A dragged bar could land on the recorded display or area, and nothing
+/// would take it out of the video: during a visible capture the controls stay
+/// where Cap put them.
 #[cfg(target_os = "linux")]
 pub(crate) fn controls_drag_locked(cx: &App) -> bool {
     cx.try_global::<AppWindows>()
-        .and_then(|windows| windows.visible_capture.as_ref())
-        .is_some_and(|visible| visible.desktop == crate::linux_controls_place::Desktop::Placed)
+        .is_some_and(|windows| windows.visible_capture.is_some())
 }
 
 /// While a visible Wayland capture records, a Cap window opening may land on
 /// the recorded display: the recording pauses first, and the controls resume
-/// it.
+/// it. True when a pause was asked for, so the window waits.
 #[cfg(target_os = "linux")]
-fn pause_visible_capture_for_window(cx: &mut App) {
+fn pause_visible_capture_for_window(cx: &mut App) -> bool {
     if !cx
         .try_global::<AppWindows>()
         .and_then(|windows| windows.visible_capture.as_ref())
         .is_some_and(|visible| visible.x11_recorded.is_none())
     {
-        return;
+        return false;
     }
     let session = RecordingSession::global(cx);
     if session.read(cx).phase == (Phase::Recording { paused: false }) {
-        tracing::info!("a Cap window opens during a recording; pausing first");
+        tracing::info!(
+            "a Cap window was asked for during a recording; pausing first, it opens on the next press"
+        );
         session.update(cx, |session, cx| session.toggle_pause(cx));
+        return true;
     }
+    false
 }
 
 /// GNOME can still move the controls (Super and drag), and a display can go
