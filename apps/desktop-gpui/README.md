@@ -1830,6 +1830,11 @@ preview. Press Escape to cancel.
 
 To change how quickly a zoom moves in and out, select it and adjust
 **Transition speed** from 0.25× to 3×, or slide all the way to **Instant**.
+This sets both directions. Turn on **Separate start and end speeds** to
+adjust **Start speed** and **End speed** independently. Each starts at the
+current speed. Turn the toggle off to use the start speed for both.
+When two zooms touch, the next zoom’s start speed controls the move between them.
+
 Use Command-click on macOS or Ctrl-click on Windows and Linux to select
 several zooms. Shift-click selects a range. One adjustment changes all
 selected zooms and keeps their start and end times.
@@ -2117,7 +2122,7 @@ selected", with a "Select all") because the source's does.
 
 | Panel | Contents | Multi-select |
 |---|---|---|
-| **zoom** | Zoom amount, transition speed, Auto or Manual mode, and a position pad for manual focus | Change amount, speed, mode or focus for all selected zooms. **Mixed** marks settings that differ. You can remove individual zooms from the selection. |
+| **zoom** | Zoom amount, linked or separate start and end speeds, Auto or Manual mode, and a position pad for manual focus | Change amount, speed, mode or focus for all selected zooms. **Mixed** marks settings that differ. You can remove individual zooms from the selection. |
 | **text** | multi-line content box, Enabled, Layout, **Templates** (8 preset cards), Font family / weight / italic / size, alignment, line height, letter spacing, colour, opacity, shadow, position, and in/out animations with durations | one card per segment |
 | **caption** | text box and Timing (Start / End `NumberField`s with a live duration) | one card per segment |
 | **mask** | Sensitive / Highlight kind, Enabled, then either Effect (Blur / Pixelate) + amount, or Outside Darkness + Fade Duration | one card per segment |

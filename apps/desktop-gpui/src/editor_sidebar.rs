@@ -1649,7 +1649,7 @@ impl EditorWindow {
             return;
         };
         let value = ui::snap_to_step(ui::value_from_fraction(fraction, min, max), min, max, step);
-        if !matches!(slider, SliderKey::Panel(PanelSlider::ZoomSpeed, _))
+        if !matches!(slider, SliderKey::Panel(PanelSlider::ZoomSpeed(_), _))
             && (value - self.slider_value(slider)).abs() < f32::EPSILON
         {
             return;

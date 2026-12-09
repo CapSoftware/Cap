@@ -26,7 +26,8 @@ use cap_project::{
     AudioTrackSegment, Camera3DBlur, Camera3DBlurMode, Camera3DKeyframe, Camera3DProperties,
     Camera3DSegment, CaptionTrackSegment, KeyboardTrackSegment, MaskKind, MaskSegment, SceneMode,
     SceneSegment, SplitLayout, TextAlign, TextAnimation, TextBackgroundStyle, TextLayout,
-    TextSegment, TimelineConfiguration, XY, ZoomMode, ZoomSegment, mask_effect_contract,
+    TextSegment, TimelineConfiguration, XY, ZoomMode, ZoomSegment, ZoomTransition,
+    mask_effect_contract,
 };
 use gpui::{
     AnyElement, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
@@ -2738,7 +2739,7 @@ pub enum PanelSlider {
     /// The multi-zoom panel's single Amount slider, which writes every selected
     /// segment at once.
     ZoomAmountAll,
-    ZoomSpeed,
+    ZoomSpeed(ZoomSpeed),
 
     TextLayoutTransition,
     TextFontSize,
@@ -3518,19 +3519,33 @@ segment_editor!(edit_camera3d_segment, camera3d_segments, Camera3DSegment);
 const ZOOM_SPEED_STEP: f32 = 0.05;
 const INSTANT_ZOOM: f32 = ZoomSegment::MAX_TRANSITION_SPEED + ZOOM_SPEED_STEP;
 
-fn zoom_speed_value(segment: &ZoomSegment) -> f32 {
-    if segment.instant_animation {
-        INSTANT_ZOOM
-    } else {
-        segment.transition_speed()
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ZoomSpeed {
+    Linked,
+    Start,
+    End,
+}
+
+impl ZoomSpeed {
+    fn value(self, segment: &ZoomSegment) -> f32 {
+        match self {
+            Self::End if segment.end_instant_animation() => INSTANT_ZOOM,
+            Self::End => segment.end_transition_speed(),
+            _ if segment.instant_animation => INSTANT_ZOOM,
+            _ => segment.transition_speed(),
+        }
     }
 }
 
-fn selected_zoom_speed(segments: &[ZoomSegment], indices: &[usize]) -> (f32, bool) {
+fn selected_zoom_speed(
+    segments: &[ZoomSegment],
+    indices: &[usize],
+    speed: ZoomSpeed,
+) -> (f32, bool) {
     let mut speeds = indices
         .iter()
         .filter_map(|&index| segments.get(index))
-        .map(zoom_speed_value);
+        .map(|segment| speed.value(segment));
     let Some(first) = speeds.next() else {
         return (1., false);
     };
@@ -3553,18 +3568,61 @@ pub(crate) fn format_zoom_speed(value: f32) -> String {
     format!("{speed}×")
 }
 
-fn set_zoom_speed(segments: &mut [ZoomSegment], indices: &[usize], value: f32) -> bool {
+fn separate_zoom_speeds(segments: &[ZoomSegment], indices: &[usize]) -> Option<bool> {
+    let mut states = indices
+        .iter()
+        .filter_map(|&index| segments.get(index))
+        .map(|segment| segment.end_transition.is_some());
+    let first = states.next().unwrap_or(false);
+    states.all(|state| state == first).then_some(first)
+}
+
+fn set_separate_zoom_speeds(
+    segments: &mut [ZoomSegment],
+    indices: &[usize],
+    separate: bool,
+) -> bool {
     let mut changed = false;
     for &index in indices {
         if let Some(segment) = segments.get_mut(index)
-            && zoom_speed_value(segment) != value
+            && segment.end_transition.is_some() != separate
         {
-            segment.instant_animation = value >= INSTANT_ZOOM;
-            if !segment.instant_animation {
-                segment.transition_speed = value;
-            }
+            segment.end_transition = separate.then_some(ZoomTransition {
+                speed: segment.transition_speed(),
+                instant: segment.instant_animation,
+            });
             changed = true;
         }
+    }
+    changed
+}
+
+fn set_zoom_speed(
+    segments: &mut [ZoomSegment],
+    indices: &[usize],
+    speed: ZoomSpeed,
+    value: f32,
+) -> bool {
+    let mut changed = set_separate_zoom_speeds(segments, indices, speed != ZoomSpeed::Linked);
+    for &index in indices {
+        let Some(segment) = segments.get_mut(index) else {
+            continue;
+        };
+        if speed.value(segment) == value {
+            continue;
+        }
+        let (multiplier, instant) = match (speed, &mut segment.end_transition) {
+            (ZoomSpeed::End, Some(end)) => (&mut end.speed, &mut end.instant),
+            _ => (
+                &mut segment.transition_speed,
+                &mut segment.instant_animation,
+            ),
+        };
+        *instant = value >= INSTANT_ZOOM;
+        if !*instant {
+            *multiplier = value;
+        }
+        changed = true;
     }
     changed
 }
@@ -3581,7 +3639,7 @@ impl EditorWindow {
             PanelSlider::StyleCameraOnlyPadding => (0., 40., 1.),
             // `minValue={1} maxValue={4.5} step={0.001}` (`:5601-5603`).
             PanelSlider::ZoomAmount | PanelSlider::ZoomAmountAll => (1., 4.5, 0.001),
-            PanelSlider::ZoomSpeed => (
+            PanelSlider::ZoomSpeed(_) => (
                 ZoomSegment::MIN_TRANSITION_SPEED,
                 INSTANT_ZOOM,
                 ZOOM_SPEED_STEP,
@@ -3649,8 +3707,8 @@ impl EditorWindow {
                 .zoom_segments
                 .get(index)
                 .map_or(1., |segment| segment.amount as f32),
-            PanelSlider::ZoomSpeed => self.sidebar_selection().map_or(1., |selection| {
-                selected_zoom_speed(&timeline.zoom_segments, &selection.indices).0
+            PanelSlider::ZoomSpeed(speed) => self.sidebar_selection().map_or(1., |selection| {
+                selected_zoom_speed(&timeline.zoom_segments, &selection.indices, speed).0
             }),
             // `sharedAmount() ?? averageAmount()` (`:5919`).
             PanelSlider::ZoomAmountAll => {
@@ -3806,11 +3864,11 @@ impl EditorWindow {
                     true
                 })
             }
-            PanelSlider::ZoomSpeed => {
+            PanelSlider::ZoomSpeed(speed) => {
                 let indices = self.zoom_selection_indices();
                 self.edit_project_without_timeline("zoom-speed", window, cx, move |project| {
                     project.timeline.as_mut().is_some_and(|timeline| {
-                        set_zoom_speed(&mut timeline.zoom_segments, &indices, value)
+                        set_zoom_speed(&mut timeline.zoom_segments, &indices, speed, value)
                     })
                 });
             }
@@ -4584,12 +4642,7 @@ impl EditorWindow {
                 "x",
                 cx,
             ))
-            .child(self.slider_field(
-                tr::editor::panel::zoom::transition_speed(),
-                SliderKey::Panel(PanelSlider::ZoomSpeed, index),
-                "zoom-speed",
-                cx,
-            ))
+            .child(self.zoom_speed_fields(&[index], cx))
             .child(
                 ui::Field::section(&theme, tr::editor::panel::zoom::mode()).child(
                     div()
@@ -4608,6 +4661,95 @@ impl EditorWindow {
                 ),
             )
             .child(self.zoom_start_early_field(cx))
+            .into_any_element()
+    }
+
+    fn zoom_mixed_badge(&self) -> AnyElement {
+        div()
+            .px(px(6.))
+            .py(px(2.))
+            .rounded_full()
+            .bg(Hsla::from(self.theme.gray_3))
+            .text_size(px(10.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(Hsla::from(self.theme.gray_11))
+            .child(tr::editor::panel::zoom::mixed())
+            .into_any_element()
+    }
+
+    fn zoom_speed_fields(&self, indices: &[usize], cx: &mut Context<Self>) -> AnyElement {
+        let Some(timeline) = self.timeline() else {
+            return div().into_any_element();
+        };
+        let segments = &timeline.zoom_segments;
+        let separate = separate_zoom_speeds(segments, indices);
+        let enabled = separate == Some(true);
+        let index = indices.first().copied().unwrap_or_default();
+        let mut slider = |label: &'static str, speed| {
+            let field = self.slider_field(
+                label,
+                SliderKey::Panel(PanelSlider::ZoomSpeed(speed), index),
+                "zoom-speed",
+                cx,
+            );
+            if selected_zoom_speed(segments, indices, speed).1 {
+                field.value(self.zoom_mixed_badge())
+            } else {
+                field
+            }
+        };
+        let mut fields = div().flex().flex_col().gap(px(14.));
+        if separate == Some(false) {
+            fields = fields.child(slider(
+                tr::editor::panel::zoom::transition_speed(),
+                ZoomSpeed::Linked,
+            ));
+        } else {
+            fields = fields
+                .child(slider(
+                    tr::editor::panel::zoom::start_speed(),
+                    ZoomSpeed::Start,
+                ))
+                .child(slider(tr::editor::panel::zoom::end_speed(), ZoomSpeed::End));
+        }
+        let label = tr::editor::panel::zoom::separate_speeds();
+        fields
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(13.))
+                            .text_color(Hsla::from(self.theme.editor.text_2))
+                            .child(label),
+                    )
+                    .children(separate.is_none().then(|| self.zoom_mixed_badge()))
+                    .child(
+                        ui::Toggle::plain(&self.theme, "zoom-separate-speeds", enabled)
+                            .label(label)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let indices = this.zoom_selection_indices();
+                                this.edit_project_without_timeline(
+                                    "zoom-separate-speeds",
+                                    window,
+                                    cx,
+                                    move |project| {
+                                        project.timeline.as_mut().is_some_and(|timeline| {
+                                            set_separate_zoom_speeds(
+                                                &mut timeline.zoom_segments,
+                                                &indices,
+                                                !enabled,
+                                            )
+                                        })
+                                    },
+                                );
+                            })),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -4648,7 +4790,6 @@ impl EditorWindow {
         let mixed_amount = amounts
             .first()
             .is_some_and(|first| amounts.iter().any(|value| value != first));
-        let (_, mixed_speed) = selected_zoom_speed(&timeline.zoom_segments, indices);
         let modes: Vec<bool> = segments
             .iter()
             .map(|segment| matches!(segment.mode, ZoomMode::Manual { .. }))
@@ -4675,19 +4816,6 @@ impl EditorWindow {
             })
         };
 
-        let mixed_badge = |label: &'static str| {
-            div()
-                .px(px(6.))
-                .py(px(2.))
-                .rounded_full()
-                .bg(Hsla::from(theme.gray_3))
-                .text_size(px(10.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(Hsla::from(theme.gray_11))
-                .child(label)
-                .into_any_element()
-        };
-
         div()
             .flex()
             .flex_col()
@@ -4710,22 +4838,11 @@ impl EditorWindow {
                             cx,
                         );
                         if mixed_amount {
-                            field = field.value(mixed_badge(tr::editor::panel::zoom::mixed()));
+                            field = field.value(self.zoom_mixed_badge());
                         }
                         field
                     })
-                    .child({
-                        let mut field = self.slider_field(
-                            tr::editor::panel::zoom::transition_speed(),
-                            SliderKey::Panel(PanelSlider::ZoomSpeed, 0),
-                            "zoom-speed",
-                            cx,
-                        );
-                        if mixed_speed {
-                            field = field.value(mixed_badge(tr::editor::panel::zoom::mixed()));
-                        }
-                        field
-                    })
+                    .child(self.zoom_speed_fields(indices, cx))
                     .child({
                         let mut field = ui::Field::section(&theme, tr::editor::panel::zoom::mode())
                             .child(
@@ -4762,7 +4879,7 @@ impl EditorWindow {
                                     })),
                             );
                         if mixed_mode {
-                            field = field.value(mixed_badge(tr::editor::panel::zoom::mixed()));
+                            field = field.value(self.zoom_mixed_badge());
                         }
                         field
                     }),
@@ -8751,11 +8868,8 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn zoom_speed_edits_only_the_selection_and_undo_as_one_drag() {
-        use crate::editor_edits::{ProjectHistory, click_selection};
-
-        let mut project: cap_project::ProjectConfiguration = serde_json::from_value(serde_json::json!({
+    fn zoom_speed_project() -> cap_project::ProjectConfiguration {
+        serde_json::from_value(serde_json::json!({
             "timeline": {
                 "segments": [],
                 "zoomSegments": [
@@ -8764,21 +8878,141 @@ mod tests {
                     {"start": 5., "end": 7., "amount": 1.5, "mode": {"manual": {"x": 0.2, "y": 0.8}}, "transitionSpeed": 1.5}
                 ]
             }
-        })).unwrap();
+        })).unwrap()
+    }
+
+    #[test]
+    fn separate_zoom_speeds_copy_each_start_and_relink_without_changing_it() {
+        let mut project = zoom_speed_project();
+        let segments = &mut project.timeline.as_mut().unwrap().zoom_segments;
+        let original = segments.clone();
+        let indices = &[0, 1, 2];
+        assert_eq!(separate_zoom_speeds(segments, indices), Some(false));
+        assert!(set_separate_zoom_speeds(segments, indices, true));
+        assert!(!set_separate_zoom_speeds(segments, indices, true));
+        assert_eq!(separate_zoom_speeds(segments, indices), Some(true));
+        for (segment, before) in segments.iter().zip(&original) {
+            assert_eq!(
+                ZoomSpeed::Start.value(segment),
+                ZoomSpeed::Linked.value(before)
+            );
+            assert_eq!(
+                ZoomSpeed::End.value(segment),
+                ZoomSpeed::Linked.value(before)
+            );
+        }
+        assert!(set_zoom_speed(segments, indices, ZoomSpeed::End, 2.));
+        assert_eq!(
+            selected_zoom_speed(segments, indices, ZoomSpeed::End),
+            (2., false)
+        );
+        assert!(selected_zoom_speed(segments, indices, ZoomSpeed::Start).1);
+        assert!(set_separate_zoom_speeds(segments, indices, false));
+        assert_eq!(segments, &original);
+        assert!(!set_separate_zoom_speeds(segments, indices, false));
+    }
+
+    #[test]
+    fn mixed_zoom_selection_preserves_the_unedited_edge_and_existing_overrides() {
+        let mut project = zoom_speed_project();
+        let segments = &mut project.timeline.as_mut().unwrap().zoom_segments;
+        let indices = &[0, 2];
+        let untouched = segments[1].clone();
+        assert!(set_zoom_speed(segments, &[0], ZoomSpeed::End, INSTANT_ZOOM));
+        assert_eq!(separate_zoom_speeds(segments, indices), None);
+        let mixed = segments.clone();
+        assert!(set_separate_zoom_speeds(segments, indices, true));
+        assert_eq!(segments[0], mixed[0]);
+        assert_eq!(ZoomSpeed::End.value(&segments[2]), 1.5);
+        *segments = mixed.clone();
+        assert!(set_zoom_speed(segments, indices, ZoomSpeed::Start, 1.));
+        assert_eq!(separate_zoom_speeds(segments, indices), Some(true));
+        assert_eq!(
+            selected_zoom_speed(segments, indices, ZoomSpeed::Start),
+            (1., false)
+        );
+        assert!(selected_zoom_speed(segments, indices, ZoomSpeed::End).1);
+        assert_eq!(ZoomSpeed::End.value(&segments[0]), INSTANT_ZOOM);
+        assert_eq!(ZoomSpeed::End.value(&segments[2]), 1.5);
+        assert_eq!(segments[1], untouched);
+
+        *segments = mixed;
+        assert!(set_zoom_speed(segments, indices, ZoomSpeed::End, 0.75));
+        assert_eq!(
+            selected_zoom_speed(segments, indices, ZoomSpeed::End),
+            (0.75, false)
+        );
+        assert_eq!(ZoomSpeed::Start.value(&segments[0]), 0.5);
+        assert_eq!(ZoomSpeed::Start.value(&segments[2]), 1.5);
+        assert_eq!(segments[1], untouched);
+    }
+
+    #[test]
+    fn separate_zoom_toggle_and_end_speed_drag_undo_independently() {
+        use crate::editor_edits::ProjectHistory;
+
+        let mut project = zoom_speed_project();
+        let initial = project.clone();
+        let mut history = ProjectHistory::new(project.clone());
+        let indices = &[0, 1];
+        assert!(set_separate_zoom_speeds(
+            &mut project.timeline.as_mut().unwrap().zoom_segments,
+            indices,
+            true,
+        ));
+        history.record(&project);
+        let separate = project.clone();
+        history.pause();
+        for speed in [0.75, INSTANT_ZOOM, 2.] {
+            let segments = &mut project.timeline.as_mut().unwrap().zoom_segments;
+            assert!(set_zoom_speed(segments, indices, ZoomSpeed::End, speed));
+            assert!(!set_zoom_speed(segments, indices, ZoomSpeed::End, speed));
+            assert_eq!(
+                selected_zoom_speed(segments, indices, ZoomSpeed::End),
+                (speed, false)
+            );
+            assert_eq!(ZoomSpeed::Start.value(&segments[1]), INSTANT_ZOOM);
+            history.record(&project);
+        }
+        history.resume(&project);
+        fn zooms(project: &cap_project::ProjectConfiguration) -> &[ZoomSegment] {
+            &project.timeline.as_ref().unwrap().zoom_segments
+        }
+        assert_eq!(zooms(history.undo().unwrap()), zooms(&separate));
+        assert_eq!(zooms(history.undo().unwrap()), zooms(&initial));
+        assert!(!history.can_undo());
+        assert_eq!(zooms(history.redo().unwrap()), zooms(&separate));
+        assert_eq!(zooms(history.redo().unwrap()), zooms(&project));
+    }
+
+    #[test]
+    fn zoom_speed_edits_only_the_selection_and_undo_as_one_drag() {
+        use crate::editor_edits::{ProjectHistory, click_selection};
+
+        let mut project = zoom_speed_project();
         let original = project.timeline.as_ref().unwrap().zoom_segments.clone();
         let first = Selection::single(TrackKind::Zoom, 2);
         let selected = click_selection(Some(&first), TrackKind::Zoom, 0, false, true).unwrap();
         let indices = &selected.indices;
-        assert_eq!(selected_zoom_speed(&original, indices), (1., true));
-        assert_eq!(selected_zoom_speed(&original, &[1]), (INSTANT_ZOOM, false));
+        assert_eq!(
+            selected_zoom_speed(&original, indices, ZoomSpeed::Linked),
+            (1., true)
+        );
+        assert_eq!(
+            selected_zoom_speed(&original, &[1], ZoomSpeed::Linked),
+            (INSTANT_ZOOM, false)
+        );
 
         let mut history = ProjectHistory::new(project.clone());
         history.pause();
         for speed in [1., INSTANT_ZOOM, 0.75] {
             let segments = &mut project.timeline.as_mut().unwrap().zoom_segments;
-            assert!(set_zoom_speed(segments, indices, speed));
-            assert_eq!(selected_zoom_speed(segments, indices), (speed, false));
-            assert!(!set_zoom_speed(segments, indices, speed));
+            assert!(set_zoom_speed(segments, indices, ZoomSpeed::Linked, speed));
+            assert_eq!(
+                selected_zoom_speed(segments, indices, ZoomSpeed::Linked),
+                (speed, false)
+            );
+            assert!(!set_zoom_speed(segments, indices, ZoomSpeed::Linked, speed));
             history.record(&project);
         }
         history.resume(&project);

@@ -66,6 +66,12 @@ fn editor_panels_match_the_literals_they_replaced() {
             tr::editor::panel::zoom::transition_speed(),
             "Transition speed",
         ),
+        (tr::editor::panel::zoom::start_speed(), "Start speed"),
+        (tr::editor::panel::zoom::end_speed(), "End speed"),
+        (
+            tr::editor::panel::zoom::separate_speeds(),
+            "Separate start and end speeds",
+        ),
         (tr::editor::panel::zoom::start_early(), "Start zooms early"),
         (
             tr::editor::panel::zoom::positions_mixed(),

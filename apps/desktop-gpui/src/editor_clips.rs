@@ -4394,6 +4394,7 @@ mod tests {
             glide_speed: 0.5,
             instant_animation: false,
             transition_speed: 1.0,
+            end_transition: None,
             edge_snap_ratio: 0.25,
         }
     }
@@ -4663,6 +4664,7 @@ mod tests {
             glide_speed: 0.5,
             instant_animation: false,
             transition_speed: 1.0,
+            end_transition: None,
             edge_snap_ratio: 0.25,
         }];
 
