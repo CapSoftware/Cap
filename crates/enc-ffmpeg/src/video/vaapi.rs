@@ -12,7 +12,7 @@ use std::{
 
 use ffmpeg::{ffi, frame};
 
-pub(crate) struct VaapiFrames {
+pub struct VaapiFrames {
     device: *mut ffi::AVBufferRef,
     frames: *mut ffi::AVBufferRef,
     surface: frame::Video,
@@ -23,7 +23,7 @@ pub(crate) struct VaapiFrames {
 unsafe impl Send for VaapiFrames {}
 
 impl VaapiFrames {
-    pub(crate) fn open(node: &Path, width: u32, height: u32) -> Result<Self, String> {
+    pub fn open(node: &Path, width: u32, height: u32) -> Result<Self, String> {
         let path = CString::new(node.as_os_str().as_encoded_bytes())
             .map_err(|_| "render node path has a NUL byte".to_string())?;
         let mut device = ptr::null_mut();
@@ -72,11 +72,11 @@ impl VaapiFrames {
 
     /// # Safety
     /// `encoder` must be an unopened codec context.
-    pub(crate) unsafe fn attach(&self, encoder: *mut ffi::AVCodecContext) {
+    pub unsafe fn attach(&self, encoder: *mut ffi::AVCodecContext) {
         unsafe { (*encoder).hw_frames_ctx = ffi::av_buffer_ref(self.frames) };
     }
 
-    pub(crate) fn upload(&mut self, source: &frame::Video) -> Result<&frame::Video, ffmpeg::Error> {
+    pub fn upload(&mut self, source: &frame::Video) -> Result<&frame::Video, ffmpeg::Error> {
         unsafe {
             let surface = self.surface.as_mut_ptr();
             ffi::av_frame_unref(surface);
@@ -109,7 +109,7 @@ impl Drop for VaapiFrames {
 
 /// Render nodes whose kernel driver has a VA-API driver: not NVIDIA (whose
 /// encoder is NVENC), and not the virtual vgem and vkms devices.
-pub(crate) fn render_nodes() -> Vec<PathBuf> {
+pub fn render_nodes() -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir("/dev/dri") else {
         return Vec::new();
     };

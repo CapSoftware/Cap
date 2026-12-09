@@ -27,6 +27,9 @@ use gpui::{App, Global};
 
 use crate::i18n::tr;
 
+#[cfg(target_os = "linux")]
+mod hw_linux;
+
 /// `import.rs:38-44` in the Tauri binary.
 pub const VIDEO_IMPORT_EXTENSIONS: &[&str] =
     &["mp4", "mov", "avi", "mkv", "webm", "wmv", "m4v", "flv"];
@@ -1044,6 +1047,45 @@ fn transcode_video(
     report_converting: &dyn Fn(f64),
     cancelled: Option<&AtomicBool>,
 ) -> Result<(u32, Option<u32>), String> {
+    let result = transcode_video_with(
+        source_path,
+        output_path,
+        audio_output_path,
+        project_path,
+        report_converting,
+        cancelled,
+        false,
+    );
+    // A Linux GPU encoder that fails part way through hands the whole import
+    // to libx264, which rewrites both files from the start.
+    #[cfg(target_os = "linux")]
+    if let Err(error) = &result
+        && error.starts_with(hw_linux::HARDWARE_ENCODE_FAILED)
+    {
+        tracing::warn!("{error}; importing again with libx264");
+        return transcode_video_with(
+            source_path,
+            output_path,
+            audio_output_path,
+            project_path,
+            report_converting,
+            cancelled,
+            true,
+        );
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transcode_video_with(
+    source_path: &Path,
+    output_path: &Path,
+    audio_output_path: Option<&Path>,
+    project_path: &Path,
+    report_converting: &dyn Fn(f64),
+    cancelled: Option<&AtomicBool>,
+    software_only: bool,
+) -> Result<(u32, Option<u32>), String> {
     check_editor_import_cancelled(project_path, cancelled)?;
     let strict = cancelled.is_some();
     let mut input = match cancelled {
@@ -1137,6 +1179,7 @@ fn transcode_video(
         fps,
         video_time_base,
         source_color.output(),
+        software_only,
     )?;
     video_encoder.strict = strict;
 
@@ -2415,20 +2458,30 @@ struct H264Output {
     first_pts: Option<i64>,
     last_frame_pts: Option<i64>,
     last_written_dts: Option<i64>,
+    /// Declared last so it drops after the encoder.
+    #[cfg(target_os = "linux")]
+    hardware: Option<hw_linux::Hardware>,
 }
 
 /// The encoder ladder for an offline import: VideoToolbox first on macOS with
-/// the software fallback, libx264 alone elsewhere. The Tauri builder also
-/// tries nvenc/qsv/amf on Windows, but only behind a round-trip self-test
-/// this port does not carry (`h264.rs:1136-1151`); import is not realtime, so
-/// libx264 is the safe cross-platform floor.
-fn h264_encoder_candidates() -> &'static [&'static str] {
+/// the software fallback; on Linux NVENC and VA-API, each behind the encoder
+/// crate's round-trip self-test, then libx264; libx264 alone elsewhere. The
+/// Tauri builder also tries nvenc/qsv/amf on Windows, but only behind a
+/// round-trip self-test this port does not carry (`h264.rs:1136-1151`);
+/// import is not realtime, so libx264 is the safe floor there.
+fn h264_encoder_candidates(software_only: bool) -> &'static [&'static str] {
     #[cfg(target_os = "macos")]
     {
+        let _ = software_only;
         &["h264_videotoolbox", "libx264"]
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
+        hw_linux::encoder_ladder(software_only)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = software_only;
         &["libx264"]
     }
 }
@@ -2440,10 +2493,11 @@ fn open_h264_encoder(
     fps: u32,
     time_base: ffmpeg::Rational,
     matrix: ImportMatrix,
+    software_only: bool,
 ) -> Result<H264Output, String> {
     let mut last_error = None;
 
-    for name in h264_encoder_candidates() {
+    for &name in h264_encoder_candidates(software_only) {
         let Some(codec) = ffmpeg::codec::encoder::find_by_name(name) else {
             continue;
         };
@@ -2460,17 +2514,35 @@ fn open_h264_encoder(
             avformat::Pixel::NV12
         };
 
-        match open_h264_with_codec(
-            codec,
-            name,
-            pixel_format,
-            width,
-            height,
-            fps,
-            time_base,
-            matrix,
-        ) {
-            Ok(encoder) => {
+        let open = |before_open: &dyn Fn(&mut ffmpeg::codec::encoder::video::Video)| {
+            open_h264_with_codec(
+                codec,
+                name,
+                pixel_format,
+                width,
+                height,
+                fps,
+                time_base,
+                matrix,
+                before_open,
+            )
+            .map_err(|error| error.to_string())
+        };
+        #[cfg(target_os = "linux")]
+        let opened = if !software_only && hw_linux::is_hardware(name) {
+            hw_linux::self_test(name, pixel_format, width, height, fps)
+                .and_then(|()| hw_linux::open(name, width, height, open))
+                .map(|(encoder, hardware)| (encoder, Some(hardware)))
+        } else {
+            open(&|_| {}).map(|encoder| (encoder, None))
+        };
+        #[cfg(not(target_os = "linux"))]
+        let opened = open(&|_| {}).map(|encoder| (encoder, ()));
+
+        match opened {
+            Ok((encoder, hardware)) => {
+                #[cfg(not(target_os = "linux"))]
+                let () = hardware;
                 let mut stream = output
                     .add_stream(codec)
                     .map_err(|e| format!("Failed to create encoder: {e}"))?;
@@ -2496,6 +2568,8 @@ fn open_h264_encoder(
                     first_pts: None,
                     last_frame_pts: None,
                     last_written_dts: None,
+                    #[cfg(target_os = "linux")]
+                    hardware,
                 });
             }
             Err(error) => {
@@ -2520,6 +2594,7 @@ fn open_h264_with_codec(
     fps: u32,
     time_base: ffmpeg::Rational,
     matrix: ImportMatrix,
+    before_open: &dyn Fn(&mut ffmpeg::codec::encoder::video::Video),
 ) -> Result<ffmpeg::codec::encoder::Video, ffmpeg::Error> {
     // `get_codec_and_options` (`h264.rs:1021-1126`) for `H264Preset::Medium`
     // off the export path, which is what the import asks the builder for.
@@ -2540,6 +2615,10 @@ fn open_h264_with_codec(
             options.set("x264-params", "sliced-threads=0");
             options.set("g", &keyframe_interval);
             options.set("keyint_min", &keyframe_interval);
+        }
+        #[cfg(target_os = "linux")]
+        _ if hw_linux::is_hardware(name) => {
+            hw_linux::set_options(name, &mut options, &keyframe_interval);
         }
         _ => {}
     }
@@ -2583,6 +2662,7 @@ fn open_h264_with_codec(
     encoder.set_bit_rate(bitrate);
     encoder.set_max_bit_rate(bitrate * 3 / 2);
 
+    before_open(&mut encoder);
     encoder.open_as_with(codec, options)
 }
 
@@ -2610,25 +2690,53 @@ impl H264Output {
         self.last_frame_pts = Some(pts);
         frame.set_pts(Some(pts));
 
-        self.encoder
-            .send_frame(&frame)
-            .map_err(|e| format!("Transcoding failed: {e}"))?;
+        #[cfg(target_os = "linux")]
+        let sent = match &mut self.hardware {
+            Some(hardware) => hardware
+                .frame(&frame)
+                .and_then(|frame| self.encoder.send_frame(frame)),
+            None => self.encoder.send_frame(&frame),
+        };
+        #[cfg(not(target_os = "linux"))]
+        let sent = self.encoder.send_frame(&frame);
+        sent.map_err(|e| self.encoder_error(format!("Transcoding failed: {e}")))?;
         self.drain_packets(output)
     }
 
     fn flush(&mut self, output: &mut avformat::context::Output) -> Result<(), String> {
         self.encoder
             .send_eof()
-            .map_err(|e| format!("Failed to flush video: {e}"))?;
+            .map_err(|e| self.encoder_error(format!("Failed to flush video: {e}")))?;
         self.drain_packets(output)
     }
 
+    /// Tags a Linux GPU encoder's error so the import runs again on libx264.
+    fn encoder_error(&self, error: String) -> String {
+        #[cfg(target_os = "linux")]
+        if let Some(hardware) = &self.hardware {
+            return format!(
+                "{} ({}): {error}",
+                hw_linux::HARDWARE_ENCODE_FAILED,
+                hardware.name()
+            );
+        }
+        error
+    }
+
     fn drain_packets(&mut self, output: &mut avformat::context::Output) -> Result<(), String> {
+        // A GPU encoder that stops handing back packets fails the import
+        // rather than losing frames, so libx264 can redo it.
+        #[cfg(target_os = "linux")]
+        let strict = self.strict || self.hardware.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let strict = self.strict;
         while receive_import_output(
             self.encoder.receive_packet(&mut self.packet),
-            self.strict,
+            strict,
             "Video encode",
-        )? {
+        )
+        .map_err(|error| self.encoder_error(error))?
+        {
             self.packet.set_stream(self.stream_index);
             // Encoders leave this at 0, and the mp4 muxer then gives the last
             // sample no duration, so the edit list ends one frame early and
@@ -3082,6 +3190,60 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_gpu_encoder_failing_mid_import_hands_the_import_to_libx264() {
+        ffmpeg::init().unwrap();
+        let root = temp_dir("gpu-fails-mid-import");
+        let source = root.join("source.mp4");
+        std::fs::write(
+            &source,
+            include_bytes!("../../media-server/src/__tests__/fixtures/test-with-audio.mp4"),
+        )
+        .unwrap();
+        std::fs::write(root.join("recording-meta.json"), b"{}").unwrap();
+        let import = |name: &str, software_only: bool| {
+            transcode_video_with(
+                &source,
+                &root.join(format!("{name}.mp4")),
+                Some(&root.join(format!("{name}.ogg"))),
+                &root,
+                &|_| {},
+                None,
+                software_only,
+            )
+        };
+        let software = import("software", true).unwrap();
+
+        hw_linux::FAKE_GPU_FAILS_AFTER.with(|after| after.set(Some(5)));
+        let failed = import("gpu", false);
+        let fallback = transcode_video(
+            &source,
+            &root.join("display.mp4"),
+            Some(&root.join("audio.ogg")),
+            &root,
+            &|_| {},
+            None,
+        );
+        hw_linux::FAKE_GPU_FAILS_AFTER.with(|after| after.set(None));
+
+        assert!(
+            failed
+                .unwrap_err()
+                .starts_with(hw_linux::HARDWARE_ENCODE_FAILED)
+        );
+        assert_eq!(fallback.unwrap(), software);
+        assert_eq!(
+            decoded_video_frames(&root.join("display.mp4")),
+            decoded_video_frames(&root.join("software.mp4"))
+        );
+        assert_eq!(
+            std::fs::metadata(root.join("audio.ogg")).unwrap().len(),
+            std::fs::metadata(root.join("software.ogg")).unwrap().len()
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "cap-gpui-import-{tag}-{}-{:?}",
@@ -3524,6 +3686,7 @@ mod tests {
             10,
             (1, 10).into(),
             ImportMatrix::Bt601,
+            false,
         )
         .unwrap();
         output.write_header().unwrap();
@@ -3795,6 +3958,7 @@ mod tests {
             10,
             (1, 10).into(),
             ImportMatrix::Bt709,
+            false,
         )
         .unwrap();
         unsafe {
