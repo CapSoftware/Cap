@@ -3,10 +3,16 @@
 import { buildEnv } from "@cap/env";
 import Cookies from "js-cookie";
 import { redirect, usePathname } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { InviteDialog } from "@/app/(org)/dashboard/settings/organization/components/InviteDialog";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
 import { LazyUpgradeModal } from "@/components/LazyUpgradeModal";
+import {
+	applyBodyTheme,
+	clearBodyTheme,
+	followSystemTheme,
+	readThemePreference,
+} from "../app-theme";
 import {
 	DashboardContext,
 	type ITheme,
@@ -25,15 +31,6 @@ import {
 // here to keep the dashboard's existing import sites working unchanged.
 export { useDashboardContext, useTheme } from "./DashboardContext";
 export { type ThemePreference, useThemePreference } from "./theme-preference";
-
-const DARK_SCHEME_QUERY = "(prefers-color-scheme: dark)";
-
-// Matches theme-script so the browser chrome follows the app theme.
-const setThemeColorMeta = (theme: ITheme) => {
-	document
-		.querySelector("meta[name=theme-color]")
-		?.setAttribute("content", theme === "dark" ? "#111111" : "#ffffff");
-};
 
 export function DashboardContexts({
 	children,
@@ -117,9 +114,7 @@ export function DashboardContexts({
 
 	const applyTheme = useCallback((newTheme: ITheme) => {
 		setTheme(newTheme);
-		document.body.classList.remove("light", "dark");
-		document.body.classList.add(newTheme);
-		setThemeColorMeta(newTheme);
+		applyBodyTheme(newTheme);
 	}, []);
 
 	const setThemeHandler = useCallback(
@@ -147,33 +142,23 @@ export function DashboardContexts({
 		[setThemeHandler],
 	);
 
-	useEffect(() => {
+	useLayoutEffect(() => {
 		if (themePreference !== "system") return;
-		const query = window.matchMedia(DARK_SCHEME_QUERY);
-		const sync = () => applyTheme(query.matches ? "dark" : "light");
-		sync();
-		query.addEventListener("change", sync);
-		return () => query.removeEventListener("change", sync);
+		return followSystemTheme(applyTheme);
 	}, [themePreference, applyTheme]);
 
+	useLayoutEffect(() => {
+		const preference = readThemePreference();
+		setThemePreferenceState(preference);
+		if (preference !== "system") applyTheme(preference);
+		return clearBodyTheme;
+	}, [applyTheme]);
+
 	useEffect(() => {
-		const storedTheme = Cookies.get("theme");
-		if (storedTheme === "light" || storedTheme === "dark") {
-			applyTheme(storedTheme);
-			setThemePreferenceState(storedTheme);
-		} else {
-			setThemePreferenceState("system");
-		}
 		if (Cookies.get("sidebarCollapsed")) {
 			setSidebarCollapsed(Cookies.get("sidebarCollapsed") === "true");
 		}
-		// Only "dark" is dropped, so other body classes survive and the next
-		// app surface can set the theme again in the same commit.
-		return () => {
-			document.body.classList.remove("dark");
-			setThemeColorMeta("light");
-		};
-	}, [applyTheme]);
+	}, []);
 
 	const toggleSidebarCollapsed = () => {
 		setSidebarCollapsed(!sidebarCollapsed);
