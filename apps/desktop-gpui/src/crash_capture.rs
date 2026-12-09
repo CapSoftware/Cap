@@ -62,6 +62,21 @@ pub struct NativeCrash {
     pub module: Option<String>,
 }
 
+#[cfg(any(test, all(debug_assertions, target_os = "linux")))]
+pub(crate) fn trigger_test_fault() -> ! {
+    // A Rust null dereference is undefined behavior. The faulting instruction must
+    // live in Cap for module attribution, even inside the Linux signal handler.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    unsafe {
+        std::arch::asm!("mov {0}, [{0}]", inout(reg) 0usize => _, options(nostack));
+    }
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        std::arch::asm!("ldr {0}, [{0}]", inout(reg) 0usize => _, options(nostack));
+    }
+    std::process::abort()
+}
+
 /// Call once, right after logging starts and before any other thread work.
 /// The session itself starts in [`begin_session`].
 pub fn install(logs_dir: &Path) {
@@ -594,7 +609,7 @@ mod native {
                 }
                 #[cfg(test)]
                 if FAULT_IN_LOOKUP.load(Ordering::Relaxed) {
-                    unsafe { std::ptr::write_volatile(std::ptr::null_mut::<u8>(), 1) }
+                    crate::crash_capture::trigger_test_fault()
                 }
                 let count = count as usize;
                 total += count;
@@ -1239,7 +1254,7 @@ mod process_tests {
         super::install(Path::new(&logs));
         super::begin_session(Path::new(&logs));
         match kind {
-            "fault" => unsafe { std::ptr::write_volatile(std::ptr::null_mut::<u8>(), 1) },
+            "fault" => super::trigger_test_fault(),
             "overflow" => {
                 #[allow(unconditional_recursion)]
                 fn recurse(depth: u64) -> u64 {
@@ -1256,7 +1271,7 @@ mod process_tests {
             "lookup-fault" => {
                 super::native::faulting_module::FAULT_IN_LOOKUP
                     .store(true, std::sync::atomic::Ordering::Relaxed);
-                unsafe { std::ptr::write_volatile(std::ptr::null_mut::<u8>(), 1) }
+                super::trigger_test_fault()
             }
             #[cfg(target_os = "linux")]
             "libva-fault" => unsafe {
@@ -1276,7 +1291,7 @@ mod process_tests {
             },
             "blur-fault" => {
                 super::enter_blur_session();
-                unsafe { std::ptr::write_volatile(std::ptr::null_mut::<u8>(), 1) }
+                super::trigger_test_fault()
             }
             "native-stderr" => {
                 let line = b"written by native code\n";

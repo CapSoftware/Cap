@@ -229,7 +229,7 @@ mod test_crash {
             "test hook: faulting with a hardware session live"
         );
         if place == "cap" {
-            unsafe { std::ptr::write_volatile(std::ptr::null_mut::<u8>(), 1) }
+            crate::crash_capture::trigger_test_fault()
         }
         // Each call is handed a bad pointer that the library reads through.
         let bad = 8 as *mut c_void;
@@ -617,7 +617,7 @@ mod process_tests {
             "fault" => {
                 let _session =
                     cap_enc_ffmpeg::hardware_crash::HardwareEncoderSession::begin("h264_mf");
-                unsafe { std::ptr::write_volatile(std::ptr::null_mut::<u8>(), 1) }
+                crate::crash_capture::trigger_test_fault()
             }
             _ => {}
         }
