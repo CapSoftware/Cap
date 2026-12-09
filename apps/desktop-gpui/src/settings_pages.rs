@@ -3017,33 +3017,31 @@ impl SettingsWindow {
     }
 
     fn render_agent_row(&self, index: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
-        use tr::settings::mcp;
-
         let name = AgentTarget::ALL[index].name();
         let (description, label, action) = match &self.pages.agent_access[index] {
             AgentAccess::Unchecked | AgentAccess::Pending(_) => {
                 let progress = match self.pages.agent_access[index] {
-                    AgentAccess::Pending(AgentAction::Set(true)) => mcp::enabling(),
-                    AgentAccess::Pending(AgentAction::Set(false)) => mcp::disabling(),
-                    _ => mcp::checking(),
+                    AgentAccess::Pending(AgentAction::Set(true)) => tr::settings::mcp::enabling(),
+                    AgentAccess::Pending(AgentAction::Set(false)) => tr::settings::mcp::disabling(),
+                    _ => tr::settings::mcp::checking(),
                 };
                 return self.setting_row(name, Some(progress), div().into_any_element());
             }
             AgentAccess::Ready(true) => (
-                mcp::enabled().to_owned(),
-                mcp::disable(),
+                tr::settings::mcp::enabled().to_owned(),
+                tr::settings::mcp::disable(),
                 AgentAction::Set(false),
             ),
             AgentAccess::Ready(false) => (
-                mcp::disabled().to_owned(),
-                mcp::enable(),
+                tr::settings::mcp::disabled().to_owned(),
+                tr::settings::mcp::enable(),
                 AgentAction::Set(true),
             ),
             AgentAccess::Failed(error) => {
                 let message = if error == cli_install::mcp::CONFLICT {
-                    mcp::conflict().to_owned()
+                    tr::settings::mcp::conflict().to_owned()
                 } else {
-                    mcp::failed(crate::i18n::messages::localize(error))
+                    tr::settings::mcp::failed(crate::i18n::messages::localize(error))
                 };
                 (message, tr::settings::cli::retry(), AgentAction::Check)
             }
