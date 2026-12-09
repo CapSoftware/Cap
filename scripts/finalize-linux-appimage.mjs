@@ -669,8 +669,6 @@ export async function signUpdaterArtifact(
 	}
 }
 
-// Cap's own executables; everything else under usr/bin and usr/lib came from
-// the build image or from native-deps.
 const capExecutables = new Set(["Cap", "cap-muxer", "cap-cli"]);
 
 const exists = (filename) =>
@@ -687,9 +685,6 @@ function dpkgQuery(args, env, run) {
 	});
 }
 
-// Where the dynamic loader and the system install programs, libraries and
-// their plugins; copies elsewhere (under /opt, for example) are not the ones
-// linuxdeploy bundled.
 const systemFile = /^\/(?:usr\/)?(?:bin|lib(?:64)?)(?:\/[^/]+)*$/;
 
 async function owningPackage(name, env, run) {
@@ -720,13 +715,6 @@ async function owningPackage(name, env, run) {
 	return owners.size === 1 ? [...owners][0] : null;
 }
 
-/**
- * Writes usr/lib/cap/licenses/packages: for every program and library the
- * AppImage carries from the build image, its Debian package and source
- * package with their exact versions (PACKAGES.txt), the package's copyright
- * file, and the common licence texts those files refer to. A file no package
- * owns stops the build, unless it is a native-deps copy also in usr/lib/cap.
- */
 export async function writeBundledPackageNotices(
 	appDir,
 	{ env = process.env, run = runCommand, docRoot = "/usr/share" } = {},

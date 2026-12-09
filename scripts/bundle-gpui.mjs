@@ -40,7 +40,6 @@ export function gpuiBinaryPath(target, profile = "release") {
 	);
 }
 
-// Licence texts every desktop bundle ships, next to the model licences.
 const sharedLicenses = {
 	"../../packaging/licenses/onnxruntime/LICENSE.txt":
 		"licenses/onnxruntime/LICENSE.txt",
@@ -50,7 +49,6 @@ const sharedLicenses = {
 
 export function gpuiPlatformConfig(platform) {
 	if (platform === "darwin") {
-		// FFmpeg's licence texts ship inside Spacedrive.framework/Resources/Licenses.
 		return {
 			bundle: {
 				resources: {

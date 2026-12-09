@@ -37,8 +37,6 @@ const root = "../..";
 const licenses = "/usr/lib/cap/licenses";
 const lgpl21 = `${root}/packaging/linux/licenses/pulseaudio/LGPL-2.1.txt`;
 
-// `nativeDepsLicenses` names the licence files native-deps ships for its
-// FFmpeg build and the codecs inside it (target/native-deps/licenses).
 function licenseFiles(format, nativeDepsLicenses) {
 	const files = {
 		[`${licenses}/NOTICE.txt`]: `${root}/packaging/linux/licenses/${format}/NOTICE.txt`,
