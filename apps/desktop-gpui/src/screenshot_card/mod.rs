@@ -123,6 +123,12 @@ pub(crate) enum Then {
     Close,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum QuietSave {
+    Preparing,
+    Writing(u32),
+}
+
 pub(crate) struct Card {
     pub id: u64,
     pub png: PathBuf,
@@ -186,8 +192,7 @@ pub(crate) struct Card {
     pub dim: Option<(Instant, f32, f32, Duration, bool)>,
     /// A save panel is open for it: auto-close and the stack limit leave it.
     choosing: bool,
-    /// After Capture's Save is still writing; counts as work in flight.
-    saving: bool,
+    saving: std::collections::HashSet<QuietSave>,
     job: Option<Task<()>>,
     settle: Option<Task<()>>,
     auto_close: Option<Task<()>>,
@@ -795,6 +800,16 @@ pub(crate) async fn take_open_edits(
             .await;
     }
     Err(tr::screenshot_card::editor_busy().to_string())
+}
+
+async fn prepare_card_save(bundle: &Path, cx: &mut gpui::AsyncApp) -> Result<(), String> {
+    crate::screenshot_output::take_open_edits(bundle, cx).await?;
+    // The editor can change while its first render runs. Keep the final
+    // flush before sampling the edit that the pixel task will read.
+    if cx.update(|cx| crate::screenshot_output::editor_open(bundle, cx)) {
+        crate::screenshot_output::take_open_edits(bundle, cx).await?;
+    }
+    Ok(())
 }
 
 /// The link for the capture at `bundle`, which shows `shown` unless it has
@@ -1452,7 +1467,7 @@ pub fn save_all(cx: &mut App) {
     model.update(cx, |stack, cx| {
         let ids: Vec<u64> = stack
             .visible_cards()
-            .filter(|card| card.leaving.is_none() && !card.saving)
+            .filter(|card| card.leaving.is_none())
             .map(|card| card.id)
             .collect();
         for id in ids {
@@ -1973,7 +1988,7 @@ pub fn work_in_flight(cx: &App) -> bool {
             .read(cx)
             .cards
             .iter()
-            .any(|card| card.state.is_busy() || card.saving)
+            .any(|card| card.state.is_busy() || !card.saving.is_empty())
     }) || LINK_UPDATES.load(std::sync::atomic::Ordering::SeqCst) > 0
 }
 
@@ -2979,7 +2994,9 @@ impl Stack {
             .collect();
         let busy: Vec<bool> = staying
             .iter()
-            .map(|card| card.state.is_busy() || card.choosing || card.saving || !card.visible)
+            .map(|card| {
+                card.state.is_busy() || card.choosing || !card.saving.is_empty() || !card.visible
+            })
             .collect();
         let dropped: Vec<u64> = layout::overflow(&busy, limit)
             .into_iter()
@@ -3110,7 +3127,7 @@ impl Stack {
                 check: None,
                 dim: None,
                 choosing: false,
-                saving: false,
+                saving: Default::default(),
                 job: None,
                 settle: None,
                 auto_close: None,
@@ -3342,7 +3359,7 @@ impl Stack {
         let Some(index) = self.cards.iter().position(|card| card.id == id) else {
             return;
         };
-        if self.cards[index].saving {
+        if !self.cards[index].saving.is_empty() {
             // Off screen, but still counted as work in flight until its save
             // lands; `drop_if_spent` lets it go then.
             let card = &mut self.cards[index];
@@ -3780,38 +3797,52 @@ impl Stack {
     /// Writes the card's capture to the export location without showing
     /// anything on the card unless it fails.
     fn save_quietly(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(bundle) = self.card(id).map(|card| card.bundle.clone()) else {
+        let Some(card) = self.card_mut(id) else {
             return;
         };
-        if let Some(card) = self.card_mut(id) {
-            card.saving = true;
+        let requested = card.edits;
+        if !card.saving.insert(QuietSave::Preparing) {
+            return;
         }
+        let bundle = card.bundle.clone();
         cx.spawn(async move |this, cx| {
-            let written = crate::screenshot_output::take_open_edits(&bundle, cx).await;
-            // Already there from After Capture, and no edit written since
-            // (one clears `saved_to`): nothing to write twice.
-            let saved = written.is_ok()
-                && this
-                    .update(cx, |stack, _| {
-                        stack
-                            .card(id)
-                            .and_then(|card| card.saved_to.as_ref())
-                            .is_some_and(|saved| saved.exists())
-                    })
-                    .unwrap_or(false);
+            let written = prepare_card_save(&bundle, cx).await;
+            let Ok(Some((edits, saved))) = this.update(cx, |stack, _| {
+                let card = stack.card_mut(id)?;
+                card.saving.remove(&QuietSave::Preparing);
+                let edits = if written.is_ok() {
+                    card.edits
+                } else {
+                    requested
+                };
+                if !card.saving.insert(QuietSave::Writing(edits)) {
+                    return None;
+                }
+                let saved = card.saved_to.as_ref().is_some_and(|saved| saved.exists());
+                Some((edits, saved))
+            }) else {
+                return;
+            };
             let result = match written {
                 Ok(()) if saved => Ok(None),
                 // Through the output settings: export location, file name,
                 // format.
                 Ok(()) => {
-                    cx.update(|cx| crate::screenshot_output::save_bundle(bundle, cx))
+                    cx.update(|cx| crate::screenshot_output::save_bundle_now(bundle, cx))
                         .await
                 }
                 Err(error) => Err(error),
             };
             this.update(cx, |stack, cx| {
                 if let Some(card) = stack.card_mut(id) {
-                    card.saving = false;
+                    card.saving.remove(&QuietSave::Writing(edits));
+                    if card.edits != edits {
+                        if let Err(error) = result {
+                            tracing::error!(error, "saving an earlier screenshot edit failed");
+                        }
+                        stack.drop_if_spent(id, cx);
+                        return;
+                    }
                 }
                 match result {
                     Ok(Some(destination)) => stack.after_capture_saved(id, Ok(destination), cx),
@@ -3855,10 +3886,9 @@ impl Stack {
     /// A card kept only to run After Capture jobs, with "Show card" off,
     /// goes once none of them is running.
     fn drop_if_spent(&mut self, id: u64, cx: &mut Context<Self>) {
-        let spent = self
-            .cards
-            .iter()
-            .position(|card| card.id == id && !card.visible && !card.state.is_busy() && !card.saving);
+        let spent = self.cards.iter().position(|card| {
+            card.id == id && !card.visible && !card.state.is_busy() && card.saving.is_empty()
+        });
         if let Some(index) = spent {
             let card = self.cards.remove(index);
             forget_thumbnails(&card, cx);
@@ -3880,14 +3910,15 @@ impl Stack {
         if !self.begin(id, Job::Save, cx) {
             return;
         }
-        let Some(bundle) = self.card(id).map(|card| card.bundle.clone()) else {
+        let Some(card) = self.card(id) else {
             return;
         };
+        let (bundle, requested) = (card.bundle.clone(), card.edits);
         // Both through the output settings (format, scale, sRGB, border):
         // a chosen file keeps its place, the folder gets the export location
         // and file name.
         let task = cx.spawn(async move |this, cx| {
-            let written = take_open_edits(&bundle, cx).await;
+            let written = prepare_card_save(&bundle, cx).await;
             // Already there from After Capture, and no edit written since
             // (one clears `saved_to`): nothing to write twice.
             if written.is_ok()
@@ -3906,6 +3937,7 @@ impl Stack {
                         card.job = None;
                     }
                     stack.set_state(id, CardState::Idle, Then::Stay, cx);
+                    stack.drop_if_spent(id, cx);
                     if then == Then::Close {
                         stack.close(id, cx);
                     }
@@ -3913,37 +3945,49 @@ impl Stack {
                 .ok();
                 return;
             }
+            let edits = if written.is_ok() {
+                let Ok(Some(edits)) =
+                    this.update(cx, |stack, _| stack.card(id).map(|card| card.edits))
+                else {
+                    return;
+                };
+                edits
+            } else {
+                requested
+            };
             let result = match written {
                 Ok(()) => match target {
                     SaveTarget::File(file) => cx
-                        .update(|cx| crate::screenshot_output::save_bundle_to(bundle, file, cx))
+                        .update(|cx| crate::screenshot_output::save_bundle_to_now(bundle, file, cx))
                         .await
                         .map(Some),
                     SaveTarget::Folder(_) => {
-                        cx.update(|cx| crate::screenshot_output::save_bundle(bundle, cx))
+                        cx.update(|cx| crate::screenshot_output::save_bundle_now(bundle, cx))
                             .await
                     }
                 },
                 Err(error) => Err(error),
             };
             this.update(cx, |stack, cx| {
+                let Some(card) = stack.card_mut(id) else {
+                    return;
+                };
                 let result = match result {
-                    // The name prompt was cancelled: nothing was saved.
-                    Ok(None) => {
-                        if let Some(card) = stack.card_mut(id) {
-                            card.job = None;
-                        }
-                        stack.set_state(id, CardState::Idle, Then::Stay, cx);
-                        return;
-                    }
-                    Ok(Some(destination)) => {
+                    Ok(Some(destination)) if card.edits == edits => {
                         tracing::info!(path = %destination.display(), "screenshot card saved");
-                        if let Some(card) = stack.card_mut(id) {
-                            card.saved_to = Some(destination);
-                        }
+                        card.saved_to = Some(destination);
                         Ok(())
                     }
-                    Err(error) => Err(error),
+                    Err(error) if card.edits == edits => Err(error),
+                    stale => {
+                        if let Err(error) = stale {
+                            tracing::error!(error, "saving an earlier screenshot edit failed");
+                        }
+                        card.job = None;
+                        stack.set_state(id, CardState::Idle, Then::Stay, cx);
+                        stack.drop_if_spent(id, cx);
+                        return;
+                    }
                 };
                 stack.finish(id, Job::Save, result, then, cx);
             })
@@ -5253,6 +5297,169 @@ mod editor_done_tests {
     use super::*;
     use gpui::AppContext as _;
 
+    #[gpui::test]
+    fn save_all_includes_an_edit_while_after_capture_is_saving(cx: &mut gpui::TestAppContext) {
+        edit_during_save(cx, NextSave::WhileSaving, |stack, id, _, cx| {
+            stack.save_after_capture(id, cx)
+        });
+    }
+
+    #[gpui::test]
+    fn save_as_finishing_after_an_edit_keeps_the_new_edit_unsaved(cx: &mut gpui::TestAppContext) {
+        edit_during_save(cx, NextSave::AfterSaving, |stack, id, dir, cx| {
+            stack.save_to_file(id, dir.join("Chosen.png"), cx)
+        });
+    }
+
+    #[gpui::test]
+    fn a_late_after_capture_error_preserves_a_newer_save(cx: &mut gpui::TestAppContext) {
+        edit_during_save(cx, NextSave::AlreadySaved, |stack, id, _, cx| {
+            stack.save_after_capture(id, cx)
+        });
+    }
+
+    #[gpui::test]
+    fn a_late_save_error_preserves_a_newer_save(cx: &mut gpui::TestAppContext) {
+        edit_during_save(cx, NextSave::AlreadySaved, |stack, id, _, cx| {
+            stack.save_to_export_location(id, Then::Close, cx)
+        });
+    }
+
+    #[gpui::test]
+    fn a_late_save_as_error_preserves_a_newer_save(cx: &mut gpui::TestAppContext) {
+        edit_during_save(cx, NextSave::AlreadySaved, |stack, id, dir, cx| {
+            stack.save_to_file(id, dir.join("Chosen.png"), cx)
+        });
+    }
+
+    #[gpui::test]
+    fn a_hidden_card_is_released_after_its_last_save(cx: &mut gpui::TestAppContext) {
+        edit_during_save(cx, NextSave::Hidden, |stack, id, dir, cx| {
+            stack.save_to_file(id, dir.join("Chosen.png"), cx)
+        });
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum NextSave {
+        WhileSaving,
+        AfterSaving,
+        AlreadySaved,
+        Hidden,
+    }
+
+    fn edit_during_save(
+        cx: &mut gpui::TestAppContext,
+        next: NextSave,
+        start: impl FnOnce(&mut Stack, u64, &Path, &mut Context<Stack>),
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("exports");
+        std::fs::create_dir(&out).unwrap();
+        let store = dir.path().join("store");
+        let settings = serde_json::json!({
+            "general_settings": {"serverUrl": "http://127.0.0.1:9"},
+            "screenshot_output": {"exportPath": out, "playSounds": false}
+        });
+        std::fs::write(&store, settings.to_string()).unwrap();
+        crate::store::set_test_tauri_store_path(Some(store));
+        let original = dir.path().join("original.png");
+        let before = image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]));
+        before.save(&original).unwrap();
+        crate::screenshot_output::capture_config()
+            .write(dir.path())
+            .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (stack, id) = cx.update(|cx| {
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            let stack = cx.new(|_| Stack {
+                next_id: 4_081_000 + next as u64,
+                ..Stack::default()
+            });
+            cx.set_global(StackGlobal(stack.clone()));
+            let id = stack.update(cx, |stack, cx| stack.add(original.clone(), true, cx));
+            (stack, id)
+        });
+        cx.run_until_parked();
+        stack.update(cx, |stack, cx| start(stack, id, &out, cx));
+
+        // Tokio reads the pixels. Leave GPUI parked before it writes the file.
+        let read_pixels = |cx: &mut gpui::TestAppContext| {
+            cx.run_until_parked();
+            assert_eq!(runtime.metrics().num_alive_tasks(), 1);
+            runtime.block_on(async {
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    while runtime.metrics().num_alive_tasks() > 0 {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+            });
+        };
+        read_pixels(cx);
+        let after = image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 0, 255]));
+        let image = crate::screenshot_canvas::output::write_edit(&after, dir.path()).unwrap();
+        cx.update(|cx| edited(&original, &image, cx));
+        if next == NextSave::AlreadySaved {
+            let current = dir.path().join("new.png");
+            after.save(&current).unwrap();
+            stack.update(cx, |stack, cx| {
+                stack.after_capture_saved(id, Ok(current.clone()), cx);
+            });
+            std::fs::remove_dir(&out).unwrap();
+            std::fs::write(&out, b"blocked").unwrap();
+            cx.run_until_parked();
+            stack.read_with(cx, |stack, _| {
+                let card = stack.card(id).unwrap();
+                assert_eq!(card.state, CardState::Idle);
+                assert_eq!(card.check, None);
+                assert_eq!(stack.saved_file(id), Some(current));
+                assert!(card.job.is_none());
+            });
+            assert_eq!(std::fs::read(&out).unwrap(), b"blocked");
+            crate::store::set_test_tauri_store_path(None);
+            return;
+        }
+        if next == NextSave::Hidden {
+            stack.update(cx, |stack, cx| {
+                stack.card_mut(id).unwrap().visible = false;
+                stack.drop_if_spent(id, cx);
+                assert!(stack.card(id).is_some());
+            });
+            cx.run_until_parked();
+            assert!(stack.read_with(cx, |stack, _| stack.card(id).is_none()));
+            crate::store::set_test_tauri_store_path(None);
+            return;
+        }
+        if next == NextSave::WhileSaving {
+            cx.update(save_all);
+            cx.update(save_all);
+        }
+        cx.run_until_parked();
+        stack.read_with(cx, |stack, _| {
+            let card = stack.card(id).unwrap();
+            assert_eq!(card.saved_to, None);
+            assert_eq!(card.check, None);
+            assert_eq!(card.state, CardState::Idle);
+        });
+        let first = out.read_dir().unwrap().next().unwrap().unwrap().path();
+        assert_eq!(image::open(&first).unwrap().into_rgba8(), before);
+        if next == NextSave::AfterSaving {
+            cx.update(save_all);
+        }
+        read_pixels(cx);
+        cx.run_until_parked();
+        let current = stack.read_with(cx, |stack, _| stack.saved_file(id).unwrap());
+        assert_ne!(current, first);
+        assert_eq!(image::open(current).unwrap().into_rgba8(), after);
+        assert_eq!(image::open(first).unwrap().into_rgba8(), before);
+        assert_eq!(out.read_dir().unwrap().count(), 2);
+        crate::store::set_test_tauri_store_path(None);
+    }
+
     /// Annotate, then Done: the editor hands the card its edited image. The
     /// card stays open and shows, copies, saves and drags the edit.
     #[gpui::test]
@@ -5467,6 +5674,11 @@ mod editor_done_tests {
         crate::screenshot_output::TEST_EDITORS.with(|editors| editors.borrow_mut().remove(&bundle));
         crate::screenshot_canvas::stale_edit::editor_open(&bundle, false);
         crate::store::set_test_tauri_store_path(None);
+        stack.read_with(cx, |stack, _| {
+            let card = stack.card(id).unwrap();
+            assert_eq!(card.saved_to, Some(bundle.join("saved.png")));
+            assert!(card.saving.is_empty());
+        });
         assert_eq!(saved, Some(vec![bundle]));
     }
 

@@ -589,7 +589,14 @@ impl Source {
 
 pub fn save_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<Option<PathBuf>, String>> {
     let open = editor_open(&bundle, cx);
-    after_open_edits(open, bundle, cx, |bundle, cx| save(Source::Bundle(bundle), cx))
+    after_open_edits(open, bundle, cx, save_bundle_now)
+}
+
+pub(crate) fn save_bundle_now(
+    bundle: PathBuf,
+    cx: &mut App,
+) -> Task<Result<Option<PathBuf>, String>> {
+    save(Source::Bundle(bundle), cx)
 }
 
 /// Save to a path the user chose, such as Save As: the same format, scale,
@@ -650,7 +657,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-fn save_bundle_to_now(
+pub(crate) fn save_bundle_to_now(
     bundle: PathBuf,
     path: PathBuf,
     cx: &mut App,
