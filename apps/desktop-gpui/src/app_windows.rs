@@ -4456,6 +4456,15 @@ fn linux_camera_presentation(
     snapshot: camera_window::LinuxCameraRecordingSnapshot,
     capture: camera_window::LinuxCameraPhysicalRect,
 ) -> anyhow::Result<cap_recording::instant_recording::LinuxCameraPresentation> {
+    linux_camera_presentation_for(snapshot, capture, crate::store::cutout_drawn())
+}
+
+#[cfg(target_os = "linux")]
+fn linux_camera_presentation_for(
+    snapshot: camera_window::LinuxCameraRecordingSnapshot,
+    capture: camera_window::LinuxCameraPhysicalRect,
+    cutout_drawn: bool,
+) -> anyhow::Result<cap_recording::instant_recording::LinuxCameraPresentation> {
     use crate::store::{BlurMode, CameraShape};
     use cap_recording::instant_recording::{
         LinuxCameraEffect, LinuxCameraPresentation, LinuxCameraRect, LinuxCameraShape,
@@ -4505,7 +4514,7 @@ fn linux_camera_presentation(
         effect: LinuxCameraEffect::None,
     };
     presentation.validate(capture.width, capture.height)?;
-    if linux_instant_blur(snapshot.state.background_blur, crate::store::cutout_drawn())
+    if linux_instant_blur(snapshot.state.background_blur, cutout_drawn)
         != cap_recording::instant_recording::LinuxCameraBlur::Off
     {
         presentation.effect = LinuxCameraEffect::BackgroundBlur;
@@ -11075,13 +11084,22 @@ mod tests {
             },
             corner_radius_pixels,
         };
-        let cutout = linux_camera_presentation(snapshot(BlurMode::Remove, 0.0), capture).unwrap();
+        let cutout =
+            linux_camera_presentation_for(snapshot(BlurMode::Remove, 0.0), capture, true).unwrap();
         assert_eq!(cutout.effect, LinuxCameraEffect::BackgroundBlur);
         assert_eq!(
             cutout.shape,
             LinuxCameraShape::RoundedRectangle { radius_pixels: 0 }
         );
-        let heavy = linux_camera_presentation(snapshot(BlurMode::Heavy, 115.0), capture).unwrap();
+        // Where effects are not drawn, the bubble keeps its frame and Instant
+        // records the plain camera.
+        let undrawn =
+            linux_camera_presentation_for(snapshot(BlurMode::Remove, 115.0), capture, false)
+                .unwrap();
+        assert_eq!(undrawn.effect, LinuxCameraEffect::None);
+        assert_eq!(undrawn.shape, LinuxCameraShape::Round);
+        let heavy =
+            linux_camera_presentation_for(snapshot(BlurMode::Heavy, 115.0), capture, true).unwrap();
         assert_eq!(heavy.shape, LinuxCameraShape::Round);
     }
 
