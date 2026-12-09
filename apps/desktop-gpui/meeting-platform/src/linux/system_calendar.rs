@@ -677,7 +677,7 @@ fn signals(
 
 /// Sends on `changes` whenever an event or the list of calendars changes.
 /// It keeps each calendar open, so the server sends its new revision, and
-/// otherwise sleeps on the bus: there is no timer.
+/// waits for bus signals once all calendars are open.
 pub struct StoreWatcher {
     conn: Option<Connection>,
     stop: Arc<AtomicBool>,
@@ -721,6 +721,10 @@ impl StoreWatcher {
                 .map(|b| b.build()),
         )?;
         let stop = Arc::new(AtomicBool::new(false));
+        let watcher = Self {
+            conn: Some(conn.clone()),
+            stop: stop.clone(),
+        };
         let opened: Arc<Mutex<HashMap<String, Opened>>> = Arc::default();
 
         let (stop_rev, tx_rev) = (stop.clone(), changes.clone());
@@ -748,13 +752,9 @@ impl StoreWatcher {
 
         // A restarted server has forgotten every calendar this watcher opened,
         // so they are opened again or no new revision would ever arrive.
-        let (stop_own, own_conn, own_opened, own_eds, tx_own) = (
-            stop.clone(),
-            conn.clone(),
-            opened.clone(),
-            eds.clone(),
-            changes.clone(),
-        );
+        let (wake, pending) = flume::bounded(1);
+        let (stop_own, own_opened, own_eds, wake_own) =
+            (stop.clone(), opened.clone(), eds.clone(), wake.clone());
         std::thread::Builder::new()
             .name("cap-calendar-owners".into())
             .spawn(move || {
@@ -775,52 +775,82 @@ impl StoreWatcher {
                     if owner.is_empty() {
                         continue;
                     }
-                    sync_open(&own_conn, &own_eds, &own_opened);
-                    if tx_own.send(()).is_err() {
-                        return;
-                    }
+                    let _ = wake_own.try_send(());
                 }
             })
             .ok()?;
 
-        let (stop_reg, reg_conn) = (stop.clone(), conn.clone());
+        let stop_reg = stop.clone();
         std::thread::Builder::new()
             .name("cap-calendar-sources".into())
             .spawn(move || {
-                // Opening a calendar on a server can be slow: never on the
-                // caller's thread, which is the app's.
-                sync_open(&reg_conn, &eds, &opened);
                 for message in registry {
                     if stop_reg.load(Ordering::Relaxed) {
                         return;
                     }
-                    if message.is_err() {
-                        continue;
-                    }
-                    sync_open(&reg_conn, &eds, &opened);
-                    if changes.send(()).is_err() {
-                        return;
+                    if message.is_ok() {
+                        let _ = wake.try_send(());
                     }
                 }
-                opened.lock().map(|mut o| o.clear()).ok();
             })
             .ok()?;
 
-        Some(Self {
-            conn: Some(conn),
-            stop,
-        })
+        let sync_conn = conn.clone();
+        let stop_sync = stop.clone();
+        std::thread::Builder::new()
+            .name("cap-calendar-open".into())
+            .spawn(move || {
+                let initial_delay = Duration::from_secs(2);
+                let mut delay = initial_delay;
+                let (mut complete, _) = sync_open(&sync_conn, &eds, &opened);
+                loop {
+                    let signaled = if complete {
+                        if pending.recv().is_err() {
+                            break;
+                        }
+                        true
+                    } else {
+                        match pending.recv_timeout(delay) {
+                            Ok(()) => true,
+                            Err(flume::RecvTimeoutError::Disconnected) => break,
+                            Err(flume::RecvTimeoutError::Timeout) => false,
+                        }
+                    };
+                    if stop_sync.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let added;
+                    (complete, added) = sync_open(&sync_conn, &eds, &opened);
+                    if (signaled || added) && changes.send(()).is_err() {
+                        break;
+                    }
+                    delay = if signaled || complete {
+                        initial_delay
+                    } else {
+                        (delay * 2).min(Duration::from_secs(300))
+                    };
+                }
+            })
+            .ok()?;
+
+        Some(watcher)
     }
 }
 
-fn sync_open(conn: &Connection, eds: &Eds, opened: &Mutex<HashMap<String, Opened>>) {
+fn sync_open(
+    conn: &Connection,
+    eds: &Eds,
+    opened: &Mutex<HashMap<String, Opened>>,
+) -> (bool, bool) {
     let Ok(sources) = list_sources(conn, eds) else {
-        return;
+        return (false, false);
     };
     let Ok(mut opened) = opened.lock() else {
-        return;
+        return (false, false);
     };
     opened.retain(|uid, _| sources.iter().any(|s| &s.uid == uid));
+    let retained = opened.len();
+    let total = sources.len();
     for source in sources {
         if opened.contains_key(&source.uid) {
             continue;
@@ -834,6 +864,7 @@ fn sync_open(conn: &Connection, eds: &Eds, opened: &Mutex<HashMap<String, Opened
             }
         }
     }
+    (opened.len() == total, opened.len() > retained)
 }
 
 impl Drop for StoreWatcher {

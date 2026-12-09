@@ -301,8 +301,13 @@ struct FakeEds {
     queries: Mutex<Vec<String>>,
     list_fails: AtomicBool,
     broken_second: AtomicBool,
+    recover_work: AtomicBool,
+    work_clients: Mutex<Vec<String>>,
+    healthy_clients: Mutex<Vec<String>>,
+    registry_reads: std::sync::atomic::AtomicUsize,
 }
 
+const WORK_PATH: &str = "/org/gnome/evolution/dataserver/Subprocess/4242/3";
 const SUBPROCESS_PATH: &str = "/org/gnome/evolution/dataserver/Subprocess/4242/2";
 
 fn serve(server: Connection, incoming: MessageIterator, fake: Arc<FakeEds>, objects: Vec<String>) {
@@ -319,6 +324,7 @@ fn serve(server: Connection, incoming: MessageIterator, fake: Arc<FakeEds>, obje
         let path = header.path().map(|p| p.to_string()).unwrap_or_default();
         let result = match member.as_str() {
             "GetManagedObjects" => {
+                fake.registry_reads.fetch_add(1, Ordering::SeqCst);
                 let mut props: HashMap<&str, Value> = HashMap::new();
                 props.insert("UID", Value::from("system-calendar"));
                 props.insert("Data", Value::from(personal));
@@ -351,7 +357,14 @@ fn serve(server: Connection, incoming: MessageIterator, fake: Arc<FakeEds>, obje
             }
             "OpenCalendar" => {
                 let uid: String = message.body().deserialize().unwrap_or_default();
-                if uid == "work" {
+                let client = header.sender().unwrap().to_string();
+                if uid == "work" && fake.recover_work.load(Ordering::SeqCst) {
+                    let mut clients = fake.work_clients.lock().unwrap();
+                    clients.push(client);
+                    if clients.len() == 1 {
+                        continue;
+                    }
+                } else if uid == "work" {
                     let sent = server.reply_error(
                         &header,
                         zbus::names::ErrorName::try_from(
@@ -364,15 +377,19 @@ fn serve(server: Connection, incoming: MessageIterator, fake: Arc<FakeEds>, obje
                         return;
                     }
                     continue;
+                } else {
+                    assert_eq!(uid, "system-calendar");
+                    fake.healthy_clients.lock().unwrap().push(client);
                 }
-                assert_eq!(uid, "system-calendar");
-                server.reply(
-                    &header,
-                    &(SUBPROCESS_PATH, "org.gnome.evolution.dataserver.Calendar8"),
-                )
+                let path = if uid == "work" {
+                    WORK_PATH
+                } else {
+                    SUBPROCESS_PATH
+                };
+                server.reply(&header, &(path, "org.gnome.evolution.dataserver.Calendar8"))
             }
             "Open" => {
-                assert_eq!(path, SUBPROCESS_PATH);
+                assert!(path == SUBPROCESS_PATH || path == WORK_PATH);
                 fake.opens.fetch_add(1, Ordering::SeqCst);
                 server.reply(&header, &(Vec::<String>::new(),))
             }
@@ -497,6 +514,10 @@ fn fake_eds(bus: &PrivateBus, objects: Vec<String>) -> (Connection, Arc<FakeEds>
         queries: Default::default(),
         list_fails: AtomicBool::new(false),
         broken_second: AtomicBool::new(false),
+        recover_work: AtomicBool::new(false),
+        work_clients: Default::default(),
+        healthy_clients: Default::default(),
+        registry_reads: Default::default(),
     });
     let (serving, fake_for_server) = (server.clone(), fake.clone());
     std::thread::spawn(move || serve(serving, incoming, fake_for_server, objects));
@@ -703,4 +724,66 @@ fn a_folded_tzid_is_still_found() {
         .into_iter()
         .collect();
     assert_eq!(zones, vec!["America/New_York"]);
+}
+
+#[test]
+fn a_timed_out_watch_open_recovers_without_reopening_healthy_calendars() {
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let (server, fake) = fake_eds(&bus, Vec::new());
+    fake.broken_second.store(true, Ordering::SeqCst);
+    fake.recover_work.store(true, Ordering::SeqCst);
+    let client = bus.connect();
+    let watcher_name = client.unique_name().unwrap().to_string();
+    let (tx, rx) = flume::unbounded();
+    let watcher = StoreWatcher::spawn_on(client, tx).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while fake.work_clients.lock().unwrap().is_empty() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let reader = bus.connect();
+    read_store(&reader, 0, 1, &LastReads::default()).unwrap();
+    assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(()));
+    assert_eq!(
+        *fake.work_clients.lock().unwrap(),
+        [
+            watcher_name.as_str(),
+            reader.unique_name().unwrap().as_str(),
+            watcher_name.as_str()
+        ]
+    );
+    assert_eq!(
+        fake.healthy_clients
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|name| **name == watcher_name)
+            .count(),
+        1
+    );
+
+    server
+        .emit_signal(
+            Some(watcher_name.as_str()),
+            WORK_PATH,
+            PROPERTIES_IFACE,
+            "PropertiesChanged",
+            &(
+                CALENDAR_IFACE,
+                HashMap::from([("Revision", Value::from("2"))]),
+                Vec::<String>::new(),
+            ),
+        )
+        .unwrap();
+    assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(()));
+    let registry_reads = fake.registry_reads.load(Ordering::SeqCst);
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(3)),
+        Err(flume::RecvTimeoutError::Timeout)
+    );
+    assert_eq!(fake.registry_reads.load(Ordering::SeqCst), registry_reads);
+    drop(watcher);
 }
