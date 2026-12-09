@@ -617,7 +617,7 @@ fn after_open_edits<T: 'static>(
     })
 }
 
-fn save_bundle_to_now(
+pub(crate) fn save_bundle_to_now(
     bundle: PathBuf,
     path: PathBuf,
     cx: &mut App,

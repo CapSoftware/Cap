@@ -3774,7 +3774,10 @@ impl Stack {
             this.update(cx, |stack, cx| {
                 if let Some(card) = stack.card_mut(id) {
                     card.saving.remove(&edits);
-                    if card.edits != edits && result.is_ok() {
+                    if card.edits != edits {
+                        if let Err(error) = result {
+                            tracing::error!(error, "saving an earlier screenshot edit failed");
+                        }
                         stack.drop_if_spent(id, cx);
                         return;
                     }
@@ -3845,14 +3848,23 @@ impl Stack {
         if !self.begin(id, Job::Save, cx) {
             return;
         }
-        let Some(bundle) = self.card(id).map(|card| card.bundle.clone()) else {
+        let Some(card) = self.card(id) else {
             return;
         };
+        let (bundle, requested) = (card.bundle.clone(), card.edits);
         // Both through the output settings (format, scale, sRGB, border):
         // a chosen file keeps its place, the folder gets the export location
         // and file name.
         let task = cx.spawn(async move |this, cx| {
-            let written = take_open_edits(&bundle, cx).await;
+            let mut written = take_open_edits(&bundle, cx).await;
+            // The editor can change while its first render runs. Keep Save As's
+            // final flush before sampling the edit that the pixel task will read.
+            if written.is_ok()
+                && matches!(target, SaveTarget::File(_))
+                && cx.update(|cx| crate::app_windows::screenshot_editor_open(&bundle, cx))
+            {
+                written = take_open_edits(&bundle, cx).await;
+            }
             // Already there from After Capture, and no edit written since
             // (one clears `saved_to`): nothing to write twice.
             if written.is_ok()
@@ -3871,6 +3883,7 @@ impl Stack {
                         card.job = None;
                     }
                     stack.set_state(id, CardState::Idle, Then::Stay, cx);
+                    stack.drop_if_spent(id, cx);
                     if then == Then::Close {
                         stack.close(id, cx);
                     }
@@ -3878,14 +3891,20 @@ impl Stack {
                 .ok();
                 return;
             }
-            let Ok(Some(edits)) = this.update(cx, |stack, _| stack.card(id).map(|card| card.edits))
-            else {
-                return;
+            let edits = if written.is_ok() {
+                let Ok(Some(edits)) =
+                    this.update(cx, |stack, _| stack.card(id).map(|card| card.edits))
+                else {
+                    return;
+                };
+                edits
+            } else {
+                requested
             };
             let result = match written {
                 Ok(()) => match target {
                     SaveTarget::File(file) => cx
-                        .update(|cx| crate::screenshot_output::save_bundle_to(bundle, file, cx))
+                        .update(|cx| crate::screenshot_output::save_bundle_to_now(bundle, file, cx))
                         .await
                         .map(Some),
                     SaveTarget::Folder(_) => {
@@ -3905,12 +3924,16 @@ impl Stack {
                         card.saved_to = Some(destination);
                         Ok(())
                     }
-                    Ok(_) => {
+                    Err(error) if card.edits == edits => Err(error),
+                    stale => {
+                        if let Err(error) = stale {
+                            tracing::error!(error, "saving an earlier screenshot edit failed");
+                        }
                         card.job = None;
                         stack.set_state(id, CardState::Idle, Then::Stay, cx);
+                        stack.drop_if_spent(id, cx);
                         return;
                     }
-                    Err(error) => Err(error),
                 };
                 stack.finish(id, Job::Save, result, then, cx);
             })
@@ -5194,21 +5217,57 @@ mod editor_done_tests {
 
     #[gpui::test]
     fn save_all_includes_an_edit_while_after_capture_is_saving(cx: &mut gpui::TestAppContext) {
-        edit_during_save(cx, true, |stack, id, _, cx| {
+        edit_during_save(cx, NextSave::WhileSaving, |stack, id, _, cx| {
             stack.save_after_capture(id, cx)
         });
     }
 
     #[gpui::test]
     fn save_as_finishing_after_an_edit_keeps_the_new_edit_unsaved(cx: &mut gpui::TestAppContext) {
-        edit_during_save(cx, false, |stack, id, dir, cx| {
+        edit_during_save(cx, NextSave::AfterSaving, |stack, id, dir, cx| {
             stack.save_to_file(id, dir.join("Chosen.png"), cx)
         });
     }
 
+    #[gpui::test]
+    fn a_late_after_capture_error_preserves_a_newer_save(cx: &mut gpui::TestAppContext) {
+        edit_during_save(cx, NextSave::AlreadySaved, |stack, id, _, cx| {
+            stack.save_after_capture(id, cx)
+        });
+    }
+
+    #[gpui::test]
+    fn a_late_save_error_preserves_a_newer_save(cx: &mut gpui::TestAppContext) {
+        edit_during_save(cx, NextSave::AlreadySaved, |stack, id, _, cx| {
+            stack.save_to_export_location(id, Then::Close, cx)
+        });
+    }
+
+    #[gpui::test]
+    fn a_late_save_as_error_preserves_a_newer_save(cx: &mut gpui::TestAppContext) {
+        edit_during_save(cx, NextSave::AlreadySaved, |stack, id, dir, cx| {
+            stack.save_to_file(id, dir.join("Chosen.png"), cx)
+        });
+    }
+
+    #[gpui::test]
+    fn a_hidden_card_is_released_after_its_last_save(cx: &mut gpui::TestAppContext) {
+        edit_during_save(cx, NextSave::Hidden, |stack, id, dir, cx| {
+            stack.save_to_file(id, dir.join("Chosen.png"), cx)
+        });
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum NextSave {
+        WhileSaving,
+        AfterSaving,
+        AlreadySaved,
+        Hidden,
+    }
+
     fn edit_during_save(
         cx: &mut gpui::TestAppContext,
-        save_all_early: bool,
+        next: NextSave,
         start: impl FnOnce(&mut Stack, u64, &Path, &mut Context<Stack>),
     ) {
         let dir = tempfile::tempdir().unwrap();
@@ -5234,7 +5293,7 @@ mod editor_done_tests {
         let (stack, id) = cx.update(|cx| {
             gpui_tokio::init_from_handle(cx, runtime.handle().clone());
             let stack = cx.new(|_| Stack {
-                next_id: 4_081_000 + u64::from(save_all_early),
+                next_id: 4_081_000 + next as u64,
                 ..Stack::default()
             });
             cx.set_global(StackGlobal(stack.clone()));
@@ -5262,7 +5321,38 @@ mod editor_done_tests {
         let after = image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 0, 255]));
         let image = crate::screenshot_canvas::output::write_edit(&after, dir.path()).unwrap();
         cx.update(|cx| edited(&original, &image, cx));
-        if save_all_early {
+        if next == NextSave::AlreadySaved {
+            let current = dir.path().join("new.png");
+            after.save(&current).unwrap();
+            stack.update(cx, |stack, cx| {
+                stack.after_capture_saved(id, Ok(current.clone()), cx);
+            });
+            std::fs::remove_dir(&out).unwrap();
+            std::fs::write(&out, b"blocked").unwrap();
+            cx.run_until_parked();
+            stack.read_with(cx, |stack, _| {
+                let card = stack.card(id).unwrap();
+                assert_eq!(card.state, CardState::Idle);
+                assert_eq!(card.check, None);
+                assert_eq!(stack.saved_file(id), Some(current));
+                assert!(card.job.is_none());
+            });
+            assert_eq!(std::fs::read(&out).unwrap(), b"blocked");
+            crate::store::set_test_tauri_store_path(None);
+            return;
+        }
+        if next == NextSave::Hidden {
+            stack.update(cx, |stack, cx| {
+                stack.card_mut(id).unwrap().visible = false;
+                stack.drop_if_spent(id, cx);
+                assert!(stack.card(id).is_some());
+            });
+            cx.run_until_parked();
+            assert!(stack.read_with(cx, |stack, _| stack.card(id).is_none()));
+            crate::store::set_test_tauri_store_path(None);
+            return;
+        }
+        if next == NextSave::WhileSaving {
             cx.update(save_all);
             cx.update(save_all);
         }
@@ -5275,7 +5365,7 @@ mod editor_done_tests {
         });
         let first = out.read_dir().unwrap().next().unwrap().unwrap().path();
         assert_eq!(image::open(&first).unwrap().into_rgba8(), before);
-        if !save_all_early {
+        if next == NextSave::AfterSaving {
             cx.update(save_all);
         }
         read_pixels(cx);
