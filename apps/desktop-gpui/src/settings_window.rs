@@ -4438,14 +4438,7 @@ impl SettingsWindow {
                             .child(div().text_size(px(13.)).child(label))
                             .when(recommended, |this| {
                                 this.child(
-                                    div()
-                                        .px(px(6.))
-                                        .py(px(1.))
-                                        .rounded(px(4.))
-                                        .bg(theme.settings_fill())
-                                        .text_size(px(11.))
-                                        .text_color(theme.settings_muted())
-                                        .child(tr::settings::quality::studio::recommended()),
+                                    self.quality_pill(tr::settings::quality::studio::recommended()),
                                 )
                             }),
                     )
@@ -4471,6 +4464,17 @@ impl SettingsWindow {
                 }
             }))
             .into_any_element()
+    }
+
+    fn quality_pill(&self, text: &'static str) -> gpui::Div {
+        div()
+            .px(px(6.))
+            .py(px(1.))
+            .rounded(px(4.))
+            .bg(self.theme.settings_fill())
+            .text_size(px(11.))
+            .text_color(self.theme.settings_muted())
+            .child(text)
     }
 
     fn radio_dot(&self, checked: bool) -> gpui::Div {
@@ -4545,7 +4549,16 @@ impl SettingsWindow {
         self.setting_row(
             tr::settings::quality::studio::resolution(),
             Some(description),
-            value.map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    self.quality_pill(tr::settings::quality::studio::automatic())
+                        .flex_none(),
+                )
+                .children(value)
+                .into_any_element(),
         )
     }
 

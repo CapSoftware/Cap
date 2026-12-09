@@ -165,20 +165,21 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         (tr::settings::quality::studio::title(), "Studio mode"),
         (
             tr::settings::quality::studio::description(),
-            "Records your screen at full resolution, up to 4K, in the highest quality, and saves it to your computer for editing. You choose the export size later, in the editor.",
+            "Records automatically at your screen's full resolution, up to 4K, and saves it to your computer for editing. You don't need to change anything here.",
         ),
         (tr::settings::quality::studio::resolution(), "Resolution"),
+        (tr::settings::quality::studio::automatic(), "Automatic"),
         (
             tr::settings::quality::studio::resolution_description(),
-            "Your screen's full resolution, up to 4K. Windows and areas record at their own size.",
+            "Set automatically to your screen's full resolution, up to 4K. Windows and areas record at their own size.",
         ),
         (
             tr::settings::quality::studio::resolution_description_several(),
-            "Each screen records at its own full resolution, up to 4K. Windows and areas record at their own size.",
+            "Set automatically to each screen's full resolution, up to 4K. Windows and areas record at their own size.",
         ),
         (
             tr::settings::quality::studio::resolution_description_compatibility(),
-            "Each screen records at its full resolution, up to 4K. With a camera on, the Smaller files setting records at up to 1600 × 1000.",
+            "Set automatically to each screen's full resolution, up to 4K. With a camera on, the Smaller files setting records at up to 1600 × 1000.",
         ),
         (tr::settings::quality::studio::recommended(), "Recommended"),
         (tr::settings::quality::studio::balanced(), "Balanced"),

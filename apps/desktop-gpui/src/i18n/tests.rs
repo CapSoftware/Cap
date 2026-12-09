@@ -788,6 +788,8 @@ fn recording_quality_page_names_the_modes_in_every_language() {
         assert!(camera_note.contains("1600 × 1000"), "{code}");
         assert!(camera_note.contains(studio::compatibility()), "{code}");
         assert!(!studio::resolution().is_empty(), "{code}");
+        assert!(!studio::automatic().is_empty(), "{code}");
+        assert_ne!(studio::automatic(), studio::recommended(), "{code}");
         let up_to = studio::resolution_up_to("5120 × 2880");
         assert!(
             up_to.contains("5120 × 2880") && up_to != "5120 × 2880",
