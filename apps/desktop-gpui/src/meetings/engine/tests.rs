@@ -54,7 +54,7 @@ fn recording_more_waits_for_the_worker_on_that_note(cx: &mut gpui::TestAppContex
                 voices: Default::default(),
                 open_gaps: 1,
                 unrepairable: 0,
-                disk_failed: false,
+                late: None,
                 repair,
                 chars_before: 0,
             });
