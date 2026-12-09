@@ -93,12 +93,21 @@ pub fn window_only_target(
     target.window().filter(|_| window_only)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CursorCaptureMode {
+    #[default]
+    Unrestricted,
+    TargetOnly,
+    Hidden,
+}
+
 #[derive(Clone)]
 pub struct RecordingBaseInputs {
     pub capture_target: ScreenCaptureTarget,
     /// For a window target on macOS and Windows: record only that window,
     /// following it, instead of the region of the screen it starts in.
     pub window_only: bool,
+    pub cursor_mode: CursorCaptureMode,
     pub capture_system_audio: bool,
     pub mic_feed: Option<Arc<MicrophoneFeedLock>>,
     pub camera_feed: Option<Arc<CameraFeedLock>>,

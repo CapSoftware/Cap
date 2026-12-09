@@ -1,6 +1,6 @@
-use crate::RecordingStartGate;
 #[cfg(target_os = "macos")]
 use crate::SendableShareableContent;
+use crate::{CursorCaptureMode, RecordingStartGate};
 #[cfg(target_os = "linux")]
 mod linux_camera;
 #[cfg(target_os = "linux")]
@@ -941,6 +941,7 @@ pub struct ActorBuilder {
     output_path: PathBuf,
     capture_target: ScreenCaptureTarget,
     window_only: bool,
+    cursor_mode: CursorCaptureMode,
     system_audio: bool,
     mic_feed: Option<Arc<MicrophoneFeedLock>>,
     camera_feed: Option<Arc<crate::feeds::camera::CameraFeedLock>>,
@@ -969,6 +970,7 @@ impl ActorBuilder {
             output_path: output,
             capture_target,
             window_only: false,
+            cursor_mode: Default::default(),
             system_audio: false,
             mic_feed: None,
             camera_feed: None,
@@ -1006,6 +1008,11 @@ impl ActorBuilder {
 
     pub fn with_system_audio(mut self, system_audio: bool) -> Self {
         self.system_audio = system_audio;
+        self
+    }
+
+    pub fn with_cursor_mode(mut self, mode: CursorCaptureMode) -> Self {
+        self.cursor_mode = mode;
         self
     }
 
@@ -1099,6 +1106,7 @@ impl ActorBuilder {
             RecordingBaseInputs {
                 capture_target: self.capture_target,
                 window_only: self.window_only,
+                cursor_mode: self.cursor_mode,
                 capture_system_audio: self.system_audio,
                 mic_feed: self.mic_feed,
                 camera_feed: self.camera_feed,
@@ -1498,7 +1506,7 @@ async fn build_instant_recording_actor(
             let screen_source = ScreenCaptureConfig::<ScreenCaptureMethod>::init(
                 display,
                 crop_bounds,
-                true,
+                inputs.cursor_mode != CursorCaptureMode::Hidden,
                 max_fps,
                 max_capture_size,
                 timestamps.system_time(),

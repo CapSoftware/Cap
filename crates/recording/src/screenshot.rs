@@ -8,6 +8,8 @@ use anyhow::Context;
 #[cfg(target_os = "linux")]
 use anyhow::Context;
 use anyhow::anyhow;
+#[cfg(target_os = "macos")]
+use cidre::{cg, sc};
 use image::{DynamicImage, RgbImage, RgbaImage};
 #[cfg(target_os = "macos")]
 use scap_ffmpeg::AsFFmpeg;
@@ -859,6 +861,8 @@ fn windows_capture_settings(target: &ScreenCaptureTarget) -> anyhow::Result<(Set
                 back: 1,
             });
             cropped = true;
+        } else {
+            return Err(anyhow!("Screenshot area outside the display"));
         }
     }
 
@@ -1086,9 +1090,15 @@ fn capture_screenshot_fallback(target: ScreenCaptureTarget) -> anyhow::Result<Rg
 
 #[cfg(target_os = "windows")]
 fn gdi_or_error(
+    options: ScreenshotOptions,
     target: &ScreenCaptureTarget,
     base_error: anyhow::Error,
 ) -> anyhow::Result<RgbImage> {
+    if options.require_window_isolation && matches!(target, ScreenCaptureTarget::Window { .. }) {
+        return Err(
+            base_error.context("Windows Graphics Capture could not isolate the selected window")
+        );
+    }
     match capture_screenshot_fallback(target.clone()) {
         Ok(image) => Ok(image),
         Err(fallback_err) => Err(base_error
@@ -1161,8 +1171,42 @@ fn try_fast_capture(target: &ScreenCaptureTarget) -> Option<DynamicImage> {
     Some(image)
 }
 
-#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Default)]
+pub struct ScreenshotOptions {
+    #[cfg(windows)]
+    pub require_window_isolation: bool,
+}
+
+#[cfg(target_os = "macos")]
+fn screenshot_area(
+    bounds: scap_targets::bounds::LogicalBounds,
+    display: scap_targets::bounds::LogicalSize,
+) -> anyhow::Result<cg::Rect> {
+    let x = bounds.position().x();
+    let y = bounds.position().y();
+    let width = bounds.size().width();
+    let height = bounds.size().height();
+    anyhow::ensure!(
+        x >= 0.0
+            && y >= 0.0
+            && width > 0.0
+            && height > 0.0
+            && x + width <= display.width()
+            && y + height <= display.height(),
+        "Screenshot area outside the display"
+    );
+    Ok(cg::Rect::new(x, y, width, height))
+}
+
 pub async fn capture_screenshot(target: ScreenCaptureTarget) -> anyhow::Result<DynamicImage> {
+    capture_screenshot_with_options(target, ScreenshotOptions::default()).await
+}
+
+#[cfg(target_os = "linux")]
+pub async fn capture_screenshot_with_options(
+    target: ScreenCaptureTarget,
+    _options: ScreenshotOptions,
+) -> anyhow::Result<DynamicImage> {
     if uses_wayland_portal() {
         let image = capture_screenshot_wayland(&target, false).await?;
         return Ok(finalize_screenshot(image, &target));
@@ -2091,7 +2135,10 @@ fn checked_wayland_screenshot_crop(
 }
 
 #[cfg(not(target_os = "linux"))]
-pub async fn capture_screenshot(target: ScreenCaptureTarget) -> anyhow::Result<DynamicImage> {
+pub async fn capture_screenshot_with_options(
+    target: ScreenCaptureTarget,
+    _options: ScreenshotOptions,
+) -> anyhow::Result<DynamicImage> {
     #[cfg(target_os = "macos")]
     {
         if let Some(image) = try_fast_capture(&target) {
@@ -2104,6 +2151,7 @@ pub async fn capture_screenshot(target: ScreenCaptureTarget) -> anyhow::Result<D
     {
         if !windows_fast_path_available() {
             let fallback_image = gdi_or_error(
+                _options,
                 &target,
                 anyhow!("Windows.Graphics.Capture not supported on this system"),
             )?;
@@ -2125,96 +2173,55 @@ pub async fn capture_screenshot(target: ScreenCaptureTarget) -> anyhow::Result<D
 
     #[cfg(target_os = "macos")]
     let capturer = {
-        use cidre::sc;
-
-        let content_filter = match target.clone() {
-            ScreenCaptureTarget::Display { id } => {
-                let display = scap_targets::Display::from_id(&id)
-                    .ok_or_else(|| anyhow!("Display not found"))?;
-
-                display
+        let content = tokio::time::timeout(Duration::from_secs(3), sc::ShareableContent::current())
+            .await
+            .context("Timed out reading shareable content")?
+            .map_err(|e| anyhow!("Failed to get shareable content: {e}"))?;
+        let (content_filter, area) = match &target {
+            ScreenCaptureTarget::Display { id } | ScreenCaptureTarget::Area { screen: id, .. } => {
+                let display =
+                    scap_targets::Display::from_id(id).context("Display no longer available")?;
+                let area = match &target {
+                    ScreenCaptureTarget::Area { bounds, .. } => Some(screenshot_area(
+                        *bounds,
+                        display.logical_size().context("Display size unavailable")?,
+                    )?),
+                    _ => None,
+                };
+                let filter = display
                     .raw_handle()
-                    .as_content_filter(
-                        sc::ShareableContent::current()
-                            .await
-                            .map_err(|e| anyhow!("Failed to get shareable content: {e}"))?,
-                    )
-                    .ok_or_else(|| anyhow!("Failed to get content filter"))?
+                    .as_content_filter(content)
+                    .context("Display no longer available")?;
+                (filter, area)
             }
             ScreenCaptureTarget::Window { id } => {
-                let window = scap_targets::Window::from_id(&id)
-                    .ok_or_else(|| anyhow!("Window not found"))?;
-
-                let sc_content = sc::ShareableContent::current()
-                    .await
-                    .map_err(|e| anyhow!("Failed to get shareable content: {e}"))?;
-                let sc_window = window
-                    .raw_handle()
-                    .as_sc(sc_content)
-                    .ok_or_else(|| anyhow!("Failed to get SCWindow"))?;
-
-                sc::ContentFilter::with_desktop_independent_window(sc_window.as_ref())
-            }
-            ScreenCaptureTarget::Area { screen, .. } => {
-                let display = scap_targets::Display::from_id(&screen)
-                    .ok_or_else(|| anyhow!("Display not found"))?;
-
-                display
-                    .raw_handle()
-                    .as_content_filter(
-                        sc::ShareableContent::current()
-                            .await
-                            .map_err(|e| anyhow!("Failed to get shareable content: {e}"))?,
-                    )
-                    .ok_or_else(|| anyhow!("Failed to get content filter"))?
+                let window = scap_targets::Window::from_id(id)
+                    .and_then(|window| window.raw_handle().as_sc(content))
+                    .context("Window no longer available")?;
+                (
+                    sc::ContentFilter::with_desktop_independent_window(&window),
+                    None,
+                )
             }
             ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly => {
                 return Err(anyhow!("Screenshots need a screen, window or area"));
             }
         };
-
-        let width = match target.clone() {
-            ScreenCaptureTarget::Display { id } => scap_targets::Display::from_id(&id)
-                .and_then(|d| d.physical_size())
-                .map(|s| s.width())
-                .unwrap_or(1920.0),
-            ScreenCaptureTarget::Window { id } => scap_targets::Window::from_id(&id)
-                .and_then(|w| w.physical_size())
-                .map(|s| s.width())
-                .unwrap_or(1920.0),
-            ScreenCaptureTarget::Area { screen, .. } => scap_targets::Display::from_id(&screen)
-                .and_then(|d| d.physical_size())
-                .map(|s| s.width())
-                .unwrap_or(1920.0),
-            ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly => {
-                return Err(anyhow!("Screenshots need a screen, window or area"));
-            }
-        } as usize;
-
-        let height = match target.clone() {
-            ScreenCaptureTarget::Display { id } => scap_targets::Display::from_id(&id)
-                .and_then(|d| d.physical_size())
-                .map(|s| s.height())
-                .unwrap_or(1080.0),
-            ScreenCaptureTarget::Window { id } => scap_targets::Window::from_id(&id)
-                .and_then(|w| w.physical_size())
-                .map(|s| s.height())
-                .unwrap_or(1080.0),
-            ScreenCaptureTarget::Area { screen, .. } => scap_targets::Display::from_id(&screen)
-                .and_then(|d| d.physical_size())
-                .map(|s| s.height())
-                .unwrap_or(1080.0),
-            ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly => {
-                return Err(anyhow!("Screenshots need a screen, window or area"));
-            }
-        } as usize;
-
-        let config = StreamCfgBuilder::default()
-            .with_fps(60.0) // High FPS to get the first frame quickly
+        let size = target
+            .physical_size()
+            .context("Screenshot size unavailable")?;
+        let width = size.width().round() as usize;
+        let height = size.height().round() as usize;
+        anyhow::ensure!(width > 0 && height > 0, "Empty screenshot");
+        let mut config = StreamCfgBuilder::default()
+            .with_fps(60.0)
             .with_width(width)
             .with_height(height)
             .with_shows_cursor(false)
             .build();
+        if let Some(area) = area {
+            config.set_src_rect(area);
+        }
 
         Capturer::builder(content_filter, config)
             .with_output_sample_buf_cb({
@@ -2281,7 +2288,7 @@ pub async fn capture_screenshot(target: ScreenCaptureTarget) -> anyhow::Result<D
         let item = match item {
             Ok(item) => item,
             Err(error) => {
-                let fallback_image = gdi_or_error(&target, error)?;
+                let fallback_image = gdi_or_error(_options, &target, error)?;
                 return crop_area_if_needed(fallback_image, &target, false)
                     .map(|image| finalize_screenshot(image, &target));
             }
@@ -2313,8 +2320,11 @@ pub async fn capture_screenshot(target: ScreenCaptureTarget) -> anyhow::Result<D
                 | e @ NewCapturerError::Direct3DDevice(_)
                 | e @ NewCapturerError::Context(_),
             ) => {
-                let fallback_image =
-                    gdi_or_error(&target, anyhow!("Failed to create capturer: {e:?}"))?;
+                let fallback_image = gdi_or_error(
+                    _options,
+                    &target,
+                    anyhow!("Failed to create capturer: {e:?}"),
+                )?;
                 return crop_area_if_needed(fallback_image, &target, false)
                     .map(|img| finalize_screenshot(img, &target));
             }
@@ -2330,7 +2340,11 @@ pub async fn capture_screenshot(target: ScreenCaptureTarget) -> anyhow::Result<D
 
     #[cfg(target_os = "windows")]
     if let Err(e) = capturer.start() {
-        let fallback_image = gdi_or_error(&target, anyhow!("Failed to start capturer: {e:?}"))?;
+        let fallback_image = gdi_or_error(
+            _options,
+            &target,
+            anyhow!("Failed to start capturer: {e:?}"),
+        )?;
         return crop_area_if_needed(fallback_image, &target, false)
             .map(|img| finalize_screenshot(img, &target));
     }
@@ -2356,22 +2370,16 @@ pub async fn capture_screenshot(target: ScreenCaptureTarget) -> anyhow::Result<D
     let image = match result {
         Ok(img) => img,
         Err(err) => {
-            let fallback_image = gdi_or_error(&target, err)?;
+            let fallback_image = gdi_or_error(_options, &target, err)?;
             return crop_area_if_needed(fallback_image, &target, false)
                 .map(|img| finalize_screenshot(img, &target));
         }
     };
 
-    #[cfg(not(target_os = "windows"))]
-    let image = result?;
-
+    #[cfg(target_os = "macos")]
+    let final_image = result?;
     #[cfg(target_os = "windows")]
-    let skip_crop = cropped_in_capture;
-
-    #[cfg(not(target_os = "windows"))]
-    let skip_crop = false;
-
-    let final_image = crop_area_if_needed(image, &target, skip_crop)?;
+    let final_image = crop_area_if_needed(image, &target, cropped_in_capture)?;
 
     Ok(finalize_screenshot(final_image, &target))
 }
@@ -2398,7 +2406,31 @@ fn area_pixel_edges(origin: (f64, f64), size: (f64, f64), scale: f64) -> (f64, f
     )
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(windows, test))]
+fn fallback_crop_scale(
+    physical: Option<scap_targets::bounds::PhysicalSize>,
+    logical: Option<scap_targets::bounds::LogicalSize>,
+    captured: (u32, u32),
+) -> anyhow::Result<f64> {
+    let physical = physical.ok_or_else(|| anyhow!("Physical display size unavailable"))?;
+    let logical = logical.ok_or_else(|| anyhow!("Logical display size unavailable"))?;
+    if captured.0 == 0
+        || captured.1 == 0
+        || physical.width() != f64::from(captured.0)
+        || physical.height() != f64::from(captured.1)
+        || !logical.width().is_finite()
+        || !logical.height().is_finite()
+        || logical.width() <= 0.0
+        || logical.height() <= 0.0
+    {
+        return Err(anyhow!(
+            "Display size changed or is invalid. Select the area again"
+        ));
+    }
+    Ok(physical.width() / logical.width())
+}
+
+#[cfg(target_os = "windows")]
 fn crop_area_if_needed(
     image: RgbImage,
     target: &ScreenCaptureTarget,
@@ -2409,29 +2441,14 @@ fn crop_area_if_needed(
             return Ok(image);
         }
 
-        #[cfg(target_os = "linux")]
-        let _ = screen;
+        let display =
+            scap_targets::Display::from_id(screen).ok_or_else(|| anyhow!("Display not found"))?;
+        let scale = fallback_crop_scale(
+            display.physical_size(),
+            display.logical_size(),
+            image.dimensions(),
+        )?;
 
-        #[cfg(target_os = "macos")]
-        let scale = {
-            let display = scap_targets::Display::from_id(screen)
-                .ok_or_else(|| anyhow!("Display not found"))?;
-            display.raw_handle().scale().unwrap_or(1.0)
-        };
-
-        #[cfg(target_os = "windows")]
-        let scale = {
-            let display = scap_targets::Display::from_id(screen)
-                .ok_or_else(|| anyhow!("Display not found"))?;
-            let physical_width = display.physical_size().map(|s| s.width()).unwrap_or(1.0);
-            let logical_width = display.logical_size().map(|s| s.width()).unwrap_or(1.0);
-            physical_width / logical_width
-        };
-
-        #[cfg(target_os = "linux")]
-        let scale = 1.0;
-
-        #[cfg(target_os = "windows")]
         let (x, y, width, height) = {
             let (left, top, right, bottom) = area_pixel_edges(
                 (bounds.position().x(), bounds.position().y()),
@@ -2447,14 +2464,6 @@ fn crop_area_if_needed(
             )
         };
 
-        #[cfg(not(target_os = "windows"))]
-        let (x, y, width, height) = (
-            (bounds.position().x() * scale) as u32,
-            (bounds.position().y() * scale) as u32,
-            (bounds.size().width() * scale) as u32,
-            (bounds.size().height() * scale) as u32,
-        );
-
         let img_width = image.width();
         let img_height = image.height();
 
@@ -2464,7 +2473,7 @@ fn crop_area_if_needed(
         let height = height.min(img_height - y);
 
         if width == 0 || height == 0 {
-            return Ok(image);
+            return Err(anyhow!("Screenshot area outside the captured image"));
         }
 
         let cropped = image::imageops::crop_imm(&image, x, y, width, height).to_image();
@@ -3442,6 +3451,46 @@ mod wayland_screenshot_tests {
 #[cfg(test)]
 mod screenshot_pixel_tests {
     use super::*;
+
+    #[test]
+    fn fallback_crop_requires_matching_display_dimensions() {
+        use scap_targets::bounds::{LogicalSize, PhysicalSize};
+
+        let physical = Some(PhysicalSize::new(1920.0, 1080.0));
+        let logical = Some(LogicalSize::new(1280.0, 720.0));
+        let size = (1920, 1080);
+        assert_eq!(fallback_crop_scale(physical, logical, size).unwrap(), 1.5);
+        assert!(fallback_crop_scale(physical, None, size).is_err());
+        assert!(fallback_crop_scale(None, logical, size).is_err());
+        assert!(fallback_crop_scale(physical, logical, (1280, 720)).is_err());
+        for width in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(
+                fallback_crop_scale(physical, Some(LogicalSize::new(width, 720.0)), size).is_err()
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn screenshot_area_rejects_empty_or_stale_selections() {
+        use scap_targets::bounds::{LogicalBounds, LogicalPosition, LogicalSize};
+        let display = LogicalSize::new(1920.0, 1080.0);
+        let area = |x, y, width, height| {
+            screenshot_area(
+                LogicalBounds::new(LogicalPosition::new(x, y), LogicalSize::new(width, height)),
+                display,
+            )
+        };
+
+        assert_eq!(
+            area(1800.0, 1000.0, 120.0, 80.0).unwrap(),
+            cg::Rect::new(1800.0, 1000.0, 120.0, 80.0)
+        );
+        assert!(area(0.0, 0.0, 0.0, 80.0).is_err());
+        assert!(area(1801.0, 1000.0, 120.0, 80.0).is_err());
+        assert!(area(0.0, -1.0, 120.0, 80.0).is_err());
+        assert!(area(0.0, f64::NAN, 120.0, 80.0).is_err());
+    }
 
     fn paint(len: usize, seed: u32) -> Vec<u8> {
         let mut state = seed;

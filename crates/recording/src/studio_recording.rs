@@ -1,4 +1,3 @@
-use crate::RecordingStartGate;
 #[cfg(target_os = "macos")]
 use crate::SendableShareableContent;
 use crate::markers::{MarkerSegmentClock, RecordedMarker, RecordingMarkers};
@@ -25,6 +24,7 @@ use crate::{
     screen_capture::ScreenCaptureConfig,
     sources::{self, screen_capture},
 };
+use crate::{CursorCaptureMode, RecordingStartGate};
 
 #[cfg(windows)]
 use crate::output_pipeline::{
@@ -2833,6 +2833,7 @@ pub struct ActorBuilder {
     output_path: PathBuf,
     capture_target: screen_capture::ScreenCaptureTarget,
     window_only: bool,
+    cursor_mode: CursorCaptureMode,
     system_audio: bool,
     mic_feed: Option<Arc<MicrophoneFeedLock>>,
     camera_feed: Option<Arc<CameraFeedLock>>,
@@ -2861,6 +2862,7 @@ impl ActorBuilder {
             output_path: output,
             capture_target,
             window_only: false,
+            cursor_mode: Default::default(),
             system_audio: false,
             mic_feed: None,
             camera_feed: None,
@@ -2881,6 +2883,11 @@ impl ActorBuilder {
 
     pub fn with_system_audio(mut self, system_audio: bool) -> Self {
         self.system_audio = system_audio;
+        self
+    }
+
+    pub fn with_cursor_mode(mut self, mode: CursorCaptureMode) -> Self {
+        self.cursor_mode = mode;
         self
     }
 
@@ -2997,6 +3004,7 @@ impl ActorBuilder {
             RecordingBaseInputs {
                 capture_target: self.capture_target,
                 window_only: self.window_only,
+                cursor_mode: self.cursor_mode,
                 capture_system_audio: self.system_audio,
                 mic_feed: self.mic_feed,
                 camera_feed: if audio_only { None } else { self.camera_feed },
@@ -3006,7 +3014,7 @@ impl ActorBuilder {
                 #[cfg(target_os = "macos")]
                 excluded_windows: self.excluded_windows,
             },
-            self.custom_cursor && !audio_only,
+            self.custom_cursor && !audio_only && self.cursor_mode != CursorCaptureMode::Hidden,
             self.keyboard_capture && !audio_only,
             self.fragmented || audio_only,
             self.use_oop_muxer && !audio_only,
@@ -4344,7 +4352,7 @@ async fn create_segment_pipeline(
         let screen_config = ScreenCaptureConfig::<ScreenCaptureMethod>::init(
             display,
             crop,
-            !custom_cursor_capture,
+            !custom_cursor_capture && base_inputs.cursor_mode != CursorCaptureMode::Hidden,
             effective_max_fps,
             max_capture_size,
             start_time.system_time(),
@@ -4651,6 +4659,7 @@ async fn create_segment_pipeline(
                 let cursor = spawn_cursor_recorder(
                     crate::cursor::CursorCaptureTarget {
                         crop_bounds: cursor_crop_bounds,
+                        limit_to_target: base_inputs.cursor_mode == CursorCaptureMode::TargetOnly,
                         display: cursor_display,
                         #[cfg(target_os = "linux")]
                         window: base_inputs.capture_target.window(),
@@ -5107,6 +5116,7 @@ mod tests {
                     RecordingBaseInputs {
                         capture_target: screen_capture::ScreenCaptureTarget::CameraOnly,
                         window_only: false,
+                        cursor_mode: Default::default(),
                         capture_system_audio: false,
                         mic_feed: None,
                         camera_feed: None,
@@ -5227,6 +5237,7 @@ mod tests {
             RecordingBaseInputs {
                 capture_target: screen_capture::ScreenCaptureTarget::CameraOnly,
                 window_only: false,
+                cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
                 camera_feed: None,
@@ -5311,6 +5322,7 @@ mod tests {
             RecordingBaseInputs {
                 capture_target: target.clone(),
                 window_only: false,
+                cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
                 camera_feed: None,
@@ -5500,6 +5512,7 @@ mod tests {
             RecordingBaseInputs {
                 capture_target: target.clone(),
                 window_only: false,
+                cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
                 camera_feed: None,
@@ -5691,6 +5704,7 @@ mod tests {
             RecordingBaseInputs {
                 capture_target: target.clone(),
                 window_only: false,
+                cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
                 camera_feed: None,
@@ -6051,6 +6065,7 @@ mod tests {
                     id: scap_targets::Display::primary().id(),
                 },
                 window_only: false,
+                cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
                 camera_feed: None,
@@ -6173,6 +6188,7 @@ mod tests {
             RecordingBaseInputs {
                 capture_target: target.clone(),
                 window_only: false,
+                cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
                 camera_feed: None,
@@ -6289,6 +6305,7 @@ mod tests {
             RecordingBaseInputs {
                 capture_target: screen_capture::ScreenCaptureTarget::CameraOnly,
                 window_only: false,
+                cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
                 camera_feed: Some(Arc::new(camera.lock().await.unwrap())),
@@ -6356,6 +6373,7 @@ mod tests {
                 RecordingBaseInputs {
                     capture_target: target.clone(),
                     window_only: false,
+                    cursor_mode: Default::default(),
                     capture_system_audio: false,
                     mic_feed: None,
                     camera_feed: None,
@@ -6717,6 +6735,7 @@ mod tests {
                 RecordingBaseInputs {
                     capture_target: target.clone(),
                     window_only: false,
+                    cursor_mode: Default::default(),
                     capture_system_audio: false,
                     mic_feed: None,
                     camera_feed,
@@ -8758,6 +8777,7 @@ mod tests {
             RecordingBaseInputs {
                 capture_target: screen_capture::ScreenCaptureTarget::CameraOnly,
                 window_only: false,
+                cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
                 camera_feed: None,
@@ -9132,6 +9152,7 @@ mod windows_cancel_tests {
             RecordingBaseInputs {
                 capture_target: screen_capture::ScreenCaptureTarget::CameraOnly,
                 window_only: false,
+                cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
                 camera_feed: None,
