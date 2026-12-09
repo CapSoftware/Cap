@@ -146,3 +146,71 @@ fn saving_a_pin_respects_permissions_changed_during_the_copy() {
         0o600
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn saving_a_pin_preserves_an_explicit_read_denial() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.png");
+    let destination = dir.path().join("destination.png");
+    fs::write(&source, b"new").unwrap();
+    fs::write(&destination, b"old").unwrap();
+    let chmod = |args: &[&str]| {
+        assert!(
+            std::process::Command::new("/bin/chmod")
+                .args(args)
+                .arg(&destination)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    chmod(&["+a", "everyone deny read"]);
+    assert_eq!(
+        fs::read(&destination).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    save_pinned_image(&source, &destination).unwrap();
+    assert_eq!(
+        fs::read(&destination).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    chmod(&["-N"]);
+    assert_eq!(fs::read(&destination).unwrap(), b"new");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn saving_a_pin_keeps_a_named_user_denial_even_on_a_world_readable_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.png");
+    let destination = dir.path().join("destination.png");
+    fs::write(&source, b"new").unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o644)).unwrap();
+    let target = fs::File::create(&destination).unwrap();
+    // Linux POSIX ACL xattr v2: owner, denied user, group, mask and other.
+    let mut rules = 2u32.to_le_bytes().to_vec();
+    for (tag, rights, id) in [
+        (1u16, 6u16, u32::MAX),
+        (2, 0, 65534),
+        (4, 4, u32::MAX),
+        (16, 4, u32::MAX),
+        (32, 4, u32::MAX),
+    ] {
+        rules.extend(tag.to_le_bytes());
+        rules.extend(rights.to_le_bytes());
+        rules.extend(id.to_le_bytes());
+    }
+    if let Err(error) = acl::apply(&target, Some(&rules)) {
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        return;
+    }
+    assert_eq!(acl::read(&target).unwrap(), Some(rules.clone()));
+    save_pinned_image(&source, &destination).unwrap();
+    let saved = fs::File::open(&destination).unwrap();
+    assert_eq!(acl::read(&saved).unwrap(), Some(rules));
+    assert_eq!(fs::read(&destination).unwrap(), b"new");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}

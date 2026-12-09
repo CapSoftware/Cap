@@ -6,10 +6,15 @@ pub(super) fn save_pinned_image(source: &Path, destination: &Path) -> io::Result
     })
 }
 
+struct StagedPin {
+    path: tempfile::TempPath,
+    _directory: Option<tempfile::TempDir>,
+}
+
 fn save_pinned_image_with(
     source: &Path,
     destination: &Path,
-    stage: impl FnOnce(&Path, Option<&fs::Metadata>) -> io::Result<tempfile::TempPath>,
+    stage: impl FnOnce(&Path, Option<&fs::File>) -> io::Result<StagedPin>,
 ) -> io::Result<()> {
     if !source.metadata()?.is_file() {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -19,7 +24,8 @@ fn save_pinned_image_with(
         Ok(_) => destination.to_path_buf(),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let parent = destination.parent().ok_or(io::ErrorKind::InvalidInput)?;
-            cap_export::mp4::persist_without_replacing(stage(parent, None)?, destination)?;
+            let staged = stage(parent, None)?;
+            cap_export::mp4::persist_without_replacing(staged.path, destination)?;
             return Ok(());
         }
         Err(error) => return Err(error),
@@ -43,9 +49,9 @@ fn save_pinned_image_with(
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let parent = target.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    let staged = stage(parent, Some(&before))?;
+    let staged = stage(parent, Some(&original))?;
     #[cfg(windows)]
-    preserve_pin_access(&target, &staged)?;
+    preserve_pin_access(&target, &staged.path)?;
     let after = fs::symlink_metadata(&target)?;
     #[cfg(unix)]
     let unchanged = {
@@ -66,7 +72,7 @@ fn save_pinned_image_with(
     {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
-    staged.persist(target)?;
+    staged.path.persist(target)?;
     Ok(())
 }
 
@@ -74,9 +80,9 @@ fn save_pinned_image_with(
 fn stage_pinned_image(
     source: &Path,
     parent: &Path,
-    existing: Option<&fs::Metadata>,
-) -> io::Result<tempfile::TempPath> {
-    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+    existing: Option<&fs::File>,
+) -> io::Result<StagedPin> {
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _, fchown};
 
     let mut input = fs::File::options()
         .read(true)
@@ -87,12 +93,37 @@ fn stage_pinned_image(
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    let mut directory = None;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let access = {
+        let inherited = acl::read(staged.as_file())?;
+        let saved = existing.map(acl::read).transpose()?;
+        if inherited.is_some() || matches!(saved, Some(Some(_))) {
+            // A directory ACL can grant access even to a 0600 file on macOS.
+            // Keep the copy inaccessible until the destination ACL and mode agree.
+            let private = tempfile::Builder::new()
+                .permissions(fs::Permissions::from_mode(0o700))
+                .tempdir_in(parent)?;
+            let mode = private.path().metadata()?.mode();
+            if mode & 0o700 != 0o700 {
+                fs::set_permissions(
+                    private.path(),
+                    fs::Permissions::from_mode(0o700 | (mode & 0o2000)),
+                )?;
+            }
+            #[cfg(target_os = "macos")]
+            acl::apply(&fs::File::open(private.path())?, None)?;
+            staged = tempfile::NamedTempFile::new_in(private.path())?;
+            directory = Some(private);
+        }
+        saved.unwrap_or(inherited)
+    };
     copy_pin_bytes(&mut input, staged.as_file_mut())?;
     if staged.as_file().metadata()?.len() != meta.len() {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
     let allowed = match existing {
-        Some(target) => target.permissions(),
+        Some(target) => target.metadata()?,
         None => {
             // An empty sibling observes the directory defaults and umask without
             // changing the process mask or exposing an incomplete image.
@@ -101,15 +132,29 @@ fn stage_pinned_image(
                 .tempfile_in(parent)?
                 .as_file()
                 .metadata()?
-                .permissions()
         }
     };
-    let mode = meta.permissions().mode() & allowed.mode() & 0o777;
+    let current = staged.as_file().metadata()?;
+    if current.uid() != allowed.uid() || current.gid() != allowed.gid() {
+        fchown(staged.as_file(), Some(allowed.uid()), Some(allowed.gid()))?;
+    }
+    #[cfg(target_os = "macos")]
+    if directory.is_some() {
+        acl::apply(staged.as_file(), access.as_ref())?;
+    }
+    #[cfg(target_os = "linux")]
+    if directory.is_some() {
+        acl::apply(staged.as_file(), access.as_deref())?;
+    }
+    let mode = meta.mode() & allowed.mode() & 0o777;
     staged
         .as_file()
         .set_permissions(fs::Permissions::from_mode(mode))?;
     staged.as_file().sync_all()?;
-    Ok(staged.into_temp_path())
+    Ok(StagedPin {
+        path: staged.into_temp_path(),
+        _directory: directory,
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -147,8 +192,8 @@ fn pin_wide_path(path: &Path) -> Vec<u16> {
 fn stage_pinned_image(
     source: &Path,
     parent: &Path,
-    _existing: Option<&fs::Metadata>,
-) -> io::Result<tempfile::TempPath> {
+    _existing: Option<&fs::File>,
+) -> io::Result<StagedPin> {
     use windows_sys::Win32::Storage::FileSystem::CopyFileW;
 
     let source = pin_wide_path(&fs::canonicalize(source)?);
@@ -159,7 +204,10 @@ fn stage_pinned_image(
         }
         Ok(())
     })?;
-    Ok(staged.into_temp_path())
+    Ok(StagedPin {
+        path: staged.into_temp_path(),
+        _directory: None,
+    })
 }
 
 #[cfg(windows)]
@@ -201,5 +249,105 @@ fn preserve_pin_access(target: &Path, staged: &Path) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+mod acl {
+    use std::{fs::File, io, os::fd::AsRawFd as _};
+
+    const ACCESS: &std::ffi::CStr = c"system.posix_acl_access";
+
+    pub(super) fn read(file: &File) -> io::Result<Option<Vec<u8>>> {
+        let fd = file.as_raw_fd();
+        let size = unsafe { libc::fgetxattr(fd, ACCESS.as_ptr(), std::ptr::null_mut(), 0) };
+        if size < 0 {
+            let error = io::Error::last_os_error();
+            return match error.raw_os_error() {
+                Some(libc::ENODATA | libc::EOPNOTSUPP) => Ok(None),
+                _ => Err(error),
+            };
+        }
+        let mut bytes = vec![0; size as usize];
+        let count =
+            unsafe { libc::fgetxattr(fd, ACCESS.as_ptr(), bytes.as_mut_ptr().cast(), bytes.len()) };
+        if count < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if count != size {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(Some(bytes))
+    }
+
+    pub(super) fn apply(file: &File, acl: Option<&[u8]>) -> io::Result<()> {
+        let fd = file.as_raw_fd();
+        let result = match acl {
+            Some(bytes) => unsafe {
+                libc::fsetxattr(fd, ACCESS.as_ptr(), bytes.as_ptr().cast(), bytes.len(), 0)
+            },
+            None => unsafe { libc::fremovexattr(fd, ACCESS.as_ptr()) },
+        };
+        if result == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if acl.is_none() && error.raw_os_error() == Some(libc::ENODATA) {
+            return Ok(());
+        }
+        Err(error)
+    }
+}
+#[cfg(target_os = "macos")]
+mod acl {
+    use std::{
+        ffi::{c_int, c_void},
+        fs::File,
+        io,
+        os::fd::AsRawFd,
+        ptr::NonNull,
+    };
+
+    unsafe extern "C" {
+        fn acl_get_fd(fd: c_int) -> *mut c_void;
+        fn acl_init(count: c_int) -> *mut c_void;
+        fn acl_set_fd(fd: c_int, acl: *mut c_void) -> c_int;
+        fn acl_free(acl: *mut c_void) -> c_int;
+    }
+
+    pub(super) struct Acl(NonNull<c_void>);
+
+    impl Drop for Acl {
+        fn drop(&mut self) {
+            unsafe { acl_free(self.0.as_ptr()) };
+        }
+    }
+
+    pub(super) fn read(file: &File) -> io::Result<Option<Acl>> {
+        if let Some(acl) = NonNull::new(unsafe { acl_get_fd(file.as_raw_fd()) }) {
+            return Ok(Some(Acl(acl)));
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::ENOENT | libc::ENOTSUP) => Ok(None),
+            _ => Err(error),
+        }
+    }
+
+    pub(super) fn apply(file: &File, acl: Option<&Acl>) -> io::Result<()> {
+        let empty;
+        let acl = match acl {
+            Some(acl) => acl,
+            None if read(file)?.is_none() => return Ok(()),
+            None => {
+                empty =
+                    Acl(NonNull::new(unsafe { acl_init(0) })
+                        .ok_or_else(io::Error::last_os_error)?);
+                &empty
+            }
+        };
+        if unsafe { acl_set_fd(file.as_raw_fd(), acl.0.as_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
 #[cfg(test)]
 mod tests;
