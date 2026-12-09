@@ -310,6 +310,29 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
+pub(crate) fn stop_recording(cx: &mut App) {
+    let main = cx.global::<app_windows::AppWindows>().main;
+    let _ = main.update(cx, |view, _, cx| {
+        view.cancel_deep_link_start();
+        cx.notify();
+    });
+    let session = RecordingSession::global(cx);
+    dispatch_recording_stop(
+        session.read(cx).phase,
+        app_windows::clean_capture_owned(cx),
+        cx,
+        app_windows::cancel_clean_capture,
+        |cx| {
+            if session.read(cx).phase == Phase::Idle {
+                app_windows::abort_editor_recording_flow(cx);
+                app_windows::dismiss_cancelled_recording_area(cx);
+            } else {
+                session.update(cx, |session, cx| session.stop(cx));
+            }
+        },
+    );
+}
+
 fn dispatch_recording_stop<C>(
     phase: Phase,
     clean_capture_owned: bool,
@@ -450,26 +473,7 @@ impl DeepLinkAction {
                 Ok(())
             }
             DeepLinkAction::StopRecording => {
-                let main = cx.global::<app_windows::AppWindows>().main;
-                let _ = main.update(cx, |view, _, cx| {
-                    view.cancel_deep_link_start();
-                    cx.notify();
-                });
-                let session = RecordingSession::global(cx);
-                dispatch_recording_stop(
-                    session.read(cx).phase,
-                    app_windows::clean_capture_owned(cx),
-                    cx,
-                    app_windows::cancel_clean_capture,
-                    |cx| {
-                        if session.read(cx).phase == crate::session::Phase::Idle {
-                            app_windows::abort_editor_recording_flow(cx);
-                            app_windows::dismiss_cancelled_recording_area(cx);
-                        } else {
-                            session.update(cx, |session, cx| session.stop(cx));
-                        }
-                    },
-                );
+                stop_recording(cx);
                 Ok(())
             }
             // `pause_recording` / `resume_recording`

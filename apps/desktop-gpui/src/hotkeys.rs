@@ -1100,7 +1100,12 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
         }
         HotkeyAction::ToggleDrawing => crate::live_draw::toggle(cx),
         HotkeyAction::StopRecording => {
-            RecordingSession::global(cx).update(cx, |session, cx| session.stop(cx));
+            let session = RecordingSession::global(cx);
+            if session.read(cx).phase == Phase::Idle && app_windows::preparing_recording(cx) {
+                crate::deeplink::stop_recording(cx);
+            } else {
+                session.update(cx, |session, cx| session.stop(cx));
+            }
         }
         HotkeyAction::RestartRecording => {
             RecordingSession::global(cx).update(cx, |session, cx| session.restart(cx));

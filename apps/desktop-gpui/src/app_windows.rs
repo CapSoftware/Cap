@@ -2185,8 +2185,14 @@ fn pinned_window_resolution_matches(
 /// Area picker (the Screenshot Area hotkey or tray item while a recording-mode
 /// area is drawn) reopens the overlays empty instead of keeping that crop.
 /// https://github.com/CapSoftware/Cap/issues/2432
-fn reopens_overlays(armed: Option<TargetType>, mode: TargetType, recording_mode: Mode) -> bool {
-    armed != Some(mode) || (mode == TargetType::Area && recording_mode == Mode::Screenshot)
+fn reopens_overlays(
+    armed: Option<TargetType>,
+    mode: TargetType,
+    recording_mode: Mode,
+    committed_area: bool,
+) -> bool {
+    armed != Some(mode)
+        || (mode == TargetType::Area && (recording_mode == Mode::Screenshot || committed_area))
 }
 
 pub(crate) fn reject_unavailable_window(cx: &mut App) {
@@ -2309,7 +2315,15 @@ fn open_overlays_core(request: OverlayRequest, cx: &mut App) -> bool {
     }
 
     let select = TargetSelect::global(cx);
-    if reopens_overlays(select.read(cx).mode, request.mode, request.recording_mode) {
+    let committed_area = request.mode == TargetType::Area
+        && RecordingSession::global(cx).read(cx).phase == Phase::Idle
+        && committed_area_overlay(cx).is_some();
+    if reopens_overlays(
+        select.read(cx).mode,
+        request.mode,
+        request.recording_mode,
+        committed_area,
+    ) {
         close_overlay_windows(cx);
     }
 
@@ -2660,7 +2674,7 @@ fn committed_area_overlay(cx: &App) -> Option<WindowHandle<OverlayWindow>> {
     handle.read(cx).ok()?.is_recording_area().then_some(*handle)
 }
 
-fn preparing_recording(cx: &App) -> bool {
+pub(crate) fn preparing_recording(cx: &App) -> bool {
     cx.global::<AppWindows>()
         .main
         .read(cx)
@@ -9986,38 +10000,61 @@ mod tests {
 
     #[test]
     fn area_screenshots_reopen_the_overlays_instead_of_inheriting_a_selection() {
-        assert!(reopens_overlays(None, TargetType::Area, Mode::Screenshot));
+        assert!(reopens_overlays(
+            None,
+            TargetType::Area,
+            Mode::Screenshot,
+            false
+        ));
         assert!(reopens_overlays(
             Some(TargetType::Display),
             TargetType::Area,
-            Mode::Studio
+            Mode::Studio,
+            false,
         ));
         assert!(reopens_overlays(
             Some(TargetType::Area),
             TargetType::Area,
-            Mode::Screenshot
+            Mode::Screenshot,
+            false,
         ));
 
         assert!(!reopens_overlays(
             Some(TargetType::Area),
             TargetType::Area,
-            Mode::Studio
+            Mode::Studio,
+            false,
         ));
         assert!(!reopens_overlays(
             Some(TargetType::Area),
             TargetType::Area,
-            Mode::Instant
+            Mode::Instant,
+            false,
         ));
         assert!(!reopens_overlays(
             Some(TargetType::Display),
             TargetType::Display,
-            Mode::Screenshot
+            Mode::Screenshot,
+            false,
         ));
         assert!(!reopens_overlays(
             Some(TargetType::Window),
             TargetType::Window,
-            Mode::Screenshot
+            Mode::Screenshot,
+            false,
         ));
+    }
+
+    #[test]
+    fn rearming_an_area_replaces_the_committed_outline_but_keeps_an_editable_crop() {
+        for mode in [Mode::Studio, Mode::Instant] {
+            for committed in [false, true] {
+                assert_eq!(
+                    reopens_overlays(Some(TargetType::Area), TargetType::Area, mode, committed),
+                    committed
+                );
+            }
+        }
     }
 
     fn title_rule(title: &str) -> WindowExclusion {
