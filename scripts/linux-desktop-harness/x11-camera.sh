@@ -10,6 +10,8 @@ if [[ -z ${X11_CAMERA_BUS:-} ]]; then
   exec env X11_CAMERA_BUS=1 dbus-run-session -- bash "$0" "$@"
 fi
 bin=$1 libs=$2 out=$3
+# shellcheck source=panics.sh
+source "$(dirname "$0")/panics.sh"
 mkdir -p "$out" && : >"$out/result.txt" || { echo "x11-camera: cannot write to $out" >&2; exit 2; }
 result() { printf '%s=%s\n' "$1" "$2" >>"$out/result.txt"; }
 
@@ -103,7 +105,7 @@ result camera_size "$([[ $width == 1280 && $height == 720 ]] && echo yes || echo
 result camera_matches_display "$(awk -v c="${seconds:-0}" -v d="${display_seconds:-0}" \
   'BEGIN { x = c - d; if (x < 0) x = -x; print (c >= 4 && c <= 8 && x <= 0.5 ? "yes" : "no") }')"
 result cap_alive "$(kill -0 "$pid" 2>/dev/null && echo yes || echo no)"
-result panics "$(grep -ac 'panicked at' "$log")"
+result panics "$(cap_panics "$log" "$profile/logs")"
 kill "$pid" 2>/dev/null
 
 cat "$out/result.txt" "$out/actions.log"

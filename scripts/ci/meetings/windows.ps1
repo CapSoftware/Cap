@@ -233,4 +233,6 @@ $failed = 0
 foreach ($c in 'local', 'cloud', 'indicator', 'notes-window') {
   if (-not (Select-String -Quiet -Path "$Work\$c\check.txt" -Pattern 'ALL_PASS' -ErrorAction SilentlyContinue)) { "case $c failed"; $failed = 1 }
 }
+& $py "$Here\panics.py" --self-test; if ($LASTEXITCODE -ne 0) { $failed = 1 }
+& $py "$Here\panics.py" $Work; if ($LASTEXITCODE -ne 0) { $failed = 1 }
 exit $failed

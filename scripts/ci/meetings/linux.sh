@@ -73,7 +73,7 @@ meeting() { # <case> <local|cloud> [ask question]
   python3 "$HERE/stub_server.py" 8899 "$R/stub.jsonl" & local STUB=$!
   for _ in $(seq 50); do python3 -c "import socket;socket.create_connection(('127.0.0.1',8899),0.2)" 2> /dev/null && break; sleep 0.1; done
   local SECS=$((DUR + 12)) LINGER=70
-  env HOME="$R/home" CAP_GPUI_APP_DATA_DIR="$R/data" CAP_GPUI_NO_TRAY=1 \
+  env HOME="$R/home" CAP_GPUI_APP_DATA_DIR="$R/data" CAP_GPUI_LOG_DIR="$R/logs" CAP_GPUI_NO_TRAY=1 \
     RUST_LOG=warn,cap_gpui=info,cap_meetings=info CAP_GPUI_DOCS_OPEN=live \
     CAP_GPUI_AUTO_MEETING=$SECS CAP_GPUI_AUTO_MEETING_LINGER=$LINGER CAP_GPUI_AUTO_MEETING_OUT="$R/summary.json" \
     CAP_GPUI_AUTO_MEETING_STOP_FILE="$R/page_started.log" \
@@ -126,7 +126,7 @@ indicator() { # the live indicator docked at the right edge, under a window mana
   openbox > "$R/openbox.log" 2>&1 &
   local WM=$!
   sleep 1
-  env HOME="$R/home" CAP_GPUI_APP_DATA_DIR="$R/data" CAP_GPUI_NO_TRAY=1 CAP_GPUI_MEETING_UI="$R/tour.txt" \
+  env HOME="$R/home" CAP_GPUI_APP_DATA_DIR="$R/data" CAP_GPUI_LOG_DIR="$R/logs" CAP_GPUI_NO_TRAY=1 CAP_GPUI_MEETING_UI="$R/tour.txt" \
     "$BIN" < /dev/null > "$R/app.log" 2>&1 &
   local P=$! id
   sleep 4
@@ -164,7 +164,7 @@ notes_window() { # opening the notes window again (its shortcut, then a meeting 
   openbox > "$R/openbox.log" 2>&1 &
   local WM=$!
   sleep 1
-  env HOME="$R/home" CAP_GPUI_APP_DATA_DIR="$R/data" CAP_GPUI_NO_TRAY=1 RUST_LOG=warn,cap_gpui=info \
+  env HOME="$R/home" CAP_GPUI_APP_DATA_DIR="$R/data" CAP_GPUI_LOG_DIR="$R/logs" CAP_GPUI_NO_TRAY=1 RUST_LOG=warn,cap_gpui=info \
     "$BIN" < /dev/null > "$R/app.log" 2>&1 &
   local P=$!
   sleep 10
@@ -197,4 +197,6 @@ failed=0
 for c in local cloud indicator notes-window; do
   grep -q ALL_PASS "$WORK/$c/check.txt" 2> /dev/null || { echo "case $c failed"; failed=1; }
 done
+python3 "$HERE/panics.py" --self-test || failed=1
+python3 "$HERE/panics.py" "$WORK" || failed=1
 exit $failed

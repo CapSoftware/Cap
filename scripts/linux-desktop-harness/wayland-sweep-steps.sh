@@ -338,7 +338,7 @@ if scenario 5; then
 launch s5-second-picker CAP_GPUI_AUTO_HOTKEY=wait,wait,wait,screenshotArea,wait,screenshotWindow
 sleep 9
 still s5-second-picker 1
-result s5_second_picker_log "$(grep -ac 'overlays opened' "$log") pickers opened, $(grep -ac 'panicked at' "$log") panics"
+result s5_second_picker_log "$(grep -ac 'overlays opened' "$log") pickers opened, $(cap_panics "$log") panics"
 stop
 fi
 
@@ -380,4 +380,4 @@ launch s7-tray CAP_GPUI_TRAY_DUMP="$sweep/tray-menu.txt"
 sleep 6
 stop
 fi
-result sweep_panics "$(cat "$out"/s[0-9]*.log 2>/dev/null | grep -ac 'panicked at')"
+result sweep_panics "$(cap_panics "$out"/s[0-9]*.log "$out"/profile-*/logs)"

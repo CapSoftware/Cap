@@ -7,6 +7,8 @@
 # "Don't Allow". Needs GNOME_UNSAFE=1 (Shell.Eval).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=panics.sh
+source "$here/panics.sh"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 out=${HARNESS_OUT:-/out}
@@ -107,5 +109,5 @@ asked, allowed = section.get("didAskAboutUrlSchemeApi"), section.get("allowUrlSc
 print("dont-allow" if asked and allowed is False else "allow" if asked and allowed else "none")' "$profile/store" 2>/dev/null)
 result answer "${answer:-none}"
 result picker_opened "$(grep -ac "screenshot picker entry\|overlays opened" "$out/cap.log")"
-result panics "$(cat "$out"/*.log | grep -ac 'panicked at')"
+result panics "$(cap_panics "$out"/*.log "$profile/logs")"
 cat "$out/result.txt"

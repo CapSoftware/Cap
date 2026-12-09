@@ -227,7 +227,7 @@ def playback_row(fixture_name, seconds=12):
         stats = STATS_RE.search(text)
         if stats:
             result["frame_p99_ms"] = float(stats.group(3))
-        result["errors"] = sum(1 for line in text.splitlines() if " ERROR " in line or "panicked" in line)
+        result["errors"] = sum(1 for line in text.splitlines() if " ERROR " in line or re.search(r"panicked|panic thread=|native crash:", line))
         if not result["finished"]:
             result["error"] = "playback did not finish"
         if play_start and play_end:

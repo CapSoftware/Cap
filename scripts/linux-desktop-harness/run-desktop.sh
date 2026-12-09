@@ -7,6 +7,9 @@ desktop=$1
 package=$(realpath "$2")
 out=$(realpath -m "$3")
 shift 3
+# Every scenario reports panics=N through panics.sh; check it still sees each
+# form Cap writes a panic in before trusting a 0.
+bash "$here/panics-test.sh" >/dev/null
 extra_env=()
 # Mesa's device_select Vulkan layer segfaults in vkEnumeratePhysicalDevices on
 # the vgem/vkms faux devices this harness renders with (Mesa 26.2 on Arch; on
@@ -105,4 +108,11 @@ fi
 if [[ -n "${KEEP_CONTAINER:-}" ]]; then
   trap - EXIT
   echo "kept container $name"
+fi
+# A scenario that saw Cap panic or crash fails here, whatever else its caller
+# checks.
+if [[ ${SCENARIO:-start-stop} != none ]]; then
+  # shellcheck source=panics.sh
+  source "$here/panics.sh"
+  cap_panic_results_ok "$out/result.txt"
 fi

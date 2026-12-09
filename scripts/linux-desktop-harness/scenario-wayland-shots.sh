@@ -13,6 +13,8 @@
 # in wayland-feature-steps.sh instead. GNOME needs GNOME_UNSAFE=1.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=panics.sh
+source "$here/panics.sh"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 out=${HARNESS_OUT:-/out}
@@ -328,7 +330,7 @@ if [[ ${PORTAL_FALLBACK:-} == 1 ]]; then
   first=$(python3 -c 'import json, sys; print(",".join(map(str, json.loads(sys.argv[1])[0][:4])))' "$monitors")
   shoot fallback_fullscreen "$first" CAP_GPUI_PORTAL_APP_ID=0 CAP_GPUI_AUTO_HOTKEY=wait,wait,wait,screenshotDisplay
   result fallback_unavailable "$(grep -ac "stay with the X11 grabs only" "$out/fallback_fullscreen.log")"
-  result panics "$(cat "$out"/*.log | grep -ac 'panicked at')"
+  result panics "$(cap_panics "$out"/*.log "$profile/logs")"
   cat "$out/result.txt"
   exit 0
 fi
@@ -555,5 +557,5 @@ stop
 [[ -n ${POINTER_PID:-} ]] && kill "$POINTER_PID" 2>/dev/null
 [[ $kde == yes ]] && result screenshot_path "$(cat "$out"/*.log | grep -ao 'Wayland screenshots taken through [A-Za-z ]*' | tail -1 | sed 's/.*through //; s/ path$//')"
 result capture_failed "$(cat "$out"/*.log | grep -ac 'screenshot capture failed')"
-result panics "$(cat "$out"/*.log | grep -ac 'panicked at')"
+result panics "$(cap_panics "$out"/*.log "$profile/logs")"
 cat "$out/result.txt"
