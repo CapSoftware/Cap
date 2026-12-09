@@ -5357,6 +5357,10 @@ instant = "Instant मोड"
 screenshot = "स्क्रीनशॉट मोड"
 studio = "Studio मोड"
 
+[all_in_one.device]
+camera = "कैमरा"
+microphone = "माइक"
+
 [all_in_one.ratio]
 freeform = "फ़्री"
 square = "वर्ग"

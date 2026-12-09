@@ -5357,6 +5357,10 @@ instant = "Instant 模式"
 screenshot = "截图模式"
 studio = "Studio 模式"
 
+[all_in_one.device]
+camera = "摄像头"
+microphone = "麦克风"
+
 [all_in_one.ratio]
 freeform = "自由"
 square = "正方形"

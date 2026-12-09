@@ -5357,6 +5357,10 @@ instant = "Instantモード"
 screenshot = "スクリーンショットモード"
 studio = "Studioモード"
 
+[all_in_one.device]
+camera = "カメラ"
+microphone = "マイク"
+
 [all_in_one.ratio]
 freeform = "フリー"
 square = "正方形"

@@ -132,6 +132,48 @@ pub fn record_target_available(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HudDevice {
+    Camera,
+    Microphone,
+}
+
+impl HudDevice {
+    pub const ALL: [Self; 2] = [Self::Camera, Self::Microphone];
+
+    pub fn bar(capture: Mode) -> &'static [Self] {
+        if capture == Mode::Screenshot {
+            &[]
+        } else {
+            &Self::ALL
+        }
+    }
+
+    pub fn is_camera(self) -> bool {
+        self == Self::Camera
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HudEscape {
+    DeviceMenu,
+    RatioMenu,
+    SizeEdit,
+    Picker,
+}
+
+pub fn hud_escape(device_menu: bool, ratio_menu: bool, editing: bool) -> HudEscape {
+    if device_menu {
+        HudEscape::DeviceMenu
+    } else if ratio_menu {
+        HudEscape::RatioMenu
+    } else if editing {
+        HudEscape::SizeEdit
+    } else {
+        HudEscape::Picker
+    }
+}
+
 pub fn too_small_to_record(capture: Mode, selection: Option<(f32, f32)>, min: f32) -> bool {
     capture != Mode::Screenshot
         && selection.is_some_and(|(width, height)| width < min || height < min)
@@ -149,12 +191,14 @@ const CAPTURE_WIDTH: f32 = 108.;
 const RECORD_WIDTH: f32 = 140.;
 
 pub fn modes_width(capture: Mode) -> f32 {
-    let buttons = HudMode::bar(capture).count();
+    let devices = HudDevice::bar(capture).len();
+    let buttons = HudMode::bar(capture).count() + devices;
     let dividers = HudMode::bar(capture)
         .filter(|mode| mode.divider_before())
         .count();
+    let dividers = dividers + usize::from(devices > 0) + 1;
     let fixed = PILL_PADDING * 2. + MODE_PICKER_WIDTH;
-    fixed + DIVIDER_WIDTH * (dividers + 1) as f32 + BUTTON_WIDTH * buttons as f32
+    fixed + DIVIDER_WIDTH * dividers as f32 + BUTTON_WIDTH * buttons as f32
 }
 
 pub fn primary_width(capture: Mode) -> f32 {
@@ -1088,8 +1132,8 @@ fn reopen(cx: &mut App) {
     start(false, cx);
 }
 
-/// The picker's global Escape reaches the HUD first: it closes an open ratio
-/// menu or size edit before the picker itself.
+/// The picker's global Escape reaches the HUD first: it closes an open device
+/// or ratio menu or size edit before the picker itself.
 pub fn escape(cx: &mut App) -> bool {
     if cx.has_global::<Session>() {
         cx.global_mut::<Session>().window_reveal_at = None;
@@ -2097,10 +2141,11 @@ mod tests {
         assert_eq!(MODE_PICKER_WIDTH, 220.);
         assert_eq!(modes_width(Mode::Screenshot), picker + 6. * 64. + 2.);
         assert_eq!(modes_width(Mode::Screenshot), 614.);
-        assert_eq!(modes_width(Mode::Studio), picker + 3. * 64.);
+        assert_eq!(modes_width(Mode::Studio), picker + 5. * 64. + 2.);
+        assert_eq!(modes_width(Mode::Studio), 550.);
         assert_eq!(modes_width(Mode::Instant), modes_width(Mode::Studio));
         assert_eq!(full_width(Mode::Screenshot), 614. + 2. + 212. + 2. + 108.);
-        assert_eq!(full_width(Mode::Studio), 420. + 2. + 212. + 2. + 140.);
+        assert_eq!(full_width(Mode::Studio), 550. + 2. + 212. + 2. + 140.);
         for capture in CAPTURE_MODES {
             assert_eq!(
                 controls_pill_width(capture),
@@ -2177,6 +2222,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn camera_and_microphone_show_only_while_recording() {
+        assert!(HudDevice::bar(Mode::Screenshot).is_empty());
+        for capture in [Mode::Studio, Mode::Instant] {
+            assert_eq!(
+                HudDevice::bar(capture),
+                [HudDevice::Camera, HudDevice::Microphone]
+            );
+        }
+        assert!(HudDevice::Camera.is_camera());
+        assert!(!HudDevice::Microphone.is_camera());
+    }
+
+    #[test]
+    fn the_devices_fit_inside_the_screenshot_bar() {
+        for capture in [Mode::Studio, Mode::Instant] {
+            assert!(modes_width(capture) < modes_width(Mode::Screenshot));
+            assert!(full_width(capture) < full_width(Mode::Screenshot));
+            assert!(stacked_width(capture) <= stacked_width(Mode::Screenshot));
+        }
+        assert_eq!(widest(modes_width), modes_width(Mode::Screenshot));
+        assert_eq!(widest(full_width), full_width(Mode::Screenshot));
+    }
+
+    #[test]
+    fn a_recording_bar_with_its_devices_stays_whole_on_a_1280_display() {
+        let work = rect(0., 25., 1280., 775.);
+        for capture in [Mode::Studio, Mode::Instant] {
+            for selected in [false, true] {
+                let layout = hud_layout(capture, selected, work.width, 54., 12.);
+                assert!(!layout.stacked, "{capture:?}");
+                let (x, y) = if selected {
+                    let selection = rect(900., 500., 300., 200.);
+                    follow_origin(selection, layout.frame, work, 2.).0
+                } else {
+                    bar_origin(work, layout.frame.0, layout.frame.0)
+                };
+                assert!(x >= work.x + EDGE_MARGIN, "{capture:?} {selected}");
+                assert!(x + layout.frame.0 <= work.x + work.width - EDGE_MARGIN);
+                assert!(y + layout.size.1 <= work.y + work.height - EDGE_MARGIN);
+            }
+        }
+    }
+
+    #[test]
+    fn escape_closes_a_device_menu_before_anything_else() {
+        assert_eq!(hud_escape(true, true, true), HudEscape::DeviceMenu);
+        assert_eq!(hud_escape(true, false, false), HudEscape::DeviceMenu);
+        assert_eq!(hud_escape(false, true, true), HudEscape::RatioMenu);
+        assert_eq!(hud_escape(false, false, true), HudEscape::SizeEdit);
+        assert_eq!(hud_escape(false, false, false), HudEscape::Picker);
     }
 
     #[test]

@@ -5357,6 +5357,10 @@ instant = "Modo Instant"
 screenshot = "Modo Captura de pantalla"
 studio = "Modo Studio"
 
+[all_in_one.device]
+camera = "Cámara"
+microphone = "Micro"
+
 [all_in_one.ratio]
 freeform = "Libre"
 square = "Cuadrado"
