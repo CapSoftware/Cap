@@ -102,8 +102,8 @@ fn wayland_layer_kind(bounds: Bounds<gpui::Pixels>, display: Bounds<gpui::Pixels
 }
 
 /// Dragging an image out into another app: an AppKit drag session on macOS,
-/// an OLE drag on Windows.
-const DRAG_OUT_SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
+/// an OLE drag on Windows, a data-device drag on Wayland and XDND on X11.
+const DRAG_OUT_SUPPORTED: bool = cfg!(any(target_os = "macos", windows, target_os = "linux"));
 
 /// The shadow is a click-through window under the pin, on macOS and Windows;
 /// on Linux the pin draws it in a margin of its own window (`linux_shadow`).
@@ -3339,7 +3339,7 @@ impl PinView {
         }
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     fn drag_out_file(&self) -> PathBuf {
         owning_bundle(&self.png)
             .and_then(|bundle| crate::capture_history::named_drag_copy(&bundle, &self.png))
@@ -3386,6 +3386,28 @@ impl PinView {
                 };
                 tracing::info!(dropped = end.dropped, keep = end.alt, "pin dragged out");
                 if end.dropped && !end.alt {
+                    this.update_in(cx, |this, window, cx| this.close(window, cx)).ok();
+                }
+            })
+            .detach();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let (ended_tx, ended) = flume::bounded(1);
+            let file = self.drag_out_file();
+            let started =
+                crate::wayland_drag::begin(_window, &file, Some((&file, None)), move |end| {
+                    let _ = ended_tx.send(end);
+                });
+            if !started {
+                return;
+            }
+            cx.spawn_in(_window, async move |this, cx| {
+                let Ok(end) = ended.recv_async().await else {
+                    return;
+                };
+                tracing::info!(dropped = end.dropped, keep = end.keep, "pin dragged out");
+                if end.dropped && !end.keep {
                     this.update_in(cx, |this, window, cx| this.close(window, cx)).ok();
                 }
             })

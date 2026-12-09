@@ -188,7 +188,8 @@ impl ScreenshotEditorWindow {
             Some((snap, revert)) => (Some(snap), None, revert.into_iter().collect::<Vec<_>>()),
             None => (
                 None,
-                cfg!(target_os = "macos").then(|| self.render_drag_me(cx)),
+                cfg!(any(target_os = "macos", target_os = "linux"))
+                    .then(|| self.render_drag_me(cx)),
                 self.render_output_buttons(cx),
             ),
         };

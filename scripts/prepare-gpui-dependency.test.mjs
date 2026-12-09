@@ -172,6 +172,8 @@ test("dependency verification handles overlapping patches without changing the c
 	patch("zed-wayland-unmap.patch");
 	writeFileSync(path.join(upstream, "outputs.rs"), "outputs dropped\n");
 	patch("zed-wayland-outputs.patch");
+	writeFileSync(path.join(upstream, "drag.rs"), "files dragged out\n");
+	patch("zed-wayland-drag.patch");
 	writeFileSync(path.join(upstream, "emoji.rs"), "colour emoji\n");
 	patch("zed-linux-emoji.patch");
 	const script = path.join(cap, "scripts/prepare-gpui-dependency.sh");

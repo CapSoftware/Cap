@@ -669,3 +669,9 @@ fn pin_layer_is_placed_from_the_display_edge_not_below_bars() {
     assert_eq!(options.exclusive_zone, Some(px(-1.)));
     assert_eq!(options.margin, Some((px(440.), px(0.), px(0.), px(810.))));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn pins_offer_the_drag_out_handle_on_linux() {
+    assert!(DRAG_OUT_SUPPORTED);
+}
