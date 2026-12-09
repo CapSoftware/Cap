@@ -642,6 +642,13 @@ impl ClipboardWrites {
 
 static CLIPBOARD_WRITES: ClipboardWrites = ClipboardWrites::new();
 
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct TestImageWrites(pub std::cell::Cell<usize>);
+
+#[cfg(test)]
+impl gpui::Global for TestImageWrites {}
+
 pub fn copy_image_to_clipboard(
     path: std::path::PathBuf,
     cx: &gpui::App,
@@ -682,6 +689,11 @@ pub fn copy_image_to_clipboard_while(
         cx.update(|cx| {
             if !CLIPBOARD_WRITES.is_current(id) || !current() {
                 tracing::debug!("skipping a superseded clipboard image write");
+                return Ok(());
+            }
+            #[cfg(test)]
+            if let Some(writes) = cx.try_global::<TestImageWrites>() {
+                writes.0.set(writes.0.get() + 1);
                 return Ok(());
             }
             write_clipboard_image(image, cx)
