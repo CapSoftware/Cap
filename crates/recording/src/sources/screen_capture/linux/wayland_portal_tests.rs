@@ -22,6 +22,7 @@ use std::{
 };
 
 const CHILD_CASE: &str = "CAP_TEST_PRIVATE_SCREENCAST_PORTAL";
+const CURSOR_CASE: &str = "CAP_TEST_PRIVATE_SCREENCAST_CURSOR_RESTORE";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Behavior {
@@ -938,6 +939,163 @@ fn display_grants_skip_the_dialog() {
             .arg(std::env::current_exe().unwrap())
             .args(["--exact", &test, "--nocapture", "--test-threads=1"])
             .env(GRANT_CASE, case)
+            .output()
+            .expect("the Wayland portal regression requires dbus-run-session");
+        assert!(
+            output.status.success(),
+            "{case}: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+async fn cursor_restore_probe(case: &str) -> anyhow::Result<()> {
+    let behavior = match case {
+        "dialog" => Behavior::PendingStart,
+        "refused" => Behavior::RefuseToken,
+        _ => Behavior::Capture,
+    };
+    let closes = Arc::new(AtomicUsize::new(0));
+    let selects = Arc::new(Mutex::new(Vec::new()));
+    let _connection = zbus::connection::Builder::session()?
+        .name("org.freedesktop.portal.Desktop")?
+        .serve_at(
+            "/org/freedesktop/portal/desktop",
+            Portal {
+                closes: closes.clone(),
+                live: Arc::default(),
+                peers: Arc::default(),
+                behavior,
+                started: Arc::default(),
+                closed: Arc::default(),
+                selects: selects.clone(),
+                issued: Arc::default(),
+                stream_at: (0, 0),
+                mapping_id: None,
+                cursor_mode: Arc::default(),
+            },
+        )?
+        .build()
+        .await?;
+    let proxy = ashpd::desktop::screencast::Screencast::new().await?;
+    let dir = tempfile::tempdir()?;
+    let grants = dir.path().join("cap").join("screencast-grants.json");
+    let key = portal_grants::display_key("A", CursorMode::Embedded);
+    if case.starts_with("ask") {
+        // The Show cursor ask: the person shares a display; it counts only
+        // when its approval was kept for an output the stream matches.
+        let outputs = if case == "ask-unmatched" {
+            layout(&["A", "B"])
+        } else {
+            layout(&["A"])
+        };
+        let capture = open_wayland_portal_with(
+            &proxy,
+            &LinuxCaptureSource::Display,
+            CursorMode::Embedded,
+            None,
+            &outputs,
+            Some(&grants),
+        )
+        .await?;
+        let kept = portal_grants::kept_with(&capture, CursorMode::Embedded, &outputs, &grants);
+        assert_eq!(kept, case == "ask-kept", "{case}");
+        return Ok(());
+    }
+    if case != "no-grant" {
+        portal_grants::store(&grants, &key, Some("kept"))?;
+    }
+    let started = std::time::Instant::now();
+    let restored = portal_grants::restore_only_with(
+        &proxy,
+        CursorMode::Embedded,
+        "A",
+        &layout(&["A"]),
+        &grants,
+        Duration::from_millis(400),
+    )
+    .await?;
+    let waited = started.elapsed();
+    let kept = portal_grants::load(&grants, &key);
+    let sent = selects.lock().unwrap().clone();
+    match case {
+        "no-grant" => {
+            assert!(matches!(restored, portal_grants::Restored::NoGrant));
+            assert!(waited < Duration::from_millis(300), "no wait: {waited:?}");
+            assert!(
+                sent.is_empty(),
+                "nothing may be asked without a kept approval"
+            );
+        }
+        "restored" => {
+            assert!(matches!(restored, portal_grants::Restored::Capture(_)));
+            assert!(waited < Duration::from_millis(300), "no wait: {waited:?}");
+            assert_eq!(sent, vec![(Some("kept".to_string()), 2)]);
+            assert_eq!(kept.as_deref(), Some("token-1"));
+        }
+        "dialog" => {
+            assert!(matches!(restored, portal_grants::Restored::Dropped));
+            assert!(
+                waited >= Duration::from_millis(400) + portal_grants::DIALOG_GONE,
+                "waits for the dialog to go: {waited:?}"
+            );
+            assert!(
+                waited < Duration::from_secs(2),
+                "given up after the wait: {waited:?}"
+            );
+            assert_eq!(kept, None);
+            for _ in 0..100 {
+                if closes.load(Ordering::SeqCst) > 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(
+                closes.load(Ordering::SeqCst) > 0,
+                "the dialog's session stayed open"
+            );
+        }
+        "refused" => {
+            assert!(matches!(restored, portal_grants::Restored::Dropped));
+            assert!(waited < Duration::from_millis(300), "no wait: {waited:?}");
+            assert_eq!(kept, None);
+        }
+        _ => unreachable!("{case}"),
+    }
+    Ok(())
+}
+
+#[test]
+fn cursor_screenshots_only_restore_kept_grants() {
+    if let Ok(case) = std::env::var(CURSOR_CASE) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(8), cursor_restore_probe(&case))
+                .await
+                .unwrap()
+                .unwrap();
+        });
+        return;
+    }
+    let module = module_path!().split_once("::").unwrap().1;
+    let test = format!("{module}::cursor_screenshots_only_restore_kept_grants");
+    for case in [
+        "no-grant",
+        "restored",
+        "dialog",
+        "refused",
+        "ask-kept",
+        "ask-unmatched",
+    ] {
+        let output = Command::new("dbus-run-session")
+            .arg("--")
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--nocapture", "--test-threads=1"])
+            .env(CURSOR_CASE, case)
             .output()
             .expect("the Wayland portal regression requires dbus-run-session");
         assert!(

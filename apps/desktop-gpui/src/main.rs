@@ -193,6 +193,8 @@ mod window_shot;
 #[cfg(target_os = "linux")]
 mod x11_drag;
 #[cfg(target_os = "linux")]
+mod wayland_cursor_grant;
+#[cfg(target_os = "linux")]
 mod x11_query;
 
 use gpui::{App, AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};

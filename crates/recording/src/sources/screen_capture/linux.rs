@@ -1003,6 +1003,61 @@ pub(crate) async fn capture_wayland_window_frame(id: WindowId) -> anyhow::Result
     bgrz_frame_to_rgb(&frame.inner)
 }
 
+/// How long a kept screen share approval gets to restore before Cap gives it
+/// up: restoring answers at once, so anything longer is the desktop's share
+/// dialog, which a screenshot must never bring up.
+const WAYLAND_RESTORE_WAIT: Duration = Duration::from_secs(2);
+
+pub enum WaylandCursorFrame {
+    Frame(image::RgbImage),
+    NoGrant,
+    GrantDropped,
+}
+
+pub(crate) async fn capture_wayland_display_frame_with_cursor(
+    display: &DisplayId,
+) -> anyhow::Result<WaylandCursorFrame> {
+    let proxy: Screencast<'static> = Screencast::new()
+        .await
+        .context("connect to XDG Desktop Portal ScreenCast")?;
+    let restored =
+        portal_grants::restore_only(&proxy, display, CursorMode::Embedded, WAYLAND_RESTORE_WAIT)
+            .await?;
+    let WaylandPortalCapture {
+        stream,
+        fd,
+        portal_session,
+        ..
+    } = match restored {
+        portal_grants::Restored::Capture(capture) => capture,
+        portal_grants::Restored::NoGrant => return Ok(WaylandCursorFrame::NoGrant),
+        portal_grants::Restored::Dropped => return Ok(WaylandCursorFrame::GrantDropped),
+    };
+    let frame = first_wayland_window_frame(fd, stream.pipe_wire_node_id()).await;
+    drop(portal_session);
+    Ok(WaylandCursorFrame::Frame(bgrz_frame_to_rgb(&frame?.inner)?))
+}
+
+/// `false` when the person declines, or when no approval could be kept for the
+/// display they shared (a stream no output can be matched to).
+pub async fn ask_wayland_cursor_grant() -> anyhow::Result<bool> {
+    let proxy: Screencast<'static> = Screencast::new()
+        .await
+        .context("connect to XDG Desktop Portal ScreenCast")?;
+    match portal_grants::open(
+        &proxy,
+        &LinuxCaptureSource::Display,
+        CursorMode::Embedded,
+        None,
+    )
+    .await
+    {
+        Ok(capture) => Ok(portal_grants::kept(&capture, CursorMode::Embedded)),
+        Err(error) if portal_grants::cancelled(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 async fn first_wayland_window_frame(fd: OwnedFd, node_id: u32) -> anyhow::Result<FFmpegVideoFrame> {
     let (video_tx, mut video_rx) = mpsc::channel(2);
     let (health_tx, _health_rx) = tokio::sync::mpsc::channel(16);
