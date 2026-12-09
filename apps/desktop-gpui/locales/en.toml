@@ -181,6 +181,7 @@ label = "System notifications"
 [settings.general.app.open_at_login]
 description = "Start Cap in the background when you log in, so your shortcuts work right away."
 description_linux = "Open Cap when you log in."
+description_linux_tray = { text = "Start Cap in the background when you log in. Open it from its tray icon.", context = "Linux, when a tray shows Cap's icon: a login launch starts without the main window." }
 label = "Open at login"
 
 [settings.general.recording]

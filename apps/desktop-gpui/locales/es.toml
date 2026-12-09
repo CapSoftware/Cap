@@ -179,6 +179,7 @@ label = "Notificaciones del sistema"
 [settings.general.app.open_at_login]
 description = "Inicia Cap en segundo plano al iniciar sesión para que tus atajos funcionen al momento."
 description_linux = "Abre Cap al iniciar sesión."
+description_linux_tray = "Inicia Cap en segundo plano al iniciar sesión. Ábrelo desde su icono en la bandeja."
 label = "Abrir al iniciar sesión"
 
 [settings.general.recording]

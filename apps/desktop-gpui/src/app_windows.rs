@@ -1187,6 +1187,8 @@ pub fn broadcast_theme(cx: &mut App) {
 /// (`ShowCapWindow::Main { init_target_mode: None }`).
 pub fn show_main_window(cx: &mut App) {
     #[cfg(target_os = "linux")]
+    crate::tray::login_window_shown();
+    #[cfg(target_os = "linux")]
     {
         // Showing Cap ends any close that would keep it hidden.
         cx.global_mut::<AppWindows>().main_closed_during_count = None;

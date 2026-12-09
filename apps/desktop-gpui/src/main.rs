@@ -690,6 +690,15 @@ fn main() {
         .detach();
 
         app_windows::init(window_handle, session, cx);
+        // A login launch starts in the background when a tray can show Cap's
+        // icon; the tray opens the window again if none does.
+        #[cfg(target_os = "linux")]
+        if login_item::launched_at_login()
+            && crate::store::has_completed_onboarding()
+            && tray::start_hidden_at_login(cx)
+        {
+            app_windows::hide_main_window(cx);
+        }
         power::install(cx);
         #[cfg(target_os = "linux")]
         linux_session_end::install(cx);

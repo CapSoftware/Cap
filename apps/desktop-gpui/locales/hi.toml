@@ -179,6 +179,7 @@ label = "सिस्टम सूचनाएँ"
 [settings.general.app.open_at_login]
 description = "लॉग इन करते ही Cap को बैकग्राउंड में शुरू करें, ताकि आपके शॉर्टकट तुरंत काम करें।"
 description_linux = "लॉग इन करते ही Cap खोलें।"
+description_linux_tray = "लॉग इन करते ही Cap को बैकग्राउंड में शुरू करें। इसे इसके ट्रे आइकन से खोलें।"
 label = "लॉग इन पर खोलें"
 
 [settings.general.recording]

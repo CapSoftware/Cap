@@ -179,6 +179,7 @@ label = "系统通知"
 [settings.general.app.open_at_login]
 description = "登录时在后台启动 Cap，让快捷键立即可用。"
 description_linux = "登录时打开 Cap。"
+description_linux_tray = "登录时在后台启动 Cap。可从托盘图标打开。"
 label = "登录时打开"
 
 [settings.general.recording]

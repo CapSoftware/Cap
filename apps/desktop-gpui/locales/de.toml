@@ -179,6 +179,7 @@ label = "Systemmitteilungen"
 [settings.general.app.open_at_login]
 description = "Cap beim Anmelden im Hintergrund starten, damit Ihre Kurzbefehle sofort funktionieren."
 description_linux = "Cap beim Anmelden öffnen."
+description_linux_tray = "Cap beim Anmelden im Hintergrund starten. Öffnen Sie es über sein Symbol im Infobereich."
 label = "Beim Anmelden öffnen"
 
 [settings.general.recording]
