@@ -14,6 +14,9 @@ use crate::i18n::tr;
 use crate::meetings::{ActiveMeeting, ActiveState, MeetingWarning, StopReason};
 use crate::theme::{LocaleFont as _, Theme};
 
+#[cfg(target_os = "linux")]
+mod linux;
+
 pub const TITLE: &str = "Cap Meeting Indicator";
 const RADIUS: f32 = 24.;
 const COLLAPSE_AFTER: Duration = Duration::from_millis(650);
@@ -51,6 +54,8 @@ pub struct Indicator {
     tick_fast: bool,
     /// Hidden for good: a short line says recording goes on, then it fades.
     hiding: Option<Task<()>>,
+    #[cfg(target_os = "linux")]
+    linux: linux::State,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +182,8 @@ impl Indicator {
             countdown: None,
             tick_fast: false,
             hiding: None,
+            #[cfg(target_os = "linux")]
+            linux: Default::default(),
         };
         if !native::can_move_windows() {
             cx.observe_window_bounds(window, |this, window, cx| this.window_moved(window, cx))
@@ -384,6 +391,10 @@ impl Indicator {
     }
 
     fn snap(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if self.linux_snap(cx) {
+            return;
+        }
         let Some(panel) = self.panel.clone() else {
             return;
         };
@@ -636,6 +647,11 @@ impl Indicator {
 
     /// Off macOS the window manager moved it: remember where, per display.
     fn window_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Cap moved it itself, and remembered where on the drop.
+        #[cfg(target_os = "linux")]
+        if self.moves_itself() {
+            return;
+        }
         let bounds = window.bounds();
         // A banner widened a right-side indicator leftward: where it rests is
         // still its collapsed spot at the same right edge.
@@ -828,7 +844,19 @@ impl Render for Indicator {
 
         // Off macOS the window keeps the size it opened with; a banner (or
         // the hidden line) widens it, toward the free side of the screen.
-        if !native::can_move_windows() {
+        #[cfg(target_os = "linux")]
+        let moves_itself = self.moves_itself();
+        #[cfg(not(target_os = "linux"))]
+        let moves_itself = false;
+        #[cfg(target_os = "linux")]
+        if moves_itself {
+            self.linux_fit_width(window, cx);
+        }
+        #[cfg(target_os = "linux")]
+        let opacity = self.linux_opacity(window, cx);
+        #[cfg(not(target_os = "linux"))]
+        let opacity = 1.;
+        if !native::can_move_windows() && !moves_itself {
             let want = px(self.width() as f32);
             if window.bounds().size.width != want {
                 let keep_right = self.dock.right();
@@ -855,6 +883,7 @@ impl Render for Indicator {
             .rounded(px(RADIUS))
             .bg(bg)
             .when_some(border, |this, border| this.border_1().border_color(border))
+            .when(opacity < 1., |this| this.opacity(opacity))
             .font_family(crate::theme::UI_FONT)
             .locale_font()
             .font_weight(FontWeight::MEDIUM)
@@ -877,6 +906,10 @@ impl Render for Indicator {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                    #[cfg(target_os = "linux")]
+                    if this.linux_press(event.position, cx) {
+                        return;
+                    }
                     this.press(event.position, cx)
                 }),
             )
@@ -895,6 +928,12 @@ impl Render for Indicator {
                                     }
                                     mover
                                         .update(cx, |this, cx| {
+                                            #[cfg(target_os = "linux")]
+                                            if event.dragging()
+                                                && this.linux_drag_move(event.position, window, cx)
+                                            {
+                                                return;
+                                            }
                                             if !event.dragging() {
                                                 this.end_drag(cx);
                                             } else if native::can_move_windows() {
@@ -1131,30 +1170,46 @@ fn open_window(cx: &mut App) {
             model::INDICATOR_WIDTH,
             model::INDICATOR_HEIGHT,
         ));
+    // KDE and wlroots: an overlay Cap places, on the display it belongs to.
+    #[cfg(target_os = "linux")]
+    let layer = {
+        let screen_id = screen.as_ref().map(|screen| screen.id.clone());
+        linux::open_layer(
+            frame,
+            screen.as_ref(),
+            move |window, cx| Indicator::new(dock, screen_id, window, cx),
+            cx,
+        )
+    };
+    #[cfg(not(target_os = "linux"))]
+    let layer: Option<(WindowHandle<Indicator>, (f64, f64))> = None;
     let screen_id = screen.map(|screen| screen.id);
-    let opened = cx.open_window(
-        WindowOptions {
-            #[cfg(target_os = "linux")]
-            app_id: Some(crate::app_windows::app_id().into()),
-            window_bounds: Some(WindowBounds::Windowed(Bounds {
-                origin: point(px(frame.x as f32), px(frame.y as f32)),
-                size: size(px(frame.w as f32), px(frame.h as f32)),
-            })),
-            titlebar: None,
-            kind: WindowKind::PopUp,
-            focus: false,
-            show: !native::can_move_windows(),
-            is_movable: !native::can_move_windows(),
-            is_resizable: false,
-            is_minimizable: false,
-            window_background: WindowBackgroundAppearance::Transparent,
-            ..Default::default()
-        },
-        move |window, cx| {
-            native::window_title(window, TITLE);
-            cx.new(|cx| Indicator::new(dock, screen_id, window, cx))
-        },
-    );
+    let opened = match layer {
+        Some((handle, _)) => Ok(handle),
+        None => cx.open_window(
+            WindowOptions {
+                #[cfg(target_os = "linux")]
+                app_id: Some(crate::app_windows::app_id().into()),
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: point(px(frame.x as f32), px(frame.y as f32)),
+                    size: size(px(frame.w as f32), px(frame.h as f32)),
+                })),
+                titlebar: None,
+                kind: WindowKind::PopUp,
+                focus: false,
+                show: !native::can_move_windows(),
+                is_movable: !native::can_move_windows(),
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            },
+            move |window, cx| {
+                native::window_title(window, TITLE);
+                cx.new(|cx| Indicator::new(dock, screen_id, window, cx))
+            },
+        ),
+    };
     let handle = match opened {
         Ok(handle) => handle,
         Err(error) => {
@@ -1185,6 +1240,8 @@ fn open_window(cx: &mut App) {
     slot.hidden_for_app = native::app_is_active() && !super::debug_tour();
     crate::meetings_ui::MeetingWindows::get(cx).indicator = Some(handle.into());
     watch_app(cx);
+    #[cfg(target_os = "linux")]
+    linux::opened(handle, layer.map(|(_, display)| display), frame, cx);
     let hidden = cx.global::<IndicatorSlot>().hidden_for_app;
     let panel = handle
         .update(cx, |indicator, _, _| indicator.panel.clone())
