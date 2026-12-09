@@ -4637,6 +4637,10 @@ mod tests {
                 wallpapers_for_theme(theme).first().copied()
             );
         }
+        let macos_default = default_wallpaper("macOS").unwrap();
+        assert!(
+            wallpaper_id_for_path(&macos_default).is_some_and(|id| id.starts_with("macOS/tahoe-"))
+        );
     }
 
     #[test]
