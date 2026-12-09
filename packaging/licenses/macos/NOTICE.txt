@@ -1,0 +1,34 @@
+Third-party libraries and data in Cap for macOS
+
+Each entry names a native library, data set or model Cap for macOS ships, the
+exact version, its licence and where its source code is published.
+
+FFmpeg 7.1
+  Files: Contents/Frameworks/Spacedrive.framework/Libraries: libavcodec
+  61.19.100, libavdevice 61.3.100, libavfilter 10.4.100, libavformat 61.7.100,
+  libavutil 59.39.100, libpostproc 58.3.100, libswresample 5.3.100 and
+  libswscale 8.3.100, loaded as shared libraries.
+  Build: native-deps v0.25, configured with --enable-gpl and
+  --enable-version3. The libraries contain x264, x265, dav1d, LAME, Opus,
+  SoX Resampler, SVT-AV1, Theora, Vorbis, libvpx, VVenC and zimg, linked in
+  statically.
+  Licence: GNU General Public License, version 3 or later, for the libraries
+  as built. The texts for FFmpeg and for each library inside it are in
+  Contents/Frameworks/Spacedrive.framework/Resources/Licenses.
+  Source: https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz
+  Build recipe: https://github.com/spacedriveapp/native-deps/tree/v0.25
+
+ONNX Runtime 1.30.0 (Apple silicon) or 1.23.2 (Intel)
+  Files: Contents/Resources/onnxruntime/lib/libonnxruntime.dylib, from the
+  Microsoft.ML.OnnxRuntime NuGet package.
+  Licence: MIT, in onnxruntime/LICENSE.txt.
+  Source: https://github.com/microsoft/onnxruntime
+
+whisper.cpp 1.5.4
+  Compiled into Cap through the whisper-rs-sys 0.9.0 crate.
+  Licence: MIT, in whisper.cpp/LICENSE.txt.
+  Source: https://github.com/ggerganov/whisper.cpp
+
+Speaker models
+  The notices for nemotron-3-diarization and wespeaker-campplus are in the
+  folders of the same name.

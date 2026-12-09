@@ -1,0 +1,50 @@
+Third-party libraries and data in the Cap deb and Arch Linux packages
+
+Each entry names a native library, data set or model this package ships, the
+exact version, its licence and where its source code is published. Paths are
+inside /usr/lib/cap/licenses unless they start with /.
+
+FFmpeg 7.1
+  Files: /usr/lib/cap/libavcodec.so.61 (61.19.100), libavdevice.so.61
+  (61.3.100), libavfilter.so.10 (10.4.100), libavformat.so.61 (61.7.100),
+  libavutil.so.59 (59.39.100), libpostproc.so.58 (58.3.100),
+  libswresample.so.5 (5.3.100) and libswscale.so.8 (8.3.100).
+  Build: native-deps v0.26, configured with --enable-gpl and
+  --enable-version3, with x264, x265, dav1d, LAME, Opus, SoX Resampler,
+  SVT-AV1, Theora, Vorbis, libvpx, VVenC, zimg, shaderc, libplacebo, AMF
+  and oneVPL enabled.
+  Licence: GNU General Public License, version 3 or later, for the libraries
+  as built. The texts for FFmpeg and for the libraries built into it are in
+  native-deps/.
+  Source: https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz
+  Build recipe: https://github.com/spacedriveapp/native-deps/tree/v0.26
+
+libheif 1.19.5
+  Files: /usr/lib/cap/libheif.so.1, from native-deps v0.26.
+  Licence: GNU Lesser General Public License, version 3 or later, in
+  native-deps/heif.COPYING.
+  Source: https://github.com/strukturag/libheif
+
+ONNX Runtime 1.30.0
+  Files: /usr/lib/cap/libonnxruntime.so and libonnxruntime.so.1, from the
+  Microsoft.ML.OnnxRuntime NuGet package.
+  Licence: MIT, in onnxruntime/LICENSE.txt.
+  Source: https://github.com/microsoft/onnxruntime
+
+whisper.cpp 1.5.4
+  Compiled into Cap through the whisper-rs-sys 0.9.0 crate.
+  Licence: MIT, in whisper.cpp/LICENSE.txt.
+  Source: https://github.com/ggerganov/whisper.cpp
+
+FreeType 2.13.2
+  Compiled into Cap through the freetype-sys 0.20.1 crate.
+  Licence: The FreeType Project License, in freetype/FTL.TXT. Portions of
+  this software are copyright (C) 2023 The FreeType Project
+  (www.freetype.org). All rights reserved.
+  Source: https://download.savannah.gnu.org/releases/freetype/
+
+Unicode CLDR 48
+  The emoji names and keywords for the annotation emoji picker, compiled into
+  Cap, come from CLDR 48's annotations data.
+  Licence: Unicode License v3, in cldr/LICENSE.txt.
+  Source: https://cldr.unicode.org/ (https://github.com/unicode-org/cldr)

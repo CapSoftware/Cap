@@ -156,6 +156,11 @@ test("platform resources point at the shared native dependencies", () => {
 			resources: {
 				"../../target/native-deps/onnxruntime/lib/libonnxruntime.dylib":
 					"onnxruntime/lib/libonnxruntime.dylib",
+				"../../packaging/licenses/macos/NOTICE.txt": "licenses/NOTICE.txt",
+				"../../packaging/licenses/onnxruntime/LICENSE.txt":
+					"licenses/onnxruntime/LICENSE.txt",
+				"../../packaging/licenses/whisper.cpp/LICENSE.txt":
+					"licenses/whisper.cpp/LICENSE.txt",
 			},
 		},
 	});
@@ -163,6 +168,18 @@ test("platform resources point at the shared native dependencies", () => {
 	assert.equal(windows["../../target/ffmpeg/bin/*.dll"], "./");
 	assert.equal(windows["../../target/native-deps/onnxruntime/lib/*.dll"], "./");
 	assert.equal(windows["../../target/native-deps/vcruntime/*.dll"], "./");
+	assert.equal(
+		windows["../../target/ffmpeg/LICENSE"],
+		"licenses/ffmpeg/LICENSE.txt",
+	);
+	assert.equal(
+		windows["../../packaging/licenses/windows/NOTICE.txt"],
+		"licenses/NOTICE.txt",
+	);
+	assert.equal(
+		windows["../../packaging/licenses/onnxruntime/LICENSE.txt"],
+		"licenses/onnxruntime/LICENSE.txt",
+	);
 	assert.equal(gpuiPlatformConfig("linux"), null);
 });
 
@@ -237,4 +254,16 @@ test("signing builds can stop before bundling and rebundle without rebuilding", 
 		noBundle: false,
 		bundleArgs: ["--bundles", "nsis"],
 	});
+});
+
+test("the licence texts the macOS and Windows bundles ship are committed", () => {
+	for (const platform of ["darwin", "win32"]) {
+		const sources = Object.keys(gpuiPlatformConfig(platform).bundle.resources);
+		assert.ok(sources.some((source) => source.endsWith("/NOTICE.txt")));
+		for (const source of sources.filter((source) =>
+			source.startsWith("../../packaging/"),
+		)) {
+			assert.ok(existsSync(path.join(gpuiDirectory, source)), source);
+		}
+	}
 });
