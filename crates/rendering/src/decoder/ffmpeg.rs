@@ -579,9 +579,10 @@ impl DecoderInput {
     }
 }
 
-/// The hardware decoder a Linux host asks for: NVDEC only when opted in
-/// (render farm workers), else VA-API when an Intel or AMD GPU has a render
-/// node. Without either the decoder runs in software.
+/// The hardware decoder a Linux host asks for. Both are opt-in through
+/// `CAP_LINUX_HW_DECODE`: `cuda` for NVDEC (render farm workers), `vaapi`
+/// for VA-API on an Intel or AMD GPU's render node. Otherwise the decoder
+/// runs in software.
 #[cfg(target_os = "linux")]
 fn linux_hw_device_type(
     hw_decode_env: Option<&str>,
@@ -589,8 +590,24 @@ fn linux_hw_device_type(
 ) -> Option<ffmpeg::sys::AVHWDeviceType> {
     match hw_decode_env {
         Some("cuda") => Some(ffmpeg::sys::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA),
-        _ if vaapi_available => Some(ffmpeg::sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI),
+        Some("vaapi") if vaapi_available => {
+            Some(ffmpeg::sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI)
+        }
         _ => None,
+    }
+}
+
+/// Test-only: inputs whose decoder asks for VA-API whatever the host has, so
+/// tests reach the hardware paths with scripted media.
+#[cfg(all(test, target_os = "linux"))]
+pub(super) static TEST_VAAPI_INPUTS: std::sync::Mutex<Vec<PathBuf>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(all(test, target_os = "linux"))]
+fn test_forces_vaapi(input: &DecoderInput) -> bool {
+    match input {
+        DecoderInput::Ordinary(path) => TEST_VAAPI_INPUTS.lock().unwrap().contains(path),
+        DecoderInput::Managed(_) => false,
     }
 }
 
@@ -778,10 +795,19 @@ impl FfmpegDecoder {
             }
             #[cfg(target_os = "linux")]
             {
-                linux_hw_device_type(
-                    std::env::var("CAP_LINUX_HW_DECODE").ok().as_deref(),
-                    !cap_enc_ffmpeg::vaapi_render_nodes().is_empty(),
-                )
+                let hw_decode_env = std::env::var("CAP_LINUX_HW_DECODE").ok();
+                let device = linux_hw_device_type(
+                    hw_decode_env.as_deref(),
+                    hw_decode_env.as_deref() == Some("vaapi")
+                        && !cap_enc_ffmpeg::vaapi_decode_render_nodes().is_empty(),
+                );
+                #[cfg(test)]
+                let device = if test_forces_vaapi(&input) {
+                    Some(ffmpeg::sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI)
+                } else {
+                    device
+                };
+                device
             }
             #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
             {
@@ -871,6 +897,10 @@ impl FfmpegDecoder {
         // Hardware that failed before its first picture decodes in software
         // from the start, so no request before that picture gets a later one.
         if (first_frame_result.is_none() || opening_error || hardware_fell_back) && is_hw {
+            // Close the hardware decoder before the software one opens, so no
+            // VA-API context stays live, or is blamed for a later crash.
+            #[cfg(target_os = "linux")]
+            drop(this);
             let mut sw_this = match input.open(None, managed.as_ref()) {
                 Err(e) => {
                     if let Some(control) = &managed {

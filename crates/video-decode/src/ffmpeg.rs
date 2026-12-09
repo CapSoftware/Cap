@@ -587,7 +587,7 @@ impl FFmpegDecoder {
                 }
                 #[cfg(target_os = "linux")]
                 let device = if hw_device_type == AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI {
-                    use_vaapi_device(&mut decoder, &cap_enc_ffmpeg::vaapi_render_nodes())
+                    use_vaapi_device(&mut decoder, &cap_enc_ffmpeg::vaapi_decode_render_nodes())
                 } else {
                     decoder.try_use_hw_device(hw_device_type)
                 };
@@ -1458,7 +1458,7 @@ mod tests {
         let mut decoder =
             FFmpegDecoder::new(&source, Some(AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI)).unwrap();
         // Hosts without a VA-API render node decode in software, as before.
-        if cap_enc_ffmpeg::vaapi_render_nodes().is_empty() {
+        if cap_enc_ffmpeg::vaapi_decode_render_nodes().is_empty() {
             assert!(decoder.hw_device.is_none());
         }
         assert_eq!(yuv420_frames(&mut decoder), expected);

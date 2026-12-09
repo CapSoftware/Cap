@@ -108,8 +108,7 @@ impl Drop for VaapiFrames {
 }
 
 /// Render nodes whose kernel driver has a VA-API driver: not NVIDIA (whose
-/// encoder is NVENC), and not the virtual vgem and vkms devices. Encoders
-/// and decoders both pick their VA-API device from this list.
+/// encoder is NVENC), and not the virtual vgem and vkms devices.
 pub fn render_nodes() -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir("/dev/dri") else {
         return Vec::new();
@@ -126,6 +125,20 @@ pub fn render_nodes() -> Vec<PathBuf> {
         .collect::<Vec<_>>();
     nodes.sort();
     nodes
+}
+
+/// The render nodes Cap decodes on with VA-API: Intel (i915, xe) and AMD
+/// (amdgpu) only. Other VA-API decode drivers are not trusted to fail
+/// loudly: nouveau's can return wrong pictures without an error.
+pub fn decode_render_nodes() -> Vec<PathBuf> {
+    render_nodes()
+        .into_iter()
+        .filter(|node| vaapi_decode_driver(kernel_driver(node).as_deref()))
+        .collect()
+}
+
+fn vaapi_decode_driver(driver: Option<&str>) -> bool {
+    matches!(driver, Some("i915" | "xe" | "amdgpu"))
 }
 
 fn kernel_driver(node: &Path) -> Option<String> {
@@ -155,5 +168,24 @@ mod tests {
             assert!(!vaapi_driver(Some(driver)), "{driver}");
         }
         assert!(!vaapi_driver(None));
+    }
+
+    #[test]
+    fn only_intel_and_amd_gpus_decode_on_va_api() {
+        for driver in ["i915", "xe", "amdgpu"] {
+            assert!(vaapi_decode_driver(Some(driver)), "{driver}");
+        }
+        for driver in [
+            "radeon",
+            "nouveau",
+            "virtio-pci",
+            "nvidia",
+            "nvidia-drm",
+            "vgem",
+            "vkms",
+        ] {
+            assert!(!vaapi_decode_driver(Some(driver)), "{driver}");
+        }
+        assert!(!vaapi_decode_driver(None));
     }
 }
