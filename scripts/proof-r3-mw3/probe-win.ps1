@@ -237,7 +237,7 @@ function Write-Store([string]$prof, [string]$theme, [string]$lang, [string]$mode
     New-Item -ItemType Directory -Force -Path "$prof\recordings", "$prof\logs" | Out-Null
     $g = ""; if ($gx) { $g = ",$gx" }
     $t = ""; if ($tx) { $t = ",$tx" }
-    $json = "{`"general_settings`":{`"hasCompletedStartup`":true,`"hasCompletedOnboarding`":true,`"enableNotifications`":false,`"enableTelemetry`":false,`"serverUrl`":`"$ServerUrl`",`"theme`":`"$theme`",`"uiLanguage`":`"$lang`"$g},`"recording_settings`":{`"mode`":`"$mode`"},`"recording_start_safety`":{`"confirmBeforeRecordingWithoutMicrophone`":false},`"hotkeys`":{`"hotkeys`":{`"allInOne`":{`"code`":`"KeyQ`",`"meta`":false,`"ctrl`":true,`"alt`":true,`"shift`":true},`"stopRecording`":{`"code`":`"KeyS`",`"meta`":false,`"ctrl`":true,`"alt`":true,`"shift`":true}}}$t}"
+    $json = "{`"general_settings`":{`"hasCompletedStartup`":true,`"hasCompletedOnboarding`":true,`"enableNotifications`":false,`"enableTelemetry`":false,`"serverUrl`":`"$ServerUrl`",`"theme`":`"$theme`",`"uiLanguage`":`"$lang`"$g},`"recording_settings`":{`"mode`":`"$mode`"},`"recording_start_safety`":{`"confirmBeforeRecordingWithoutMicrophone`":false},`"hotkeys`":{`"hotkeys`":{`"screenshotAllInOne`":{`"code`":`"KeyQ`",`"meta`":false,`"ctrl`":true,`"alt`":true,`"shift`":true},`"stopRecording`":{`"code`":`"KeyS`",`"meta`":false,`"ctrl`":true,`"alt`":true,`"shift`":true}}}$t}"
     [System.IO.File]::WriteAllText("$prof\store", $json, (New-Object System.Text.UTF8Encoding($false)))
     if (-not (Get-Content "$prof\store" -Raw).Contains("`"serverUrl`":`"$ServerUrl`"")) { throw "store missing serverUrl" }
 }
@@ -271,12 +271,12 @@ function Wait-Overlay([int]$ms) {
     while ($sw.ElapsedMilliseconds -lt $ms) { if ((Overlay-Count) -gt 0) { return $true }; Start-Sleep -Milliseconds 60 }
     return $false
 }
-function Cap-Kinds { & $Python -I (Join-Path $Scripts "capmeta.py") "$($script:Prof)\recordings" }
-function Png-Count { @(Get-ChildItem -Path "$($script:Prof)\recordings" -Recurse -Filter *.png -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'thumb' }).Count }
-function Newest-Png { Get-ChildItem -Path "$($script:Prof)\recordings" -Recurse -Filter *.png -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'thumb' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1 }
+function Cap-Kinds { & $Python -I (Join-Path $Scripts "capmeta.py") "$($script:Prof)\recordings" "$($script:Prof)\screenshots" "$($script:Prof)\data\screenshots" }
+function Png-Count { @(Get-ChildItem -Path "$($script:Prof)" -Recurse -Filter *.png -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'thumb' }).Count }
+function Newest-Png { Get-ChildItem -Path "$($script:Prof)" -Recurse -Filter *.png -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'thumb' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1 }
 function Start-Lines([int]$n) {
     $files = @("$($script:Log).out.log", "$($script:Log).err.log") + @(Get-ChildItem "$($script:Prof)\logs" -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
-    $pat = 'Quick Capture records|All-In-One opened|start(ing)? (a )?recording|recording started|studio recording|instant recording|mode=|refusing unavailable|sign.?in|countdown|screenshot (saved|taken)|too small'
+    $pat = 'taking a screenshot|screenshot captured|screenshot capture failed|unavailable|Quick Capture records|All-In-One opened|start(ing)? (a )?recording|recording started|studio recording|instant recording|mode=|refusing unavailable|sign.?in|countdown|screenshot (saved|taken)|too small'
     $hits = foreach ($f in $files) { if (Test-Path $f) { Select-String -Path $f -Pattern $pat -ErrorAction SilentlyContinue | Where-Object { $_.Line -notmatch 'hotkey' } | ForEach-Object { ($_.Line -replace "\x1b\[[0-9;]*m", '') } } }
     $sel = @($hits | Select-Object -Last $n | ForEach-Object { if ($_.Length -gt 200) { $_.Substring(0, 200) } else { $_ } })
     return (($sel -join ' ') -replace '\|', '/')
@@ -377,19 +377,25 @@ Add-Content $Table "| build | row | result | evidence | stills |"
 Add-Content $Table "|---|---|---|---|---|"
 
 $script:Opened = ""
-function Open-QC { [R3]::Key(0x51, $true, $true, $true); if (Wait-Overlay 4000) { $script:Opened = "key"; Start-Sleep -Milliseconds 1200; return $true }; $script:Opened = "failed"; return $false }
+function Open-QC { [R3]::Key(0x51, $true, $true, $true); if (Wait-Overlay 9000) { $script:Opened = "key"; Start-Sleep -Milliseconds 1200; return $true }; $script:Opened = "failed"; return $false }
 function Launch-QC([string]$exe, [string]$name, [string]$theme, [string]$lang, [string]$mode, [string]$gx, [string]$tx, [hashtable]$envs) {
     Start-Cap $exe $name $theme $lang $mode $gx $tx $envs
     Start-Sleep -Seconds 6
     if (Open-QC) { return }
     Stop-Cap
-    $e2 = @{ CAP_GPUI_AUTO_HOTKEY = "allInOne" }
+    $e2 = @{ CAP_GPUI_AUTO_HOTKEY = "screenshotAllInOne" }
     if ($envs) { foreach ($k in $envs.Keys) { $e2[$k] = $envs[$k] } }
     Start-Cap $exe $name $theme $lang $mode $gx $tx $e2
     if (Wait-Overlay 12000) { $script:Opened = "harness"; Start-Sleep -Milliseconds 1200 } else { $script:Opened = "failed" }
 }
 function Stop-Rec { [R3]::Key(0x53, $true, $true, $true); Start-Sleep -Seconds 7 }
-function Seg([string]$png, [string]$label) { return Ocr-Word $png $label ([int]($SH / 2)) }
+function Seg([string]$png, [string]$label) {
+    $hit = Ocr-Word $png $label ([int]($SH / 2))
+    if ($hit) { return $hit }
+    $off = @{ "Screenshot" = -266; "Studio" = -195; "Instant" = -123 }
+    if ($off.ContainsKey($label)) { return "$([int]($SW / 2) + $off[$label]) 75" }
+    return ""
+}
 function Icon-Off([string]$png) { return (& $Python -I (Join-Path $Scripts "pix.py") offcolor $png $Back $ICX $ICY $ICW $ICH 1) }
 
 # Rows 1-3: click result per mode; Instant is the signed-out guard.

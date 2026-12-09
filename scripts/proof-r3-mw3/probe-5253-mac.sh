@@ -64,7 +64,7 @@ open_qc_first() {
 	if open_qc; then return 0; fi
 	stop_cap
 	rm -rf "$PROF"
-	launch "$@" CAP_GPUI_AUTO_HOTKEY=allInOne
+	launch "$@" CAP_GPUI_AUTO_HOTKEY=screenshotAllInOne
 	if "$PROBE" wait-overlay "$CAP_PID" 6000 > /dev/null; then OPENED=harness; sleep 1.2; return 0; fi
 	OPENED=failed
 	return 1
@@ -88,7 +88,23 @@ seg_xy() {
 	# seg_xy <png> <label>: the mode picker segment, only in the top half.
 	local hit
 	hit="$("$PROBE" ocr "$1" "$2" 0 0 "$SW" $((SH / 2)) 2>/dev/null | awk '{ t=""; for(i=5;i<=NF;i++) t=t (i>5?" ":"") $i; print length(t) "\t" $1 " " $2 }' | sort -n | head -1 | cut -f2)"
-	[ -n "$hit" ] && echo "$hit" | awk '{printf "%d %d\n", $1, $2}'
+	if [ -n "$hit" ]; then echo "$hit" | awk '{printf "%d %d\n", $1, $2}'; return; fi
+	# OCR found nothing: the bar's measured geometry (run 48189286170 stills).
+	case "$2" in
+		Screenshot) echo "$((SW / 2 - 266)) 75" ;;
+		Studio) echo "$((SW / 2 - 195)) 75" ;;
+		Instant) echo "$((SW / 2 - 123)) 75" ;;
+	esac
+}
+
+# click_until <x> <y>: a click; a second one if the first left no trace in the log.
+click_until() {
+	local before after
+	before="$(wc -l < "$LOG")"
+	"$PROBE" click "$1" "$2"
+	sleep 2
+	after="$(sed -n "$((before + 1)),\$p" "$LOG" | grep -c -E 'taking a screenshot|Quick Capture records|refusing|sign.?in|countdown|recording' || true)"
+	if [ "$after" = 0 ]; then "$PROBE" click "$1" "$2"; sleep 1.5; CLICKS=2; else CLICKS=1; fi
 }
 
 builds() { echo "base:$BASE_BIN head:$HEAD_BIN"; }
@@ -104,14 +120,14 @@ for mode in screenshot studio instant; do
 		park_mouse $((SW - 300)) $((SH - 200)); sleep 0.6
 		shot "$OUT/stills/5253-mac-$name-open-$b.png"
 		btn="$(ocr_find "$OUT/stills/5253-mac-$name-open-$b.png" "Sign in" || true)"
-		"$PROBE" click $TCX $TCY
-		sleep 3.5
+		click_until $TCX $TCY
+		sleep 1.5
 		shot "$OUT/stills/5253-mac-$name-after-$b.png"
 		ov="$("$PROBE" overlay-count "$CAP_PID")"
 		rec_lines="$(start_lines "$LOG" 6 | tr '\n' ' ' | sed 's/|/\//g')"
 		if [ "$mode" != screenshot ]; then stop_rec; fi
 		caps="$(cap_kinds "$PROF")"
-		row "$b" "click window in $mode (open=$OPENED)" "caps=$caps overlays_after_click=$ov signin_button=$([ -n "$btn" ] && echo yes || echo no)" "$rec_lines" "stills/5253-mac-$name-open-$b.png, stills/5253-mac-$name-after-$b.png"
+		row "$b" "click window in $mode (open=$OPENED clicks=$CLICKS)" "caps=$caps overlays_after_click=$ov signin_button=$([ -n "$btn" ] && echo yes || echo no)" "$rec_lines" "stills/5253-mac-$name-open-$b.png, stills/5253-mac-$name-after-$b.png"
 		finish
 		target_down
 	done

@@ -27,7 +27,7 @@ def kind_of(cap):
 
 
 def main():
-    caps = sorted(glob.glob(os.path.join(sys.argv[1], "*.cap")))
+    caps = sorted(c for d in sys.argv[1:] for c in glob.glob(os.path.join(d, "*.cap")))
     print(",".join(kind_of(c) for c in caps) if caps else "none")
 
 

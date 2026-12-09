@@ -66,7 +66,7 @@ write_store() {
 	local prof="$1" theme="$2" lang="$3" mode="$4" general_extra="${5:-}" top_extra="${6:-}"
 	mkdir -p "$prof/data" "$prof/recordings" "$prof/logs"
 	cat > "$prof/data/store" <<JSON
-{"general_settings":{"hasCompletedStartup":true,"hasCompletedOnboarding":true,"enableNotifications":false,"enableTelemetry":false,"serverUrl":"$SERVER_URL","theme":"$theme","uiLanguage":"$lang"${general_extra:+,$general_extra}},"recording_settings":{"mode":"$mode"},"recording_start_safety":{"confirmBeforeRecordingWithoutMicrophone":false},"hotkeys":{"hotkeys":{"allInOne":{"code":"KeyQ","meta":false,"ctrl":true,"alt":true,"shift":true},"stopRecording":{"code":"KeyS","meta":false,"ctrl":true,"alt":true,"shift":true}}}${top_extra:+,$top_extra}}
+{"general_settings":{"hasCompletedStartup":true,"hasCompletedOnboarding":true,"enableNotifications":false,"enableTelemetry":false,"serverUrl":"$SERVER_URL","theme":"$theme","uiLanguage":"$lang"${general_extra:+,$general_extra}},"recording_settings":{"mode":"$mode"},"recording_start_safety":{"confirmBeforeRecordingWithoutMicrophone":false},"hotkeys":{"hotkeys":{"screenshotAllInOne":{"code":"KeyQ","meta":false,"ctrl":true,"alt":true,"shift":true},"stopRecording":{"code":"KeyS","meta":false,"ctrl":true,"alt":true,"shift":true}}}${top_extra:+,$top_extra}}
 JSON
 	if ! grep -q "\"serverUrl\":\"$SERVER_URL\"" "$prof/data/store"; then
 		echo "store missing serverUrl" >&2
@@ -113,18 +113,18 @@ stop_cap() {
 shot() { /usr/sbin/screencapture -x -o "$1"; }
 park_mouse() { "$PROBE" move "$1" "$2"; }
 
-cap_count() { find "$1/recordings" -maxdepth 1 -name '*.cap' 2>/dev/null | wc -l | tr -d ' '; }
-png_count() { find "$1/recordings" -name '*.png' -not -name '*thumb*' 2>/dev/null | wc -l | tr -d ' '; }
-newest_png() { find "$1/recordings" -name '*.png' -not -name '*thumb*' -print0 2>/dev/null | xargs -0 ls -t 2>/dev/null | head -1; }
+cap_count() { find "$1/recordings" "$1/data/screenshots" -maxdepth 1 -name '*.cap' 2>/dev/null | wc -l | tr -d ' '; }
+png_count() { find "$1/recordings" "$1/data/screenshots" -name '*.png' -not -name '*thumb*' 2>/dev/null | wc -l | tr -d ' '; }
+newest_png() { find "$1/recordings" "$1/data/screenshots" -name '*.png' -not -name '*thumb*' -print0 2>/dev/null | xargs -0 ls -t 2>/dev/null | head -1; }
 
 cap_kinds() {
-	python3 "$SCRIPTS/capmeta.py" "$1/recordings"
+	python3 "$SCRIPTS/capmeta.py" "$1/recordings" "$1/data/screenshots"
 }
 
 # Lines from the app log that say which mode a start used.
 start_lines() {
-	grep -E -i 'Quick Capture records|All-In-One opened|start(ing)? (a )?recording|recording started|studio recording|instant recording|mode=|refusing unavailable|sign.?in|countdown|screenshot (saved|taken)|take_screenshot|too small' "$1" 2>/dev/null \
-		| grep -v -i 'hotkey' | sed -E 's/\x1b\[[0-9;]*m//g' | cut -c1-220 | tail -n "${2:-8}"
+	grep -E -i 'taking a screenshot|screenshot captured|screenshot capture failed|unavailable|Quick Capture records|All-In-One opened|start(ing)? (a )?recording|recording started|studio recording|instant recording|mode=|refusing unavailable|sign.?in|countdown|screenshot (saved|taken)|take_screenshot|too small' "$1" 2>/dev/null \
+		| grep -v -i -E 'hotkey|grab starting|overlays open|window list ready|sound' | sed -E 's/\x1b\[[0-9;]*m//g' | cut -c1-220 | tail -n "${2:-8}"
 }
 
 header_block() {
