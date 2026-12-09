@@ -5,7 +5,7 @@ use std::time::Instant;
 use tokio::sync::oneshot;
 use wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 
-use crate::{ProjectUniforms, RenderingError};
+use crate::{ProjectUniforms, RenderingError, layer_build::GlContextLock};
 
 #[cfg(target_os = "macos")]
 use crate::iosurface_texture::{IOSurfaceTextureCache, import_metal_texture_to_wgpu_with_usage};
@@ -104,6 +104,60 @@ async fn wait_for_submission(
             _ => return false,
         }
     }
+}
+
+async fn wait_for_map(
+    device: &wgpu::Device,
+    submission: &wgpu::SubmissionIndex,
+    rx: &mut oneshot::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    started: Instant,
+    frame_number: u32,
+    timeout: std::time::Duration,
+) -> Result<(), RenderingError> {
+    let gl = GlContextLock::for_device(device);
+    let mapped = if gl.is_gl() {
+        // A timed-out blocking wait keeps running and would hold the shared GL
+        // lock through cancellation. Only the callback certifies this map.
+        poll_gl_map(gl, rx, started, frame_number, timeout, || {
+            device.poll(wgpu::PollType::Poll)
+        })
+        .await
+    } else if wait_for_submission(device, submission, started, frame_number, timeout).await {
+        mapped_result(rx, started, frame_number, timeout).await
+    } else {
+        rx.try_recv().ok().filter(Result::is_err)
+    };
+    mapped
+        .ok_or(RenderingError::BufferMapWaitingFailed)?
+        .map_err(RenderingError::BufferMapFailed)
+}
+
+async fn poll_gl_map(
+    gl: GlContextLock,
+    rx: &mut oneshot::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    started: Instant,
+    frame_number: u32,
+    timeout: std::time::Duration,
+    mut poll: impl FnMut() -> Result<wgpu::PollStatus, wgpu::PollError>,
+) -> Option<Result<(), wgpu::BufferAsyncError>> {
+    while readback_waited(started, frame_number) < timeout {
+        match rx.try_recv() {
+            Ok(result) => return Some(result),
+            Err(oneshot::error::TryRecvError::Closed) => return None,
+            Err(oneshot::error::TryRecvError::Empty) => {}
+        }
+        if let Some(_guard) = gl.try_lock() {
+            poll().ok()?;
+        }
+        let remaining = timeout.checked_sub(readback_waited(started, frame_number))?;
+        let interval = remaining.min(std::time::Duration::from_millis(1));
+        if let Ok(result) = tokio::time::timeout(interval, &mut *rx).await {
+            return result.ok().filter(|result| {
+                result.is_err() || readback_waited(started, frame_number) <= timeout
+            });
+        }
+    }
+    None
 }
 
 /// The result of a `map_async` whose submission has finished. wgpu runs map
@@ -1369,21 +1423,15 @@ impl PendingNv12Readback {
 
         let started = Instant::now();
         let timeout = gpu_buffer_wait_timeout(self.export_deadlines);
-        let completed =
-            wait_for_submission(device, &submission, started, self.frame_number, timeout).await;
-        let mapped = if completed {
-            mapped_result(&mut rx, started, self.frame_number, timeout).await
-        } else {
-            rx.try_recv().ok()
-        };
-        match (completed, mapped) {
-            (true, Some(Ok(()))) => {}
-            (_, Some(Err(error))) => {
-                self.unmap();
-                return Err(RenderingError::BufferMapFailed(error));
-            }
-            _ => return Err(self.cancel()),
-        }
+        wait_for_map(
+            device,
+            &submission,
+            &mut rx,
+            started,
+            self.frame_number,
+            timeout,
+        )
+        .await?;
 
         let buffer_slice = self.buffer.slice(..);
         let data = buffer_slice.get_mapped_range();
@@ -1854,6 +1902,7 @@ impl PendingSurface {
 }
 
 pub struct PendingReadback {
+    gl: GlContextLock,
     readiness_phase: Option<crate::readiness::Phase>,
     rx: oneshot::Receiver<Result<(), wgpu::BufferAsyncError>>,
     submission: wgpu::SubmissionIndex,
@@ -1917,14 +1966,10 @@ pub(crate) mod readback_allocation_failure {
 impl PendingReadback {
     fn unmap(&mut self) {
         if self.mapped {
+            let _guard = self.gl.lock();
             self.mapped = false;
             self.buffer.unmap();
         }
-    }
-
-    fn cancel(&mut self) -> RenderingError {
-        self.unmap();
-        RenderingError::BufferMapWaitingFailed
     }
 
     async fn wait(
@@ -1934,33 +1979,24 @@ impl PendingReadback {
     ) -> Result<RenderedFrame, RenderingError> {
         let start_time = Instant::now();
         let timeout = gpu_buffer_wait_timeout(self.export_deadlines);
-        let completed = wait_for_submission(
+        if let Err(error) = wait_for_map(
             device,
             &self.submission,
+            &mut self.rx,
             start_time,
             self.frame_number,
             timeout,
         )
-        .await;
-        let mapped = if completed {
-            mapped_result(&mut self.rx, start_time, self.frame_number, timeout).await
-        } else {
-            self.rx.try_recv().ok()
-        };
-        match (completed, mapped) {
-            (true, Some(Ok(()))) => {}
-            (_, Some(Err(error))) => {
-                self.unmap();
-                return Err(RenderingError::BufferMapFailed(error));
-            }
-            _ => {
+        .await
+        {
+            if matches!(error, RenderingError::BufferMapWaitingFailed) {
                 tracing::error!(
                     frame_number = self.frame_number,
                     elapsed_ms = start_time.elapsed().as_millis() as u64,
                     "GPU buffer mapping timed out or was abandoned"
                 );
-                return Err(self.cancel());
             }
+            return Err(error);
         }
 
         if let Some(phase) = &self.readiness_phase {
@@ -2046,6 +2082,7 @@ impl RecycledReadbackFrames {
 }
 
 pub struct PipelinedGpuReadback {
+    gl: GlContextLock,
     buffers: [Arc<wgpu::Buffer>; 3],
     recycled_frames: RecycledReadbackFrames,
     buffer_size: u64,
@@ -2060,6 +2097,8 @@ pub struct PipelinedGpuReadback {
 
 impl PipelinedGpuReadback {
     pub fn new(device: &wgpu::Device, initial_size: u64) -> Self {
+        let gl = GlContextLock::for_device(device);
+        let _guard = gl.lock();
         let make_buffer = || {
             Arc::new(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Pipelined Readback Buffer"),
@@ -2070,6 +2109,7 @@ impl PipelinedGpuReadback {
         };
 
         Self {
+            gl,
             buffers: [make_buffer(), make_buffer(), make_buffer()],
             recycled_frames: RecycledReadbackFrames::default(),
             buffer_size: initial_size,
@@ -2092,6 +2132,7 @@ impl PipelinedGpuReadback {
 
     pub fn perform_resize_if_needed(&mut self, device: &wgpu::Device) {
         if self.needs_resize && self.pending.is_none() {
+            let _guard = self.gl.lock();
             let required_size = self.pending_resize_size;
             tracing::info!(
                 old_size = self.buffer_size,
@@ -2150,6 +2191,7 @@ impl PipelinedGpuReadback {
         uniforms: &ProjectUniforms,
         mut render_encoder: wgpu::CommandEncoder,
     ) -> Result<(), RenderingError> {
+        let guard = self.gl.lock();
         let phase = std::mem::take(&mut self.readiness_first_output)
             .then(|| crate::readiness::Phase::start("rgba.first_output"));
         let padded_bytes_per_row = padded_bytes_per_row(uniforms.output_size);
@@ -2200,7 +2242,9 @@ impl PipelinedGpuReadback {
                 }
             });
 
+        drop(guard);
         self.pending = Some(PendingReadback {
+            gl: self.gl,
             readiness_phase: phase,
             mapped: true,
             rx,
@@ -2224,6 +2268,7 @@ impl PipelinedGpuReadback {
 }
 
 pub struct RenderSession {
+    pub(super) gl: GlContextLock,
     pub textures: (wgpu::Texture, wgpu::Texture),
     texture_views: (wgpu::TextureView, wgpu::TextureView),
     pub current_is_left: bool,
@@ -2246,6 +2291,8 @@ fn session_texture_usage() -> wgpu::TextureUsages {
 impl RenderSession {
     pub fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
         let phase = crate::readiness::Phase::start("frame.session");
+        let gl = GlContextLock::for_device(device);
+        let _guard = gl.lock();
         let make_texture = || {
             device.create_texture(&wgpu::TextureDescriptor {
                 size: wgpu::Extent3d {
@@ -2266,6 +2313,7 @@ impl RenderSession {
         let textures = (make_texture(), make_texture());
 
         let session = Self {
+            gl,
             current_is_left: true,
             texture_views: (
                 textures.0.create_view(&Default::default()),
@@ -2298,6 +2346,7 @@ impl RenderSession {
             return;
         }
 
+        let _guard = self.gl.lock();
         tracing::info!(
             old_width = self.texture_width,
             old_height = self.texture_height,
@@ -2430,9 +2479,13 @@ async fn drain_submitted_work(device: &wgpu::Device, queue: &wgpu::Queue) {
     });
     let start = Instant::now();
     let timeout = gpu_buffer_wait_timeout(false);
+    let gl = GlContextLock::for_device(device);
     while !finished.load(Ordering::Acquire) && start.elapsed() <= timeout {
-        if device.poll(wgpu::PollType::Poll).is_err() {
-            return;
+        {
+            let guard = gl.try_lock();
+            if (!gl.is_gl() || guard.is_some()) && device.poll(wgpu::PollType::Poll).is_err() {
+                return;
+            }
         }
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
     }
@@ -2631,6 +2684,89 @@ mod readback_output_tests {
     use super::*;
 
     #[tokio::test]
+    async fn gl_map_yields_while_another_renderer_owns_the_context() {
+        use std::time::Duration;
+
+        static CONTEXT: Mutex<()> = Mutex::new(());
+        let gl = GlContextLock::for_test(&CONTEXT);
+        let (held, locked) = oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let renderer = std::thread::spawn(move || {
+            let _guard = gl.lock();
+            held.send(()).unwrap();
+            released.recv_timeout(Duration::from_secs(2))
+        });
+        locked.await.unwrap();
+        let (tx, mut rx) = oneshot::channel();
+        let mut wait = std::pin::pin!(poll_gl_map(
+            gl,
+            &mut rx,
+            Instant::now(),
+            39,
+            Duration::from_secs(5),
+            || panic!("a busy context must defer the poll"),
+        ));
+        assert!(futures::poll!(&mut wait).is_pending());
+        tx.send(Ok(())).unwrap();
+        assert!(matches!(wait.await, Some(Ok(()))));
+        release.send(()).unwrap();
+        renderer.join().unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn stalled_gl_map_releases_the_context_and_rejects_late_success() {
+        static CONTEXT: Mutex<()> = Mutex::new(());
+        let gl = GlContextLock::for_test(&CONTEXT);
+        let (tx, mut rx) = oneshot::channel();
+        let timeout = std::time::Duration::from_secs(5);
+        let mut wait = std::pin::pin!(poll_gl_map(
+            gl,
+            &mut rx,
+            Instant::now(),
+            37,
+            timeout,
+            || {
+                assert!(matches!(
+                    CONTEXT.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ));
+                Ok(wgpu::PollStatus::QueueEmpty)
+            }
+        ));
+        assert!(futures::poll!(&mut wait).is_pending());
+        assert!(CONTEXT.try_lock().is_ok());
+        readback_delay::inject(37, timeout);
+        tx.send(Ok(())).unwrap();
+        assert!(wait.await.is_none());
+        assert!(CONTEXT.try_lock().is_ok());
+    }
+
+    #[tokio::test]
+    async fn gl_map_finishes_on_its_callback_while_the_queue_is_busy() {
+        static CONTEXT: Mutex<()> = Mutex::new(());
+        let (tx, mut rx) = oneshot::channel();
+        let mut tx = Some(tx);
+        let mut polls = 0;
+        let result = poll_gl_map(
+            GlContextLock::for_test(&CONTEXT),
+            &mut rx,
+            Instant::now(),
+            38,
+            std::time::Duration::from_secs(5),
+            || {
+                polls += 1;
+                if polls == 2 {
+                    tx.take().unwrap().send(Ok(())).unwrap();
+                }
+                Ok(wgpu::PollStatus::Poll)
+            },
+        )
+        .await;
+        assert!(matches!(result, Some(Ok(()))));
+        assert_eq!(polls, 2);
+    }
+
+    #[tokio::test]
     async fn map_callback_run_by_another_thread_after_the_wait_still_counts() {
         let timeout = std::time::Duration::from_secs(5);
         let (tx, mut rx) = oneshot::channel();
@@ -2712,6 +2848,7 @@ mod readback_output_tests {
                     tx.send(result).expect("map receiver");
                 });
             let pending = PendingReadback {
+                gl: GlContextLock::for_device(&device),
                 readiness_phase: None,
                 rx,
                 submission,

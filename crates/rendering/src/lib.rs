@@ -18,6 +18,7 @@ use frame_pipeline::{
     flush_pending_readback,
 };
 use futures::future::OptionFuture;
+use layer_build::{GlContextLock, join_layer, with_layer_scope};
 use layers::{
     BackgroundLayer, BlurLayer, Camera3DBlurKind, Camera3DLayer, CameraLayer, ClickRippleLayer,
     ColorGradeLayer, CursorLayer, DisplayLayer, FrameLayer, MaskLayer, NotchLayer, NotchUniforms,
@@ -51,6 +52,7 @@ mod frame_pipeline;
 mod frame_windows;
 #[cfg(target_os = "macos")]
 pub mod iosurface_texture;
+mod layer_build;
 mod layers;
 #[cfg(target_os = "linux")]
 pub mod linux_gpu;
@@ -9580,12 +9582,6 @@ pub struct RendererLayers {
     split_layer_passes: bool,
 }
 
-fn join_layer<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
-    handle
-        .join()
-        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-}
-
 /// Which composite pipelines a set of layers compiles.
 #[derive(Clone, Copy)]
 enum CompositePipelines<'a> {
@@ -9704,10 +9700,7 @@ impl RendererLayers {
         composite_pipelines: CompositePipelines,
     ) -> Self {
         let layers_phase = readiness::Phase::start("layers.new");
-        // Each layer compiles its own shaders and pipelines, and none reads
-        // another's, so they build side by side; only the layers that share
-        // the YUV and composite pipelines wait for those.
-        let layers = std::thread::scope(|scope| {
+        let layers = with_layer_scope(device, |scope| {
             let background = scope
                 .spawn(|| readiness::measure("layers.background", || BackgroundLayer::new(device)));
             let background_blur = scope
@@ -9916,6 +9909,8 @@ impl RendererLayers {
             return;
         }
 
+        let gl = GlContextLock::for_device(device);
+        let mut guard = gl.lock();
         self.camera_blur_unavailable = true;
         self.ensure_camera_blur_processor(device);
         let Some(processor) = self.camera_blur_processor.as_mut() else {
@@ -9947,7 +9942,18 @@ impl RendererLayers {
             }),
         );
         queue.submit([pending.finish()]);
-        processor.process_into_encoder(device, queue, source_texture, encoder, mode);
+        if gl.is_gl() {
+            processor.process_into_encoder_with_mask_wait(
+                device,
+                queue,
+                source_texture,
+                encoder,
+                mode,
+                |ready| gl.wait_for_mask(&mut guard, ready, || device.poll(wgpu::PollType::Poll)),
+            );
+        } else {
+            processor.process_into_encoder(device, queue, source_texture, encoder, mode);
+        }
         self.camera_blur_unavailable =
             !camera_blur_output_is_available(processor.output_status().as_ref(), mode, dimensions);
 
@@ -9978,6 +9984,7 @@ impl RendererLayers {
             camera_height = camera_height,
             "Pre-allocating YUV converter textures for video dimensions"
         );
+        let _guard = GlContextLock::for_device(device).lock();
         self.display
             .prepare_for_video_dimensions(device, screen_width, screen_height);
         if let (Some(cw), Some(ch)) = (camera_width, camera_height) {
@@ -9993,6 +10000,7 @@ impl RendererLayers {
         use_svg: bool,
         cursor_type: &CursorType,
     ) {
+        let _guard = GlContextLock::for_device(&constants.device).lock();
         readiness::measure("cursor.preload", || {
             self.cursor.preload_assets(constants, use_svg, cursor_type)
         });
@@ -10171,6 +10179,47 @@ impl RendererLayers {
         encoder: &mut wgpu::CommandEncoder,
         render_display: bool,
     ) -> Result<FrameRenderStageTimings, RenderingError> {
+        let gl = GlContextLock::for_device(&constants.device);
+        let sources = self.prepare_sources_with_encoder(
+            constants,
+            uniforms,
+            segment_frames,
+            cursor,
+            encoder,
+            render_display,
+        );
+        let mut timings = gl.guard_polls(sources).await?;
+
+        let start = Instant::now();
+        if let Some(mode) = uniforms.camera_background_effect_mode() {
+            self.run_shared_camera_blur_with_encoder(
+                &constants.device,
+                &constants.queue,
+                encoder,
+                mode,
+            );
+        }
+        timings.camera_blur_prepare_duration = start.elapsed();
+
+        gl.guard_polls(self.prepare_frame_overlays(
+            constants,
+            uniforms,
+            segment_frames,
+            &mut timings,
+        ))
+        .await;
+        Ok(timings)
+    }
+
+    async fn prepare_sources_with_encoder(
+        &mut self,
+        constants: &RenderVideoConstants,
+        uniforms: &ProjectUniforms,
+        segment_frames: &DecodedSegmentFrames,
+        cursor: &CursorEvents,
+        encoder: &mut wgpu::CommandEncoder,
+        render_display: bool,
+    ) -> Result<FrameRenderStageTimings, RenderingError> {
         self.validate_overlay_uniforms(uniforms)?;
         self.camera_blur_unavailable = false;
         let mut timings = FrameRenderStageTimings::default();
@@ -10276,17 +10325,16 @@ impl RendererLayers {
         );
         timings.camera_only_prepare_duration = start.elapsed();
 
-        let start = Instant::now();
-        if let Some(mode) = uniforms.camera_background_effect_mode() {
-            self.run_shared_camera_blur_with_encoder(
-                &constants.device,
-                &constants.queue,
-                encoder,
-                mode,
-            );
-        }
-        timings.camera_blur_prepare_duration = start.elapsed();
+        Ok(timings)
+    }
 
+    async fn prepare_frame_overlays(
+        &mut self,
+        constants: &RenderVideoConstants,
+        uniforms: &ProjectUniforms,
+        segment_frames: &DecodedSegmentFrames,
+        timings: &mut FrameRenderStageTimings,
+    ) {
         self.prepare_audio_visualizer(constants, uniforms);
 
         if let Some(overlays) = &mut self.overlays {
@@ -10337,8 +10385,6 @@ impl RendererLayers {
         }
 
         self.camera3d.prepare(&constants.queue, uniforms);
-
-        Ok(timings)
     }
 
     pub fn render(
@@ -10898,14 +10944,17 @@ async fn produce_frame_with_timings(
     timings.prepare_duration = prepare_start.elapsed();
 
     let layer_render_start = Instant::now();
-    layers.render(
-        &constants.device,
-        &constants.queue,
-        &mut encoder,
-        session,
-        &uniforms,
-        render_display,
-    )?;
+    {
+        let _guard = session.gl.lock();
+        layers.render(
+            &constants.device,
+            &constants.queue,
+            &mut encoder,
+            session,
+            &uniforms,
+            render_display,
+        )?;
+    }
     timings.layer_render_duration = layer_render_start.elapsed();
 
     let finish_start = Instant::now();
