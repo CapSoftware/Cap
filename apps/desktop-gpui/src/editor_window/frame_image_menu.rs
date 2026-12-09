@@ -130,7 +130,8 @@ impl EditorWindow {
                         Err(_) => return,
                     };
                     match copied {
-                        Ok(()) => notice(tr::editor::window::frame_image::copied().into(), cx),
+                        Ok(true) => notice(tr::editor::window::frame_image::copied().into(), cx),
+                        Ok(false) => {}
                         Err(error) => {
                             tracing::error!("copying the frame failed: {error}");
                             notice(tr::editor::window::frame_image::failed(error), cx);

@@ -3997,17 +3997,20 @@ impl Stack {
             return;
         };
         let then = if keep { Then::Stay } else { Then::Close };
+        let copied = crate::screenshot_output::copy_card_bundle(bundle, cx);
         let task = cx.spawn(async move |this, cx| {
-            let result = match take_open_edits(&bundle, cx).await {
-                // Through the output settings: format, scale, border and sRGB.
-                Ok(()) => {
-                    cx.update(|cx| crate::screenshot_output::copy_bundle(bundle, cx))
-                        .await
+            let result = copied.await;
+            this.update(cx, |stack, cx| match result {
+                Ok(false) => {
+                    if let Some(card) = stack.card_mut(id) {
+                        card.job = None;
+                    }
+                    stack.set_state(id, CardState::Idle, Then::Stay, cx);
+                    stack.drop_if_spent(id, cx);
                 }
-                Err(error) => Err(error),
-            };
-            this.update(cx, |stack, cx| stack.finish(id, Job::Copy, result, then, cx))
-                .ok();
+                result => stack.finish(id, Job::Copy, result.map(drop), then, cx),
+            })
+            .ok();
         });
         if let Some(card) = self.card_mut(id) {
             card.job = Some(task);
@@ -5732,6 +5735,76 @@ mod editor_done_tests {
         stack.read_with(cx, |stack, _| {
             assert_eq!(stack.cards[0].content(), original.as_path());
         });
+    }
+
+    #[gpui::test]
+    async fn screenshot_copy_order_survives_an_original_image_read(cx: &mut gpui::TestAppContext) {
+        use crate::screenshot_output::{clipboard, copy_bundle};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        std::fs::write(
+            &store,
+            r#"{"screenshot_output":{"clipboardFormat":"image","playSounds":false}}"#,
+        )
+        .unwrap();
+        crate::store::set_test_tauri_store_path(Some(store));
+        let original = dir.path().join("original.png");
+        image::RgbImage::new(4, 4).save(&original).unwrap();
+        cx.update(|cx| cx.set_global(crate::platform::TestImageWrites::default()));
+
+        let read = cx.update(|cx| copy_bundle(dir.path().to_owned(), cx));
+        clipboard::begin_copy();
+        read.await.unwrap();
+        let bundle_writes =
+            cx.update(|cx| cx.global::<crate::platform::TestImageWrites>().0.take());
+
+        let stack = cx.new(|_| Stack::default());
+        let id = stack.update(cx, |stack, cx| {
+            stack.prefs.auto_close = false;
+            let id = stack.add(original, true, cx);
+            stack.copy(id, false, cx);
+            assert!(stack.card(id).unwrap().state.is_busy());
+            id
+        });
+        clipboard::begin_copy();
+        cx.run_until_parked();
+        let card_writes = stack.read_with(cx, |stack, cx| {
+            let card = stack.card(id).unwrap();
+            assert!(matches!(card.state, CardState::Idle));
+            assert!(card.job.is_none() && card.settle.is_none());
+            assert!(stack.can_start(id));
+            cx.global::<crate::platform::TestImageWrites>().0.get()
+        });
+        crate::store::set_test_tauri_store_path(None);
+        assert_eq!((bundle_writes, card_writes), (0, 0));
+    }
+
+    #[gpui::test]
+    async fn screenshot_copy_order_includes_plain_images(cx: &mut gpui::TestAppContext) {
+        use crate::screenshot_output::clipboard;
+
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("pin.png");
+        image::RgbImage::new(4, 4).save(&png).unwrap();
+        let earlier = clipboard::begin_copy();
+        let read = cx.update(|cx| {
+            cx.set_global(crate::platform::TestImageWrites::default());
+            crate::platform::copy_image_to_clipboard(png, cx)
+        });
+        let earlier_current = clipboard::is_latest(earlier);
+        let stale = cx.update(|cx| {
+            crate::platform::copy_claimed_image_to_clipboard(
+                dir.path().join("missing.png"),
+                earlier,
+                cx,
+            )
+        });
+        clipboard::begin_copy();
+        stale.await.unwrap();
+        read.await.unwrap();
+        let writes = cx.update(|cx| cx.global::<crate::platform::TestImageWrites>().0.get());
+        assert_eq!((earlier_current, writes), (false, 0));
     }
 
     /// A capture whose project hides something and has no edit drawn yet

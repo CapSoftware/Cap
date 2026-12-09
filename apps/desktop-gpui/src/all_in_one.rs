@@ -1375,10 +1375,7 @@ pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
     let settle = crate::app_windows::prepare_for_screenshot_capture(cx)
         | crate::pinned_screenshots::hide_chrome_for_capture(cx)
         | bar_hold.was_up;
-    #[cfg(not(target_os = "linux"))]
-    static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    #[cfg(not(target_os = "linux"))]
-    let copy = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let copy = crate::screenshot_output::clipboard::begin_copy();
     #[cfg(not(target_os = "linux"))]
     let path =
         std::env::temp_dir().join(format!("cap-all-in-one-{}-{copy}.png", std::process::id()));
@@ -1411,8 +1408,9 @@ pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
         match copied {
             Ok(()) => {
                 crate::app_sounds::AppSound::Notification.play();
-                let copied =
-                    cx.update(|cx| crate::platform::copy_image_to_clipboard(path.clone(), cx));
+                let copied = cx.update(|cx| {
+                    crate::platform::copy_claimed_image_to_clipboard(path.clone(), copy, cx)
+                });
                 if let Err(error) = copied.await {
                     tracing::error!("copying the selection to the clipboard failed: {error}");
                 }

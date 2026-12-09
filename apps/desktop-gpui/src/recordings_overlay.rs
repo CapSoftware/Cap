@@ -945,9 +945,32 @@ impl Overlay {
         };
         let path = entry.path.clone();
         let cancel = entry.cancel.clone();
+        let screenshot = match kind {
+            MediaKind::Recording => None,
+            MediaKind::Screenshot => Some(match crate::screenshot_editor::resolve_bundle(&path) {
+                Some(bundle) => crate::screenshot_output::try_copy_bundle(bundle, cx),
+                None => {
+                    let copy = crate::screenshot_output::clipboard::begin_copy();
+                    platform::try_copy_claimed_image_to_clipboard(path.clone(), copy, cx)
+                }
+            }),
+        };
         let task = cx.spawn(async move |this, cx| {
-            let result = match kind {
-                MediaKind::Recording => {
+            let result = match screenshot {
+                Some(copied) => match copied.await {
+                    Ok(false) => {
+                        this.update(cx, |overlay, cx| {
+                            if let Some(entry) = overlay.entry_mut(id) {
+                                entry.task = None;
+                            }
+                            overlay.reset(id, cx);
+                        })
+                        .ok();
+                        return;
+                    }
+                    result => result.map(drop),
+                },
+                None => {
                     match render_for_project(&this, id, ActionKind::Copy, &path, None, &cancel, cx)
                         .await
                     {
@@ -959,16 +982,8 @@ impl Overlay {
                         Err(error) => Err(error),
                     }
                 }
-                MediaKind::Screenshot => {
-                    let bundle = crate::screenshot_editor::resolve_bundle(&path);
-                    let copied = cx.update(|cx| match bundle {
-                        Some(bundle) => crate::screenshot_output::copy_bundle(bundle, cx),
-                        None => platform::copy_image_to_clipboard(path, cx),
-                    });
-                    copied.await
-                }
             };
-            finish(&this, id, ActionKind::Copy, result.map(|_| ()), &cancel, cx);
+            finish(&this, id, ActionKind::Copy, result, &cancel, cx);
         });
         self.store_task(id, task);
     }
