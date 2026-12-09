@@ -881,6 +881,10 @@ impl SystemAudioRouteWatch {
 struct StreamHealth {
     id: u32,
     failed: AtomicBool,
+    #[cfg(target_os = "linux")]
+    alsa_card_id: std::sync::OnceLock<String>,
+    #[cfg(target_os = "linux")]
+    closed: tokio_util::sync::CancellationToken,
     #[cfg(windows)]
     device_lost: AtomicBool,
 }
@@ -891,6 +895,10 @@ impl StreamHealth {
         Self {
             id,
             failed: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            alsa_card_id: std::sync::OnceLock::new(),
+            #[cfg(target_os = "linux")]
+            closed: tokio_util::sync::CancellationToken::new(),
             #[cfg(windows)]
             device_lost: AtomicBool::new(false),
         }
@@ -1562,6 +1570,8 @@ pub struct MicrophoneFeed {
     #[cfg(target_os = "linux")]
     system_reconnect: Option<SystemReconnect>,
     #[cfg(target_os = "linux")]
+    alsa_reconnect: Option<AlsaReconnect>,
+    #[cfg(target_os = "linux")]
     system_capture_route:
         Arc<std::sync::Mutex<Option<crate::sources::screen_capture::SystemAudioCaptureRoute>>>,
     #[cfg(target_os = "linux")]
@@ -1581,6 +1591,13 @@ pub struct MicrophoneFeed {
     senders: Vec<MicrophoneFeedSender>,
     error_sender: flume::Sender<StreamError>,
     dropped_message_count: Arc<AtomicU64>,
+}
+
+#[cfg(target_os = "linux")]
+struct AlsaReconnect {
+    id: u32,
+    ready: futures::future::Shared<StreamReadyFuture>,
+    _cancel: tokio_util::sync::DropGuard,
 }
 
 #[cfg(target_os = "linux")]
@@ -1792,7 +1809,7 @@ fn macos_device_name_released(device_id: coreaudio::sys::AudioDeviceID) -> Optio
 /// Every ALSA card's name, the name cpal gives the card's input device,
 /// without opening any of its PCMs.
 #[cfg(target_os = "linux")]
-fn alsa_card_names() -> Vec<String> {
+fn alsa_cards() -> Vec<(std::ffi::c_int, String)> {
     use std::ffi::{CStr, c_char, c_int};
 
     #[link(name = "asound")]
@@ -1801,20 +1818,121 @@ fn alsa_card_names() -> Vec<String> {
         fn snd_card_get_name(card: c_int, name: *mut *mut c_char) -> c_int;
     }
 
-    let mut names = Vec::new();
+    let mut cards = Vec::new();
     let mut card: c_int = -1;
     while unsafe { snd_card_next(&mut card) } >= 0 && card >= 0 {
         let mut name: *mut c_char = std::ptr::null_mut();
         if unsafe { snd_card_get_name(card, &mut name) } >= 0 && !name.is_null() {
-            names.push(
+            cards.push((
+                card,
                 unsafe { CStr::from_ptr(name) }
                     .to_string_lossy()
                     .into_owned(),
-            );
+            ));
             unsafe { libc::free(name.cast()) };
         }
     }
-    names
+    cards
+}
+
+#[cfg(target_os = "linux")]
+fn alsa_card_id(index: std::ffi::c_int) -> Option<String> {
+    let id = std::fs::read_to_string(format!("/sys/class/sound/card{index}/id"))
+        .or_else(|_| std::fs::read_to_string(format!("/proc/asound/card{index}/id")))
+        .ok()?;
+    let id = id.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn alsa_card_present(card_id: &str) -> bool {
+    #[link(name = "asound")]
+    unsafe extern "C" {
+        fn snd_card_get_index(name: *const std::ffi::c_char) -> std::ffi::c_int;
+    }
+    std::ffi::CString::new(card_id).is_ok_and(|id| unsafe { snd_card_get_index(id.as_ptr()) } >= 0)
+}
+
+#[cfg(target_os = "linux")]
+fn direct_alsa_device(card_id: &str) -> Device {
+    alsa_device(&format!("plughw:CARD={card_id}"))
+}
+
+#[cfg(target_os = "linux")]
+struct DirectAlsaReopen {
+    card_id: String,
+    previous: Arc<StreamHealth>,
+    stop: SyncSender<()>,
+}
+
+#[cfg(target_os = "linux")]
+impl DirectAlsaReopen {
+    fn for_attachment(
+        streams: &std::collections::HashMap<u32, Arc<StreamHealth>>,
+        attached: &AttachedState,
+        label: &str,
+    ) -> Option<Self> {
+        if attached.label != label {
+            return None;
+        }
+        let previous = streams.get(&attached.id)?;
+        Some(Self {
+            card_id: previous.alsa_card_id.get()?.clone(),
+            previous: previous.clone(),
+            stop: attached.done_tx.clone(),
+        })
+    }
+
+    fn close(&self, cancelled: impl Fn() -> bool) -> bool {
+        const CLOSE_TIMEOUT: Duration = Duration::from_millis(500);
+        let started = Instant::now();
+        let mut requested = false;
+        loop {
+            if cancelled() {
+                return false;
+            }
+            let remaining = CLOSE_TIMEOUT.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                warn!(card = %self.card_id, elapsed_ms = started.elapsed().as_millis(),
+                    "Timed out releasing direct ALSA microphone");
+                return false;
+            }
+            if self.previous.closed.is_cancelled() {
+                debug!(card = %self.card_id, elapsed_ms = started.elapsed().as_millis(),
+                    "Released direct ALSA microphone");
+                return true;
+            }
+            if !requested {
+                requested = !matches!(self.stop.try_send(()), Err(mpsc::TrySendError::Full(())));
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(5)));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn reopen_direct_alsa<T>(
+    card_id: &str,
+    close: impl FnOnce() -> bool,
+    present: impl FnOnce(&str) -> bool,
+    cancelled: impl Fn() -> bool,
+    mut open: impl FnMut(&str) -> Option<T>,
+) -> Option<T> {
+    if !close() || cancelled() || !present(card_id) {
+        return None;
+    }
+    for attempt in 0..4 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if cancelled() {
+            return None;
+        }
+        if let Some(opened) = open(card_id) {
+            return Some(opened);
+        }
+    }
+    None
 }
 
 /// The ALSA software PCMs cpal lists by name, ahead of the sound cards.
@@ -1923,6 +2041,8 @@ impl MicrophoneFeed {
             #[cfg(target_os = "linux")]
             system_reconnect: None,
             #[cfg(target_os = "linux")]
+            alsa_reconnect: None,
+            #[cfg(target_os = "linux")]
             system_capture_route: Arc::new(std::sync::Mutex::new(None)),
             #[cfg(target_os = "linux")]
             system_capture_gate: Arc::new(std::sync::Mutex::new(Arc::new(
@@ -2017,7 +2137,7 @@ impl MicrophoneFeed {
                 // (the only microphone unplugged) the recording warns.
                 return crate::sources::screen_capture::default_microphone_present();
             }
-            if alsa_card_names().iter().any(|card| card == name) {
+            if alsa_cards().iter().any(|(_, card)| card == name) {
                 return true;
             }
             if !ALSA_SOFTWARE_INPUTS.contains(&name) {
@@ -2107,6 +2227,30 @@ impl MicrophoneFeed {
         configure_named_device(devices, label, |device| device.name().ok(), configure)
     }
 
+    #[cfg(target_os = "linux")]
+    fn linux_microphone(
+        label: &str,
+        settings: Option<&MicrophoneDeviceSettings>,
+        identity: &std::sync::OnceLock<String>,
+    ) -> Option<(Device, SupportedStreamConfig)> {
+        if !ALSA_SOFTWARE_INPUTS.contains(&label)
+            && let Some(cards) = alsa_cards()
+                .into_iter()
+                .filter(|(_, name)| name == label)
+                .map(|(index, _)| alsa_card_id(index))
+                .collect::<Option<Vec<_>>>()
+            && let Some(device) = cards.into_iter().find_map(|card_id| {
+                let (_, device, config) =
+                    get_usable_device(direct_alsa_device(&card_id), settings)?;
+                let _ = identity.set(card_id);
+                Some((device, config))
+            })
+        {
+            return Some(device);
+        }
+        Self::device_with_settings(label, settings)
+    }
+
     fn spawn_input_stream(params: StreamSpawnParams) -> (StreamReadyFuture, SyncSender<()>) {
         let StreamSpawnParams {
             #[cfg(any(target_os = "linux", windows))]
@@ -2129,6 +2273,8 @@ impl MicrophoneFeed {
             setup_cancel,
             setup_slots,
             previous_input,
+            #[cfg(target_os = "linux")]
+            direct_alsa_reopen,
             actor_ref,
             error_sender,
             dropped_message_count,
@@ -2164,6 +2310,8 @@ impl MicrophoneFeed {
                     health: health.clone(),
                     expected: false,
                 };
+                #[cfg(target_os = "linux")]
+                let _closed = health.closed.clone().drop_guard();
                 if setup_cancel.is_cancelled() || ready_tx.is_canceled() {
                     return;
                 }
@@ -2181,14 +2329,43 @@ impl MicrophoneFeed {
                     }
                     None => label,
                 };
-                let Some((device, config)) = Self::device_with_settings(&label, settings.as_ref())
-                else {
+                #[cfg(target_os = "linux")]
+                let input = if let Some(reopen) = &direct_alsa_reopen {
+                    let cancelled = || setup_cancel.is_cancelled() || ready_tx.is_canceled();
+                    let input = reopen_direct_alsa(
+                        &reopen.card_id,
+                        || reopen.close(cancelled),
+                        alsa_card_present,
+                        cancelled,
+                        |card_id| {
+                            get_usable_device(direct_alsa_device(card_id), settings.as_ref())
+                                .map(|(_, device, config)| (device, config))
+                        },
+                    );
+                    if input.is_some() {
+                        let _ = health.alsa_card_id.set(reopen.card_id.clone());
+                    }
+                    input
+                } else if pulse_input_role
+                    == crate::sources::screen_capture::PulseInputRole::Microphone
+                {
+                    Self::linux_microphone(&label, settings.as_ref(), &health.alsa_card_id)
+                } else {
+                    Self::device_with_settings(&label, settings.as_ref())
+                };
+                #[cfg(not(target_os = "linux"))]
+                let input = Self::device_with_settings(&label, settings.as_ref());
+                let Some((device, config)) = input else {
                     let _ = ready_tx.send(Err(SetInputError::DeviceNotFound));
                     return;
                 };
                 if setup_cancel.is_cancelled() || ready_tx.is_canceled() {
                     return;
                 }
+                #[cfg(target_os = "linux")]
+                let previous_input = previous_input.filter(|_| direct_alsa_reopen.is_none());
+                #[cfg(target_os = "linux")]
+                drop(direct_alsa_reopen);
                 let sample_format = config.sample_format();
                 let (stream_config, buffer_size_frames) =
                     stream_config_with_latency(&config, Some(&label));
@@ -3150,6 +3327,8 @@ struct StreamSpawnParams {
     setup_cancel: tokio_util::sync::CancellationToken,
     setup_slots: Arc<tokio::sync::Semaphore>,
     previous_input: Option<SyncSender<()>>,
+    #[cfg(target_os = "linux")]
+    direct_alsa_reopen: Option<DirectAlsaReopen>,
     actor_ref: ActorRef<MicrophoneFeed>,
     error_sender: flume::Sender<StreamError>,
     dropped_message_count: Arc<AtomicU64>,
@@ -3201,6 +3380,14 @@ impl MicrophoneFeed {
 
         match &mut self.state {
             State::Open(state) => {
+                #[cfg(target_os = "linux")]
+                {
+                    self.alsa_reconnect = None;
+                }
+                #[cfg(target_os = "linux")]
+                let direct_alsa_reopen = state.attached.as_ref().and_then(|attached| {
+                    DirectAlsaReopen::for_attachment(&self.stream_health, attached, &msg.label)
+                });
                 let id = self.input_id_counter;
                 self.input_id_counter += 1;
 
@@ -3249,6 +3436,8 @@ impl MicrophoneFeed {
                     setup_cancel: setup_cancel.clone(),
                     setup_slots: self.setup_slots.clone(),
                     previous_input: None,
+                    #[cfg(target_os = "linux")]
+                    direct_alsa_reopen,
                     actor_ref: actor_ref.clone(),
                     error_sender: self.error_sender.clone(),
                     dropped_message_count: self.dropped_message_count.clone(),
@@ -3344,6 +3533,18 @@ impl MicrophoneFeed {
 
                 let label = msg.label.clone();
 
+                #[cfg(target_os = "linux")]
+                if let Some(pending) = &self.alsa_reconnect {
+                    return Ok(pending
+                        .ready
+                        .clone()
+                        .map(|result| result.map(|(config, _)| config))
+                        .boxed());
+                }
+
+                #[cfg(target_os = "linux")]
+                let direct_alsa_reopen =
+                    DirectAlsaReopen::for_attachment(&self.stream_health, inner, &label);
                 let new_id = self.input_id_counter;
                 self.input_id_counter += 1;
 
@@ -3370,6 +3571,11 @@ impl MicrophoneFeed {
                 let actor_ref = actor_ref.clone();
                 #[cfg(windows)]
                 let windows_health = health.clone();
+                let setup_cancel = tokio_util::sync::CancellationToken::new();
+                #[cfg(target_os = "linux")]
+                let alsa_cancel = direct_alsa_reopen
+                    .as_ref()
+                    .map(|_| setup_cancel.clone().drop_guard());
                 let (ready_future, done_tx) = Self::spawn_input_stream(StreamSpawnParams {
                     #[cfg(any(target_os = "linux", windows))]
                     health,
@@ -3388,9 +3594,11 @@ impl MicrophoneFeed {
                     id: new_id,
                     label: label.clone(),
                     settings: msg.settings,
-                    setup_cancel: tokio_util::sync::CancellationToken::new(),
+                    setup_cancel,
                     setup_slots: self.setup_slots.clone(),
                     previous_input: Some(inner.done_tx.clone()),
+                    #[cfg(target_os = "linux")]
+                    direct_alsa_reopen,
                     actor_ref: actor_ref.clone(),
                     error_sender: self.error_sender.clone(),
                     dropped_message_count: self.dropped_message_count.clone(),
@@ -3419,6 +3627,14 @@ impl MicrophoneFeed {
                     ready_future
                 };
                 let ready = ready_future.shared();
+                #[cfg(target_os = "linux")]
+                if let Some(cancel) = alsa_cancel {
+                    self.alsa_reconnect = Some(AlsaReconnect {
+                        id: new_id,
+                        ready: ready.clone(),
+                        _cancel: cancel,
+                    });
+                }
                 #[cfg(windows)]
                 {
                     self.accept_windows_reconnect(
@@ -3537,8 +3753,18 @@ impl Message<RemoveInput> for MicrophoneFeed {
         }
         state.connecting = None;
 
-        if let Some(AttachedState { done_tx, .. }) = state.attached.take() {
-            let _ = done_tx.send(());
+        if let Some(attached) = state.attached.take() {
+            #[cfg(target_os = "linux")]
+            if self
+                .stream_health
+                .get(&attached.id)
+                .is_some_and(|health| health.alsa_card_id.get().is_some())
+            {
+                let _ = self.stream_health.remove(&attached.id);
+                drop(attached.done_tx);
+                return Ok(());
+            }
+            let _ = attached.done_tx.send(());
         }
 
         Ok(())
@@ -4123,6 +4349,14 @@ impl MicrophoneFeed {
             return;
         }
         #[cfg(target_os = "linux")]
+        if self
+            .alsa_reconnect
+            .as_ref()
+            .is_some_and(|pending| pending.id == msg.id)
+        {
+            self.alsa_reconnect = None;
+        }
+        #[cfg(target_os = "linux")]
         if self.pulse_input_role == crate::sources::screen_capture::PulseInputRole::SystemAudio {
             let current = !self.system_stream_cancel.is_cancelled()
                 && matches!(&self.state, State::Locked { inner, token }
@@ -4266,6 +4500,13 @@ impl Message<SystemReconnectFailed> for MicrophoneFeed {
     type Reply = ();
 
     async fn handle(&mut self, msg: SystemReconnectFailed, _: &mut Context<Self, Self::Reply>) {
+        if self
+            .alsa_reconnect
+            .as_ref()
+            .is_some_and(|pending| pending.id == msg.id)
+        {
+            self.alsa_reconnect = None;
+        }
         if let Some(recording) = &self.recording_health {
             if msg.device_gone {
                 recording.lose_reconnect(msg.generation, msg.id);
@@ -4310,6 +4551,10 @@ impl Message<Unlock> for MicrophoneFeed {
             if let Some(staging) = &self.system_audio_staging {
                 staging.lock().unwrap().clear();
             }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.alsa_reconnect = None;
         }
         replace_with_or_abort(&mut self.state, |state| {
             if let State::Locked { inner, .. } = state {
@@ -7171,5 +7416,254 @@ mod steady_delivery_clock_tests {
         let _ = clock.timestamp(start, FRAMES, RATE);
         let later = start + Duration::from_secs(5);
         assert_eq!(instant(clock.timestamp(later, 960, 48_000)), later);
+    }
+}
+#[cfg(all(test, target_os = "linux"))]
+mod direct_alsa_reopen_tests {
+    use super::*;
+
+    struct HasInput;
+
+    impl Message<HasInput> for MicrophoneFeed {
+        type Reply = (bool, bool);
+
+        async fn handle(&mut self, _: HasInput, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+            let attached = self.state.try_as_open().unwrap().attached.is_some();
+            (attached, self.stream_health.contains_key(&1))
+        }
+    }
+
+    fn attached_feed(
+        done_tx: SyncSender<()>,
+        label: &str,
+        card_id: Option<&str>,
+    ) -> MicrophoneFeed {
+        let (errors, _receiver) = flume::unbounded();
+        let mut feed = MicrophoneFeed::new(errors);
+        let health = Arc::new(StreamHealth::new(1));
+        if let Some(card_id) = card_id {
+            health.alsa_card_id.set(card_id.into()).unwrap();
+        }
+        let _ = feed.stream_health.insert(1, health);
+        feed.state.try_as_open().unwrap().attached = Some(AttachedState {
+            id: 1,
+            label: label.into(),
+            config: SupportedStreamConfig::new(
+                1,
+                cpal::SampleRate(48_000),
+                cpal::SupportedBufferSize::Unknown,
+                SampleFormat::F32,
+            ),
+            buffer_size_frames: None,
+            done_tx,
+        });
+        feed
+    }
+
+    #[test]
+    fn only_same_label_with_a_saved_card_reopens_directly() {
+        for (active, requested, card_id, direct) in [
+            ("Loopback", "Loopback", Some("MicA"), true),
+            ("Loopback", "Another card", Some("MicA"), false),
+            ("pulse", "pulse", None, false),
+            ("Loopback", "Loopback", None, false),
+        ] {
+            let (done_tx, _done_rx) = mpsc::sync_channel(0);
+            let mut feed = attached_feed(done_tx, active, card_id);
+            let attached = feed.state.try_as_open().unwrap().attached.as_ref().unwrap();
+            assert_eq!(
+                DirectAlsaReopen::for_attachment(&feed.stream_health, attached, requested)
+                    .is_some(),
+                direct
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deselect_does_not_wait_for_an_already_stopping_worker() {
+        let (done_tx, done_rx) = mpsc::sync_channel(0);
+        let (release_tx, release_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            drop(done_rx);
+        });
+        done_tx.send(()).unwrap();
+        let actor = MicrophoneFeed::spawn(attached_feed(done_tx, "Loopback", Some("MicA")));
+        let removed =
+            tokio::time::timeout(Duration::from_millis(250), actor.ask(RemoveInput)).await;
+        release_tx.send(()).unwrap();
+        worker.join().unwrap();
+        removed.unwrap().unwrap();
+        assert_eq!(actor.ask(HasInput).await.unwrap(), (false, false));
+        actor.kill();
+        actor.wait_for_stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deselect_before_the_worker_waits_still_closes_the_input() {
+        let (done_tx, done_rx) = mpsc::sync_channel(0);
+        let staged_sender = done_tx.clone();
+        let mut feed = attached_feed(done_tx, "Loopback", Some("MicA"));
+        feed.state.try_as_open().unwrap().connecting = Some(ConnectingState {
+            id: 2,
+            _cancel_setup: None,
+            ready: futures::future::pending()
+                .map(move |result| {
+                    drop(staged_sender);
+                    result
+                })
+                .boxed(),
+        });
+        let actor = MicrophoneFeed::spawn(feed);
+        tokio::time::timeout(Duration::from_millis(250), actor.ask(RemoveInput))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(done_rx.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        assert_eq!(actor.ask(HasInput).await.unwrap(), (false, false));
+        actor.kill();
+        actor.wait_for_stop().await;
+    }
+
+    #[tokio::test]
+    async fn normal_deselect_stops_direct_and_software_streams() {
+        for (label, card_id, want) in [
+            (
+                "Loopback",
+                Some("MicA"),
+                Err(mpsc::RecvTimeoutError::Disconnected),
+            ),
+            ("pulse", None, Ok(())),
+        ] {
+            let (done_tx, done_rx) = mpsc::sync_channel(0);
+            let worker = std::thread::spawn(move || done_rx.recv_timeout(Duration::from_secs(2)));
+            let actor = MicrophoneFeed::spawn(attached_feed(done_tx, label, card_id));
+            actor.ask(RemoveInput).await.unwrap();
+            assert_eq!(worker.join().unwrap(), want);
+            actor.kill();
+            actor.wait_for_stop().await;
+        }
+    }
+
+    #[test]
+    fn cancellation_stops_a_close_wait_and_prevents_the_next_open() {
+        let (stop, _receive) = mpsc::sync_channel(0);
+        let reopen = DirectAlsaReopen {
+            card_id: "MicA".into(),
+            previous: Arc::new(StreamHealth::new(1)),
+            stop,
+        };
+        let cancelled = std::cell::Cell::new(false);
+        assert!(!reopen.close(|| cancelled.replace(true)));
+        assert!(!reopen.previous.closed.is_cancelled());
+
+        let open_calls = std::cell::Cell::new(0);
+        assert_eq!(
+            reopen_direct_alsa(
+                &reopen.card_id,
+                || true,
+                |_| true,
+                || open_calls.get() != 0,
+                |_| {
+                    open_calls.set(open_calls.get() + 1);
+                    None::<()>
+                },
+            ),
+            None,
+        );
+        assert_eq!(open_calls.get(), 1);
+    }
+
+    #[test]
+    fn retries_are_limited_to_four_spaced_probes() {
+        let mut attempts = Vec::new();
+        let result = reopen_direct_alsa(
+            "MicA",
+            || true,
+            |_| true,
+            || false,
+            |_| {
+                attempts.push(Instant::now());
+                None::<()>
+            },
+        );
+        assert_eq!(result, None);
+        assert_eq!(attempts.len(), 4);
+        for pair in attempts.windows(2) {
+            assert!(pair[1].saturating_duration_since(pair[0]) >= Duration::from_millis(25));
+        }
+    }
+
+    #[test]
+    fn releases_exclusive_input_before_opening_the_same_card() {
+        let previous = Arc::new(StreamHealth::new(1));
+        let (stop, receive) = mpsc::sync_channel(0);
+        let reopen = DirectAlsaReopen {
+            card_id: "MicB".into(),
+            previous: previous.clone(),
+            stop,
+        };
+        let open = |id: &str| match id {
+            "MicA" => Some("MicA"),
+            "MicB" if previous.closed.is_cancelled() => Some("MicB"),
+            _ => None,
+        };
+        assert_eq!(open("MicB"), None);
+        assert_eq!(open("MicA"), Some("MicA"));
+
+        std::thread::scope(|scope| {
+            let released = previous.clone();
+            scope.spawn(move || {
+                receive.recv_timeout(Duration::from_secs(2)).unwrap();
+                released.closed.cancel();
+            });
+            assert_eq!(
+                reopen_direct_alsa(
+                    &reopen.card_id,
+                    || reopen.close(|| false),
+                    |_| true,
+                    || false,
+                    open,
+                ),
+                Some("MicB"),
+            );
+        });
+    }
+
+    #[test]
+    fn a_missing_card_never_opens_its_namesake() {
+        let result = reopen_direct_alsa(
+            "MicB",
+            || true,
+            |id| {
+                assert_eq!(id, "MicB");
+                false
+            },
+            || false,
+            |_| panic!("a missing card must not be opened"),
+        );
+        assert_eq!(result, None::<()>);
+    }
+
+    #[test]
+    fn a_stuck_close_returns_without_an_open() {
+        let previous = Arc::new(StreamHealth::new(1));
+        let (stop, _receive) = mpsc::sync_channel(0);
+        let reopen = DirectAlsaReopen {
+            card_id: "MicB".into(),
+            previous,
+            stop,
+        };
+        let start = Instant::now();
+        let result = reopen_direct_alsa(
+            &reopen.card_id,
+            || reopen.close(|| false),
+            |_| true,
+            || false,
+            |_| panic!("the old input still owns the card"),
+        );
+        assert_eq!(result, None::<()>);
+        assert!(start.elapsed() >= Duration::from_millis(500));
     }
 }
