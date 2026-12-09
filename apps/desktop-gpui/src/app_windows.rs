@@ -2400,11 +2400,20 @@ fn restore_arranged_windows(cx: &mut App) {
 /// windows the picker shaped go back. Never while a capture runs, which may be
 /// recording them.
 pub(crate) fn restore_arranged_windows_if_idle(cx: &mut App) {
-    if RecordingSession::global(cx).read(cx).phase == Phase::Idle {
+    if RecordingSession::global(cx).read(cx).phase == Phase::Idle && !preparing_recording(cx) {
         restore_arranged_windows(cx);
-        if committed_area_overlay(cx).is_some() && !preparing_recording(cx) {
+        if committed_area_overlay(cx).is_some() {
             close_target_overlays(cx);
         }
+    }
+}
+
+pub(crate) fn dismiss_cancelled_recording_area(cx: &mut App) {
+    if RecordingSession::global(cx).read(cx).phase == Phase::Idle
+        && committed_area_overlay(cx).is_some()
+        && !preparing_recording(cx)
+    {
+        dismiss_target_overlays(cx);
     }
 }
 

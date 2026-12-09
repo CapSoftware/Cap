@@ -464,6 +464,7 @@ impl DeepLinkAction {
                     |cx| {
                         if session.read(cx).phase == crate::session::Phase::Idle {
                             app_windows::abort_editor_recording_flow(cx);
+                            app_windows::dismiss_cancelled_recording_area(cx);
                         } else {
                             session.update(cx, |session, cx| session.stop(cx));
                         }
