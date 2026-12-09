@@ -1315,6 +1315,7 @@ add = "Marker hinzufügen"
 [controls.draw]
 arrow = "Pfeil, ⇧ rastet auf 45° ein"
 clear = "Alles löschen"
+desktop_unavailable = "Zeichnen ist auf diesem Desktop nicht verfügbar"
 highlighter = "Textmarker, ⇧ für eine gerade Linie"
 pen = "Stift, ⇧ für eine gerade Linie"
 rectangle = "Rechteck, ⇧ für ein Quadrat"

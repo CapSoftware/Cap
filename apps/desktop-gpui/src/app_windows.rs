@@ -880,7 +880,7 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
         }
         let scopes = crate::hotkeys::RecordingScopes {
             markers: session.read(cx).markers_available(),
-            drawing: crate::live_draw::availability(session.read(cx)).is_ok(),
+            drawing: crate::live_draw::availability(session.read(cx), cx).is_ok(),
         };
         crate::hotkeys::set_recording_scopes(scopes, cx);
         if !recording {

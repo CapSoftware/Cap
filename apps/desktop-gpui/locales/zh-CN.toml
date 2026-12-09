@@ -1315,6 +1315,7 @@ add = "添加标记"
 [controls.draw]
 arrow = "箭头，按住 ⇧ 对齐 45°"
 clear = "全部清除"
+desktop_unavailable = "此桌面无法使用绘图"
 highlighter = "荧光笔，按住 ⇧ 画直线"
 pen = "画笔，按住 ⇧ 画直线"
 rectangle = "矩形，按住 ⇧ 画正方形"

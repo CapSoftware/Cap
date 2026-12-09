@@ -414,6 +414,10 @@ fn main_surfaces_match_the_literals_they_replaced() {
             tr::controls::draw::window_unavailable(),
             "Drawing works in display and area recordings",
         ),
+        (
+            tr::controls::draw::desktop_unavailable(),
+            "Drawing isn't available on this desktop",
+        ),
         (tr::controls::draw::pen(), "Pen, ⇧ for a straight line"),
         (
             tr::controls::draw::highlighter(),

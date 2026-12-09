@@ -1315,6 +1315,7 @@ add = "Añadir marcador"
 [controls.draw]
 arrow = "Flecha, ⇧ ajusta a 45°"
 clear = "Borrar todo"
+desktop_unavailable = "Dibujar no está disponible en este escritorio"
 highlighter = "Resaltador, ⇧ para una línea recta"
 pen = "Lápiz, ⇧ para una línea recta"
 rectangle = "Rectángulo, ⇧ para un cuadrado"
