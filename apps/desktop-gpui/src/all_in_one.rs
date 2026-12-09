@@ -4,6 +4,7 @@ use cap_recording::sources::screen_capture::ScreenCaptureTarget;
 use gpui::{App, Global};
 use serde_json::{Map, Value};
 
+use crate::i18n::tr;
 use crate::main_window::{Mode, TargetType};
 use crate::target_overlay::{AreaRect, TargetSelect};
 use scap_targets::DisplayId;
@@ -28,19 +29,29 @@ pub enum HudMode {
     Scrolling,
     Timer,
     Text,
-    Record,
 }
 
+pub const CAPTURE_MODES: [Mode; 3] = [Mode::Screenshot, Mode::Studio, Mode::Instant];
+
 impl HudMode {
-    pub const BAR: [Self; 7] = [
+    pub const BAR: [Self; 6] = [
         Self::Area,
         Self::Fullscreen,
         Self::Window,
         Self::Scrolling,
         Self::Timer,
         Self::Text,
-        Self::Record,
     ];
+
+    pub fn bar(capture: Mode) -> impl Iterator<Item = Self> {
+        Self::BAR
+            .into_iter()
+            .filter(move |mode| mode.shown_in(capture))
+    }
+
+    pub fn shown_in(self, capture: Mode) -> bool {
+        capture == Mode::Screenshot || !self.uses_hook()
+    }
 
     pub fn key_label(self) -> &'static str {
         match self {
@@ -50,7 +61,6 @@ impl HudMode {
             Self::Scrolling => "S",
             Self::Timer => "T",
             Self::Text => "O",
-            Self::Record => "R",
         }
     }
 
@@ -62,7 +72,7 @@ impl HudMode {
     }
 
     pub fn divider_before(self) -> bool {
-        matches!(self, Self::Text | Self::Record)
+        self == Self::Text
     }
 
     pub fn needs_area(self) -> bool {
@@ -82,6 +92,125 @@ impl HudMode {
         } else {
             ModeLook::Unavailable
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Screenshot,
+    Record,
+    WindowPicker,
+    HandOff,
+}
+
+pub fn pick(mode: HudMode, capture: Mode) -> Option<Pick> {
+    if !mode.shown_in(capture) {
+        return None;
+    }
+    Some(match mode {
+        HudMode::Window => Pick::WindowPicker,
+        HudMode::Scrolling | HudMode::Timer | HudMode::Text => Pick::HandOff,
+        HudMode::Area | HudMode::Fullscreen => window_click(capture),
+    })
+}
+
+pub fn window_click(capture: Mode) -> Pick {
+    if capture == Mode::Screenshot {
+        Pick::Screenshot
+    } else {
+        Pick::Record
+    }
+}
+
+pub fn record_target_available(
+    target: &ScreenCaptureTarget,
+    window_exists: impl FnOnce(&scap_targets::WindowId) -> bool,
+) -> bool {
+    match target {
+        ScreenCaptureTarget::Window { id } => window_exists(id),
+        _ => true,
+    }
+}
+
+pub fn too_small_to_record(capture: Mode, selection: Option<(f32, f32)>, min: f32) -> bool {
+    capture != Mode::Screenshot
+        && selection.is_some_and(|(width, height)| width < min || height < min)
+}
+
+pub const BUTTON_WIDTH: f32 = 64.;
+pub const DIVIDER_WIDTH: f32 = 2.;
+pub const PILL_PADDING: f32 = 3.;
+pub const MODE_SEGMENT_WIDTH: f32 = 72.;
+pub const MODE_PICKER_INSET: f32 = 2.;
+pub const MODE_PICKER_WIDTH: f32 =
+    MODE_SEGMENT_WIDTH * CAPTURE_MODES.len() as f32 + MODE_PICKER_INSET * 2.;
+pub const SIZE_SECTION_WIDTH: f32 = 212.;
+const CAPTURE_WIDTH: f32 = 108.;
+const RECORD_WIDTH: f32 = 140.;
+
+pub fn modes_width(capture: Mode) -> f32 {
+    let buttons = HudMode::bar(capture).count();
+    let dividers = HudMode::bar(capture)
+        .filter(|mode| mode.divider_before())
+        .count();
+    let fixed = PILL_PADDING * 2. + MODE_PICKER_WIDTH;
+    fixed + DIVIDER_WIDTH * (dividers + 1) as f32 + BUTTON_WIDTH * buttons as f32
+}
+
+pub fn primary_width(capture: Mode) -> f32 {
+    if capture == Mode::Screenshot {
+        CAPTURE_WIDTH
+    } else {
+        RECORD_WIDTH
+    }
+}
+
+pub fn controls_width(capture: Mode) -> f32 {
+    DIVIDER_WIDTH + SIZE_SECTION_WIDTH + DIVIDER_WIDTH + primary_width(capture)
+}
+
+pub fn full_width(capture: Mode) -> f32 {
+    modes_width(capture) + controls_width(capture)
+}
+
+pub fn controls_pill_width(capture: Mode) -> f32 {
+    controls_width(capture) - DIVIDER_WIDTH + PILL_PADDING * 2.
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HudLayout {
+    pub stacked: bool,
+    pub size: (f32, f32),
+    /// Placed as the widest mode's box and drawn from its left edge, so
+    /// switching modes leaves the mode picker under the pointer.
+    pub frame: (f32, f32),
+}
+
+fn stacked_width(capture: Mode) -> f32 {
+    modes_width(capture).max(controls_pill_width(capture))
+}
+
+fn widest(width: fn(Mode) -> f32) -> f32 {
+    CAPTURE_MODES.into_iter().map(width).fold(0., f32::max)
+}
+
+pub fn hud_layout(
+    capture: Mode,
+    selected: bool,
+    work_width: f32,
+    pill_height: f32,
+    pill_gap: f32,
+) -> HudLayout {
+    let stacked = hud_stacks(work_width, widest(full_width));
+    let (width, height): (fn(Mode) -> f32, f32) = match (stacked, selected) {
+        (true, true) => (stacked_width, pill_height * 2. + pill_gap),
+        (false, true) => (full_width, pill_height),
+        (_, false) => (modes_width, pill_height),
+    };
+    HudLayout {
+        stacked,
+        size: (width(capture), height),
+        frame: (widest(width), height),
     }
 }
 
@@ -117,7 +246,6 @@ pub fn key_action(key: &str, secondary: bool, other: bool) -> Option<HudKey> {
         "s" => HudKey::Mode(HudMode::Scrolling),
         "t" => HudKey::Mode(HudMode::Timer),
         "o" => HudKey::Mode(HudMode::Text),
-        "r" => HudKey::Mode(HudMode::Record),
         _ => return None,
     })
 }
@@ -714,18 +842,19 @@ struct Session {
 
 impl Global for Session {}
 
-fn next_phase(phase: Phase, area_screenshot: bool, now: Instant) -> Phase {
+fn next_phase(phase: Phase, area: bool, now: Instant) -> Phase {
     match phase {
-        Phase::Opening(_) if area_screenshot => Phase::Open,
+        Phase::Opening(_) if area => Phase::Open,
         Phase::Opening(at) if now.duration_since(at) > OPENING_GRACE => Phase::Closed,
-        Phase::Open if !area_screenshot => Phase::Closed,
+        Phase::Open if !area => Phase::Closed,
         phase => phase,
     }
 }
 
-fn picker_shows_area_screenshot(cx: &App) -> bool {
-    let select = TargetSelect::global(cx).read(cx);
-    select.mode == Some(TargetType::Area) && select.recording_mode == Mode::Screenshot
+/// The bar switches modes in place, so the session lasts while the area
+/// picker is up in any of them.
+fn picker_shows_area(cx: &App) -> bool {
+    TargetSelect::global(cx).read(cx).mode == Some(TargetType::Area)
 }
 
 pub fn active(cx: &App) -> bool {
@@ -746,14 +875,33 @@ pub fn help_shown(cx: &App) -> bool {
 pub enum HelpLine {
     Start,
     Selected,
+    TooSmall,
 }
 
-pub fn help_line(dragging: bool, selected: bool) -> Option<HelpLine> {
-    match (dragging, selected) {
-        (true, _) => None,
-        (false, true) => Some(HelpLine::Selected),
-        (false, false) => Some(HelpLine::Start),
+pub fn help_line(dragging: bool, selected: bool, too_small: bool) -> Option<HelpLine> {
+    match (dragging, selected, too_small) {
+        (true, _, _) => None,
+        (false, true, true) => Some(HelpLine::TooSmall),
+        (false, true, false) => Some(HelpLine::Selected),
+        (false, false, _) => Some(HelpLine::Start),
     }
+}
+
+pub fn help_visible(line: HelpLine, first_opens: bool) -> bool {
+    first_opens || line == HelpLine::TooSmall
+}
+
+pub fn help_text(line: HelpLine, capture: Mode) -> Option<&'static str> {
+    Some(match (line, capture) {
+        (HelpLine::Start, Mode::Screenshot) => tr::all_in_one::help(),
+        (HelpLine::Start, Mode::Studio) => tr::all_in_one::help_studio(),
+        (HelpLine::Start, Mode::Instant) => tr::all_in_one::help_instant(),
+        (HelpLine::Selected, Mode::Screenshot) => tr::all_in_one::help_selected(),
+        (HelpLine::Selected, Mode::Studio | Mode::Instant) => {
+            tr::all_in_one::help_selected_record()
+        }
+        (HelpLine::TooSmall, _) => return None,
+    })
 }
 
 pub fn shows_window_outline(
@@ -935,6 +1083,7 @@ fn reopen(cx: &mut App) {
     });
     end(cx);
     crate::app_windows::close_target_overlays(cx);
+    crate::capture_overlay::settle_next_freeze(cx);
     cx.global_mut::<Session>().carried = Some(carried);
     start(false, cx);
 }
@@ -1033,16 +1182,16 @@ pub fn open(cx: &mut App) {
         tracing::info!("All-In-One ignored while a recording runs");
         return;
     }
-    if active(cx) && picker_shows_area_screenshot(cx) {
+    if active(cx) && picker_shows_area(cx) {
         crate::app_windows::dismiss_target_overlays(cx);
         return;
     }
     if cx.try_global::<Session>().is_none() {
         let select = TargetSelect::global(cx);
         let observer = cx.observe(&select, |_, cx| {
-            let area_screenshot = picker_shows_area_screenshot(cx);
+            let area = picker_shows_area(cx);
             let session = cx.global_mut::<Session>();
-            session.phase = next_phase(session.phase, area_screenshot, Instant::now());
+            session.phase = next_phase(session.phase, area, Instant::now());
         });
         cx.set_global(Session {
             phase: Phase::Closed,
@@ -1082,11 +1231,31 @@ fn start(fresh: bool, cx: &mut App) {
         cx.global_mut::<Session>().help = help;
     }
     cx.global_mut::<Session>().phase = Phase::Opening(Instant::now());
-    tracing::info!(fresh, "All-In-One opened");
-    crate::app_windows::arm_screenshot_picker(TargetType::Area, cx);
+    let mode = saved_mode(cx);
+    tracing::info!(fresh, mode = mode.panel_title(), "All-In-One opened");
+    crate::app_windows::arm_picker(TargetType::Area, mode, cx);
     #[cfg(target_os = "macos")]
     take_keyboard(cx);
     watch_displays(cx);
+}
+
+fn saved_mode(cx: &App) -> Mode {
+    cx.try_global::<crate::app_windows::AppWindows>()
+        .and_then(|windows| windows.main.read(cx).ok())
+        .map_or_else(Mode::from_store, |main| main.mode())
+}
+
+pub fn switch_mode(mode: Mode, cx: &mut App) {
+    let before = TargetSelect::global(cx).read(cx).recording_mode;
+    if before == mode || !active(cx) {
+        return;
+    }
+    crate::app_windows::set_recording_mode(mode, cx);
+    if mode == Mode::Screenshot && crate::capture_overlay::needs_screenshot_reopen(cx) {
+        reopen(cx);
+        return;
+    }
+    crate::app_windows::area_picker_mode_changed(before, cx);
 }
 
 /// The single keys need the keyboard as soon as the HUD shows. A macOS picker
@@ -1258,7 +1427,6 @@ mod tests {
         assert_eq!(HudMode::Timer.look(false, false), ModeLook::Unavailable);
         assert_eq!(HudMode::Fullscreen.look(true, false), ModeLook::Ready);
         assert_eq!(HudMode::Window.look(true, false), ModeLook::Ready);
-        assert_eq!(HudMode::Record.look(true, false), ModeLook::Ready);
     }
 
     #[test]
@@ -1271,7 +1439,6 @@ mod tests {
             ("s", HudMode::Scrolling),
             ("t", HudMode::Timer),
             ("o", HudMode::Text),
-            ("r", HudMode::Record),
             ("A", HudMode::Area),
         ];
         for (key, mode) in cases {
@@ -1293,6 +1460,7 @@ mod tests {
         assert_eq!(key_action("c", false, false), None);
         assert_eq!(key_action("escape", false, false), None);
         assert_eq!(key_action("1", false, false), None);
+        assert_eq!(key_action("r", false, false), None);
         assert_eq!(key_action("left", false, false), None);
     }
 
@@ -1794,10 +1962,221 @@ mod tests {
 
     #[test]
     fn the_help_line_switches_once_a_selection_exists() {
-        assert_eq!(help_line(false, false), Some(HelpLine::Start));
-        assert_eq!(help_line(false, true), Some(HelpLine::Selected));
-        assert_eq!(help_line(true, false), None);
-        assert_eq!(help_line(true, true), None);
+        assert_eq!(help_line(false, false, false), Some(HelpLine::Start));
+        assert_eq!(help_line(false, true, false), Some(HelpLine::Selected));
+        assert_eq!(help_line(true, false, false), None);
+        assert_eq!(help_line(true, true, false), None);
+    }
+
+    #[test]
+    fn a_selection_too_small_to_record_says_so_on_every_open() {
+        assert_eq!(help_line(false, true, true), Some(HelpLine::TooSmall));
+        assert_eq!(help_line(false, false, true), Some(HelpLine::Start));
+        assert_eq!(help_line(true, true, true), None);
+        assert!(help_visible(HelpLine::TooSmall, false));
+        assert!(!help_visible(HelpLine::Start, false));
+        assert!(!help_visible(HelpLine::Selected, false));
+        assert!(help_visible(HelpLine::Start, true));
+    }
+
+    #[test]
+    fn the_help_line_explains_what_a_click_does_in_each_mode() {
+        assert_eq!(
+            help_text(HelpLine::Start, Mode::Screenshot),
+            Some(tr::all_in_one::help())
+        );
+        assert_eq!(
+            help_text(HelpLine::Start, Mode::Studio),
+            Some(tr::all_in_one::help_studio())
+        );
+        assert_eq!(
+            help_text(HelpLine::Start, Mode::Instant),
+            Some(tr::all_in_one::help_instant())
+        );
+        assert_eq!(
+            help_text(HelpLine::Selected, Mode::Screenshot),
+            Some(tr::all_in_one::help_selected())
+        );
+        for capture in [Mode::Studio, Mode::Instant] {
+            assert_eq!(
+                help_text(HelpLine::Selected, capture),
+                Some(tr::all_in_one::help_selected_record())
+            );
+        }
+        for capture in CAPTURE_MODES {
+            assert_eq!(help_text(HelpLine::TooSmall, capture), None);
+        }
+        let starts: Vec<_> = CAPTURE_MODES
+            .into_iter()
+            .map(|capture| help_text(HelpLine::Start, capture))
+            .collect();
+        assert_ne!(starts[0], starts[1]);
+        assert_ne!(starts[1], starts[2]);
+        assert_ne!(starts[0], starts[2]);
+    }
+
+    #[test]
+    fn switching_modes_keeps_the_session_open() {
+        let now = Instant::now();
+        let mut phase = next_phase(Phase::Opening(now), true, now);
+        assert_eq!(phase, Phase::Open);
+        for _ in CAPTURE_MODES {
+            phase = next_phase(phase, true, now + OPENING_GRACE * 2);
+            assert_eq!(phase, Phase::Open);
+        }
+        assert_eq!(next_phase(phase, false, now), Phase::Closed);
+    }
+
+    #[test]
+    fn the_mode_picker_lists_every_mode_once_screenshot_first() {
+        assert_eq!(
+            CAPTURE_MODES,
+            [Mode::Screenshot, Mode::Studio, Mode::Instant]
+        );
+    }
+
+    #[test]
+    fn screenshot_tools_show_only_in_screenshot_mode() {
+        let shown = |capture| HudMode::bar(capture).collect::<Vec<_>>();
+        assert_eq!(shown(Mode::Screenshot), HudMode::BAR);
+        for capture in [Mode::Studio, Mode::Instant] {
+            assert_eq!(
+                shown(capture),
+                [HudMode::Area, HudMode::Fullscreen, HudMode::Window]
+            );
+            for tool in [HudMode::Scrolling, HudMode::Timer, HudMode::Text] {
+                assert!(!tool.shown_in(capture), "{tool:?} {capture:?}");
+                assert_eq!(pick(tool, capture), None);
+            }
+        }
+    }
+
+    #[test]
+    fn each_mode_takes_what_is_picked_its_own_way() {
+        assert_eq!(
+            pick(HudMode::Area, Mode::Screenshot),
+            Some(Pick::Screenshot)
+        );
+        assert_eq!(
+            pick(HudMode::Fullscreen, Mode::Screenshot),
+            Some(Pick::Screenshot)
+        );
+        assert_eq!(
+            pick(HudMode::Window, Mode::Screenshot),
+            Some(Pick::WindowPicker)
+        );
+        for tool in [HudMode::Scrolling, HudMode::Timer, HudMode::Text] {
+            assert_eq!(pick(tool, Mode::Screenshot), Some(Pick::HandOff));
+        }
+        for capture in [Mode::Studio, Mode::Instant] {
+            assert_eq!(pick(HudMode::Area, capture), Some(Pick::Record));
+            assert_eq!(pick(HudMode::Fullscreen, capture), Some(Pick::Record));
+            assert_eq!(pick(HudMode::Window, capture), Some(Pick::WindowPicker));
+        }
+        assert_eq!(window_click(Mode::Screenshot), Pick::Screenshot);
+        assert_eq!(window_click(Mode::Studio), Pick::Record);
+        assert_eq!(window_click(Mode::Instant), Pick::Record);
+    }
+
+    #[test]
+    fn a_recording_needs_the_minimum_area_and_a_screenshot_does_not() {
+        let min = 150.;
+        for capture in [Mode::Studio, Mode::Instant] {
+            assert!(too_small_to_record(capture, Some((149., 400.)), min));
+            assert!(too_small_to_record(capture, Some((400., 149.)), min));
+            assert!(!too_small_to_record(capture, Some((150., 150.)), min));
+            assert!(!too_small_to_record(capture, None, min));
+        }
+        let tiny = Some((10., 10.));
+        assert!(!too_small_to_record(Mode::Screenshot, tiny, min));
+    }
+
+    #[test]
+    fn the_bar_is_as_wide_as_the_buttons_its_mode_shows() {
+        let picker = PILL_PADDING * 2. + MODE_PICKER_WIDTH + DIVIDER_WIDTH;
+        assert_eq!(MODE_PICKER_WIDTH, 220.);
+        assert_eq!(modes_width(Mode::Screenshot), picker + 6. * 64. + 2.);
+        assert_eq!(modes_width(Mode::Screenshot), 614.);
+        assert_eq!(modes_width(Mode::Studio), picker + 3. * 64.);
+        assert_eq!(modes_width(Mode::Instant), modes_width(Mode::Studio));
+        assert_eq!(full_width(Mode::Screenshot), 614. + 2. + 212. + 2. + 108.);
+        assert_eq!(full_width(Mode::Studio), 420. + 2. + 212. + 2. + 140.);
+        for capture in CAPTURE_MODES {
+            assert_eq!(
+                controls_pill_width(capture),
+                212. + 2. + primary_width(capture) + PILL_PADDING * 2.
+            );
+        }
+    }
+
+    #[test]
+    fn every_mode_places_the_bar_from_the_same_left_edge() {
+        let work = rect(0., 25., 1440., 800.);
+        let selection = rect(400., 200., 640., 300.);
+        for selected in [false, true] {
+            let origins: Vec<_> = CAPTURE_MODES
+                .into_iter()
+                .map(|capture| {
+                    let layout = hud_layout(capture, selected, work.width, 54., 12.);
+                    assert!(layout.size.0 <= layout.frame.0, "{capture:?}");
+                    assert_eq!(layout.size.1, layout.frame.1);
+                    if selected {
+                        follow_origin(selection, layout.frame, work, 2.).0
+                    } else {
+                        bar_origin(work, layout.frame.0, layout.frame.0)
+                    }
+                })
+                .collect();
+            assert_eq!(origins[0], origins[1]);
+            assert_eq!(origins[1], origins[2]);
+        }
+        let idle = hud_layout(Mode::Studio, false, work.width, 54., 12.);
+        assert_eq!(idle.frame, (614., 54.));
+        assert_eq!(bar_origin(work, idle.frame.0, idle.frame.0), (413., 48.));
+    }
+
+    #[test]
+    fn the_bar_stacks_in_every_mode_once_the_widest_row_does_not_fit() {
+        let row = full_width(Mode::Screenshot) + EDGE_MARGIN * 2.;
+        for capture in CAPTURE_MODES {
+            assert!(!hud_layout(capture, true, row, 54., 12.).stacked);
+            let stacked = hud_layout(capture, true, row - 1., 54., 12.);
+            assert!(stacked.stacked, "{capture:?}");
+            assert_eq!(stacked.size.1, 54. * 2. + 12.);
+            assert_eq!(
+                stacked.size.0,
+                modes_width(capture).max(controls_pill_width(capture))
+            );
+            assert_eq!(hud_layout(capture, false, row - 1., 54., 12.).size.1, 54.);
+        }
+    }
+
+    #[test]
+    fn the_bar_stays_on_the_work_area_in_every_mode() {
+        for work in [
+            rect(0., 25., 1440., 875.),
+            rect(0., 0., 1024., 768.),
+            rect(0., 0., 800., 600.),
+            rect(-1512., 0., 1512., 982.),
+        ] {
+            let (right, bottom) = (work.x + work.width, work.y + work.height);
+            for capture in CAPTURE_MODES {
+                for selection in [
+                    rect(work.x, work.y, 20., 20.),
+                    rect(right - 20., bottom - 20., 20., 20.),
+                    rect(work.x, work.y, work.width, work.height),
+                ] {
+                    let layout = hud_layout(capture, true, work.width, 54., 12.);
+                    let ((x, y), _) = follow_origin(selection, layout.frame, work, 2.);
+                    if layout.frame.0 + EDGE_MARGIN * 2. <= work.width {
+                        assert!(x >= work.x + EDGE_MARGIN - 0.5, "{capture:?} {work:?}");
+                        assert!(x + layout.size.0 <= right - EDGE_MARGIN + 0.5);
+                    }
+                    assert!(y >= work.y + EDGE_MARGIN - 0.5);
+                    assert!(y + layout.size.1 <= bottom - EDGE_MARGIN + 0.5);
+                }
+            }
+        }
     }
 
     #[test]
@@ -1807,5 +2186,18 @@ mod tests {
         assert!(!shows_window_outline(true, false, false, false));
         assert!(!shows_window_outline(false, false, true, false));
         assert!(!shows_window_outline(false, false, false, true));
+    }
+
+    #[test]
+    fn record_target_available_checks_windows_only() {
+        let id = scap_targets::WindowId::from_str("42").unwrap();
+        let window = ScreenCaptureTarget::Window { id: id.clone() };
+        assert!(!record_target_available(&window, |_| false));
+        assert!(record_target_available(&window, |candidate| *candidate == id));
+
+        let display = ScreenCaptureTarget::Display {
+            id: DisplayId::from_str("1").unwrap(),
+        };
+        assert!(record_target_available(&display, |_| false));
     }
 }

@@ -2331,6 +2331,48 @@ pub fn set_recording_mode(mode: Mode, cx: &mut App) {
     refresh_target_overlays(cx);
 }
 
+/// Quick Capture switched its area picker from `before` in place: the
+/// overlays take the new mode's level, and the camera follows the selection
+/// only while the picker records, as a re-armed picker would.
+pub fn area_picker_mode_changed(before: Mode, cx: &mut App) {
+    let after = TargetSelect::global(cx).read(cx).recording_mode;
+    if after == before {
+        return;
+    }
+    if rearm_changes_level(before, after) {
+        lower_target_overlays(false, cx);
+    }
+    if after == Mode::Screenshot {
+        revert_camera_park(cx);
+        let _ = prepare_screen_for_picker(cx);
+        crate::desktop_icons::picker_opened(cx);
+        #[cfg(target_os = "macos")]
+        clear_captures_for_picker(cx);
+        picker_screen_ready(cx);
+        crate::screenshot_output::prime_shutter();
+    } else {
+        if before == Mode::Screenshot {
+            crate::capture_overlay::clear_frozen(cx);
+            crate::desktop_icons::picker_left_screenshot(cx);
+            restore_cards_for_recording_picker(cx);
+        }
+        arm_camera_park(TargetType::Area, cx);
+        let overlays: Vec<_> = cx
+            .global::<AppWindows>()
+            .overlays
+            .iter()
+            .map(|(_, handle)| *handle)
+            .collect();
+        for handle in overlays {
+            handle
+                .update(cx, |view, _, cx| view.follow_area_with_camera(cx))
+                .ok();
+        }
+    }
+    cx.spawn(async move |cx| raise_camera_above_overlays(cx))
+        .detach();
+}
+
 // -- Teleprompter -----------------------------------------------------------
 
 /// Open (or re-show) the teleprompter -- `openTeleprompter()` in
@@ -2618,8 +2660,7 @@ fn reopens_overlays(armed: Option<TargetType>, mode: TargetType, recording_mode:
 }
 
 /// Overlays kept across a re-arm keep the level they opened at; switching
-/// between a screenshot picker and a recording picker (All-In-One's Record)
-/// changes that level.
+/// between a screenshot picker and a recording picker changes that level.
 fn rearm_changes_level(armed: Mode, requested: Mode) -> bool {
     (armed == Mode::Screenshot) != (requested == Mode::Screenshot)
 }
@@ -2828,10 +2869,14 @@ pub fn restore_captures_after_capture(cx: &mut App) {
     take_picker_cleared_history(cx);
 }
 
-/// A cancelled screenshot picker puts back what it cleared.
-fn restore_captures_after_cancel(cx: &mut App) {
+fn restore_cards_for_recording_picker(cx: &mut App) {
     crate::recordings_overlay::show_after(crate::recordings_overlay::Capture::Screenshot, cx);
     crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
+}
+
+/// A cancelled screenshot picker puts back what it cleared.
+fn restore_captures_after_cancel(cx: &mut App) {
+    restore_cards_for_recording_picker(cx);
     if take_picker_cleared_history(cx) {
         crate::capture_history::open(cx);
     }
@@ -3705,6 +3750,7 @@ fn start_recording_from_overlay_now(target: ScreenCaptureTarget, cx: &mut App) {
     {
         return;
     }
+    take_picker_cleared_history(cx);
     // Collected before the windows go away: the capture starts a beat after
     // this, and an overlay that has not finished closing must not end up in
     // the recording.

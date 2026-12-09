@@ -480,6 +480,7 @@ struct CaptureState {
     /// Set once a freeze was tried for this picker, frames or not: a failed
     /// grab opens the live picker instead of trying again.
     freeze_tried: bool,
+    settle_next: bool,
     /// The next screenshot from this picker waits this many seconds.
     timer: Option<u32>,
     countdown: Option<Countdown>,
@@ -623,6 +624,33 @@ fn display_connected(display: &DisplayId) -> bool {
     unplugged_displays(std::slice::from_ref(display), &connected).is_empty()
 }
 
+pub fn clear_frozen(cx: &mut App) {
+    if !cx.has_global::<CaptureState>() {
+        return;
+    }
+    let current = state(cx);
+    current.frozen.clear();
+    current.backdrop.clear();
+    current.frozen_desktop.clear();
+    current.freeze_tried = false;
+}
+
+pub fn settle_next_freeze(cx: &mut App) {
+    state(cx).settle_next = true;
+}
+
+pub fn needs_screenshot_reopen(cx: &App) -> bool {
+    let settings = CaptureSettings::load();
+    let Some(grab) = opening_grab(TargetType::Area, Mode::Screenshot, settings.freeze_enabled())
+        .filter(|grab| opening_grab_needed(*grab, settings.magnifier_enabled()))
+    else {
+        return false;
+    };
+    let current = cx.try_global::<CaptureState>();
+    let have_still = current.is_some_and(|s| !s.frozen.is_empty() || !s.backdrop.is_empty());
+    !have_still && (grab == OpeningGrab::Freeze || !crate::overlay_backdrop::SUPPORTED)
+}
+
 /// The picker closed (cancelled, or handed its capture off): what it froze,
 /// its armed timer and any countdown go with it.
 pub fn picker_closed(cx: &mut App) {
@@ -640,6 +668,7 @@ pub fn picker_closed(cx: &mut App) {
     current.window_stacks_pending = false;
     current.generation = current.generation.wrapping_add(1);
     current.freeze_tried = false;
+    current.settle_next = false;
     current.timer = None;
     current.countdown = None;
 }
@@ -815,9 +844,11 @@ pub fn freeze_first(
     }
     current.freezing = true;
     current.freeze_tried = true;
+    let settle_next = std::mem::take(&mut current.settle_next);
     // What clears the screen first, and a signal for anything that paints
     // over it (the desktop icon covers) before the grab.
     let (settle, covered) = clear_screen(cx);
+    let settle = settle || settle_next;
     entry_mark("grab starting", cx);
     // Waiting for Cap's own windows to leave only pays for a freeze: the
     // glass takes its own capture instead, and the picker opens at once.

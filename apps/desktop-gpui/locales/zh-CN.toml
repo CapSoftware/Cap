@@ -5321,13 +5321,16 @@ grab_failed = "Cap 现在无法截取此区域。点按“完成”可保留已�
 
 [all_in_one]
 capture = "截取"
-help = "拖动选择区域 · 点击选择窗口 · R 录制 · Esc"
+help = "拖动选择区域 · 点击窗口即可截取 · Esc"
+help_instant = "拖动选择区域 · 点击窗口即可 Instant 录制 · Esc"
 help_selected = "⏎ 截取 · 拖动边缘调整 · Esc"
+help_selected_record = "⏎ 录制 · 拖动边缘调整 · Esc"
+help_studio = "拖动选择区域 · 点击窗口即可 Studio 录制 · Esc"
+record = "录制"
 
 [all_in_one.mode]
 area = "区域"
 fullscreen = "屏幕"
-record = "录制"
 scrolling = "滚动"
 text_capture = "复制文字"
 timer = "定时"
@@ -5339,11 +5342,20 @@ fullscreen = "整个屏幕"
 toggle_fullscreen = "铺满屏幕"
 with_key = "{action}（{key}）"
 not_available = "暂不可用"
-record = "录制"
 scrolling = "滚动截图"
 text_capture = "复制屏幕上的文字"
 timer = "定时"
 window = "窗口"
+
+[all_in_one.capture_mode]
+instant = "Instant"
+screenshot = "截图"
+studio = "Studio"
+
+[all_in_one.capture_mode.hint]
+instant = "Instant 模式"
+screenshot = "截图模式"
+studio = "Studio 模式"
 
 [all_in_one.ratio]
 freeform = "自由"

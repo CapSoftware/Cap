@@ -5321,13 +5321,16 @@ grab_failed = "Cap kann diesen Bereich gerade nicht aufnehmen. Klicken Sie auf F
 
 [all_in_one]
 capture = "Erfassen"
-help = "Ziehen für einen Bereich · Fenster anklicken · R nimmt auf · Esc"
+help = "Ziehen für einen Bereich · Fenster anklicken zum Erfassen · Esc"
+help_instant = "Ziehen für einen Bereich · Fenster anklicken für eine Instant-Aufnahme · Esc"
 help_selected = "⏎ erfasst · zum Anpassen die Ränder ziehen · Esc"
+help_selected_record = "⏎ nimmt auf · zum Anpassen die Ränder ziehen · Esc"
+help_studio = "Ziehen für einen Bereich · Fenster anklicken für eine Studio-Aufnahme · Esc"
+record = "Aufnehmen"
 
 [all_in_one.mode]
 area = "Bereich"
 fullscreen = "Bildschirm"
-record = "Aufnahme"
 scrolling = "Scrollen"
 text_capture = "Text"
 timer = "Timer"
@@ -5339,11 +5342,20 @@ fullscreen = "Ganzer Bildschirm"
 toggle_fullscreen = "Bildschirm ausfüllen"
 with_key = "{action} ({key})"
 not_available = "Noch nicht verfügbar"
-record = "Aufnahme"
 scrolling = "Scrollendes Bildschirmfoto"
 text_capture = "Text vom Bildschirm kopieren"
 timer = "Timer"
 window = "Fenster"
+
+[all_in_one.capture_mode]
+instant = "Instant"
+screenshot = "Screenshot"
+studio = "Studio"
+
+[all_in_one.capture_mode.hint]
+instant = "Instant-Modus"
+screenshot = "Bildschirmfoto-Modus"
+studio = "Studio-Modus"
 
 [all_in_one.ratio]
 freeform = "Frei"

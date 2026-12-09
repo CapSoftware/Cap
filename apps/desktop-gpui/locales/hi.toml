@@ -5321,13 +5321,16 @@ grab_failed = "Cap अभी इस हिस्से को कैप्चर
 
 [all_in_one]
 capture = "कैप्चर"
-help = "क्षेत्र के लिए खींचें · विंडो पर क्लिक करें · R रिकॉर्ड करता है · Esc"
+help = "क्षेत्र के लिए खींचें · कैप्चर करने के लिए विंडो पर क्लिक करें · Esc"
+help_instant = "क्षेत्र के लिए खींचें · Instant में रिकॉर्ड करने के लिए विंडो पर क्लिक करें · Esc"
 help_selected = "⏎ कैप्चर करता है · समायोजित करने के लिए किनारे खींचें · Esc"
+help_selected_record = "⏎ रिकॉर्ड करता है · समायोजित करने के लिए किनारे खींचें · Esc"
+help_studio = "क्षेत्र के लिए खींचें · Studio में रिकॉर्ड करने के लिए विंडो पर क्लिक करें · Esc"
+record = "रिकॉर्ड"
 
 [all_in_one.mode]
 area = "क्षेत्र"
 fullscreen = "डिस्प्ले"
-record = "रिकॉर्ड"
 scrolling = "स्क्रॉलिंग"
 text_capture = "टेक्स्ट"
 timer = "टाइमर"
@@ -5339,11 +5342,20 @@ fullscreen = "पूरा डिस्प्ले"
 toggle_fullscreen = "डिस्प्ले भरें"
 with_key = "{action} ({key})"
 not_available = "अभी उपलब्ध नहीं"
-record = "रिकॉर्ड"
 scrolling = "स्क्रॉलिंग स्क्रीनशॉट"
 text_capture = "स्क्रीन से टेक्स्ट कॉपी करें"
 timer = "टाइमर"
 window = "विंडो"
+
+[all_in_one.capture_mode]
+instant = "Instant"
+screenshot = "स्क्रीनशॉट"
+studio = "Studio"
+
+[all_in_one.capture_mode.hint]
+instant = "Instant मोड"
+screenshot = "स्क्रीनशॉट मोड"
+studio = "Studio मोड"
 
 [all_in_one.ratio]
 freeform = "फ़्री"
