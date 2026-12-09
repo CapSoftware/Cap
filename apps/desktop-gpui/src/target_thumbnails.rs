@@ -608,15 +608,10 @@ pub async fn capture_displays(events: flume::Sender<DisplayEvent>) {
     run_capture(move || capture_displays_inner(events)).await
 }
 
-/// Display thumbnails on Wayland, where a client reads the screen only
-/// through the desktop. On GNOME every portal screenshot flashes the screen
-/// and plays the shutter sound, and the first one asks the user. So a
-/// thumbnail never takes a screenshot of its own: it is cut from the last
-/// grab of that display Cap took anyway, as a screenshot picker opened or for
-/// a display screenshot, and only the thumbnail is kept, in memory. Plasma's
-/// KWin answers with none of that, so there the thumbnails stay live. Window
-/// thumbnails stay impossible: a Wayland client cannot see other apps'
-/// windows.
+/// On GNOME every portal screenshot flashes the screen, plays the shutter
+/// sound and may ask the user first, so a Wayland display thumbnail never
+/// takes one of its own: it is cut from a grab Cap made anyway. KWin answers
+/// without any of that, so on Plasma the thumbnails stay live.
 #[cfg(target_os = "linux")]
 pub mod wayland_desktop {
     use std::sync::{
@@ -629,15 +624,12 @@ pub mod wayland_desktop {
 
     static LATEST: Mutex<Vec<(DisplayId, RgbaImage)>> = Mutex::new(Vec::new());
 
-    /// Keep a thumbnail of each display in `images`, a desktop grab cut per
-    /// display. Displays missing from it keep the thumbnail they had.
     pub fn remember(images: Vec<(DisplayId, RgbImage)>) {
         for (id, image) in images {
             remember_display(id, DynamicImage::ImageRgb8(image));
         }
     }
 
-    /// Keep a thumbnail of `image`, all of display `id`.
     pub fn remember_display(id: DisplayId, image: DynamicImage) {
         if image.width() == 0 || image.height() == 0 {
             return;
@@ -654,27 +646,26 @@ pub mod wayland_desktop {
         }
     }
 
-    /// A Display screenshot just taken: its thumbnail is cut on a thread of
-    /// its own, so the screenshot does not wait for it. A Window or Area
-    /// screenshot shows only part of a display and is never used.
+    /// Only a Display screenshot is a whole display: a Window or Area one
+    /// would put part of the screen in the display's card.
     pub fn remember_screenshot(
         target: &cap_recording::sources::screen_capture::ScreenCaptureTarget,
         image: &DynamicImage,
-    ) {
+    ) -> Option<std::thread::JoinHandle<()>> {
         let cap_recording::sources::screen_capture::ScreenCaptureTarget::Display { id } = target
         else {
-            return;
+            return None;
         };
         let (id, image) = (id.clone(), image.clone());
-        if let Err(error) = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("display-thumbnail".into())
             .spawn(move || remember_display(id, image))
-        {
-            tracing::debug!(%error, "display thumbnails: could not start the cut");
-        }
+            .inspect_err(
+                |error| tracing::debug!(%error, "display thumbnails: could not start the cut"),
+            )
+            .ok()
     }
 
-    /// The display's thumbnail from the last grab that had it.
     pub fn thumbnail(id: &DisplayId) -> Option<RgbaImage> {
         LATEST
             .lock()
@@ -684,11 +675,8 @@ pub mod wayland_desktop {
             .map(|(_, thumbnail)| thumbnail.clone())
     }
 
-    /// Set once KWin could not give a live grab: the thumbnails stay on the
-    /// last desktop grab for the rest of the session.
     static NO_LIVE_GRAB: AtomicBool = AtomicBool::new(false);
 
-    /// A fresh grab where one costs the person nothing: KWin on Plasma.
     pub async fn refresh() {
         if !cap_recording::screenshot::uses_wayland_portal() || NO_LIVE_GRAB.load(Ordering::Relaxed)
         {
@@ -1236,8 +1224,6 @@ mod platform {
 
 use platform::{capture_display_thumbnail, capture_window_thumbnail, shareable_content};
 
-/// A Wayland target's thumbnail: a display's from [`wayland_desktop`], and
-/// none for a window.
 #[cfg(target_os = "linux")]
 fn wayland_desktop_thumbnail(
     target: &cap_recording::sources::screen_capture::ScreenCaptureTarget,
@@ -1935,15 +1921,12 @@ mod tests {
                 .0
         };
 
-        // Nothing grabbed yet: no thumbnail, as before.
         assert!(wayland_desktop_thumbnail(&display("16001")).is_none());
 
         wayland_desktop::remember(vec![grab("16001", 1920, 1080, [200, 10, 10])]);
         assert_eq!(centre("16001"), [200, 10, 10, 255]);
         assert!(wayland_desktop_thumbnail(&display("16002")).is_none());
 
-        // A grab without this display leaves its thumbnail; one with it
-        // replaces it; an empty image is ignored.
         wayland_desktop::remember(vec![grab("16002", 1280, 1024, [10, 10, 200])]);
         assert_eq!(centre("16001"), [200, 10, 10, 255]);
         assert_eq!(centre("16002"), [10, 10, 200, 255]);
@@ -1952,7 +1935,6 @@ mod tests {
         wayland_desktop::remember(vec![grab("16001", 0, 0, [0, 0, 0])]);
         assert_eq!(centre("16001"), [10, 200, 10, 255]);
 
-        // Windows stay without one: a Wayland client cannot see them.
         let window = ScreenCaptureTarget::Window {
             id: WindowId::from_str("7").unwrap(),
         };
@@ -1970,18 +1952,6 @@ mod tests {
             1080,
             image::Rgb([30, 140, 60]),
         ));
-        let wait_for = |want: bool| {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                let found = wayland_desktop_thumbnail(&display).is_some();
-                if found == want || Instant::now() >= deadline {
-                    return found;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        };
-
-        // An Area of the same display, or a window, is only part of it.
         let area = ScreenCaptureTarget::Area {
             screen: id.clone(),
             bounds: scap_targets::bounds::LogicalBounds::new(
@@ -1989,17 +1959,18 @@ mod tests {
                 scap_targets::bounds::LogicalSize::new(400., 300.),
             ),
         };
-        wayland_desktop::remember_screenshot(&area, &shot);
+        assert!(wayland_desktop::remember_screenshot(&area, &shot).is_none());
         let window = ScreenCaptureTarget::Window {
             id: WindowId::from_str("7").unwrap(),
         };
-        wayland_desktop::remember_screenshot(&window, &shot);
-        std::thread::sleep(Duration::from_millis(300));
+        assert!(wayland_desktop::remember_screenshot(&window, &shot).is_none());
         assert!(wayland_desktop_thumbnail(&display).is_none());
 
-        wayland_desktop::remember_screenshot(&display, &shot);
-        assert!(wait_for(true), "a display screenshot gives a thumbnail");
-        let thumbnail = wayland_desktop_thumbnail(&display).unwrap();
+        wayland_desktop::remember_screenshot(&display, &shot)
+            .expect("a display screenshot is cut")
+            .join()
+            .expect("the cut finishes");
+        let thumbnail = wayland_desktop_thumbnail(&display).expect("a thumbnail");
         assert_eq!(thumbnail.dimensions(), (THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT));
         assert_eq!(
             thumbnail
