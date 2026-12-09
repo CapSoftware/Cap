@@ -23,7 +23,7 @@ use super::{
     Accelerator, Entry, IconState, PreviousItem, TrayItem, capture_running, current_menu_entries,
     handle_item, icon_state, scan_previous, tooltip,
 };
-use crate::{hotkeys, i18n::tr, main_window::Mode, session::RecordingSession};
+use crate::{hotkeys, i18n::tr, main_window::Mode, session::{Phase, RecordingSession}};
 
 const ITEM_ID: &str = "cap";
 const ICON_SIZES: [u32; 6] = [16, 22, 24, 32, 48, 64];
@@ -208,10 +208,21 @@ pub fn login_window_shown() {
 }
 
 fn reveal_after_login(reason: &str, cx: &mut App) {
-    if LOGIN_HIDDEN.swap(false, Ordering::AcqRel) {
-        tracing::info!(reason, "showing the main window after a login launch");
-        crate::app_windows::show_main_window(cx);
+    if !LOGIN_HIDDEN.swap(false, Ordering::AcqRel) {
+        return;
     }
+    // A recording started during the wait (a shortcut, say) owns the screen:
+    // showing the window now would ask a clean capture for its controls,
+    // which pauses or stops it.
+    if RecordingSession::global(cx).read(cx).phase != Phase::Idle {
+        tracing::info!(
+            reason,
+            "a recording started during the login wait; the main window stays hidden"
+        );
+        return;
+    }
+    tracing::info!(reason, "showing the main window after a login launch");
+    crate::app_windows::show_main_window(cx);
 }
 
 fn login_host_changed(host: TrayHost, cx: &mut App) {
