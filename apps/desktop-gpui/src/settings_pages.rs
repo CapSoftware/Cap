@@ -20,7 +20,12 @@ use std::{
     time::Duration,
 };
 
-use cap_cli_install::{self as cli_install, mcp::Target as AgentTarget};
+mod agents;
+
+use cap_cli_install::{
+    self as cli_install,
+    mcp::{Access, Target as AgentTarget},
+};
 use gpui::{
     AppContext as _, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
@@ -292,7 +297,7 @@ enum AutoField {
 #[derive(Clone, Copy)]
 enum AgentAction {
     Check,
-    Set(bool),
+    Set(Access),
 }
 
 #[derive(Default)]
@@ -300,7 +305,7 @@ enum AgentAccess {
     #[default]
     Unchecked,
     Pending(AgentAction),
-    Ready(bool),
+    Ready(Option<Access>),
     Failed(String),
 }
 
@@ -309,7 +314,7 @@ impl AgentAccess {
         let allowed = match action {
             AgentAction::Check => !matches!(self, Self::Pending(_)),
             AgentAction::Set(enabled) => {
-                matches!(self, Self::Ready(current) if enabled != *current)
+                matches!(self, Self::Ready(current) if Some(enabled) != *current)
             }
         };
         if allowed {
@@ -333,6 +338,7 @@ pub(crate) struct PagesState {
     system_defaults_running: bool,
 
     // CLI (cli.tsx). `None` while the status fetch is in flight.
+    connections: agents::Connections,
     agent_access: [AgentAccess; AgentTarget::ALL.len()],
     cli_status: Option<Result<cli_install::CliInstallStatus, String>>,
     cli_installing: bool,
@@ -462,6 +468,7 @@ impl PagesState {
             shortcut_search,
             shortcut_query: String::new(),
             system_defaults_running: false,
+            connections: Default::default(),
             agent_access: Default::default(),
             cli_status: None,
             cli_installing: false,
@@ -618,6 +625,7 @@ impl SettingsWindow {
     /// Option lists for the [`MenuKind`] variants owned by these pages.
     pub(crate) fn pages_menu_items(&self, kind: MenuKind) -> Vec<ui::MenuItem> {
         match kind {
+            MenuKind::AgentTools(agent) => self.agent_tools_menu(agent),
             MenuKind::S3Provider => S3_PROVIDERS
                 .iter()
                 .map(|(value, label)| ui::MenuItem::new(label(), *value == self.pages.s3.provider))
@@ -771,6 +779,7 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) {
         match kind {
+            MenuKind::AgentTools(agent) => self.choose_agent_tools(agent, index, window, cx),
             MenuKind::S3Provider => {
                 if let Some((value, _)) = S3_PROVIDERS.get(index) {
                     self.pages.s3.provider = (*value).to_string();
@@ -2998,14 +3007,17 @@ impl SettingsWindow {
                 .background_executor()
                 .spawn(async move {
                     if let AgentAction::Set(enabled) = action {
-                        target.set_enabled(enabled)?;
+                        target.set_access(enabled)?;
                     }
-                    target.status()
+                    target.configured()
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 this.pages.agent_access[index] = match result {
-                    Ok(enabled) => AgentAccess::Ready(enabled),
+                    Ok(access) => {
+                        this.pages.connections.remember(index, access);
+                        AgentAccess::Ready(access)
+                    }
                     Err(error) => AgentAccess::Failed(error),
                 };
                 cx.notify();
@@ -3014,54 +3026,6 @@ impl SettingsWindow {
             .ok();
         })
         .detach();
-    }
-
-    fn render_agent_row(&self, index: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let name = AgentTarget::ALL[index].name();
-        let (description, label, action) = match &self.pages.agent_access[index] {
-            AgentAccess::Unchecked | AgentAccess::Pending(_) => {
-                let progress = match self.pages.agent_access[index] {
-                    AgentAccess::Pending(AgentAction::Set(true)) => tr::settings::mcp::enabling(),
-                    AgentAccess::Pending(AgentAction::Set(false)) => tr::settings::mcp::disabling(),
-                    _ => tr::settings::mcp::checking(),
-                };
-                return self.setting_row(name, Some(progress), div().into_any_element());
-            }
-            AgentAccess::Ready(true) => (
-                tr::settings::mcp::enabled().to_owned(),
-                tr::settings::mcp::disable(),
-                AgentAction::Set(false),
-            ),
-            AgentAccess::Ready(false) => (
-                tr::settings::mcp::disabled().to_owned(),
-                tr::settings::mcp::enable(),
-                AgentAction::Set(true),
-            ),
-            AgentAccess::Failed(error) => {
-                let message = if error == cli_install::mcp::CONFLICT {
-                    tr::settings::mcp::conflict().to_owned()
-                } else {
-                    tr::settings::mcp::failed(crate::i18n::messages::localize(error))
-                };
-                (message, tr::settings::cli::retry(), AgentAction::Check)
-            }
-        };
-        let variant = if matches!(action, AgentAction::Set(true)) {
-            ui::ButtonVariant::Dark
-        } else {
-            ui::ButtonVariant::Gray
-        };
-        let button = self.button(
-            ("agent-access", index),
-            (variant, None),
-            label,
-            false,
-            cx,
-            move |this, window, cx| this.agent_run(index, action, window, cx),
-        );
-        ui::SettingRow::settings(&self.theme, name, None, button.into_any_element())
-            .description(description)
-            .into_any_element()
     }
 
     fn cli_refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3157,25 +3121,8 @@ impl SettingsWindow {
                 .into_any_element(),
         };
 
-        let agents = (0..AgentTarget::ALL.len())
-            .map(|index| self.render_agent_row(index, cx))
-            .collect();
         vec![
-            self.section(
-                tr::settings::mcp::title(),
-                Some(tr::settings::mcp::description()),
-                None,
-                vec![
-                    self.rows(agents).into_any_element(),
-                    div()
-                        .text_size(px(12.))
-                        .line_height(px(18.))
-                        .text_color(theme.settings_muted())
-                        .child(tr::settings::mcp::restart())
-                        .into_any_element(),
-                ],
-            )
-            .into_any_element(),
+            self.render_agents(cx),
             self.section(
                 tr::settings::cli::title(),
                 Some(tr::settings::cli::description()),
@@ -9188,22 +9135,22 @@ mod tests {
     #[test]
     fn agent_access_requires_a_fresh_status_before_changing_permissions() {
         let mut state = AgentAccess::default();
-        assert!(!state.begin(AgentAction::Set(true)));
+        assert!(!state.begin(AgentAction::Set(Access::All)));
         assert!(state.begin(AgentAction::Check));
         assert!(!state.begin(AgentAction::Check));
-        assert!(!state.begin(AgentAction::Set(true)));
+        assert!(!state.begin(AgentAction::Set(Access::All)));
 
-        state = AgentAccess::Ready(false);
-        assert!(!state.begin(AgentAction::Set(false)));
-        assert!(state.begin(AgentAction::Set(true)));
+        state = AgentAccess::Ready(Some(Access::Cloud));
+        assert!(!state.begin(AgentAction::Set(Access::Cloud)));
+        assert!(state.begin(AgentAction::Set(Access::All)));
         assert!(!state.begin(AgentAction::Check));
-        assert!(!state.begin(AgentAction::Set(true)));
+        assert!(!state.begin(AgentAction::Set(Access::All)));
 
         state = AgentAccess::Failed(cli_install::mcp::CONFLICT.into());
-        assert!(!state.begin(AgentAction::Set(false)));
+        assert!(!state.begin(AgentAction::Set(Access::Cloud)));
         assert!(state.begin(AgentAction::Check));
-        state = AgentAccess::Ready(true);
-        assert!(state.begin(AgentAction::Set(false)));
+        state = AgentAccess::Ready(Some(Access::All));
+        assert!(state.begin(AgentAction::Set(Access::Cloud)));
     }
 
     #[cfg(target_os = "linux")]

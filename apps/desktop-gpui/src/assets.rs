@@ -40,6 +40,10 @@ const FONTS: &[(&str, &[u8])] = assets!("fonts":
 /// element's text colour, so these must be single-colour glyphs -- a full-colour
 /// illustration would come out as a filled silhouette.
 const ICONS: &[(&str, &[u8])] = assets!("icons":
+    "agent-codex.svg",
+    "agent-claude.svg",
+    "agent-cursor.svg",
+    "agent-mcp.svg",
     "volume-2.svg",
     "header-library.svg",
     "header-editor.svg",

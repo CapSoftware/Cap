@@ -204,6 +204,7 @@ impl Page {
 /// index and, where present, the condition/action index within it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MenuKind {
+    AgentTools(Option<usize>),
     Countdown,
     /// Settings › Screenshots: the self-timer interval and crosshair mode,
     /// popups as the reference shows them.
