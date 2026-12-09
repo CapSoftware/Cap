@@ -18,6 +18,7 @@ use frame_pipeline::{
     flush_pending_readback,
 };
 use futures::future::OptionFuture;
+use layer_build::{join_layer, with_layer_scope};
 use layers::{
     BackgroundLayer, BlurLayer, Camera3DBlurKind, Camera3DLayer, CameraLayer, ClickRippleLayer,
     ColorGradeLayer, CursorLayer, DisplayLayer, FrameLayer, MaskLayer, NotchLayer, NotchUniforms,
@@ -51,6 +52,7 @@ mod frame_pipeline;
 mod frame_windows;
 #[cfg(target_os = "macos")]
 pub mod iosurface_texture;
+mod layer_build;
 mod layers;
 #[cfg(target_os = "linux")]
 pub mod linux_gpu;
@@ -9516,12 +9518,6 @@ pub struct RendererLayers {
     split_layer_passes: bool,
 }
 
-fn join_layer<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
-    handle
-        .join()
-        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-}
-
 /// Which composite pipelines a set of layers compiles.
 #[derive(Clone, Copy)]
 enum CompositePipelines<'a> {
@@ -9640,10 +9636,7 @@ impl RendererLayers {
         composite_pipelines: CompositePipelines,
     ) -> Self {
         let layers_phase = readiness::Phase::start("layers.new");
-        // Each layer compiles its own shaders and pipelines, and none reads
-        // another's, so they build side by side; only the layers that share
-        // the YUV and composite pipelines wait for those.
-        let layers = std::thread::scope(|scope| {
+        let layers = with_layer_scope(device, |scope| {
             let background = scope
                 .spawn(|| readiness::measure("layers.background", || BackgroundLayer::new(device)));
             let background_blur = scope

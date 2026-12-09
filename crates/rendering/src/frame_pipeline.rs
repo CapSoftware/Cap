@@ -2150,6 +2150,7 @@ impl PipelinedGpuReadback {
         uniforms: &ProjectUniforms,
         mut render_encoder: wgpu::CommandEncoder,
     ) -> Result<(), RenderingError> {
+        let _guard = crate::layer_build::lock_for_readback(device);
         let phase = std::mem::take(&mut self.readiness_first_output)
             .then(|| crate::readiness::Phase::start("rgba.first_output"));
         let padded_bytes_per_row = padded_bytes_per_row(uniforms.output_size);
