@@ -411,6 +411,8 @@ fn english_matches_the_literals_it_replaced() {
         (tr::all_in_one::ratio::freeform(), "Freeform".into()),
         (tr::all_in_one::ratio::square(), "Square".into()),
         (tr::all_in_one::ratio::title(), "Aspect ratio".into()),
+        (tr::all_in_one::device::camera(), "Camera".into()),
+        (tr::all_in_one::device::microphone(), "Mic".into()),
         (tr::pro_link::badge(), "Pro".into()),
         (tr::pro_link::tooltip(), "Get link · Pro".into()),
         (tr::pro_link::title(), "Get link is part of Cap Pro".into()),

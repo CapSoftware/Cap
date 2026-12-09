@@ -5359,6 +5359,10 @@ instant = "Instant mode"
 screenshot = "Screenshot mode"
 studio = "Studio mode"
 
+[all_in_one.device]
+camera = { text = "Camera", context = "Quick Capture camera button, 64px wide, under an icon. Opens the camera menu.", max_px = 64, size = 11.5 }
+microphone = { text = "Mic", context = "Quick Capture microphone button, 64px wide, under an icon. Short for microphone. Opens the microphone menu.", max_px = 64, size = 11.5 }
+
 [all_in_one.ratio]
 freeform = { text = "Freeform", context = "Aspect ratio menu item with no ratio locked." }
 square = "Square"

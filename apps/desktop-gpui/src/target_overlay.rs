@@ -1824,6 +1824,7 @@ struct OverlayDeviceMenu {
     state: crate::ui::MenuState,
     items: Vec<crate::ui::MenuItem>,
     choices: Vec<OverlayDeviceChoice>,
+    hud: Option<crate::all_in_one::HudDevice>,
 }
 
 /// `menuModes` (`target-select-overlay.tsx:2064-2090`): three check items, in
@@ -2748,21 +2749,26 @@ impl Render for OverlayWindow {
 impl OverlayWindow {
     fn render_device_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let menu = self.device_menu.as_ref()?;
-        Some(
+        let dropdown = if menu.hud.is_some() {
+            self.hud_menu("aio-device-menu", menu.items.clone(), &menu.state)
+        } else {
             crate::ui::Menu::plain(
                 &self.theme,
                 "overlay-device-menu",
                 menu.items.clone(),
                 &menu.state,
             )
-            .on_select(cx.listener(|this, index: &usize, _, cx| {
-                this.choose_device(*index, cx);
-            }))
-            .on_dismiss(cx.listener(|this, _, _, cx| {
-                this.device_menu = None;
-                cx.notify();
-            }))
-            .into_any_element(),
+        };
+        Some(
+            dropdown
+                .on_select(cx.listener(|this, index: &usize, _, cx| {
+                    this.choose_device(*index, cx);
+                }))
+                .on_dismiss(cx.listener(|this, _, _, cx| {
+                    this.device_menu = None;
+                    cx.notify();
+                }))
+                .into_any_element(),
         )
     }
 
@@ -2812,6 +2818,21 @@ impl OverlayWindow {
     }
 
     fn open_device_menu(&mut self, camera: bool, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.open_device_menu_with(
+            camera,
+            None,
+            |items| crate::ui::MenuState::new(position, items),
+            cx,
+        );
+    }
+
+    fn open_device_menu_with(
+        &mut self,
+        camera: bool,
+        hud: Option<crate::all_in_one::HudDevice>,
+        state: impl FnOnce(&[crate::ui::MenuItem]) -> crate::ui::MenuState,
+        cx: &mut Context<Self>,
+    ) {
         if !recording_devices_available(cx) {
             return;
         }
@@ -2893,9 +2914,10 @@ impl OverlayWindow {
         self.aspect_menu = None;
         self.window_menu = None;
         self.device_menu = Some(OverlayDeviceMenu {
-            state: crate::ui::MenuState::new(position, &items),
+            state: state(&items),
             items,
             choices,
+            hud,
         });
         cx.notify();
     }
