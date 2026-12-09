@@ -344,6 +344,23 @@ impl PromptPlanner {
         out
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn forget_detected_calls(&mut self) -> Vec<PromptAction> {
+        self.calls.clear();
+        self.prompted_calls.clear();
+        let ids: Vec<_> = self
+            .slots
+            .iter()
+            .filter(|slot| slot.call.is_some())
+            .map(|slot| slot.prompt.id)
+            .collect();
+        let mut actions = Vec::new();
+        for id in ids {
+            self.remove(id, DismissReason::Cancelled, &mut actions);
+        }
+        actions
+    }
+
     pub fn on_detect(&mut self, now: Now, event: &DetectEvent) -> Vec<PromptAction> {
         let now = self.sync(now);
         let mut out = self.advance(now);

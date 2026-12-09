@@ -1949,8 +1949,12 @@ fn a_failed_pactl_start_leaves_detection_free_to_retry(cx: &mut gpui::TestAppCon
 
     const CHILD: &str = "CAP_TEST_PACTL_EXEC_FAILURE";
     let dir = tempfile::tempdir().unwrap();
-    if std::env::var_os(CHILD).is_none() {
-        for script in ["#!/no-such-interpreter\n", "exit 42\n"] {
+    let Ok(case) = std::env::var(CHILD) else {
+        for (case, script) in [
+            ("missing", "#!/no-such-interpreter\n"),
+            ("idle", "exit 42\n"),
+            ("recording", "exit 42\n"),
+        ] {
             let pactl = dir.path().join("pactl");
             std::fs::write(&pactl, script).unwrap();
             std::fs::set_permissions(&pactl, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1960,28 +1964,58 @@ fn a_failed_pactl_start_leaves_detection_free_to_retry(cx: &mut gpui::TestAppCon
                     "--exact",
                     "--nocapture",
                 ])
-                .env(CHILD, "1")
+                .env(CHILD, case)
                 .env("PATH", dir.path())
                 .output()
                 .unwrap();
             assert!(
                 output.status.success()
                     && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-                "{script:?}: {}\n{}",
+                "{case}: {}\n{}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
         }
         return;
-    }
+    };
 
     cx.executor().allow_parking();
-    let meetings = cx.update(|cx| {
-        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
-    });
+    let settings = cap_meetings::settings::MeetingSettings {
+        enabled: true,
+        ..Default::default()
+    };
+    let meetings = cx
+        .update(|cx| super::Meetings::install_for_tests(settings, dir.path().join("calendar"), cx));
     meetings.update(cx, |m, cx| {
         m.start_watch(cx);
         assert!(m.watch.is_some());
+        if case == "missing" {
+            return;
+        }
+        let mut config = m.detect_config();
+        config.start_hold_ms = 0;
+        m.detector.set_config(config);
+        m.on_mic_snapshot(
+            cap_meeting_platform::MicSnapshot {
+                attributed: true,
+                mic_in_use: true,
+                clients: vec![cap_meeting_platform::MicClient {
+                    id: "zoom".into(),
+                    raw_id: "Zoom".into(),
+                    pid: 424242,
+                    device_uid: None,
+                    device_uids: Vec::new(),
+                }],
+                ..Default::default()
+            },
+            cx,
+        );
+        assert_eq!(m.active_calls().len(), 1);
+        assert_eq!(m.prompts.len(), 1);
+        if case == "recording" {
+            let _ = m.session.start(m.now(), Some("zoom".into()));
+            let _ = m.session.on_capture_started(m.now());
+        }
     });
     let started = Instant::now();
     while meetings.read_with(cx, |m, _| m.watch.is_some())
@@ -1990,12 +2024,33 @@ fn a_failed_pactl_start_leaves_detection_free_to_retry(cx: &mut gpui::TestAppCon
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(10));
     }
-    meetings.read_with(cx, |m, _| {
+    meetings.update(cx, |m, cx| {
         assert!(m.watch.is_none(), "the failed watcher still blocks retry");
         assert!(
             m.watcher_error()
                 .is_some_and(|message| message.contains("pactl"))
         );
+        if case == "idle" {
+            let root = dir.path().join("documents");
+            m.library = Some(Library::open(&root).unwrap());
+            std::fs::rename(&root, dir.path().join("moved")).unwrap();
+            std::fs::write(&root, b"not a folder").unwrap();
+            let result = m.start_recording(super::StartSource::Manual, cx);
+            assert!(matches!(result, Err(super::MeetingError::Library(_))));
+            assert_eq!(
+                m.session.attached_app(),
+                None,
+                "a new note inherited the lost call"
+            );
+        }
+        assert!(m.active_calls().is_empty());
+        assert!(m.prompts.is_empty());
+        assert!(m.planner.visible().next().is_none());
+        if case == "recording" {
+            assert_eq!(m.session.state(), super::SessionState::Recording);
+            assert_eq!(m.session.attached_app(), Some("zoom"));
+            assert!(m.session.warning().is_none());
+        }
     });
 }
 
