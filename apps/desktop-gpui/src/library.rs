@@ -1328,41 +1328,40 @@ pub fn list_screenshots_limited(limit: usize) -> Vec<ScreenshotItem> {
 
 /// Delete the `.cap` bundle that owns `path` (the PNG or the directory).
 pub fn delete_screenshot(path: &Path) -> Result<(), String> {
-    let bundle = if path.is_dir() {
-        path.to_path_buf()
-    } else {
-        path.parent()
-            .map(Path::to_path_buf)
-            .ok_or_else(|| "Invalid path".to_string())?
-    };
+    delete_screenshot_in(&screenshots_dir(), path)
+}
 
-    if bundle
-        .components()
-        .any(|component| matches!(component, std::path::Component::ParentDir))
-    {
-        return Err("Invalid path".to_string());
+fn delete_screenshot_in(screenshots: &Path, path: &Path) -> Result<(), String> {
+    // A stale .cap path must never fall back to its parent, the whole library.
+    let bundle = match path.extension().and_then(|ext| ext.to_str()) {
+        Some("cap") => path,
+        Some("png") => path.parent().ok_or("Invalid screenshot path")?,
+        _ => return Err("Invalid screenshot path".to_string()),
+    };
+    if bundle.parent() != Some(screenshots) || bundle.extension().is_none_or(|ext| ext != "cap") {
+        return Err("Path is not a screenshot bundle in this library".to_string());
     }
 
-    let screenshots = screenshots_dir();
-    if !bundle.starts_with(&screenshots) {
+    match bundle.symlink_metadata() {
+        Ok(meta) if !meta.is_dir() => return Err("Invalid screenshot bundle".to_string()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("Failed to inspect screenshot: {error}")),
+        Ok(_) => {}
+    }
+    let canonical = bundle
+        .canonicalize()
+        .map_err(|error| format!("Failed to resolve screenshot path: {error}"))?;
+    let canonical_root = screenshots
+        .canonicalize()
+        .map_err(|error| format!("Failed to resolve screenshots directory: {error}"))?;
+    if canonical.parent() != Some(canonical_root.as_path()) {
         return Err("Path is not inside the screenshots directory".to_string());
     }
-
-    if bundle.exists() {
-        let canonical = bundle
-            .canonicalize()
-            .map_err(|error| format!("Failed to resolve screenshot path: {error}"))?;
-        let canonical_root = screenshots
-            .canonicalize()
-            .map_err(|error| format!("Failed to resolve screenshots directory: {error}"))?;
-        if !canonical.starts_with(&canonical_root) {
-            return Err("Path is not inside the screenshots directory".to_string());
-        }
-        std::fs::remove_dir_all(&canonical)
-            .map_err(|error| format!("Failed to delete screenshot: {error}"))?;
+    match std::fs::remove_dir_all(bundle) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("Failed to delete screenshot: {error}")),
     }
-
-    Ok(())
 }
 
 fn scan_screenshots(dir: &Path, out: &mut Vec<RecentItem>) {
@@ -2463,6 +2462,39 @@ mod tests {
         assert_eq!(recording_items_in(&dirs).take(20).collect::<Vec<_>>(), full);
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn deleting_a_missing_screenshot_never_deletes_its_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let keep = write_screenshot_bundle(root, "keep");
+        let gone = write_screenshot_bundle(root, "gone");
+        std::fs::write(gone.join("original.heic"), b"hdr").unwrap();
+        delete_screenshot_in(root, &gone.join("shot.png")).unwrap();
+        assert!(!gone.exists());
+        delete_screenshot_in(root, &gone).unwrap();
+        assert!(delete_screenshot_in(root, root).is_err());
+        assert!(delete_screenshot_in(root, &root.join("loose.png")).is_err());
+        assert!(delete_screenshot_in(root, &keep.join("../keep.cap")).is_err());
+        assert!(keep.join("shot.png").is_file());
+        delete_screenshot_in(root, &keep).unwrap();
+        assert!(!keep.exists());
+        assert!(root.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn screenshot_deletion_rejects_links_to_the_library_or_another_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let keep = write_screenshot_bundle(root, "keep");
+        for (name, target) in [("library.cap", root), ("alias.cap", keep.as_path())] {
+            let link = root.join(name);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            assert!(delete_screenshot_in(root, &link).is_err());
+            assert!(keep.join("shot.png").is_file());
+        }
     }
 
     #[test]
