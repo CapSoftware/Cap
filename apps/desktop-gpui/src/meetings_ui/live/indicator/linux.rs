@@ -25,14 +25,14 @@ const SETTLE: Duration = Duration::from_millis(240);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Place {
-    /// GNOME: a normal window the desktop places, moves and stacks.
     #[default]
     Window,
-    /// X11: an override-redirect popup that Cap moves itself.
     X11,
     /// A layer-shell overlay, placed by its margins from the top-left corner
     /// of its display (global points; a Wayland window cannot ask).
-    Layer { display: (f64, f64) },
+    Layer {
+        display: (f64, f64),
+    },
 }
 
 #[derive(Default)]
@@ -48,12 +48,10 @@ pub(super) struct State {
     check: Option<Task<()>>,
     tour: bool,
     hidden: bool,
-    /// The fade under way: when it started, from and to which opacity.
     fade: Option<(Instant, f32, f32, Duration)>,
     unmap: Option<Task<()>>,
 }
 
-/// Owns one window's focus listener for the indicator.
 pub(super) struct Watcher;
 
 /// The overlay's window: a layer-shell surface at `frame` on `display`,
@@ -76,8 +74,6 @@ pub(super) fn layer_kind(frame: Rect, display: Rect) -> WindowKind {
     })
 }
 
-/// Hidden while another of Cap's windows is the active one, as the macOS
-/// panel is while Cap is the active app. The indicator itself never counts.
 pub(super) fn hides_for<W: PartialEq>(active: Option<W>, own: W, tour: bool) -> bool {
     !tour && active.is_some_and(|active| active != own)
 }
@@ -93,8 +89,6 @@ pub(super) fn dragged_frame(start: Rect, from: (f64, f64), to: (f64, f64), expan
     frame
 }
 
-/// One drag move: where the indicator goes, and the grab later moves start
-/// from (the narrowed pill once a wide one narrowed).
 pub(super) fn drag_step(
     grab: (Rect, (f64, f64)),
     to: (f64, f64),
@@ -105,9 +99,7 @@ pub(super) fn drag_step(
     (target, grab)
 }
 
-/// The display a layer-shell indicator was dropped on, when that is not the
-/// one its surface lives on. None on X11 (one window crosses displays) and
-/// for a drop that lands off every display.
+/// A layer surface is bound to one output; on X11 one window crosses displays.
 pub(super) fn other_display(
     dismissed: bool,
     place: Place,
@@ -172,8 +164,7 @@ fn display_of(screen: &native::Screen, cx: &App) -> Option<gpui::DisplayId> {
         .map(|display| display.id())
 }
 
-/// Wayland with layer shell: the indicator as an overlay on its display.
-/// None where there is no layer shell (GNOME), or on X11.
+/// None where the compositor has no layer shell (GNOME).
 pub(super) fn open_layer(
     frame: Rect,
     screen: Option<&native::Screen>,
@@ -334,8 +325,6 @@ impl Indicator {
         }
     }
 
-    /// A press on the body where Cap moves the window itself. False where the
-    /// desktop does (GNOME), which then takes the ordinary path.
     pub(super) fn linux_press(
         &mut self,
         position: gpui::Point<Pixels>,
@@ -362,8 +351,6 @@ impl Indicator {
         true
     }
 
-    /// The pointer moved with the button held. False where the desktop
-    /// moves the window.
     pub(super) fn linux_drag_move(
         &mut self,
         position: gpui::Point<Pixels>,
@@ -565,8 +552,8 @@ impl Indicator {
         }
     }
 
-    /// Fades out and lets clicks through while Cap is in front (X11 also
-    /// unmaps it once faded); fades back in when another app is.
+    /// A layer surface cannot be hidden: it draws nothing and lets clicks
+    /// through instead. X11 also unmaps it once faded.
     fn set_hidden(
         &mut self,
         hidden: bool,
@@ -620,8 +607,6 @@ impl Indicator {
         cx.notify();
     }
 
-    /// Before a frame: listen on Cap windows opened since the last one, and
-    /// the opacity to draw at (asking for the next frame while it fades).
     pub(super) fn linux_opacity(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
         if let Some(handle) = self.linux.handle {
             let own: AnyWindowHandle = handle.into();
