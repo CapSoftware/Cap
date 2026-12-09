@@ -3964,12 +3964,48 @@ fn close_overlay_windows(cx: &mut App) {
     // where the picker found it, unless the pick was committed first.
     revert_camera_park(cx);
     let overlays = std::mem::take(&mut cx.global_mut::<AppWindows>().overlays);
+    #[cfg(target_os = "linux")]
+    close_overlays_in_order(&overlays, |(_, handle), step| {
+        handle
+            .update(cx, |_, window, _| match step {
+                OverlayClose::Unmap => {
+                    window.unmap_now();
+                }
+                OverlayClose::Remove => window.remove_window(),
+            })
+            .ok();
+    });
+    #[cfg(not(target_os = "linux"))]
     for (_, handle) in overlays {
         handle
             .update(cx, |_, window, _| window.remove_window())
             .ok();
     }
     crate::screenshot_card::set_picker_open(false, cx);
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OverlayClose {
+    Unmap,
+    Remove,
+}
+
+/// Every overlay leaves the screen before any of them is closed. Closing one
+/// tears down its renderer first, so closed one by one the overlays of a
+/// two-display picker leave the compositor a tenth of a second apart. Each
+/// one going takes a fullscreen window off a workspace, and a panel that
+/// reloads the window list at that moment can keep the other overlay as a
+/// fullscreen window that never closes, and stop taking clicks (GitHub #4119,
+/// Hyprland with a Quickshell bar). Unmapped together, they go in one batch.
+#[cfg(target_os = "linux")]
+fn close_overlays_in_order<T>(overlays: &[T], mut step: impl FnMut(&T, OverlayClose)) {
+    for overlay in overlays {
+        step(overlay, OverlayClose::Unmap);
+    }
+    for overlay in overlays {
+        step(overlay, OverlayClose::Remove);
+    }
 }
 
 // -- Our own windows, for capture exclusion and content protection ----------
@@ -9914,6 +9950,24 @@ fn close_controls(session: &Entity<RecordingSession>, cx: &mut App) {
 mod tests {
     use super::*;
     use crate::store::{DEFAULT_EXCLUDED_WINDOW_TITLES, WindowExclusion, default_excluded_windows};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn every_picker_overlay_leaves_the_screen_before_any_closes() {
+        let mut steps = Vec::new();
+        close_overlays_in_order(&["external", "laptop"], |overlay, step| {
+            steps.push((step, *overlay));
+        });
+        assert_eq!(
+            steps,
+            [
+                (OverlayClose::Unmap, "external"),
+                (OverlayClose::Unmap, "laptop"),
+                (OverlayClose::Remove, "external"),
+                (OverlayClose::Remove, "laptop"),
+            ]
+        );
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
