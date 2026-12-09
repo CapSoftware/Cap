@@ -356,6 +356,7 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_DEBUG: "0"
           CARGO_PROFILE_RELEASE_STRIP: symbols
+          CAP_CLI_BUNDLE_MUSIC: "1"
         run: ./scripts/build-desktop-binaries.sh ${{ matrix.settings.target }}
 
       # The final link used to peak well above the 16GB stock Linux runner and
@@ -583,6 +584,11 @@ jobs:
             codesign --verify "$dmg"
           }
           verify_app "$CAP_BUNDLE/macos/Cap.app" Cap cap-muxer cap-cli
+          if [[ -f scripts/verify-bundled-cli.mjs ]]; then
+            contents="$CAP_BUNDLE/macos/Cap.app/Contents"
+            test ! -e "$contents/Frameworks/Spacedrive.framework/Headers"
+            node scripts/verify-bundled-cli.mjs "$contents/MacOS/cap-cli" "$contents/Resources"
+          fi
           if [[ -e "$CAP_BUNDLE/macos/Cap.app/Contents/MacOS/cap-exporter" ]]; then
             echo "::error::Cap still bundles the duplicate cap-exporter sidecar."
             exit 1
@@ -655,6 +661,9 @@ jobs:
           echo "Inspecting $DEB"
           WORK="$(mktemp -d)"
           dpkg-deb -x "$DEB" "$WORK"
+          if [[ -f scripts/verify-bundled-cli.mjs ]]; then
+            node scripts/verify-bundled-cli.mjs "$WORK/usr/bin/cap-cli" "$WORK/usr/lib/Cap"
+          fi
 
           EXECUTABLES=()
           for binary in Cap cap-muxer cap-cli; do
@@ -760,6 +769,9 @@ jobs:
                 test -f "$root/usr/lib/cap/$soname"
               done < <(objdump -p "$root/usr/bin/$binary" | awk '/NEEDED/{print $2}' | grep -E '^lib(av|sw|postproc)' || true)
             done
+            if [[ -f scripts/verify-bundled-cli.mjs ]]; then
+              node scripts/verify-bundled-cli.mjs "$root/usr/bin/cap-cli" "$root/usr/lib/Cap"
+            fi
             test ! -e "$root/usr/bin/cap-gpui"
           }
           verify_root "$APPROOT" Cap cap-muxer cap-cli

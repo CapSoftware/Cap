@@ -1174,18 +1174,23 @@ fn sharing_requires_one_visibility_flag() {
 
 #[test]
 fn agent_installer_dry_run_is_machine_readable() {
-    let output = run(&[
-        "agents",
-        "install",
-        "--target",
-        "codex",
-        "--component",
-        "all",
-        "--dry-run",
-        "--yes",
-        "--format",
-        "json",
-    ]);
+    let home = tempfile::tempdir().unwrap();
+    let output = cap()
+        .env("CODEX_HOME", home.path())
+        .args([
+            "agents",
+            "install",
+            "--target",
+            "codex",
+            "--component",
+            "all",
+            "--dry-run",
+            "--yes",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let json = parse_json(&output);
     assert_eq!(json["target"], "codex");
@@ -1201,6 +1206,52 @@ fn agent_installer_dry_run_is_machine_readable() {
     assert_eq!(count("mcp"), 1);
     assert!(count("skill") >= 2, "the cap skill and the cap-demo files");
     assert_eq!(count("mcp") + count("skill"), changes.len());
+    assert_eq!(changes.first().unwrap()["value"]["name"], "cap");
+    assert_eq!(changes.last().unwrap()["component"], "mcp");
+    assert!(
+        changes
+            .iter()
+            .any(|change| change["value"]["name"] == "cap-demo")
+    );
+    assert!(!home.path().join("skills").exists());
+    assert!(!home.path().join("config.toml").exists());
+}
+
+#[test]
+fn standalone_agent_installer_copies_the_entire_demo_skill_offline() {
+    fn assert_files_match(source: &Path, destination: &Path) {
+        for entry in std::fs::read_dir(source).unwrap() {
+            let entry = entry.unwrap();
+            let installed = destination.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                assert_files_match(&entry.path(), &installed);
+            } else {
+                let expected = std::fs::read(entry.path()).unwrap();
+                let actual = std::fs::read(&installed).unwrap();
+                assert!(actual == expected, "{}", installed.display());
+            }
+        }
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    let output = cap()
+        .env("CODEX_HOME", home.path())
+        .args([
+            "agents",
+            "install",
+            "--target",
+            "codex",
+            "--component",
+            "skill",
+            "--yes",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_files_match(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("skill/cap-demo"),
+        &home.path().join("skills/cap-demo"),
+    );
 }
 
 #[test]
