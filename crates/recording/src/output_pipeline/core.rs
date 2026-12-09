@@ -4040,9 +4040,12 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
             })
             .await;
 
-        // A frame channel that closes once a stop is requested ends the track as a requested stop.
-        let was_cancelled =
-            res.is_none() || (matches!(res, Some(Ok(()))) && stop_token.is_cancelled());
+        // A frame channel that closes once a stop is requested ends the track as a requested stop,
+        // except on Linux, which has no stop cut to keep a lagging mux from stamping that tail past Stop.
+        let was_cancelled = res.is_none()
+            || (cfg!(not(target_os = "linux"))
+                && matches!(res, Some(Ok(())))
+                && stop_token.is_cancelled());
         let stop_instant = Instant::now();
         // A still screen is extended to Stop, or to the stop request when Stop
         // reached the pipeline after it.
@@ -9907,6 +9910,7 @@ mod tests {
         /// The source closes its frame channel in the same instant as the
         /// stop request, so the mux task meets the closed channel and the
         /// cancellation together. That is still a requested stop.
+        #[cfg(not(target_os = "linux"))]
         #[tokio::test]
         async fn static_capture_keeps_its_tail_when_the_channel_closes_with_the_stop() {
             let (log, _guard) = CapturedLog::start();
@@ -9920,6 +9924,21 @@ mod tests {
             let final_frame = *timestamps.last().unwrap();
             assert!(final_frame > capture_duration.saturating_sub(Duration::from_millis(100)));
             assert!(final_frame < capture_duration.saturating_add(Duration::from_millis(250)));
+        }
+
+        /// Linux ends the track as 0.6.3 did: a channel that closes with the
+        /// stop adds no still tail.
+        #[cfg(target_os = "linux")]
+        #[tokio::test]
+        async fn on_linux_a_channel_that_closes_with_the_stop_adds_no_tail() {
+            let (log, _guard) = CapturedLog::start();
+            let (timestamps, _) =
+                record_static_capture_ending(Duration::ZERO, SourceEnd::ClosedWithStop).await;
+            assert!(
+                log.contains(CHANNEL_CLOSED),
+                "the mux task must meet the closed channel before the cancellation"
+            );
+            assert_eq!(timestamps, vec![Duration::ZERO]);
         }
 
         #[tokio::test]
