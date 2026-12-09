@@ -535,6 +535,43 @@ json.dump(store, open(sys.argv[1], "w"), indent=2)
 PY
 fi
 
+# Quick Capture's Copy: a person drags an area under the bar and presses
+# Ctrl+C. The selection goes to the clipboard, and nothing is saved.
+if want quickcopy && [[ $input == yes ]]; then
+  capture_settings '{"freezeScreen": false, "showMagnifier": false}'
+  clip_placeholder
+  desktop_picture "$coded"
+  settle
+  reference "$out/shots/quickcopy-before.png"
+  saved_before=$(find "$profile/screenshots" -maxdepth 1 -name '*.cap' 2>/dev/null | wc -l)
+  pointer "move-to 100 600"
+  launch quickcopy CAP_GPUI_AUTO_HOTKEY=wait,screenshotAllInOne
+  if wait_log "overlays opened" 30; then
+    sleep 1.5
+    pointer "drag 120 160 520 460"
+    sleep 1
+    if [[ $kde_input == yes ]]; then
+      pointer "key KEY_LEFTCTRL+KEY_C"
+    else
+      timeout 20 python3 "$here/mutter-keys.py" Control_L+c >>"$out/actions.log" 2>&1
+    fi
+    wait_log "Quick Capture selection copied\|copying the selection to the clipboard failed\|capturing the selection to copy failed\|All-In-One copy is not available" 20
+    types=$(clip_types)
+    note "quickcopy clipboard types: $types"
+    note "quickcopy log: $(grep -a -i 'copy\|clipboard\|held' "$log" | tail -4 | cut -c1-200 | tr '\n' ' ')"
+    result quickcopy_clipboard "$([[ $types == *image/png* ]] && echo image || echo "missing ($types)")"
+    if [[ $types == *image/png* ]]; then
+      clip_save_png "$out/shots/quickcopy.png"
+      result quickcopy_pixels "$(match_area quickcopy "$out/shots/quickcopy.png" "$out/shots/quickcopy-before.png" 120 160 400 300 "")"
+    fi
+    saved_after=$(find "$profile/screenshots" -maxdepth 1 -name '*.cap' 2>/dev/null | wc -l)
+    result quickcopy_saved "$((saved_after - saved_before))"
+  else
+    result quickcopy_clipboard no-picker
+  fi
+  stop
+fi
+
 [[ -n ${POINTER_PID:-} ]] && kill "$POINTER_PID" 2>/dev/null
 
 if want text; then

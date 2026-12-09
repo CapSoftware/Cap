@@ -127,6 +127,11 @@ pub fn wayland_screenshots_allowed() {
     WAYLAND_SCREENSHOTS_ALLOWED.store(true, std::sync::atomic::Ordering::Release);
 }
 
+#[cfg(target_os = "linux")]
+pub fn wayland_screenshots_are_allowed() -> bool {
+    WAYLAND_SCREENSHOTS_ALLOWED.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// Wayland: the picker opened without its still, and the desktop has not
 /// allowed Cap's screenshots yet. GNOME Shell asks only while Cap is focused,
 /// which the picker now is, so ask here: the capture then needs no question,

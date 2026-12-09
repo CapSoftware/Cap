@@ -10,7 +10,7 @@ Usage: uinput-pointer.py <dir> <layout width> <layout height>
   move-to <x> <y>
   drag <x1> <y1> <x2> <y2>
   scroll <x> <y> <steps> <ms between steps>   (wheel steps down at x, y)
-  key <name>                                  (an evdev key name, e.g. KEY_ESC)
+  key <name>[+<name>...]                      (evdev key names, e.g. KEY_ESC or KEY_LEFTCTRL+KEY_C)
   layout <width> <height>                     (the desktop's real size)
 The pointer is absolute: x, y are pixels of the whole desktop layout, which
 KWin maps the device's range onto; `layout` says how big that layout is once
@@ -96,13 +96,17 @@ def main() -> int:
         if parts[0] == "layout" and len(parts) == 3:
             layout[:] = [int(parts[1]), int(parts[2])]
             return f"layout {layout[0]}x{layout[1]}"
-        if parts[0] == "key" and len(parts) == 2 and parts[1] in e.ecodes:
-            code = e.ecodes[parts[1]]
-            keyboard.write(e.EV_KEY, code, 1)
-            keyboard.syn()
-            time.sleep(0.05)
-            keyboard.write(e.EV_KEY, code, 0)
-            keyboard.syn()
+        names = parts[1].split("+") if parts[0] == "key" and len(parts) == 2 else []
+        if names and all(name in e.ecodes for name in names):
+            codes = [e.ecodes[name] for name in names]
+            for code in codes:
+                keyboard.write(e.EV_KEY, code, 1)
+                keyboard.syn()
+                time.sleep(0.05)
+            for code in reversed(codes):
+                keyboard.write(e.EV_KEY, code, 0)
+                keyboard.syn()
+                time.sleep(0.05)
             return f"pressed {parts[1]}"
         return f"unknown: {' '.join(parts)}"
 

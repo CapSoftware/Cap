@@ -9195,6 +9195,56 @@ pub fn screenshot_finished(
     );
 }
 
+/// Wayland, Quick Capture's copy: `path`'s image goes on the clipboard once
+/// one of the held picker windows has the keyboard (a frame or two after the
+/// desktop shows it), and the windows close once it is written, or after the
+/// limit so a stalled copy never leaves them over the desktop.
+#[cfg(target_os = "linux")]
+pub(crate) async fn copy_with_held_picker(
+    held: Vec<gpui::AnyWindowHandle>,
+    path: PathBuf,
+    cx: &mut gpui::AsyncApp,
+) -> Result<(), String> {
+    if !held.is_empty() {
+        for _ in 0..30 {
+            let focused = cx.update(|cx| {
+                held.iter().any(|handle| {
+                    handle
+                        .update(cx, |_, window, _| window.is_window_active())
+                        .unwrap_or(false)
+                })
+            });
+            if focused {
+                break;
+            }
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(16))
+                .await;
+        }
+    }
+    let copied = cx.update(|cx| crate::platform::copy_image_to_clipboard(path, cx));
+    let limit = cx.background_executor().timer(HELD_PICKER_LIMIT);
+    let mut copied = std::pin::pin!(copied);
+    let written = match futures_util::future::select(copied.as_mut(), std::pin::pin!(limit)).await
+    {
+        futures_util::future::Either::Left((result, _)) => Some(result),
+        futures_util::future::Either::Right(_) => {
+            tracing::warn!("the held picker closes before the copy finished");
+            None
+        }
+    };
+    cx.update(|cx| release_held_picker(held, cx));
+    match written {
+        Some(result) => result,
+        None => copied.await,
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn release_held_picker_after_copy(held: Vec<gpui::AnyWindowHandle>, cx: &mut App) {
+    release_held_picker(held, cx);
+}
+
 /// This capture's held windows go, and the cards they hid come back.
 fn release_held_picker(held: Vec<gpui::AnyWindowHandle>, cx: &mut App) {
     tracing::info!(windows = held.len(), "held windows close after the copy");
