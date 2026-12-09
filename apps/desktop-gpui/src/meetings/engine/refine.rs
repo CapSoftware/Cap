@@ -7,6 +7,9 @@ use super::timeline;
 mod phrases;
 
 const MAX_LISTENS: usize = 8;
+// Nano subsamples 10 ms mel frames three times by two. Anchor a local
+// reread to the same encoder frame despite small shifts in word timing.
+const NANO_FRAME_MS: u64 = 80;
 
 #[derive(Default)]
 pub(super) struct Review {
@@ -142,6 +145,32 @@ fn anchored(words: &[Word], i: usize, other: &[Word], j: usize) -> bool {
         || (matches(1) && matches(2))
 }
 
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+struct Priority {
+    keyword: bool,
+    occurrences: usize,
+}
+
+fn candidates(key: &str) -> [(u8, u8); 2] {
+    let bytes = key.as_bytes();
+    [(bytes[0], bytes[1]), (bytes[0], bytes[bytes.len() - 1])]
+}
+
+fn priority(key: &str, term: &str, registered: bool, occurrences: usize) -> Option<Priority> {
+    if !related(key, term) {
+        return None;
+    }
+    let keyword = registered && key[..2] == term[..2];
+    let similar = key.len().min(term.len()) <= 3
+        || key.as_bytes()[2..]
+            .iter()
+            .any(|c| term.as_bytes()[2..].contains(c));
+    (keyword || similar).then_some(Priority {
+        keyword,
+        occurrences,
+    })
+}
+
 struct Occurrences<'a> {
     spelling: &'a str,
     first: u64,
@@ -218,6 +247,16 @@ impl Review {
                 *v = term;
             }
         }
+        let mut by_letters = HashMap::new();
+        for &term in known.keys() {
+            let entry = (term, protected.contains(term), terms[term].count);
+            for letters in candidates(term) {
+                by_letters
+                    .entry(letters)
+                    .or_insert_with(Vec::new)
+                    .push(entry);
+            }
+        }
         let phrase = if nano {
             phrases::plan(&lines, &protected)
         } else {
@@ -230,6 +269,7 @@ impl Review {
         };
         for (line, alt) in &lines {
             let mut replacements = Vec::new();
+            let mut queued = false;
             for (i, word) in line.words.iter().enumerate() {
                 let Some(original) = name(&line.words, i) else {
                     continue;
@@ -249,31 +289,48 @@ impl Review {
                     && let Some(spelling) = candidate(w)
                 {
                     replacements.push((i, spelling.to_owned()));
-                } else if (nano || cloud)
-                    && plan.windows.len() < limit
-                    && known.keys().any(|target| related(&key, target))
-                {
-                    let keyword = known.keys().any(|&term| {
-                        protected.contains(term) && key[..2] == term[..2] && related(&key, term)
-                    });
+                } else if nano || cloud {
+                    let Some(priority) = candidates(&key)
+                        .into_iter()
+                        .filter_map(|letters| by_letters.get(&letters))
+                        .flatten()
+                        .filter_map(|&(term, keyword, count)| priority(&key, term, keyword, count))
+                        .max()
+                    else {
+                        continue;
+                    };
+                    let position = plan.windows.partition_point(|w| w.priority >= priority);
+                    if position >= limit {
+                        continue;
+                    }
                     let start_ms = word.start_ms.saturating_sub(7_000);
                     let end_ms = word.start_ms.saturating_add(3_000);
-                    let cloud =
-                        cloud && keyword && covered(&submitted, line.source, start_ms, end_ms);
-                    plan.windows.push(Window {
-                        cloud,
-                        line: plan.lines.len(),
-                        index: i,
-                        audio: Audio::new(start_ms, end_ms),
-                    });
+                    let hosted = cloud
+                        && priority.keyword
+                        && covered(&submitted, line.source, start_ms, end_ms);
+                    let audio = if hosted {
+                        Audio::new(start_ms, end_ms)
+                    } else if nano {
+                        let at = word.start_ms / NANO_FRAME_MS * NANO_FRAME_MS;
+                        Audio::new(at.saturating_sub(7_000), at.saturating_add(3_000))
+                    } else {
+                        continue;
+                    };
+                    plan.windows.insert(
+                        position,
+                        Window {
+                            priority,
+                            cloud: hosted,
+                            line: plan.lines.len(),
+                            index: i,
+                            audio,
+                        },
+                    );
+                    plan.windows.truncate(limit);
+                    queued = true;
                 }
             }
-            if !replacements.is_empty()
-                || plan
-                    .windows
-                    .last()
-                    .is_some_and(|w| w.line == plan.lines.len())
-            {
+            if !replacements.is_empty() || queued {
                 plan.lines.push(Correction {
                     before: line.clone(),
                     replacements,
@@ -316,6 +373,7 @@ fn covered(ranges: &[(Source, u64, u64)], source: Source, start_ms: u64, end_ms:
 }
 
 struct Window {
+    priority: Priority,
     cloud: bool,
     line: usize,
     index: usize,
@@ -461,8 +519,58 @@ mod tests {
             review.submitted(Source::Mic, start + 64_000 + gap, 96_000);
             review.submitted(Source::Mic, start, 64_000);
             let plan = review.plan(&[spelling.into()], false, true);
-            assert_eq!(plan.windows.len(), 1);
-            assert_eq!(plan.windows[0].cloud, allowed);
+            assert_eq!(plan.windows.len(), usize::from(allowed));
+            assert!(plan.windows.iter().all(|window| window.cloud));
+        }
+    }
+
+    #[test]
+    fn unreviewable_names_do_not_displace_a_later_dictionary_correction() {
+        for nano in [false, true] {
+            let mut review = Review::default();
+            for at in [0, 10_000] {
+                review.observe(&line(at, "we chose Atlas and Cedar today"), &[]);
+            }
+            for (i, word) in [
+                "Atles", "Atlaz", "Atla", "Atlass", "Atlax", "Atlaso", "Atlis", "Atlos", "Atlus",
+            ]
+            .iter()
+            .enumerate()
+            {
+                review.observe(
+                    &line(20_000 + i as u64 * 5_000, &format!("we chose {word} today")),
+                    &[],
+                );
+            }
+            let late = line(80_000, "we chose Ceder today");
+            review.observe(&late, &[]);
+            review.submitted(Source::Mic, timeline::ms_to_samples(73_700), 160_000);
+            let plan = review.plan(&["Cedar".into()], nano, true);
+            assert_eq!(plan.windows.len(), if nano { MAX_LISTENS } else { 1 });
+            let first = &plan.windows[0];
+            assert!(first.cloud);
+            assert_eq!(plan.lines[first.line].before.id, late.id);
+            assert_eq!(plan.windows.iter().filter(|w| w.cloud).count(), 1);
+        }
+    }
+
+    #[test]
+    fn frequent_names_outrank_weak_prefix_matches_and_keep_the_same_audio() {
+        for shift in [0, 5, 15] {
+            let mut review = Review::default();
+            for at in [0, 10_000] {
+                review.observe(&line(at, "we chose Atlas and Cedar today"), &[]);
+            }
+            review.observe(&line(20_000, "we chose Cedar today"), &[]);
+            review.observe(&line(30_000, "we chose Atles today"), &[]);
+            review.observe(&line(35_000, "we chose Atone today"), &[]);
+            let late = line(40_000 + shift, "we chose Ceder today");
+            review.observe(&late, &[]);
+            let plan = review.plan(&[], true, false);
+            assert_eq!(plan.windows.len(), 2);
+            let first = &plan.windows[0];
+            assert_eq!(plan.lines[first.line].before.id, late.id);
+            assert_eq!(first.audio.start_ms, 33_640);
         }
     }
 
@@ -524,7 +632,7 @@ mod tests {
         for missing in [false, true] {
             let (review, before) = example("we chose Acma today", "");
             let mut plan = review.plan(&[], true, false);
-            let start = timeline::ms_to_samples(33_700);
+            let start = timeline::ms_to_samples(33_640);
             plan.capture(Source::System, start, &vec![1.; 160_000]);
             plan.capture(Source::Mic, start, &vec![0.2; 64_000]);
             plan.capture(
@@ -534,7 +642,7 @@ mod tests {
             );
             let changes = plan.finish(|base, samples, cloud| {
                 assert!(!cloud);
-                assert_eq!(base, 33_700);
+                assert_eq!(base, 33_640);
                 assert_eq!(samples[0], 0.2);
                 assert_eq!(samples[64_000], 0.3);
                 assert_eq!(samples.len(), 160_000);
