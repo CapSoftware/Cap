@@ -11407,6 +11407,7 @@ mod project_uniforms_tests {
             glide_direction: Default::default(),
             glide_speed: 0.5,
             instant_animation: false,
+            transition_speed: 1.0,
             edge_snap_ratio: 0.25,
         };
         let full = XY::new(936, 702);

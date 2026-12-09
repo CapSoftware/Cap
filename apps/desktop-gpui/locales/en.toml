@@ -2394,6 +2394,7 @@ auto = "Auto"
 auto_help = "Automatic zoom follows your cursor around the screen."
 auto_locked = "Auto mode needs cursor capture. Enable \"Custom cursor capture (Studio)\" in Settings → General."
 how_it_works = "How does it work?"
+instant_cut = "Instant"
 manual = "Manual"
 manual_help = "Manual zoom stays on a fixed spot you pick below."
 mixed = "Mixed"
@@ -2401,6 +2402,7 @@ mode = "Zoom Mode"
 positions_mixed = "Segments zoom into different spots. Drag to move them all to the same one."
 start_early = "Start zooms early"
 title = { text = "Zoom {number}", context = "{number} is the segment's position on the track, starting at 1." }
+transition_speed = "Transition speed"
 
 [editor.side_panel]
 style = { text = "Style", context = "Tab of the editor's side panel that holds the look settings: background, camera, audio, cursor, captions." }

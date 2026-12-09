@@ -1077,13 +1077,14 @@ struct PrecomputeState {
     /// Last center target while a segment was active. Held during zoom-out so
     /// the outgoing framing stays anchored instead of re-aiming mid-flight.
     held_center_target: XY<f32>,
+    held_speed: f32,
 }
 
 struct StepTargets {
     amount: f32,
     center: XY<f32>,
     activity: f32,
-    segment_active: bool,
+    segment_speed: Option<f32>,
     snap: bool,
 }
 
@@ -1362,6 +1363,7 @@ impl ZoomTransformTimeline {
             center_sim,
             aux_sim,
             held_center_target: initial.center,
+            held_speed: initial.segment_speed.unwrap_or(1.0),
         });
         timeline
     }
@@ -1583,8 +1585,9 @@ impl ZoomTransformTimeline {
             return;
         };
 
-        if targets.segment_active {
+        if let Some(speed) = targets.segment_speed {
             state.held_center_target = targets.center;
+            state.held_speed = speed;
         }
 
         state.center_sim.set_target_position(targets.center);
@@ -1615,8 +1618,9 @@ impl ZoomTransformTimeline {
                 state.center_sim.set_position(targets.center);
                 state.center_sim.set_velocity(XY::new(0.0, 0.0));
             }
-            state.center_sim.run(STEP_MS as f32);
-            state.aux_sim.run(STEP_MS as f32);
+            let spring_step_ms = STEP_MS as f32 * state.held_speed;
+            state.center_sim.run(spring_step_ms);
+            state.aux_sim.run(spring_step_ms);
         }
 
         // Geometric safety: a sprung amount below 1 would show out-of-bounds
@@ -1711,7 +1715,7 @@ impl ZoomTransformTimeline {
                     amount: amount as f32,
                     center: XY::new(center.0 as f32, center.1 as f32),
                     activity: 1.0,
-                    segment_active: true,
+                    segment_speed: Some(segment.transition_speed()),
                     snap,
                 }
             }
@@ -1721,7 +1725,7 @@ impl ZoomTransformTimeline {
                 // outgoing shot stays anchored (irrelevant once amount = 1).
                 center: held_center,
                 activity: 0.0,
-                segment_active: false,
+                segment_speed: None,
                 snap,
             },
         }
@@ -1749,6 +1753,7 @@ mod tests {
             glide_direction: GlideDirection::default(),
             glide_speed: 0.5,
             instant_animation: false,
+            transition_speed: 1.0,
             edge_snap_ratio: 0.25,
         }
     }
@@ -1948,6 +1953,30 @@ mod tests {
         let saved = precomputed(&segments, ScreenMovementSpring::default(), 6.0);
         let (t90, _) = rise(&saved, 0.5, 2.0, 0.9);
         assert!((0.37..=0.40).contains(&t90), "saved project t90 {t90}");
+    }
+
+    #[test]
+    fn transition_speed_scales_both_edges_without_retiming_the_next_zoom() {
+        let make = |speed| {
+            let mut first = manual_segment(1.0, 4.0, 2.0, 0.2, 0.6);
+            first.transition_speed = speed;
+            let second = auto_segment(7.0, 9.0, 2.0);
+            precomputed(&[first, second], ScreenMovementSpring::NEW_PROJECT, 10.0)
+        };
+        let slow = make(0.5);
+        let normal = make(1.0);
+        let fast = make(2.0);
+        for timeline in [&slow, &normal, &fast] {
+            assert_eq!(amount_at(timeline, 1.0), 1.0);
+            assert_eq!(amount_at(timeline, 4.0), 2.0);
+            assert_eq!(amount_at(timeline, 7.0), 1.0);
+            assert_eq!(amount_at(timeline, 7.16), amount_at(&normal, 7.16));
+        }
+        for edge in [1.0, 4.0] {
+            let reference = amount_at(&normal, edge + 0.16);
+            assert!((amount_at(&slow, edge + 0.32) - reference).abs() < 1e-5);
+            assert!((amount_at(&fast, edge + 0.08) - reference).abs() < 1e-5);
+        }
     }
 
     #[test]
@@ -2291,8 +2320,9 @@ mod tests {
     #[test]
     fn zoom_inputs_invalidate_when_framing_or_timing_changes() {
         let project = project_for_zoom_reuse();
-        let changes: [fn(&mut ProjectConfiguration); 10] = [
+        let changes: [fn(&mut ProjectConfiguration); 11] = [
             |project| project.timeline.as_mut().unwrap().zoom_segments[0].amount = 3.0,
+            |project| project.timeline.as_mut().unwrap().zoom_segments[0].transition_speed = 1.5,
             |project| project.screen_movement_spring.stiffness += 1.0,
             |project| project.screen_motion_version = cap_project::SCREEN_MOTION_VERSION,
             |project| {

@@ -2738,6 +2738,7 @@ pub enum PanelSlider {
     /// The multi-zoom panel's single Amount slider, which writes every selected
     /// segment at once.
     ZoomAmountAll,
+    ZoomSpeed,
 
     TextLayoutTransition,
     TextFontSize,
@@ -3514,6 +3515,60 @@ segment_editor!(edit_camera3d_segment, camera3d_segments, Camera3DSegment);
 // Slider dispatch
 // ---------------------------------------------------------------------------
 
+const ZOOM_SPEED_STEP: f32 = 0.05;
+const INSTANT_ZOOM: f32 = ZoomSegment::MAX_TRANSITION_SPEED + ZOOM_SPEED_STEP;
+
+fn zoom_speed_value(segment: &ZoomSegment) -> f32 {
+    if segment.instant_animation {
+        INSTANT_ZOOM
+    } else {
+        segment.transition_speed()
+    }
+}
+
+fn selected_zoom_speed(segments: &[ZoomSegment], indices: &[usize]) -> (f32, bool) {
+    let mut speeds = indices
+        .iter()
+        .filter_map(|&index| segments.get(index))
+        .map(zoom_speed_value);
+    let Some(first) = speeds.next() else {
+        return (1., false);
+    };
+    let mut total = f64::from(first);
+    let mut count = 1;
+    let mut mixed = false;
+    for speed in speeds {
+        mixed |= speed != first;
+        total += f64::from(speed);
+        count += 1;
+    }
+    ((total / f64::from(count)) as f32, mixed)
+}
+
+pub(crate) fn format_zoom_speed(value: f32) -> String {
+    if value >= INSTANT_ZOOM {
+        return tr::editor::panel::zoom::instant_cut().to_owned();
+    }
+    let speed = crate::i18n::decimal((value * 100.).round() / 100.);
+    format!("{speed}×")
+}
+
+fn set_zoom_speed(segments: &mut [ZoomSegment], indices: &[usize], value: f32) -> bool {
+    let mut changed = false;
+    for &index in indices {
+        if let Some(segment) = segments.get_mut(index)
+            && zoom_speed_value(segment) != value
+        {
+            segment.instant_animation = value >= INSTANT_ZOOM;
+            if !segment.instant_animation {
+                segment.transition_speed = value;
+            }
+            changed = true;
+        }
+    }
+    changed
+}
+
 impl EditorWindow {
     fn timeline(&self) -> Option<&TimelineConfiguration> {
         self.project.timeline.as_ref()
@@ -3526,6 +3581,11 @@ impl EditorWindow {
             PanelSlider::StyleCameraOnlyPadding => (0., 40., 1.),
             // `minValue={1} maxValue={4.5} step={0.001}` (`:5601-5603`).
             PanelSlider::ZoomAmount | PanelSlider::ZoomAmountAll => (1., 4.5, 0.001),
+            PanelSlider::ZoomSpeed => (
+                ZoomSegment::MIN_TRANSITION_SPEED,
+                INSTANT_ZOOM,
+                ZOOM_SPEED_STEP,
+            ),
             PanelSlider::TextLayoutTransition => (0.1, 1.5, 0.05),
             PanelSlider::TextFontSize => (TEXT_FONT_SIZE_MIN, TEXT_FONT_SIZE_MAX, 1.),
             PanelSlider::TextLineHeight => (0.8, 2., 0.05),
@@ -3589,6 +3649,9 @@ impl EditorWindow {
                 .zoom_segments
                 .get(index)
                 .map_or(1., |segment| segment.amount as f32),
+            PanelSlider::ZoomSpeed => self.sidebar_selection().map_or(1., |selection| {
+                selected_zoom_speed(&timeline.zoom_segments, &selection.indices).0
+            }),
             // `sharedAmount() ?? averageAmount()` (`:5919`).
             PanelSlider::ZoomAmountAll => {
                 let indices = self.zoom_selection_indices();
@@ -3742,6 +3805,14 @@ impl EditorWindow {
                     segment.amount = f64::from(value);
                     true
                 })
+            }
+            PanelSlider::ZoomSpeed => {
+                let indices = self.zoom_selection_indices();
+                self.edit_project_without_timeline("zoom-speed", window, cx, move |project| {
+                    project.timeline.as_mut().is_some_and(|timeline| {
+                        set_zoom_speed(&mut timeline.zoom_segments, &indices, value)
+                    })
+                });
             }
             // `setAllAmounts` (`:5929-5933`): one batch across the selection.
             PanelSlider::ZoomAmountAll => {
@@ -4513,6 +4584,12 @@ impl EditorWindow {
                 "x",
                 cx,
             ))
+            .child(self.slider_field(
+                tr::editor::panel::zoom::transition_speed(),
+                SliderKey::Panel(PanelSlider::ZoomSpeed, index),
+                "zoom-speed",
+                cx,
+            ))
             .child(
                 ui::Field::section(&theme, tr::editor::panel::zoom::mode()).child(
                     div()
@@ -4571,6 +4648,7 @@ impl EditorWindow {
         let mixed_amount = amounts
             .first()
             .is_some_and(|first| amounts.iter().any(|value| value != first));
+        let (_, mixed_speed) = selected_zoom_speed(&timeline.zoom_segments, indices);
         let modes: Vec<bool> = segments
             .iter()
             .map(|segment| matches!(segment.mode, ZoomMode::Manual { .. }))
@@ -4632,6 +4710,18 @@ impl EditorWindow {
                             cx,
                         );
                         if mixed_amount {
+                            field = field.value(mixed_badge(tr::editor::panel::zoom::mixed()));
+                        }
+                        field
+                    })
+                    .child({
+                        let mut field = self.slider_field(
+                            tr::editor::panel::zoom::transition_speed(),
+                            SliderKey::Panel(PanelSlider::ZoomSpeed, 0),
+                            "zoom-speed",
+                            cx,
+                        );
+                        if mixed_speed {
                             field = field.value(mixed_badge(tr::editor::panel::zoom::mixed()));
                         }
                         field
@@ -8660,6 +8750,64 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn zoom_speed_edits_only_the_selection_and_undo_as_one_drag() {
+        use crate::editor_edits::{ProjectHistory, click_selection};
+
+        let mut project: cap_project::ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [],
+                "zoomSegments": [
+                    {"start": 1., "end": 2., "amount": 2., "mode": "auto", "transitionSpeed": 0.5},
+                    {"start": 3., "end": 4., "amount": 3., "mode": "auto", "instantAnimation": true},
+                    {"start": 5., "end": 7., "amount": 1.5, "mode": {"manual": {"x": 0.2, "y": 0.8}}, "transitionSpeed": 1.5}
+                ]
+            }
+        })).unwrap();
+        let original = project.timeline.as_ref().unwrap().zoom_segments.clone();
+        let first = Selection::single(TrackKind::Zoom, 2);
+        let selected = click_selection(Some(&first), TrackKind::Zoom, 0, false, true).unwrap();
+        let indices = &selected.indices;
+        assert_eq!(selected_zoom_speed(&original, indices), (1., true));
+        assert_eq!(selected_zoom_speed(&original, &[1]), (INSTANT_ZOOM, false));
+
+        let mut history = ProjectHistory::new(project.clone());
+        history.pause();
+        for speed in [1., INSTANT_ZOOM, 0.75] {
+            let segments = &mut project.timeline.as_mut().unwrap().zoom_segments;
+            assert!(set_zoom_speed(segments, indices, speed));
+            assert_eq!(selected_zoom_speed(segments, indices), (speed, false));
+            assert!(!set_zoom_speed(segments, indices, speed));
+            history.record(&project);
+        }
+        history.resume(&project);
+        let mut expected = original.clone();
+        expected[0].transition_speed = 0.75;
+        expected[2].transition_speed = 0.75;
+        assert_eq!(project.timeline.as_ref().unwrap().zoom_segments, expected);
+        assert_eq!(
+            history
+                .undo()
+                .unwrap()
+                .timeline
+                .as_ref()
+                .unwrap()
+                .zoom_segments,
+            original
+        );
+        assert!(!history.can_undo());
+        assert_eq!(
+            history
+                .redo()
+                .unwrap()
+                .timeline
+                .as_ref()
+                .unwrap()
+                .zoom_segments,
+            expected
+        );
+    }
 
     #[test]
     fn keyboard_start_field_preserves_keypress_times() {

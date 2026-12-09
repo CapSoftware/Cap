@@ -1649,7 +1649,9 @@ impl EditorWindow {
             return;
         };
         let value = ui::snap_to_step(ui::value_from_fraction(fraction, min, max), min, max, step);
-        if (value - self.slider_value(slider)).abs() < f32::EPSILON {
+        if !matches!(slider, SliderKey::Panel(PanelSlider::ZoomSpeed, _))
+            && (value - self.slider_value(slider)).abs() < f32::EPSILON
+        {
             return;
         }
         self.apply_slider(slider, value, window, cx);
@@ -4254,6 +4256,7 @@ pub(crate) fn format_slider_value(value: f32, unit: &str) -> String {
         "pct" => format!("{}%", tenths(value * 100.)),
         // The ripple duration's `${v.toFixed(2)}s`.
         "secs" => format!("{value:.2}s"),
+        "zoom-speed" => crate::editor_panels::format_zoom_speed(value),
         "log2hz" => crate::editor_voice_eq::format_hz(value.exp2()),
         "sdb" => crate::editor_voice_eq::format_gain(value),
         "q" => crate::i18n::decimal(format!("{value:.2}")),

@@ -1470,11 +1470,36 @@ pub struct ZoomSegment {
     pub glide_speed: f64,
     #[serde(default)]
     pub instant_animation: bool,
+    #[serde(
+        default = "ZoomSegment::default_transition_speed",
+        skip_serializing_if = "ZoomSegment::is_default_transition_speed"
+    )]
+    pub transition_speed: f32,
     #[serde(default = "ZoomSegment::default_edge_snap_ratio")]
     pub edge_snap_ratio: f64,
 }
 
 impl ZoomSegment {
+    pub const MIN_TRANSITION_SPEED: f32 = 0.25;
+    pub const MAX_TRANSITION_SPEED: f32 = 3.0;
+
+    fn default_transition_speed() -> f32 {
+        1.0
+    }
+
+    fn is_default_transition_speed(speed: &f32) -> bool {
+        *speed == Self::default_transition_speed()
+    }
+
+    pub fn transition_speed(&self) -> f32 {
+        if self.transition_speed.is_finite() && self.transition_speed > 0.0 {
+            self.transition_speed
+                .clamp(Self::MIN_TRANSITION_SPEED, Self::MAX_TRANSITION_SPEED)
+        } else {
+            Self::default_transition_speed()
+        }
+    }
+
     fn default_glide_speed() -> f64 {
         0.5
     }
@@ -6622,6 +6647,39 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(segment.background_color.as_deref(), Some("#102030"));
+    }
+
+    #[test]
+    fn zoom_transition_speed_is_optional_and_bounded() {
+        let mut segment: ZoomSegment = serde_json::from_value(serde_json::json!({
+            "start": 0.0, "end": 1.0, "amount": 2.0, "mode": "auto"
+        }))
+        .unwrap();
+        assert_eq!(segment.transition_speed(), 1.0);
+        let saved = serde_json::to_value(&segment).unwrap();
+        assert!(saved.get("transitionSpeed").is_none());
+        segment.transition_speed = 0.75;
+        let saved = serde_json::to_value(&segment).unwrap();
+        assert_eq!(saved["transitionSpeed"], 0.75);
+        assert_eq!(
+            serde_json::from_value::<ZoomSegment>(saved).unwrap(),
+            segment
+        );
+
+        for speed in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            segment.transition_speed = speed;
+            assert_eq!(segment.transition_speed(), 1.0);
+        }
+        segment.transition_speed = 0.01;
+        assert_eq!(
+            segment.transition_speed(),
+            ZoomSegment::MIN_TRANSITION_SPEED
+        );
+        segment.transition_speed = 12.0;
+        assert_eq!(
+            segment.transition_speed(),
+            ZoomSegment::MAX_TRANSITION_SPEED
+        );
     }
 
     #[test]
