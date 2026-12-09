@@ -21,7 +21,7 @@
     },
     "apps/chrome-extension": {
       "name": "@cap/chrome-extension",
-      "version": "1.0.4",
+      "version": "1.0.5",
       "dependencies": {
         "@cap/recorder-core": "workspace:*",
         "@cap/web-domain": "workspace:*",
