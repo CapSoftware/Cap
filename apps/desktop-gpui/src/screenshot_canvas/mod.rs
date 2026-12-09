@@ -298,7 +298,7 @@ pub struct CanvasUi {
     pub(crate) reload_task: Option<gpui::Task<()>>,
     pub(crate) renderer_generation: u64,
     pub(crate) expand_checked: Option<u64>,
-    pub(crate) edit_states: Vec<(u64, CanvasEdit)>,
+    pub(crate) history: apply::CanvasHistory,
     /// The project and canvas edit as opened, for "any changes?".
     pub(crate) opened: Option<(u64, CanvasEdit)>,
     pub(crate) pending_preset: Option<background::BackgroundPreset>,
@@ -352,7 +352,7 @@ impl CanvasUi {
             reload_task: None,
             renderer_generation: 0,
             expand_checked: None,
-            edit_states: Vec::new(),
+            history: apply::CanvasHistory::default(),
             opened: None,
             pending_preset: None,
             output: output::OutputState::default(),
@@ -461,7 +461,7 @@ pub(crate) fn dropdown(
 impl ScreenshotEditorWindow {
     pub(crate) fn canvas_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.canvas.info = canvas_info(&self.bundle);
-        self.canvas.edit_states.clear();
+        self.canvas.history.clear();
         self.remember_canvas_state();
         self.canvas.opened = self
             .canvas

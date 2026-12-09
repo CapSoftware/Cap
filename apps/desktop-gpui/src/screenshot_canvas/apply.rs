@@ -155,13 +155,98 @@ pub fn frame_layout(
     ((frame_w as f32, frame_h as f32), transform)
 }
 
+const HISTORY_LIMIT: usize = 100;
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CanvasHistory {
+    entries: Vec<CanvasEdit>,
+    cursor: usize,
+    last_step: usize,
+}
+
+impl CanvasHistory {
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.cursor = 0;
+        self.last_step = 0;
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub(crate) fn reset(&mut self, history_step: usize, edit: CanvasEdit) {
+        self.entries.clear();
+        self.entries.push(edit);
+        self.cursor = 0;
+        self.last_step = history_step;
+    }
+
+    pub(crate) fn sync_non_canvas(&mut self, history_step: usize) {
+        let added = history_step.saturating_sub(self.last_step);
+        if added == 0 || self.entries.is_empty() {
+            self.last_step = history_step;
+            return;
+        }
+        let current = self.entries[self.cursor].clone();
+        self.entries.truncate(self.cursor + 1);
+        for _ in 0..added {
+            if self.entries.len() >= HISTORY_LIMIT {
+                let excess = self.entries.len() - HISTORY_LIMIT + 1;
+                self.entries.drain(0..excess);
+            }
+            self.entries.push(current.clone());
+        }
+        self.cursor = self.entries.len() - 1;
+        self.last_step = history_step;
+    }
+
+    pub(crate) fn record_edit(&mut self, history_step: usize, edit: CanvasEdit) {
+        if self.entries.is_empty() {
+            self.reset(history_step, edit);
+            return;
+        }
+        if history_step <= self.last_step {
+            self.entries[self.cursor] = edit;
+            return;
+        }
+        let non_canvas = history_step - self.last_step - 1;
+        if non_canvas > 0 {
+            self.sync_non_canvas(self.last_step + non_canvas);
+        }
+        self.entries.truncate(self.cursor + 1);
+        if self.entries.len() >= HISTORY_LIMIT {
+            let excess = self.entries.len() - HISTORY_LIMIT + 1;
+            self.entries.drain(0..excess);
+        }
+        self.entries.push(edit);
+        self.cursor = self.entries.len() - 1;
+        self.last_step = history_step;
+    }
+
+    pub(crate) fn step_undo(&mut self) -> Option<&CanvasEdit> {
+        if self.cursor == 0 {
+            return None;
+        }
+        self.cursor -= 1;
+        self.entries.get(self.cursor)
+    }
+
+    pub(crate) fn step_redo(&mut self) -> Option<&CanvasEdit> {
+        if self.cursor + 1 >= self.entries.len() {
+            return None;
+        }
+        self.cursor += 1;
+        self.entries.get(self.cursor)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reload {
     /// `flatten`: this reload puts a flattened image in, so it takes the
     /// annotations with it.
     Edit {
         clear_project_crop: bool,
-        before: u64,
         flatten: bool,
     },
     Restore,
@@ -185,13 +270,11 @@ impl ScreenshotEditorWindow {
         if next == info.edit && !clear_project_crop {
             return;
         }
-        let before = state_key(&self.project);
         self.reload_canvas(
             next,
             info.inset,
             Reload::Edit {
                 clear_project_crop,
-                before,
                 flatten: false,
             },
             window,
@@ -311,13 +394,11 @@ impl ScreenshotEditorWindow {
                             ..CanvasEdit::default()
                         };
                         let clear_project_crop = this.project.background.crop.is_some();
-                        let before = state_key(&this.project);
                         this.reload_canvas(
                             next,
                             0,
                             Reload::Edit {
                                 clear_project_crop,
-                                before,
                                 flatten: true,
                             },
                             window,
@@ -348,13 +429,11 @@ impl ScreenshotEditorWindow {
         let clear_project_crop = self.project.background.crop.is_some();
         let mut next = info.edit.clone();
         self.fold_legacy_crop(&mut next, &info);
-        let before = state_key(&self.project);
         self.reload_canvas(
             next,
             inset,
             Reload::Edit {
                 clear_project_crop,
-                before,
                 flatten: false,
             },
             window,
@@ -381,19 +460,22 @@ impl ScreenshotEditorWindow {
         }
     }
 
-    pub(crate) fn canvas_history_applied(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn canvas_history_applied(
+        &mut self,
+        redo: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(info) = self.canvas.info.clone() else {
             return;
         };
-        let key = state_key(&self.project);
-        let Some(edit) = self
-            .canvas
-            .edit_states
-            .iter()
-            .rev()
-            .find(|(state, _)| *state == key)
-            .map(|(_, edit)| edit.clone())
-        else {
+        self.canvas.history.sync_non_canvas(self.history.step());
+        let Some(edit) = if redo {
+            self.canvas.history.step_redo()
+        } else {
+            self.canvas.history.step_undo()
+        }
+        .cloned() else {
             return;
         };
         let inset = self.project.background.inset.min(super::background::MAX_INSET);
@@ -408,8 +490,9 @@ impl ScreenshotEditorWindow {
 
     pub(crate) fn remember_canvas_state(&mut self) {
         if let Some(info) = &self.canvas.info {
-            let key = state_key(&self.project);
-            self.canvas.edit_states.push((key, info.edit.clone()));
+            self.canvas
+                .history
+                .record_edit(self.history.step(), info.edit.clone());
         }
     }
 
@@ -488,11 +571,11 @@ impl ScreenshotEditorWindow {
         let image_size = (source.width, source.height);
         if let Reload::Edit {
             clear_project_crop,
-            before,
             flatten,
         } = mode
         {
-            self.canvas.edit_states.push((before, old.edit.clone()));
+            self.end_slider(cx);
+            self.finish_annotation_history_edit(window, cx);
             drop_display_position(&mut self.project, self.frame_size);
             let old_frame_to_original = self
                 .image_size
@@ -515,6 +598,13 @@ impl ScreenshotEditorWindow {
             // capture sits.
             self.previous_transform = Some((frame, transform));
             self.frame_size = frame;
+            if self.canvas.history.is_empty() {
+                self.canvas
+                    .history
+                    .reset(self.history.step(), old.edit.clone());
+            } else {
+                self.canvas.history.sync_non_canvas(self.history.step());
+            }
             self.history.record(&self.project);
             self.canvas.info = Some(new);
             self.remember_canvas_state();
@@ -613,5 +703,470 @@ mod tests {
         let map = frame_to_source(&transform, (600., 300.));
         assert_eq!(map.apply((20., 10.)), (0., 0.));
         assert_eq!(map.apply((320., 160.)), (600., 300.));
+    }
+
+    #[test]
+    fn canvas_history_tracks_edits_with_identical_project_configs_and_branches() {
+        let mut project_history =
+            crate::editor_edits::ProjectHistory::new(ProjectConfiguration::default());
+        let mut canvas_history = CanvasHistory::default();
+        let base = CanvasEdit::default();
+        let turn_90 = CanvasEdit {
+            quarter_turns: 1,
+            ..CanvasEdit::default()
+        };
+        let turn_180 = CanvasEdit {
+            quarter_turns: 2,
+            ..CanvasEdit::default()
+        };
+        let cropped = CanvasEdit {
+            crop: Some(super::super::model::IRect::new(10, 10, 80, 40)),
+            ..CanvasEdit::default()
+        };
+
+        canvas_history.record_edit(project_history.step(), base.clone());
+
+        project_history.record(&ProjectConfiguration::default());
+        canvas_history.record_edit(project_history.step(), turn_90.clone());
+
+        project_history.record(&ProjectConfiguration::default());
+        canvas_history.record_edit(project_history.step(), turn_180.clone());
+
+        assert!(project_history.undo().is_some());
+        canvas_history.sync_non_canvas(project_history.step());
+        assert_eq!(canvas_history.step_undo(), Some(&turn_90));
+
+        assert!(project_history.undo().is_some());
+        canvas_history.sync_non_canvas(project_history.step());
+        assert_eq!(canvas_history.step_undo(), Some(&base));
+
+        assert!(project_history.redo().is_some());
+        canvas_history.sync_non_canvas(project_history.step());
+        assert_eq!(canvas_history.step_redo(), Some(&turn_90));
+
+        let mut padded = ProjectConfiguration::default();
+        padded.background.padding = 24.;
+        project_history.record(&padded);
+
+        assert!(project_history.undo().is_some());
+        canvas_history.sync_non_canvas(project_history.step());
+        assert_eq!(canvas_history.step_undo(), Some(&turn_90));
+        assert!(project_history.redo().is_some());
+        canvas_history.sync_non_canvas(project_history.step());
+        assert_eq!(canvas_history.step_redo(), Some(&turn_90));
+        assert!(!project_history.can_redo());
+
+        assert!(project_history.undo().is_some());
+        canvas_history.sync_non_canvas(project_history.step());
+        assert_eq!(canvas_history.step_undo(), Some(&turn_90));
+
+        project_history.record(&ProjectConfiguration::default());
+        canvas_history.record_edit(project_history.step(), cropped.clone());
+        assert!(project_history.undo().is_some());
+        canvas_history.sync_non_canvas(project_history.step());
+        assert_eq!(canvas_history.step_undo(), Some(&turn_90));
+        assert!(project_history.redo().is_some());
+        canvas_history.sync_non_canvas(project_history.step());
+        assert_eq!(canvas_history.step_redo(), Some(&cropped));
+    }
+
+    mod undo_without_annotations {
+        use std::path::Path;
+
+        use gpui::AppContext as _;
+
+        use super::*;
+
+        struct Shell(gpui::Entity<ScreenshotEditorWindow>);
+
+        impl gpui::Render for Shell {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+                use gpui::{ParentElement as _, Styled as _};
+                gpui::div().size_full().child(self.0.clone())
+            }
+        }
+
+        fn write_bundle(bundle: &Path, size: (u32, u32)) {
+            std::fs::create_dir_all(bundle).unwrap();
+            image::RgbaImage::from_pixel(size.0, size.1, image::Rgba([20, 40, 60, 255]))
+                .save(bundle.join("original.png"))
+                .unwrap();
+            cap_project::RecordingMeta {
+                platform: Some(cap_project::Platform::default()),
+                project_path: bundle.to_path_buf(),
+                pretty_name: "Shot".into(),
+                sharing: None,
+                inner: cap_project::RecordingMetaInner::Studio(Box::new(
+                    cap_project::StudioRecordingMeta::SingleSegment {
+                        segment: cap_project::SingleSegment {
+                            display: cap_project::VideoMeta {
+                                path: "original.png".into(),
+                                fps: 0,
+                                start_time: Some(0.0),
+                                device_id: None,
+                            },
+                            camera: None,
+                            audio: None,
+                            cursor: None,
+                        },
+                    },
+                )),
+                upload: None,
+            }
+            .save_for_project()
+            .unwrap();
+        }
+
+        #[gpui::test]
+        fn undo_and_redo_restore_canvas_geometry_when_project_config_is_unchanged(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let project = tempfile::tempdir().unwrap();
+            let bundle = project.path().join("Shot.cap");
+            write_bundle(&bundle, (200, 100));
+            crate::screenshot_editor::load_source(&bundle).unwrap();
+            let initial_info = crate::screenshot_canvas::canvas_info(&bundle).unwrap();
+
+            let path = bundle.clone();
+            let (shell, cx) = cx.add_window_view(move |window, cx| {
+                Shell(cx.new(|cx| ScreenshotEditorWindow::new(path.clone(), window, cx)))
+            });
+            let editor = shell.read_with(cx, |shell, _| shell.0.clone());
+
+            let initial_key = editor.update_in(cx, |editor, window, cx| {
+                editor.canvas.info = Some(initial_info);
+                editor.remember_canvas_state();
+                let key = state_key(&editor.project);
+                let rotated = CanvasEdit {
+                    quarter_turns: 1,
+                    ..CanvasEdit::default()
+                };
+                editor.apply_canvas_edit(rotated, false, window, cx);
+                key
+            });
+            cx.run_until_parked();
+
+            editor.read_with(cx, |editor, _| {
+                assert_eq!(state_key(&editor.project), initial_key);
+                assert_eq!(editor.canvas.info.as_ref().unwrap().edit.quarter_turns, 1);
+            });
+            assert_eq!(CanvasEdit::load(&bundle).quarter_turns, 1);
+
+            editor.update_in(cx, |editor, window, cx| {
+                editor.undo(window, cx);
+            });
+            cx.run_until_parked();
+
+            editor.read_with(cx, |editor, _| {
+                assert_eq!(editor.canvas.info.as_ref().unwrap().edit.quarter_turns, 0);
+            });
+            assert_eq!(CanvasEdit::load(&bundle).quarter_turns, 0);
+
+            editor.update_in(cx, |editor, window, cx| {
+                editor.redo(window, cx);
+            });
+            cx.run_until_parked();
+
+            editor.read_with(cx, |editor, _| {
+                assert_eq!(editor.canvas.info.as_ref().unwrap().edit.quarter_turns, 1);
+            });
+            assert_eq!(CanvasEdit::load(&bundle).quarter_turns, 1);
+        }
+
+        #[gpui::test]
+        fn interleaved_annotations_and_canvas_edits_undo_and_redo_together(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let project = tempfile::tempdir().unwrap();
+            let bundle = project.path().join("Shot.cap");
+            write_bundle(&bundle, (200, 100));
+            crate::screenshot_editor::load_source(&bundle).unwrap();
+            let initial_info = crate::screenshot_canvas::canvas_info(&bundle).unwrap();
+
+            let path = bundle.clone();
+            let (shell, cx) = cx.add_window_view(move |window, cx| {
+                Shell(cx.new(|cx| ScreenshotEditorWindow::new(path.clone(), window, cx)))
+            });
+            let editor = shell.read_with(cx, |shell, _| shell.0.clone());
+
+            editor.update_in(cx, |editor, window, cx| {
+                editor.canvas.info = Some(initial_info);
+                editor.remember_canvas_state();
+                editor.project.annotations.push(annotation(
+                    AnnotationType::Rectangle,
+                    10.,
+                    10.,
+                    30.,
+                    20.,
+                ));
+                editor.history.record(&editor.project);
+                let cropped = CanvasEdit {
+                    crop: Some(crate::screenshot_canvas::model::IRect::new(10, 10, 120, 60)),
+                    ..CanvasEdit::default()
+                };
+                editor.apply_canvas_edit(cropped, false, window, cx);
+            });
+            cx.run_until_parked();
+
+            editor.update_in(cx, |editor, _window, _cx| {
+                assert!(editor.canvas.info.as_ref().unwrap().edit.crop.is_some());
+                assert_eq!(editor.project.annotations.len(), 1);
+                let mut second = annotation(AnnotationType::Arrow, 20., 20., 40., 0.);
+                second.id = "b".into();
+                editor.project.annotations.push(second);
+                editor.history.record(&editor.project);
+            });
+
+            editor.update_in(cx, |editor, window, cx| editor.undo(window, cx));
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| {
+                assert_eq!(editor.project.annotations.len(), 1);
+                assert!(editor.canvas.info.as_ref().unwrap().edit.crop.is_some());
+            });
+
+            editor.update_in(cx, |editor, window, cx| editor.undo(window, cx));
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| {
+                assert_eq!(editor.project.annotations.len(), 1);
+                assert!(editor.canvas.info.as_ref().unwrap().edit.crop.is_none());
+            });
+
+            editor.update_in(cx, |editor, window, cx| editor.undo(window, cx));
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| {
+                assert!(editor.project.annotations.is_empty());
+                assert!(editor.canvas.info.as_ref().unwrap().edit.crop.is_none());
+            });
+
+            editor.update_in(cx, |editor, window, cx| editor.redo(window, cx));
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| {
+                assert_eq!(editor.project.annotations.len(), 1);
+                assert!(editor.canvas.info.as_ref().unwrap().edit.crop.is_none());
+            });
+
+            editor.update_in(cx, |editor, window, cx| editor.redo(window, cx));
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| {
+                assert_eq!(editor.project.annotations.len(), 1);
+                assert!(editor.canvas.info.as_ref().unwrap().edit.crop.is_some());
+            });
+
+            editor.update_in(cx, |editor, window, cx| editor.redo(window, cx));
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| {
+                assert_eq!(editor.project.annotations.len(), 2);
+                assert!(editor.canvas.info.as_ref().unwrap().edit.crop.is_some());
+            });
+        }
+
+        #[gpui::test]
+        fn crop_rotate_flip_branch_and_reload_guard_and_reopen_stay_in_sync(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let project = tempfile::tempdir().unwrap();
+            let bundle = project.path().join("Shot.cap");
+            write_bundle(&bundle, (200, 100));
+            crate::screenshot_editor::load_source(&bundle).unwrap();
+            let initial_info = crate::screenshot_canvas::canvas_info(&bundle).unwrap();
+
+            let path = bundle.clone();
+            let (shell, cx) = cx.add_window_view(move |window, cx| {
+                Shell(cx.new(|cx| ScreenshotEditorWindow::new(path.clone(), window, cx)))
+            });
+            let editor = shell.read_with(cx, |shell, _| shell.0.clone());
+
+            let crop_edit = CanvasEdit {
+                version: 1,
+                crop: Some(crate::screenshot_canvas::model::IRect::new(10, 10, 140, 80)),
+                ..CanvasEdit::default()
+            };
+            let rot_edit = CanvasEdit {
+                quarter_turns: 1,
+                ..crop_edit.clone()
+            };
+            let flip_edit = CanvasEdit {
+                flip_horizontal: true,
+                ..rot_edit.clone()
+            };
+
+            editor.update_in(cx, |editor, window, cx| {
+                editor.canvas.info = Some(initial_info);
+                editor.remember_canvas_state();
+                editor.apply_canvas_edit(crop_edit.clone(), false, window, cx);
+            });
+            cx.run_until_parked();
+            editor.update_in(cx, |editor, window, cx| {
+                editor.apply_canvas_edit(rot_edit.clone(), false, window, cx);
+            });
+            cx.run_until_parked();
+            editor.update_in(cx, |editor, window, cx| {
+                editor.apply_canvas_edit(flip_edit.clone(), false, window, cx);
+            });
+            cx.run_until_parked();
+
+            editor.update_in(cx, |editor, window, cx| {
+                editor.canvas.reloading = true;
+                editor.undo(window, cx);
+                editor.redo(window, cx);
+                editor.canvas.reloading = false;
+                assert_eq!(editor.canvas.info.as_ref().unwrap().edit, flip_edit);
+                editor.undo(window, cx);
+            });
+            cx.run_until_parked();
+            editor.update_in(cx, |editor, window, cx| {
+                assert_eq!(editor.canvas.info.as_ref().unwrap().edit, rot_edit);
+                editor.undo(window, cx);
+            });
+            cx.run_until_parked();
+
+            let branched_edit = CanvasEdit {
+                flip_vertical: true,
+                ..crop_edit.clone()
+            };
+            editor.update_in(cx, |editor, window, cx| {
+                assert_eq!(editor.canvas.info.as_ref().unwrap().edit, crop_edit);
+                editor.apply_canvas_edit(branched_edit.clone(), false, window, cx);
+            });
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| {
+                assert!(!editor.history.can_redo());
+                assert_eq!(editor.canvas.info.as_ref().unwrap().edit, branched_edit);
+            });
+
+            editor.update_in(cx, |editor, window, cx| editor.undo(window, cx));
+            cx.run_until_parked();
+            editor.update_in(cx, |editor, window, cx| {
+                assert_eq!(editor.canvas.info.as_ref().unwrap().edit, crop_edit);
+                editor.undo(window, cx);
+            });
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| {
+                assert_eq!(
+                    editor.canvas.info.as_ref().unwrap().edit,
+                    CanvasEdit::default()
+                );
+                assert!(!editor.history.can_undo());
+            });
+
+            editor.update_in(cx, |editor, window, cx| {
+                editor.apply_canvas_edit(rot_edit.clone(), false, window, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(CanvasEdit::load(&bundle), rot_edit);
+
+            let reopen_path = bundle.clone();
+            let reopened_info = crate::screenshot_canvas::canvas_info(&bundle).unwrap();
+            let (reopened_shell, cx) = cx.add_window_view(move |window, cx| {
+                Shell(cx.new(|cx| ScreenshotEditorWindow::new(reopen_path.clone(), window, cx)))
+            });
+            let reopened = reopened_shell.read_with(cx, |shell, _| shell.0.clone());
+            reopened.update_in(cx, |editor, _window, _cx| {
+                editor.canvas.info = Some(reopened_info);
+                editor.canvas.history.clear();
+                editor.remember_canvas_state();
+                assert!(!editor.history.can_undo());
+                assert_eq!(editor.canvas.info.as_ref().unwrap().edit, rot_edit);
+            });
+        }
+
+        #[test]
+        fn canvas_history_enforces_hundred_entry_cap_and_tracks_combine() {
+            let mut project_history =
+                crate::editor_edits::ProjectHistory::new(ProjectConfiguration::default());
+            let mut canvas_history = CanvasHistory::default();
+            canvas_history.record_edit(project_history.step(), CanvasEdit::default());
+
+            for i in 1..=105u32 {
+                if i % 3 == 0 {
+                    let combined = CanvasEdit {
+                        layers: vec![crate::screenshot_canvas::model::CanvasLayer {
+                            file: format!("combined-{i}.png"),
+                            x: 200,
+                            y: 0,
+                        }],
+                        ..CanvasEdit::default()
+                    };
+                    project_history.record(&ProjectConfiguration::default());
+                    canvas_history.record_edit(project_history.step(), combined);
+                } else {
+                    let mut cfg = ProjectConfiguration::default();
+                    cfg.background.padding = f64::from(i);
+                    project_history.record(&cfg);
+                }
+            }
+
+            let mut steps = 0usize;
+            while project_history.undo().is_some() {
+                canvas_history.sync_non_canvas(project_history.step());
+                assert!(canvas_history.step_undo().is_some());
+                steps += 1;
+            }
+            assert_eq!(steps, HISTORY_LIMIT - 1);
+            assert!(canvas_history.step_undo().is_none());
+
+            let mut redos = 0usize;
+            while project_history.redo().is_some() {
+                canvas_history.sync_non_canvas(project_history.step());
+                assert!(canvas_history.step_redo().is_some());
+                redos += 1;
+            }
+            assert_eq!(redos, HISTORY_LIMIT - 1);
+            assert!(canvas_history.step_redo().is_none());
+            assert_eq!(
+                canvas_history
+                    .entries
+                    .last()
+                    .and_then(|e| e.layers.first())
+                    .map(|layer| layer.file.as_str()),
+                Some("combined-105.png")
+            );
+        }
+
+        #[gpui::test]
+        fn canvas_reload_while_slider_paused_preserves_pre_edit_for_undo(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let project = tempfile::tempdir().unwrap();
+            let bundle = project.path().join("Shot.cap");
+            write_bundle(&bundle, (200, 100));
+            crate::screenshot_editor::load_source(&bundle).unwrap();
+            let initial_info = crate::screenshot_canvas::canvas_info(&bundle).unwrap();
+
+            let path = bundle.clone();
+            let (shell, cx) = cx.add_window_view(move |window, cx| {
+                Shell(cx.new(|cx| ScreenshotEditorWindow::new(path.clone(), window, cx)))
+            });
+            let editor = shell.read_with(cx, |shell, _| shell.0.clone());
+
+            let crop_edit = CanvasEdit {
+                version: 1,
+                crop: Some(crate::screenshot_canvas::model::IRect::new(10, 10, 140, 80)),
+                ..CanvasEdit::default()
+            };
+
+            editor.update_in(cx, |editor, window, cx| {
+                editor.canvas.info = Some(initial_info);
+                editor.remember_canvas_state();
+                editor.begin_slider(
+                    crate::screenshot_editor::StyleSlider::Padding,
+                    gpui::point(gpui::px(0.), gpui::px(0.)),
+                    window,
+                    cx,
+                );
+                editor.apply_canvas_edit(crop_edit.clone(), false, window, cx);
+            });
+            cx.run_until_parked();
+
+            editor.read_with(cx, |editor, _| {
+                assert_eq!(editor.canvas.info.as_ref().unwrap().edit, crop_edit);
+            });
+
+            editor.update_in(cx, |editor, window, cx| editor.undo(window, cx));
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| {
+                assert!(editor.canvas.info.as_ref().unwrap().edit.crop.is_none());
+            });
+        }
     }
 }
