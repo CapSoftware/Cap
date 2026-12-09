@@ -89,7 +89,6 @@ fn missing() -> String {
     MISSING.to_string()
 }
 
-/// Whether recognition failed only because Tesseract is missing.
 pub fn needs_tesseract(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| cause.to_string() == MISSING)
 }
