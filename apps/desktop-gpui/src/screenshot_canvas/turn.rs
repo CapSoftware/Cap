@@ -69,15 +69,17 @@ pub async fn change_capture(bundle: PathBuf, change: Change) -> Result<PathBuf, 
     // Editors wait until the image is written or the change is rolled back.
     let (_held, before, drawn_from) = tokio::task::spawn_blocking(move || {
         let held = hold(&prepared);
-        change_canvas(&prepared, change)
-            .map(|before| (held, before, super::output::project_digest(&prepared)))
+        change_canvas(&prepared, change).map(|(before, digest)| (held, before, digest))
     })
     .await
     .map_err(|error| error.to_string())??;
     let written = async {
         let image = crate::screenshot_output::render_bundle_unedited(bundle.clone()).await?;
         let target = bundle.clone();
+        let drawn_from = drawn_from.clone();
         tokio::task::spawn_blocking(move || {
+            loaded_canvas(&target)?;
+            check_project(&target, drawn_from.as_deref())?;
             super::output::write_edit_from(&image, &target, drawn_from.as_deref())
         })
         .await
@@ -88,7 +90,9 @@ pub async fn change_capture(bundle: PathBuf, change: Change) -> Result<PathBuf, 
         && let Some(before) = before
     {
         // The card still shows the image from before, so the editor must too.
-        let _ = tokio::task::spawn_blocking(move || before.put_back(&bundle)).await;
+        let _ =
+            tokio::task::spawn_blocking(move || before.put_back(&bundle, drawn_from.as_deref()))
+                .await;
     }
     written
 }
@@ -98,29 +102,96 @@ pub async fn change_capture(bundle: PathBuf, change: Change) -> Result<PathBuf, 
 struct Before {
     edit: CanvasEdit,
     project: Option<Vec<u8>>,
+    inverse: Option<super::stale_edit::CanvasSource>,
 }
 
 impl Before {
-    fn put_back(self, bundle: &Path) {
-        restore_canvas(bundle, &self.edit);
-        let project = bundle.join(PROJECT_FILE);
-        let _ = match self.project {
-            Some(bytes) => std::fs::write(&project, bytes),
-            None => std::fs::remove_file(&project),
+    fn put_back(self, bundle: &Path, written: Option<&str>) {
+        let original = self.project.as_deref().map(super::output::digest);
+        if original.as_deref() == written {
+            if !restore_canvas(bundle, &self.edit) {
+                block_incomplete_change(bundle, self.inverse);
+            }
+            return;
+        }
+        // An unreadable project may still contain the transformed mask coordinates.
+        let Ok(Some(current)) = read_project(bundle) else {
+            block_incomplete_change(bundle, self.inverse);
+            return;
         };
+        if Some(super::output::digest(&current).as_str()) != written {
+            if !restore_canvas(bundle, &self.edit) {
+                block_incomplete_change(bundle, None);
+            }
+            return;
+        }
+        if replace_project(bundle, self.project.as_deref(), written).is_err() {
+            block_incomplete_change(bundle, self.inverse);
+            return;
+        }
+        if !restore_canvas(bundle, &self.edit) {
+            let paired = replace_project(bundle, Some(&current), original.as_deref()).is_ok();
+            block_incomplete_change(bundle, self.inverse.filter(|_| paired));
+        }
     }
 }
 
-fn restore_canvas(bundle: &Path, edit: &CanvasEdit) {
-    if edit.save(bundle).is_ok() {
-        super::infos()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(bundle);
+fn replace_project(
+    bundle: &Path,
+    bytes: Option<&[u8]>,
+    expected: Option<&str>,
+) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    let path = bundle.join(PROJECT_FILE);
+    let Some(bytes) = bytes else {
+        check_project(bundle, expected).map_err(std::io::Error::other)?;
+        return std::fs::remove_file(path);
+    };
+    let mut staged = tempfile::NamedTempFile::new_in(bundle)?;
+    staged.write_all(bytes)?;
+    staged.as_file().sync_all()?;
+    check_project(bundle, expected).map_err(std::io::Error::other)?;
+    staged.persist(path)?;
+    Ok(())
+}
+
+fn block_incomplete_change(bundle: &Path, inverse: Option<super::stale_edit::CanvasSource>) {
+    super::stale_edit::supersede_attempt(
+        bundle,
+        false,
+        Some(inverse.unwrap_or(super::stale_edit::CanvasSource::Edited)),
+    );
+}
+
+fn restore_canvas(bundle: &Path, edit: &CanvasEdit) -> bool {
+    if edit.save(bundle).is_err() {
+        return false;
     }
+    super::infos()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(bundle);
+    true
 }
 
 const PROJECT_FILE: &str = "project-config.json";
+
+fn read_project(bundle: &Path) -> Result<Option<Vec<u8>>, String> {
+    match std::fs::read(bundle.join(PROJECT_FILE)) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn check_project(bundle: &Path, expected: Option<&str>) -> Result<(), String> {
+    let project = read_project(bundle)?;
+    if project.as_deref().map(super::output::digest).as_deref() != expected {
+        return Err("The screenshot project changed".into());
+    }
+    Ok(())
+}
 
 /// Editor loads wait while a change rewrites a capture's canvas edit and
 /// project, so none reads one file changed and the other not.
@@ -161,13 +232,44 @@ impl Drop for Held {
     }
 }
 
+fn loaded_canvas(bundle: &Path) -> Result<super::CanvasInfo, String> {
+    super::canvas_info(bundle)
+        .filter(|info| super::stale_edit::canvas_source_matches(bundle, Some(&info.edit)))
+        .ok_or_else(|| "The canvas edit did not load".into())
+}
+
 /// Saves the new canvas edit and the project with its annotations moved,
-/// answering what they replaced (`None` when nothing changed). Blocking. On a
-/// failure the canvas edit is put back.
-fn change_canvas(bundle: &Path, change: Change) -> Result<Option<Before>, String> {
-    let project = std::fs::read(bundle.join(PROJECT_FILE)).ok();
-    let before = crate::screenshot_editor::load_source(bundle)?;
-    let old = super::canvas_info(bundle).ok_or("The canvas edit did not load")?;
+/// returning the previous state and the digest that the image must match.
+/// On a failure the canvas edit is put back.
+fn change_canvas(
+    bundle: &Path,
+    change: Change,
+) -> Result<(Option<Before>, Option<String>), String> {
+    if !super::stale_edit::canvas_source_matches(bundle, Some(&CanvasEdit::load(bundle))) {
+        return Err("The canvas edit did not load".into());
+    }
+    let mut project = read_project(bundle)?;
+    let load = |bytes: Option<&[u8]>| {
+        let expected = bytes.map(super::output::digest);
+        crate::screenshot_editor::load_canvas_source(bundle, None, expected.as_deref())
+    };
+    let mut before = load(project.as_deref())?;
+    if before.project_lost {
+        return Err("The screenshot project did not load".into());
+    }
+    let loaded = read_project(bundle)?;
+    if project.is_some() && loaded.is_none() {
+        return Err("The screenshot project changed".into());
+    }
+    if loaded != project {
+        project = loaded;
+        before = load(project.as_deref())?;
+        if before.project_lost || read_project(bundle)? != project {
+            return Err("The screenshot project changed".into());
+        }
+    }
+    let old = loaded_canvas(bundle)?;
+    let digest = project.as_deref().map(super::output::digest);
     let layers: Vec<_> = old
         .edit
         .layers
@@ -178,19 +280,31 @@ fn change_canvas(bundle: &Path, change: Change) -> Result<Option<Before>, String
     let composed = model::composed_bounds(old.original, &layers);
     let next = changed_edit(&old.edit, (composed.width, composed.height), change);
     if next == old.edit {
-        return Ok(None);
+        return Ok((None, digest));
     }
     next.save(bundle)
         .map_err(|error| format!("Could not save the canvas edit: {error}"))?;
-    let moved = move_annotations(bundle, before.config, (before.width, before.height), &old);
-    if moved.is_err() {
-        restore_canvas(bundle, &old.edit);
+    let moved = move_annotations(
+        bundle,
+        before.config,
+        (before.width, before.height),
+        &old,
+        digest,
+    );
+    if moved.is_err() && !restore_canvas(bundle, &old.edit) {
+        block_incomplete_change(bundle, None);
     }
-    moved.map(|()| {
-        Some(Before {
-            edit: old.edit,
-            project,
-        })
+    moved.map(|written| {
+        (
+            Some(Before {
+                edit: old.edit,
+                project,
+                inverse: written
+                    .as_deref()
+                    .and_then(|digest| super::stale_edit::inverse_source(&next, digest)),
+            }),
+            written,
+        )
     })
 }
 
@@ -201,10 +315,16 @@ fn move_annotations(
     mut project: ProjectConfiguration,
     old_size: (u32, u32),
     old: &super::CanvasInfo,
-) -> Result<(), String> {
+    digest: Option<String>,
+) -> Result<Option<String>, String> {
     let (frame_size, _) = apply::frame_layout(old_size, &project);
-    let after = crate::screenshot_editor::load_source_with_inset(bundle, Some(old.inset))?;
-    let new = super::canvas_info(bundle).ok_or("The canvas edit did not load")?;
+    let after =
+        crate::screenshot_editor::load_canvas_source(bundle, Some(old.inset), digest.as_deref())?;
+    if after.project_lost || project.to_file_json().ok() != after.config.to_file_json().ok() {
+        return Err("The screenshot project did not load".into());
+    }
+    let new = loaded_canvas(bundle)?;
+    let previous = serde_json::to_value(&project.annotations).map_err(|error| error.to_string())?;
     apply::drop_display_position(&mut project, frame_size);
     let to_original = apply::frame_to_original(&project, old_size, frame_size, old);
     project.background.crop = None;
@@ -217,7 +337,17 @@ fn move_annotations(
     // Only what a canvas edit changes goes back, onto the file as stored: the
     // editor's own reading of it (an unstyled capture opens with no
     // background) stays the editor's.
-    let mut stored = ProjectConfiguration::load(bundle).unwrap_or_default();
+    let mut stored = match ProjectConfiguration::load(bundle) {
+        Ok(config) => config,
+        Err(error) if digest.is_none() && error.kind() == std::io::ErrorKind::NotFound => {
+            ProjectConfiguration::default()
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    check_project(bundle, digest.as_deref())?;
+    if serde_json::to_value(&stored.annotations).map_err(|error| error.to_string())? != previous {
+        return Err("The screenshot project changed".into());
+    }
     let unchanged = stored.annotations.len() == project.annotations.len()
         && serde_json::to_value(&stored.annotations).ok()
             == serde_json::to_value(&project.annotations).ok()
@@ -225,15 +355,18 @@ fn move_annotations(
         && stored.background.display_position.is_none()
         && stored.background.inset == project.background.inset;
     if unchanged {
-        return Ok(());
+        return Ok(digest);
     }
     stored.annotations = project.annotations;
     stored.background.crop = None;
     stored.background.display_position = None;
     stored.background.inset = project.background.inset;
+    let json = stored.to_file_json().map_err(|error| error.to_string())?;
+    check_project(bundle, digest.as_deref())?;
     stored
         .write(bundle)
-        .map_err(|error| format!("Could not save the project: {error}"))
+        .map_err(|error| format!("Could not save the project: {error}"))?;
+    Ok(Some(super::output::digest(json.as_bytes())))
 }
 
 #[cfg(test)]
@@ -257,13 +390,14 @@ mod tests {
         let before = Before {
             edit: CanvasEdit::default(),
             project: None,
+            inverse: None,
         };
         changed_edit(&before.edit, (40, 20), Change::TurnRight)
             .save(bundle)
             .unwrap();
         let render = || crate::screenshot_output::render_bundle_unedited(bundle.to_path_buf());
         assert_eq!(render().await.unwrap().dimensions(), (20, 40));
-        before.put_back(bundle);
+        before.put_back(bundle, None);
         assert!(!CanvasEdit::path(bundle).exists());
         assert_eq!(render().await.unwrap(), original);
     }
@@ -312,11 +446,7 @@ mod tests {
         assert_eq!(apply_all(&[Change::Scale(100)]).resize, None);
     }
 
-    /// The whole path on a real bundle: the image comes out turned, the
-    /// original stays as it was, and an arrow drawn over the image's top-left
-    /// corner ends up over its top-right corner.
-    #[test]
-    fn turning_a_capture_turns_its_image_and_its_annotations() {
+    fn capture() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let bundle = dir.path().join("turn.cap");
         std::fs::create_dir_all(&bundle).unwrap();
@@ -347,6 +477,103 @@ mod tests {
         }
         .save_for_project()
         .unwrap();
+        (dir, bundle)
+    }
+
+    #[tokio::test]
+    async fn a_turn_can_return_to_the_original_after_recovery() {
+        use super::super::{output, stale_edit};
+
+        let (_dir, bundle) = capture();
+        crate::screenshot_output::capture_config()
+            .write(&bundle)
+            .unwrap();
+        let path = change_capture(bundle.clone(), Change::TurnRight)
+            .await
+            .unwrap();
+        assert!(stale_edit::supersede(&bundle, true));
+        assert!(
+            change_capture(bundle.clone(), Change::TurnLeft)
+                .await
+                .is_err()
+        );
+        assert_eq!(CanvasEdit::load(&bundle).quarter_turns, 1);
+        let current = image::open(&path).unwrap().to_rgba8();
+        output::write_edit(&current, &bundle).unwrap();
+        change_capture(bundle.clone(), Change::TurnLeft)
+            .await
+            .unwrap();
+        assert!(CanvasEdit::load(&bundle).is_identity());
+        assert_eq!(
+            image::open(path).unwrap().to_rgba8(),
+            image::open(bundle.join("original.png")).unwrap().to_rgba8()
+        );
+    }
+
+    #[tokio::test]
+    async fn changes_keep_the_saved_canvas_source() {
+        use super::super::output::{display_image, write_edit};
+        use super::super::stale_edit;
+
+        let (_dir, bundle) = capture();
+        crate::screenshot_output::capture_config()
+            .write(&bundle)
+            .unwrap();
+        let previous = image::RgbaImage::new(40, 20);
+        let path = write_edit(&previous, &bundle).unwrap();
+        let source = bundle.join("flattened-1.png");
+        CanvasEdit {
+            base: Some("flattened-1.png".into()),
+            crop: Some(IRect::new(4, 0, 32, 20)),
+            ..Default::default()
+        }
+        .save(&bundle)
+        .unwrap();
+        let saved = CanvasEdit::load(&bundle);
+        let project = std::fs::read(bundle.join(PROJECT_FILE)).unwrap();
+        for change in [Change::TurnRight, Change::FlipHorizontal, Change::Scale(50)] {
+            assert!(change_capture(bundle.clone(), change).await.is_err());
+            assert_eq!(CanvasEdit::load(&bundle), saved);
+            assert_eq!(std::fs::read(bundle.join(PROJECT_FILE)).unwrap(), project);
+            assert_eq!(image::open(&path).unwrap().to_rgba8(), previous);
+            std::fs::write(&source, b"invalid").unwrap();
+        }
+
+        let color = image::Rgba([0, 100, 0, 255]);
+        image::RgbaImage::from_pixel(40, 20, color)
+            .save(source)
+            .unwrap();
+        assert!(stale_edit::supersede(&bundle, true));
+        assert!(
+            change_capture(bundle.clone(), Change::TurnRight)
+                .await
+                .is_err()
+        );
+        assert!(display_image(&bundle).is_none());
+        assert_eq!(CanvasEdit::load(&bundle), saved);
+        let restored = crate::screenshot_output::render_bundle_unedited(bundle.clone())
+            .await
+            .unwrap();
+        write_edit(&restored, &bundle).unwrap();
+        for (change, size) in [
+            (Change::TurnRight, (20, 32)),
+            (Change::FlipHorizontal, (20, 32)),
+            (Change::Scale(50), (10, 16)),
+        ] {
+            let path = change_capture(bundle.clone(), change).await.unwrap();
+            let image = image::open(&path).unwrap().to_rgba8();
+            assert_eq!(image.dimensions(), size);
+            assert!(image.pixels().all(|pixel| *pixel == color));
+            assert_eq!(display_image(&bundle), Some(path));
+        }
+    }
+
+    /// The whole path on a real bundle: the image comes out turned, the
+    /// original stays as it was, and an arrow drawn over the image's top-left
+    /// corner ends up over its top-right corner.
+    #[test]
+    fn turning_a_capture_turns_its_image_and_its_annotations() {
+        let (_dir, bundle) = capture();
         let mut project = crate::screenshot_output::capture_config();
         project.annotations.push(cap_project::Annotation {
             id: "a".into(),
@@ -369,7 +596,7 @@ mod tests {
         project.write(&bundle).unwrap();
         let original = std::fs::read(bundle.join("original.png")).unwrap();
 
-        change_canvas(&bundle, Change::TurnRight).unwrap();
+        let _ = change_canvas(&bundle, Change::TurnRight).unwrap();
 
         assert_eq!(
             std::fs::read(bundle.join("original.png")).unwrap(),
