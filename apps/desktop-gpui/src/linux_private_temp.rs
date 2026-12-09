@@ -21,7 +21,10 @@ pub fn root() -> io::Result<PathBuf> {
 }
 
 fn root_from(runtime: Option<PathBuf>, cache: Option<PathBuf>) -> io::Result<PathBuf> {
-    let mut last = io::Error::new(io::ErrorKind::NotFound, "no private folder for temporary files");
+    let mut last = io::Error::new(
+        io::ErrorKind::NotFound,
+        "no private folder for temporary files",
+    );
     if let Some(runtime) = runtime.filter(|dir| dir.is_absolute()) {
         match private_dir(&runtime.join("cap")) {
             Ok(dir) => return Ok(dir),
@@ -30,13 +33,21 @@ fn root_from(runtime: Option<PathBuf>, cache: Option<PathBuf>) -> io::Result<Pat
     }
     if let Some(cache) = cache.filter(|dir| dir.is_absolute()) {
         let parent = cache.join("so.cap.desktop");
-        let made = DirBuilder::new().recursive(true).mode(0o700).create(&parent);
+        let made = DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&parent);
         match made.and_then(|()| private_dir(&parent.join("temp"))) {
             Ok(dir) => return Ok(dir),
             Err(error) => last = error,
         }
     }
     Err(last)
+}
+
+/// A folder made the same way inside [`root`].
+pub fn subdir(name: &str) -> io::Result<PathBuf> {
+    private_dir(&root()?.join(name))
 }
 
 /// Makes `path` with mode 0700, or takes the one there. Refuses a link, a
@@ -90,15 +101,18 @@ fn egid() -> u32 {
     unsafe { libc::getegid() }
 }
 
-/// A new file named `name`, mode 0600, in a new folder with a random name
-/// under [`root`].
+/// A new file named `name`, in a new 0700 folder with a random name under
+/// [`root`]. The file has the usual mode, so a copy a drop makes does too.
 pub fn create_file(name: &str) -> io::Result<(PathBuf, File)> {
     create_file_in(&root()?, name)
 }
 
 pub fn create_file_in(root: &Path, name: &str) -> io::Result<(PathBuf, File)> {
     if name.is_empty() || Path::new(name).file_name() != Some(name.as_ref()) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file name"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a file name",
+        ));
     }
     let mut bytes = [0u8; 16];
     getrandom::getrandom(&mut bytes).map_err(io::Error::other)?;
@@ -119,7 +133,7 @@ fn open_new(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o600)
+        .mode(0o666)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)
 }
@@ -170,7 +184,11 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     fn mode(path: &Path) -> u32 {
-        std::fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
     }
 
     fn private_tempdir() -> tempfile::TempDir {
@@ -207,7 +225,10 @@ mod tests {
         );
         let cache = private_tempdir();
         let root = root_from(Some(runtime.path().into()), Some(cache.path().into())).unwrap();
-        assert!(root.starts_with(cache.path()), "falls back to the cache folder");
+        assert!(
+            root.starts_with(cache.path()),
+            "falls back to the cache folder"
+        );
         assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
     }
 
@@ -230,6 +251,30 @@ mod tests {
     }
 
     #[test]
+    fn a_planted_open_folder_is_refused_at_every_level() {
+        let (runtime, cache) = (private_tempdir(), private_tempdir());
+        for planted in [
+            runtime.path().join("cap"),
+            cache.path().join("so.cap.desktop").join("temp"),
+        ] {
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o755)
+                .create(&planted)
+                .unwrap();
+            std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(root_from(Some(runtime.path().into()), Some(cache.path().into())).is_err());
+        let root = private_tempdir();
+        let inner = root.path().join("recent-drag");
+        std::fs::create_dir(&inner).unwrap();
+        std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(private_dir(&inner).is_err());
+        std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(private_dir(&inner).unwrap(), inner);
+    }
+
+    #[test]
     fn a_parent_others_can_write_to_is_refused() {
         let shared = tempfile::tempdir().unwrap();
         std::fs::set_permissions(shared.path(), std::fs::Permissions::from_mode(0o1777)).unwrap();
@@ -238,8 +283,10 @@ mod tests {
     }
 
     #[test]
-    fn files_are_0600_in_new_0700_folders_with_random_names() {
+    fn files_are_new_in_new_0700_folders_with_random_names() {
         let root = private_tempdir();
+        let plain = root.path().join("plain");
+        std::fs::write(&plain, b"").unwrap();
         let (first, _) = create_file_in(root.path(), "Shot.png").unwrap();
         let (second, _) = create_file_in(root.path(), "Shot.png").unwrap();
         assert_ne!(first.parent(), second.parent());
@@ -247,7 +294,7 @@ mod tests {
             assert_eq!(file.file_name().unwrap(), "Shot.png");
             assert_eq!(file.parent().unwrap().parent().unwrap(), root.path());
             assert_eq!(file.parent().unwrap().file_name().unwrap().len(), 32);
-            assert_eq!(mode(file), 0o600);
+            assert_eq!(mode(file), mode(&plain));
             assert_eq!(mode(file.parent().unwrap()), 0o700);
         }
         remove(&first);
@@ -274,7 +321,10 @@ mod tests {
         let (old, _) = create_file_in(root.path(), "Old.png").unwrap();
         let (new, _) = create_file_in(root.path(), "New.png").unwrap();
         let day_ago = SystemTime::now() - Duration::from_secs(25 * 60 * 60);
-        File::open(old.parent().unwrap()).unwrap().set_modified(day_ago).unwrap();
+        File::open(old.parent().unwrap())
+            .unwrap()
+            .set_modified(day_ago)
+            .unwrap();
         sweep_in(root.path(), KEEP, SystemTime::now());
         assert!(!old.parent().unwrap().exists());
         assert!(new.exists());

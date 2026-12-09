@@ -2975,12 +2975,13 @@ mod tests {
         let red = RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
         let file = write_temp_png(&red, &bundle, "Shot", "drag").unwrap();
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        let (file_mode, dir_mode) = (mode(&file), mode(file.parent().unwrap()));
+        let folder = file.parent().unwrap();
+        let (dir_mode, root_mode) = (mode(folder), mode(folder.parent().unwrap()));
         let shared = file.starts_with(std::env::temp_dir());
         let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_dir(file.parent().unwrap());
         assert!(!shared, "{} is in the shared temp folder", file.display());
-        assert_eq!((file_mode, dir_mode), (0o600, 0o700));
+        assert_eq!((dir_mode, root_mode), (0o700, 0o700));
     }
 
     #[cfg(target_os = "linux")]
