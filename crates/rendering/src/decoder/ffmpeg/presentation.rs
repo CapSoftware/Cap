@@ -38,6 +38,7 @@ struct ClipSample {
 #[derive(Default)]
 pub(super) struct ClipSamples {
     frames: VecDeque<ClipSample>,
+    opening_secs: Option<f64>,
     at_start: bool,
     eof: bool,
     active: bool,
@@ -55,6 +56,10 @@ impl ClipSamples {
                 frame: frame.clone(),
             });
         Self {
+            opening_secs: sample
+                .as_ref()
+                .filter(|sample| sample.verified_start)
+                .map(|sample| sample.secs),
             eof: sample.is_none(),
             frames: sample.into_iter().collect(),
             at_start: true,
@@ -173,7 +178,6 @@ impl ClipSamples {
     fn advance(&mut self, decoder: &mut FFmpegDecoder, request: ClipRequest) -> Result<(), String> {
         // The software codec can reset its time base to 0/1 after the first packet.
         let time_base = request.time_base;
-        let stream_start = decoder.start_time();
         let mut iter = decoder.frames();
         while !self.eof {
             if let Some(last) = self.frames.back().map(|sample| sample.secs)
@@ -201,7 +205,7 @@ impl ClipSamples {
             }
             self.frames.push_back(ClipSample {
                 secs,
-                verified_start: self.frames.is_empty() && pts == stream_start,
+                verified_start: self.frames.is_empty() && Some(secs) == self.opening_secs,
                 frame: CachedFrame::Raw {
                     frame,
                     number: pts_to_frame(pts, time_base, request.fps),

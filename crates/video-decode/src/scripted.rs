@@ -96,6 +96,7 @@ struct Counters {
 }
 
 pub(crate) struct ScriptState {
+    stream_start: i64,
     pub(crate) script: Script,
     counters: Counters,
     vend_delay_micros: AtomicU64,
@@ -266,6 +267,11 @@ impl Drop for Registration {
 }
 
 pub fn register(script: Script) -> Registration {
+    let start = script.frames.first().map_or(0, |frame| frame.pts);
+    register_with_stream_start(script, start)
+}
+
+pub fn register_with_stream_start(script: Script, stream_start: i64) -> Registration {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     script.validate();
     let path = PathBuf::from(format!(
@@ -274,6 +280,7 @@ pub fn register(script: Script) -> Registration {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     let state = Arc::new(ScriptState {
+        stream_start,
         script,
         counters: Counters::default(),
         vend_delay_micros: AtomicU64::new(0),
@@ -334,7 +341,7 @@ impl Demuxer {
     }
 
     pub(crate) fn start_time(&self) -> i64 {
-        self.state.script.frames[0].pts
+        self.state.stream_start
     }
 
     pub(crate) fn time_base(&self) -> ffmpeg::Rational {
@@ -355,6 +362,15 @@ impl Demuxer {
             .rposition(|frame| frame.keyframe)
             .unwrap_or(0);
         Ok(())
+    }
+
+    pub(crate) fn next_keyframe_pts(&self) -> Option<i64> {
+        self.state
+            .script
+            .frames
+            .get(self.next)
+            .filter(|frame| frame.keyframe)
+            .map(|frame| frame.pts)
     }
 
     pub(crate) fn next_frame(&mut self) -> Option<Result<ffmpeg::frame::Video, ffmpeg::Error>> {

@@ -980,7 +980,9 @@ impl FfmpegDecoder {
             }
             if let Some(frame) = first_software_frame {
                 let verified_start = !sw_opening_error
-                    && frame.pts() == Some(sw_stream_start)
+                    && frame.pts().is_some_and(|pts| {
+                        pts == sw_stream_start || Some(pts) == sw_frames.opening_keyframe_pts()
+                    })
                     && !frame.is_corrupt();
                 let current_frame = pts_to_frame(frame.pts().unwrap_or(0), sw_time_base, fps);
                 let current_secs = super::pts_secs(frame.pts().unwrap_or(0), sw_time_base);
@@ -1560,8 +1562,11 @@ impl FfmpegDecoder {
             return;
         }
         if let Some(frame) = first_frame_result {
-            let verified_start =
-                !opening_error && frame.pts() == Some(stream_start) && !frame.is_corrupt();
+            let verified_start = !opening_error
+                && frame.pts().is_some_and(|pts| {
+                    pts == stream_start || Some(pts) == frames.opening_keyframe_pts()
+                })
+                && !frame.is_corrupt();
             let current_frame = pts_to_frame(frame.pts().unwrap_or(0), time_base, fps);
             let current_secs = super::pts_secs(frame.pts().unwrap_or(0), time_base);
             let mut cache_frame = CachedFrame::Raw {

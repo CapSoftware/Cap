@@ -654,6 +654,7 @@ impl FFmpegDecoder {
             stream_index: self.stream_index,
             hw_device: self.hw_device.as_mut(),
             eof_sent: false,
+            first_packet: None,
         }
     }
 
@@ -687,9 +688,14 @@ pub struct FramesIter<'a> {
     stream_index: usize,
     hw_device: Option<&'a mut HwDevice>,
     eof_sent: bool,
+    first_packet: Option<Option<i64>>,
 }
 
 impl FramesIter<'_> {
+    pub fn opening_keyframe_pts(&self) -> Option<i64> {
+        self.first_packet.flatten()
+    }
+
     pub fn decoder(&self) -> &avcodec::decoder::Video {
         self.decoder
     }
@@ -712,6 +718,8 @@ impl<'a> Iterator for FramesIter<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         #[cfg(feature = "scripted")]
         if let DecoderPackets::Scripted(demuxer) = &mut self.packets {
+            self.first_packet
+                .get_or_insert_with(|| demuxer.next_keyframe_pts());
             return demuxer.next_frame();
         }
 
@@ -755,6 +763,12 @@ impl<'a> Iterator for FramesIter<'a> {
                 continue;
             };
 
+            // Never promote a later keyframe to the start after skipping a bad packet.
+            self.first_packet.get_or_insert_with(|| {
+                packet
+                    .pts()
+                    .filter(|_| packet.is_key() && !packet.is_corrupt())
+            });
             match self.decoder.send_packet(&packet) {
                 Ok(_) => {}
                 Err(ffmpeg::Error::Eof) => return None,

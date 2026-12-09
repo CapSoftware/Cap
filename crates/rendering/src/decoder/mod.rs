@@ -1284,12 +1284,10 @@ impl AsyncVideoDecoderHandle {
         let clip_end = end + self.offset;
         let mut decoder = self;
         if let Some(verifier) = self.native_preview_verifier() {
-            let Some(answer) = self.get_frame_for_export(time, initial).await? else {
-                return Ok(None);
-            };
-            if answer
-                .presentation
-                .is_some_and(|sample| sample.covers_clip_time(decoder_time, self.fps, clip_end))
+            if let Some(answer) = self.get_frame_for_export(time, initial).await?
+                && answer
+                    .presentation
+                    .is_some_and(|sample| sample.covers_clip_time(decoder_time, self.fps, clip_end))
             {
                 return Ok(Some(answer));
             }
@@ -4072,6 +4070,41 @@ mod managed_worker_tests {
     }
 
     #[tokio::test]
+    async fn exact_preview_only_holds_a_late_opening_picture_when_it_is_the_first_packet() {
+        for damaged in [false, true] {
+            let mut script = keyframe_every_61();
+            for frame in &mut script.frames {
+                frame.pts += 1;
+            }
+            let registration = cap_video_decode::scripted::register_with_stream_start(script, 0);
+            if damaged {
+                registration.fail_ffmpeg_decode_from(0);
+            }
+            let (decoder, join) = ordinary_worker(registration.path().to_owned(), 0.0, false).await;
+            for time in [0.0, 4.0, 0.0] {
+                let frame = decoder.get_frame_for_exact_preview(time, true, 5.0).await;
+                let export = decoder.get_frame_for_clip(time, true, 5.0).await;
+                for result in [frame, export] {
+                    if damaged && time == 0.0 {
+                        assert!(matches!(result, Err(ExportDecodeError::Failed)));
+                    } else {
+                        let expected = if time == 0.0 { 0 } else { 119 };
+                        assert_eq!(scripted_sample(&result.unwrap().unwrap()), Some(expected));
+                    }
+                }
+            }
+            assert!(
+                decoder
+                    .get_frame_for_exact_preview(0.0, true, 0.02)
+                    .await
+                    .is_err()
+            );
+            drop(decoder);
+            join.join().unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn exact_preview_rejects_a_disconnected_video_track() {
         let (sender, receiver) = mpsc::channel();
         drop(receiver);
@@ -4080,6 +4113,32 @@ mod managed_worker_tests {
             decoder.get_frame_for_exact_preview(0.0, true, 1.0).await,
             Err(ExportDecodeError::Failed)
         ));
+    }
+
+    #[tokio::test]
+    async fn preview_and_export_verify_a_disconnected_native_track_in_software() {
+        let registration = cap_video_decode::scripted::register(keyframe_every_61());
+        let (sender, receiver) = mpsc::channel();
+        drop(receiver);
+        let mut decoder = AsyncVideoDecoderHandle::for_test(sender, 16, 16).with_test_fps(30);
+        decoder.offset = 0.5;
+        decoder.preview_verifier = Some(Arc::new(PreviewVerifier {
+            name: "camera",
+            path: registration.path().to_owned(),
+            decoder: tokio::sync::OnceCell::new(),
+        }));
+        let preview = decoder
+            .get_frame_for_exact_preview(0.0, true, 1.0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(scripted_sample(&preview), Some(15));
+        let export = decoder
+            .get_frame_for_clip(0.5, false, 1.0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(scripted_sample(&export), Some(30));
     }
 
     #[tokio::test]
