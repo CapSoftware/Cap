@@ -1599,6 +1599,15 @@ fn save_hdr_pair(source: &Path, hdr: &Path, mut wanted: PathBuf) -> std::io::Res
         wanted.set_extension("png");
     }
     let parent = wanted.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let stem = wanted
+        .file_stem()
+        .ok_or(std::io::ErrorKind::InvalidInput)?
+        .to_string_lossy();
+    let extension = wanted
+        .extension()
+        .map(|ext| format!(".{}", ext.to_string_lossy()))
+        .unwrap_or_default();
+    let reserved = extension.len().max(".heic".len());
     let stage = |path: &Path| -> std::io::Result<tempfile::TempPath> {
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
         std::io::copy(&mut std::fs::File::open(path)?, &mut file)?;
@@ -1608,9 +1617,20 @@ fn save_hdr_pair(source: &Path, hdr: &Path, mut wanted: PathBuf) -> std::io::Res
     let heic = stage(hdr)?;
     let written = file_fingerprint(&png)?;
     for attempt in 0..MAX_NAME_ATTEMPTS {
-        let path = numbered_path(&wanted, attempt);
-        if path.with_extension("heic").symlink_metadata().is_ok() {
-            continue;
+        let suffix = if attempt == 0 {
+            String::new()
+        } else {
+            format!(" ({attempt})")
+        };
+        let limit = 255usize
+            .checked_sub(reserved + suffix.len())
+            .ok_or(std::io::ErrorKind::InvalidInput)?;
+        let stem = &stem[..stem.floor_char_boundary(limit.min(stem.len()))];
+        let path = parent.join(format!("{stem}{suffix}{extension}"));
+        match path.with_extension("heic").symlink_metadata() {
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
         }
         match png.persist_noclobber(&path) {
             Ok(()) => return finish_hdr_pair(path, written, heic),

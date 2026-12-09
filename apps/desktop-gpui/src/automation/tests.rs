@@ -872,6 +872,25 @@ async fn hdr_saves_skip_an_existing_alias_of_the_png() {
 }
 
 #[test]
+fn hdr_pairs_fit_both_extensions_and_numbering_at_the_filename_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("original.png");
+    let heic = png.with_extension("heic");
+    std::fs::write(&png, b"standard").unwrap();
+    std::fs::write(&heic, b"hdr").unwrap();
+    let wanted = dir.path().join(format!("{}é.png", "x".repeat(249)));
+    let first = save_hdr_pair(&png, &heic, wanted.clone()).unwrap();
+    let second = save_hdr_pair(&png, &heic, wanted).unwrap();
+    assert_ne!(first.path, second.path);
+    for output in [first, second] {
+        assert_eq!(std::fs::read(&output.path).unwrap(), b"standard");
+        let companion = output.path.with_extension("heic");
+        assert!(companion.file_name().unwrap().len() <= 255);
+        assert_eq!(std::fs::read(companion).unwrap(), b"hdr");
+    }
+}
+
+#[test]
 fn late_hdr_name_conflicts_do_not_overwrite_or_remove_either_file() {
     use std::io::Write;
 
