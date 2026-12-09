@@ -1892,6 +1892,27 @@ mod tests {
     }
 
     #[test]
+    fn partly_visible_window_only_needs_a_suggestion_in_focused_mode() {
+        use scap_targets::bounds::{PhysicalBounds, PhysicalPosition, PhysicalSize};
+
+        let window = PhysicalBounds::new(
+            PhysicalPosition::new(800.0, 0.0),
+            PhysicalSize::new(1600.0, 900.0),
+        );
+        let visible = crate::sources::screen_capture::window_crop_on_display(
+            window,
+            PhysicalSize::new(1920.0, 1080.0),
+        )
+        .unwrap();
+        let shrinks = |bounds: PhysicalBounds| {
+            let size = bounds.size();
+            reduces_screen_output((size.width() as u32, size.height() as u32), 1920, 1280)
+        };
+        assert!(shrinks(window));
+        assert!(!shrinks(visible));
+    }
+
+    #[test]
     fn resolution_suggestion_must_shrink_the_physical_capture() {
         for size in [(640, 360), (1280, 720), (720, 1280), (2560, 720), (0, 0)] {
             assert!(!reduces_screen_output(size, 1920, 1280), "{size:?}");

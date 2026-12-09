@@ -70,6 +70,12 @@ pub struct StartConfig {
 }
 
 impl StartConfig {
+    fn window_only(&self, settings: &crate::store::GeneralSettings) -> bool {
+        matches!(self.target, ScreenCaptureTarget::Window { .. })
+            && !(self.mode == RecordingMode::Instant && self.camera_picture.is_some())
+            && settings.window_capture_style == crate::store::WindowCaptureStyle::FocusedWindow
+    }
+
     pub(crate) fn instant_resolution_suggestion(&self) -> Option<(u32, u32)> {
         if self.mode != RecordingMode::Instant
             || matches!(self.target, ScreenCaptureTarget::CameraOnly)
@@ -83,6 +89,18 @@ impl StartConfig {
         if settings.instant_mode_auto_resolution || lower >= maximum {
             return None;
         }
+        #[cfg(windows)]
+        let size = if matches!(self.target, ScreenCaptureTarget::Window { .. })
+            && (!self.window_only(&settings) || self.camera.is_some())
+        {
+            cap_recording::target_to_display_and_crop(&self.target)
+                .ok()?
+                .1?
+                .size()
+        } else {
+            self.target.physical_size()?
+        };
+        #[cfg(not(windows))]
         let size = self.target.physical_size()?;
         let input = (size.width() as u32, size.height() as u32);
         instant_recording::reduces_screen_output(input, maximum, lower).then_some((maximum, lower))
@@ -3162,10 +3180,7 @@ async fn start_attempt_with_upload(
     // stored choice; recording reads it here, as it starts.
     // Instant draws a picture the way it draws a camera, by recording the
     // bubble on screen, so like a camera it keeps the screen region.
-    let window_only = matches!(config.target, ScreenCaptureTarget::Window { .. })
-        && !(config.mode == RecordingMode::Instant && config.camera_picture.is_some())
-        && crate::store::GeneralSettings::load().window_capture_style
-            == crate::store::WindowCaptureStyle::FocusedWindow;
+    let window_only = config.window_only(&settings);
     let handle = match config.mode {
         RecordingMode::Studio => {
             let mut builder = defaults.apply_to_studio_builder(
