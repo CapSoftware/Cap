@@ -7108,23 +7108,41 @@ struct CachedWgpuDevice {
 static SHARED_WGPU_DEVICE: std::sync::LazyLock<tokio::sync::Mutex<Option<CachedWgpuDevice>>> =
     std::sync::LazyLock::new(|| tokio::sync::Mutex::new(None));
 
-fn clone_shared_wgpu_device(
-    shared: &cap_rendering::SharedWgpuDevice,
-) -> cap_rendering::SharedWgpuDevice {
-    cap_rendering::SharedWgpuDevice {
-        instance: shared.instance.clone(),
-        adapter: shared.adapter.clone(),
-        device: shared.device.clone(),
-        queue: shared.queue.clone(),
-        is_software_adapter: shared.is_software_adapter,
+impl CachedWgpuDevice {
+    fn new(shared: cap_rendering::SharedWgpuDevice) -> Self {
+        let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let lost_flag = lost.clone();
+        shared
+            .device
+            .set_device_lost_callback(move |reason, message| {
+                tracing::warn!(?reason, %message, "shared wgpu device lost");
+                lost_flag.store(true, std::sync::atomic::Ordering::Release);
+            });
+        Self { shared, lost }
+    }
+
+    fn try_reuse(&self) -> Option<cap_rendering::SharedWgpuDevice> {
+        use std::sync::atomic::Ordering;
+
+        if self.lost.load(Ordering::Acquire) {
+            return None;
+        }
+        // wgpu 25 can defer the loss callback until poll, and a driver error
+        // while reading the fence can make poll itself panic.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.shared.device.poll(wgpu::PollType::Poll)
+        }))
+        .ok()?
+        .ok()?;
+        (!self.lost.load(Ordering::Acquire)).then(|| self.shared.clone())
     }
 }
 
 pub(crate) async fn shared_wgpu_device() -> Option<cap_rendering::SharedWgpuDevice> {
     let mut guard = SHARED_WGPU_DEVICE.lock().await;
     if let Some(cached) = guard.as_ref() {
-        if !cached.lost.load(std::sync::atomic::Ordering::Acquire) {
-            return Some(clone_shared_wgpu_device(&cached.shared));
+        if let Some(shared) = cached.try_reuse() {
+            return Some(shared);
         }
         tracing::warn!("shared wgpu device was lost; recreating");
         *guard = None;
@@ -7132,23 +7150,14 @@ pub(crate) async fn shared_wgpu_device() -> Option<cap_rendering::SharedWgpuDevi
     let started = std::time::Instant::now();
     match cap_rendering::create_shared_device().await {
         Ok(shared) => {
-            let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let lost_flag = lost.clone();
-            shared
-                .device
-                .set_device_lost_callback(move |reason, message| {
-                    tracing::warn!(?reason, %message, "shared wgpu device lost");
-                    lost_flag.store(true, std::sync::atomic::Ordering::Release);
-                });
             tracing::info!(
                 elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
                 software = shared.is_software_adapter,
                 "shared wgpu device ready"
             );
             crate::store::EditorPreviewQuality::note_rendering_adapter(shared.is_software_adapter);
-            let cloned = clone_shared_wgpu_device(&shared);
-            *guard = Some(CachedWgpuDevice { shared, lost });
-            Some(cloned)
+            *guard = Some(CachedWgpuDevice::new(shared.clone()));
+            Some(shared)
         }
         Err(error) => {
             tracing::warn!(%error, "could not precreate shared wgpu device");
@@ -10458,6 +10467,18 @@ fn close_controls(session: &Entity<RecordingSession>, cx: &mut App) {
 mod tests {
     use super::*;
     use crate::store::{DEFAULT_EXCLUDED_WINDOW_TITLES, WindowExclusion, default_excluded_windows};
+
+    #[tokio::test]
+    async fn a_destroyed_gpu_is_evicted_even_before_another_frame_is_submitted() {
+        let Ok(shared) = cap_rendering::create_shared_device().await else {
+            eprintln!("no wgpu device; skipping");
+            return;
+        };
+        let cached = CachedWgpuDevice::new(shared);
+        let reused = cached.try_reuse().expect("healthy GPU should be shared");
+        reused.device.destroy();
+        assert!(cached.try_reuse().is_none());
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
