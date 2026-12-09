@@ -4,6 +4,51 @@ use gpui::{Bounds, point, px, size};
 
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn saving_a_pin_to_the_original_or_a_link_preserves_the_image() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("Résumé 画像.png");
+    let hard_link = dir.path().join("hard.png");
+    let symlink_path = dir.path().join("soft.png");
+    std::fs::write(&source, b"image").unwrap();
+    std::fs::hard_link(&source, &hard_link).unwrap();
+    symlink(&source, &symlink_path).unwrap();
+
+    for path in [&source, &hard_link, &symlink_path] {
+        save_pinned_image(&source, path).unwrap();
+        assert_eq!(std::fs::read(&source).unwrap(), b"image");
+        assert_eq!(std::fs::read(path).unwrap(), b"image");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn saving_a_pin_creates_or_replaces_a_distinct_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("image.png");
+    let destination = dir.path().join("保存.png");
+    std::fs::write(&source, b"image").unwrap();
+
+    save_pinned_image(&source, &destination).unwrap();
+    assert_eq!(std::fs::read(&destination).unwrap(), b"image");
+    std::fs::write(&destination, b"previous longer image").unwrap();
+    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::set_permissions(&destination, std::fs::Permissions::from_mode(0o644)).unwrap();
+    save_pinned_image(&source, &destination).unwrap();
+    assert_eq!(std::fs::read(&destination).unwrap(), b"image");
+    assert_eq!(std::fs::read(&source).unwrap(), b"image");
+    let mode = std::fs::metadata(&destination)
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
 fn close(a: f32, b: f32) -> bool {
     (a - b).abs() < 1e-4
 }

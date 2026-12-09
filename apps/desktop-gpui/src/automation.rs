@@ -1678,7 +1678,7 @@ fn chosen_folder(dir: &str) -> Result<PathBuf, String> {
 
 /// `apps/cli/src/file_identity.rs`: copying a file onto itself, or onto a
 /// link to it, truncates the original.
-fn is_same_file(source: &Path, destination: &Path) -> std::io::Result<bool> {
+pub(crate) fn is_same_file(source: &Path, destination: &Path) -> std::io::Result<bool> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

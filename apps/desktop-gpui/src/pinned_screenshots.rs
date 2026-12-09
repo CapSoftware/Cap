@@ -2428,7 +2428,7 @@ impl PinView {
             };
             let result = cx
                 .background_executor()
-                .spawn(async move { std::fs::copy(&source, &destination).map(|_| ()) })
+                .spawn(async move { save_pinned_image(&source, &destination) })
                 .await;
             if let Err(error) = result {
                 tracing::error!("saving a pinned screenshot failed: {error}");
@@ -3608,6 +3608,40 @@ fn apply_native_frame(native: &platform::NativeWindow, x: f64, y: f64, width: f6
     platform::set_window_logical_frame(native, x, y, width, height);
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = (native, x, y, width, height);
+}
+
+#[cfg(target_os = "linux")]
+fn save_pinned_image(source: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let mut source = std::fs::File::open(source)?;
+    let original = source.metadata()?;
+    if !original.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let mut destination = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(original.mode())
+        .open(destination)?;
+    let target = destination.metadata()?;
+    if original.dev() == target.dev() && original.ino() == target.ino() {
+        return Ok(());
+    }
+    if target.is_file() {
+        destination.set_len(0)?;
+        destination.set_permissions(original.permissions())?;
+    }
+    std::io::copy(&mut source, &mut destination).map(|_| ())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn save_pinned_image(source: &Path, destination: &Path) -> std::io::Result<()> {
+    if destination.try_exists()? && crate::automation::is_same_file(source, destination)? {
+        return Ok(());
+    }
+    std::fs::copy(source, destination).map(|_| ())
 }
 
 async fn choose_save_path(
