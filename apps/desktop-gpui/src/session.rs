@@ -1712,6 +1712,7 @@ impl RecordingSession {
                             this.finished_studio = Some(project_dir.clone());
                             crate::automation::studio_recording_finished(project_dir);
                         } else if let Some(link) = instant_share_url {
+                            #[cfg(not(target_os = "linux"))]
                             if defer_share_until_success
                                 && !low_storage
                                 && !crate::store::GeneralSettings::load().disable_auto_open_links
@@ -1719,6 +1720,14 @@ impl RecordingSession {
                                 let separator = if link.contains('?') { '&' } else { '?' };
                                 cx.open_url(&format!("{link}{separator}recordingStopped=1"));
                             }
+                            #[cfg(target_os = "linux")]
+                            let open = (defer_share_until_success
+                                && !low_storage
+                                && !crate::store::GeneralSettings::load().disable_auto_open_links)
+                                .then(|| {
+                                    let separator = if link.contains('?') { '&' } else { '?' };
+                                    format!("{link}{separator}recordingStopped=1")
+                                });
                             this.finished_instant = !low_storage;
                             if !low_storage {
                                 crate::automation::instant_recording_finished(
@@ -1728,6 +1737,9 @@ impl RecordingSession {
                                     instant_rules_hold,
                                 );
                             }
+                            #[cfg(target_os = "linux")]
+                            crate::wayland_clipboard::copy_link(link, open, cx);
+                            #[cfg(not(target_os = "linux"))]
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
                         }
                     }
