@@ -221,11 +221,15 @@ $CapEnv = @("CAP_GPUI_APP_DATA_DIR", "CAP_GPUI_TAURI_STORE", "CAP_GPUI_RECORDING
     "CAP_GPUI_AUTO_SETTINGS", "CAP_GPUI_AUTO_NO_MIC", "CAP_GPUI_AUTO_PANEL", "CAP_GPUI_FAKE_PERMISSIONS")
 
 $script:Seq = 0
-function Launch([string]$Key, [string]$Theme, [string]$Loc, [string]$Tag, [hashtable]$Extra, [bool]$Items = $false) {
+function Launch([string]$Key, [string]$Theme, [string]$Loc, [string]$Tag, [hashtable]$Extra, [bool]$Items = $false, [bool]$Notes = $false) {
     $script:Seq++
     $prof = Join-Path $Out "profs\p$($script:Seq)"
     New-Item -ItemType Directory -Force -Path "$prof\data", "$prof\recordings", "$prof\logs" | Out-Null
     if ($Items) { & $Py $T make-screenshots "$prof\data\screenshots" }
+    if ($Notes) {
+        New-Item -ItemType Directory -Force -Path "$prof\data\meetings" | Out-Null
+        [System.IO.File]::WriteAllText("$prof\data\meetings\settings.json", '{"enabled": true, "setupCompleted": true, "transcription": {"engine": "local", "live": false}}', (New-Object System.Text.UTF8Encoding($false)))
+    }
     $store = "{`"general_settings`":{`"hasCompletedStartup`":true,`"hasCompletedOnboarding`":true,`"enableNotifications`":false,`"enableTelemetry`":false,`"recordingCountdown`":0,`"theme`":`"$Theme`",`"uiLanguage`":`"$Loc`",`"serverUrl`":`"http://127.0.0.1:9`"},`"recording_settings`":{`"mode`":`"studio`"}}"
     [System.IO.File]::WriteAllText("$prof\data\store", $store, (New-Object System.Text.UTF8Encoding($false)))
     if (-not ((Get-Content "$prof\data\store" -Raw).Contains('"serverUrl":"http://127.0.0.1:9"'))) { throw "store missing serverUrl" }
@@ -258,7 +262,25 @@ function Wait-Win($L, [string]$Title, [int]$MinW, [int]$MaxW, [int]$MinH, [int]$
     return [IntPtr]::Zero
 }
 
-function Main-Win($L) { Wait-Win $L "*" 300 480 360 600 }
+function Main-Win($L) { Wait-Win $L "*" 350 370 420 470 }
+
+function Big-Windows($L) {
+    @(([R3Win]::List($L.P.Id) -split "`n") | Where-Object { $_ -match '^\S+ -?\d+ -?\d+ (\d+) (\d+)' -and [int]$Matches[1] -ge 480 }).Count
+}
+
+# Image-pixel centre of the OCR line equal to Text (case-insensitive), or $null.
+function Label-Px([string]$Png, [string]$Text) {
+    $hit = Ocr $Png | Where-Object { $_.Text.Trim().ToLower() -eq $Text.ToLower() -or $_.Text.Trim().ToLower() -match ("^\d\s+" + [regex]::Escape($Text.ToLower()) + "$") } | Select-Object -First 1
+    if ($null -eq $hit) { return $null }
+    $x = $hit.X + [int]($hit.W / 2)
+    if ($hit.Text.Trim() -match '^\d\s+') { $x = $hit.X + $hit.W - [int]($hit.W * ($Text.Length / 2) / $hit.Text.Trim().Length) }
+    return @($x, ($hit.Y + [int]($hit.H / 2)))
+}
+
+function Tile-Armed([string]$Png, $Px) {
+    if ($null -eq $Px) { return "armed=? tint=?" }
+    "$(& $Py $T armed $Png $Px[0] $Px[1] 1)"
+}
 
 function Log-Counts($L) {
     $all = @()
@@ -402,41 +424,55 @@ function Run-5243 {
     General-Diff
 }
 
-function Open-Chevron($L, [IntPtr]$H, [string]$Pre) {
-    Cap $H "$Pre-0.png"
-    $pt = Find-Text "$Pre-0.png" $H "Audio" 0.3
-    if ($null -eq $pt) { return "noaudio" }
-    foreach ($dx in 40, 34, 46, 28, 52) {
-        [R3Win]::Click($pt[0] + $dx, $pt[1])
-        Start-Sleep -Milliseconds 1000
-        [R3Win]::SetCursorPos(2, $SH - 2) | Out-Null
-        Cap $H "$Pre-dx$dx.png"
-        if ((Ocr-Has "$Pre-dx$dx.png" "no microphone") -ge 1) { return "$dx" }
-        if ((Ocr-Has "$Pre-dx$dx.png" "audio only") -ge 1) { [R3Win]::Click($pt[0] + $dx, $pt[1]); Start-Sleep -Milliseconds 800 }
-        else { [R3Win]::Key(0x1B); Start-Sleep -Milliseconds 600 }
+# One fresh launch, one click at the Audio label + Dx. Returns a state object; caller stops it.
+function Chevron-Try([string]$Key, [int]$Dx, [string]$Tag) {
+    $L = Launch $Key "light" "en" "$Tag-dx$Dx" @{}
+    $st = @{ L = $L; H = [IntPtr]::Zero; Open = "0"; Px = $null; Dx = $Dx; Png = "$Out\logs\$Tag-$Key-dx$Dx.png" }
+    $h = Main-Win $L
+    if ($h -eq [IntPtr]::Zero) { $st.Open = "nowin"; return $st }
+    $st.H = $h
+    [R3Win]::Front($h); [R3Win]::SetCursorPos(2, $SH - 2) | Out-Null; Start-Sleep -Milliseconds 2500
+    Cap $h "$Out\logs\$Tag-$Key-pre.png"
+    $px = Label-Px "$Out\logs\$Tag-$Key-pre.png" "Audio"
+    if ($null -eq $px) { $st.Open = "nolabel"; return $st }
+    $st.Px = $px
+    $r = [R3Win]::Visible($h)
+    [R3Win]::Click($r.Left + $px[0] + $Dx, $r.Top + $px[1])
+    Start-Sleep -Milliseconds 1200
+    [R3Win]::SetCursorPos(2, $SH - 2) | Out-Null; Start-Sleep -Milliseconds 300
+    Cap $h $st.Png
+    $st.Big = Big-Windows $L
+    if ((Ocr-Has $st.Png "back") -ge 1 -and (Ocr-Has $st.Png "no microphone") -ge 1) { $st.Open = "1" }
+    return $st
+}
+
+function Chevron-Open([string]$Key, [string]$Tag) {
+    foreach ($dx in 53, 56, 50, 58, 47) {
+        $st = Chevron-Try $Key $dx $Tag
+        if ($st.Open -eq "1") { return $st }
+        Add-Content "$Out\logs\chevron-tries.txt" "$Tag $Key dx=$dx open=$($st.Open) overlay_windows=$($st.Big) after_click=$(Tile-Armed $st.Png $st.Px)"
+        Stop-Cap $st.L
     }
-    return "none"
+    return $null
 }
 
 function Run-5244 {
     foreach ($k in "head", "base") {
-        $L = Launch $k "light" "en" "chevron" @{}
-        $h = Main-Win $L
-        if ($h -eq [IntPtr]::Zero) { Log-Row "chevron-$k" "main window did not appear" "FAIL"; Stop-Cap $L; continue }
-        [R3Win]::Front($h); [R3Win]::SetCursorPos(2, $SH - 2) | Out-Null; Start-Sleep -Milliseconds 2500
-        $res = Open-Chevron $L $h "$Out\logs\chevron-$k"
-        Cap $h "$Out\win-$Pr-audio-tile-en-light-$k.png"
-        if ($res -match '^\d+$') {
-            Copy-Item "$Out\logs\chevron-$k-dx$res.png" "$Out\win-$Pr-chevron-mic-list-en-light-$k.png"
-            $pt = Find-Text "$Out\logs\chevron-$k-dx$res.png" $h "No microphone"
-            if ($pt) { [R3Win]::Click($pt[0], $pt[1]); Start-Sleep -Milliseconds 1200; [R3Win]::SetCursorPos(2, $SH - 2) | Out-Null; Start-Sleep -Milliseconds 400 }
-            Cap $h "$Out\win-$Pr-chevron-no-microphone-en-light-$k.png"
-            $armed = Ocr-Has "$Out\win-$Pr-chevron-no-microphone-en-light-$k.png" "audio only"
-            Log-Row "chevron-${k}:list, No microphone" "chevron dx=$res opened list; after No microphone 'Audio only'=$armed (hosted runner has no input device)" $(if ($k -eq "head") { if ($armed -eq 0 -and $pt) { "PASS" } else { "FAIL" } } else { "INFO" })
+        $st = Chevron-Open $k "chev"
+        if ($st) {
+            Copy-Item $st.Png "$Out\win-$Pr-chevron-mic-list-en-light-$k.png"
+            $pt = Find-Text $st.Png $st.H "No microphone"
+            if ($pt) { [R3Win]::Click($pt[0], $pt[1]); Start-Sleep -Milliseconds 1400; [R3Win]::SetCursorPos(2, $SH - 2) | Out-Null; Start-Sleep -Milliseconds 400 }
+            $after = "$Out\win-$Pr-chevron-no-microphone-en-light-$k.png"
+            Cap $st.H $after
+            $armed = Tile-Armed $after $st.Px
+            $big = Big-Windows $st.L
+            $back = Ocr-Has $after "back"
+            Log-Row "chevron-${k}:list, No microphone" "chevron at label+$($st.Dx)px opened list; after No microphone: list closed=$([int]($back -eq 0)) Audio tile $armed overlay_windows=$big" $(if ($k -eq "head") { if ($pt -and $back -eq 0 -and "$armed" -match 'armed=0' -and $big -eq 0) { "PASS" } else { "FAIL" } } else { "FAIL" })
+            Stop-Cap $st.L
         } else {
-            Log-Row "chevron-${k}:list" "no chevron opened the mic list ($res, ocr=$($script:OcrState))" $(if ($k -eq "base") { "PASS" } elseif ($script:OcrState -ne "ok") { "NOT RUN" } else { "FAIL" })
+            Log-Row "chevron-${k}:list" "no click right of the Audio label opened the list (tries in logs/chevron-tries.txt, ocr=$($script:OcrState))" $(if ($k -eq "base") { "PASS" } else { "FAIL" })
         }
-        Stop-Cap $L
     }
     foreach ($k in "base", "head") {
         $L = Launch $k "light" "en" "microw" @{ CAP_GPUI_AUTO_PANEL = "microphone" }
@@ -445,53 +481,71 @@ function Run-5244 {
             [R3Win]::Front($h); [R3Win]::SetCursorPos(2, $SH - 2) | Out-Null; Start-Sleep -Milliseconds 2800
             Cap $h "$Out\win-$Pr-microw-list-en-light-$k.png"
             $pt = Find-Text "$Out\win-$Pr-microw-list-en-light-$k.png" $h "No microphone"
-            if ($pt) { [R3Win]::Click($pt[0], $pt[1]); Start-Sleep -Milliseconds 1200; [R3Win]::SetCursorPos(2, $SH - 2) | Out-Null; Start-Sleep -Milliseconds 400 }
-            Cap $h "$Out\win-$Pr-microw-after-pick-en-light-$k.png"
-            $armed = Ocr-Has "$Out\win-$Pr-microw-after-pick-en-light-$k.png" "audio only"
-            Log-Row "microw-${k}:pick no arm" "picked 'No microphone'=$([int]($null -ne $pt)) 'Audio only'=$armed" $(if ($pt -and $armed -eq 0) { "PASS" } elseif (-not $pt) { "CHECK" } else { "FAIL" })
+            if ($pt) { [R3Win]::Click($pt[0], $pt[1]); Start-Sleep -Milliseconds 1400; [R3Win]::SetCursorPos(2, $SH - 2) | Out-Null; Start-Sleep -Milliseconds 400 }
+            $after = "$Out\win-$Pr-microw-after-pick-en-light-$k.png"
+            Cap $h $after
+            $armed = Tile-Armed $after (Label-Px $after "Audio")
+            $big = Big-Windows $L
+            Log-Row "microw-${k}:pick, no arm" "picked 'No microphone'=$([int]($null -ne $pt)) Audio tile $armed overlay_windows=$big" $(if ($pt -and "$armed" -match 'armed=0' -and $big -eq 0) { "PASS" } else { "FAIL" })
         }
         Stop-Cap $L
     }
-    Log-Row "pick real mic arms (Windows)" "hosted windows-2022 has no audio input endpoint, so no device to pick" "NOT RUN"
-    Header-Shots "same"
+    Log-Row "pick real mic arms (Windows)" "hosted windows-2022 has no audio input endpoint, so there is no device to pick" "NOT RUN"
+}
+
+function Notes-Tile-Point([string]$Png, [IntPtr]$H, [string]$Label) {
+    $r = [R3Win]::Visible($H)
+    $px = Label-Px $Png $Label
+    if ($px) { return @(($r.Left + $px[0]), ($r.Top + $px[1]), "ocr") }
+    $area = Label-Px $Png "Area"
+    $audio = Label-Px $Png "Audio"
+    if ($area -and $audio) { return @(($r.Left + $area[0]), ($r.Top + $audio[1]), "grid") }
+    return $null
 }
 
 function Run-5245 {
-    Header-Shots "moved"
     foreach ($k in "head", "base") {
         $label = if ($k -eq "head") { "Start note" } else { "Notes" }
-        $L = Launch $k "light" "en" "startnote" @{}
+        $L = Launch $k "light" "en" "startnote" @{} $false $true
         $h = Main-Win $L
         if ($h -eq [IntPtr]::Zero) { Log-Row "startnote-$k" "main window did not appear" "FAIL"; Stop-Cap $L; continue }
-        [R3Win]::Front($h); [R3Win]::SetCursorPos(2, $SH - 2) | Out-Null; Start-Sleep -Milliseconds 2500
+        [R3Win]::Front($h); [R3Win]::SetCursorPos(2, $SH - 2) | Out-Null; Start-Sleep -Milliseconds 3000
+        $c0 = Log-Counts $L
         Cap $h "$Out\logs\startnote-$k-pre.png"
-        $pt = Find-Text "$Out\logs\startnote-$k-pre.png" $h $label 0.3
-        if ($null -eq $pt) { Log-Row "startnote-$k" "label '$label' not found (ocr=$($script:OcrState))" $(if ($script:OcrState -ne "ok") { "NOT RUN" } else { "FAIL" }); Stop-Cap $L; continue }
-        [R3Win]::Click($pt[0], $pt[1]); Start-Sleep -Seconds 5
+        $pt = Notes-Tile-Point "$Out\logs\startnote-$k-pre.png" $h $label
+        if ($null -eq $pt) { Log-Row "startnote-$k" "tile 6 not found (ocr=$($script:OcrState))" "FAIL"; Stop-Cap $L; continue }
+        [R3Win]::Click($pt[0], $pt[1]); Start-Sleep -Seconds 6
         $c1 = Log-Counts $L
+        $wins = (([R3Win]::List($L.P.Id) -split "`n") | Where-Object { $_ } | ForEach-Object { ($_ -split '"')[1] }) -join ", "
         $nw = Wait-Win $L "Cap Notes" 300 5000 200 5000 3000
-        if ($nw -ne [IntPtr]::Zero) { Cap $nw "$Out\win-$Pr-startnote-first-notes-window-en-light-$k.png" }
-        [R3Win]::Front($h); Start-Sleep -Milliseconds 400
+        if ($nw -ne [IntPtr]::Zero) { Cap $nw "$Out\win-$Pr-startnote-click1-notes-window-en-light-$k.png" }
+        Log-Row "startnote-${k}:before click" "$c0" "INFO"
+        $ok1 = if ($k -eq "head") { ($c1 -match 'to_type=1 ' -or $c1 -match 'failed=[1-9]') -and $nw -ne [IntPtr]::Zero } else { $c1 -match 'to_type=0 ' -and $nw -ne [IntPtr]::Zero }
+        Log-Row "startnote-${k}:click 1 (no live note)" "found=$($pt[2]) notes_win=$([int]($nw -ne [IntPtr]::Zero)) $c1 windows=[$wins]" $(if ($ok1) { "PASS" } else { "FAIL" })
+        [R3Win]::Front($h); Start-Sleep -Milliseconds 500
         [R3Win]::Click($pt[0], $pt[1]); Start-Sleep -Seconds 4
         $c2 = Log-Counts $L
-        Log-Row "startnote-${k}:click 1" "label='$label' notes_win=$([int]($nw -ne [IntPtr]::Zero)) $c1" "INFO"
-        Log-Row "startnote-${k}:click 2 (live)" "$c2" "INFO"
+        $nw = Wait-Win $L "Cap Notes" 300 5000 200 5000 2000
+        if ($nw -ne [IntPtr]::Zero) { Cap $nw "$Out\win-$Pr-startnote-click2-notes-window-en-light-$k.png" }
+        Log-Row "startnote-${k}:click 2" "$c2" "INFO"
         Stop-Cap $L
     }
-    foreach ($k in "base", "head") {
-        $L = Launch $k "light" "en" "key6" @{}
-        $h = Main-Win $L
-        if ($h -ne [IntPtr]::Zero) {
-            [R3Win]::Front($h); Start-Sleep -Milliseconds 600
-            $r = [R3Win]::Visible($h)
-            [R3Win]::Click([int](($r.Left + $r.Right) / 2), $r.Top + 14); Start-Sleep -Milliseconds 600
-            [R3Win]::Key(0x36); Start-Sleep -Seconds 5
-            $nw = Wait-Win $L "Cap Notes" 300 5000 200 5000 3000
-            if ($nw -ne [IntPtr]::Zero) { Cap $nw "$Out\win-$Pr-key6-notes-window-en-light-$k.png" }
-            $c = Log-Counts $L
-            Log-Row "key6-${k}:opens notes, no mic" "notes_win=$([int]($nw -ne [IntPtr]::Zero)) $c" $(if ($nw -ne [IntPtr]::Zero -and $c -match 'mic_lines=0') { "PASS" } else { "FAIL" })
+    foreach ($seeded in $false, $true) {
+        foreach ($k in "base", "head") {
+            $L = Launch $k "light" "en" "key6-s$([int]$seeded)" @{} $false $seeded
+            $h = Main-Win $L
+            if ($h -ne [IntPtr]::Zero) {
+                [R3Win]::Front($h); Start-Sleep -Milliseconds 600
+                $r = [R3Win]::Visible($h)
+                [R3Win]::Click([int](($r.Left + $r.Right) / 2), $r.Top + 14); Start-Sleep -Milliseconds 600
+                [R3Win]::Key(0x36); Start-Sleep -Seconds 6
+                $nw = Wait-Win $L "Cap Notes" 300 5000 200 5000 3000
+                if ($nw -ne [IntPtr]::Zero) { Cap $nw "$Out\win-$Pr-key6-notes-window-setup$([int]$seeded)-en-light-$k.png" }
+                $c = Log-Counts $L
+                Log-Row "key6-$k notes-setup=$([int]$seeded)" "notes_win=$([int]($nw -ne [IntPtr]::Zero)) $c" $(if ($nw -ne [IntPtr]::Zero -and $c -match 'mic_lines=0' -and $c -match 'to_type=0 ') { "PASS" } else { "FAIL" })
+            }
+            Stop-Cap $L
         }
-        Stop-Cap $L
     }
 }
 

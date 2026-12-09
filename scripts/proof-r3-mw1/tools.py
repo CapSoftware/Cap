@@ -180,8 +180,33 @@ def find_ring(path):
 	return best
 
 
+def armed(path, lx, ly, scale):
+	"""Is the tile whose label centre is (lx, ly) armed (blue fill)?
+
+	Samples tile background left of and above the label, clear of the icon
+	and the label glyphs. Armed tiles are tinted blue; idle ones are grey.
+	"""
+	img = Image.open(path).convert("RGB")
+	s = scale
+	pts = []
+	for dx in range(-40 * s, -26 * s, 2):
+		for dy in range(-22 * s, -12 * s, 2):
+			x, y = lx + dx, ly + dy
+			if 0 <= x < img.width and 0 <= y < img.height:
+				pts.append(img.getpixel((x, y)))
+	if not pts:
+		return "armed=? tint=?"
+	r = sum(p[0] for p in pts) / len(pts)
+	b = sum(p[2] for p in pts) / len(pts)
+	tint = b - r
+	return f"armed={1 if tint > 12 else 0} tint={tint:.1f}"
+
+
 def main():
 	cmd = sys.argv[1]
+	if cmd == "armed":
+		print(armed(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5]) if len(sys.argv) > 5 else 1))
+		return
 	if cmd == "ring":
 		r = find_ring(sys.argv[2])
 		print("none" if r is None else f"{r[0]} {r[1]} {r[2]} {r[3]}")

@@ -291,73 +291,89 @@ ensure_blackhole() {
 	system_profiler SPAudioDataType > "$OUT/logs/audio-devices.txt" 2>&1 || true
 }
 
-# open_chevron <pid> <wid> <wx> <wy> <ww> <wh> <png-prefix> -> prints "dx" that opened the list, or "none"
-open_chevron() {
-	local pid="$1" wid="$2" wx="$3" wy="$4" ww="$5" wh="$6" pre="$7" ax ay dx
-	cap "$wid" "$pre-0.png"
-	if ! read -r ax ay <<< "$("$PROBE" find-text "$pre-0.png" "Audio" "$wx" "$wy" "$ww" "$wh" 0.3 1.0)" || [ -z "$ax" ]; then echo "noaudio"; return; fi
-	for dx in 40 34 46 28 52; do
-		"$PROBE" click $((ax + dx)) "$ay"
-		sleep 1.0
-		"$PROBE" move 4 4
-		cap "$wid" "$pre-dx$dx.png"
-		if [ "$(ocr_has "$pre-dx$dx.png" "no microphone")" -ge 1 ]; then echo "$dx $ax $ay"; return; fi
-		if [ "$(ocr_has "$pre-dx$dx.png" "audio only")" -ge 1 ]; then
-			"$PROBE" click $((ax + dx)) "$ay"; sleep 0.8
-		else
-			"$PROBE" key 53; sleep 0.6
-		fi
+# label_px <png> <exact-text> -> "x y" image pixels of an OCR line equal to the text
+label_px() {
+	"$PROBE" dump-ocr "$1" | awk -v q="$(echo "$2" | tr 'A-Z' 'a-z')" '{t=""; for(i=7;i<=NF;i++) t=t (i>7?" ":"") $i; t=tolower(t); if (t==q) {print int($3+$5/2), int($4+$6/2); exit}}'
+}
+
+tile_armed() { "$PY" "$T" armed "$1" "$2" "$3" "$SCALE_INT"; }
+
+seed_notes() {
+	mkdir -p "$1/data/meetings"
+	echo '{"enabled": true, "setupCompleted": true, "transcription": {"engine": "local", "live": false}}' > "$1/data/meetings/settings.json"
+}
+
+drop_prof() { [ -n "${1:-}" ] && [ -d "$1" ] && rm -r -f "$1"; return 0; }
+
+# chevron_try <key> <dx> <tag>: one fresh launch, one click at label+dx.
+# Leaves CH_PID CH_PROF CH_WID CH_W* CH_LX CH_LY CH_OPEN set; caller stops.
+chevron_try() {
+	local key="$1" dx="$2" tag="$3" win ax ay
+	CH_PROF="$(mktemp -d "$OUT/.tools/prof-XXXXXX")"
+	CH_PID="$(launch "$(bin_for "$key")" "$CH_PROF" light en "$OUT/logs/$tag-$key-dx$dx.log")"
+	CH_OPEN=0
+	CH_LX=""; CH_LY=""
+	win="$(main_win "$CH_PID")" || { CH_OPEN=nowin; return; }
+	read -r _ CH_WID CH_WX CH_WY CH_WW CH_WH <<< "$win"
+	"$PROBE" activate "$CH_PID"; "$PROBE" move 4 4; sleep 2.5
+	cap "$CH_WID" "$OUT/logs/$tag-$key-pre.png"
+	read -r CH_LX CH_LY <<< "$(label_px "$OUT/logs/$tag-$key-pre.png" Audio)"
+	if [ -z "${CH_LX:-}" ]; then CH_OPEN=nolabel; return; fi
+	ax=$((CH_WX + CH_LX / SCALE_INT)); ay=$((CH_WY + CH_LY / SCALE_INT))
+	"$PROBE" click $((ax + dx)) "$ay"
+	sleep 1.2; "$PROBE" move 4 4; sleep 0.3
+	cap "$CH_WID" "$OUT/logs/$tag-$key-dx$dx.png"
+	if [ "$(ocr_has "$OUT/logs/$tag-$key-dx$dx.png" "back")" -ge 1 ] && [ "$(ocr_has "$OUT/logs/$tag-$key-dx$dx.png" "no microphone")" -ge 1 ]; then CH_OPEN=1; fi
+}
+
+# chevron_open <key> <tag>: tries dx values on fresh launches; sets CH_DX
+chevron_open() {
+	local key="$1" tag="$2" dx
+	CH_DX=none
+	for dx in 53 56 50 58 47; do
+		chevron_try "$key" "$dx" "$tag"
+		if [ "$CH_OPEN" = 1 ]; then CH_DX=$dx; return; fi
+		echo "$tag $key dx=$dx open=$CH_OPEN after_click=$(tile_armed "$OUT/logs/$tag-$key-dx$dx.png" "${CH_LX:-0}" "${CH_LY:-0}" 2>/dev/null)" >> "$OUT/logs/chevron-tries.txt"
+		stop "$CH_PID"; drop_prof "$CH_PROF"
 	done
-	echo "none $ax $ay"
 }
 
 run_5244() {
 	ensure_blackhole
-	local key theme prof pid win wid wx wy ww wh res dx ax ay mx my armed listed picked
+	local key mx my armed picked mic back
+	# R1: the chevron opens the mic list; picking a mic from it arms Audio.
 	for key in head base; do
-		prof="$(mktemp -d "$OUT/.tools/prof-XXXXXX")"
-		pid="$(launch "$(bin_for $key)" "$prof" light en "$OUT/logs/chevron-$key.log")"
-		win="$(main_win "$pid")" || { log_row "chevron-$key" "main window did not appear" FAIL; stop "$pid"; continue; }
-		read -r _ wid wx wy ww wh <<< "$win"
-		"$PROBE" activate "$pid"; "$PROBE" move 4 4; sleep 2.5
-		res="$(open_chevron "$pid" "$wid" "$wx" "$wy" "$ww" "$wh" "$OUT/logs/chevron-$key")"
-		read -r dx ax ay <<< "$res"
-		cap "$wid" "$OUT/mac-$PR-audio-tile-en-light-$key.png"
-		if [ "$dx" != none ] && [ "$dx" != noaudio ]; then
-			cp "$OUT/logs/chevron-$key-dx$dx.png" "$OUT/mac-$PR-chevron-mic-list-en-light-$key.png"
+		chevron_open "$key" chev
+		if [ "$CH_DX" != none ]; then
+			cp "$OUT/logs/chev-$key-dx$CH_DX.png" "$OUT/mac-$PR-chevron-mic-list-en-light-$key.png"
 			picked=0
-			if [ -n "$MIC_NAME" ] && read -r mx my <<< "$("$PROBE" find-text "$OUT/logs/chevron-$key-dx$dx.png" "$MIC_NAME" "$wx" "$wy" "$ww" "$wh")" && [ -n "$mx" ]; then
+			if read -r mx my <<< "$("$PROBE" find-text "$OUT/logs/chev-$key-dx$CH_DX.png" "BlackHole" "$CH_WX" "$CH_WY" "$CH_WW" "$CH_WH")" && [ -n "$mx" ]; then
 				"$PROBE" click "$mx" "$my"; picked=1
 			fi
-			sleep 1.2; "$PROBE" move 4 4; sleep 0.4
-			cap "$wid" "$OUT/mac-$PR-chevron-after-pick-en-light-$key.png"
-			armed="$(ocr_has "$OUT/mac-$PR-chevron-after-pick-en-light-$key.png" "audio only")"
-			log_row "chevron-$key:list+pick arms" "chevron dx=$dx opened list; picked '$MIC_NAME'=$picked; 'Audio only' after pick=$armed" "$( [ "$key" = head ] && { [ "$picked" = 1 ] && [ "$armed" -ge 1 ] && echo PASS || echo FAIL; } || echo INFO)"
+			sleep 1.4; "$PROBE" move 4 4; sleep 0.4
+			cap "$CH_WID" "$OUT/mac-$PR-chevron-after-pick-en-light-$key.png"
+			armed="$(tile_armed "$OUT/mac-$PR-chevron-after-pick-en-light-$key.png" "$CH_LX" "$CH_LY")"
+			mic="$(ocr_has "$OUT/mac-$PR-chevron-after-pick-en-light-$key.png" "blackhole")"
+			log_row "chevron-$key:list, pick mic" "chevron at label+${CH_DX}px opened list; picked BlackHole=$picked; mic row shows it=$mic; Audio tile $armed" "$( [ "$key" = head ] && { [ "$picked" = 1 ] && echo "$armed" | grep -q 'armed=1' && echo PASS || echo FAIL; } || echo FAIL)"
+			stop "$CH_PID"; drop_prof "$CH_PROF"
 		else
-			log_row "chevron-$key:list+pick arms" "no chevron opened the mic list ($res)" "$( [ "$key" = base ] && echo PASS || echo FAIL)"
+			log_row "chevron-$key:list" "no click right of the Audio label opened the list (tries in logs/chevron-tries.txt)" "$( [ "$key" = base ] && echo PASS || echo FAIL)"
 		fi
-		stop "$pid"; rm -rf "$prof"
 	done
-	# Chevron then "No microphone": closes without arming.
-	prof="$(mktemp -d "$OUT/.tools/prof-XXXXXX")"
-	pid="$(launch "$HEAD_BIN" "$prof" light en "$OUT/logs/chevron-none-head.log")"
-	if win="$(main_win "$pid")"; then
-		read -r _ wid wx wy ww wh <<< "$win"
-		"$PROBE" activate "$pid"; "$PROBE" move 4 4; sleep 2.5
-		res="$(open_chevron "$pid" "$wid" "$wx" "$wy" "$ww" "$wh" "$OUT/logs/chevron-none")"
-		read -r dx ax ay <<< "$res"
-		if [ "$dx" != none ] && [ "$dx" != noaudio ] && read -r mx my <<< "$("$PROBE" find-text "$OUT/logs/chevron-none-dx$dx.png" "No microphone" "$wx" "$wy" "$ww" "$wh")" && [ -n "$mx" ]; then
-			"$PROBE" click "$mx" "$my"; sleep 1.2; "$PROBE" move 4 4; sleep 0.4
-			cap "$wid" "$OUT/mac-$PR-chevron-no-microphone-en-light-head.png"
-			armed="$(ocr_has "$OUT/mac-$PR-chevron-no-microphone-en-light-head.png" "audio only")"
-			listed="$(ocr_has "$OUT/mac-$PR-chevron-no-microphone-en-light-head.png" "choose a microphone")"
-			log_row "chevron-head:no-microphone" "'Audio only' after No microphone=$armed (0 = not armed)" "$( [ "$armed" = 0 ] && echo PASS || echo FAIL)"
-		else
-			log_row "chevron-head:no-microphone" "could not open list or find 'No microphone' ($res)" FAIL
-		fi
+	# R2: chevron then "No microphone": closes without arming.
+	chevron_open head chevnone
+	if [ "$CH_DX" != none ] && read -r mx my <<< "$("$PROBE" find-text "$OUT/logs/chevnone-head-dx$CH_DX.png" "No microphone" "$CH_WX" "$CH_WY" "$CH_WW" "$CH_WH")" && [ -n "$mx" ]; then
+		"$PROBE" click "$mx" "$my"; sleep 1.4; "$PROBE" move 4 4; sleep 0.4
+		cap "$CH_WID" "$OUT/mac-$PR-chevron-no-microphone-en-light-head.png"
+		armed="$(tile_armed "$OUT/mac-$PR-chevron-no-microphone-en-light-head.png" "$CH_LX" "$CH_LY")"
+		back="$(ocr_has "$OUT/mac-$PR-chevron-no-microphone-en-light-head.png" "back")"
+		log_row "chevron-head:No microphone" "list closed=$([ "$back" = 0 ] && echo 1 || echo 0); Audio tile $armed" "$( echo "$armed" | grep -q 'armed=0' && [ "$back" = 0 ] && echo PASS || echo FAIL)"
+	else
+		log_row "chevron-head:No microphone" "could not open the list or find No microphone" FAIL
 	fi
-	stop "$pid"; rm -rf "$prof"
-	# Mic row path (panel opened the ordinary way): picking selects, does not arm.
+	[ -n "${CH_PID:-}" ] && stop "$CH_PID"; drop_prof "${CH_PROF:-}"
+	# R3: the mic row path (panel opened the ordinary way): picking selects, does not arm.
+	local prof pid win wid wx wy ww wh lx ly
 	for key in base head; do
 		prof="$(mktemp -d "$OUT/.tools/prof-XXXXXX")"
 		pid="$(launch "$(bin_for $key)" "$prof" light en "$OUT/logs/microw-$key.log" CAP_GPUI_AUTO_PANEL=microphone)"
@@ -366,28 +382,17 @@ run_5244() {
 			"$PROBE" activate "$pid"; "$PROBE" move 4 4; sleep 2.8
 			cap "$wid" "$OUT/mac-$PR-microw-list-en-light-$key.png"
 			picked=0
-			if [ -n "$MIC_NAME" ] && read -r mx my <<< "$("$PROBE" find-text "$OUT/mac-$PR-microw-list-en-light-$key.png" "$MIC_NAME" "$wx" "$wy" "$ww" "$wh")" && [ -n "$mx" ]; then
+			if read -r mx my <<< "$("$PROBE" find-text "$OUT/mac-$PR-microw-list-en-light-$key.png" "BlackHole" "$wx" "$wy" "$ww" "$wh")" && [ -n "$mx" ]; then
 				"$PROBE" click "$mx" "$my"; picked=1
 			fi
-			sleep 1.2; "$PROBE" move 4 4; sleep 0.4
+			sleep 1.4; "$PROBE" move 4 4; sleep 0.4
 			cap "$wid" "$OUT/mac-$PR-microw-after-pick-en-light-$key.png"
-			armed="$(ocr_has "$OUT/mac-$PR-microw-after-pick-en-light-$key.png" "audio only")"
-			listed="$(ocr_has "$OUT/mac-$PR-microw-after-pick-en-light-$key.png" "blackhole")"
-			log_row "microw-$key:pick no arm" "picked=$picked mic shown after=$listed 'Audio only'=$armed" "$( [ "$picked" = 1 ] && [ "$armed" = 0 ] && echo PASS || echo FAIL)"
+			read -r lx ly <<< "$(label_px "$OUT/mac-$PR-microw-after-pick-en-light-$key.png" Audio)"
+			armed="$(tile_armed "$OUT/mac-$PR-microw-after-pick-en-light-$key.png" "${lx:-0}" "${ly:-0}")"
+			mic="$(ocr_has "$OUT/mac-$PR-microw-after-pick-en-light-$key.png" "blackhole")"
+			log_row "microw-$key:pick, no arm" "picked=$picked mic row shows it=$mic Audio tile $armed" "$( [ "$picked" = 1 ] && [ "$mic" -ge 1 ] && echo "$armed" | grep -q 'armed=0' && echo PASS || echo FAIL)"
 		fi
-		stop "$pid"; rm -rf "$prof"
-	done
-	for key in base head; do
-		for theme in light dark; do
-			prof="$(mktemp -d "$OUT/.tools/prof-XXXXXX")"
-			pid="$(launch "$(bin_for $key)" "$prof" "$theme" en "$OUT/logs/tiles-$theme-$key.log" CAP_GPUI_AUTO_NO_MIC=1)"
-			if win="$(main_win "$pid")"; then
-				read -r _ wid wx wy ww wh <<< "$win"
-				"$PROBE" activate "$pid"; "$PROBE" move 4 4; sleep 2.5
-				cap "$wid" "$OUT/mac-$PR-main-tiles-en-$theme-$key.png"
-			fi
-			stop "$pid"; rm -rf "$prof"
-		done
+		stop "$pid"; drop_prof "$prof"
 	done
 	echo "mic device: ${MIC_NAME:-none}" >> "$TABLE"
 }
@@ -395,103 +400,98 @@ run_5244() {
 note_counts() {
 	local log="$OUT/.tools/counts.log"
 	cat "$1" "$2"/logs/* > "$log" 2>/dev/null || cat "$1" > "$log"
-	local typ open fail setup mic
+	local typ open fail mic
 	typ="$(grep -c 'opening the notes window to type' "$log" || true)"
 	open="$(grep -c 'opening the notes window' "$log" || true)"
 	fail="$(grep -c 'meeting notes did not start' "$log" || true)"
-	setup="$(grep -ci 'setup' "$log" || true)"
 	mic="$(grep -c '🎤' "$log" || true)"
-	echo "to_type=$typ open_any=$open failed=$fail setup_lines=$setup mic_lines=$mic"
+	echo "to_type=$typ open_any=$open failed=$fail mic_lines=$mic"
 }
 
-# click_tile <pid> <wid> <wx> <wy> <ww> <wh> <label> <png>
+# click_tile <wid> <wx> <wy> <label> <png>: clicks the tile label; prints screen "x y"
 click_tile() {
-	local pid="$1" wid="$2" wx="$3" wy="$4" ww="$5" wh="$6" label="$7" png="$8" tx ty
+	local wid="$1" wx="$2" wy="$3" label="$4" png="$5" lx ly
 	cap "$wid" "$png"
-	if read -r tx ty <<< "$("$PROBE" find-text "$png" "$label" "$wx" "$wy" "$ww" "$wh" 0.3 1.0)" && [ -n "$tx" ]; then
-		"$PROBE" click "$tx" "$ty"; echo "$tx $ty"; return 0
+	read -r lx ly <<< "$(label_px "$png" "$label")"
+	if [ -n "${lx:-}" ]; then
+		"$PROBE" click $((wx + lx / SCALE_INT)) $((wy + ly / SCALE_INT)); echo "$((wx + lx / SCALE_INT)) $((wy + ly / SCALE_INT))"; return 0
 	fi
 	echo "nolabel"; return 1
 }
 
+pid_windows() { "$PROBE" list-wins "$1" | grep -v '^AX' | grep -o '"[^"]*"$' | sort | uniq -c | awk '{c=$1; $1=""; printf "%s%s x%s", (n++?", ":""), substr($0,2), c}'; }
+
 run_5245() {
 	ensure_blackhole
-	local key theme prof pid win wid wx wy ww wh res band
-	band=$((40 * SCALE_INT))
-	for key in base head; do
-		for theme in light dark; do
-			prof="$(mktemp -d "$OUT/.tools/prof-XXXXXX")"
-			pid="$(launch "$(bin_for $key)" "$prof" "$theme" en "$OUT/logs/header-$theme-$key.log" CAP_GPUI_AUTO_NO_MIC=1)"
-			if win="$(main_win "$pid")"; then
-				read -r _ wid wx wy ww wh <<< "$win"
-				"$PROBE" activate "$pid"; "$PROBE" move 4 4; sleep 2.5
-				cap "$wid" "$OUT/mac-$PR-main-en-$theme-$key.png"
-				"$PY" "$T" crop "$OUT/mac-$PR-main-en-$theme-$key.png" "$OUT/mac-$PR-header-en-$theme-$key.png" "0,0,$((ww * SCALE_INT)),$band"
-				res="$("$PY" "$T" clusters "$OUT/mac-$PR-main-en-$theme-$key.png" 0 "$band")"
-				log_row "header-$theme-$key:icon runs" "$res (px, scale=$SCALE)" INFO
-			fi
-			stop "$pid"; rm -rf "$prof"
-		done
-	done
-	# B1/B2: Start note with no live note, then again with the live note.
+	local key prof pid win wid wx wy ww wh res log c0 c1 c2 nwin wins label seeded
+	# B1/B2 with Notes set up: click 1 (no live note) and click 2 (live note).
 	for key in head base; do
-		local label="Start note"; [ "$key" = base ] && label="Notes"
-		prof="$(mktemp -d "$OUT/.tools/prof-XXXXXX")"
-		local log="$OUT/logs/startnote-$key.log"
+		label="Start note"; [ "$key" = base ] && label="Notes"
+		prof="$(mktemp -d "$OUT/.tools/prof-XXXXXX")"; seed_notes "$prof"
+		log="$OUT/logs/startnote-$key.log"
 		pid="$(launch "$(bin_for $key)" "$prof" light en "$log")"
 		if win="$(main_win "$pid")"; then
 			read -r _ wid wx wy ww wh <<< "$win"
-			"$PROBE" activate "$pid"; "$PROBE" move 4 4; sleep 2.5
-			res="$(click_tile "$pid" "$wid" "$wx" "$wy" "$ww" "$wh" "$label" "$OUT/logs/startnote-$key-pre.png")"
-			sleep 5
-			local c1; c1="$(note_counts "$log" "$prof")"
-			"$PROBE" list-wins "$pid" > "$OUT/logs/startnote-$key-wins1.txt"
-			local nwin; nwin="$("$PROBE" wait-win "$pid" "Cap Notes" 300 4000 200 4000 3000 || true)"
-			if [ "${nwin%% *}" = OK ]; then cap "$(echo "$nwin" | cut -d' ' -f2)" "$OUT/mac-$PR-startnote-first-notes-window-en-light-$key.png"; fi
-			cap "$wid" "$OUT/mac-$PR-startnote-first-main-en-light-$key.png"
-			"$PROBE" activate "$pid"; sleep 0.5
-			"$PROBE" click $(echo "$res" | cut -d' ' -f1-2) 2>/dev/null || true
-			sleep 4
-			local c2; c2="$(note_counts "$log" "$prof")"
-			log_row "startnote-$key:click 1" "label='$label' at ($res) notes_win=${nwin%% *} $c1" "$( [ "$key" = head ] && { echo "$c1" | grep -qE 'to_type=1|failed=[1-9]|setup_lines=[1-9]' && echo PASS || echo CHECK; } || echo INFO)"
-			log_row "startnote-$key:click 2 (live)" "$c2" "$( [ "$key" = head ] && { echo "$c2" | grep -q 'to_type=1 ' && echo PASS || { echo "$c1" | grep -q 'to_type=0' && echo INFO || echo FAIL; }; } || echo INFO)"
+			"$PROBE" activate "$pid"; "$PROBE" move 4 4; sleep 3
+			c0="$(note_counts "$log" "$prof")"
+			res="$(click_tile "$wid" "$wx" "$wy" "$label" "$OUT/logs/startnote-$key-pre.png")"
+			sleep 6
+			c1="$(note_counts "$log" "$prof")"
+			wins="$(pid_windows "$pid")"
+			nwin="$("$PROBE" wait-win "$pid" "Cap Notes" 300 4000 200 4000 3000 || true)"
+			[ "${nwin%% *}" = OK ] && cap "$(echo "$nwin" | cut -d' ' -f2)" "$OUT/mac-$PR-startnote-click1-notes-window-en-light-$key.png"
+			cap "$wid" "$OUT/mac-$PR-startnote-click1-main-en-light-$key.png"
+			log_row "startnote-$key:before click" "$c0" INFO
+			log_row "startnote-$key:click 1 (no live note)" "label='$label' notes_win=${nwin%% *} $c1 windows=[$wins]" "$( [ "$key" = head ] && { echo "$c1" | grep -q 'to_type=1 ' && [ "${nwin%% *}" = OK ] && echo PASS || echo FAIL; } || { echo "$c1" | grep -q 'to_type=0 ' && [ "${nwin%% *}" = OK ] && echo PASS || echo FAIL; })"
+			if [ "$res" != nolabel ]; then
+				"$PROBE" activate "$pid"; sleep 0.5
+				"$PROBE" click $res
+				sleep 4
+				c2="$(note_counts "$log" "$prof")"
+				nwin="$("$PROBE" wait-win "$pid" "Cap Notes" 300 4000 200 4000 2000 || true)"
+				[ "${nwin%% *}" = OK ] && cap "$(echo "$nwin" | cut -d' ' -f2)" "$OUT/mac-$PR-startnote-click2-notes-window-en-light-$key.png"
+				log_row "startnote-$key:click 2 (live note)" "$c2 windows=[$(pid_windows "$pid")]" "$( [ "$key" = head ] && { echo "$c2" | grep -q 'to_type=1 ' && echo PASS || echo FAIL; } || echo INFO)"
+			fi
 		else
 			log_row "startnote-$key" "main window did not appear" FAIL
 		fi
-		stop "$pid"; rm -rf "$prof"
+		stop "$pid"; drop_prof "$prof"
 	done
-	# B3: microphone denied -> the ordinary permission path.
-	prof="$(mktemp -d "$OUT/.tools/prof-XXXXXX")"
-	pid="$(launch "$HEAD_BIN" "$prof" light en "$OUT/logs/startnote-denied-head.log" CAP_GPUI_FAKE_PERMISSIONS=mic=denied)"
+	# B3: microphone denied (Notes set up): the ordinary permission path.
+	prof="$(mktemp -d "$OUT/.tools/prof-XXXXXX")"; seed_notes "$prof"
+	log="$OUT/logs/startnote-denied-head.log"
+	pid="$(launch "$HEAD_BIN" "$prof" light en "$log" CAP_GPUI_FAKE_PERMISSIONS=mic=denied)"
 	if win="$(main_win "$pid")"; then
 		read -r _ wid wx wy ww wh <<< "$win"
-		"$PROBE" activate "$pid"; "$PROBE" move 4 4; sleep 2.5
-		res="$(click_tile "$pid" "$wid" "$wx" "$wy" "$ww" "$wh" "Start note" "$OUT/logs/startnote-denied-pre.png")"
-		sleep 5
-		"$PROBE" list-wins "$pid" > "$OUT/logs/startnote-denied-wins.txt"
-		local wins; wins="$(grep -o '"[^"]*"' "$OUT/logs/startnote-denied-wins.txt" | sort -u | paste -sd, -)"
-		log_row "startnote-head:mic denied" "$(note_counts "$OUT/logs/startnote-denied-head.log" "$prof") windows=$wins" INFO
-		local nwin; nwin="$("$PROBE" wait-win "$pid" "*" 380 4000 300 4000 1500 || true)"
+		"$PROBE" activate "$pid"; "$PROBE" move 4 4; sleep 3
+		res="$(click_tile "$wid" "$wx" "$wy" "Start note" "$OUT/logs/startnote-denied-pre.png")"
+		sleep 6
+		wins="$(pid_windows "$pid")"
+		log_row "startnote-head:mic denied" "$(note_counts "$log" "$prof") windows=[$wins]" INFO
+		nwin="$("$PROBE" wait-win "$pid" "*" 470 4000 300 4000 1500 || true)"
 		[ "${nwin%% *}" = OK ] && cap "$(echo "$nwin" | cut -d' ' -f2)" "$OUT/mac-$PR-startnote-mic-denied-en-light-head.png"
 	fi
-	stop "$pid"; rm -rf "$prof"
-	# B4: key 6 opens Notes and opens no microphone.
-	for key in base head; do
-		prof="$(mktemp -d "$OUT/.tools/prof-XXXXXX")"
-		local log="$OUT/logs/key6-$key.log"
-		pid="$(launch "$(bin_for $key)" "$prof" light en "$log")"
-		if win="$(main_win "$pid")"; then
-			read -r _ wid wx wy ww wh <<< "$win"
-			"$PROBE" activate "$pid"; sleep 0.4
-			"$PROBE" click $((wx + ww / 2)) $((wy + 14)); sleep 0.6
-			"$PROBE" key 22
-			sleep 5
-			local nwin; nwin="$("$PROBE" wait-win "$pid" "Cap Notes" 300 4000 200 4000 3000 || true)"
-			[ "${nwin%% *}" = OK ] && cap "$(echo "$nwin" | cut -d' ' -f2)" "$OUT/mac-$PR-key6-notes-window-en-light-$key.png"
-			local c; c="$(note_counts "$log" "$prof")"
-			log_row "key6-$key:opens notes, no mic" "notes_win=${nwin%% *} $c" "$( echo "$c" | grep -q 'mic_lines=0' && [ "${nwin%% *}" = OK ] && echo PASS || echo FAIL)"
-		fi
-		stop "$pid"; rm -rf "$prof"
+	stop "$pid"; drop_prof "$prof"
+	# B4: key 6 opens Notes and opens no microphone (fresh profile and Notes set up).
+	for seeded in 0 1; do
+		for key in base head; do
+			prof="$(mktemp -d "$OUT/.tools/prof-XXXXXX")"
+			[ "$seeded" = 1 ] && seed_notes "$prof"
+			log="$OUT/logs/key6-$key-s$seeded.log"
+			pid="$(launch "$(bin_for $key)" "$prof" light en "$log")"
+			if win="$(main_win "$pid")"; then
+				read -r _ wid wx wy ww wh <<< "$win"
+				"$PROBE" activate "$pid"; sleep 0.4
+				"$PROBE" click $((wx + ww / 2)) $((wy + 14)); sleep 0.6
+				"$PROBE" key 22
+				sleep 6
+				nwin="$("$PROBE" wait-win "$pid" "Cap Notes" 300 4000 200 4000 3000 || true)"
+				[ "${nwin%% *}" = OK ] && cap "$(echo "$nwin" | cut -d' ' -f2)" "$OUT/mac-$PR-key6-notes-window-setup$seeded-en-light-$key.png"
+				c1="$(note_counts "$log" "$prof")"
+				log_row "key6-$key notes-setup=$seeded" "notes_win=${nwin%% *} $c1" "$( echo "$c1" | grep -q 'mic_lines=0' && echo "$c1" | grep -q 'to_type=0 ' && [ "${nwin%% *}" = OK ] && echo PASS || echo FAIL)"
+			fi
+			stop "$pid"; drop_prof "$prof"
+		done
 	done
 	echo "mic device: ${MIC_NAME:-none}" >> "$TABLE"
 }
