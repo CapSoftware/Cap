@@ -838,7 +838,8 @@ impl EditorInstance {
         let segments = segments_task
             .await
             .map_err(|e| format!("Segment setup task failed: {e}"))??;
-        let layers_rx = editor::finish_renderer_layers_creation(layers_rx).await;
+        let (render_constants, layers_rx) =
+            editor::finish_editor_layers(render_constants, layers_rx, &project).await?;
 
         let renderer = Arc::new(editor::Renderer::spawn_with_format(
             render_constants.clone(),
@@ -1081,9 +1082,10 @@ impl EditorInstance {
         let adoption = adoption.retry().await?;
         let project = self.project_config.1.borrow().clone();
         let layers = editor::start_renderer_layers_creation(&self.render_constants, &project);
-        let layers = editor::finish_renderer_layers_creation(layers).await;
+        let (render_constants, layers) =
+            editor::finish_editor_layers(self.render_constants.clone(), layers, &project).await?;
         let renderer = Arc::new(editor::Renderer::spawn_with_format(
-            self.render_constants.clone(),
+            render_constants.clone(),
             frame_cb,
             layers,
             frame_format,
@@ -1096,7 +1098,7 @@ impl EditorInstance {
             project_path: self.project_path.clone(),
             recordings: self.recordings.clone(),
             renderer,
-            render_constants: self.render_constants.clone(),
+            render_constants,
             playback_active,
             playback_active_rx,
             playback_epoch: AtomicU64::new(0),
