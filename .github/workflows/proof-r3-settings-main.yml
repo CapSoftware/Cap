@@ -21,8 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { pr: "5244", base: 54e7511f57dc3e858607556cf7299006403c737c, head: 1effd606868ce9531a9a5ddab14109fa5892cd53 }
-          - { pr: "5245", base: e58468961c96371c50f961e44b19a33c8a3a189d, head: 63372891a3182f4284113f68fce91c226bb63ef5 }
+          - { pr: "5240h", base: 54e7511f57dc3e858607556cf7299006403c737c, head: 2f786b78f3f1f428a1fb85f6af11bf5c58db98a3 }
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       TARGET: aarch64-apple-darwin
@@ -121,8 +120,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { pr: "5244", base: 54e7511f57dc3e858607556cf7299006403c737c, head: 1effd606868ce9531a9a5ddab14109fa5892cd53 }
-          - { pr: "5245", base: e58468961c96371c50f961e44b19a33c8a3a189d, head: 63372891a3182f4284113f68fce91c226bb63ef5 }
+          - { pr: "5240h", base: 54e7511f57dc3e858607556cf7299006403c737c, head: 2f786b78f3f1f428a1fb85f6af11bf5c58db98a3 }
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       TARGET: x86_64-pc-windows-msvc
@@ -182,8 +180,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { pr: "5244", base: 54e7511f57dc3e858607556cf7299006403c737c, head: 1effd606868ce9531a9a5ddab14109fa5892cd53 }
-          - { pr: "5245", base: e58468961c96371c50f961e44b19a33c8a3a189d, head: 63372891a3182f4284113f68fce91c226bb63ef5 }
+          - { pr: "5240h", base: 54e7511f57dc3e858607556cf7299006403c737c, head: 2f786b78f3f1f428a1fb85f6af11bf5c58db98a3 }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

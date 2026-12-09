@@ -186,9 +186,15 @@ mode_hover() {
 	"$PROBE" activate "$pid"; "$PROBE" move 4 4
 	sleep 2.0
 	cap "$wid" "$OUT/logs/hover-pre-$loc-$theme-$key.png"
-	ring="$("$PY" "$T" ring "$OUT/logs/hover-pre-$loc-$theme-$key.png")"
-	if [ "$ring" = none ]; then stop "$pid"; rm -rf "$prof"; echo "noring"; return; fi
-	read -r rx ry _ _ <<< "$ring"
+	# The Studio button sits right above its "Studio mode" caption (top third).
+	ring="$("$PROBE" dump-ocr "$OUT/logs/hover-pre-$loc-$theme-$key.png" | awk '{t=""; for(i=7;i<=NF;i++) t=t " " $i; if (tolower(t) ~ /studio/ && $2 < 0.35) {print int($3+$5/2), int($4); exit}}')"
+	if [ -n "$ring" ]; then
+		read -r rx ry <<< "$ring"
+		HOVER_X=$rx; HOVER_Y=$((ry - 16 * SCALE_INT))
+	elif [ -z "${HOVER_X:-}" ]; then
+		stop "$pid"; rm -rf "$prof"; echo "nocaption"; return
+	fi
+	rx=$HOVER_X; ry=$HOVER_Y
 	"$PROBE" move $((wx + rx / SCALE_INT)) $((wy + ry / SCALE_INT))
 	sleep 1.6
 	cap "$wid" "$OUT/mac-$PR-hover-studio-$loc-$theme-$key.png"
@@ -240,6 +246,12 @@ run_5240() {
 			log_row "recommended-pill-$theme:base=head" "OCR did not find 'Recommended' in en $theme stills" "CHECK"
 		fi
 	done
+	run_5240_hover
+	general_diff
+}
+
+run_5240_hover() {
+	local key theme loc r
 	for key in base head; do
 		for theme in light dark; do
 			for loc in en de hi; do
@@ -248,11 +260,13 @@ run_5240() {
 			done
 		done
 	done
-	local hb hh
-	hb="$(ocr_has "$OUT/mac-$PR-hover-studio-en-light-base.png" "recording quality in settings")"
-	hh="$(ocr_has "$OUT/mac-$PR-hover-studio-en-light-head.png" "nothing to set up")"
-	log_row "main-hover studio en copy" "base 'quality in settings'=$hb head 'Nothing to set up'=$hh ($(paste -sd';' "$OUT/logs/hover.txt" | cut -c1-40))" "$( [ "$hh" -ge 1 ] && echo PASS || echo CHECK)"
-	general_diff
+	local hb hh hbn hhn
+	hb="$(ocr_has "$OUT/mac-$PR-hover-studio-en-light-base.png" "saves to your")"
+	hh="$(ocr_has "$OUT/mac-$PR-hover-studio-en-light-head.png" "records at your")"
+	hbn="$(ocr_has "$OUT/mac-$PR-hover-studio-en-light-base.png" "records at your")"
+	hhn="$(ocr_has "$OUT/mac-$PR-hover-studio-en-light-head.png" "saves to your")"
+	log_row "main-hover studio en copy" "base: old copy=$hb new=$hbn; head: new copy=$hh old=$hhn" "$( [ "$hh" -ge 1 ] && [ "$hb" -ge 1 ] && [ "$hhn" = 0 ] && echo PASS || echo FAIL)"
+	sed 's/^/  /' "$OUT/logs/hover.txt" >> "$TABLE"
 }
 
 run_5243() {
@@ -498,6 +512,7 @@ run_5245() {
 
 case "$PR" in
 	5240) run_5240 ;;
+	5240h) run_5240_hover ;;
 	5243) run_5243 ;;
 	5244) run_5244 ;;
 	5245) run_5245 ;;

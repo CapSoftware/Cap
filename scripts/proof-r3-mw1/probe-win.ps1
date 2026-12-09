@@ -334,9 +334,12 @@ function Mode-Hover([string]$Key, [string]$Theme, [string]$Loc) {
     Start-Sleep -Milliseconds 2500
     $pre = "$Out\logs\hover-pre-$Loc-$Theme-$Key.png"
     Cap $h $pre
-    $ring = & $Py $T ring $pre
-    if ("$ring" -eq "none") { Stop-Cap $L; return "noring" }
-    $rx, $ry = ("$ring" -split ' ')[0..1]
+    $img = [System.Drawing.Image]::FromFile($pre); $ih = $img.Height; $img.Dispose()
+    $cap = Ocr $pre | Where-Object { $_.Text.ToLower().Contains("studio") -and ($_.Y / $ih) -lt 0.35 } | Select-Object -First 1
+    if ($cap) {
+        $script:HoverX = $cap.X + [int]($cap.W / 2); $script:HoverY = $cap.Y - 16
+    } elseif ($null -eq $script:HoverX) { Stop-Cap $L; return "nocaption" }
+    $rx = $script:HoverX; $ry = $script:HoverY
     $r = [R3Win]::Visible($h)
     [R3Win]::SetCursorPos($r.Left + [int]$rx, $r.Top + [int]$ry) | Out-Null
     Start-Sleep -Milliseconds 1700
@@ -400,14 +403,21 @@ function Run-5240 {
         }
         if (-not $done) { Log-Row "recommended-pill-${theme}:base=head" "OCR did not find 'Recommended' (ocr=$($script:OcrState))" "CHECK" }
     }
+    Run-5240-Hover
+    General-Diff
+}
+
+function Run-5240-Hover {
     foreach ($k in "base", "head") { foreach ($theme in "light", "dark") { foreach ($loc in "en", "de", "hi") {
                 $r = Mode-Hover $k $theme $loc
                 Add-Content "$Out\logs\hover.txt" "hover $k $theme $loc $r"
             } } }
-    $hb = Ocr-Has "$Out\win-$Pr-hover-studio-en-light-base.png" "quality in settings"
-    $hh2 = Ocr-Has "$Out\win-$Pr-hover-studio-en-light-head.png" "nothing to set up"
-    Log-Row "main-hover studio en copy" "base 'quality in settings'=$hb head 'Nothing to set up'=$hh2" $(if ($hh2 -ge 1) { "PASS" } else { "CHECK" })
-    General-Diff
+    $hb = Ocr-Has "$Out\win-$Pr-hover-studio-en-light-base.png" "saves to your"
+    $hbn = Ocr-Has "$Out\win-$Pr-hover-studio-en-light-base.png" "records at your"
+    $hh2 = Ocr-Has "$Out\win-$Pr-hover-studio-en-light-head.png" "records at your"
+    $hho = Ocr-Has "$Out\win-$Pr-hover-studio-en-light-head.png" "saves to your"
+    Log-Row "main-hover studio en copy" "base: old copy=$hb new=$hbn; head: new copy=$hh2 old=$hho" $(if ($hh2 -ge 1 -and $hb -ge 1 -and $hho -eq 0) { "PASS" } else { "FAIL" })
+    Get-Content "$Out\logs\hover.txt" | ForEach-Object { Add-Content $Table "  $_" }
 }
 
 function Run-5243 {
@@ -551,6 +561,7 @@ function Run-5245 {
 
 switch ($Pr) {
     "5240" { Run-5240 }
+    "5240h" { Run-5240-Hover }
     "5243" { Run-5243 }
     "5244" { Run-5244 }
     "5245" { Run-5245 }
