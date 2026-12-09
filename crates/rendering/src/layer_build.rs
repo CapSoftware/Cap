@@ -25,12 +25,44 @@ impl GlContextLock {
         Self(is_gl(device).then_some(&GL_CONTEXT))
     }
 
+    #[cfg(test)]
+    pub(super) fn for_test(mutex: &'static Mutex<()>) -> Self {
+        Self(Some(mutex))
+    }
+
+    pub(super) fn is_gl(self) -> bool {
+        self.0.is_some()
+    }
+
     pub(super) fn lock(self) -> Option<std::sync::MutexGuard<'static, ()>> {
         self.0.map(|mutex| {
             mutex
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         })
+    }
+
+    pub(super) fn wait_for_mask(
+        self,
+        guard: &mut Option<std::sync::MutexGuard<'static, ()>>,
+        ready: &dyn Fn() -> bool,
+        mut poll: impl FnMut() -> Result<wgpu::PollStatus, wgpu::PollError>,
+    ) -> Result<wgpu::PollStatus, wgpu::PollError> {
+        use std::time::{Duration, Instant};
+
+        // Match wgpu-core's CLEANUP_WAIT_MS without making a native fence wait
+        // while the process-wide GL context is reserved.
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(60) {
+            let status = poll()?;
+            if ready() {
+                return Ok(status);
+            }
+            drop(guard.take());
+            std::thread::sleep(Duration::from_millis(1));
+            *guard = self.lock();
+        }
+        Err(wgpu::PollError::Timeout)
     }
 
     // Frame preparation interleaves GPU uploads with async image loads. Release
@@ -62,7 +94,7 @@ fn build_layers<'env, T>(
     // Both shader compilation and the preparing preview's first draw can hold
     // the shared EGL context past wgpu's one-second timeout.
     let _guard = context.lock();
-    let gl = context.0.is_some();
+    let gl = context.is_gl();
     std::thread::scope(|scope| build(LayerScope { scope, gl }))
 }
 
@@ -142,6 +174,34 @@ mod tests {
         assert!(CONTEXT.try_lock().is_ok());
         assert!(setup.as_mut().poll(&mut cx).is_ready());
         assert!(CONTEXT.try_lock().is_ok());
+    }
+
+    #[test]
+    fn mask_polling_allows_another_renderer_to_take_the_context() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static CONTEXT: Mutex<()> = Mutex::new(());
+        let gl = GlContextLock(Some(&CONTEXT));
+        let ready = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let mut guard = gl.lock();
+            scope.spawn(|| {
+                let _guard = gl.lock();
+                ready.store(true, Ordering::Release);
+            });
+            let mut polls = 0;
+            gl.wait_for_mask(&mut guard, &|| ready.load(Ordering::Acquire), || {
+                assert!(matches!(
+                    CONTEXT.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ));
+                polls += 1;
+                assert!(polls < 1000);
+                Ok(wgpu::PollStatus::Poll)
+            })
+            .unwrap();
+            assert!(polls >= 2);
+            assert!(guard.is_some());
+        });
     }
 
     #[test]

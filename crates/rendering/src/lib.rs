@@ -9845,6 +9845,8 @@ impl RendererLayers {
             return;
         }
 
+        let gl = GlContextLock::for_device(device);
+        let mut guard = gl.lock();
         self.camera_blur_unavailable = true;
         self.ensure_camera_blur_processor(device);
         let Some(processor) = self.camera_blur_processor.as_mut() else {
@@ -9876,7 +9878,18 @@ impl RendererLayers {
             }),
         );
         queue.submit([pending.finish()]);
-        processor.process_into_encoder(device, queue, source_texture, encoder, mode);
+        if gl.is_gl() {
+            processor.process_into_encoder_with_mask_wait(
+                device,
+                queue,
+                source_texture,
+                encoder,
+                mode,
+                |ready| gl.wait_for_mask(&mut guard, ready, || device.poll(wgpu::PollType::Poll)),
+            );
+        } else {
+            processor.process_into_encoder(device, queue, source_texture, encoder, mode);
+        }
         self.camera_blur_unavailable =
             !camera_blur_output_is_available(processor.output_status().as_ref(), mode, dimensions);
 
@@ -10102,6 +10115,47 @@ impl RendererLayers {
         encoder: &mut wgpu::CommandEncoder,
         render_display: bool,
     ) -> Result<FrameRenderStageTimings, RenderingError> {
+        let gl = GlContextLock::for_device(&constants.device);
+        let sources = self.prepare_sources_with_encoder(
+            constants,
+            uniforms,
+            segment_frames,
+            cursor,
+            encoder,
+            render_display,
+        );
+        let mut timings = gl.guard_polls(sources).await?;
+
+        let start = Instant::now();
+        if let Some(mode) = uniforms.camera_background_effect_mode() {
+            self.run_shared_camera_blur_with_encoder(
+                &constants.device,
+                &constants.queue,
+                encoder,
+                mode,
+            );
+        }
+        timings.camera_blur_prepare_duration = start.elapsed();
+
+        gl.guard_polls(self.prepare_frame_overlays(
+            constants,
+            uniforms,
+            segment_frames,
+            &mut timings,
+        ))
+        .await;
+        Ok(timings)
+    }
+
+    async fn prepare_sources_with_encoder(
+        &mut self,
+        constants: &RenderVideoConstants,
+        uniforms: &ProjectUniforms,
+        segment_frames: &DecodedSegmentFrames,
+        cursor: &CursorEvents,
+        encoder: &mut wgpu::CommandEncoder,
+        render_display: bool,
+    ) -> Result<FrameRenderStageTimings, RenderingError> {
         self.validate_overlay_uniforms(uniforms)?;
         self.camera_blur_unavailable = false;
         let mut timings = FrameRenderStageTimings::default();
@@ -10207,17 +10261,16 @@ impl RendererLayers {
         );
         timings.camera_only_prepare_duration = start.elapsed();
 
-        let start = Instant::now();
-        if let Some(mode) = uniforms.camera_background_effect_mode() {
-            self.run_shared_camera_blur_with_encoder(
-                &constants.device,
-                &constants.queue,
-                encoder,
-                mode,
-            );
-        }
-        timings.camera_blur_prepare_duration = start.elapsed();
+        Ok(timings)
+    }
 
+    async fn prepare_frame_overlays(
+        &mut self,
+        constants: &RenderVideoConstants,
+        uniforms: &ProjectUniforms,
+        segment_frames: &DecodedSegmentFrames,
+        timings: &mut FrameRenderStageTimings,
+    ) {
         self.prepare_audio_visualizer(constants, uniforms);
 
         if let Some(overlays) = &mut self.overlays {
@@ -10268,8 +10321,6 @@ impl RendererLayers {
         }
 
         self.camera3d.prepare(&constants.queue, uniforms);
-
-        Ok(timings)
     }
 
     pub fn render(
@@ -10816,15 +10867,16 @@ async fn produce_frame_with_timings(
     );
 
     let prepare_start = Instant::now();
-    let setup = layers.prepare_with_encoder_timed(
-        constants,
-        &uniforms,
-        &segment_frames,
-        cursor,
-        &mut encoder,
-        render_display,
-    );
-    let mut timings = session.gl.guard_polls(setup).await?;
+    let mut timings = layers
+        .prepare_with_encoder_timed(
+            constants,
+            &uniforms,
+            &segment_frames,
+            cursor,
+            &mut encoder,
+            render_display,
+        )
+        .await?;
     timings.prepare_duration = prepare_start.elapsed();
 
     let layer_render_start = Instant::now();

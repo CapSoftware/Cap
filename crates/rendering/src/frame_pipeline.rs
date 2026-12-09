@@ -94,7 +94,6 @@ async fn wait_for_submission(
         let waited = tokio::time::timeout(
             remaining,
             tokio::task::spawn_blocking(move || {
-                let _guard = GlContextLock::for_device(&device).lock();
                 device.poll(wgpu::PollType::WaitForSubmissionIndex(submission))
             }),
         )
@@ -105,6 +104,61 @@ async fn wait_for_submission(
             _ => return false,
         }
     }
+}
+
+async fn wait_for_map(
+    device: &wgpu::Device,
+    submission: &wgpu::SubmissionIndex,
+    rx: &mut oneshot::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    started: Instant,
+    frame_number: u32,
+    timeout: std::time::Duration,
+) -> Result<(), RenderingError> {
+    let gl = GlContextLock::for_device(device);
+    let mapped = if gl.is_gl() {
+        // A timed-out blocking wait keeps running and would hold the shared GL
+        // lock through cancellation. Only the callback certifies this map.
+        poll_gl_map(gl, rx, started, frame_number, timeout, || {
+            device.poll(wgpu::PollType::Poll)
+        })
+        .await
+    } else if wait_for_submission(device, submission, started, frame_number, timeout).await {
+        mapped_result(rx, started, frame_number, timeout).await
+    } else {
+        rx.try_recv().ok().filter(Result::is_err)
+    };
+    mapped
+        .ok_or(RenderingError::BufferMapWaitingFailed)?
+        .map_err(RenderingError::BufferMapFailed)
+}
+
+async fn poll_gl_map(
+    gl: GlContextLock,
+    rx: &mut oneshot::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    started: Instant,
+    frame_number: u32,
+    timeout: std::time::Duration,
+    mut poll: impl FnMut() -> Result<wgpu::PollStatus, wgpu::PollError>,
+) -> Option<Result<(), wgpu::BufferAsyncError>> {
+    while readback_waited(started, frame_number) < timeout {
+        match rx.try_recv() {
+            Ok(result) => return Some(result),
+            Err(oneshot::error::TryRecvError::Closed) => return None,
+            Err(oneshot::error::TryRecvError::Empty) => {}
+        }
+        {
+            let _guard = gl.lock();
+            poll().ok()?;
+        }
+        let remaining = timeout.checked_sub(readback_waited(started, frame_number))?;
+        let interval = remaining.min(std::time::Duration::from_millis(1));
+        if let Ok(result) = tokio::time::timeout(interval, &mut *rx).await {
+            return result.ok().filter(|result| {
+                result.is_err() || readback_waited(started, frame_number) <= timeout
+            });
+        }
+    }
+    None
 }
 
 /// The result of a `map_async` whose submission has finished. wgpu runs map
@@ -1370,21 +1424,15 @@ impl PendingNv12Readback {
 
         let started = Instant::now();
         let timeout = gpu_buffer_wait_timeout(self.export_deadlines);
-        let completed =
-            wait_for_submission(device, &submission, started, self.frame_number, timeout).await;
-        let mapped = if completed {
-            mapped_result(&mut rx, started, self.frame_number, timeout).await
-        } else {
-            rx.try_recv().ok()
-        };
-        match (completed, mapped) {
-            (true, Some(Ok(()))) => {}
-            (_, Some(Err(error))) => {
-                self.unmap();
-                return Err(RenderingError::BufferMapFailed(error));
-            }
-            _ => return Err(self.cancel()),
-        }
+        wait_for_map(
+            device,
+            &submission,
+            &mut rx,
+            started,
+            self.frame_number,
+            timeout,
+        )
+        .await?;
 
         let buffer_slice = self.buffer.slice(..);
         let data = buffer_slice.get_mapped_range();
@@ -1925,11 +1973,6 @@ impl PendingReadback {
         }
     }
 
-    fn cancel(&mut self) -> RenderingError {
-        self.unmap();
-        RenderingError::BufferMapWaitingFailed
-    }
-
     async fn wait(
         mut self,
         device: &wgpu::Device,
@@ -1937,33 +1980,24 @@ impl PendingReadback {
     ) -> Result<RenderedFrame, RenderingError> {
         let start_time = Instant::now();
         let timeout = gpu_buffer_wait_timeout(self.export_deadlines);
-        let completed = wait_for_submission(
+        if let Err(error) = wait_for_map(
             device,
             &self.submission,
+            &mut self.rx,
             start_time,
             self.frame_number,
             timeout,
         )
-        .await;
-        let mapped = if completed {
-            mapped_result(&mut self.rx, start_time, self.frame_number, timeout).await
-        } else {
-            self.rx.try_recv().ok()
-        };
-        match (completed, mapped) {
-            (true, Some(Ok(()))) => {}
-            (_, Some(Err(error))) => {
-                self.unmap();
-                return Err(RenderingError::BufferMapFailed(error));
-            }
-            _ => {
+        .await
+        {
+            if matches!(error, RenderingError::BufferMapWaitingFailed) {
                 tracing::error!(
                     frame_number = self.frame_number,
                     elapsed_ms = start_time.elapsed().as_millis() as u64,
                     "GPU buffer mapping timed out or was abandoned"
                 );
-                return Err(self.cancel());
             }
+            return Err(error);
         }
 
         if let Some(phase) = &self.readiness_phase {
@@ -2649,6 +2683,59 @@ pub async fn flush_pending_readback(
 #[cfg(test)]
 mod readback_output_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stalled_gl_map_releases_the_context_and_rejects_late_success() {
+        static CONTEXT: Mutex<()> = Mutex::new(());
+        let gl = GlContextLock::for_test(&CONTEXT);
+        let (tx, mut rx) = oneshot::channel();
+        let timeout = std::time::Duration::from_secs(5);
+        let mut wait = std::pin::pin!(poll_gl_map(
+            gl,
+            &mut rx,
+            Instant::now(),
+            37,
+            timeout,
+            || {
+                assert!(matches!(
+                    CONTEXT.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ));
+                Ok(wgpu::PollStatus::QueueEmpty)
+            }
+        ));
+        assert!(futures::poll!(&mut wait).is_pending());
+        assert!(CONTEXT.try_lock().is_ok());
+        readback_delay::inject(37, timeout);
+        tx.send(Ok(())).unwrap();
+        assert!(wait.await.is_none());
+        assert!(CONTEXT.try_lock().is_ok());
+    }
+
+    #[tokio::test]
+    async fn gl_map_finishes_on_its_callback_while_the_queue_is_busy() {
+        static CONTEXT: Mutex<()> = Mutex::new(());
+        let (tx, mut rx) = oneshot::channel();
+        let mut tx = Some(tx);
+        let mut polls = 0;
+        let result = poll_gl_map(
+            GlContextLock::for_test(&CONTEXT),
+            &mut rx,
+            Instant::now(),
+            38,
+            std::time::Duration::from_secs(5),
+            || {
+                polls += 1;
+                if polls == 2 {
+                    tx.take().unwrap().send(Ok(())).unwrap();
+                }
+                Ok(wgpu::PollStatus::Poll)
+            },
+        )
+        .await;
+        assert!(matches!(result, Some(Ok(()))));
+        assert_eq!(polls, 2);
+    }
 
     #[tokio::test]
     async fn map_callback_run_by_another_thread_after_the_wait_still_counts() {
