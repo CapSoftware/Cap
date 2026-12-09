@@ -766,7 +766,7 @@ impl Playback {
         resolution_base: XY<u32>,
         adoption: crate::PreparingPlaybackAdoption,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
-        self.start_inner(fps, resolution_base, None, Some(adoption))
+        self.start_inner(fps, resolution_base, None, Some(adoption), true)
             .await
     }
 
@@ -776,15 +776,17 @@ impl Playback {
         resolution_base: XY<u32>,
         resource: Option<u64>,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
-        self.start_inner(fps, resolution_base, resource, None).await
+        self.start_inner(fps, resolution_base, resource, None, true)
+            .await
     }
 
-    async fn start_inner(
+    pub(crate) async fn start_inner(
         mut self,
         fps: u32,
         resolution_base: XY<u32>,
         resource: Option<u64>,
         adopted: Option<crate::PreparingPlaybackAdoption>,
+        audio_enabled: bool,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
         let start_call = Instant::now();
         let mut diagnostic = Operation::start(
@@ -1113,11 +1115,15 @@ impl Playback {
         // decode kicked off at editor open has finished.
         diagnostic.stage("waiting_for_audio_decode");
         let audio_wait_start = Instant::now();
-        let audio_segments = get_audio_segments(&self.segment_medias).await;
+        let audio_segments = if audio_enabled {
+            get_audio_segments(&self.segment_medias).await
+        } else {
+            Vec::new()
+        };
         // The project the sounds are built from, to catch an edit made while
         // the video warms up.
         let sounds_project = Arc::new(self.project.borrow().clone());
-        let input_sounds = {
+        let input_sounds = if audio_enabled {
             let project = sounds_project.clone();
             let segment_medias = self.segment_medias.clone();
             tokio::task::spawn_blocking(move || {
@@ -1126,6 +1132,8 @@ impl Playback {
             .await
             .ok()
             .flatten()
+        } else {
+            None
         };
         if let Some(telemetry) = &self.telemetry {
             telemetry.emit(PlaybackTelemetryEvent::AudioSegmentsResolved {
@@ -1734,7 +1742,7 @@ impl Playback {
                     );
                     cached_project = Arc::new(next_project);
                     preparing_audio_outgrown |= adopted.is_some() && audio_changed;
-                    if adopted.is_none() && audio_changed {
+                    if audio_enabled && adopted.is_none() && audio_changed {
                         let input_sounds =
                             InputSounds::for_segments(&cached_project, &self.segment_medias);
                         let spec = PlaySpec {

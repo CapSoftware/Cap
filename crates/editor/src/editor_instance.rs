@@ -1060,7 +1060,7 @@ impl EditorInstance {
             return Ok(false);
         }
         let frame = crate::preparing_handoff::presentation_frame(&snapshot, fps);
-        self.start_playback_internal(fps, resolution, Some(frame), Some(adoption))
+        self.start_playback_internal(fps, resolution, Some(frame), Some(adoption), true)
             .await?;
         Ok(true)
     }
@@ -1238,6 +1238,17 @@ impl EditorInstance {
         resolution_base: XY<u32>,
         start_frame_number: Option<u32>,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
+        self.start_playback_with_audio(fps, resolution_base, start_frame_number, true)
+            .await
+    }
+
+    pub async fn start_playback_with_audio(
+        self: &Arc<Self>,
+        fps: u32,
+        resolution_base: XY<u32>,
+        start_frame_number: Option<u32>,
+        audio_enabled: bool,
+    ) -> Result<PlaybackHandle, PlaybackStartError> {
         let adoption = self.preparing_adoption();
         if let Some(adoption) = adoption {
             if !adoption.is_owner() {
@@ -1257,8 +1268,14 @@ impl EditorInstance {
                     .take(),
             );
         }
-        self.start_playback_internal(fps, resolution_base, start_frame_number, None)
-            .await
+        self.start_playback_internal(
+            fps,
+            resolution_base,
+            start_frame_number,
+            None,
+            audio_enabled,
+        )
+        .await
     }
 
     async fn start_playback_internal(
@@ -1267,8 +1284,13 @@ impl EditorInstance {
         resolution_base: XY<u32>,
         start_frame_number: Option<u32>,
         adoption: Option<crate::PreparingPlaybackAdoption>,
+        audio_enabled: bool,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
-        let music = self.load_music_tracks().await;
+        let music = if audio_enabled {
+            self.load_music_tracks().await
+        } else {
+            crate::MusicTracks::default()
+        };
 
         let (mut handle, prev, epoch) = {
             let mut state = self.state.lock().await;
@@ -1295,12 +1317,14 @@ impl EditorInstance {
                     .await?
             } else {
                 playback
-                    .start_with_diagnostics(
+                    .start_inner(
                         fps,
                         resolution_base,
                         Some(cap_utils::operation_diagnostics::resource_id(
                             &self.project_path,
                         )),
+                        None,
+                        audio_enabled,
                     )
                     .await?
             };

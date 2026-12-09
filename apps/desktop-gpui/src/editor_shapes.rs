@@ -594,7 +594,7 @@ pub fn convert_kind(segment: &mut ShapeSegment, kind: ShapeKind, aspect: f64, ba
 }
 
 use crate::editor_canvas::CanvasSelection;
-use crate::editor_edits::{self as edits, Selection};
+use crate::editor_edits::{self as edits, Selection, free_lane};
 use crate::editor_timeline::TrackKind;
 use crate::editor_window::EditorWindow;
 use crate::i18n::tr;
@@ -761,17 +761,6 @@ fn paint_chrome(chrome: &ShapeChrome, bounds: Bounds<Pixels>, window: &mut Windo
             window.paint_path(path, chrome.accent);
         }
     }
-}
-
-pub fn free_lane(segments: &[ShapeSegment], start: f64, end: f64) -> u32 {
-    let used = edits::used_lane_count(segments);
-    (0..used)
-        .find(|lane| {
-            !segments
-                .iter()
-                .any(|segment| segment.track == *lane && segment.start < end && start < segment.end)
-        })
-        .unwrap_or(used)
 }
 
 pub fn pasted(
@@ -2991,7 +2980,7 @@ mod tests {
         assert_eq!(free_lane(&shapes, 5., 7.), 0);
         assert_eq!(free_lane(&shapes, 4., 6.), 1);
         assert_eq!(free_lane(&shapes, 3., 4.5), 2);
-        assert_eq!(free_lane(&[], 0., 1.), 0);
+        assert_eq!(free_lane::<ShapeSegment>(&[], 0., 1.), 0);
     }
 
     #[test]

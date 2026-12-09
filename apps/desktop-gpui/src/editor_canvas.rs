@@ -691,7 +691,7 @@ impl EditorWindow {
         )
     }
 
-    fn show_display(&self) -> bool {
+    pub(crate) fn show_display(&self) -> bool {
         self.canvas_overlay_visible()
             && !self.pane_scene()
             && !matches!(
@@ -2465,6 +2465,7 @@ mod tests {
     fn layout(width: u32, height: u32, display: [f32; 4]) -> FrameLayout {
         FrameLayout {
             display,
+            display_content: display,
             camera: None,
             output_size: [width, height],
             caption: None,

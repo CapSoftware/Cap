@@ -4155,6 +4155,7 @@ impl MotionBlurDescriptor {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrameLayout {
     pub display: [f32; 4],
+    pub display_content: [f32; 4],
     pub camera: Option<[f32; 4]>,
     pub output_size: [u32; 2],
     /// Only the caption layer measures its box, so this is filled in after
@@ -4198,6 +4199,7 @@ impl ProjectUniforms {
     pub fn frame_layout(&self) -> FrameLayout {
         FrameLayout {
             display: self.display_outer_bounds,
+            display_content: self.display.target_bounds,
             camera: self.camera.as_ref().map(|c| c.target_bounds),
             output_size: [self.output_size.0, self.output_size.1],
             caption: None,

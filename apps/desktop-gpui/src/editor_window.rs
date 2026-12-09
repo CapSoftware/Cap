@@ -84,10 +84,12 @@ mod enhance;
 mod frame;
 mod loading;
 mod markers;
+mod quick_tools;
 mod scenes;
 mod snap;
 mod style_preset_ui;
 mod transitions;
+mod voiceover;
 
 pub(crate) use blank_start::blank_canvas_untouched;
 
@@ -1604,6 +1606,7 @@ pub fn make_state_callback(
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Desired {
     pub playing: bool,
+    audio_enabled: bool,
     /// The frame the *last* seek asked for, with a generation so that seeking
     /// to the frame you are already on still re-applies.
     pub seek: Option<u32>,
@@ -1615,6 +1618,7 @@ impl Default for Desired {
     fn default() -> Self {
         Self {
             playing: false,
+            audio_enabled: true,
             seek: None,
             seek_gen: 0,
             resolution: default_preview_resolution(),
@@ -1684,7 +1688,12 @@ impl TransportHandle {
     }
 
     pub fn play_from(&self, frame: u32) {
+        self.play_from_with_audio(frame, true);
+    }
+
+    fn play_from_with_audio(&self, frame: u32, audio_enabled: bool) {
         self.modify(|desired| {
+            desired.audio_enabled = audio_enabled;
             desired.playing = true;
             desired.seek = Some(frame);
             desired.seek_gen += 1;
@@ -1714,6 +1723,7 @@ impl TransportHandle {
 pub async fn run_transport(instance: Arc<EditorInstance>, driver: TransportDriver) {
     let fps = EDITOR_PREVIEW_FPS;
     let mut applied_playing = false;
+    let mut applied_audio = true;
     let mut applied_gen = 0u64;
     // The engine's own liveness, epoch-guarded inside `EditorInstance` so a
     // deliberate stop/start transition can never masquerade as a death.
@@ -1770,7 +1780,7 @@ pub async fn run_transport(instance: Arc<EditorInstance>, driver: TransportDrive
         // instead of paying stop/warmup/audio-attach per tick -- the round
         // trip the source pays in `seekPlayheadTo`
         // (`Timeline/index.tsx:829-853`).
-        if applied_playing && !want.playing {
+        if applied_playing && (!want.playing || applied_audio != want.audio_enabled) {
             applied_playing = false;
             let handle = {
                 let mut state = instance.state.lock().await;
@@ -1827,10 +1837,13 @@ pub async fn run_transport(instance: Arc<EditorInstance>, driver: TransportDrive
 
         if want.playing && !applied_playing {
             match instance
-                .start_playback_with_handle(fps, want.resolution, None)
+                .start_playback_with_audio(fps, want.resolution, None, want.audio_enabled)
                 .await
             {
-                Ok(_) => applied_playing = true,
+                Ok(_) => {
+                    applied_playing = true;
+                    applied_audio = want.audio_enabled;
+                }
                 Err(error) => {
                     tracing::warn!(?error, "Editor playback could not start");
                     applied_playing = false;
@@ -2286,6 +2299,8 @@ pub struct EditorWindow {
     pub(crate) shape_drag: Option<crate::editor_shapes::ShapeDrag>,
     /// The shape under the pointer, by config index.
     pub(crate) shape_hover: Option<usize>,
+    quick_tool: Option<quick_tools::Tool>,
+    mask_drag: Option<quick_tools::MaskDrag>,
     /// The armed draw tool: the next press on the preview draws this kind.
     pub(crate) shape_tool: Option<cap_project::ShapeKind>,
     pub(crate) shape_tool_menu: bool,
@@ -2312,6 +2327,7 @@ pub struct EditorWindow {
     frame_controls: frame::FrameControls,
     add_track: Option<AddTrackMenu>,
     add_track_opens: usize,
+    voiceover: Option<voiceover::Voiceover>,
     pub(crate) audio_picker: Option<crate::editor_audio::AudioPicker>,
     /// Add Keystrokes is open, to add key presses from this time on.
     pub(crate) key_prompt: Option<f64>,
@@ -3021,6 +3037,8 @@ impl EditorWindow {
             snap_guides: Vec::new(),
             shape_drag: None,
             shape_hover: None,
+            quick_tool: None,
+            mask_drag: None,
             shape_tool: None,
             shape_tool_menu: false,
             shape_tool_trigger: Rc::new(std::cell::Cell::new(None)),
@@ -3043,6 +3061,7 @@ impl EditorWindow {
             frame_controls: frame::FrameControls::default(),
             add_track: None,
             add_track_opens: 0,
+            voiceover: None,
             audio_picker: None,
             key_prompt: None,
             audio_picker_generation: 0,
@@ -3121,6 +3140,9 @@ impl EditorWindow {
     }
 
     pub(crate) fn flush_pending_saves(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        if let Some(reason) = self.voiceover_busy_reason() {
+            return Err(reason.to_owned());
+        }
         self.commit_pretty_name(cx)?;
         self.pending_save
             .borrow_mut()
@@ -4234,6 +4256,9 @@ impl EditorWindow {
     /// Every way an editor window goes away takes its engine first: closing,
     /// reloading after an import, and the editor's own Delete.
     pub fn take_instance(&mut self) -> Option<Arc<EditorInstance>> {
+        self.reset_voiceover();
+        self.mask_drag = None;
+        self.quick_tool = None;
         self.open_project = None;
         self.instance.take()
     }
@@ -4347,6 +4372,9 @@ impl EditorWindow {
             // command's own seek echo and the engine's first tick -- both can
             // arrive long before frames actually flow, and anchoring the
             // extrapolation on them would re-create the jump.
+            if !self.playhead_epoch_live {
+                self.voiceover_frame(cx);
+            }
             self.playhead_epoch_live = true;
         }
 
@@ -4364,7 +4392,7 @@ impl EditorWindow {
             self.stop_playback(cx);
         }
 
-        if self.playing && self.is_at_end() {
+        if self.playing && self.is_at_end() && !self.voiceover_open() {
             self.stop_playback(cx);
         }
 
@@ -4377,6 +4405,9 @@ impl EditorWindow {
     /// effect, by prev/next, and by the clips sidebar's import path
     /// (`ClipsSidebar.tsx:508-511`).
     pub(crate) fn stop_playback(&mut self, cx: &mut Context<Self>) {
+        if self.playing {
+            self.stop_voiceover_capture();
+        }
         self.play_until = None;
         self.playback_follow.reset();
         if self.preparing_transport_active() {
@@ -4421,6 +4452,7 @@ impl EditorWindow {
     }
 
     fn start_playback(&mut self, from: f64, cx: &mut Context<Self>) {
+        self.cancel_quick_tool(cx);
         let Some(transport) = &self.transport else {
             return;
         };
@@ -4431,7 +4463,7 @@ impl EditorWindow {
         self.playback_follow.reset();
         // `Math.floor(editorState.playbackTime * FPS)`.
         let frame = (from.max(0.0) * EDITOR_PREVIEW_FPS as f64).floor() as u32;
-        transport.play_from(frame);
+        transport.play_from_with_audio(frame, !self.voiceover_open());
         self.playhead = from.max(0.0);
         self.view.playhead = self.playhead;
         // A new play epoch: `last_playhead_redraw` still points at the
@@ -4865,6 +4897,10 @@ impl EditorWindow {
             }
             return;
         }
+        if self.voiceover_open() {
+            self.voiceover_key(event, window, cx);
+            return;
+        }
         if !is_playback_shortcut(
             &event.keystroke,
             ui::text_input_has_focus(window, cx),
@@ -4926,6 +4962,12 @@ impl EditorWindow {
                 window.refresh();
                 return;
             }
+        }
+
+        if self.quick_tool.is_some() && event.keystroke.key == "escape" {
+            self.cancel_quick_tool(cx);
+            cx.stop_propagation();
+            return;
         }
 
         if self.lane_reorder.is_some() && event.keystroke.key == "escape" && !event.is_held {
@@ -9468,7 +9510,7 @@ impl EditorWindow {
         } else if self.clips.is_importing() {
             Some(tr::editor::window::busy::clip_import())
         } else {
-            None
+            self.voiceover_busy_reason()
         }
     }
 
@@ -12854,14 +12896,27 @@ impl EditorWindow {
                 .children(self.render_notice());
         }
         player
+            .child(if let Some(tool) = self.quick_tool {
+                self.render_tool_hint(tool, cx)
+            } else {
+                self.toolbar
+                    .clone()
+                    .cached(
+                        StyleRefinement::default()
+                            .w_full()
+                            .h(px(PLAYER_TOOLBAR_HEIGHT)),
+                    )
+                    .into_any_element()
+            })
             .child(
-                self.toolbar.clone().cached(
-                    StyleRefinement::default()
-                        .w_full()
-                        .h(px(PLAYER_TOOLBAR_HEIGHT)),
-                ),
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h_0()
+                    .children(self.render_quick_tools(cx))
+                    .child(self.render_preview_canvas(cx)),
             )
-            .child(self.render_preview_canvas(cx))
             .child(
                 self.transport_controls
                     .clone()
@@ -13154,6 +13209,7 @@ impl EditorWindow {
 
         div()
             .debug_selector(|| "editor-preview-canvas".into())
+            .min_w_0()
             .relative()
             .flex_1()
             .min_h_0()
@@ -13168,11 +13224,15 @@ impl EditorWindow {
             // `CanvasElementsOverlay` + `SnapGuidesOverlay`
             // (`Player.tsx:636-643`), both mounted inside the letterbox
             // wrapper and only while a frame exists.
-            .children(if self.project_ready() && !audio_card {
-                self.render_canvas_overlay(cx)
-            } else {
-                None
-            })
+            .children(
+                if self.project_ready() && !audio_card && self.quick_tool.is_some() {
+                    self.render_tool_overlay(cx)
+                } else if self.project_ready() && !audio_card {
+                    self.render_canvas_overlay(cx)
+                } else {
+                    None
+                },
+            )
     }
 
     /// `EditorErrorScreen` -- what a bundle that will not open shows instead of
@@ -14955,6 +15015,10 @@ impl Render for EditorWindow {
                             let event = event.clone();
                             editor
                                 .update(cx, |this, cx| {
+                                    if this.mask_drag.is_some() {
+                                        this.move_mask_drag(&event, cx);
+                                        return;
+                                    }
                                     if this.scrub.is_none()
                                         && this.drag.is_none()
                                         && this.lane_reorder.is_none()
@@ -15017,6 +15081,10 @@ impl Render for EditorWindow {
                             }
                             editor
                                 .update(cx, |this, cx| {
+                                    if this.mask_drag.is_some() {
+                                        this.finish_mask_drag(event.position, window, cx);
+                                        return;
+                                    }
                                     if this.scrub.is_none()
                                         && this.drag.is_none()
                                         && this.lane_reorder.is_none()
@@ -15364,6 +15432,7 @@ impl Render for EditorWindow {
             // The clips overlays: import menu, record modal, and the card
             // drag's window-wide layer with its floating ghost.
             .children(self.render_clips_overlays(cx))
+            .children(self.render_voiceover(layout.timeline_height, cx))
             // Crop mode is a modal: it goes over everything, including the
             // menu above.
             .children(self.render_crop_dialog(cx))
@@ -19107,6 +19176,7 @@ mod tests {
     #[test]
     fn a_caption_box_changes_the_canvas_layout_only_while_the_overlay_is_live() {
         let base = FrameLayout {
+            display_content: [0., 0., 1920., 1080.],
             display: [0., 0., 1920., 1080.],
             camera: None,
             output_size: [1920, 1080],

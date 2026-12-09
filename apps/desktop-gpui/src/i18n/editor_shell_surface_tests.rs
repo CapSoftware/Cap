@@ -8,10 +8,12 @@ pub(super) fn is_editor_shell_surface_key(key: &str) -> bool {
         "editor.markers.",
         "editor.modal.",
         "editor.preparing.",
+        "editor.quick_tools.",
         "editor.side_panel.",
         "editor.tabs.",
         "editor.timeline.",
         "editor.transcript.",
+        "editor.voiceover.",
         "editor.window.",
         "ui.",
     ]
@@ -108,6 +110,72 @@ const FORMATTED: &[&str] = &[
 #[test]
 fn editor_shell_surfaces_match_the_literals_they_replaced() {
     let pairs: &[(&str, &str)] = &[
+        (
+            tr::editor::voiceover::finish_before_closing(),
+            "Stop or discard your voiceover before closing the editor.",
+        ),
+        (
+            tr::editor::voiceover::interrupted(),
+            "The microphone stopped. Your voiceover was saved up to that point.",
+        ),
+        (tr::editor::voiceover::title(), "Voiceover"),
+        (
+            tr::editor::voiceover::busy(),
+            "Finish recording or importing before you start a voiceover.",
+        ),
+        (
+            tr::editor::voiceover::earlier(),
+            "Move the playhead earlier to leave room for a voiceover.",
+        ),
+        (tr::editor::voiceover::system_default(), "System default"),
+        (
+            tr::editor::voiceover::permission(),
+            "Allow Cap to use your microphone in System Settings.",
+        ),
+        (
+            tr::editor::voiceover::failed(),
+            "Couldn’t save the voiceover. Check your microphone and free disk space.",
+        ),
+        (tr::editor::voiceover::starting(), "Starting…"),
+        (tr::editor::voiceover::discard(), "Discard"),
+        (tr::editor::voiceover::stop(), "Stop"),
+        (
+            tr::editor::voiceover::hint(),
+            "The preview plays silently at 1×. Press Space to stop or Esc to discard.",
+        ),
+        (tr::editor::quick_tools::zoom(), "Zoom to a point"),
+        (
+            tr::editor::quick_tools::sensitive(),
+            "Hide sensitive information",
+        ),
+        (tr::editor::quick_tools::highlight(), "Highlight an area"),
+        (tr::editor::quick_tools::add_text(), "Add text"),
+        (
+            tr::editor::quick_tools::place_zoom(),
+            "Click where you want to zoom in",
+        ),
+        (
+            tr::editor::quick_tools::move_zoom(),
+            "Click to move this zoom’s focus",
+        ),
+        (
+            tr::editor::quick_tools::draw_mask(),
+            "Drag over the area you want to hide",
+        ),
+        (
+            tr::editor::quick_tools::draw_highlight(),
+            "Drag around the area you want to highlight",
+        ),
+        (tr::editor::quick_tools::place_text(), "Click to place text"),
+        (tr::editor::quick_tools::follow(), "Follow cursor"),
+        (
+            tr::editor::quick_tools::no_room(),
+            "Leave at least one second between zooms.",
+        ),
+        (
+            tr::editor::quick_tools::screen_only(),
+            "Click inside the recorded screen to set the zoom.",
+        ),
         (tr::editor::canvas::camera(), "Camera"),
         (
             tr::editor::canvas::camera_follows_zoom(),

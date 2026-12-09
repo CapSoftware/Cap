@@ -1990,6 +1990,17 @@ pub fn insert_zoom_segment(
 
 pub const MIN_AUDIO_SEGMENT_DURATION: f64 = 0.5;
 
+pub fn free_lane<T: TrackSegmentOps>(segments: &[T], start: f64, end: f64) -> u32 {
+    let used = used_lane_count(segments);
+    (0..used)
+        .find(|lane| {
+            !segments.iter().any(|segment| {
+                segment.lane() == *lane && segment.start() < end && start < segment.end()
+            })
+        })
+        .unwrap_or(used)
+}
+
 pub fn used_lane_count<T: TrackSegmentOps>(segments: &[T]) -> u32 {
     segments
         .iter()
