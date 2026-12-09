@@ -61,6 +61,9 @@ export const FilterTabs = ({
 		sync();
 		const observer = new ResizeObserver(sync);
 		observer.observe(container);
+		for (const tab of Object.values(tabRefs.current)) {
+			if (tab) observer.observe(tab);
+		}
 		container.addEventListener("scroll", sync, { passive: true });
 		container.addEventListener("wheel", handleWheel, { passive: false });
 
@@ -70,6 +73,14 @@ export const FilterTabs = ({
 			container.removeEventListener("wheel", handleWheel);
 		};
 	}, []);
+
+	const selectFilter = (filter: FilterType) => {
+		setActiveFilter(filter);
+		tabRefs.current[filter]?.scrollIntoView({
+			block: "nearest",
+			inline: "nearest",
+		});
+	};
 
 	const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
 		const index = Filters.indexOf(activeFilter);
@@ -82,8 +93,8 @@ export const FilterTabs = ({
 		else if (event.key === "End") next = Filters[Filters.length - 1];
 		if (!next) return;
 		event.preventDefault();
-		setActiveFilter(next);
-		tabRefs.current[next]?.focus();
+		selectFilter(next);
+		tabRefs.current[next]?.focus({ preventScroll: true });
 	};
 
 	return (
@@ -91,7 +102,7 @@ export const FilterTabs = ({
 			ref={scrollContainerRef}
 			role="tablist"
 			aria-label="Filter notifications"
-			className="flex isolate overflow-x-auto relative gap-1 items-center px-3 border-b shrink-0 hide-scroll border-app-line [&[data-overflow]]:[mask-image:linear-gradient(to_right,black_88%,transparent)]"
+			className="flex isolate overflow-x-auto relative gap-1 items-center px-3 border-b shrink-0 hide-scroll border-app-line scroll-pl-3 scroll-pr-[12%] [&[data-overflow]]:[mask-image:linear-gradient(to_right,black_88%,transparent)]"
 		>
 			{Filters.map((filter) => {
 				const active = activeFilter === filter;
@@ -108,7 +119,7 @@ export const FilterTabs = ({
 							aria-selected={active}
 							aria-controls={NOTIFICATIONS_PANEL_ID}
 							tabIndex={active ? 0 : -1}
-							onClick={() => setActiveFilter(filter)}
+							onClick={() => selectFilter(filter)}
 							onKeyDown={handleKeyDown}
 							className={clsx(
 								"flex items-center px-2 h-10 font-medium whitespace-nowrap rounded-md transition-colors duration-150 cursor-pointer text-ui focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:[outline-offset:-2px] focus-visible:outline-[var(--app-accent)]",

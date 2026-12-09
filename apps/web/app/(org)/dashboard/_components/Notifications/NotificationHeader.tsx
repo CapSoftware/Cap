@@ -21,7 +21,7 @@ export const NotificationHeader = ({
 	});
 
 	return (
-		<div className="flex justify-between items-center px-4 pt-3 pb-1">
+		<div className="flex justify-between items-center px-4 pt-3 pb-1 shrink-0">
 			<h2 className="font-medium text-title-sm text-fg-1">Notifications</h2>
 			<button
 				type="button"

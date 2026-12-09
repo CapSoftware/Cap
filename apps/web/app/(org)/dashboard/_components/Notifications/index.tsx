@@ -235,12 +235,12 @@ const Notifications = forwardRef<HTMLDivElement, NotificationsProps>(
 					initial={{ opacity: 0 }}
 					animate={{ opacity: 1 }}
 					exit={{ opacity: 0 }}
-					transition={{ duration: 0.15, ease: EASE }}
+					transition={{ duration: reduceMotion ? 0 : 0.15, ease: EASE }}
 					onClick={(e) => {
 						e.stopPropagation();
 						onClose?.();
 					}}
-					className="fixed inset-0 bg-black/40 lg:hidden"
+					className="fixed inset-0 z-[399] bg-black/40 lg:hidden"
 				/>
 				<motion.div
 					ref={setRefs}
@@ -254,7 +254,7 @@ const Notifications = forwardRef<HTMLDivElement, NotificationsProps>(
 					onClick={(e) => e.stopPropagation()}
 					className={clsx(
 						"flex overflow-hidden absolute right-0 top-11 flex-col rounded-xl border origin-top-right cursor-default outline-none w-[400px] max-h-[min(560px,calc(100dvh-88px))] bg-app-raised border-app-line shadow-app-pop",
-						"max-lg:fixed max-lg:inset-x-0 max-lg:bottom-0 max-lg:top-auto max-lg:right-auto max-lg:w-full max-lg:h-[85dvh] max-lg:max-h-[85dvh] max-lg:rounded-b-none max-lg:rounded-t-2xl max-lg:border-x-0 max-lg:border-b-0 max-lg:origin-bottom max-lg:pb-[env(safe-area-inset-bottom)]",
+						"max-lg:fixed max-lg:inset-x-0 max-lg:bottom-0 max-lg:top-auto max-lg:z-[400] max-lg:w-full max-lg:h-[85dvh] max-lg:max-h-[85dvh] max-lg:rounded-b-none max-lg:rounded-t-2xl max-lg:border-x-0 max-lg:border-b-0 max-lg:origin-bottom max-lg:pb-[env(safe-area-inset-bottom)]",
 						className,
 					)}
 					{...rest}
@@ -270,14 +270,18 @@ const Notifications = forwardRef<HTMLDivElement, NotificationsProps>(
 						loading={notifications.isPending}
 						count={notifications.isError ? undefined : unreadCount}
 						activeFilter={activeFilter}
-						setActiveFilter={setActiveFilter}
+						setActiveFilter={(filter) => {
+							if (filter === activeFilter) return;
+							if (listRef.current) listRef.current.scrollTop = 0;
+							setActiveFilter(filter);
+						}}
 					/>
 					<div
 						ref={listRef}
 						id={NOTIFICATIONS_PANEL_ID}
 						role="tabpanel"
 						aria-labelledby={notificationTabId(activeFilter)}
-						className="flex isolate flex-col flex-1 py-1 min-h-0 custom-scroll [scrollbar-gutter:auto] overscroll-contain"
+						className="flex isolate relative flex-col flex-1 py-1 min-h-0 custom-scroll [scrollbar-gutter:auto] overscroll-contain"
 					>
 						{notifications.isPending ? (
 							<div className="min-h-[240px]">

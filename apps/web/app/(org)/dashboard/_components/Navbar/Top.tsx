@@ -15,7 +15,7 @@ import {
 } from "@cap/ui";
 import { useClickAway } from "@uidotdev/usehooks";
 import clsx from "clsx";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { AnimatePresence } from "framer-motion";
 import {
 	Bell,
 	ExternalLink,
@@ -75,10 +75,6 @@ import { useMinWidth } from "./use-min-width";
 
 const NOTIFICATIONS_PANEL_ID = "notifications-panel";
 
-// Below lg the panel becomes a bottom sheet instead of a popover.
-const NOTIFICATIONS_SHEET_CLASS =
-	"max-lg:fixed max-lg:inset-x-0 max-lg:top-auto max-lg:bottom-0 max-lg:z-[400] max-lg:w-auto max-lg:max-h-[80svh] max-lg:rounded-b-none max-lg:rounded-t-2xl max-lg:border-x-0 max-lg:border-b-0 max-lg:origin-bottom max-lg:pb-[env(safe-area-inset-bottom)]";
-
 const THEME_OPTIONS: { value: ThemePreference; label: string }[] = [
 	{ value: "light", label: "Light" },
 	{ value: "dark", label: "Dark" },
@@ -91,7 +87,6 @@ const Top = () => {
 	const [toggleNotifications, setToggleNotifications] = useState(false);
 	const [hasUnread, setHasUnread] = useState(anyNewNotifications);
 	const bellRef = useRef<HTMLButtonElement>(null);
-	const reduceMotion = useReducedMotion();
 	const wide = useMinWidth(1024);
 
 	const pathname = usePathname();
@@ -285,24 +280,12 @@ const Top = () => {
 					</button>
 					<AnimatePresence>
 						{toggleNotifications && (
-							<motion.div
-								key="notifications-scrim"
-								aria-hidden
-								initial={{ opacity: 0 }}
-								animate={{ opacity: 1 }}
-								exit={{ opacity: 0 }}
-								transition={{ duration: reduceMotion ? 0 : 0.15 }}
-								className="fixed inset-0 z-[399] bg-black/40 lg:hidden"
-							/>
-						)}
-						{toggleNotifications && (
 							<Notifications
 								key="notifications-panel"
 								ref={notificationsRef}
 								id={NOTIFICATIONS_PANEL_ID}
 								onClose={() => setToggleNotifications(false)}
 								onMarkedRead={() => setHasUnread(false)}
-								className={NOTIFICATIONS_SHEET_CLASS}
 							/>
 						)}
 					</AnimatePresence>
