@@ -630,32 +630,36 @@ fn sample_texture(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
 // outer taps correct the two axes without sharpening exact texel centres.
 fn sample_upscaled(
     uv: vec2<f32>,
-    texel: vec2<f32>,
     safe_min: vec2<f32>,
     safe_max: vec2<f32>,
     ratio: f32,
 ) -> vec3<f32> {
-    let phase = fract(uv * uniforms.frame_size - vec2<f32>(0.5));
+    let texel = 1.0 / uniforms.frame_size;
+    // Stabilise half-texel ties during pans without rounding the sample position.
+    let phase = round(fract(uv * uniforms.frame_size - vec2<f32>(0.5)) * 1024.0) / 1024.0;
     let basis = phase * (vec2<f32>(1.0) - phase);
-    let strength = min((ratio - 1.0) * 0.4, 0.55);
-    let shift = (1.0 - strength) * 0.92 * smoothstep(1.05, 1.3, ratio);
+    let amount = smoothstep(1.0, 1.35, ratio);
+    let strength = 0.53 * amount;
+    let shift = 0.49 * amount;
     let mid = uv + basis * (2.0 * phase - vec2<f32>(1.0)) * shift * texel;
     let lo = uv - (vec2<f32>(1.0) + phase) * texel;
     let hi = uv + (vec2<f32>(2.0) - phase) * texel;
 
     let center = sample_clamped(mid, safe_min, safe_max);
-    let x = mix(
-        sample_clamped(vec2<f32>(lo.x, mid.y), safe_min, safe_max),
-        sample_clamped(vec2<f32>(hi.x, mid.y), safe_min, safe_max),
-        phase.x,
-    );
-    let y = mix(
-        sample_clamped(vec2<f32>(mid.x, lo.y), safe_min, safe_max),
-        sample_clamped(vec2<f32>(mid.x, hi.y), safe_min, safe_max),
-        phase.y,
-    );
+    let x0 = sample_clamped(vec2<f32>(lo.x, mid.y), safe_min, safe_max);
+    let x1 = sample_clamped(vec2<f32>(hi.x, mid.y), safe_min, safe_max);
+    let y0 = sample_clamped(vec2<f32>(mid.x, lo.y), safe_min, safe_max);
+    let y1 = sample_clamped(vec2<f32>(mid.x, hi.y), safe_min, safe_max);
+    let x = mix(x0, x1, phase.x);
+    let y = mix(y0, y1, phase.y);
     let weight = strength * basis;
-    return saturate(center + (center - x) * weight.x + (center - y) * weight.y);
+    // When only one axis crosses an edge, sharpening the other as well
+    // creates halos on thin strokes and makes checkerboards pulse during pans.
+    let coverage = 1.0 - 0.65 * smoothstep(2.0, 2.6, ratio);
+    let gradient = (coverage / 3.0) * dot(abs(x0 - x1) - abs(y0 - y1), vec3<f32>(1.0));
+    let wx = saturate(1.0 + gradient);
+    let wy = saturate(1.0 - gradient);
+    return saturate(center + (center - x) * weight.x * wx + (center - y) * weight.y * wy);
 }
 
 fn sample_frame(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
@@ -681,7 +685,7 @@ fn sample_frame(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
         let is_upscaling = upscale_ratio > 1.05;
 
         if is_upscaling && !is_downscaling && uniforms.preserve_source_alpha <= 0.5 {
-            return vec4(sample_upscaled(cropped_uv, texel_offset, safe_min, safe_max, upscale_ratio), 1.0);
+            return vec4(sample_upscaled(cropped_uv, safe_min, safe_max, upscale_ratio), 1.0);
         }
 
         let center_sample = textureSample(frame_texture, frame_sampler, cropped_uv);

@@ -293,6 +293,24 @@ fn zoom_preserves_source_texel_centres_and_bounds_halos() {
 }
 
 #[test]
+fn double_zoom_keeps_checkerboard_contrast_close_to_lanczos() {
+    let Some(gpu) = gpu() else { return };
+    let source = Source::from_fn(64, 32, |x, y| {
+        let v = if (x / 2 + y).is_multiple_of(2) {
+            0
+        } else {
+            255
+        };
+        [v, v, v, 255]
+    });
+    let pixels = render(&gpu, &source, &full_frame_draw(&source, [128, 64]));
+    let (mean, spread) = luma_spread(&pixels, 128, 8);
+    assert!((mean - 127.5).abs() < 1.0, "mean {mean}");
+    // The repeating interior of a 2× Lanczos3 resize has levels 37, 79, 176 and 218.
+    assert!((spread - 72.6).abs() < 2.5, "spread {spread}");
+}
+
+#[test]
 fn shrunk_one_pixel_stripes_average_instead_of_beating() {
     let Some(gpu) = gpu() else { return };
     let source = Source::from_fn(192, 96, |x, _| {
