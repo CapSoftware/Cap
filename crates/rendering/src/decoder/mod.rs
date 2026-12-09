@@ -1256,10 +1256,11 @@ impl AsyncVideoDecoderHandle {
     /// request keeps waiting, so a slow machine gets the same frame later
     /// instead of none. `Err` after `EXPORT_STALL_LIMIT`, or when the frame
     /// cannot be decoded (see [`ExactFrame`]).
-    pub(crate) async fn get_frame_for_export(
+    async fn get_frame_for_export(
         &self,
         time: f32,
         initial: bool,
+        clip_end: Option<f64>,
     ) -> Result<Option<DecodedFrame>, ExportDecodeError> {
         let (timeout_ms, max_fallback_distance) = if initial {
             (
@@ -1270,7 +1271,8 @@ impl AsyncVideoDecoderHandle {
         } else {
             (self.normal_timeout_ms(), self.max_fallback_distance)
         };
-        self.get_frame_with_timeout(time, timeout_ms, max_fallback_distance, FrameDeadline::Wait)
+        let deadline = clip_end.map_or(FrameDeadline::Wait, |end| FrameDeadline::Clip { end });
+        self.get_frame_with_timeout(time, timeout_ms, max_fallback_distance, deadline)
             .await
     }
 
@@ -1282,16 +1284,19 @@ impl AsyncVideoDecoderHandle {
     ) -> Result<Option<DecodedFrame>, ExportDecodeError> {
         let decoder_time = self.get_time(time);
         let clip_end = end + self.offset;
-        let mut decoder = self;
-        if let Some(verifier) = self.native_preview_verifier() {
-            if let Some(answer) = self.get_frame_for_export(time, initial).await?
-                && answer
-                    .presentation
-                    .is_some_and(|sample| sample.covers_clip_time(decoder_time, self.fps, clip_end))
-            {
-                return Ok(Some(answer));
-            }
-            decoder = verifier
+        let mut answer = self
+            .get_frame_for_export(time, initial, Some(clip_end))
+            .await?;
+        if let Some(verifier) = self.native_preview_verifier()
+            && !answer
+                .as_ref()
+                .and_then(|frame| frame.presentation)
+                .is_some_and(|sample| {
+                    sample.verified_clip
+                        || sample.covers_clip_time(decoder_time, self.fps, clip_end)
+                })
+        {
+            let decoder = verifier
                 .decoder
                 .get_or_init(|| async {
                     spawn_ffmpeg_decoder(
@@ -1310,28 +1315,10 @@ impl AsyncVideoDecoderHandle {
                     tracing::warn!(%error, "Could not verify the video sample for a clip");
                     ExportDecodeError::Failed
                 })?;
+            answer = decoder
+                .get_frame_for_export(time, initial, Some(clip_end))
+                .await?;
         }
-        #[cfg(target_os = "macos")]
-        if let Some(Ok(fallback)) = self
-            .fallback
-            .as_ref()
-            .and_then(|fallback| fallback.decoder.get())
-        {
-            decoder = fallback;
-        }
-        let timeout_ms = if initial {
-            Self::INITIAL_SEEK_TIMEOUT_MS
-        } else {
-            decoder.normal_timeout_ms()
-        };
-        let answer = decoder
-            .get_frame_with_timeout(
-                time,
-                timeout_ms,
-                decoder.max_fallback_distance,
-                FrameDeadline::Clip { end: clip_end },
-            )
-            .await?;
         if answer
             .as_ref()
             .and_then(DecodedFrame::presentation_secs)
@@ -1559,7 +1546,7 @@ impl AsyncVideoDecoderHandle {
                 time = adjusted_time,
                 "decoder thread is gone; frame request dropped"
             );
-            if matches!(deadline, FrameDeadline::Clip { .. }) {
+            if matches!(deadline, FrameDeadline::Clip { .. }) && self.preview_verifier.is_none() {
                 return Err(ExportDecodeError::Failed);
             }
             return Ok(FrameReply::NoFrame);
@@ -4244,7 +4231,7 @@ mod managed_worker_tests {
                 );
             }
             let grid = decoder
-                .get_frame_for_export(0.0, true)
+                .get_frame_for_export(0.0, true, None)
                 .await
                 .unwrap()
                 .unwrap();
@@ -4324,7 +4311,7 @@ mod managed_worker_tests {
             Err(ExportDecodeError::Failed)
         ));
         let export = decoder
-            .get_frame_for_export(5.0, true)
+            .get_frame_for_export(5.0, true, None)
             .await
             .unwrap()
             .unwrap();
@@ -4348,7 +4335,7 @@ mod managed_worker_tests {
         for k in 0..360u32 {
             let expected = k / 2;
             let time = (k as f32 + 0.25) / 60.0;
-            match handle.get_frame_for_export(time, k == 0).await {
+            match handle.get_frame_for_export(time, k == 0, None).await {
                 Ok(Some(frame)) if scripted_sample(&frame) == Some(expected) => {}
                 Ok(frame) => wrong.push((expected, frame.and_then(|f| scripted_sample(&f)))),
                 Err(_) => failed.push(k),
@@ -4376,7 +4363,7 @@ mod managed_worker_tests {
         for k in 0..360u32 {
             let expected = k / 2;
             let time = (k as f32 + 0.25) / 60.0;
-            match handle.get_frame_for_export(time, k == 0).await {
+            match handle.get_frame_for_export(time, k == 0, None).await {
                 Ok(Some(frame)) if scripted_sample(&frame) == Some(expected) => {}
                 other => wrong.push((expected, other.map(|f| f.and_then(|f| scripted_sample(&f))))),
             }
@@ -4399,7 +4386,7 @@ mod managed_worker_tests {
         for k in 0..360u32 {
             let expected = k / 2;
             let time = (k as f32 + 0.25) / 60.0;
-            match handle.get_frame_for_export(time, k == 0).await {
+            match handle.get_frame_for_export(time, k == 0, None).await {
                 Ok(Some(frame)) if scripted_sample(&frame) == Some(expected) => {}
                 other => wrong.push((expected, other.map(|f| f.and_then(|f| scripted_sample(&f))))),
             }

@@ -39,6 +39,7 @@ struct ClipSample {
 pub(super) struct ClipSamples {
     frames: VecDeque<ClipSample>,
     opening_secs: Option<f64>,
+    cut: Option<f64>,
     at_start: bool,
     eof: bool,
     active: bool,
@@ -85,6 +86,7 @@ impl ClipSamples {
     ) -> Result<DecodedFrame, String> {
         self.active = true;
         if self.needs_seek
+            || self.cut.is_some_and(|end| request.end > end)
             || (!self.at_start
                 && self
                     .frames
@@ -120,9 +122,11 @@ impl ClipSamples {
                 &mut hardware,
                 request.seek_time(),
             )?;
+            self.cut = Some(request.end);
             if let Err(error) = self.advance(decoder, request) {
                 // The usual seek margin can land inside a damaged GOP immediately before a clean keyframe.
                 self.begin_seek();
+                self.cut = Some(request.end);
                 decoder
                     .retry_at_keyframe(request.seek_time())
                     .map_err(|error| error.to_string())?;
@@ -171,6 +175,7 @@ impl ClipSamples {
     fn begin_seek(&mut self) {
         self.frames.clear();
         self.at_start = false;
+        self.cut = None;
         self.eof = false;
         self.needs_seek = true;
     }
@@ -179,6 +184,9 @@ impl ClipSamples {
         // The software codec can reset its time base to 0/1 after the first packet.
         let time_base = request.time_base;
         let mut iter = decoder.frames();
+        if let Some(end) = self.cut {
+            iter.stop_before(time_base, end);
+        }
         while !self.eof {
             if let Some(last) = self.frames.back().map(|sample| sample.secs)
                 && (!request.includes(last)

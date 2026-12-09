@@ -1106,6 +1106,97 @@ mod video_only_preview_tests {
 
     #[tokio::test]
     #[ignore = "requires ffmpeg and a wgpu adapter"]
+    async fn exact_previews_stop_before_a_damaged_keyframe_outside_the_cut() {
+        for b_frames in ["0", "2"] {
+            let project = tempfile::tempdir().unwrap();
+            let movie = project.path().join("display.mp4");
+            let generated = std::process::Command::new("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=red:s=320x180:r=30:d=2,drawbox=c=blue:t=fill:enable='gte(n,30)'",
+                    "-c:v",
+                    "libx264",
+                    "-crf",
+                    "10",
+                    "-g",
+                    "30",
+                    "-bf",
+                    b_frames,
+                    "-sc_threshold",
+                    "0",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-threads",
+                    "1",
+                ])
+                .arg(&movie)
+                .output()
+                .unwrap();
+            assert!(generated.status.success(), "{generated:?}");
+            let mut data = std::fs::read(&movie).unwrap();
+            let mut input = ffmpeg::format::input(&movie).unwrap();
+            let (stream, packet) = input.packets().nth(30).unwrap();
+            assert!(packet.is_key());
+            assert_eq!(
+                packet.pts().unwrap() as f64 * f64::from(stream.time_base()),
+                1.0
+            );
+            let start = usize::try_from(packet.position()).unwrap();
+            data[start..start + packet.size()].fill(0);
+            drop(input);
+            std::fs::write(&movie, data).unwrap();
+            std::fs::write(
+                project.path().join("recording-meta.json"),
+                serde_json::to_vec(&serde_json::json!({
+                    "pretty_name":"Exclusive end",
+                    "segments":[{"display":{"path":"display.mp4","fps":30,"start_time":0.0}}]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            for force_ffmpeg in [false, true] {
+                let render = async |end: f64, indices: &[u32]| {
+                    let config: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+                        "timeline": {"segments": [{"recordingSegment":0,"start":0,"end":end,"timescale":1}],"zoomSegments":[]}
+                    })).unwrap();
+                    ExporterBase::builder(project.path().to_path_buf())
+                        .with_config(config)
+                        .with_force_ffmpeg_decoder(force_ffmpeg)
+                        .build_video_only()
+                        .await
+                        .unwrap()
+                        .render_timeline_frames(indices, 60, XY::new(320, 180))
+                        .await
+                };
+                for (end, indices) in [
+                    (1.0, &[59][..]),
+                    (1.0, &[56, 57, 58, 59]),
+                    (0.95, &[53, 54, 55, 56]),
+                ] {
+                    let frames = render(end, indices).await.unwrap();
+                    assert_eq!(frames.len(), indices.len());
+                    for frame in &frames {
+                        let center = (frame.height / 2 * frame.padded_bytes_per_row
+                            + frame.width / 2 * 4) as usize;
+                        let rgb = &frame.data[center..center + 3];
+                        assert!(
+                            rgb[0] > 230 && rgb[1] < 25 && rgb[2] < 25,
+                            "b_frames={b_frames}, force_ffmpeg={force_ffmpeg}: {rgb:?}"
+                        );
+                    }
+                }
+                assert!(render(1.01, &[60]).await.is_err());
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ffmpeg and a wgpu adapter"]
     async fn exact_previews_hide_a_delayed_camera_across_cuts() {
         let project = tempfile::tempdir().unwrap();
         for (name, color) in [("display", "purple"), ("camera", "cyan")] {
