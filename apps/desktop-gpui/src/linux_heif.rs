@@ -1,12 +1,15 @@
-//! HEIC on Linux through libheif, loaded the first time it is needed.
-//! Opening decodes with the `libheif.so.1` the loader finds (Cap's packages
-//! carry one that decodes HEVC through their FFmpeg), else the system's.
-//! Saving encodes only through the system's libheif, loaded by its full path,
-//! so Save as offers HEIC only when the system has an HEVC encoder.
+//! HEIC on Linux through libheif, loaded by full path the first time it is
+//! needed. Opening decodes with the system's libheif when it has an HEVC
+//! decoder, else with the copy Cap's packages carry (it decodes HEVC through
+//! their FFmpeg). Saving encodes only through the system's libheif, so Save as
+//! offers HEIC only when the system has an HEVC encoder.
+//!
+//! The system's copy loads first: its plugins link to `libheif.so.1`, and the
+//! loader binds them to the first copy with that name.
 
-use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::os::unix::ffi::OsStrExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use image::RgbaImage;
@@ -56,6 +59,7 @@ struct Api {
     encoder_release: Release,
     encode_image: unsafe extern "C" fn(Ptr, Ptr, Ptr, *const c_void, *mut Ptr) -> HeifError,
     write_to_file: unsafe extern "C" fn(Ptr, *const c_char) -> HeifError,
+    path: PathBuf,
     _library: libloading::Library,
 }
 
@@ -63,8 +67,8 @@ fn symbol<T: Copy>(library: &libloading::Library, name: &[u8]) -> Result<T, libl
     Ok(*unsafe { library.get::<T>(name)? })
 }
 
-fn load(name: &OsStr) -> Result<Api, libloading::Error> {
-    let library = unsafe { libloading::Library::new(name)? };
+fn load(path: &Path) -> Result<Api, libloading::Error> {
+    let library = unsafe { libloading::Library::new(path)? };
     // libheif 1.14 and later load their codec plugins here; older ones have
     // the codecs built in and no `heif_init`.
     if let Ok(init) =
@@ -95,6 +99,7 @@ fn load(name: &OsStr) -> Result<Api, libloading::Error> {
         encoder_release: symbol(&library, b"heif_encoder_release\0")?,
         encode_image: symbol(&library, b"heif_context_encode_image\0")?,
         write_to_file: symbol(&library, b"heif_context_write_to_file\0")?,
+        path: path.to_path_buf(),
         _library: library,
     })
 }
@@ -111,46 +116,59 @@ impl Api {
 
 /// Where distributions keep the system's copy. A full path, so the loader
 /// never picks a copy from Cap's library path.
-fn system_copies() -> [std::path::PathBuf; 3] {
+fn system_copies() -> [PathBuf; 3] {
     [
         format!("/usr/lib/{}-linux-gnu", std::env::consts::ARCH).into(),
         "/usr/lib64".into(),
         "/usr/lib".into(),
     ]
-    .map(|dir: std::path::PathBuf| dir.join(LIBRARY))
+    .map(|dir: PathBuf| dir.join(LIBRARY))
+}
+
+/// Where Cap's packages keep their own copy: next to the executable, or in
+/// `../lib/cap` from it (the deb and rpm layout).
+fn own_copies() -> Vec<PathBuf> {
+    let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    else {
+        return Vec::new();
+    };
+    vec![dir.join(LIBRARY), dir.join("../lib/cap").join(LIBRARY)]
+}
+
+fn load_first(paths: impl IntoIterator<Item = PathBuf>, skip: Option<&Path>) -> Option<Api> {
+    let path = paths.into_iter().find(|path| {
+        path.exists()
+            && skip.is_none_or(|skip| {
+                std::fs::canonicalize(path).ok() != std::fs::canonicalize(skip).ok()
+            })
+    })?;
+    load(&path)
+        .inspect_err(|error| tracing::info!(%error, path = %path.display(), "libheif did not load"))
+        .ok()
 }
 
 struct Libraries {
-    /// The copy the loader finds by name: Cap's own in its packages.
-    found: Option<Api>,
-    /// The system's copy, by full path. The same library as `found` when
-    /// Cap carries none.
+    /// The system's copy, by full path.
     system: Option<Api>,
+    /// The copy Cap's packages carry, by full path.
+    own: Option<Api>,
 }
 
 /// Loaded once per run: plugins installed later need a restart of Cap.
 fn libraries() -> &'static Libraries {
     static LIBRARIES: OnceLock<Libraries> = OnceLock::new();
-    LIBRARIES.get_or_init(|| Libraries {
-        found: load(OsStr::new(LIBRARY))
-            .inspect_err(|error| tracing::info!(%error, "libheif is not available"))
-            .ok(),
-        system: system_copies()
-            .into_iter()
-            .find(|path| path.exists())
-            .and_then(|path| {
-                load(path.as_os_str())
-                    .inspect_err(
-                        |error| tracing::info!(%error, "the system libheif is not available"),
-                    )
-                    .ok()
-            }),
+    LIBRARIES.get_or_init(|| {
+        let system = load_first(system_copies(), None);
+        let own = load_first(own_copies(), system.as_ref().map(|api| api.path.as_path()));
+        Libraries { system, own }
     })
 }
 
 fn decoder() -> Option<&'static Api> {
     let libraries = libraries();
-    [&libraries.found, &libraries.system]
+    [&libraries.system, &libraries.own]
         .into_iter()
         .flatten()
         .find(|api| api.decodes())
