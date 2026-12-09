@@ -193,15 +193,19 @@ def record(studio, directory, project):
             studio.call("screenshot", window=handle, image=image)
             check_pixels(image, red=handle == cover)
         require(monitor.poll() is None, "Lost synthetic windows before recording")
+        start_time = time.monotonic()
         started = studio.call(
             "record_start", window=target, project=project, duration_seconds=12, fps=30
         )
+        start_elapsed = time.monotonic() - start_time
         recording_id = started["recordingId"]
+        print(f"Detached start returned in {start_elapsed:.2f}s for a 12s recording")
         try:
             sessions = studio.call("record_status")["sessions"]
+            current = next((s for s in sessions if s["recordingId"] == recording_id), None)
             require(
-                any(s["recordingId"] == recording_id and s["alive"] for s in sessions),
-                "Detached recording was not live",
+                current and current["alive"] and current["status"] == "recording",
+                f"Recording was not live after start returned in {start_elapsed:.2f}s: {current}",
             )
             time.sleep(3)
         finally:

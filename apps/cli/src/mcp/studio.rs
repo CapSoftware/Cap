@@ -3,7 +3,7 @@ pub(super) use exports::Exports;
 
 use std::{
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{Output, Stdio},
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -213,9 +213,14 @@ fn worker(args: &[&str]) -> Result<Command, String> {
 
 async fn run(cmd: &mut Command) -> Result<Value, String> {
     let output = cmd.output().await.map_err(io_error)?;
-    let result = serde_json::from_slice::<Value>(&output.stdout);
+    let result = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("Cap returned invalid JSON: {error}"));
+    worker_result(&output, result)
+}
+
+fn worker_result(output: &Output, result: Result<Value, String>) -> Result<Value, String> {
     if output.status.success() {
-        return result.map_err(|error| format!("Cap returned invalid JSON: {error}"));
+        return result;
     }
     if let Ok(value) = result
         && value.get("error").is_some_and(Value::is_string)
@@ -356,6 +361,8 @@ async fn start(input: Start) -> Result<Value, String> {
     if input.system_audio {
         cmd.arg("--system-audio");
     }
+    #[cfg(windows)]
+    crate::record::keep_launcher_pipes_private()?;
     let mut value = run(&mut cmd).await?;
     if value["type"] == "started" {
         value["durationLimitSeconds"] = json!(duration);
@@ -363,13 +370,82 @@ async fn start(input: Start) -> Result<Value, String> {
     Ok(value)
 }
 
-async fn stop(input: Stop) -> Result<Value, String> {
-    let mut result =
-        run(worker(&["record", "stop"])?.arg(format!("--id={}", input.recording_id))).await?;
-    if result["type"] == "stopped" && result["recordingMetaExists"] != true {
+fn stop_command(id: &str) -> Result<Command, String> {
+    let mut cmd = worker(&["record", "stop"])?;
+    cmd.arg(format!("--id={id}"));
+    Ok(cmd)
+}
+
+fn stop_events(stdout: &[u8]) -> Result<Value, String> {
+    let mut events = serde_json::Deserializer::from_slice(stdout)
+        .into_iter::<Value>()
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("Invalid recording stop event: {error}"))?;
+    let mut result = match events.as_mut_slice() {
+        [event] if event["type"] == "stopped" || event["error"].is_string() => event.take(),
+        [stopped, failure]
+            if stopped["type"] == "stopped"
+                && failure["type"] == "error"
+                && failure["error"].is_string() =>
+        {
+            stopped["error"] = failure["error"].take();
+            if let Some(code) = failure.get_mut("code") {
+                stopped["code"] = code.take();
+            }
+            stopped.take()
+        }
+        _ => return Err("Unexpected recording stop events".into()),
+    };
+    if result["type"] == "stopped"
+        && result["recordingMetaExists"] != true
+        && !result["error"].is_string()
+    {
         result["error"] = json!("Recording stopped without finalized metadata");
     }
     Ok(result)
+}
+
+async fn stop(input: Stop) -> Result<Value, String> {
+    let output = stop_command(&input.recording_id)?
+        .output()
+        .await
+        .map_err(io_error)?;
+    worker_result(&output, stop_events(&output.stdout))
+}
+
+async fn collect_cancelled_start(id: String) -> Result<(), String> {
+    crate::session::request_stop(&id)?;
+    // rmcp discards replies to cancelled requests. The collector must still be
+    // able to finish writing its final event if the client closes the pipe.
+    let status = stop_command(&id)?
+        .kill_on_drop(false)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .map_err(io_error)?;
+    if !status.success() {
+        return Err(format!(
+            "Stop requested for cancelled recording {id}. Check studio_record_status for the result."
+        ));
+    }
+    Ok(())
+}
+
+async fn finish_start<F: Future<Output = Result<(), String>>>(
+    result: Result<Value, String>,
+    cancelled: bool,
+    collect: impl FnOnce(String) -> F,
+) -> Result<Value, String> {
+    let value = result?;
+    if cancelled
+        && value["type"] == "started"
+        && let Some(id) = value["recordingId"].as_str()
+    {
+        collect(id.to_owned()).await?;
+        return Err("Recording request cancelled. Recording stopped.".into());
+    }
+    Ok(value)
 }
 
 fn render_options(
@@ -630,16 +706,7 @@ impl CapMcpServer {
             return local(Err("Recording request cancelled".into()));
         }
         let result = start(input).await;
-        if context.ct.is_cancelled()
-            && let Ok(value) = &result
-            && let Some(id) = value["recordingId"].as_str()
-        {
-            if let Err(error) = crate::session::request_stop(id) {
-                return local(Err(error));
-            }
-            return local(Err("Recording request cancelled. Stop requested.".into()));
-        }
-        local(result)
+        local(finish_start(result, context.ct.is_cancelled(), collect_cancelled_start).await)
     }
 
     #[tool(
@@ -753,7 +820,7 @@ impl CapMcpServer {
     }
 
     #[tool(
-        description = "Apply a Studio edit with set (merge objects, replace arrays), update, remove and append. Read studio_effects first. Pass if_revision from studio_inspect and dry_run=true to preview. To save, repeat with dry_run=false and the same revision. Keeps one undo point.",
+        description = "Close the desktop editor for this project before saving. Apply a Studio edit with set (merge objects, replace arrays), update, remove and append. Read studio_effects first. Pass if_revision from studio_inspect and dry_run=true to preview. To save, repeat with dry_run=false and the same revision. Keeps one undo point.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -774,7 +841,7 @@ impl CapMcpServer {
     }
 
     #[tool(
-        description = "Undo the latest agent edit if the project is unchanged. Use the saved revision as if_revision. Supports dry_run.",
+        description = "Close the desktop editor for this project before undoing. Undo the latest agent edit if the project is unchanged. Use the saved revision as if_revision. Supports dry_run.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -787,7 +854,7 @@ impl CapMcpServer {
     }
 
     #[tool(
-        description = "See an edited PNG at a zero-based frame or time in seconds. For a contact sheet, pass samples (2–16 evenly spaced frames) or frames (2–16 increasing indices). Timing metadata follows the grid from left to right, top to bottom. Defaults to 60 fps, 1280x720 for one frame or 480x270 per tile. Match export fps and resolution for final checks. Only set source=true when authorized to see original footage before cuts and redactions.",
+        description = "See an edited PNG at a zero-based frame or time in seconds. For a contact sheet, pass samples (2–16 evenly spaced frames) or frames (2–16 increasing indices). Timing metadata follows the grid from left to right, top to bottom. Defaults to 60 fps, 1280x720 for one frame or 480x270 per tile. Match export fps and use export resolution for individual final frames. Sheets are limited to 16 megapixels. Inline PNGs must fit in 8 MiB. Only set source=true when authorized to see original footage before cuts and redactions.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -862,5 +929,88 @@ impl CapMcpServer {
             }));
         }
         local(upload(input).await)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn early_stop_reports_saved_media_and_the_failure_together() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+
+        for reason in ["lowStorage", "captureFailed"] {
+            let stopped = json!({
+                "type": "stopped", "path": "Saved recording.cap",
+                "recordingMetaExists": true, "reason": reason
+            });
+            let error = json!({"type": "error", "code": reason, "error": "Stopped early"});
+            let output = Output {
+                status: std::process::ExitStatus::from_raw(1 << 8),
+                stdout: format!("{stopped}\r\n{error}\r\n").into_bytes(),
+                stderr: b"error: Stopped early".to_vec(),
+            };
+            let reply = local(worker_result(&output, stop_events(&output.stdout)));
+            assert_eq!(reply.is_error, Some(true));
+            let value = reply.structured_content.unwrap();
+            assert_eq!(value["type"], "stopped");
+            assert_eq!(value["path"], stopped["path"]);
+            assert_eq!(value["recordingMetaExists"], true);
+            assert_eq!(value["reason"], reason);
+            assert_eq!(value["code"], reason);
+            assert_eq!(value["error"], "Stopped early");
+        }
+    }
+
+    #[test]
+    fn stop_requires_finalized_metadata_and_rejects_unexpected_events() {
+        let stopped = br#"{"type":"stopped","path":"demo.cap","recordingMetaExists":true}"#;
+        assert_eq!(local(stop_events(stopped)).is_error, Some(false));
+        let incomplete = br#"{"type":"stopped","path":"demo.cap","recordingMetaExists":false}"#;
+        assert_eq!(local(stop_events(incomplete)).is_error, Some(true));
+        let error = br#"{"type":"error","error":"No recording session found"}"#;
+        assert_eq!(
+            stop_events(error).unwrap()["error"],
+            "No recording session found"
+        );
+        assert!(stop_events(&[stopped.as_slice(), stopped].concat()).is_err());
+        assert!(stop_events(b"").is_err());
+    }
+
+    #[tokio::test]
+    async fn cancellation_collects_only_the_newly_started_session() {
+        let started = json!({"type":"started","recordingId":"new-session"});
+        let mut collected = None;
+        let result = finish_start(Ok(started.clone()), true, |id| async {
+            collected = Some(id);
+            Ok(())
+        })
+        .await;
+        assert!(result.unwrap_err().contains("cancelled"));
+        assert_eq!(collected.as_deref(), Some("new-session"));
+
+        let unexpected = |_| std::future::ready(Err("unexpected stop".to_string()));
+        assert_eq!(
+            finish_start(Ok(started.clone()), false, unexpected)
+                .await
+                .unwrap(),
+            started
+        );
+        let failed = json!({"type":"error","error":"Device unavailable"});
+        assert_eq!(
+            finish_start(Ok(failed.clone()), true, unexpected)
+                .await
+                .unwrap(),
+            failed
+        );
+        let error = finish_start(Ok(started), true, |_| async {
+            Err("collection failed".into())
+        })
+        .await;
+        assert_eq!(error.unwrap_err(), "collection failed");
     }
 }

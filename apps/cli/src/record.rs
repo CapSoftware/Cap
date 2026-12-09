@@ -615,6 +615,32 @@ fn automation_mode(mode: RecordMode) -> cap_automation::AutomationRecordingMode 
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn keep_launcher_pipes_private() -> Result<(), String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{
+        Foundation::{HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation},
+        Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType},
+    };
+
+    // CreateProcess inherits every inheritable handle, even when the worker
+    // redirects its own stdio. A second writer delays the launcher's EOF until stop.
+    for raw in [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ] {
+        let handle = HANDLE(raw);
+        if !handle.is_invalid() && unsafe { GetFileType(handle) } == FILE_TYPE_PIPE {
+            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) }
+                .map_err(|error| {
+                    format!("Could not isolate the recording worker's pipes: {error}")
+                })?;
+        }
+    }
+    Ok(())
+}
+
 async fn run_detached(params: RecordParams, format: OutputFormat) -> Result<(), String> {
     let recording_id = new_recording_id();
     let path = resolve_path(&params, &recording_id)?;
@@ -637,6 +663,9 @@ async fn run_detached(params: RecordParams, format: OutputFormat) -> Result<(), 
 
     let exe =
         std::env::current_exe().map_err(|e| format!("Could not locate the cap executable: {e}"))?;
+
+    #[cfg(windows)]
+    keep_launcher_pipes_private()?;
 
     let sessions_dir = session::sessions_dir()?;
     std::fs::create_dir_all(&sessions_dir)
@@ -1972,6 +2001,51 @@ fn write_record_text(out: &mut impl Write, event: &RecordEvent<'_>) -> std::io::
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[cfg(windows)]
+    #[test]
+    fn detached_launcher_does_not_pass_pipes_to_the_worker() {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::{
+            GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
+        };
+
+        const PROBE: &str = "CAP_TEST_DETACHED_LAUNCHER_PIPES";
+        if std::env::var_os(PROBE).is_some() {
+            let pipes = [
+                HANDLE(std::io::stdin().as_raw_handle()),
+                HANDLE(std::io::stdout().as_raw_handle()),
+                HANDLE(std::io::stderr().as_raw_handle()),
+            ];
+            for pipe in pipes {
+                unsafe { SetHandleInformation(pipe, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) }
+                    .unwrap();
+            }
+            keep_launcher_pipes_private().unwrap();
+            for pipe in pipes {
+                let mut flags = 0;
+                unsafe { GetHandleInformation(pipe, &mut flags) }.unwrap();
+                assert_eq!(flags & HANDLE_FLAG_INHERIT.0, 0);
+            }
+            println!("launcher response");
+            eprintln!("launcher diagnostic");
+            return;
+        }
+
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "record::tests::detached_launcher_does_not_pass_pipes_to_the_worker",
+                "--nocapture",
+            ])
+            .env(PROBE, "1")
+            .stdin(Stdio::piped())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("launcher response"));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("launcher diagnostic"));
+    }
 
     #[test]
     fn undelivered_text_start_returns_an_error_for_recorder_cleanup() {

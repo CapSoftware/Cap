@@ -132,7 +132,7 @@ pub fn check_window_only_support() -> Result<(), String> {
     cap_recording::screen_capture::check_x11_window_capture()
         .map_err(|error| format!("Cannot isolate an X11 window: {error:#}"))?;
     #[cfg(windows)]
-    if !cap_recording::screen_capture::supports_hidden_cursor() {
+    if !cap_recording::screen_capture::supports_isolated_window_capture() {
         return Err(
             "--window-only needs Windows Graphics Capture with cursor hiding support".to_string(),
         );

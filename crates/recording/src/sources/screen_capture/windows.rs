@@ -613,6 +613,10 @@ pub fn supports_hidden_cursor() -> bool {
     scap_direct3d::Settings::can_is_cursor_capture_enabled().unwrap_or(false)
 }
 
+pub fn supports_isolated_window_capture() -> bool {
+    scap_direct3d::is_supported().unwrap_or(false) && supports_hidden_cursor()
+}
+
 impl ScreenCaptureConfig<Direct3DCapture> {
     pub async fn to_sources(
         &self,
