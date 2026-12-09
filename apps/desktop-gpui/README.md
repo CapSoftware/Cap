@@ -1808,6 +1808,33 @@ becomes that box; dragged, the end follows the pointer from the segment's own
 start (`amount = defaultZoomAmount ?? 1.5`, `mode: "auto"`). Either way the new
 segment ends up selected.
 
+### Editing from the preview
+
+Move the playhead to the start of the edit. Choose a tool on the left of the
+preview. Press Escape to cancel.
+
+- **Zoom to a point** lets you click the part of the screen you want to bring
+  into view. If the playhead is inside a zoom, the click moves its focus.
+  Otherwise Cap adds a zoom of up to three seconds in the available gap.
+  Choose **Follow cursor** to use the recorded pointer instead.
+- **Hide sensitive information** covers the rectangle you drag.
+  **Highlight an area** dims everything outside it. Trim the segment in the
+  timeline to set how long it stays visible.
+- **Add text** places an editable label where you click. Drag to draw an arrow
+  with the arrow tool.
+- **Voiceover** adds narration over the existing clip. Choose a microphone and
+  press Record. The preview plays silently at normal speed. Press Space to
+  keep the take on a separate audio track or Escape to discard it.
+  To append an audio-only take after the last clip, use **Clips → Record**.
+
+To change how quickly a zoom moves in and out, select it and adjust
+**Transition speed** from 0.25× to 3×, or slide all the way to **Instant**.
+Use Command-click on macOS or Ctrl-click on Windows and Linux to select
+several zooms. Shift-click selects a range. One adjustment changes all
+selected zooms and keeps their start and end times.
+
+![Three zooms selected with a shared transition speed of 0.75×](docs/editor-zoom-speed.png)
+
 ### Undo and redo
 
 `createStoreHistory` (`ED/context.ts:1913-1961`) over
@@ -2089,7 +2116,7 @@ selected", with a "Select all") because the source's does.
 
 | Panel | Contents | Multi-select |
 |---|---|---|
-| **zoom** | Amount slider, Auto/Manual mode tabs, the "How does it work?" reveal, and — in Manual — a `PositionPad` writing `mode.manual.{x,y}` | `ZoomMultiSegmentConfig`: shared Amount and Mode with a **Mixed** badge when the selection disagrees, one shared pad, and a removable row per segment |
+| **zoom** | Zoom amount, transition speed, Auto or Manual mode, and a position pad for manual focus | Change amount, speed, mode or focus for all selected zooms. **Mixed** marks settings that differ. You can remove individual zooms from the selection. |
 | **text** | multi-line content box, Enabled, Layout, **Templates** (8 preset cards), Font family / weight / italic / size, alignment, line height, letter spacing, colour, opacity, shadow, position, and in/out animations with durations | one card per segment |
 | **caption** | text box and Timing (Start / End `NumberField`s with a live duration) | one card per segment |
 | **mask** | Sensitive / Highlight kind, Enabled, then either Effect (Blur / Pixelate) + amount, or Outside Darkness + Fade Duration | one card per segment |
