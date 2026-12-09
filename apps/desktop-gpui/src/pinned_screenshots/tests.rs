@@ -657,3 +657,15 @@ fn pins_sit_over_the_menu_bar_under_menus_and_the_picker() {
     assert!(pin < platform::target_overlay_level());
     assert!(pin < platform::screenshot_picker_level());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn pin_layer_is_placed_from_the_display_edge_not_below_bars() {
+    let display = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.)));
+    let bounds = Bounds::new(point(px(810.), px(440.)), size(px(300.), px(200.)));
+    let WindowKind::LayerShell(options) = wayland_layer_kind(bounds, display) else {
+        panic!("the pin is not a layer-shell surface");
+    };
+    assert_eq!(options.exclusive_zone, Some(px(-1.)));
+    assert_eq!(options.margin, Some((px(440.), px(0.), px(0.), px(810.))));
+}

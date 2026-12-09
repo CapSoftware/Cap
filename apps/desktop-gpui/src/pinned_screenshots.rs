@@ -89,6 +89,7 @@ fn wayland_layer_kind(bounds: Bounds<gpui::Pixels>, display: Bounds<gpui::Pixels
         namespace: "cap-pin".into(),
         layer: Layer::Overlay,
         anchor: Anchor::TOP | Anchor::LEFT,
+        exclusive_zone: Some(px(-1.)),
         margin: Some((
             bounds.origin.y - display.origin.y,
             px(0.),
