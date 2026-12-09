@@ -978,7 +978,7 @@ fn drag_out_name(bundle: &Path, file: &Path) -> String {
     crate::screenshot_output::drag_out_file_name(bundle, extension)
 }
 
-fn open_edits_written(bundle: &Path, cx: &mut App) -> bool {
+pub(crate) fn open_edits_written(bundle: &Path, cx: &mut App) -> bool {
     edits_on_disk(crate::app_windows::save_open_screenshot_edits(bundle, cx))
 }
 

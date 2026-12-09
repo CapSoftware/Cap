@@ -5209,6 +5209,7 @@ undo = "Rückgängig"
 unreadable = "Dieser Bereich konnte nicht gelesen werden"
 
 [pinned_screenshots]
+edit_not_ready = "Änderungen noch nicht bereit. Bitte erneut versuchen."
 drag_me = "Ziehen"
 error_no_screenshot = "Machen Sie zuerst ein Bildschirmfoto und heften Sie es dann an."
 error_save = "Cap konnte dieses Bildschirmfoto nicht sichern."

@@ -5209,6 +5209,7 @@ undo = "取り消す"
 unreadable = "その範囲を読み取れませんでした"
 
 [pinned_screenshots]
+edit_not_ready = "編集内容を準備中です。もう一度お試しください。"
 drag_me = "ドラッグ"
 error_no_screenshot = "先にスクリーンショットを撮ってから固定してください。"
 error_save = "Capはこのスクリーンショットを保存できませんでした。"

@@ -5209,6 +5209,7 @@ undo = "撤销"
 unreadable = "无法读取该区域"
 
 [pinned_screenshots]
+edit_not_ready = "编辑尚未完成。请重试。"
 drag_me = "拖动"
 error_no_screenshot = "请先截图，再将它固定。"
 error_save = "Cap 无法保存这张截图。"

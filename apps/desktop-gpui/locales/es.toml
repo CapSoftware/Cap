@@ -5209,6 +5209,7 @@ undo = "Deshacer"
 unreadable = "No se pudo leer esa zona"
 
 [pinned_screenshots]
+edit_not_ready = "Los cambios aún no están listos. Inténtalo de nuevo."
 drag_me = "Arrástrame"
 error_no_screenshot = "Haz una captura primero y luego fíjala."
 error_save = "Cap no pudo guardar esta captura."

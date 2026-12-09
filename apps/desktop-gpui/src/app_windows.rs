@@ -794,9 +794,7 @@ pub(crate) fn flush_pending_editor_saves(cx: &mut App) -> Result<(), String> {
     Ok(())
 }
 
-/// Install the registry and wire the session observer that tears the bar down
-/// when a recording ends (stop, delete, or a failed start).
-pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, cx: &mut App) {
+pub(crate) fn register_windows(main: WindowHandle<MainWindow>, cx: &mut App) {
     cx.set_global(AppWindows {
         main,
         controls: None,
@@ -829,6 +827,12 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
         #[cfg(target_os = "linux")]
         hide_next_capture: false,
     });
+}
+
+/// Install the registry and wire the session observer that tears the bar down
+/// when a recording ends (stop, delete, or a failed start).
+pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, cx: &mut App) {
+    register_windows(main, cx);
 
     // The global-Escape drain: the Carbon hotkey (registered only while the
     // target picker is up -- `open_target_overlays`) posts here, and the
