@@ -4371,7 +4371,33 @@ mod stub {
     }
 
     pub fn close_native(_native: &NativeWindow) {}
+    #[cfg(not(target_os = "linux"))]
     pub fn show_about_panel(_name: &str, _version: &str) {}
+    /// A dialog with the version and the lines of the macOS About panel. On
+    /// its own thread: the dialog blocks until it is closed, and the main
+    /// window keeps drawing meanwhile. A second About while one is open does
+    /// nothing.
+    #[cfg(target_os = "linux")]
+    pub fn show_about_panel(_name: &str, version: &str) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        static OPEN: AtomicBool = AtomicBool::new(false);
+        if OPEN.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let title = crate::i18n::tr::menu::app::about().to_string();
+        let message = crate::linux_app_menu::about_message(version);
+        let spawned = std::thread::Builder::new()
+            .name("cap-about".into())
+            .spawn(move || {
+                alert_dialog(&title, &message);
+                OPEN.store(false, Ordering::Release);
+            });
+        if let Err(error) = spawned {
+            OPEN.store(false, Ordering::Release);
+            tracing::warn!(%error, "could not open About Cap");
+        }
+    }
     pub fn escape_hotkey_events() -> flume::Receiver<()> {
         // A channel whose sender is dropped immediately: the drain task's
         // `recv` errors once and the task exits.

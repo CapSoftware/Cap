@@ -28,6 +28,7 @@ settings = "Settings…"
 licensed = "Licensed under AGPL-3.0"
 website = "Website"
 commit = "Commit"
+version = { text = "Version {version}", context = "About Cap on Linux. {version} is a version number such as 0.7.0." }
 
 [menu.file]
 new_blank_project = "New Blank Project"
@@ -1102,6 +1103,7 @@ title = "Something went wrong"
 editor = "Editor"
 help = "Help & tour"
 library = "Library"
+menu = { text = "Menu", context = "Label of the Linux main window menu button that holds About, Check for updates and Quit." }
 notes = "Notes"
 recordings = "Recordings"
 screenshots = "Screenshots"

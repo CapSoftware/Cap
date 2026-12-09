@@ -653,9 +653,9 @@ fn english_matches_the_literals_it_replaced() {
         })
         .count()
         // `tray.version`, `excluded_windows.missing_body`, `self_host.confirm_change`,
-        // `menu.update.badge_progress`, `menu.update.badge_version` and
-        // `all_in_one.hint.with_key` take arguments.
-        - 6;
+        // `menu.update.badge_progress`, `menu.update.badge_version`,
+        // `menu.about.version` and `all_in_one.hint.with_key` take arguments.
+        - 7;
     assert_eq!(
         pairs.len(),
         plain_keys,
