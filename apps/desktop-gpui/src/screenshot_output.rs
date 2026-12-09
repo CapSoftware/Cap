@@ -889,6 +889,16 @@ fn copy_capture_png(
     }
     let format = settings.clipboard_format;
     let name = file_name(settings, info, settings.increment_next, &naming::random_characters());
+    #[cfg(target_os = "linux")]
+    let file = if format.includes_file() {
+        match clipboard::write_clipboard_file(copy, &name, &png) {
+            Ok(file) => file,
+            Err(error) => return Some(Err(error)),
+        }
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "linux"))]
     let file = if format.includes_file() {
         match clipboard::clone_clipboard_file(copy, &name, &path) {
             Ok(file) => Some(file),
@@ -939,6 +949,12 @@ async fn copy_pixels(
                 _ => Some(encode::clipboard_png(&image, &without_srgb(meta))?),
             };
             let file = match file_bytes {
+                #[cfg(target_os = "linux")]
+                Some(bytes) => match clipboard::write_clipboard_file(copy, &name, &bytes)? {
+                    Some(file) => Some(file),
+                    None => return Ok((None, None)),
+                },
+                #[cfg(not(target_os = "linux"))]
                 Some(bytes) => Some(clipboard::write_clipboard_file(copy, &name, &bytes)?),
                 None => None,
             };
