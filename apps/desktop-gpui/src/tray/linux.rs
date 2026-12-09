@@ -23,7 +23,12 @@ use super::{
     Accelerator, Entry, IconState, PreviousItem, TrayItem, capture_running, current_menu_entries,
     handle_item, icon_state, scan_previous, tooltip,
 };
-use crate::{hotkeys, i18n::tr, main_window::Mode, session::{Phase, RecordingSession}};
+use crate::{
+    hotkeys,
+    i18n::tr,
+    main_window::Mode,
+    session::{Phase, RecordingSession},
+};
 
 const ITEM_ID: &str = "cap";
 const ICON_SIZES: [u32; 6] = [16, 22, 24, 32, 48, 64];
@@ -959,6 +964,21 @@ pub fn menu_snapshot(cx: &App) -> Vec<Entry> {
 mod tests {
     use super::*;
     use global_hotkey::hotkey::{Code, Modifiers};
+
+    #[gpui::test]
+    fn a_login_reveal_leaves_a_recording_alone(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let session = RecordingSession::init(cx);
+            session.update(cx, |session, _| {
+                session.phase = Phase::Recording { paused: false };
+            });
+            LOGIN_HIDDEN.store(true, Ordering::Release);
+            // No windows here: a reveal that shows the main window panics.
+            reveal_after_login("test", cx);
+            assert!(!LOGIN_HIDDEN.load(Ordering::Acquire));
+            assert_eq!(session.read(cx).phase, Phase::Recording { paused: false });
+        });
+    }
 
     #[gpui::test]
     fn a_step_aside_during_an_open_waits_for_that_open(cx: &mut gpui::TestAppContext) {
