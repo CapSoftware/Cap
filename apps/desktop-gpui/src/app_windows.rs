@@ -3652,6 +3652,7 @@ fn open_overlay(
         let Some(matched) = platform_display_for_capture(display, cx) else {
             let capture_display_id = display.id();
             tracing::warn!(%capture_display_id, "could not match capture display to a Wayland output");
+            crate::text_capture::show_capture_failed(true, cx);
             return;
         };
         let capture_display_id = display.id();

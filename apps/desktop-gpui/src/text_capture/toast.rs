@@ -72,6 +72,12 @@ pub enum Kind {
     },
     /// The display a screenshot was waiting on was unplugged.
     DisplayDisconnected,
+    /// Linux: the desktop gave no screenshot, or not one Cap could cut.
+    #[cfg(target_os = "linux")]
+    ScreenshotFailed,
+    /// Linux: the picker could not open on one of the displays.
+    #[cfg(target_os = "linux")]
+    PickerUnavailable,
     Link(LinkNotice),
     ImageOpenFailed(String),
     LinkOpening(String),
@@ -123,6 +129,8 @@ impl Kind {
                 Duration::from_millis(1800)
             }
             Self::DisplayDisconnected => Duration::from_secs(3),
+            #[cfg(target_os = "linux")]
+            Self::ScreenshotFailed | Self::PickerUnavailable => Duration::from_secs(4),
             Self::Copied(_) => Duration::from_secs(4),
             Self::CopiedLink { .. } => Duration::from_secs(3),
             Self::FoundLink { .. } => Duration::from_secs(6),
@@ -146,6 +154,10 @@ impl Kind {
             Self::DisplayDisconnected => {
                 tr::capture_overlay::timer::display_disconnected().to_string()
             }
+            #[cfg(target_os = "linux")]
+            Self::ScreenshotFailed => tr::capture_overlay::timer::screenshot_failed().to_string(),
+            #[cfg(target_os = "linux")]
+            Self::PickerUnavailable => tr::capture_overlay::timer::picker_unavailable().to_string(),
             Self::Link(LinkNotice::Screenshot) => tr::url_api::notice::screenshot().to_string(),
             Self::Link(LinkNotice::Image) => tr::url_api::notice::image().to_string(),
             Self::ImageOpenFailed(reason) => tr::url_api::notice::open_failed(reason),
@@ -165,6 +177,10 @@ impl Kind {
                 ("icons/link.svg", theme.blue_9.into())
             }
             Self::DisplayDisconnected => ("icons/unplug.svg", theme.gray_11.into()),
+            #[cfg(target_os = "linux")]
+            Self::ScreenshotFailed | Self::PickerUnavailable => {
+                ("icons/x.svg", theme.red_11.into())
+            }
             Self::Link(_) => ("icons/link.svg", theme.gray_11.into()),
             Self::ImageOpenFailed(_) => ("icons/x.svg", theme.red_11.into()),
             Self::LinkOpening(_) => ("icons/link.svg", theme.gray_11.into()),
@@ -716,6 +732,10 @@ fn kind_name(kind: &Kind) -> &'static str {
         Kind::CopiedLink { .. } => "copied link",
         Kind::FoundLink { .. } => "found link",
         Kind::DisplayDisconnected => "display disconnected",
+        #[cfg(target_os = "linux")]
+        Kind::ScreenshotFailed => "screenshot failed",
+        #[cfg(target_os = "linux")]
+        Kind::PickerUnavailable => "picker unavailable",
         Kind::Link(LinkNotice::Screenshot) => "link screenshot",
         Kind::Link(LinkNotice::Image) => "link image",
         Kind::ImageOpenFailed(_) => "image open failed",

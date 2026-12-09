@@ -92,7 +92,10 @@ pub fn take_screenshot_with(target: ScreenCaptureTarget, options: CaptureOptions
             // The picker is still up, so the user can try again.
             Err(error) => {
                 crate::screenshot_entry::rearm(after, armed_for);
-                tracing::error!("screenshot capture failed: {error:#}")
+                tracing::error!("screenshot capture failed: {error:#}");
+                if !portal_cancelled(&error) {
+                    cx.update(|cx| crate::text_capture::show_capture_failed(false, cx));
+                }
             }
         })
         .detach();
@@ -239,6 +242,12 @@ fn capture_without_overlays(
         && matches!(target, ScreenCaptureTarget::Window { .. });
     #[cfg(not(target_os = "linux"))]
     let shutter_on_capture = false;
+    #[cfg(target_os = "linux")]
+    let says_failure = cap_recording::screenshot::uses_wayland_portal()
+        && matches!(
+            target,
+            ScreenCaptureTarget::Display { .. } | ScreenCaptureTarget::Area { .. }
+        );
     if !shutter_on_capture {
         crate::screenshot_output::play_screenshot_sound(
             crate::screenshot_output::ScreenshotSound::Shutter,
@@ -297,6 +306,8 @@ fn capture_without_overlays(
             ends_icon_capture: true,
             held_picker,
             bar_hold,
+            #[cfg(target_os = "linux")]
+            says_failure,
         },
         cx,
     );
@@ -325,9 +336,24 @@ pub(crate) fn save_captured(
             ends_icon_capture: false,
             held_picker: Vec::new(),
             bar_hold: Default::default(),
+            #[cfg(target_os = "linux")]
+            says_failure: false,
         },
         cx,
     );
+}
+
+/// The person closed the desktop's own dialog: nothing failed.
+#[cfg(target_os = "linux")]
+fn portal_cancelled(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<ashpd::Error>(),
+            Some(ashpd::Error::Response(
+                ashpd::desktop::ResponseError::Cancelled
+            ))
+        )
+    })
 }
 
 /// How a finished capture is handed on.
@@ -340,6 +366,11 @@ struct Finish {
     held_picker: Vec<gpui::WindowHandle<crate::target_overlay::OverlayWindow>>,
     /// Linux: the recording bar, off screen until the grab has its pixels.
     bar_hold: crate::controls_window::CaptureHold,
+    /// Linux: a failed Wayland Display or Area screenshot is said, not only
+    /// logged. A Window is picked in the desktop's own picker, and some
+    /// desktops report a cancelled pick as an error.
+    #[cfg(target_os = "linux")]
+    says_failure: bool,
 }
 
 fn deliver(
@@ -349,6 +380,8 @@ fn deliver(
     cx: &mut App,
 ) {
     let bar_hold = finish.bar_hold;
+    #[cfg(target_os = "linux")]
+    let says_failure = finish.says_failure;
     cx.spawn(async move |cx| {
         let captured = task.await;
         cx.update(|cx| crate::controls_window::show_after_capture(bar_hold, cx));
@@ -359,6 +392,10 @@ fn deliver(
             }
             Err(error) => {
                 tracing::error!("screenshot capture failed: {error:#}");
+                #[cfg(target_os = "linux")]
+                if says_failure && !portal_cancelled(&error) {
+                    cx.update(|cx| crate::text_capture::show_capture_failed(false, cx));
+                }
                 None
             }
         };
@@ -815,5 +852,35 @@ mod name_tests {
             );
         }
         i18n::init(Some(Locale::En.code()));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod failure_message_tests {
+    use super::portal_cancelled;
+    use anyhow::Context as _;
+
+    #[test]
+    fn a_cancelled_portal_dialog_is_not_a_failure() {
+        let cancelled: Result<(), ashpd::Error> = Err(ashpd::Error::Response(
+            ashpd::desktop::ResponseError::Cancelled,
+        ));
+        let cancelled = cancelled
+            .context("Wayland screen capture portal request was cancelled")
+            .context("capturing the screenshot")
+            .unwrap_err();
+        assert!(portal_cancelled(&cancelled));
+
+        let refused = anyhow::anyhow!(
+            "The desktop screenshot does not match the display layout, so the selected display cannot be told apart"
+        )
+        .context("capturing the screenshot");
+        assert!(!portal_cancelled(&refused));
+
+        let denied: Result<(), ashpd::Error> =
+            Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Other));
+        assert!(!portal_cancelled(
+            &denied.context("screenshot").unwrap_err()
+        ));
     }
 }

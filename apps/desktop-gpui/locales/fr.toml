@@ -4914,6 +4914,8 @@ hint_title = "Minuteur"
 hint_body = "Sélectionnez, et Cap attend quelques secondes avant de capturer."
 keys = "Espace capture maintenant · Échap annule"
 display_disconnected = "Écran déconnecté. Capture d'écran annulée."
+screenshot_failed = "La capture d'écran a échoué. Réessayez."
+picker_unavailable = "Le sélecteur n'a pas pu s'ouvrir sur l'un de vos écrans."
 
 [capture_overlay.settings]
 capture_title = "Pendant la sélection"

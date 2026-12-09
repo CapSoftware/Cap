@@ -4916,6 +4916,8 @@ hint_title = "Timer"
 hint_body = "Select, and Cap waits a few seconds before it captures."
 keys = "Space capture now · Esc cancel"
 display_disconnected = "Display disconnected. Screenshot cancelled."
+screenshot_failed = "Screenshot failed. Try again."
+picker_unavailable = "The picker couldn't open on one of your displays."
 
 [capture_overlay.settings]
 capture_title = "While you select"
