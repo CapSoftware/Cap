@@ -168,27 +168,38 @@ fn package_format(
     }
 }
 
+const RPM_UPDATE: &str =
+    "Update Cap through your RPM package manager or install the latest RPM from cap.so/download.";
+const ARCH_UPDATE: &str = "Update Cap through your Arch package manager or install the latest Arch package from cap.so/download.";
+const EXTRACTED_APPIMAGE_UPDATE: &str = "Launch the original Cap AppImage to use automatic updates. An extracted AppImage cannot update itself.";
+const UNKNOWN_INSTALL_UPDATE: &str = "Automatic updates are unavailable for this Cap installation. Update it through your package manager or cap.so/download.";
+
 fn target_for(format: PackageFormat, arch: &str) -> Result<String, String> {
     let suffix = match format {
         PackageFormat::Deb => "deb",
         PackageFormat::AppImage => "appimage",
-        PackageFormat::Rpm => {
-            return Err("Update Cap through your RPM package manager or install the latest RPM from cap.so/download.".into());
-        }
-        PackageFormat::Arch => {
-            return Err("Update Cap through your Arch package manager or install the latest Arch package from cap.so/download.".into());
-        }
-        PackageFormat::ExtractedAppImage => {
-            return Err("Launch the original Cap AppImage to use automatic updates. An extracted AppImage cannot update itself.".into());
-        }
-        PackageFormat::Unknown => {
-            return Err("Automatic updates are unavailable for this Cap installation. Update it through your package manager or cap.so/download.".into());
-        }
+        PackageFormat::Rpm => "rpm",
+        PackageFormat::Arch => "pacman",
+        PackageFormat::ExtractedAppImage => return Err(EXTRACTED_APPIMAGE_UPDATE.into()),
+        PackageFormat::Unknown => return Err(UNKNOWN_INSTALL_UPDATE.into()),
     };
     Ok(format!("linux-{arch}-{suffix}"))
 }
 
-pub fn updater_target(arch: &str) -> Result<String, String> {
+/// Why this install may have to be updated by hand. The rpm and Arch
+/// packages replace themselves only when the update feed carries a signed
+/// package of their own for the newest version.
+fn manual_reason_for(format: PackageFormat) -> Option<&'static str> {
+    match format {
+        PackageFormat::Deb | PackageFormat::AppImage => None,
+        PackageFormat::Rpm => Some(RPM_UPDATE),
+        PackageFormat::Arch => Some(ARCH_UPDATE),
+        PackageFormat::ExtractedAppImage => Some(EXTRACTED_APPIMAGE_UPDATE),
+        PackageFormat::Unknown => Some(UNKNOWN_INSTALL_UPDATE),
+    }
+}
+
+fn current_format() -> Result<PackageFormat, String> {
     let executable = env::current_exe().map_err(|error| error.to_string())?;
     let marker = executable
         .parent()
@@ -197,16 +208,32 @@ pub fn updater_target(arch: &str) -> Result<String, String> {
     let appimage = env::var_os("APPIMAGE").map(PathBuf::from);
     let appdir = env::var_os("APPDIR").map(PathBuf::from);
     let debian_files = fs::read_to_string("/var/lib/dpkg/info/cap.list").ok();
-    target_for(
-        package_format(
-            &executable,
-            marker.as_deref(),
-            appimage.as_deref(),
-            appdir.as_deref(),
-            debian_files.as_deref(),
-        ),
-        arch,
-    )
+    Ok(package_format(
+        &executable,
+        marker.as_deref(),
+        appimage.as_deref(),
+        appdir.as_deref(),
+        debian_files.as_deref(),
+    ))
+}
+
+pub fn updater_target(arch: &str) -> Result<String, String> {
+    target_for(current_format()?, arch)
+}
+
+/// The update feed entry every Linux release carries, read for the newest
+/// version by installs that cannot replace themselves from their own entry.
+pub fn newest_version_target(arch: &str) -> String {
+    format!("linux-{arch}-appimage")
+}
+
+/// `Some` with the sentence to show when this install may have to be
+/// updated by hand (see `manual_reason_for`).
+pub fn manual_update_reason() -> Option<String> {
+    current_format()
+        .ok()
+        .and_then(manual_reason_for)
+        .map(str::to_string)
 }
 
 #[cfg(test)]
@@ -332,14 +359,12 @@ mod tests {
             None,
         );
         assert_eq!(format, PackageFormat::Rpm);
-        assert!(target_for(format, "x86_64").is_err());
+        assert_eq!(target_for(format, "x86_64").unwrap(), "linux-x86_64-rpm");
     }
 
     #[test]
     fn packages_never_select_an_incompatible_updater() {
         for (marker, expected) in [
-            ("rpm", PackageFormat::Rpm),
-            ("arch", PackageFormat::Arch),
             ("appimage", PackageFormat::ExtractedAppImage),
             ("other", PackageFormat::Unknown),
         ] {
@@ -349,6 +374,35 @@ mod tests {
         }
         let format = package_format(Path::new("/usr/bin/Cap"), Some("deb\n"), None, None, None);
         assert_eq!(target_for(format, "aarch64").unwrap(), "linux-aarch64-deb");
+    }
+
+    #[test]
+    fn rpm_and_arch_ask_for_their_own_feed_entries_by_name() {
+        for (marker, expected, platform) in [
+            ("rpm\n", PackageFormat::Rpm, "linux-x86_64-rpm"),
+            ("arch\n", PackageFormat::Arch, "linux-x86_64-pacman"),
+        ] {
+            let format = package_format(Path::new("/usr/bin/Cap"), Some(marker), None, None, None);
+            assert_eq!(format, expected);
+            assert_eq!(target_for(format, "x86_64").unwrap(), platform);
+        }
+        assert_eq!(newest_version_target("x86_64"), "linux-x86_64-appimage");
+    }
+
+    #[test]
+    fn only_deb_and_appimage_installs_never_need_a_manual_update() {
+        assert_eq!(manual_reason_for(PackageFormat::Deb), None);
+        assert_eq!(manual_reason_for(PackageFormat::AppImage), None);
+        assert_eq!(manual_reason_for(PackageFormat::Rpm), Some(RPM_UPDATE));
+        assert_eq!(manual_reason_for(PackageFormat::Arch), Some(ARCH_UPDATE));
+        assert_eq!(
+            manual_reason_for(PackageFormat::ExtractedAppImage),
+            Some(EXTRACTED_APPIMAGE_UPDATE)
+        );
+        assert_eq!(
+            manual_reason_for(PackageFormat::Unknown),
+            Some(UNKNOWN_INSTALL_UPDATE)
+        );
     }
 
     #[test]
