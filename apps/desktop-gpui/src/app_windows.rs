@@ -3074,6 +3074,10 @@ fn open_overlays_core(request: OverlayRequest, cx: &mut App) -> bool {
         return false;
     }
     platform::register_escape_hotkey();
+    #[cfg(target_os = "linux")]
+    if uses_wayland() {
+        watch_wayland_unplugs(cx);
+    }
     // Screenshot cards sit above pop-up menus; under a picker they step down
     // so it gets every click.
     crate::screenshot_card::set_picker_open(true, cx);
@@ -3898,6 +3902,10 @@ fn open_overlay(
             cx.global_mut::<AppWindows>()
                 .overlays
                 .push((display.id(), handle));
+            #[cfg(target_os = "linux")]
+            if uses_wayland() {
+                remember_overlay_output(display.id(), display.raw_handle().wayland_uuid(), cx);
+            }
             if handle
                 .read(cx)
                 .is_ok_and(|overlay| overlay.recording_mode(cx) == Mode::Screenshot)
@@ -4005,6 +4013,12 @@ fn close_overlay(id: &DisplayId, cx: &mut App) {
 /// displays that are gone and keeps working on the rest. A countdown whose
 /// display is gone, or a picker with no display left, is cancelled.
 pub fn close_unplugged_overlays(cx: &mut App) {
+    // Wayland: `watch_wayland_unplugs` reads the outputs off the UI thread
+    // and closes the picker itself.
+    #[cfg(target_os = "linux")]
+    if uses_wayland() {
+        return;
+    }
     if RecordingSession::global(cx).read(cx).phase != Phase::Idle {
         return;
     }
@@ -4060,6 +4074,129 @@ pub fn close_unplugged_overlays(cx: &mut App) {
             window.refresh();
         })
         .ok();
+}
+
+/// Wayland: the output each open picker overlay was made for, by name.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct WaylandOverlayOutputs(Vec<(DisplayId, String)>);
+
+#[cfg(target_os = "linux")]
+impl Global for WaylandOverlayOutputs {}
+
+#[cfg(target_os = "linux")]
+fn remember_overlay_output(id: DisplayId, uuid: Option<impl std::fmt::Display>, cx: &mut App) {
+    let outputs = &mut cx.default_global::<WaylandOverlayOutputs>().0;
+    outputs.retain(|(existing, _)| existing != &id);
+    if let Some(uuid) = uuid {
+        outputs.push((id, uuid.to_string()));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn remembered_overlay_outputs(cx: &App) -> Vec<(DisplayId, String)> {
+    cx.try_global::<WaylandOverlayOutputs>()
+        .map(|outputs| outputs.0.clone())
+        .unwrap_or_default()
+}
+
+/// The names of the Wayland outputs connected now.
+#[cfg(target_os = "linux")]
+fn wayland_output_names() -> Vec<String> {
+    scap_targets::Display::list()
+        .iter()
+        .filter_map(|display| display.raw_handle().wayland_uuid())
+        .map(|uuid| uuid.to_string())
+        .collect()
+}
+
+/// The open overlays whose output is no longer in `live`. An empty `live`
+/// is a read that failed, never every display unplugged at once.
+#[cfg(target_os = "linux")]
+fn wayland_gone_overlays(
+    open: &[DisplayId],
+    remembered: &[(DisplayId, String)],
+    live: &[String],
+) -> Vec<DisplayId> {
+    if live.is_empty() {
+        return Vec::new();
+    }
+    open.iter()
+        .filter(|id| {
+            remembered
+                .iter()
+                .any(|(overlay, name)| overlay == *id && !live.contains(name))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Wayland: one of the picker's outputs is gone. The overlays left keep
+/// display ids that are places in the old output list, so a pick on one of
+/// them could capture another display: the whole picker closes, as it does
+/// when its last display goes, and opens again on the displays left.
+#[cfg(target_os = "linux")]
+fn close_picker_for_gone_output(cx: &mut App) {
+    if RecordingSession::global(cx).read(cx).phase != Phase::Idle
+        || cx.global::<AppWindows>().overlays.is_empty()
+    {
+        return;
+    }
+    let screenshot = TargetSelect::global(cx).read(cx).recording_mode == Mode::Screenshot
+        || crate::capture_overlay::countdown_screen(cx).is_some();
+    tracing::info!("a picker display was unplugged; the picker closes");
+    dismiss_target_overlays(cx);
+    if screenshot {
+        crate::text_capture::show_display_disconnected(cx);
+    }
+}
+
+/// How often an open Wayland picker reads the outputs again.
+#[cfg(target_os = "linux")]
+const WAYLAND_UNPLUG_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Wayland tells an app nothing when an output goes, and the compositor moves
+/// that output's overlay onto another one. While picker overlays are open
+/// the outputs are read once a second, off the UI thread, and a gone output
+/// closes the picker. The watch ends at the first check that finds no
+/// overlay open.
+#[cfg(target_os = "linux")]
+fn watch_wayland_unplugs(cx: &mut App) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WATCHING: AtomicBool = AtomicBool::new(false);
+    if WATCHING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(WAYLAND_UNPLUG_CHECK).await;
+            let open: Vec<DisplayId> = cx.update(|cx| {
+                cx.global::<AppWindows>()
+                    .overlays
+                    .iter()
+                    .map(|(id, _)| id.clone())
+                    .collect()
+            });
+            if open.is_empty() {
+                break;
+            }
+            let live = cx
+                .background_executor()
+                .spawn(async { wayland_output_names() })
+                .await;
+            cx.update(|cx| {
+                let gone = wayland_gone_overlays(&open, &remembered_overlay_outputs(cx), &live);
+                if !gone.is_empty() {
+                    tracing::info!(?gone, "picker overlays' Wayland outputs are gone");
+                    close_picker_for_gone_output(cx);
+                }
+            });
+        }
+        // No await between the empty check and here, so a picker opened
+        // meanwhile finds the flag already down and starts its own watch.
+        WATCHING.store(false, Ordering::Relaxed);
+    })
+    .detach();
 }
 
 fn close_overlay_windows(cx: &mut App) {
@@ -10465,6 +10602,35 @@ fn close_controls(session: &Entity<RecordingSession>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_unplug_closes_the_overlay_of_the_output_that_went() {
+        use super::wayland_gone_overlays;
+        use scap_targets::DisplayId;
+        let id = |n: &str| n.parse::<DisplayId>().unwrap();
+        let open = [id("0"), id("1")];
+        let remembered = vec![(id("0"), "a".to_string()), (id("1"), "b".to_string())];
+        // The first output goes. Wayland ids are places in the list, so the
+        // display left is now id 0: the overlay made for "a" must close,
+        // not the one on the display still there.
+        assert_eq!(
+            wayland_gone_overlays(&open, &remembered, &["b".to_string()]),
+            vec![id("0")]
+        );
+        assert_eq!(
+            wayland_gone_overlays(&open, &remembered, &["a".to_string()]),
+            vec![id("1")]
+        );
+        assert!(
+            wayland_gone_overlays(&open, &remembered, &["a".to_string(), "b".to_string()])
+                .is_empty()
+        );
+        // A failed read closes nothing.
+        assert!(wayland_gone_overlays(&open, &remembered, &[]).is_empty());
+        // An overlay with no known output is left alone.
+        assert!(wayland_gone_overlays(&[id("2")], &remembered, &["a".to_string()]).is_empty());
+    }
+
     use super::*;
     use crate::store::{DEFAULT_EXCLUDED_WINDOW_TITLES, WindowExclusion, default_excluded_windows};
 

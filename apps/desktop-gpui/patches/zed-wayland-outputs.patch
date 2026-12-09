@@ -1,0 +1,28 @@
+diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
+--- a/crates/gpui_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_linux/src/linux/wayland/client.rs
+@@ -1298,8 +1298,22 @@
+                 }
+                 _ => {}
+             },
+-            wl_registry::Event::GlobalRemove { name: _ } => {
+-                // TODO: handle global removal
++            wl_registry::Event::GlobalRemove { name } => {
++                // An output that goes (a display unplugged or turned off)
++                // leaves the display list. Plugged back in, it is a new
++                // global with the same name, and a stale entry left here
++                // would match that name too.
++                let gone: Vec<ObjectId> = state
++                    .wl_outputs
++                    .iter()
++                    .filter(|(_, output)| output.data::<u32>() == Some(&name))
++                    .map(|(id, _)| id.clone())
++                    .collect();
++                for id in gone {
++                    state.wl_outputs.remove(&id);
++                    state.outputs.remove(&id);
++                    state.in_progress_outputs.remove(&id);
++                }
+             }
+             _ => {}
+         }
