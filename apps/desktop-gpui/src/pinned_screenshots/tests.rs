@@ -24,7 +24,7 @@ fn saving_a_pin_to_the_original_or_a_link_preserves_the_image() {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn saving_a_pin_creates_or_replaces_a_distinct_file() {
     use std::os::unix::fs::PermissionsExt;

@@ -1392,7 +1392,7 @@ impl TemporaryExportOutput {
 }
 
 #[cfg(unix)]
-fn persist_without_replacing(
+pub fn persist_without_replacing(
     path: tempfile::TempPath,
     output: &std::path::Path,
 ) -> Result<(), tempfile::PathPersistError> {
@@ -1405,7 +1405,7 @@ fn persist_without_replacing(
 }
 
 #[cfg(not(unix))]
-fn persist_without_replacing(
+pub fn persist_without_replacing(
     path: tempfile::TempPath,
     output: &std::path::Path,
 ) -> Result<(), tempfile::PathPersistError> {
