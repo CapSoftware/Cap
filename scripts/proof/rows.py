@@ -30,6 +30,7 @@ import threading
 import time
 from pathlib import Path
 
+import cap_profile
 import fixtures
 import measure
 
@@ -191,6 +192,7 @@ def playback_row(fixture_name, seconds=12):
         data, logs = rep_dir / "appdata", rep_dir / "logs"
         data.mkdir(parents=True, exist_ok=True)
         logs.mkdir(parents=True, exist_ok=True)
+        cap_profile.guard(data)
         env = ctx.env(rep_dir, {
             "CAP_GPUI_APP_DATA_DIR": str(data), "CAP_GPUI_LOG_DIR": str(logs), "CAP_GPUI_NO_TRAY": "1",
             "CAP_GPUI_MUTE_AUDIO": "1", "CAP_GPUI_AUTO_EDITOR": str(project), "RUST_LOG": "info",

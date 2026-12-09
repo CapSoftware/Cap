@@ -15,6 +15,7 @@
 set -uo pipefail
 BIN=$1; WORK=$2
 HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/../../lib/cap-profile.sh"
 ROOT=$(cd "$HERE/../../.." && pwd)
 FIX=$ROOT/apps/desktop-gpui/tests/fixtures/meetings
 MODELS=${CAP_MEETINGS_MODELS:?models dir}
@@ -70,6 +71,7 @@ meeting() { # <case> <local|cloud> [ask question]
   mkdir -p "$M"; for f in "$MODELS"/*; do ln -s "$f" "$M/"; done
   echo "{\"enabled\": true, \"setupCompleted\": true, \"transcription\": {\"engine\": \"$ENGINE\", \"live\": true}}" > "$R/data/meetings/settings.json"
   echo "{\"general_settings\":{\"hasCompletedOnboarding\":true,\"hasCompletedStartup\":true,\"enableNotifications\":false,\"enableTelemetry\":false,\"recordingCountdown\":0,\"serverUrl\":\"http://127.0.0.1:8899\"},\"auth\":{\"secret\":{\"api_key\":\"ci-test-key\"},\"user_id\":\"citestuser0001\",\"plan\":{\"upgraded\":true,\"manual\":false,\"last_checked\":$(date +%s)},\"organizations\":[]}}" > "$R/data/store"
+  cap_profile_guard "$R/data" http://127.0.0.1:8899 || exit 1
   python3 "$HERE/stub_server.py" 8899 "$R/stub.jsonl" & local STUB=$!
   for _ in $(seq 50); do python3 -c "import socket;socket.create_connection(('127.0.0.1',8899),0.2)" 2> /dev/null && break; sleep 0.1; done
   local SECS=$((DUR + 12)) LINGER=70
@@ -119,6 +121,7 @@ indicator() { # the live indicator docked at the right edge, under a window mana
   # root position is sampled; the right edge must stay where it is, on screen.
   local R=$WORK/indicator; mkdir -p "$R/home" "$R/data"
   echo '{"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false}}' > "$R/data/store"
+  cap_profile_guard "$R/data" || exit 1
   : > "$R/tour.txt"
   for i in 1 2 3 4 5 6; do
     printf 'c%s recording indicator 2500\nb%s ind-ending indicator 2500\n' "$i" "$i" >> "$R/tour.txt"
@@ -159,6 +162,7 @@ notes_window() { # opening the notes window again (its shortcut, then a meeting 
   local R=$WORK/notes-window; mkdir -p "$R/home" "$R/data/meetings" "$R/shots"
   echo '{"enabled": true, "setupCompleted": true, "transcription": {"engine": "local", "live": true}}' > "$R/data/meetings/settings.json"
   echo '{"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0},"hotkeys":{"hotkeys":{"openMeetingNotes":{"code":"KeyN","meta":false,"ctrl":true,"alt":true,"shift":false},"toggleMeetingNotes":{"code":"KeyY","meta":false,"ctrl":true,"alt":true,"shift":false}}}}' > "$R/data/store"
+  cap_profile_guard "$R/data" || exit 1
   local M=$R/home/.local/share/so.cap.desktop/transcription_models
   mkdir -p "$M"; for f in "$MODELS"/*; do ln -s "$f" "$M/"; done
   openbox > "$R/openbox.log" 2>&1 &

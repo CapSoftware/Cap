@@ -6,6 +6,7 @@
 #
 #   scripts/glass-probe/run.sh <cap-gpui binary> <out dir>
 set -euo pipefail
+. "$(dirname "$0")/../lib/cap-profile.sh"
 
 APP=$1
 OUT=$2
@@ -17,6 +18,7 @@ mkdir -p "$OUT/profile/recordings" "$OUT/profile/logs" "$OUT/captures"
 cat > "$OUT/profile/store" <<'JSON'
 {"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0},"recording_start_safety":{"confirmBeforeRecordingWithoutMicrophone":false}}
 JSON
+cap_profile_guard "$OUT/profile" || exit 1
 report="$OUT/captures/report.json"
 rm -f "$report"
 

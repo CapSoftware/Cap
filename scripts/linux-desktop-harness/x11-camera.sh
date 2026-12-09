@@ -3,6 +3,7 @@
 # CAMERA_FORMAT picks what the virtual camera sends: yuyv422 (default), nv12
 # or mjpeg, the three formats Cap's Linux camera path converts.
 set -uo pipefail
+. "$(dirname "$0")/../lib/cap-profile.sh"
 for tool in Xvfb xdotool ffmpeg ffprobe; do
   command -v "$tool" >/dev/null || { echo "install xvfb, xdotool and ffmpeg" >&2; exit 2; }
 done
@@ -59,6 +60,7 @@ profile=$out/profile
 log=$out/cap.log
 mkdir -p "$profile/recordings" "$profile/logs"
 printf '%s' '{"general_settings":{"hasCompletedStartup":true,"hasCompletedOnboarding":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0},"recording_start_safety":{"confirmBeforeRecordingWithoutMicrophone":false}}' >"$profile/store"
+cap_profile_guard "$profile" || exit 1
 env LD_LIBRARY_PATH="$libs" CAP_GPUI_APP_DATA_DIR="$profile" CAP_GPUI_RECORDINGS_DIR="$profile/recordings" \
   CAP_GPUI_LOG_DIR="$profile/logs" CAP_GPUI_NO_TRAY=1 CAP_GPUI_AUTO_NO_MIC=1 RUST_LOG=info \
   CAP_GPUI_AUTO_CAMERA=1 CAP_GPUI_AUTO_RECORD=studio:60 CAP_GPUI_AUTO_RECORD_DELAY=12 "$bin" >"$log" 2>&1 &

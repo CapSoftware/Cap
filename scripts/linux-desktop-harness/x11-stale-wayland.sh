@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Usage: x11-stale-wayland.sh <cap-gpui> <ffmpeg lib dir> <out-dir>
 set -uo pipefail
+. "$(dirname "$0")/../lib/cap-profile.sh"
 command -v Xvfb >/dev/null || { echo "install xvfb" >&2; exit 2; }
 if [[ -z ${X11_STALE_BUS:-} ]]; then
   exec env X11_STALE_BUS=1 dbus-run-session -- bash "$0" "$@"
@@ -24,6 +25,7 @@ profile=$out/profile
 log=$out/cap.log
 mkdir -p "$profile/logs"
 printf '%s' '{"general_settings":{"hasCompletedStartup":true,"hasCompletedOnboarding":true,"enableNotifications":false,"enableTelemetry":false}}' >"$profile/store"
+cap_profile_guard "$profile" || exit 1
 env LD_LIBRARY_PATH="$libs" XDG_RUNTIME_DIR="$runtime" WAYLAND_DISPLAY=wayland-0 CAP_GPUI_APP_DATA_DIR="$profile" \
   CAP_GPUI_LOG_DIR="$profile/logs" CAP_GPUI_NO_TRAY=1 RUST_LOG=info "$bin" >"$log" 2>&1 &
 pid=$!

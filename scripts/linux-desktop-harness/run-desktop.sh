@@ -36,6 +36,8 @@ fi
 # DEV_BIN=<path to a built cap-gpui> with DEV_LIBS=<its FFmpeg lib dir> runs a
 # local build in place of the packaged binary (the package still provides the
 # desktop file and dependencies).
+# The profile helper every launch here uses (/harness-lib in the container).
+bash "$(dirname "$here")/lib/cap-profile-test.sh"
 dev_mounts=()
 if [[ -n "${DEV_BIN:-}" ]]; then
   dev_mounts=(-v "$(realpath "$DEV_BIN")":/dev-bin/cap-gpui:ro -v "$(realpath "${DEV_LIBS:?set DEV_LIBS}")":/dev-libs:ro)
@@ -53,7 +55,7 @@ if [[ $desktop == gnome ]]; then
 fi
 docker run -d --name "$name" --privileged --cgroupns=host "${docker_extra[@]}" \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock \
-  -v "$package":/pkgs/"$(basename "$package")":ro -v "$here":/harness:ro -v "$out":/out \
+  -v "$package":/pkgs/"$(basename "$package")":ro -v "$here":/harness:ro -v "$(dirname "$here")/lib":/harness-lib:ro -v "$out":/out \
   "${cache_mounts[@]}" "${dev_mounts[@]}" "$image" >/dev/null
 trap 'docker rm -f "$name" >/dev/null 2>&1' EXIT
 docker exec "$name" cat /var/log/apt-install.log 2>/dev/null || true
