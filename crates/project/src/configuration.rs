@@ -2570,6 +2570,14 @@ impl TimelineConfiguration {
         })
     }
 
+    pub fn has_invalid_fullscreen_holds(&self) -> bool {
+        self.text_segments.iter().any(|segment| {
+            segment.enabled
+                && segment.layout == TextLayout::Fullscreen
+                && !valid_track_interval(segment.start, segment.end)
+        })
+    }
+
     /// Output-time windows where a fullscreen text segment pauses the
     /// recording clock, sorted and merged. Empty for every project without
     /// fullscreen text — the mapping below then short-circuits to the exact
