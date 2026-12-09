@@ -7417,21 +7417,55 @@ fn prepare_caption_trim(
     }
     let (source_index, head, tail) =
         caption_cut_parts(project, index, playhead, recording_durations)?;
-    let source = match side {
-        edits::TrimSide::Start => tail,
-        edits::TrimSide::End => head,
+    let (mut source, boundary) = match side {
+        edits::TrimSide::Start => (tail, track.start.next_up()),
+        edits::TrimSide::End => (head, track.end.next_down()),
     };
-    let mut projected = cap_project::derive_caption_track_segments(
+    if !source.words.is_empty()
+        && let Some((_, mut prefix, suffix)) =
+            caption_cut_parts(project, index, boundary, recording_durations)
+    {
+        match side {
+            edits::TrimSide::Start if !prefix.words.is_empty() && prefix.end < source.start => {
+                source.start = prefix.start;
+                prefix.words.append(&mut source.words);
+                source.words = prefix.words;
+            }
+            edits::TrimSide::End if !suffix.words.is_empty() && suffix.start > source.end => {
+                source.end = suffix.end;
+                source.words.extend(suffix.words);
+            }
+            _ => {}
+        }
+        source.text = caption_text_from_words(&source.words);
+    }
+    let projected = cap_project::derive_caption_track_segments(
         std::slice::from_ref(&source),
         timeline,
         recording_durations,
-    )
-    .into_iter()
-    .filter(|piece| piece.start < track.end && piece.end > track.start);
-    let piece = projected.next()?;
-    if projected.next().is_some()
-        || piece.end - piece.start < edits::min_split_duration(TrackKind::Caption)
-    {
+    );
+    let mut previous = timeline
+        .caption_segments
+        .iter()
+        .filter(|piece| cap_project::source_caption_id(&piece.id) == source.id);
+    for after in &projected {
+        let before = previous.next()?;
+        if before.id != after.id
+            || (before.id != track.id
+                && serde_json::to_vec(before).ok()? != serde_json::to_vec(after).ok()?)
+        {
+            return None;
+        }
+    }
+    if previous.next().is_some() {
+        return None;
+    }
+    let piece = projected.into_iter().find(|piece| piece.id == track.id)?;
+    let trimmed = match side {
+        edits::TrimSide::Start => piece.start > track.start && piece.end == track.end,
+        edits::TrimSide::End => piece.end < track.end && piece.start == track.start,
+    };
+    if !trimmed || piece.end - piece.start < edits::min_split_duration(TrackKind::Caption) {
         return None;
     }
     Some(CaptionTrim {
@@ -17608,20 +17642,29 @@ mod tests {
 
     #[test]
     fn a_caption_trim_follows_the_kept_piece_after_projection() {
-        let mut project = project_with_spoken_caption();
-        let clips = &mut project.timeline.as_mut().unwrap().segments;
+        use edits::TrimSide::{End, Start};
+        let mut original = project_with_spoken_caption();
+        let timeline = original.timeline.as_mut().unwrap();
+        timeline.caption_segments[0].font_size_override = Some(37);
+        let clips = &mut timeline.segments;
         let mut second = clips[0].clone();
         clips[0].end = 2.5;
         second.start = 2.5;
         clips.push(second);
-        let captions = &mut project.captions.as_mut().unwrap().segments;
+        let captions = &mut original.captions.as_mut().unwrap().segments;
         let spoken = &mut captions[0];
-        spoken.words[1].end = 3.125;
-        spoken.words.push(cap_project::CaptionWord {
-            text: "again".into(),
-            start: 3.5,
-            end: 4.,
-        });
+        spoken.words = [
+            ("hello", 1., 1.5),
+            ("there", 1.875, 2.),
+            ("world", 3., 3.125),
+            ("again", 3.5, 4.),
+        ]
+        .map(|(text, start, end)| cap_project::CaptionWord {
+            text: text.into(),
+            start,
+            end,
+        })
+        .into();
         spoken.text = caption_text_from_words(&spoken.words);
         captions.push(cap_project::CaptionSegment {
             id: "next".into(),
@@ -17630,23 +17673,67 @@ mod tests {
             text: "next".into(),
             ..Default::default()
         });
+        cap_project::synchronize_captions(&mut original, &[10.]);
+        let before = &original.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!(before.len(), 3);
+        for (side, index, at, kept, bounds, text) in [
+            (Start, 1, 3.25, "again", (3.5, 4.), "hello there again"),
+            (End, 0, 1.75, "hello", (1., 1.5), "hello world again"),
+        ] {
+            let mut project = original.clone();
+            let mut history = ProjectHistory::new(project.clone());
+            let trim = prepare_caption_trim(&project, index, at, &[10.], side).unwrap();
+            let track_id = trim.apply(&mut project).unwrap();
+            cap_project::synchronize_captions(&mut project, &[10.]);
+            history.record(&project);
+            let verify = |project: &ProjectConfiguration| {
+                let tracks = &project.timeline.as_ref().unwrap().caption_segments;
+                assert_eq!(tracks.len(), before.len());
+                for (i, track) in tracks.iter().enumerate() {
+                    if i != index {
+                        assert_eq!(
+                            serde_json::to_vec(track).unwrap(),
+                            serde_json::to_vec(&before[i]).unwrap()
+                        );
+                    }
+                }
+                let selected = &tracks[index];
+                assert_eq!(selected.text, kept);
+                assert_eq!((selected.start, selected.end), bounds);
+                assert_eq!(selected.font_size_override, Some(37));
+                assert_eq!(CaptionTrim::selected_index(project, &track_id), Some(index));
+                let source = &project.captions.as_ref().unwrap().segments[0];
+                assert_eq!(source.text, text);
+                assert_eq!(caption_text_from_words(&source.words), text);
+            };
+            verify(&project);
+            let restored = history.undo().unwrap();
+            assert_eq!(
+                serde_json::to_vec(restored).unwrap(),
+                serde_json::to_vec(&original).unwrap()
+            );
+            let redone = history.redo().unwrap();
+            verify(redone);
+            let mut reopened: ProjectConfiguration =
+                serde_json::from_slice(&serde_json::to_vec(redone).unwrap()).unwrap();
+            cap_project::synchronize_captions(&mut reopened, &[10.]);
+            verify(&reopened);
+        }
+    }
+
+    #[test]
+    fn a_caption_trim_refuses_to_change_a_repeated_source_span() {
+        let mut project = project_with_spoken_caption();
+        let clips = &mut project.timeline.as_mut().unwrap().segments;
+        clips.push(clips[0].clone());
         cap_project::synchronize_captions(&mut project, &[10.]);
-        let mut history = ProjectHistory::new(project.clone());
-        let trim = prepare_caption_trim(&project, 1, 3.25, &[10.], edits::TrimSide::Start).unwrap();
-        let track_id = trim.apply(&mut project).unwrap();
-        cap_project::synchronize_captions(&mut project, &[10.]);
-        history.record(&project);
-        let tracks = &project.timeline.as_ref().unwrap().caption_segments;
-        assert_eq!(tracks.len(), 2);
-        assert_eq!(tracks[0].id, "spoken");
-        assert_eq!(tracks[0].start, 3.5);
-        assert_eq!(tracks[1].id, "next");
-        assert_eq!(CaptionTrim::selected_index(&project, &track_id), Some(0));
-        let restored = history.undo().unwrap();
-        let tracks = &restored.timeline.as_ref().unwrap().caption_segments;
-        assert_eq!(tracks.len(), 3);
-        assert_eq!(tracks[1].id, "spoken::edl1");
-        assert_eq!(tracks[1].start, 3.);
+        assert_eq!(project.timeline.as_ref().unwrap().caption_segments.len(), 2);
+        for (side, index, at) in [
+            (edits::TrimSide::Start, 1, 11.25),
+            (edits::TrimSide::End, 0, 3.75),
+        ] {
+            assert!(prepare_caption_trim(&project, index, at, &[10.], side).is_none());
+        }
     }
 
     #[test]
