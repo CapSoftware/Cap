@@ -311,7 +311,22 @@ fn recognise(
 ) {
     let anchor = toast::Anchor::for_target(&target, cx);
     let bar_hold = crate::controls_window::hide_for_capture(cx);
-    let settle = (!picker_held && app_windows::prepare_for_screenshot_capture(cx))
+    // This capture's own picker windows, taken now: a picker opened during
+    // the read is a new one and stays up when these close.
+    #[cfg(target_os = "linux")]
+    let held_picker: Vec<gpui::AnyWindowHandle> = if picker_held {
+        app_windows::hold_picker_for_copy(cx)
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    #[cfg(not(target_os = "linux"))]
+    let held_picker: Vec<gpui::AnyWindowHandle> = Vec::new();
+    // A held picker has drawn its empty frame already; the pause stays for
+    // what the compositor draws around the cards that leave now.
+    let settle = (picker_held || app_windows::prepare_for_screenshot_capture(cx))
         | crate::pinned_screenshots::hide_chrome_for_capture(cx)
         | bar_hold.was_up;
     let settings = Settings::load();
@@ -356,9 +371,7 @@ fn recognise(
             end_read(read);
             crate::controls_window::show_after_capture(bar_hold, cx);
             let written = if picker_held {
-                let written = write_while_focused(&result, cx);
-                app_windows::prepare_for_screenshot_capture(cx);
-                written
+                finish_held_read(&result, held_picker, cx)
             } else {
                 None
             };
@@ -366,6 +379,23 @@ fn recognise(
         });
     })
     .detach();
+}
+
+/// The end of a read the picker was held for: the clip goes on the clipboard
+/// while Cap has the keyboard, then the windows this capture held close, and
+/// only those.
+fn finish_held_read(
+    result: &anyhow::Result<Found>,
+    held: Vec<gpui::AnyWindowHandle>,
+    cx: &mut App,
+) -> Option<Written> {
+    let written = write_while_focused(result, cx);
+    for handle in held {
+        handle
+            .update(cx, |_, window, _| window.remove_window())
+            .ok();
+    }
+    written
 }
 
 /// The clip written while Cap still had the keyboard (Wayland's held picker),
@@ -398,7 +428,12 @@ fn finished(
 
     // Put the main window back only if it was on screen before the picker
     // hid it, so a shortcut pressed from another app leaves that app in front.
+    // A picker opened during the read keeps it away: bringing it back would
+    // close that picker, which puts it back itself when it ends.
     let windows = cx.global_mut::<AppWindows>();
+    if !windows.overlays.is_empty() {
+        return;
+    }
     let hidden = std::mem::take(&mut windows.main_hidden_for_picker);
     let was_visible = std::mem::take(&mut windows.main_visible_before_picker);
     if hidden && was_visible && RecordingSession::global(cx).read(cx).phase == Phase::Idle {
