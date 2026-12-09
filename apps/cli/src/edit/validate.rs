@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use cap_project::{
-    BackgroundSource, CaptionSegment, ClipTransitionType, MAX_CAPTION_WORD_DURATION,
+    BackgroundSource, CaptionSegment, CaptionWord, ClipTransitionType, MAX_CAPTION_WORD_DURATION,
     ProjectConfiguration, TimelineConfiguration, ZoomMode, caption_text_from_words,
 };
 use serde_json::{Value, json};
@@ -83,6 +83,32 @@ fn check_source(source: &BackgroundSource) -> Result<(), String> {
     }
 }
 
+fn caption_key(text: &str) -> String {
+    let tokens = text
+        .split_whitespace()
+        .map(|word| CaptionWord {
+            text: word.to_owned(),
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    caption_text_from_words(&tokens)
+}
+
+fn same_caption_text(left: &str, right: &str) -> bool {
+    left == right || caption_key(left) == caption_key(right)
+}
+
+fn timed_captions_by_text(segments: &[CaptionSegment]) -> HashMap<String, Vec<&CaptionSegment>> {
+    let mut by_text = HashMap::<_, Vec<_>>::new();
+    for segment in segments.iter().filter(|segment| !segment.words.is_empty()) {
+        by_text
+            .entry(caption_key(&segment.text))
+            .or_default()
+            .push(segment);
+    }
+    by_text
+}
+
 fn reconcile_caption_words(
     index: usize,
     previous: &CaptionSegment,
@@ -91,12 +117,7 @@ fn reconcile_caption_words(
     timeline: &TimelineConfiguration,
     display_durations: &[f64],
 ) -> Result<(), String> {
-    if previous.words.is_empty()
-        || !previous
-            .text
-            .split_whitespace()
-            .eq(caption.text.split_whitespace())
-    {
+    if previous.words.is_empty() || !same_caption_text(&previous.text, &caption.text) {
         return Ok(());
     }
     if !supplied_words {
@@ -109,8 +130,7 @@ fn reconcile_caption_words(
             caption.words[last].end = caption.end;
         }
     }
-    let word_end =
-        |word: &cap_project::CaptionWord| word.end.min(word.start + MAX_CAPTION_WORD_DURATION);
+    let word_end = |word: &CaptionWord| word.end.min(word.start + MAX_CAPTION_WORD_DURATION);
     let same_tokens = previous.words.len() == caption.words.len()
         && previous
             .words
@@ -198,11 +218,7 @@ fn caption_words(
         return Ok(());
     }
     let rendered_text = caption_text_from_words(&caption.words);
-    if !caption
-        .text
-        .split_whitespace()
-        .eq(rendered_text.split_whitespace())
-    {
+    if !same_caption_text(&caption.text, &rendered_text) {
         return Err(format!(
             "captions.segments[{index}].words would override the supplied text. Supply matching words or omit them"
         ));
@@ -390,12 +406,22 @@ pub(super) fn check(
         }
     }
     if let Some(captions) = &mut config.captions {
-        let previous = original
+        if !captions.source_timed {
+            return Err(
+                "captions.sourceTimed is managed by Cap. Use source seconds for caption edits"
+                    .into(),
+            );
+        }
+        let originals = original
             .captions
+            .as_ref()
+            .map(|data| data.segments.as_slice())
+            .unwrap_or_default();
+        let previous = originals
             .iter()
-            .flat_map(|data| &data.segments)
             .map(|segment| (segment.id.as_str(), segment))
             .collect::<HashMap<_, _>>();
+        let mut by_text = None;
         let mut ids = HashSet::new();
         let source_duration = durations.iter().sum::<f64>() as f32;
         for (i, caption) in captions.segments.iter_mut().enumerate() {
@@ -409,13 +435,41 @@ pub(super) fn check(
                     "captions.segments[{i}] requires a unique id and a valid source range"
                 ));
             }
-            let prior = previous.get(caption.id.as_str()).copied().or_else(|| {
-                original.captions.as_ref()?.segments.get(i).filter(|old| {
-                    old.text == caption.text && old.start < caption.end && caption.start < old.end
-                })
-            });
+            let raw = document["captions"]["segments"][i]
+                .as_object()
+                .ok_or_else(|| format!("captions.segments[{i}] must be an object"))?;
+            let by_id = previous.get(caption.id.as_str()).copied();
+            let overlaps =
+                |old: &CaptionSegment| old.start < caption.end && caption.start < old.end;
+            let prior = if by_id.is_some_and(|old| {
+                same_caption_text(&old.text, &caption.text)
+                    && ((old.start == caption.start && old.end == caption.end)
+                        || (!old.words.is_empty() && overlaps(old)))
+            }) {
+                by_id
+            } else {
+                let mut candidates = by_text
+                    .get_or_insert_with(|| timed_captions_by_text(originals))
+                    .get(&caption_key(&caption.text))
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|old| overlaps(old));
+                let matched = candidates.next();
+                if candidates.next().is_some() {
+                    return Err(format!(
+                        "captions.segments[{i}] matches multiple timed captions. Keep the original caption id"
+                    ));
+                }
+                matched.or(by_id)
+            };
+            if let Some(old) = prior
+                && !raw.contains_key("recordingSegment")
+            {
+                caption.recording_clip = old.recording_clip;
+            }
             let source = caption_sources.get(i).and_then(Option::as_ref);
-            let mut supplied_words = document["captions"]["segments"][i].get("words").is_some();
+            let mut supplied_words = raw.contains_key("words");
             for previous in [source, prior].into_iter().flatten() {
                 reconcile_caption_words(
                     i,
@@ -426,6 +480,14 @@ pub(super) fn check(
                     display_durations,
                 )?;
                 supplied_words = true;
+            }
+            if let Some(recording) = caption.recording_clip
+                && recording as usize >= display_durations.len()
+                && by_id.is_none_or(|old| json!(old) != json!(caption))
+            {
+                return Err(format!(
+                    "captions.segments[{i}] references missing recordingSegment {recording}"
+                ));
             }
             caption_words(i, caption, prior)?;
         }

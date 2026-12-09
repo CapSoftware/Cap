@@ -286,7 +286,9 @@ fn patch(
         if captions.is_null() {
             // A missing master makes the editor load the old captions.json again.
             *captions = json!({"segments":[], "settings":{"enabled":false}, "sourceTimed":true});
-        } else if captions.is_object() && document["captions"].is_null() {
+        } else if !captions.is_object() {
+            return Err("set.captions must be an object or null".into());
+        } else if document["captions"].is_null() {
             document["captions"] =
                 json!({"segments":[], "settings":{"enabled":true}, "sourceTimed":true});
         }

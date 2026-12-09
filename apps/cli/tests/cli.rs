@@ -1937,6 +1937,64 @@ fn check_caption_cuts(mut observe: impl FnMut(&Path, &str, &str)) {
         );
         observe(&project, label, time);
 
+        if index == 0 {
+            let original_file = project.join("project-config.json");
+            for speed in [1.0, 0.5] {
+                if speed != 1.0 {
+                    edit_and_reopen(
+                        &project,
+                        json!({"update":{"segments":[
+                            {"index":0,"set":{"timescale":speed}}
+                        ]}}),
+                        true,
+                    );
+                }
+                let bytes = std::fs::read(&original_file).unwrap();
+                let output = run(&[
+                    "project",
+                    "edit",
+                    project.to_str().unwrap(),
+                    "--changes-json",
+                    r#"{"set":{"captions":{"sourceTimed":false}}}"#,
+                    "--json",
+                ]);
+                assert!(!output.status.success());
+                assert!(
+                    parse_json(&output)["error"]
+                        .as_str()
+                        .unwrap()
+                        .contains("sourceTimed")
+                );
+                assert_eq!(std::fs::read(&original_file).unwrap(), bytes);
+            }
+            let reordered = edit_and_reopen(
+                &project,
+                json!({
+                    "update":{"segments":[{"index":0,"set":{"timescale":1}}]},
+                    "set":{"captions":{"segments":[
+                        {"id":"pre","text":"other","start":0,"end":0.1},
+                        {"id":"spoken2","text":"SECRET visible","start":0.125,"end":1.875}
+                    ]}}
+                }),
+                true,
+            );
+            assert_eq!(
+                reordered["captions"]["segments"][1]["words"],
+                original["captions"]["segments"][0]["words"]
+            );
+            assert_eq!(
+                reordered["timeline"]["captionSegments"][0]["text"],
+                "visible"
+            );
+            observe(&project, "trim-reordered", time);
+            let restored = edit_and_reopen(
+                &project,
+                json!({"set":{"captions":original["captions"]}}),
+                true,
+            );
+            assert_eq!(restored, trimmed);
+        }
+
         let update_end =
             |end: f64| json!({"update":{"captionSegments":[{"index":0,"set":{"end":end}}]}});
         let unchanged = edit_and_reopen(&project, update_end(1.875), false);
@@ -1974,6 +2032,7 @@ fn caption_cut_frames_never_restore_trimmed_words() {
     });
     assert!(frames["full"] != frames["trim"]);
     for label in [
+        "trim-reordered",
         "trim-unchanged",
         "trim-retimed",
         "repeat",

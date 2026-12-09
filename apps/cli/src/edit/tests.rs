@@ -135,6 +135,185 @@ fn timed_caption() -> Value {
 }
 
 #[test]
+fn caption_source_clock_cannot_be_switched_after_loading() {
+    for speed in [1.0, 0.5] {
+        let before = change(
+            &config(),
+            json!({"set":{
+                "timeline":{"segments":[{"start":1,"end":2,"timescale":speed}]},
+                "captions":{"segments":[timed_caption()]}
+            }}),
+        );
+        let master = json!(before.captions);
+        assert_eq!(master["sourceTimed"], true);
+        assert_eq!(
+            before.timeline.as_ref().unwrap().caption_segments[0].text,
+            "visible"
+        );
+        let replayed = change(&before, json!({"set":{"captions":master}}));
+        assert_eq!(json!(replayed), json!(before));
+        for changes in [
+            json!({"set":{"captions":{"sourceTimed":false}}}),
+            json!({"set":{"captions":{"segments":[timed_caption()],"sourceTimed":false}}}),
+        ] {
+            let error = prepare(&before, changes, &[8.0], &[8.0]).unwrap_err();
+            assert!(error.contains("captions.sourceTimed is managed"), "{error}");
+        }
+    }
+
+    let mut old = json!(config());
+    old["timeline"]["segments"] = json!([{"start":1,"end":2,"timescale":1}]);
+    old["captions"] = json!({"settings":{"enabled":true},"segments":[
+        {"id":"old","start":0.125,"end":0.875,"text":"visible"}
+    ]});
+    let mut loaded = decode_file(&old.to_string()).unwrap();
+    assert!(!loaded.captions.as_ref().unwrap().source_timed);
+    cap_project::synchronize_captions(&mut loaded, &[8.0]);
+    let master = json!(loaded.captions);
+    assert_eq!(master["sourceTimed"], true);
+    assert_eq!(master["segments"][0]["start"], 1.125);
+    let replayed = change(&loaded, json!({"set":{"captions":master}}));
+    assert_eq!(json!(replayed.captions), master);
+}
+
+#[test]
+fn reordered_caption_replacements_require_a_unique_timed_match() {
+    let mut spoken = timed_caption();
+    spoken["recordingSegment"] = json!(0);
+    let mut later = spoken.clone();
+    later["id"] = json!("later");
+    later["start"] = json!(2.125);
+    later["end"] = json!(3.875);
+    for word in later["words"].as_array_mut().unwrap() {
+        for key in ["start", "end"] {
+            word[key] = json!(word[key].as_f64().unwrap() + 2.0);
+        }
+    }
+    let before = change(
+        &config(),
+        json!({"set":{
+            "timeline":{"segments":[{"start":1,"end":2,"timescale":1}]},
+            "captions":{"segments":[spoken,later]}
+        }}),
+    );
+    let replacement = json!({"id":"spoken2","text":"SECRET  visible","start":0.125,"end":1.875});
+    let edits = |segment: &Value| {
+        json!({"set":{"captions":{"segments":[
+            {"id":"pre","text":"other","start":0,"end":0.1},segment
+        ]}}})
+    };
+    let after = change(&before, edits(&replacement));
+    let restored = &after.captions.as_ref().unwrap().segments[1];
+    assert_eq!(restored.recording_clip, Some(0));
+    assert_eq!(json!(restored.words), spoken["words"]);
+    assert_eq!(
+        after.timeline.as_ref().unwrap().caption_segments[0].text,
+        "visible"
+    );
+    let mut cleared = replacement.clone();
+    cleared["words"] = json!([]);
+    let error = prepare(&before, edits(&cleared), &[8.0], &[8.0]).unwrap_err();
+    assert!(error.contains("would reveal words from a cut"), "{error}");
+
+    let mut reused = replacement.clone();
+    reused["id"] = json!("later");
+    let mut wordless = before.clone();
+    wordless.captions.as_mut().unwrap().segments[1]
+        .words
+        .clear();
+    for original in [&before, &wordless] {
+        let restored = change(original, edits(&reused));
+        assert_eq!(
+            json!(restored.captions.unwrap().segments[1].words),
+            spoken["words"]
+        );
+        assert_eq!(
+            restored.timeline.unwrap().caption_segments[0].text,
+            "visible"
+        );
+    }
+
+    let mut duplicate = spoken.clone();
+    duplicate["id"] = json!("duplicate");
+    let ambiguous = change(
+        &config(),
+        json!({"set":{"captions":{"segments":[spoken,duplicate]}}}),
+    );
+    let error = prepare(&ambiguous, edits(&replacement), &[8.0], &[8.0]).unwrap_err();
+    assert!(error.contains("matches multiple timed captions"), "{error}");
+    let mut identified = replacement;
+    identified["id"] = json!("spoken");
+    let resolved = change(&ambiguous, edits(&identified));
+    assert_eq!(
+        json!(resolved.captions.unwrap().segments[1].words),
+        spoken["words"]
+    );
+}
+
+#[test]
+fn caption_edits_reject_missing_recordings_without_blocking_unrelated_legacy_edits() {
+    let mut caption = timed_caption();
+    let mut before = change(&config(), json!({"append":{"captionSegments":[caption]}}));
+    caption["recordingSegment"] = json!(1);
+    for (original, edits) in [
+        (config(), json!({"append":{"captionSegments":[caption]}})),
+        (
+            before.clone(),
+            json!({"set":{"captions":{"segments":[caption]}}}),
+        ),
+        (
+            before.clone(),
+            json!({"update":{"captionSegments":[{"index":0,"set":{"recordingSegment":1}}]}}),
+        ),
+    ] {
+        let error = prepare(&original, edits, &[8.0], &[8.0]).unwrap_err();
+        assert!(error.contains("missing recordingSegment 1"), "{error}");
+    }
+    let tied = change(
+        &before,
+        json!({"update":{"captionSegments":[
+            {"index":0,"set":{"recordingSegment":0}}
+        ]}}),
+    );
+    assert_eq!(
+        tied.timeline.unwrap().caption_segments[0].text,
+        "SECRET visible"
+    );
+    before.captions.as_mut().unwrap().segments[0].recording_clip = Some(1);
+    let restyled = change(
+        &before,
+        json!({"set":{"captions":{"settings":{"size":45}}}}),
+    );
+    assert_eq!(json!(restyled.captions.unwrap().segments[0]), caption);
+}
+
+#[test]
+fn reordered_caption_matches_the_renderers_punctuation_spacing() {
+    let mut spoken = timed_caption();
+    spoken["text"] = json!("SECRET, visible");
+    spoken["words"][0]["text"] = json!("SECRET,");
+    let before = change(
+        &config(),
+        json!({"set":{
+            "timeline":{"segments":[{"start":1,"end":2,"timescale":1}]},
+            "captions":{"segments":[spoken]}
+        }}),
+    );
+    let after = change(
+        &before,
+        json!({"set":{"captions":{"segments":[
+            {"id":"pre","text":"other","start":0,"end":0.1},
+            {"id":"new","text":"SECRET , visible","start":0.125,"end":1.875}
+        ]}}}),
+    );
+    assert_eq!(
+        json!(after.captions.unwrap().segments[1].words),
+        spoken["words"]
+    );
+    assert_eq!(after.timeline.unwrap().caption_segments[0].text, "visible");
+}
+
+#[test]
 fn caption_no_ops_and_shorter_ranges_preserve_cut_words_in_every_repeat() {
     let caption = timed_caption();
     for clips in [
