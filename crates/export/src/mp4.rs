@@ -887,8 +887,8 @@ impl Mp4ExportSettings {
                     .map_err(|error| error.to_string())?;
             }
         } else {
-            tokio::try_join!(encoder_thread, render_video_task)
-                .map_err(Mp4PipelineError::message)?;
+            let (encoder, render) = tokio::join!(encoder_thread, render_video_task);
+            resolve_pipeline_results(encoder, render, Ok(()))?;
         }
 
         Ok(output_path)

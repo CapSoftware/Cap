@@ -13,6 +13,9 @@ use clap::{Args, ValueEnum};
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
+mod studio_output;
+use studio_output::StudioOutput;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 pub enum ExportFormat {
     Mp4,
@@ -737,19 +740,17 @@ impl Export {
         } else {
             export_project_config(project_path, &meta)
         };
+        let output = StudioOutput::new(&meta, &config, output, settings.extension())?;
         let config = if settings.cursor_only() {
             make_cursor_only_project(config)
         } else {
             config
         };
-        let mut builder = ExporterBase::builder(project_path.to_path_buf())
+        let builder = ExporterBase::builder(project_path.to_path_buf())
+            .with_output_path(output.render_path())
             .with_config(config)
             .with_screen_enhancement(input.enhance_screen)
             .with_force_ffmpeg_decoder(force_ffmpeg_decoder);
-
-        if let Some(output_path) = output {
-            builder = builder.with_output_path(output_path);
-        }
 
         let exporter = settings.prepare(builder).await?;
         let total_frames = exporter.total_frames(settings.fps());
@@ -785,17 +786,8 @@ impl Export {
             true
         };
 
-        let output_path = exporter.export(on_progress).await?;
-
-        // Defense in depth: an export that renders no frames writes an empty (~few hundred byte) file
-        // but otherwise "succeeds". An agent must never silently get/upload that, so fail loudly and
-        // remove the empty artifact instead of reporting completion.
-        if total_frames > 0 && rendered.load(Ordering::Relaxed) == 0 {
-            let _ = std::fs::remove_file(&output_path);
-            return Err(format!(
-                "Export rendered 0 of {total_frames} frames; the recording may be unplayable. No output written."
-            ));
-        }
+        let staged = exporter.export(on_progress).await?;
+        let output_path = output.publish(staged, rendered.load(Ordering::Relaxed), total_frames)?;
 
         if progress_json || completion_json {
             emit_export_message(
@@ -1395,9 +1387,11 @@ pub async fn export_project_default(project_path: PathBuf) -> Result<PathBuf, St
     }
 
     let config = export_project_config(&project_path, &meta);
+    let output = StudioOutput::new(&meta, &config, None, settings.extension())?;
     let exporter = settings
         .prepare(
             ExporterBase::builder(project_path)
+                .with_output_path(output.render_path())
                 .with_config(config)
                 .with_force_ffmpeg_decoder(settings.force_ffmpeg_decoder()),
         )
@@ -1411,19 +1405,8 @@ pub async fn export_project_default(project_path: PathBuf) -> Result<PathBuf, St
         true
     };
 
-    let output_path = exporter.export(on_progress).await?;
-
-    // Same 0-frame guard as Export::run_inner: a recording with missing media renders an empty,
-    // unplayable file that otherwise "succeeds", and `cap upload --export` would sign + upload it and
-    // hand back a valid-looking link. Fail loudly and remove the artifact instead.
-    if total_frames > 0 && rendered.load(Ordering::Relaxed) == 0 {
-        let _ = std::fs::remove_file(&output_path);
-        return Err(format!(
-            "Export rendered 0 of {total_frames} frames; the recording may be unplayable. No output written."
-        ));
-    }
-
-    Ok(output_path)
+    let staged = exporter.export(on_progress).await?;
+    output.publish(staged, rendered.load(Ordering::Relaxed), total_frames)
 }
 
 #[derive(Args)]

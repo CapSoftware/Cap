@@ -194,7 +194,9 @@ impl GifExportSettings {
         )
         .then(|f| async { f.map_err(|v| v.to_string()) });
 
-        tokio::try_join!(encoder_thread, render_video_task)?;
+        let (encoder, render) = tokio::join!(encoder_thread, render_video_task);
+        encoder?;
+        render?;
         if let Some(temporary_output) = temporary_output {
             temporary_output
                 .persist_noclobber(&gif_output_path)
