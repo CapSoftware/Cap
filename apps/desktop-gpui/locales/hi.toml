@@ -4914,6 +4914,8 @@ hint_title = "टाइमर"
 hint_body = "चुनें, और Cap कैप्चर करने से पहले कुछ सेकंड रुकता है।"
 keys = "Space अभी कैप्चर · Esc रद्द करें"
 display_disconnected = "डिस्प्ले डिस्कनेक्ट हो गया। स्क्रीनशॉट रद्द हुआ।"
+screenshot_failed = "स्क्रीनशॉट विफल रहा। फिर से कोशिश करें।"
+picker_unavailable = "आपके किसी एक डिस्प्ले पर चयनकर्ता नहीं खुल सका।"
 
 [capture_overlay.settings]
 capture_title = "चुनते समय"

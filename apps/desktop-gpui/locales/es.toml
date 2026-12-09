@@ -4914,6 +4914,8 @@ hint_title = "Temporizador"
 hint_body = "Selecciona y Cap espera unos segundos antes de capturar."
 keys = "Espacio captura ya · Esc cancela"
 display_disconnected = "Pantalla desconectada. Captura de pantalla cancelada."
+screenshot_failed = "La captura de pantalla falló. Vuelve a intentarlo."
+picker_unavailable = "El selector no se pudo abrir en una de tus pantallas."
 
 [capture_overlay.settings]
 capture_title = "Al seleccionar"
