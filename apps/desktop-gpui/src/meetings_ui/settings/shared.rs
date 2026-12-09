@@ -103,9 +103,17 @@ pub fn accessibility_access() -> Access {
             Access::NotDetermined
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
     {
         Access::NotNeeded
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if cap_meeting_platform::accessibility_bus_enabled() {
+            Access::Granted
+        } else {
+            Access::NotDetermined
+        }
     }
 }
 

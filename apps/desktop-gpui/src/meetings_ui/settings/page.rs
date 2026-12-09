@@ -541,7 +541,7 @@ impl SettingsWindow {
                 cx,
             ),
         ));
-        if cfg!(target_os = "macos") {
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
             let recognised = s.browser_policy == BrowserPolicy::RecognisedOnly;
             let segmented = ui::SegmentedControl::settings(
                 &self.theme,
@@ -596,7 +596,7 @@ impl SettingsWindow {
                                 tr::settings::meetings::automation::ax_missing()
                             }),
                     )
-                    .when(!granted, |el| {
+                    .when(!granted && cfg!(target_os = "macos"), |el| {
                         el.child(self.button(
                             "meetings-ax-grant",
                             (ui::ButtonVariant::Gray, None),
