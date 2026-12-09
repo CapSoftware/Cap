@@ -6,6 +6,7 @@ import {
 	RECORDING_STATE_KEY,
 	SHARED_UI_STATE_KEY,
 } from "../shared/storage-keys";
+import type { RecordingStatusBroadcast } from "../shared/types";
 
 // The manifest injects only this bootstrap into every page: a few KB of
 // vanilla code that decides whether the page actually needs the recorder UI.
@@ -71,6 +72,7 @@ const bootstrap = () => {
 	const pendingMessages: unknown[] = [];
 	let modulePromise: Promise<void> | null = null;
 	let moduleStarted = false;
+	let sessionRevision = 0;
 
 	const startOverlayModule = () => {
 		modulePromise ??= import(/* @vite-ignore */ overlayModuleUrl)
@@ -82,6 +84,7 @@ const bootstrap = () => {
 				// the service worker's send retries and the storage mirror.
 				chrome.runtime.onMessage.removeListener(handleRuntimeMessage);
 				chrome.storage.onChanged.removeListener(handleStorageChange);
+				document.removeEventListener("visibilitychange", readSharedState);
 				module.init(pendingMessages);
 			})
 			.catch(() => {
@@ -91,16 +94,55 @@ const bootstrap = () => {
 		return modulePromise;
 	};
 
+	const requestSharedOverlay = (message?: RecordingStatusBroadcast) => {
+		if (document.visibilityState !== "visible") {
+			document.addEventListener("visibilitychange", readSharedState, {
+				once: true,
+			});
+			return;
+		}
+		if (message) pendingMessages.push(message);
+		void startOverlayModule();
+	};
+
+	const readSharedState = () => {
+		if (modulePromise) return;
+		const revision = sessionRevision;
+		try {
+			chrome.storage.session.get(
+				[RECORDING_STATE_KEY, SHARED_UI_STATE_KEY],
+				(items) => {
+					if (chrome.runtime.lastError || !items || modulePromise) return;
+					if (revision !== sessionRevision) {
+						readSharedState();
+						return;
+					}
+					if (
+						isUiPhase(items[RECORDING_STATE_KEY]) ||
+						readPanelOpen(items[SHARED_UI_STATE_KEY])
+					) {
+						requestSharedOverlay();
+					}
+				},
+			);
+		} catch {
+			// Session storage access is widened by the service worker on startup;
+			// until that has happened there is no recording state to show either.
+		}
+	};
+
 	const handleStorageChange = (
 		changes: Record<string, chrome.storage.StorageChange>,
 		areaName: string,
 	) => {
 		if (areaName !== "session") return;
+		if (!changes[RECORDING_STATE_KEY] && !changes[SHARED_UI_STATE_KEY]) return;
+		sessionRevision++;
 		if (
 			isUiPhase(changes[RECORDING_STATE_KEY]?.newValue) ||
 			readPanelOpen(changes[SHARED_UI_STATE_KEY]?.newValue)
 		) {
-			void startOverlayModule();
+			requestSharedOverlay();
 		}
 	};
 
@@ -134,8 +176,7 @@ const bootstrap = () => {
 			isRecordingStatusBroadcast(message) &&
 			UI_PHASES.has(message.status.phase)
 		) {
-			pendingMessages.push(message);
-			void startOverlayModule();
+			requestSharedOverlay(message);
 		}
 
 		return false;
@@ -157,26 +198,7 @@ const bootstrap = () => {
 		});
 	}
 
-	// One cheap session-storage read decides whether this page needs UI right
-	// away: a recording in progress or the recorder panel open (the panel
-	// follows the user across tabs).
-	try {
-		chrome.storage.session.get(
-			[RECORDING_STATE_KEY, SHARED_UI_STATE_KEY],
-			(items) => {
-				if (chrome.runtime.lastError || !items) return;
-				if (
-					isUiPhase(items[RECORDING_STATE_KEY]) ||
-					readPanelOpen(items[SHARED_UI_STATE_KEY])
-				) {
-					void startOverlayModule();
-				}
-			},
-		);
-	} catch {
-		// Session storage access is widened by the service worker on startup;
-		// until that has happened there is no recording state to show either.
-	}
+	readSharedState();
 };
 
 // chrome.scripting.executeScript re-runs this file in the same isolated
