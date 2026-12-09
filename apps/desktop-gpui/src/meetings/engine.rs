@@ -236,7 +236,7 @@ pub struct EngineConfig {
     pub audio: Vec<AudioPart>,
     /// Gaps already in the transcript (a resumed or recovered meeting).
     pub gaps: Vec<Gap>,
-    pub exhausted: Vec<Gap>,
+    pub excluded: Vec<Gap>,
     pub runtime: tokio::runtime::Handle,
     pub events: flume::Sender<EngineEvent>,
 }
@@ -521,6 +521,7 @@ struct Worker {
     // The other track can still answer after this gap was refused.
     repair_waits: HashMap<String, RepairWait>,
     attempted_repairs: HashSet<String>,
+    previous_gaps: HashSet<String>,
     /// Segments whose words come from a repair: they skip the live voices.
     repairing: HashSet<(usize, u64)>,
     /// When to send gaps to the cloud again while the meeting runs.
@@ -820,7 +821,8 @@ impl Worker {
         let mut config = config;
         let voices = config.voices.take().map(Voices::new);
         let mut gaps = std::mem::take(&mut config.gaps);
-        gaps.retain(|gap| !config.exhausted.iter().any(|old| old.id == gap.id));
+        let previous_gaps = gaps.iter().map(|gap| gap.id.clone()).collect();
+        gaps.retain(|gap| !config.excluded.iter().any(|old| old.id == gap.id));
         let mut worker = Self {
             config,
             segments,
@@ -849,6 +851,7 @@ impl Worker {
             repairs: HashMap::new(),
             repair_waits: HashMap::new(),
             attempted_repairs: HashSet::new(),
+            previous_gaps,
             repairing: HashSet::new(),
             readers: [None, None],
             repair_context: HashMap::new(),
@@ -1073,7 +1076,7 @@ impl Worker {
         self.status.unrepairable = self
             .gaps
             .iter()
-            .filter(|g| !self.config.audio.iter().any(|p| p.source == g.source))
+            .filter(|g| !super::persist::has_audio(g, &self.config.audio))
             .count() as u32;
         let _ = self.config.events.send(EngineEvent::Status {
             doc_id: self.config.doc_id.clone(),
@@ -1157,6 +1160,8 @@ impl Worker {
         let joinable = self.gaps.iter().rposition(|g| {
             g.source == source
                 && g.reason == why
+                && !self.previous_gaps.contains(&g.id)
+                && !self.attempted_repairs.contains(&g.id)
                 && !self.repairs.contains_key(&g.id)
                 && start >= g.start_sample
                 && start.saturating_sub(g.end_sample) <= GAP_JOIN_SAMPLES
@@ -1874,12 +1879,7 @@ impl Worker {
     fn repair_attempts(&self) -> Vec<(String, bool)> {
         self.gaps
             .iter()
-            .filter(|gap| {
-                self.config
-                    .audio
-                    .iter()
-                    .any(|part| part.source == gap.source)
-            })
+            .filter(|gap| super::persist::has_audio(gap, &self.config.audio))
             .map(|gap| {
                 (
                     gap.id.clone(),
@@ -2159,6 +2159,9 @@ impl Worker {
             return false;
         }
         let Some(jobs) = self.gap_jobs(gap) else {
+            if self.finishing {
+                self.attempted_repairs.insert(gap.id.clone());
+            }
             return false;
         };
         for job in &jobs {
@@ -2211,11 +2214,11 @@ impl Worker {
     }
 
     fn repair_locally(&mut self, gap: &Gap, local: &LocalModel) -> bool {
+        self.attempted_repairs.insert(gap.id.clone());
+        self.repair_waits.remove(&gap.id);
         let Some(jobs) = self.gap_jobs(gap) else {
             return false;
         };
-        self.attempted_repairs.insert(gap.id.clone());
-        self.repair_waits.remove(&gap.id);
         for job in jobs {
             self.diarize(&job);
             let context = self.repair_context.remove(&(source_index(job.source), job.start_sample));
@@ -2412,7 +2415,7 @@ impl Worker {
                     &self
                         .gaps
                         .iter()
-                        .chain(&self.config.exhausted)
+                        .chain(&self.config.excluded)
                         .filter(|g| g.source == source)
                         .map(|g| {
                             (

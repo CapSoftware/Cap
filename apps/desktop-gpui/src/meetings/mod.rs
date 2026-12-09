@@ -2103,9 +2103,7 @@ impl Meetings {
                 || self
                     .library()
                     .and_then(|library| library.load(id).ok())
-                    .is_some_and(|meta| {
-                        persist::flag(&meta, persist::FINISH_KEY) || persist::scan_pending(&meta)
-                    })
+                    .is_some_and(|meta| persist::resume_pending(&meta))
         }) {
             return Err(MeetingError::NoAudioSource(STILL_STARTING.into()));
         }
@@ -3976,7 +3974,8 @@ impl Meetings {
             let meeting = meta.meeting.get_or_insert_with(MeetingDetails::default);
             let previous_ms = meeting
                 .duration_ms
-                .max(transcript.stats().last_speech_end_ms.unwrap_or(0));
+                .max(transcript.stats().last_speech_end_ms.unwrap_or(0))
+                .max(persist::ledger_end_ms(transcript.gaps()));
             let suffix = persist::resume_suffix(meeting);
             meeting.ended_at = None;
             meeting.stop_reason = None;
@@ -4092,7 +4091,7 @@ impl Meetings {
             voices: voices_config,
             audio: persist::audio_parts(&library, &meta),
             gaps: transcript.gaps().to_vec(),
-            exhausted: transcript
+            excluded: transcript
                 .gaps()
                 .iter()
                 .filter(|g| persist::exhausted(&meta, g))
@@ -5192,6 +5191,9 @@ impl Meetings {
             .as_ref()
             .and_then(|m| m.language.clone())
             .unwrap_or_else(|| language_code(&self.settings.transcription.language));
+        if !persist::migrate_repair_tries(&library, &meta, transcript.gaps()) {
+            return false;
+        }
         let local = self.resolve_local_model(&language);
         let auth = crate::store::auth_snapshot();
         let cloud = self.settings.transcription.engine == Engine::Cloud
@@ -5200,6 +5202,18 @@ impl Meetings {
             && self.capabilities().is_none_or(|c| c.transcription);
         let (mode, fallback) = match (cloud && !persist::waiting_for_reset(&meta), local) {
             (true, local) => (EngineMode::Cloud { language }, local),
+            (false, None)
+                if persist::only_exhausted_gaps(
+                    &meta,
+                    transcript.gaps(),
+                    &persist::audio_parts(&library, &meta),
+                ) =>
+            {
+                (
+                    EngineMode::Unavailable("no attempts remaining".into()),
+                    None,
+                )
+            }
             (false, Some(local)) => (EngineMode::Local(local), None),
             (false, None) if persist::repairable(transcript.gaps(), &persist::audio_parts(&library, &meta)).is_empty() => {
                 (EngineMode::Unavailable("nothing to repair".into()), None)
@@ -5233,12 +5247,7 @@ impl Meetings {
             voices,
             audio: parts.clone(),
             gaps: repairable,
-            exhausted: transcript
-                .gaps()
-                .iter()
-                .filter(|g| persist::exhausted(&meta, g))
-                .cloned()
-                .collect(),
+            excluded: persist::excluded_from_repair(&meta, transcript.gaps(), &parts),
             runtime: gpui_tokio::Tokio::handle(cx),
             events: engine_tx,
         });

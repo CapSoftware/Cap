@@ -360,10 +360,39 @@ pub fn follow_speakers(library: &Library, doc_id: &str, transcript: &Transcript)
     }
 }
 
+pub fn has_audio(gap: &Gap, parts: &[AudioPart]) -> bool {
+    parts
+        .iter()
+        .any(|p| p.source == gap.source && p.offset_samples < gap.end_sample)
+}
+
+pub fn resume_pending(meta: &DocMeta) -> bool {
+    flag(meta, FINISH_KEY)
+        || scan_pending(meta)
+        || meta.meeting.as_ref().is_some_and(|meeting| {
+            meeting.started_at.is_some()
+                && meeting.ended_at.is_none()
+                && [AUDIO_PARTS_KEY, SCRATCH_PARTS_KEY].iter().any(|key| {
+                    meeting
+                        .extra
+                        .get(*key)
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|parts| parts.iter().any(|part| part_file(part).is_some()))
+                })
+        })
+}
+
+pub fn ledger_end_ms(gaps: &[Gap]) -> u64 {
+    gaps.iter()
+        .map(|gap| timeline::samples_to_ms(gap.end_sample))
+        .max()
+        .unwrap_or(0)
+}
+
 /// The gaps a meeting can still fill: their track's audio was kept.
 pub fn repairable(gaps: &[Gap], parts: &[AudioPart]) -> Vec<Gap> {
     gaps.iter()
-        .filter(|g| parts.iter().any(|p| p.source == g.source))
+        .filter(|g| has_audio(g, parts))
         .cloned()
         .collect()
 }
@@ -653,7 +682,8 @@ fn parts_under(meta: &DocMeta, key: &str, base: &Path) -> Vec<AudioPart> {
 pub(super) fn tail_gaps(
     parts: &[AudioPart],
     transcript: &Transcript,
-) -> (Vec<Gap>, Vec<(Source, u64)>) {
+) -> (Vec<Gap>, Vec<(Source, u64)>, u64) {
+    let mut recorded_ms = 0;
     let mut gaps = Vec::new();
     let mut unreadable = Vec::new();
     let min_ms = u64::from(cap_meetings::segment::SegmenterConfig::default().min_speech_ms);
@@ -702,6 +732,7 @@ pub(super) fn tail_gaps(
             let end = part
                 .offset_samples
                 .saturating_add(timeline::ms_to_samples(duration_ms));
+            recorded_ms = recorded_ms.max(timeline::samples_to_ms(end));
             let start = transcript
                 .utterances()
                 .iter()
@@ -731,7 +762,7 @@ pub(super) fn tail_gaps(
             }
         }
     }
-    (gaps, unreadable)
+    (gaps, unreadable, recorded_ms)
 }
 
 pub fn settle_and_sweep_at_launch(
@@ -934,6 +965,20 @@ pub fn waiting_for_reset(meta: &DocMeta) -> bool {
         .is_some_and(|until| until > now && until <= now + 86_400)
 }
 
+pub fn migrate_repair_tries(library: &Library, meta: &DocMeta, existing: &[Gap]) -> bool {
+    if !meta.meeting.as_ref().is_some_and(|m| {
+        m.extra.contains_key(REPAIR_TRIES_KEY) && !m.extra.contains_key(GAP_TRIES_KEY)
+    }) {
+        return true;
+    }
+    let _lock = cap_meetings::library::lock_meta();
+    let Ok(mut current) = library.load(&meta.id) else {
+        return false;
+    };
+    seed_repair_tries(&mut current, existing);
+    library.save(&current).is_ok()
+}
+
 pub fn seed_repair_tries(meta: &mut DocMeta, existing: &[Gap]) {
     let Some(meeting) = meta.meeting.as_mut() else {
         return;
@@ -956,6 +1001,37 @@ pub fn exhausted(meta: &DocMeta, gap: &Gap) -> bool {
         .and_then(|v| v.get(&gap.id))
         .and_then(|v| v.as_u64())
         .is_some_and(|tries| tries >= REPAIR_TRIES_MAX)
+}
+
+pub fn excluded_from_repair(meta: &DocMeta, gaps: &[Gap], parts: &[AudioPart]) -> Vec<Gap> {
+    let waiting = meta
+        .meeting
+        .as_ref()
+        .and_then(|m| m.extra.get(SCAN_PARTS_KEY))
+        .and_then(|v| serde_json::from_value::<Vec<(Source, u64)>>(v.clone()).ok())
+        .unwrap_or_default();
+    gaps.iter()
+        .filter(|gap| {
+            exhausted(meta, gap)
+                || waiting.iter().any(|&(source, offset)| {
+                    source == gap.source
+                        && offset < gap.end_sample
+                        && !parts.iter().any(|part| {
+                            part.source == source
+                                && part.offset_samples > offset
+                                && part.offset_samples <= gap.start_sample
+                        })
+                })
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn only_exhausted_gaps(meta: &DocMeta, gaps: &[Gap], parts: &[AudioPart]) -> bool {
+    gaps.iter().any(|g| exhausted(meta, g))
+        && gaps
+            .iter()
+            .all(|g| exhausted(meta, g) || !has_audio(g, parts))
 }
 
 pub fn pending_gaps(meta: &DocMeta, gaps: &[Gap]) -> Vec<Gap> {
@@ -1142,7 +1218,10 @@ pub fn recover_unfinished_in(library: &Library, opened: &OpenedHere, root: &Path
             .max(audio_ms);
         let mut parts = audio_parts_with(library, &listed, root);
         restrict_parts(&mut parts, meeting.extra.get(SCAN_PARTS_KEY));
-        let (tail, unreadable) = tail_gaps(&parts, &transcript);
+        let (tail, unreadable, recorded_ms) = tail_gaps(&parts, &transcript);
+        let duration_ms = duration_ms
+            .max(recorded_ms)
+            .max(ledger_end_ms(transcript.gaps()));
         let scan_only = !unreadable.is_empty()
             && tail.is_empty()
             && transcript.gaps().iter().all(|gap| exhausted(&listed, gap));

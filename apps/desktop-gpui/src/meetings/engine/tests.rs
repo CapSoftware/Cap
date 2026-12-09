@@ -340,7 +340,7 @@ fn run_with_audio(opts: Opts, tracks: Vec<AudioPart>) -> Ran {
         voices: None,
         audio: Vec::new(),
         gaps,
-        exhausted: Vec::new(),
+        excluded: Vec::new(),
         runtime: runtime.handle().clone(),
         events: events_tx,
     };
@@ -1253,7 +1253,7 @@ fn a_repair_never_writes_words_a_line_already_has() {
             voices: None,
             audio: Vec::new(),
             gaps: vec![gap],
-            exhausted: Vec::new(),
+            excluded: Vec::new(),
             runtime: runtime.handle().clone(),
             events: events_tx,
         },
@@ -1495,7 +1495,7 @@ fn bench(gap: Gap, audio: Vec<AudioPart>) -> Bench {
             voices: None,
             audio,
             gaps: vec![gap],
-            exhausted: Vec::new(),
+            excluded: Vec::new(),
             runtime: runtime.handle().clone(),
             events: events_tx,
         },
@@ -1518,6 +1518,92 @@ fn tail_gap(start: u64, len: u64) -> Gap {
         segments: vec![(start, len)],
         reason: reason::SWEEP.into(),
     }
+}
+
+#[test]
+fn a_failed_read_with_a_local_model_uses_one_attempt() {
+    let mut b = bench(tail_gap(START, 32_000), Vec::new());
+    b.worker.config.audio.push(AudioPart {
+        source: Source::System,
+        path: b._dir.path().join("missing.ogg"),
+        offset_samples: 0,
+    });
+    b.worker.drain();
+    assert_eq!(
+        b.worker.repair_attempts(),
+        [(Gap::id_for(Source::System, START), true)]
+    );
+}
+
+#[test]
+fn a_new_sweep_cannot_share_a_previous_repairs_last_attempt() {
+    let mut b = bench(tail_gap(START, 32_000), Vec::new());
+    let worker = &mut b.worker;
+    worker.hooks.audio = Some(Arc::new(|_, _, len| Some(vec![0.1; len as usize])));
+    worker.hooks.local = Some(Arc::new(|_| Err("model unavailable".into())));
+    worker.repair_after_stop();
+    assert!(worker.attempted_repairs.contains(&worker.gaps[0].id));
+    worker.open_gap(Source::System, vec![(96_000, 16_000)], reason::SWEEP, None);
+    assert_eq!(worker.gaps.len(), 2);
+    worker.open_gap(Source::System, vec![(128_000, 16_000)], reason::SWEEP, None);
+    assert_eq!(worker.gaps.len(), 2);
+    assert_eq!(worker.gaps[1].segments.len(), 2);
+    worker.repair_after_stop();
+    assert!(worker.attempted_repairs.contains(&worker.gaps[1].id));
+    worker.open_gap(Source::System, vec![(160_000, 16_000)], reason::SWEEP, None);
+    assert_eq!(worker.gaps.len(), 3);
+}
+
+#[test]
+fn a_new_gap_does_not_inherit_the_legacy_attempt_count() {
+    use super::super::persist;
+    use cap_meetings::library::{DocKind, Library, MeetingDetails};
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let mut meta = library
+        .create(DocKind::Meeting, chrono::Utc::now(), 17)
+        .unwrap();
+    let mut details = MeetingDetails::default();
+    details
+        .extra
+        .insert(persist::REPAIR_TRIES_KEY.into(), 2.into());
+    meta.meeting = Some(details);
+    persist::set_flag(&mut meta, persist::REPAIR_KEY, true);
+    library.save(&meta).unwrap();
+    let initial = tail_gap(START, 32_000);
+    let later = tail_gap(96_000, 16_000);
+    assert!(persist::migrate_repair_tries(
+        &library,
+        &meta,
+        std::slice::from_ref(&initial)
+    ));
+    let mut saved = library.load(&meta.id).unwrap();
+    assert_eq!(
+        persist::after_drain(
+            &mut saved,
+            &[(initial.id.clone(), true), (later.id.clone(), true)],
+            false,
+            None
+        ),
+        (true, false)
+    );
+    assert!(persist::exhausted(&saved, &initial));
+    assert!(!persist::exhausted(&saved, &later));
+}
+
+#[test]
+fn a_new_track_does_not_offer_audio_for_a_gap_before_it() {
+    let mut b = bench(tail_gap(START, 32_000), Vec::new());
+    let worker = &mut b.worker;
+    worker.config.audio.push(AudioPart {
+        source: Source::System,
+        path: b._dir.path().join("later.ogg"),
+        offset_samples: START + 32_000,
+    });
+    worker.publish_status();
+    assert!(worker.repair_attempts().is_empty());
+    assert_eq!(worker.status.unrepairable, 1);
+    assert!(super::super::persist::repairable(&worker.gaps, &worker.config.audio).is_empty());
 }
 
 #[test]
@@ -1678,7 +1764,8 @@ fn recovery_repairs_the_first_reply_and_a_later_missed_segment() {
         offset_samples: 0,
     });
     let (saved, _) = Transcript::load_jsonl(&b.path).unwrap();
-    let (missing, unreadable) = crate::meetings::persist::tail_gaps(&b.worker.config.audio, &saved);
+    let (missing, unreadable, _) =
+        crate::meetings::persist::tail_gaps(&b.worker.config.audio, &saved);
     assert!(unreadable.is_empty());
     assert_eq!(missing.len(), 2);
     assert_eq!(
@@ -1728,7 +1815,8 @@ fn recovery_includes_a_short_reply_before_a_clock_jump() {
             offset_samples,
         });
     }
-    let (missing, unreadable) = crate::meetings::persist::tail_gaps(&parts, &Transcript::default());
+    let (missing, unreadable, _) =
+        crate::meetings::persist::tail_gaps(&parts, &Transcript::default());
     assert!(unreadable.is_empty());
     let spans: Vec<_> = missing
         .iter()
