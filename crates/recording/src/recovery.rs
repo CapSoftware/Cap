@@ -133,20 +133,10 @@ pub struct RecoverableSegment {
 }
 
 impl IncompleteRecording {
-    fn is_audio_only(&self) -> bool {
+    pub fn is_audio_only(&self) -> bool {
         self.meta
             .studio_meta()
             .is_some_and(StudioRecordingMeta::is_audio_only)
-    }
-
-    pub fn has_recorded_primary_track(&self) -> bool {
-        if self.is_audio_only() {
-            self.recoverable_segments.iter().any(|segment| {
-                segment.mic_fragments.is_some() || segment.system_audio_fragments.is_some()
-            })
-        } else {
-            self.has_recorded_picture()
-        }
     }
 
     pub fn has_recorded_picture(&self) -> bool {
@@ -352,7 +342,7 @@ impl RecoveryManager {
     }
 
     pub fn find_incomplete_single(project_path: &Path) -> Option<IncompleteRecording> {
-        if !project_path.is_dir() {
+        if !project_path.is_dir() || completed_without_pending_recovery(project_path).ok()? {
             return None;
         }
         #[cfg(windows)]
@@ -448,6 +438,9 @@ impl RecoveryManager {
         if finishing::contains(project_path) {
             return Ok(());
         }
+        if completed_without_pending_recovery(project_path)? {
+            return Ok(());
+        }
         RecoveryLock::acquire(project_path).map(drop)
     }
 
@@ -467,6 +460,9 @@ impl RecoveryManager {
             return Err(finishing::busy());
         }
         let _release = recording_lock::ReleaseWhenDone(project_path);
+        if completed_without_pending_recovery(project_path)? {
+            return Ok(false);
+        }
         let incomplete = {
             let _lock = RecoveryLock::acquire(project_path)?;
             let Ok(meta) = RecordingMeta::load_for_project(project_path) else {
@@ -480,7 +476,7 @@ impl RecoveryManager {
             return Ok(false);
         };
 
-        if !incomplete.has_recorded_primary_track() {
+        if !incomplete.is_audio_only() && !incomplete.has_recorded_picture() {
             return Ok(false);
         }
 
@@ -491,8 +487,20 @@ impl RecoveryManager {
         // only the backup keeps. A preparing job that declined (a stopped
         // config with markers, for one) never shares the lease, so the lease
         // can't retire the backup and this is the only path that does.
-        let keeps_no_omitted_track = legacy_omitted_tracks(&incomplete.meta, project_path)
-            .is_ok_and(|tracks| tracks.is_empty());
+        let replaces_display = incomplete.is_audio_only()
+            && incomplete.recoverable_segments.iter().any(|segment| {
+                (segment.has_sound_without_picture()
+                    || Self::audio_outlasts_standin(&incomplete, segment))
+                    && project_path
+                        .join(format!(
+                            "content/segments/segment-{}/display.mp4",
+                            segment.index
+                        ))
+                        .exists()
+            });
+        let keeps_no_omitted_track = !replaces_display
+            && legacy_omitted_tracks(&incomplete.meta, project_path)
+                .is_ok_and(|tracks| tracks.is_empty());
         let preparing_identity = preparing.as_ref().map(|job| job.identity().clone());
         let published_workspace = std::cell::RefCell::new(None);
         Self::finalize_with_publication(
@@ -541,6 +549,9 @@ impl RecoveryManager {
                 continue;
             }
 
+            if completed_without_pending_recovery(&path).unwrap_or(false) {
+                continue;
+            }
             let Ok(_lock) = RecoveryLock::acquire(&path) else {
                 continue;
             };
@@ -2084,7 +2095,7 @@ impl RecoveryManager {
         recording: &IncompleteRecording,
         purpose: RecoveryPurpose,
     ) -> Result<(), RecoveryError> {
-        if purpose.keeps_failed_tracks_out() {
+        if purpose.keeps_failed_tracks_out() || recording.is_audio_only() {
             return Self::require_recoverable_tracks(recording);
         }
         if recording.recoverable_segments.iter().all(|segment| {
@@ -2107,6 +2118,12 @@ impl RecoveryManager {
         let legacy_omitted = legacy_omitted_tracks(&recording.meta, &recording.project_path)?;
         let mut indexes = std::collections::BTreeSet::new();
         for segment in &recording.recoverable_segments {
+            if inner.audio_only
+                && segment.mic_fragments.is_none()
+                && segment.system_audio_fragments.is_none()
+            {
+                return Err(RecoveryError::NoRecoverableSegments);
+            }
             if segment.has_sound_without_picture() && !inner.audio_only {
                 continue;
             }
@@ -4248,31 +4265,89 @@ fn validate_recovery_track_paths(studio: &StudioRecordingMeta) -> Result<(), Rec
     Ok(())
 }
 
-fn validate_recovery_paths(project: &Path) -> Result<(), RecoveryError> {
-    let absolute = std::path::absolute(project)?;
-    let mut directory = PathBuf::new();
-    for component in absolute.components() {
-        directory.push(component);
-        if !directory.is_absolute() {
-            continue;
-        }
-        #[cfg(target_os = "macos")]
-        if (directory == Path::new("/var")
-            && directory.canonicalize()? == Path::new("/private/var"))
-            || (directory == Path::new("/tmp")
-                && directory.canonicalize()? == Path::new("/private/tmp"))
+fn is_recovery_workspace(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .and_then(|name| name.strip_prefix(".recovery-"))
+        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+}
+
+fn completed_without_pending_recovery(project: &Path) -> Result<bool, RecoveryError> {
+    let Ok(meta) = RecordingMeta::load_for_project(project) else {
+        return Ok(false);
+    };
+    if !meta
+        .studio_meta()
+        .is_some_and(|studio| matches!(studio.status(), StudioRecordingStatus::Complete))
+        && !matches!(
+            meta.inner,
+            RecordingMetaInner::Instant(cap_project::InstantRecordingMeta::Complete { .. })
+        )
+    {
+        return Ok(false);
+    }
+    if !matches!(project.join(RECOVERY_PUBLICATION).symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(false);
+    }
+    for entry in std::fs::read_dir(project)? {
+        let entry = entry?;
+        if is_recovery_workspace(&entry.file_name())
+            && (!entry.file_type()?.is_dir()
+                || entry.path().join("original-segments").try_exists()?
+                || !project.join("content/segments").try_exists()?)
         {
-            continue;
-        }
-        let metadata = directory.symlink_metadata()?;
-        reject_recovery_link(&metadata)?;
-        if !metadata.is_dir() {
-            return Err(RecoveryError::Validation(
-                "Invalid recovery directory".into(),
-            ));
+            return Ok(false);
         }
     }
+    validate_recording_outputs(project)?;
+    Ok(true)
+}
 
+fn require_private_file(path: &Path, metadata: &std::fs::Metadata) -> Result<(), RecoveryError> {
+    reject_recovery_link(metadata)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.nlink() != 1 {
+            return Err(RecoveryError::Validation(format!(
+                "Multiple links to {}",
+                path.display()
+            )));
+        }
+    }
+    #[cfg(windows)]
+    require_single_link(&open_recovery_publication_file(path)?)?;
+    Ok(())
+}
+
+pub fn validate_recording_outputs(project: &Path) -> Result<(), RecoveryError> {
+    reject_recovery_link(&project.symlink_metadata()?)?;
+    for (folder, file) in [("screenshots", "display.jpg"), ("output", "result.mp4")] {
+        let directory = project.join(folder);
+        for (path, is_dir) in [(&directory, true), (&directory.join(file), false)] {
+            match path.symlink_metadata() {
+                Ok(metadata) => {
+                    reject_recovery_link(&metadata)?;
+                    if is_dir && !metadata.is_dir() || !is_dir && !metadata.is_file() {
+                        return Err(RecoveryError::Validation(
+                            "Invalid recording destination".into(),
+                        ));
+                    }
+                    if !is_dir {
+                        require_private_file(path, &metadata)?;
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_recovery_paths(project: &Path) -> Result<(), RecoveryError> {
+    validate_recording_outputs(project)?;
+    let project = project.canonicalize()?;
     let mut pending = Vec::new();
     for name in RECOVERY_INPUTS
         .into_iter()
@@ -4295,28 +4370,17 @@ fn validate_recovery_paths(project: &Path) -> Result<(), RecoveryError> {
             Err(error) => return Err(error.into()),
         }
     }
-    for entry in std::fs::read_dir(project)? {
+    for entry in std::fs::read_dir(&project)? {
         let entry = entry?;
-        if entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.strip_prefix(".recovery-"))
-            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
-        {
+        if is_recovery_workspace(&entry.file_name()) {
             pending.push((entry.path(), entry.metadata()?));
         }
     }
-    let meta = RecordingMeta::load_for_project(project).ok();
-    if let Some(studio) = meta.as_ref().and_then(RecordingMeta::studio_meta) {
+    if let Ok(meta) = RecordingMeta::load_for_project(&project)
+        && let Some(studio) = meta.studio_meta()
+    {
         validate_recovery_track_paths(studio)?;
     }
-    let instant_output = meta.and_then(|meta| {
-        matches!(
-            meta.inner,
-            RecordingMetaInner::Instant(cap_project::InstantRecordingMeta::Complete { .. })
-        )
-        .then(|| project.join("content/output.mp4"))
-    });
     while let Some((path, metadata)) = pending.pop() {
         reject_recovery_link(&metadata)?;
         if metadata.is_dir() {
@@ -4326,18 +4390,12 @@ fn validate_recovery_paths(project: &Path) -> Result<(), RecoveryError> {
             }
         } else if !metadata.is_file() {
             return Err(RecoveryError::Validation("Invalid recovery file".into()));
-        } else if Some(&path) != instant_output.as_ref() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                if metadata.nlink() != 1 {
-                    return Err(RecoveryError::Validation(
-                        "Recovery input has multiple links".into(),
-                    ));
-                }
-            }
-            #[cfg(windows)]
-            require_single_link(&open_recovery_publication_file(&path)?)?;
+        } else if path.parent() == Some(project.as_path())
+            || path
+                .file_name()
+                .is_some_and(|name| name == "display.standin.mp4")
+        {
+            require_private_file(&path, &metadata)?;
         }
     }
     Ok(())
@@ -5120,14 +5178,7 @@ fn restore_unpublished_originals(project: &Path) -> Result<bool, RecoveryError> 
     let mut candidates = Vec::new();
     for entry in std::fs::read_dir(project)? {
         let entry = entry?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if name
-            .strip_prefix(".recovery-")
-            .is_none_or(|id| uuid::Uuid::parse_str(id).is_err())
-        {
+        if !is_recovery_workspace(&entry.file_name()) {
             continue;
         }
         let workspace = entry.path();
