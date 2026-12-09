@@ -6058,6 +6058,42 @@ fn watch_placed_controls(
     .detach();
 }
 
+/// A start is waiting for the last visible recording's Stop control to be
+/// released (see [`begin_recording`]).
+#[cfg(target_os = "linux")]
+static STOP_RELEASE_WAIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AfterStopRelease {
+    Wait,
+    Start,
+    /// A recording or another start got there first.
+    Leave,
+    GiveUp,
+}
+
+/// What a start waiting for the last Stop control does on each check.
+#[cfg(any(target_os = "linux", test))]
+fn after_stop_release(stop_reserved: bool, capture_busy: bool) -> AfterStopRelease {
+    if capture_busy {
+        AfterStopRelease::Leave
+    } else if stop_reserved {
+        AfterStopRelease::Wait
+    } else {
+        AfterStopRelease::Start
+    }
+}
+
+/// A recording is starting or running, or a capture flow holds Cap's windows.
+#[cfg(target_os = "linux")]
+fn capture_busy(cx: &App) -> bool {
+    let windows = cx.global::<AppWindows>();
+    RecordingSession::global(cx).read(cx).phase != Phase::Idle
+        || windows.clean_capture.is_some()
+        || windows.visible_capture.is_some()
+}
+
 /// The whole start flow: bar up (in its Starting state), main window hidden,
 /// engine started with the bar excluded from capture.
 pub fn begin_recording(mut config: StartConfig, cx: &mut App) {
@@ -6076,25 +6112,40 @@ pub fn begin_recording(mut config: StartConfig, cx: &mut App) {
             && cx.global::<AppWindows>().visible_capture.is_none()
             && crate::hotkeys::wayland_stop_reserved(cx)
         {
+            // One press waits; more presses while it waits change nothing.
+            if STOP_RELEASE_WAIT.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                return;
+            }
             cx.spawn(async move |cx| {
+                let mut outcome = AfterStopRelease::GiveUp;
                 for _ in 0..60 {
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(50))
                         .await;
-                    if !cx.update(|cx| crate::hotkeys::wayland_stop_reserved(cx)) {
+                    outcome = cx.update(|cx| {
+                        after_stop_release(
+                            crate::hotkeys::wayland_stop_reserved(cx),
+                            capture_busy(cx),
+                        )
+                    });
+                    if outcome != AfterStopRelease::Wait {
                         break;
                     }
                 }
                 cx.update(|cx| {
-                    if crate::hotkeys::wayland_stop_reserved(cx) {
-                        report_clean_capture_error(
-                            anyhow::anyhow!(tr::dialog::capture::cleanup_incomplete(
-                                "the last recording's Stop control is still being released"
-                            )),
-                            cx,
-                        );
-                    } else {
-                        begin_recording(config, cx);
+                    STOP_RELEASE_WAIT.store(false, std::sync::atomic::Ordering::Release);
+                    match outcome {
+                        AfterStopRelease::Start => begin_recording(config, cx),
+                        // Something else started meanwhile: this press is spent.
+                        AfterStopRelease::Leave => {}
+                        AfterStopRelease::Wait | AfterStopRelease::GiveUp => {
+                            report_clean_capture_error(
+                                anyhow::anyhow!(tr::dialog::capture::cleanup_incomplete(
+                                    "the last recording's Stop control is still being released"
+                                )),
+                                cx,
+                            )
+                        }
                     }
                 });
             })
@@ -10700,6 +10751,18 @@ fn close_controls(session: &Entity<RecordingSession>, cx: &mut App) {
 mod tests {
     use super::*;
     use crate::store::{DEFAULT_EXCLUDED_WINDOW_TITLES, WindowExclusion, default_excluded_windows};
+
+    #[test]
+    fn a_start_waiting_on_the_last_stop_never_runs_over_a_recording() {
+        // Released and nothing running: this press starts.
+        assert_eq!(after_stop_release(false, false), AfterStopRelease::Start);
+        assert_eq!(after_stop_release(true, false), AfterStopRelease::Wait);
+        // Another press or a recording got there first: leave quietly, even
+        // while the old Stop control is still held, so no error lands on the
+        // running recording.
+        assert_eq!(after_stop_release(true, true), AfterStopRelease::Leave);
+        assert_eq!(after_stop_release(false, true), AfterStopRelease::Leave);
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
