@@ -26,6 +26,8 @@ mod tooltip;
 pub(crate) mod settings_ui;
 mod typing;
 mod view;
+#[cfg(target_os = "linux")]
+mod wayland_keys;
 
 use std::{
     path::{Path, PathBuf},
