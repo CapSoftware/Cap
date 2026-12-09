@@ -1193,23 +1193,31 @@ fn sharing_requires_one_visibility_flag() {
 
 #[test]
 fn agent_installer_dry_run_is_machine_readable() {
-    let output = run(&[
-        "agents",
-        "install",
-        "--target",
-        "codex",
-        "--component",
-        "all",
-        "--dry-run",
-        "--yes",
-        "--format",
-        "json",
-    ]);
+    let home = tempfile::tempdir().unwrap();
+    let codex_home = home.path().join(".codex");
+    let output = cap()
+        .args([
+            "agents",
+            "install",
+            "--target",
+            "codex",
+            "--component",
+            "all",
+            "--dry-run",
+            "--yes",
+            "--format",
+            "json",
+        ])
+        .env("HOME", home.path())
+        .env("CODEX_HOME", &codex_home)
+        .output()
+        .unwrap();
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let json = parse_json(&output);
     assert_eq!(json["target"], "codex");
     assert_eq!(json["dryRun"], true);
     assert_eq!(json["applied"], false);
+    assert!(!codex_home.exists());
     let changes = json["changes"].as_array().expect("changes array");
     let count = |component: &str| {
         changes
@@ -1405,6 +1413,21 @@ fn mcp_stdout_is_protocol_only_and_exposes_expected_tools() {
     assert!(!serialized.contains("access_key_id"));
     assert!(!serialized.contains("secret_access_key"));
     assert!(!serialized.contains("image_data"));
+}
+
+#[test]
+fn cloud_only_mcp_defers_authentication_until_a_cloud_request() {
+    let (mut session, initialized) = McpSession::start_profile("invalid", None);
+    assert_eq!(initialized["result"]["serverInfo"]["name"], "cap");
+    for method in ["tools/list", "resources/list", "resources/templates/list"] {
+        let (reply, _) = session.request(method, serde_json::json!({}));
+        assert!(reply["result"].is_object(), "{method}: {reply}");
+    }
+    let (failed, _) = session.call("caps_list", serde_json::json!({}));
+    assert_eq!(failed["isError"], true);
+    assert_eq!(mcp_payload(&failed)["code"], "AUTH_REQUIRED");
+    let (reply, _) = session.request("tools/list", serde_json::json!({}));
+    assert!(reply["result"]["tools"].is_array());
 }
 
 #[test]
