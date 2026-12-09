@@ -880,7 +880,7 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
         }
         let scopes = crate::hotkeys::RecordingScopes {
             markers: session.read(cx).markers_available(),
-            drawing: crate::live_draw::availability(session.read(cx)).is_ok(),
+            drawing: crate::live_draw::availability(session.read(cx), cx).is_ok(),
         };
         crate::hotkeys::set_recording_scopes(scopes, cx);
         if !recording {
@@ -1198,6 +1198,13 @@ pub fn broadcast_theme(cx: &mut App) {
 /// Public because the tray's "Open Main Window" is exactly this
 /// (`ShowCapWindow::Main { init_target_mode: None }`).
 pub fn show_main_window(cx: &mut App) {
+    // During a visible Wayland recording the main window could open on the
+    // recorded display: the recording pauses first, and main opens on the
+    // next ask.
+    #[cfg(target_os = "linux")]
+    if pause_visible_capture_for_window(cx) {
+        return;
+    }
     #[cfg(target_os = "linux")]
     {
         // Showing Cap ends any close that would keep it hidden.
@@ -6575,6 +6582,7 @@ fn watch_placed_controls(
 static STOP_RELEASE_WAIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AfterStopRelease {
     Wait,
