@@ -311,7 +311,16 @@ if want timer && [[ $input == yes ]]; then
   sleep 3
   pointer "click-at $((cx0 + 60)) $((cy0 + ch0 / 2 + 4))"
   sleep 1
-  result passthrough_control_click "$(grep -c 'target window clicked' "$out/target-control.log") (region: $(grep -c 'emptied' "$out/passthrough.log"))"
+  controls=$(grep -c 'target window clicked' "$out/target-control.log")
+  result passthrough_control_click "$controls (region: $(grep -c 'emptied' "$out/passthrough.log"))"
+  # Neither of the harness's own clicks reached its window, with nothing of
+  # Cap's over it: the harness pointer (or its test window) failed, and the
+  # clicks after this one say nothing about Cap.
+  if [[ ${controls:-0} -eq 0 ]]; then
+    result harness_pointer dead
+  else
+    result harness_pointer ok
+  fi
   kill "$passthrough" 2>/dev/null
   kill "$target" 2>/dev/null
   sleep 1
