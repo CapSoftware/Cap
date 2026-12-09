@@ -12,7 +12,9 @@ use crate::{i18n::tr, theme::Theme, ui};
 #[derive(Clone, Copy)]
 enum MessageKind {
     Choice,
+    #[cfg(not(target_os = "macos"))]
     Retained,
+    #[cfg(not(target_os = "macos"))]
     Confirmation,
 }
 
@@ -21,6 +23,7 @@ pub(crate) fn choose_action(
     message: &str,
     primary: &str,
     secondary: &str,
+    cancelled: tokio::sync::oneshot::Receiver<()>,
     window: &mut Window,
     cx: &mut App,
 ) -> impl Future<Output = Option<usize>> + use<> {
@@ -33,11 +36,13 @@ pub(crate) fn choose_action(
             PromptButton::new(secondary.to_string()),
             PromptButton::cancel(tr::common::go_back()),
         ],
+        Some(cancelled),
         window,
         cx,
     )
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn retained_alert(
     message: &str,
     window: &mut Window,
@@ -50,6 +55,7 @@ pub(crate) fn retained_alert(
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn informational_alert(
     title: &str,
     message: &str,
@@ -61,12 +67,14 @@ pub(crate) fn informational_alert(
         title,
         message,
         vec![PromptButton::ok(tr::common::ok())],
+        None,
         window,
         cx,
     );
     async move { response.await == Some(0) }
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn confirm_cancel_export(
     window: &mut Window,
     cx: &mut App,
@@ -81,6 +89,7 @@ pub(crate) fn confirm_cancel_export(
     )
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn confirm_action(
     title: &str,
     message: &str,
@@ -97,6 +106,7 @@ pub(crate) fn confirm_action(
             PromptButton::ok(accept.to_string()),
             PromptButton::cancel(cancel.to_string()),
         ],
+        None,
         window,
         cx,
     );
@@ -108,12 +118,14 @@ fn request(
     message: &str,
     detail: &str,
     actions: Vec<PromptButton>,
+    cancelled: Option<tokio::sync::oneshot::Receiver<()>>,
     window: &mut Window,
     cx: &mut App,
 ) -> impl Future<Output = Option<usize>> + use<> {
     let response = if window.has_active_prompt() {
         None
     } else {
+        let cancelled = std::cell::Cell::new(cancelled);
         // Cap has no other custom prompt builder. Restore Default before returning;
         // this App borrow must not await, reenter, or invoke another prompt.
         cx.set_prompt_builder(move |_, message, detail, actions, handle, window, cx| {
@@ -125,6 +137,17 @@ fn request(
                         let _ = weak.update(cx, |modal, cx| modal.intercept(event, window, cx));
                     }
                 });
+                let dismiss = cancelled.take().map(|cancelled| {
+                    cx.spawn(async move |modal, cx| {
+                        let _ = cancelled.await;
+                        let _ = modal.update(cx, |modal, cx| {
+                            let cancel = modal.interaction.cancel;
+                            if let Some(index) = modal.interaction.select(cancel) {
+                                cx.emit(PromptResponse(index));
+                            }
+                        });
+                    })
+                });
                 let interaction = Interaction::new(kind);
                 let scroll = ScrollHandle::new();
                 EditorModal {
@@ -135,6 +158,7 @@ fn request(
                     interaction,
                     scroll,
                     _keyboard: keyboard,
+                    _dismiss: dismiss,
                 }
             });
             handle.with_view(modal, window, cx)
@@ -166,17 +190,15 @@ struct Interaction {
 
 impl Interaction {
     fn new(kind: MessageKind) -> Self {
-        if matches!(kind, MessageKind::Choice) {
-            return Self {
-                selected: 0,
-                cancel: 2,
-                count: 3,
-                completed: false,
-            };
-        }
-        let cancel = usize::from(matches!(kind, MessageKind::Confirmation));
+        let (selected, cancel) = match kind {
+            MessageKind::Choice => (0, 2),
+            #[cfg(not(target_os = "macos"))]
+            MessageKind::Retained => (0, 0),
+            #[cfg(not(target_os = "macos"))]
+            MessageKind::Confirmation => (1, 1),
+        };
         Self {
-            selected: cancel,
+            selected,
             cancel,
             count: cancel + 1,
             completed: false,
@@ -219,6 +241,7 @@ struct EditorModal {
     interaction: Interaction,
     scroll: ScrollHandle,
     _keyboard: Subscription,
+    _dismiss: Option<gpui::Task<()>>,
 }
 
 impl EditorModal {

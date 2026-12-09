@@ -594,12 +594,21 @@ impl InstantUpload {
         let (screenshot, segments) = tokio::join!(screenshot, self.finish_segments());
         let screenshot = screenshot?;
         segments?;
-        if let ThumbnailUpload::Deferred(bytes) = screenshot {
-            presigned_put_bytes_inner(
-                &self.video.id,
-                SCREENSHOT_SUBPATH,
-                bytes,
-                Some(&self.cancel),
+        if let ThumbnailUpload::Deferred {
+            bytes,
+            deadline,
+            reserve,
+        } = screenshot
+        {
+            // A long wait for media can outlast the deadline. Only unspent request time is reserved.
+            thumbnail_step(
+                deadline.max(tokio::time::Instant::now() + reserve),
+                presigned_put_bytes_inner(
+                    &self.video.id,
+                    SCREENSHOT_SUBPATH,
+                    bytes,
+                    Some(&self.cancel),
+                ),
             )
             .await
             .map_err(|error| format!("Instant recording thumbnail upload failed: {error}"))?;
@@ -1122,7 +1131,10 @@ async fn upload_segments(
                     }
                 }
                 manifest.record(&event);
-                if progress_request.is_none() && manifest.has_video_content()
+                let ready_to_finalize = authorized && uploads.is_empty() && deferred.is_empty()
+                    && waiting_for_refill.is_none()
+                    && (events_closed || (events.is_disconnected() && events.is_empty()));
+                if !ready_to_finalize && progress_request.is_none() && manifest.has_video_content()
                     && last_manifest_upload.is_none_or(|last| last.elapsed() >= MANIFEST_UPLOAD_INTERVAL)
                 {
                     check_segment_cancelled(&cancel)?;
@@ -2704,10 +2716,29 @@ async fn upload_screenshot_with_cancel(
     upload_signed_bytes_inner(target, SCREENSHOT_SUBPATH, bytes, Some(cancel)).await
 }
 
+const THUMBNAIL_UPLOAD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const THUMBNAIL_RETRY_RESERVE: Duration = Duration::from_secs(45);
+
 #[derive(Debug)]
 enum ThumbnailUpload {
     Uploaded,
-    Deferred(bytes::Bytes),
+    Deferred {
+        bytes: bytes::Bytes,
+        deadline: tokio::time::Instant,
+        reserve: Duration,
+    },
+}
+
+async fn thumbnail_step<T>(
+    deadline: tokio::time::Instant,
+    request: impl Future<Output = Result<T, AuthApiError>>,
+) -> Result<T, AuthApiError> {
+    if tokio::time::Instant::now() >= deadline {
+        return Err(AuthApiError::Timeout);
+    }
+    tokio::time::timeout_at(deadline, request)
+        .await
+        .unwrap_or(Err(AuthApiError::Timeout))
 }
 
 async fn upload_instant_thumbnail(
@@ -2716,8 +2747,20 @@ async fn upload_instant_thumbnail(
     cancel: &AtomicBool,
 ) -> Result<ThumbnailUpload, AuthApiError> {
     check_export_cancelled(cancel)?;
+    let started = tokio::time::Instant::now();
+    let attempt_deadline = |attempt| {
+        started
+            + THUMBNAIL_UPLOAD_TIMEOUT
+                .saturating_sub(THUMBNAIL_RETRY_RESERVE * (SEGMENT_UPLOAD_ATTEMPTS - attempt))
+    };
+    let presign = |attempt| {
+        thumbnail_step(
+            attempt_deadline(attempt),
+            presign_put_target(video_id, SCREENSHOT_SUBPATH, Some(cancel)),
+        )
+    };
     let (bytes, mut target) = tokio::try_join!(compress_screenshot(path), async {
-        Ok::<_, AuthApiError>(presign_put_target(video_id, SCREENSHOT_SUBPATH, Some(cancel)).await)
+        Ok::<_, AuthApiError>(presign(1).await)
     })?;
     let bytes = bytes::Bytes::from(bytes);
     let mut attempt = 1;
@@ -2725,8 +2768,16 @@ async fn upload_instant_thumbnail(
         check_export_cancelled(cancel)?;
         let result = match target {
             Ok(target) => {
-                upload_signed_bytes_inner(target, SCREENSHOT_SUBPATH, bytes.clone(), Some(cancel))
-                    .await
+                thumbnail_step(
+                    attempt_deadline(attempt),
+                    upload_signed_bytes_inner(
+                        target,
+                        SCREENSHOT_SUBPATH,
+                        bytes.clone(),
+                        Some(cancel),
+                    ),
+                )
+                .await
             }
             Err(error) => Err(error),
         };
@@ -2740,9 +2791,14 @@ async fn upload_instant_thumbnail(
         tokio::time::sleep(Duration::from_millis(250u64 << attempt)).await;
         attempt += 1;
         if attempt >= SEGMENT_UPLOAD_ATTEMPTS {
-            return Ok(ThumbnailUpload::Deferred(bytes));
+            return Ok(ThumbnailUpload::Deferred {
+                bytes,
+                deadline: started + THUMBNAIL_UPLOAD_TIMEOUT,
+                reserve: THUMBNAIL_RETRY_RESERVE
+                    .min(THUMBNAIL_UPLOAD_TIMEOUT.saturating_sub(started.elapsed())),
+            });
         }
-        target = presign_put_target(video_id, SCREENSHOT_SUBPATH, Some(cancel)).await;
+        target = presign(attempt).await;
     }
 }
 
@@ -3505,6 +3561,51 @@ mod tests {
     }
 
     #[test]
+    fn hung_thumbnail_attempts_share_one_deadline_including_presigns() {
+        use super::verify_tests::{
+            Fault, MockCap, Route, Scratch, rule, virtual_time, write_thumbnail,
+        };
+
+        let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+        let scratch = Scratch::new("instant-thumbnail-timeout");
+        write_thumbnail(&scratch.0.join("screenshots/display.jpg"));
+        virtual_time(async {
+            let mock = MockCap::start(vec![
+                rule(
+                    Route::Api("upload/signed"),
+                    Fault::Delay(Duration::from_secs(8)),
+                )
+                .times(SEGMENT_UPLOAD_ATTEMPTS),
+                rule(Route::Object(SCREENSHOT_SUBPATH), Fault::Hang).times(SEGMENT_UPLOAD_ATTEMPTS),
+            ])
+            .await;
+            scratch.sign_in(&mock.url);
+            let authorization = CompletionAuthorization::new();
+            let task = tokio::spawn(async move {
+                authorization.required.permission.await.unwrap();
+                Ok(())
+            });
+            let mut upload = upload_with_task(task, Some(authorization.control));
+            upload.completion_permit = Some(authorization.permit);
+            let started = tokio::time::Instant::now();
+            let error = upload
+                .finish_with_screenshot(&scratch.0, SegmentUploadManifest::default())
+                .await
+                .unwrap_err();
+            assert!(error.contains("timed out"), "{error}");
+            assert_eq!(mock.count("POST", "upload/signed"), 3);
+            assert_eq!(mock.count("PUT", SCREENSHOT_SUBPATH), 3);
+            assert!(
+                started.elapsed() >= THUMBNAIL_UPLOAD_TIMEOUT
+                    && started.elapsed() < THUMBNAIL_UPLOAD_TIMEOUT + Duration::from_secs(1),
+                "{}",
+                mock.timeline()
+            );
+            mock.assert_clean();
+        });
+    }
+
+    #[test]
     fn last_thumbnail_attempt_waits_for_segment_recovery() {
         use super::verify_tests::{
             Fault, MockCap, Route, Scratch, rule, virtual_time, write_thumbnail,
@@ -3520,7 +3621,7 @@ mod tests {
             .await;
             scratch.sign_in(&mock.url);
             let authorization = CompletionAuthorization::new();
-            let recovery = Duration::from_secs(30);
+            let recovery = THUMBNAIL_UPLOAD_TIMEOUT + Duration::from_secs(60);
             let task = tokio::spawn(async move {
                 authorization.required.permission.await.unwrap();
                 tokio::time::sleep(recovery).await;
@@ -4632,20 +4733,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn progress_manifest_failure_does_not_end_the_live_upload() {
+    async fn last_segment_skips_redundant_progress_when_the_final_manifest_is_ready() {
         let transport = FakeSegmentTransport::default();
-        transport
-            .manifest_failures
-            .store(usize::MAX, Ordering::Release);
         upload_segments(
             &transport,
-            "manifest-blip",
+            "complete-batch",
             closed_segment_events(),
             Arc::new(AtomicBool::new(false)),
             None,
         )
         .await
         .unwrap();
+        assert_eq!(*transport.manifests.lock().unwrap(), vec![true]);
+        assert_eq!(transport.completed.load(Ordering::Acquire), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn progress_manifest_failure_does_not_end_the_live_upload() {
+        let transport = FakeSegmentTransport::default();
+        transport
+            .manifest_failures
+            .store(usize::MAX, Ordering::Release);
+        let authorization = CompletionAuthorization::new();
+        let upload = upload_segments(
+            &transport,
+            "manifest-blip",
+            closed_segment_events(),
+            authorization.control.cancel.clone(),
+            Some(authorization.required),
+        );
+        tokio::pin!(upload);
+        tokio::select! {
+            result = &mut upload => panic!("Upload ended before Stop: {result:?}"),
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+        }
+        assert_eq!(transport.manifest_attempts.load(Ordering::Acquire), 1);
+        authorization.permit.send(()).unwrap();
+        upload.await.unwrap();
         assert_eq!(transport.manifest_attempts.load(Ordering::Acquire), 2);
         assert_eq!(*transport.manifests.lock().unwrap(), vec![true]);
         assert_eq!(transport.completed.load(Ordering::Acquire), 1);

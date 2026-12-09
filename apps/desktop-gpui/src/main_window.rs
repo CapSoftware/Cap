@@ -1045,22 +1045,28 @@ struct LibraryRow<T> {
     thumbnail_stale: bool,
 }
 
+#[derive(Default)]
+struct RecordingStartState {
+    cancelled: Cell<bool>,
+    dismiss_prompt: Cell<Option<tokio::sync::oneshot::Sender<()>>>,
+}
+
 #[derive(Clone)]
-pub(crate) struct RecordingStartPermit(std::rc::Rc<std::cell::Cell<bool>>);
+pub(crate) struct RecordingStartPermit(Rc<RecordingStartState>);
 
 impl RecordingStartPermit {
     fn prepare(phase: Phase, clean_capture_owned: bool, preparing: bool) -> Result<Self, String> {
         if phase != Phase::Idle || clean_capture_owned || preparing {
             return Err("Another recording or recording preparation owns the inputs".into());
         }
-        Ok(Self(std::rc::Rc::new(std::cell::Cell::new(true))))
+        Ok(Self(Rc::default()))
     }
 
     fn allows(&self, phase: Phase, clean_capture_owned: bool) -> bool {
         if phase != Phase::Idle || clean_capture_owned {
             self.cancel();
         }
-        self.0.get()
+        !self.0.cancelled.get()
     }
 
     pub(crate) fn is_current(&self, cx: &gpui::App) -> bool {
@@ -1070,12 +1076,25 @@ impl RecordingStartPermit {
         )
     }
 
+    fn prompt_cancellation(&self) -> tokio::sync::oneshot::Receiver<()> {
+        let (dismiss, cancelled) = tokio::sync::oneshot::channel();
+        if self.0.cancelled.get() {
+            let _ = dismiss.send(());
+        } else {
+            self.0.dismiss_prompt.set(Some(dismiss));
+        }
+        cancelled
+    }
+
     pub(crate) fn cancel(&self) {
-        self.0.set(false);
+        self.0.cancelled.set(true);
+        if let Some(dismiss) = self.0.dismiss_prompt.take() {
+            let _ = dismiss.send(());
+        }
     }
 
     fn same(&self, other: &Self) -> bool {
-        std::rc::Rc::ptr_eq(&self.0, &other.0)
+        Rc::ptr_eq(&self.0, &other.0)
     }
 
     fn cancel_current(current: &mut Option<Self>) -> bool {
@@ -3160,29 +3179,15 @@ impl MainWindow {
                 app_windows::show_main_window(cx);
                 cx.activate(true);
                 main.update(cx, |_, window, cx| {
-                    let title = tr::main::slow_upload::title();
-                    let body = tr::main::slow_upload::body();
-                    let lower = tr::main::slow_upload::use_resolution(suggested);
-                    let keep = tr::main::slow_upload::keep_resolution(current);
-                    #[cfg(target_os = "macos")]
-                    {
-                        let response = window.prompt(
-                            gpui::PromptLevel::Info,
-                            title,
-                            Some(body),
-                            &[
-                                gpui::PromptButton::ok(lower),
-                                gpui::PromptButton::new(keep),
-                                gpui::PromptButton::cancel(tr::common::go_back()),
-                            ],
-                            cx,
-                        );
-                        async move { response.await.ok() }
-                    }
-                    #[cfg(any(target_os = "linux", windows))]
-                    {
-                        crate::editor_modal::choose_action(title, body, &lower, &keep, window, cx)
-                    }
+                    crate::editor_modal::choose_action(
+                        tr::main::slow_upload::title(),
+                        tr::main::slow_upload::body(),
+                        &tr::main::slow_upload::use_resolution(suggested),
+                        &tr::main::slow_upload::keep_resolution(current),
+                        permit.prompt_cancellation(),
+                        window,
+                        cx,
+                    )
                 })
                 .ok()
             });
@@ -8988,6 +8993,50 @@ mod recording_start_permit_tests {
         assert!(!completion.same(&current));
         completion.cancel();
         assert!(current.allows(Phase::Idle, false));
+    }
+
+    #[gpui::test]
+    fn stopping_preflight_dismisses_only_its_own_resolution_prompt(cx: &mut gpui::TestAppContext) {
+        use futures_util::FutureExt as _;
+
+        let cx = cx.add_empty_window();
+        let prompt = |permit: &RecordingStartPermit, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                crate::editor_modal::choose_action(
+                    "Upload fell behind",
+                    "Reduce resolution?",
+                    "Use 720p",
+                    "Keep 1080p",
+                    permit.prompt_cancellation(),
+                    window,
+                    cx,
+                )
+            })
+        };
+        let first = link_permit();
+        let response = prompt(&first, cx);
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| window.has_active_prompt()));
+        let unrelated = link_permit();
+        assert_eq!(prompt(&unrelated, cx).now_or_never(), Some(None));
+        unrelated.cancel();
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| window.has_active_prompt()));
+
+        let mut retained = Some(first.clone());
+        assert!(RecordingStartPermit::cancel_current(&mut retained));
+        cx.run_until_parked();
+        assert!(!cx.update(|window, _| window.has_active_prompt()));
+        assert_eq!(response.now_or_never(), Some(Some(2)));
+
+        let second = link_permit();
+        let response = prompt(&second, cx);
+        first.cancel();
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| window.has_active_prompt()));
+        second.cancel();
+        cx.run_until_parked();
+        assert_eq!(response.now_or_never(), Some(Some(2)));
     }
 
     #[test]

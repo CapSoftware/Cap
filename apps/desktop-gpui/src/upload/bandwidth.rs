@@ -106,9 +106,15 @@ impl Meter {
         }
         self.last_video = Some(now);
 
-        // Sample before queuing this segment. Concurrent PUTs share one link, and
-        // video completions already reflect the bandwidth taken by the audio track.
-        if now.saturating_duration_since(*self.start.get_or_insert(now)) >= SAMPLE_INTERVAL
+        // Initial in-flight requests can look like a growing queue on a fast link
+        // with a long round trip. Start comparing rates only after the first PUT.
+        if self.start.is_none() && self.current.completed > 0 {
+            self.start = Some(now);
+            self.current = Sample::default();
+        }
+        if self
+            .start
+            .is_some_and(|start| now.saturating_duration_since(start) >= SAMPLE_INTERVAL)
             && self.current.uploaded > 0
         {
             let sample = std::mem::take(&mut self.current);
@@ -259,11 +265,12 @@ mod tests {
 
     fn deficit(start: Instant) -> Meter {
         let mut meter = Meter::default();
+        tick(&mut meter, start, 0, true, false);
         for index in 0..=10 {
             tick(
                 &mut meter,
                 start,
-                index,
+                index + 1,
                 matches!(index % 5, 1 | 2 | 4),
                 true,
             );
@@ -303,11 +310,31 @@ mod tests {
     }
 
     #[test]
+    fn startup_latency_and_one_late_segment_never_trigger_advice() {
+        let start = Instant::now();
+        for late in 0..=25 {
+            let mut meter = Meter::default();
+            let mut completions = std::collections::VecDeque::new();
+            for index in 0..=30 {
+                let now = start
+                    + Duration::from_millis(index * 2000 + if index == late { 100 } else { 0 });
+                while completions.front().is_some_and(|&due| due <= now) {
+                    let _ = completions.pop_front();
+                    meter.transferred(100, true);
+                }
+                meter.produced(100, now);
+                completions.push_back(now + Duration::from_millis(5960));
+                assert!(meter.slow.is_none(), "late segment {late}, sample {index}");
+            }
+        }
+    }
+
+    #[test]
     fn stable_in_flight_queue_after_recovery_clears_old_advice() {
         let start = Instant::now();
         let mut meter = deficit(start);
         meter.transferred(100, true);
-        for index in 11..=20 {
+        for index in 12..=21 {
             tick(&mut meter, start, index, true, true);
         }
         assert!(meter.pending >= MIN_BACKLOG);
@@ -336,7 +363,7 @@ mod tests {
     fn pauses_and_transfer_errors_discard_slow_samples() {
         let start = Instant::now();
         let mut paused = deficit(start);
-        tick(&mut paused, start, 15, false, false);
+        tick(&mut paused, start, 16, false, false);
         assert!(paused.slow.is_none());
         assert_eq!(paused.pending, 6);
         let monitor = Monitor {
@@ -385,13 +412,13 @@ mod tests {
     #[test]
     fn slow_parallel_puts_trigger_advice_while_recording_and_eventually_finish() {
         let scratch = Scratch::new("instant-parallel");
-        let (video, audio) = instant_tracks(&scratch.0, 11);
+        let (video, audio) = instant_tracks(&scratch.0, 13);
         virtual_time(async {
             let mut delays = [
-                "video/segment_004",
-                "video/segment_005",
-                "video/segment_009",
-                "video/segment_010",
+                "video/segment_006",
+                "video/segment_007",
+                "video/segment_011",
+                "video/segment_012",
             ]
             .into_iter()
             .map(|path| rule(Route::Object(path), Fault::Delay(Duration::from_secs(30))))
@@ -401,7 +428,7 @@ mod tests {
                     Route::Object("video/segment_"),
                     Fault::Delay(Duration::from_secs(3)),
                 )
-                .times(7),
+                .times(9),
             );
             let mock = MockCap::start(delays).await;
             scratch.sign_in(&mock.url);
@@ -444,7 +471,7 @@ mod tests {
         let scratch = Scratch::new("instant-bandwidth");
         let server = "https://example.test";
         scratch.sign_in(server);
-        let (video, audio) = instant_tracks(&scratch.0, 11);
+        let (video, audio) = instant_tracks(&scratch.0, 12);
         let mut monitor = Monitor {
             server: server.into(),
             owner: "other-owner".into(),
@@ -453,11 +480,13 @@ mod tests {
         virtual_time(async {
             monitor.produced(&video[0]);
             monitor.produced(&audio[0]);
-            for index in 1..=11 {
+            for index in 1..=12 {
                 monitor.produced(&video[index]);
                 monitor.produced(&audio[index]);
                 monitor.transferred(&audio[index], Duration::from_secs(3));
-                if matches!(index, 2 | 3 | 5 | 7 | 8 | 10) {
+                if index == 1 {
+                    monitor.transferred(&video[1], Duration::from_secs(1));
+                } else if matches!(index, 3 | 4 | 6 | 8 | 9 | 11) {
                     monitor.transferred(&video[index - 1], Duration::from_secs(3));
                 }
                 tokio::time::sleep(Duration::from_secs(2)).await;
@@ -468,8 +497,8 @@ mod tests {
         assert_eq!(recent_resolution(), None);
         monitor.owner = OWNER.into();
         let at_stop = monitor.reading().unwrap();
-        for event in &video[7..] {
-            monitor.transferred(event, Duration::from_secs(3));
+        for index in [4, 6, 9, 11, 12] {
+            monitor.transferred(&video[index], Duration::from_secs(3));
         }
         assert!(matches!(monitor.reading(), Some(Reading::CaughtUp)));
         monitor.remember((1920, 1080), at_stop);
