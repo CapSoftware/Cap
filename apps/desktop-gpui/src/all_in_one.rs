@@ -1135,8 +1135,6 @@ fn take_keyboard(cx: &mut App) {
     .detach();
 }
 
-/// The Wayland portal captures only through the screenshot flow's permission
-/// step, so a copy-only capture is not offered there.
 pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
     #[cfg(target_os = "linux")]
     if cap_recording::screenshot::uses_wayland_portal() {
@@ -1234,6 +1232,46 @@ fn wayland_copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
 }
 
 #[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct WaylandCopyFile {
+    path: std::path::PathBuf,
+    file: std::fs::File,
+}
+
+#[cfg(target_os = "linux")]
+impl WaylandCopyFile {
+    fn write(
+        path: std::path::PathBuf,
+        encode: impl FnOnce(&std::fs::File) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        let owned = Self { path, file };
+        encode(&owned.file)?;
+        Ok(owned)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for WaylandCopyFile {
+    fn drop(&mut self) {
+        use std::os::unix::fs::MetadataExt as _;
+
+        if let (Ok(owned), Ok(current)) = (self.file.metadata(), self.path.symlink_metadata())
+            && owned.dev() == current.dev()
+            && owned.ino() == current.ino()
+        {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn wayland_copy_with_held_picker(target: ScreenCaptureTarget, cx: &mut App) {
     let bar_hold = crate::controls_window::hide_for_capture(cx);
     crate::pinned_screenshots::hide_chrome_for_capture(cx);
@@ -1247,7 +1285,6 @@ fn wayland_copy_with_held_picker(target: ScreenCaptureTarget, cx: &mut App) {
         "cap-all-in-one-wayland-{}-{copy}.png",
         std::process::id()
     ));
-    let written = path.clone();
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
         // The pause the screenshot flow keeps for what the compositor draws
         // around the windows that just left.
@@ -1255,32 +1292,25 @@ fn wayland_copy_with_held_picker(target: ScreenCaptureTarget, cx: &mut App) {
         let meta = crate::screenshot_output::target_meta(&target);
         let image = crate::screenshot::capture_screen(target).await?;
         tokio::task::spawn_blocking(move || {
-            use std::io::Write as _;
-            use std::os::unix::fs::OpenOptionsExt as _;
-            let chunks = cap_gpui_kernels::image_meta::png_chunks(&meta);
-            // Owner-only and created new: the temp folder is shared with other users.
-            let file = std::io::BufWriter::new(
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(&written)?,
-            );
-            let mut out = cap_gpui_kernels::image_meta::PngChunkWriter::new(file, chunks);
-            image.write_with_encoder(image::codecs::png::PngEncoder::new(&mut out))?;
-            out.flush()?;
-            anyhow::Ok(())
+            WaylandCopyFile::write(path, |file| {
+                use std::io::Write as _;
+                let chunks = cap_gpui_kernels::image_meta::png_chunks(&meta);
+                let file = std::io::BufWriter::new(file);
+                let mut out = cap_gpui_kernels::image_meta::PngChunkWriter::new(file, chunks);
+                image.write_with_encoder(image::codecs::png::PngEncoder::new(&mut out))?;
+                out.flush()?;
+                Ok(())
+            })
         })
-        .await??;
-        anyhow::Ok(())
+        .await?
     });
     cx.spawn(async move |cx| {
         let captured = task.await;
         cx.update(|cx| crate::controls_window::show_after_capture(bar_hold, cx));
         match captured {
-            Ok(()) => {
+            Ok(copy) => {
                 crate::app_sounds::AppSound::Notification.play();
-                match crate::app_windows::copy_with_held_picker(held, path.clone(), cx).await {
+                match crate::app_windows::copy_with_held_picker(held, copy.path.clone(), cx).await {
                     Ok(()) => tracing::info!("Quick Capture selection copied"),
                     Err(error) => {
                         tracing::error!("copying the selection to the clipboard failed: {error}")
@@ -1292,7 +1322,6 @@ fn wayland_copy_with_held_picker(target: ScreenCaptureTarget, cx: &mut App) {
                 cx.update(|cx| crate::app_windows::release_held_picker_after_copy(held, cx));
             }
         }
-        std::fs::remove_file(&path).ok();
         cx.update(|cx| {
             crate::pinned_screenshots::release_chrome_after_capture(cx);
             let windows = cx.global_mut::<crate::app_windows::AppWindows>();
@@ -1312,6 +1341,68 @@ fn wayland_copy_with_held_picker(target: ScreenCaptureTarget, cx: &mut App) {
 mod tests {
     use super::*;
     use std::str::FromStr as _;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_copy_preserves_an_existing_file_on_collision() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.png");
+        std::fs::write(&path, b"another copy").unwrap();
+        let result = WaylandCopyFile::write(path.clone(), |_| panic!("opened an existing file"));
+        let error = result.expect_err("the name is already taken");
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(path).unwrap(), b"another copy");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_copy_removes_partial_output_on_write_failure() {
+        use std::io::Write as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.png");
+        let result = WaylandCopyFile::write(path.clone(), |mut file| {
+            file.write_all(b"partial")?;
+            assert_eq!(std::fs::read(&path)?, b"partial");
+            anyhow::bail!("encoding failed")
+        });
+        assert_eq!(result.unwrap_err().to_string(), "encoding failed");
+        assert!(!path.try_exists().unwrap());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_copy_keeps_private_output_until_the_clipboard_is_done() {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.png");
+        let copy = WaylandCopyFile::write(path.clone(), |mut file| {
+            file.write_all(b"image")?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&copy.path).unwrap(), b"image");
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        drop(copy);
+        assert!(!path.try_exists().unwrap());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_copy_leaves_a_replacement_at_the_same_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.png");
+        let copy = WaylandCopyFile::write(path.clone(), |_| Ok(())).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, b"replacement").unwrap();
+        drop(copy);
+        assert_eq!(std::fs::read(path).unwrap(), b"replacement");
+    }
 
     fn rect(x: f32, y: f32, width: f32, height: f32) -> AreaRect {
         AreaRect {
