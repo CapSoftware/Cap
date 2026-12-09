@@ -627,7 +627,9 @@ public final class Engine {
         let count = Int(st[0]) + 2
         guard count >= prompt.count else { throw EngineError.badModel("invalid decoder position") }
         let ids = (prompt.count..<min(count, maxLen)).map { Int(tok[$0]) }
-        return (ids, cb, encodedSteps, cpuEncode, st[1] == 0 && ids.count >= maxSteps)
+        // dec_next sets done for both EOS and a full buffer, including EOS in the last slot.
+        let hitCap = ids.count == maxSteps && ids.last != cfg.eos
+        return (ids, cb, encodedSteps, cpuEncode, hitCap)
     }
 
     // MARK: - encoding helpers
