@@ -611,7 +611,7 @@ enum FrameFetch {
 
 #[derive(Clone, Copy)]
 enum OfflineFetch {
-    Export { initial: bool },
+    Export { initial: bool, end: f64 },
     ExactPreview { initial: bool, end: f64 },
 }
 
@@ -625,8 +625,10 @@ impl FrameFetch {
         match self {
             Self::Playback => Ok(decoder.get_frame(time).await),
             Self::PlaybackInitial | Self::Still => Ok(decoder.get_frame_initial(time).await),
-            Self::Offline(OfflineFetch::Export { initial }) => {
-                decoder.get_frame_for_export(time, initial).await
+            Self::Offline(OfflineFetch::Export { initial, end }) => {
+                decoder
+                    .get_frame_for_clip(time, initial, end + f64::from(track_offset))
+                    .await
             }
             Self::Offline(OfflineFetch::ExactPreview { initial, end }) => decoder
                 .get_frame_for_exact_preview(time, initial, end + f64::from(track_offset))
@@ -970,23 +972,24 @@ impl RecordingSegmentDecoders {
         needs_display: bool,
         offsets: ClipOffsets,
         initial: bool,
+        end: f64,
     ) -> Result<Option<DecodedSegmentFrames>, decoder::ExportDecodeError> {
         self.fetch_frames(
             segment_time,
             needs_camera,
             needs_display,
             offsets,
-            FrameFetch::Offline(OfflineFetch::Export { initial }),
+            FrameFetch::Offline(OfflineFetch::Export { initial, end }),
         )
         .await
     }
 
-    /// The raw frames the rendered export would composite for `segment_time`,
+    /// The raw frames the rendered export would composite at the start of the remaining clip,
     /// with the same offline waits, retries and initial-frame recovery.
     #[allow(clippy::too_many_arguments)]
     pub async fn decode_for_export(
         &self,
-        segment_time: f64,
+        remaining: std::ops::Range<f64>,
         needs_camera: bool,
         needs_display: bool,
         offsets: ClipOffsets,
@@ -996,13 +999,14 @@ impl RecordingSegmentDecoders {
     ) -> Result<Option<DecodedSegmentFrames>, RenderingError> {
         decode_segment_frames_with_retry(
             self,
-            segment_time,
+            remaining.start,
             needs_camera,
             needs_display,
             offsets,
             frame_number,
             OfflineFetch::Export {
                 initial: is_initial_frame,
+                end: remaining.end,
             },
             fps,
         )
@@ -1343,7 +1347,7 @@ impl From<Option<FrameWindows>> for FrameSelection {
 impl FrameSelection {
     fn fetch(&self, initial: bool, end: f64) -> OfflineFetch {
         match self {
-            Self::Export(_) => OfflineFetch::Export { initial },
+            Self::Export(_) => OfflineFetch::Export { initial, end },
             Self::Exact(_) => OfflineFetch::ExactPreview { initial, end },
         }
     }
@@ -2176,6 +2180,7 @@ pub async fn render_video_to_channel_nv12(
                         current_frame_number,
                         OfflineFetch::Export {
                             initial: is_initial_frame,
+                            end: segment.end,
                         },
                         fps,
                     )
@@ -2191,6 +2196,7 @@ pub async fn render_video_to_channel_nv12(
                     current_frame_number,
                     OfflineFetch::Export {
                         initial: is_initial_frame,
+                        end: segment.end,
                     },
                     fps,
                 )
@@ -2208,7 +2214,8 @@ pub async fn render_video_to_channel_nv12(
                     needs_camera,
                     current_frame_number,
                     OfflineFetch::Export {
-                        initial: is_initial_frame
+                        initial: is_initial_frame,
+                        end: outgoing.segment.end,
                     },
                     fps,
                 )
@@ -2266,6 +2273,7 @@ pub async fn render_video_to_channel_nv12(
                         next_frame_number,
                         OfflineFetch::Export {
                             initial: next_is_initial,
+                            end: next_segment.end,
                         },
                         fps,
                     ))
@@ -2934,19 +2942,27 @@ fn initial_decode_recovery_times(segment_time: f32, fps: u32) -> Vec<f32> {
 
 async fn recover_initial_frames_with_backtrack(
     decoders: &RecordingSegmentDecoders,
-    segment_time: f64,
+    remaining: std::ops::Range<f64>,
     needs_camera: bool,
     needs_display: bool,
     offsets: cap_project::ClipOffsets,
     current_frame_number: u32,
     fps: u32,
 ) -> Result<Option<DecodedSegmentFrames>, RenderingError> {
+    let segment_time = remaining.start;
     let stalled = |error: decoder::ExportDecodeError| {
         RenderingError::export_decode(current_frame_number, error)
     };
     for recovery_time in initial_decode_recovery_times(segment_time as f32, fps) {
         let Some(_) = decoders
-            .get_frames_for_export(recovery_time, needs_camera, needs_display, offsets, false)
+            .get_frames_for_export(
+                recovery_time,
+                needs_camera,
+                needs_display,
+                offsets,
+                false,
+                remaining.end,
+            )
             .await
             .map_err(stalled)?
         else {
@@ -2968,6 +2984,7 @@ async fn recover_initial_frames_with_backtrack(
                 needs_display,
                 offsets,
                 false,
+                remaining.end,
             )
             .await
             .map_err(stalled)?
@@ -2993,8 +3010,8 @@ async fn decode_segment_frames_with_retry(
     fetch: OfflineFetch,
     fps: u32,
 ) -> Result<Option<DecodedSegmentFrames>, RenderingError> {
-    let is_initial_frame = match fetch {
-        OfflineFetch::Export { initial } => initial,
+    let (is_initial_frame, end) = match fetch {
+        OfflineFetch::Export { initial, end } => (initial, end),
         OfflineFetch::ExactPreview { .. } => {
             return decoders
                 .fetch_frames(
@@ -3033,6 +3050,7 @@ async fn decode_segment_frames_with_retry(
                 needs_display,
                 offsets,
                 is_initial_frame,
+                end,
             )
             .await
             .map_err(|error| RenderingError::export_decode(current_frame_number, error))?;
@@ -3054,7 +3072,7 @@ async fn decode_segment_frames_with_retry(
     if result.is_none() && is_initial_frame {
         return recover_initial_frames_with_backtrack(
             decoders,
-            segment_time,
+            segment_time..end,
             needs_camera,
             needs_display,
             offsets,
@@ -8071,7 +8089,10 @@ mod next_index_tests {
             true,
             Default::default(),
             10,
-            OfflineFetch::Export { initial: false },
+            OfflineFetch::Export {
+                initial: false,
+                end: f64::INFINITY,
+            },
             FPS,
         )
         .await;
@@ -8097,7 +8118,7 @@ mod next_index_tests {
         let decoders = decoder(&[]);
         let offsets = cap_project::ClipOffsets::default();
         let frames = decoders
-            .get_frames_for_export(OFF_GRID, false, true, offsets, false)
+            .get_frames_for_export(OFF_GRID, false, true, offsets, false, f64::INFINITY)
             .await
             .unwrap()
             .unwrap();
@@ -8107,7 +8128,14 @@ mod next_index_tests {
             "sample 11 is captured at 10.75, before 10.98"
         );
         let frames = decoders
-            .get_frames_for_export(10.0 / FPS as f32, false, true, offsets, false)
+            .get_frames_for_export(
+                10.0 / FPS as f32,
+                false,
+                true,
+                offsets,
+                false,
+                f64::INFINITY,
+            )
             .await
             .unwrap()
             .unwrap();
@@ -8118,7 +8146,14 @@ mod next_index_tests {
     async fn a_sample_captured_after_the_request_is_not_shown() {
         let decoders = decoder(&[]);
         let frames = decoders
-            .get_frames_for_export(10.6 / FPS as f32, false, true, Default::default(), false)
+            .get_frames_for_export(
+                10.6 / FPS as f32,
+                false,
+                true,
+                Default::default(),
+                false,
+                f64::INFINITY,
+            )
             .await
             .unwrap()
             .unwrap();
@@ -8140,7 +8175,10 @@ mod next_index_tests {
                 true,
                 Default::default(),
                 10,
-                OfflineFetch::Export { initial: false },
+                OfflineFetch::Export {
+                    initial: false,
+                    end: f64::INFINITY,
+                },
                 FPS,
             )
             .await;
@@ -14145,7 +14183,7 @@ mod source_video_tests {
             200
         );
         let exported = segment
-            .get_frames_for_export(0.5, false, true, offsets, true)
+            .get_frames_for_export(0.5, false, true, offsets, true, f64::INFINITY)
             .await
             .unwrap();
         assert_eq!(level(exported), 10);
@@ -14161,7 +14199,7 @@ mod source_video_tests {
             10
         );
         let exported = segment
-            .get_frames_for_export(0.5, false, true, offsets, true)
+            .get_frames_for_export(0.5, false, true, offsets, true, f64::INFINITY)
             .await
             .unwrap();
         assert_eq!(level(exported), 10);

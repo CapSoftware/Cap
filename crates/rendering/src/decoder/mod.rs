@@ -1218,32 +1218,65 @@ impl AsyncVideoDecoderHandle {
             .await
     }
 
+    pub(crate) async fn get_frame_for_clip(
+        &self,
+        time: f32,
+        initial: bool,
+        end: f64,
+    ) -> Result<Option<DecodedFrame>, ExportDecodeError> {
+        let frame = self.get_frame_for_export(time, initial).await?;
+        if frame
+            .as_ref()
+            .and_then(DecodedFrame::presentation_secs)
+            .is_some_and(|pts| pts >= end + self.offset)
+        {
+            return self
+                .previous_frame_before_cut(time, initial, end)
+                .await
+                .map(Some);
+        }
+        Ok(frame)
+    }
+
     pub(crate) async fn get_frame_for_exact_preview(
         &self,
         time: f32,
         initial: bool,
         end: f64,
     ) -> Result<DecodedFrame, ExportDecodeError> {
-        let mut answer = self.verified_preview_frame(time, initial).await?;
-        let end = end + self.offset;
-        let past_cut =
-            |frame: &DecodedFrame| frame.presentation_secs().is_none_or(|pts| pts >= end);
-        if past_cut(&answer) {
-            // PTS is rounded to the nearest grid cell. The final cell can
-            // contain a real sample that starts after the exclusive cut.
-            let grid = request_frame(self.get_time(time), self.fps);
-            if grid == 0 || self.fps == 0 {
-                return Err(ExportDecodeError::Failed);
-            }
-            let previous = (f64::from(grid) - 0.75) / f64::from(self.fps) - self.offset;
-            answer = self
-                .verified_preview_frame(previous as f32, initial)
-                .await?;
-            if past_cut(&answer) {
-                return Err(ExportDecodeError::Failed);
-            }
+        let frame = self.verified_preview_frame(time, initial).await?;
+        if frame
+            .presentation_secs()
+            .is_some_and(|pts| pts >= end + self.offset)
+        {
+            return self.previous_frame_before_cut(time, initial, end).await;
         }
-        Ok(answer)
+        Ok(frame)
+    }
+
+    async fn previous_frame_before_cut(
+        &self,
+        time: f32,
+        initial: bool,
+        end: f64,
+    ) -> Result<DecodedFrame, ExportDecodeError> {
+        // Rounding PTS to the nearest grid cell can put a sample from the
+        // other side of a cut into the final cell of the kept clip.
+        let grid = request_frame(self.get_time(time), self.fps);
+        if grid == 0 || self.fps == 0 {
+            return Err(ExportDecodeError::Failed);
+        }
+        let previous = (f64::from(grid) - 0.75) / f64::from(self.fps) - self.offset;
+        let frame = self
+            .verified_preview_frame(previous as f32, initial)
+            .await?;
+        if frame
+            .presentation_secs()
+            .is_none_or(|pts| pts >= end + self.offset)
+        {
+            return Err(ExportDecodeError::Failed);
+        }
+        Ok(frame)
     }
 
     fn native_preview_verifier(&self) -> Option<&PreviewVerifier> {
@@ -4019,6 +4052,12 @@ mod managed_worker_tests {
                 .await
                 .unwrap();
             assert_eq!(scripted_sample(&frame), Some(1));
+            let exported = decoder
+                .get_frame_for_clip(0.25, false, end)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(scripted_sample(&exported), Some(1));
         }
         let frame = decoder
             .get_frame_for_exact_preview(0.26, true, 0.3)
