@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Usage: x11-capture.sh <cap-gpui> <ffmpeg lib dir> <out-dir>
 set -uo pipefail
+. "$(dirname "$0")/../lib/cap-profile.sh"
 for tool in Xvfb xdotool xmessage pulseaudio pactl paplay ffmpeg; do
   command -v "$tool" >/dev/null ||
     { echo "install xvfb, xdotool, x11-utils, pulseaudio, pulseaudio-utils and ffmpeg" >&2; exit 2; }
@@ -109,6 +110,7 @@ launch() {
   local profile=$out/$name
   mkdir -p "$profile/recordings" "$profile/logs"
   printf '%s' '{"general_settings":{"hasCompletedStartup":true,"hasCompletedOnboarding":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0},"recording_start_safety":{"confirmBeforeRecordingWithoutMicrophone":false}}' >"$profile/store"
+  cap_profile_guard "$profile" || exit 1
   env LD_LIBRARY_PATH="$libs" CAP_GPUI_APP_DATA_DIR="$profile" CAP_GPUI_RECORDINGS_DIR="$profile/recordings" \
     CAP_GPUI_LOG_DIR="$profile/logs" CAP_GPUI_NO_TRAY=1 CAP_GPUI_AUTO_NO_MIC=1 RUST_LOG=info "$@" \
     "$bin" >"$profile/cap.log" 2>&1 &

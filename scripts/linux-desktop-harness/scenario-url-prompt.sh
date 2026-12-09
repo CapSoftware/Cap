@@ -9,6 +9,9 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=panics.sh
 source "$here/panics.sh"
+lib=$here/../lib/cap-profile.sh
+[[ -f $lib ]] || lib=/harness-lib/cap-profile.sh
+. "$lib"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 out=${HARNESS_OUT:-/out}
@@ -70,6 +73,7 @@ result focused_before "$(focused)"
 if [[ ${URL_TOKEN:-none} == shell ]]; then
   # As GNOME launches the handler for a link: the same build and profile, as
   # an app with an activation token.
+  cap_profile_guard "$profile" || exit 1
   mkdir -p "$HOME/.local/share/applications"
   cat >"$HOME/.local/share/applications/cap-under-test.desktop" <<DESKTOP
 [Desktop Entry]
