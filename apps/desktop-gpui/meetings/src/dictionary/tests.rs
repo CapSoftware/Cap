@@ -116,6 +116,48 @@ fn already_right_and_other_spellings_stay() {
 }
 
 #[test]
+fn applying_a_live_spelling_twice_does_not_expand_its_own_words() {
+    for (alias, spelling) in [
+        ("Fjord", "Fjord Labs"),
+        ("Labs", "Fjord Labs"),
+        ("Fjord", "The Fjord Labs Research Group"),
+        ("Fjord", "Fjord Labs, Inc."),
+    ] {
+        let mut entries = Vec::new();
+        assert!(learn_word(&mut entries, spelling, alias));
+        let corrector = Corrector::new(&entries);
+        let once = fixed(&corrector, &format!("Try {alias} and {alias}"));
+        assert_eq!(once, format!("Try {spelling} and {spelling}"));
+        assert_eq!(fixed(&corrector, &once), once);
+        let quoted = format!("We chose “{spelling}”.");
+        assert_eq!(fixed(&corrector, &quoted), quoted);
+        assert_eq!(
+            fixed(&corrector, &format!("{spelling} then {alias}")),
+            format!("{spelling} then {spelling}")
+        );
+    }
+}
+
+#[test]
+fn repeated_spelling_preserves_possessives_and_word_times() {
+    let c = Corrector::new(&[Entry::new("Fjord Labs").with_sounds_like(&["Fjord"])]);
+    let mut timed = vec![("(Fjord’s)".to_string(), 100, 500)];
+    let apply = |w: &mut Vec<(String, u64, u64)>| {
+        c.apply_timed(w, |w| &w.0, |_, text, s, e| (text, s, e), |w| (w.1, w.2))
+    };
+    assert_eq!(apply(&mut timed), 1);
+    assert_eq!(apply(&mut timed), 0);
+    assert_eq!(
+        timed,
+        [
+            ("(Fjord".to_string(), 100, 300),
+            ("Labs’s)".to_string(), 300, 500)
+        ]
+    );
+    assert_eq!(fixed(&c, "Fjord labs, Fjord."), "Fjord Labs, Fjord Labs.");
+}
+
+#[test]
 fn ambiguous_sound_keys_are_skipped() {
     let c = Corrector::new(&[Entry::new("Kart"), Entry::new("Cart")]);
     assert_eq!(fixed(&c, "Qart"), "Qart");

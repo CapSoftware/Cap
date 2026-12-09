@@ -292,6 +292,9 @@ impl Corrector {
                 // capitalised word, so a lowercase word stays.
                 let capitalised = run.words[0].chars().next().is_some_and(char::is_uppercase);
                 if !cased || capitalised {
+                    if self.already_expanded(words, i, n, index) {
+                        return sound;
+                    }
                     return self.fix(i, n, index, &run, Kind::Form);
                 }
             }
@@ -302,6 +305,36 @@ impl Corrector {
             }
         }
         sound
+    }
+
+    fn already_expanded<S: AsRef<str>>(
+        &self,
+        words: &[S],
+        start: usize,
+        len: usize,
+        index: usize,
+    ) -> bool {
+        let (spelling, parts) = &self.entries[index];
+        if parts.len() <= len {
+            return false;
+        }
+        // The worker can acknowledge an edit after the UI has applied it. The
+        // alias can be anywhere inside the spelling, including its last word.
+        let from = start.saturating_sub(parts.len() - len);
+        let to = (start + parts.len()).min(words.len());
+        words[from..to].windows(parts.len()).any(|span| {
+            let text = span.iter().map(AsRef::as_ref).collect::<Vec<_>>().join(" ");
+            let punctuation = |c: char| !c.is_alphanumeric();
+            let core = text.trim_matches(punctuation);
+            let spelling = spelling.trim_matches(punctuation);
+            core.eq_ignore_ascii_case(spelling)
+                || ["'s", "’s", "'S"].iter().any(|suffix| {
+                    core.strip_suffix(suffix).is_some_and(|name| {
+                        name.trim_end_matches(punctuation)
+                            .eq_ignore_ascii_case(spelling)
+                    })
+                })
+        })
     }
 
     fn fix(&self, start: usize, len: usize, index: usize, run: &Run, kind: Kind) -> Option<Fix> {
