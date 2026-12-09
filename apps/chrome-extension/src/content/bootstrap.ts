@@ -18,7 +18,7 @@ import type { RecordingStatusBroadcast } from "../shared/types";
 // messages of its own.
 
 type OverlayModule = {
-	init: (startupMessages: readonly unknown[]) => void;
+	init: (startupMessages: readonly unknown[]) => Promise<void>;
 };
 
 // The phases for which the floating UI (recording bar, camera preview)
@@ -76,16 +76,14 @@ const bootstrap = () => {
 
 	const startOverlayModule = () => {
 		modulePromise ??= import(/* @vite-ignore */ overlayModuleUrl)
-			.then((module: OverlayModule) => {
+			.then(async (module: OverlayModule) => {
+				// React registers listeners after render. Keep queuing messages
+				// until then, even on pages where reinjection is forbidden.
+				await module.init(pendingMessages);
 				moduleStarted = true;
-				// The module registers its own runtime and storage listeners;
-				// from here the bootstrap goes dormant. Messages arriving in the
-				// brief window before the module's listeners mount are covered by
-				// the service worker's send retries and the storage mirror.
 				chrome.runtime.onMessage.removeListener(handleRuntimeMessage);
 				chrome.storage.onChanged.removeListener(handleStorageChange);
 				document.removeEventListener("visibilitychange", readSharedState);
-				module.init(pendingMessages);
 			})
 			.catch(() => {
 				// Leave the trigger listeners armed so a later signal retries.
@@ -159,7 +157,7 @@ const bootstrap = () => {
 			// as alive.
 			sendResponse({ ok: true });
 			if (
-				message.type === "overlay-hide" ||
+				(message.type === "overlay-hide" && !modulePromise) ||
 				message.type === "overlay-enter-auto-pip" ||
 				message.type === "overlay-exit-auto-pip"
 			) {

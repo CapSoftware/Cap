@@ -908,6 +908,7 @@ const broadcastOverlayHide = async () => {
 const broadcastOverlayCountdown = async (
 	seconds: number,
 	durationMs: number,
+	endsAt: number,
 	recordedTabId?: number,
 ) => {
 	const tabs = await getTabs();
@@ -916,6 +917,7 @@ const broadcastOverlayCountdown = async (
 			if (!canInjectIntoTab(tab) || tab.id === undefined) {
 				return undefined;
 			}
+			if (!tab.active && tab.id !== recordedTabId) return undefined;
 			// The recorded tab may still be lazy-loading its overlay when the
 			// countdown starts, so it gets the injecting, retrying send that keeps
 			// the count visible there.
@@ -925,6 +927,7 @@ const broadcastOverlayCountdown = async (
 					type: "overlay-countdown",
 					seconds,
 					durationMs,
+					endsAt,
 				},
 				tab.id === recordedTabId,
 			).catch(() => undefined);
@@ -2122,6 +2125,7 @@ const handleRequest = async (
 		await broadcastOverlayCountdown(
 			message.seconds,
 			message.durationMs,
+			message.endsAt,
 			message.tabId,
 		);
 		return { ok: true };

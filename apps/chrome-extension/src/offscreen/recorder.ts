@@ -251,6 +251,7 @@ const runStartCountdown = async (request: StartRecordingRequest) => {
 			tabId: request.tabId,
 			seconds,
 			durationMs,
+			endsAt: Date.now() + durationMs,
 		} satisfies ServiceWorkerRequest,
 		() => {
 			void chrome.runtime.lastError;

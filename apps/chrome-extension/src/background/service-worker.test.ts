@@ -489,6 +489,41 @@ describe("offscreen messaging", () => {
 });
 
 describe("recorder on browser pages", () => {
+	it("only sends the countdown to active tabs and the captured tab", async () => {
+		const sendMessage = vi.fn((_id, _message, callback) => callback());
+		Object.assign(chrome.tabs, {
+			query: (_query: object, callback: (tabs: object[]) => void) =>
+				callback([
+					{ id: 1, active: true },
+					{ id: 2, active: false },
+					{ id: 3, active: false },
+				]),
+			sendMessage,
+		});
+		const endsAt = Date.now() + 3000;
+		const result = await new Promise<ServiceWorkerResponse>((resolve) => {
+			onMessage(
+				{
+					target: "service-worker",
+					type: "show-countdown",
+					seconds: 3,
+					durationMs: 3000,
+					endsAt,
+					tabId: 3,
+				},
+				{},
+				resolve,
+			);
+		});
+		expect(result.ok).toBe(true);
+		expect(sendMessage.mock.calls.map(([id]) => id)).toEqual([1, 3]);
+		expect(sendMessage).toHaveBeenCalledWith(
+			3,
+			{ type: "overlay-countdown", seconds: 3, durationMs: 3000, endsAt },
+			expect.any(Function),
+		);
+	});
+
 	it("retries the preview while the welcome page switches overlay listeners", async () => {
 		const tab = {
 			id: 7,

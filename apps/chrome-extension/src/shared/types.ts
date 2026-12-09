@@ -481,6 +481,7 @@ export type ServiceWorkerRequest =
 			tabId?: number;
 			seconds: number;
 			durationMs: number;
+			endsAt: number;
 	  }
 	| {
 			target: "service-worker";
@@ -532,6 +533,7 @@ export type OverlayMessage =
 			type: "overlay-countdown";
 			seconds: number;
 			durationMs: number;
+			endsAt: number;
 	  }
 	| {
 			// Floating confirm prompt shown in the middle of the recorded/active

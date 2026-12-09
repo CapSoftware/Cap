@@ -165,3 +165,25 @@ it("delivers a direct prompt in a hidden tab without replaying stale broadcasts"
 	setVisible(true);
 	expect(read).toHaveBeenCalledTimes(1);
 });
+
+it("queues the camera settings until the overlay listener is ready", async () => {
+	let ready!: () => void;
+	const mounted = new Promise<void>((resolve) => {
+		ready = resolve;
+	});
+	init.mockReturnValueOnce(mounted);
+	await import("./bootstrap");
+	const toggle = { type: "overlay-panel-toggle" };
+	message(toggle, {}, vi.fn());
+	await vi.dynamicImportSettled();
+	expect(init).toHaveBeenCalledExactlyOnceWith([toggle]);
+	expect(chrome.runtime.onMessage.removeListener).not.toHaveBeenCalled();
+	const settings = { type: "overlay-settings", settings: { enabled: true } };
+	const acknowledge = vi.fn();
+	message(settings, {}, acknowledge);
+	expect(acknowledge).toHaveBeenCalledWith({ ok: true });
+	expect(init).toHaveBeenCalledExactlyOnceWith([toggle, settings]);
+	ready();
+	await mounted;
+	expect(chrome.runtime.onMessage.removeListener).toHaveBeenCalledWith(message);
+});

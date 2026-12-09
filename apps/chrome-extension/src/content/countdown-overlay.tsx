@@ -1,6 +1,7 @@
 import { type CSSProperties, useCallback, useEffect, useState } from "react";
 import { isOverlayMessage } from "../shared/messages";
 import { sendServiceWorkerMessage } from "../shared/runtime";
+import { getStartupCountdown, remainingCountdown } from "./startup-messages";
 
 type ActiveCountdown = {
 	seconds: number;
@@ -51,12 +52,11 @@ export function CountdownOverlay() {
 			if (!isOverlayMessage(message)) return false;
 			if (message.type === "overlay-countdown") {
 				sendResponse({ ok: true });
+				const remaining = remainingCountdown(message);
+				if (!remaining || remaining.durationMs <= REMOVE_LEAD_MS) return false;
 				setLeaving(false);
-				setValue(message.seconds);
-				setCountdown({
-					seconds: message.seconds,
-					durationMs: message.durationMs,
-				});
+				setValue(remaining.seconds);
+				setCountdown(remaining);
 				return false;
 			}
 			// A stop or teardown elsewhere (panel stop button, capture ended)
@@ -69,6 +69,8 @@ export function CountdownOverlay() {
 		};
 
 		chrome.runtime.onMessage.addListener(handleMessage);
+		const initial = getStartupCountdown();
+		if (initial) handleMessage(initial, {}, () => undefined);
 		return () => chrome.runtime.onMessage.removeListener(handleMessage);
 	}, [dismiss]);
 
