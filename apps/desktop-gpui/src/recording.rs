@@ -76,13 +76,16 @@ impl StartConfig {
             && settings.window_capture_style == crate::store::WindowCaptureStyle::FocusedWindow
     }
 
-    pub(crate) fn instant_resolution_suggestion(&self) -> Option<(u32, u32)> {
+    pub(crate) fn instant_resolution_suggestion(
+        &self,
+    ) -> Option<(u32, crate::upload::bandwidth::Suggestion)> {
         if self.mode != RecordingMode::Instant
             || matches!(self.target, ScreenCaptureTarget::CameraOnly)
         {
             return None;
         }
-        let lower = crate::upload::bandwidth::recent_resolution()?;
+        let suggestion = crate::upload::bandwidth::recent_suggestion()?;
+        let lower = suggestion.resolution;
         let settings = crate::store::GeneralSettings::load();
         let maximum =
             settings.instant_resolution_limit(crate::store::auth_snapshot().is_upgraded());
@@ -103,7 +106,8 @@ impl StartConfig {
         #[cfg(not(windows))]
         let size = self.target.physical_size()?;
         let input = (size.width() as u32, size.height() as u32);
-        instant_recording::reduces_screen_output(input, maximum, lower).then_some((maximum, lower))
+        instant_recording::reduces_screen_output(input, maximum, lower)
+            .then_some((maximum, suggestion))
     }
 
     fn instant_resolution(&self, settings: &crate::store::GeneralSettings) -> u32 {

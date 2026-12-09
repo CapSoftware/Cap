@@ -1048,6 +1048,7 @@ struct LibraryRow<T> {
 #[derive(Default)]
 struct RecordingStartState {
     cancelled: Cell<bool>,
+    resolution_prompt: std::cell::OnceCell<crate::upload::bandwidth::Suggestion>,
     dismiss_prompt: Cell<Option<tokio::sync::oneshot::Sender<()>>>,
 }
 
@@ -1063,7 +1064,14 @@ impl RecordingStartPermit {
     }
 
     fn allows(&self, phase: Phase, clean_capture_owned: bool) -> bool {
-        if phase != Phase::Idle || clean_capture_owned {
+        if phase != Phase::Idle
+            || clean_capture_owned
+            || self
+                .0
+                .resolution_prompt
+                .get()
+                .is_some_and(|prompt| !prompt.is_current())
+        {
             self.cancel();
         }
         !self.0.cancelled.get()
@@ -3104,13 +3112,25 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn recording_start_is_current(&self, permit: &RecordingStartPermit, cx: &gpui::App) -> bool {
-        self.session.read(cx).phase == Phase::Idle
-            && self
+    fn recording_start_is_current(
+        &self,
+        permit: &RecordingStartPermit,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.session.read(cx).phase != Phase::Idle
+            || self
                 .deep_link_start
                 .as_ref()
-                .is_some_and(|current| current.same(permit))
-            && permit.is_current(cx)
+                .is_none_or(|current| !current.same(permit))
+        {
+            return false;
+        }
+        let current = permit.is_current(cx);
+        if !current && permit.0.resolution_prompt.get().is_some() {
+            cx.defer(app_windows::restore_arranged_windows_if_idle);
+            cx.notify();
+        }
+        current
     }
 
     fn finish_recording_start(&mut self, permit: &RecordingStartPermit) {
@@ -3159,17 +3179,18 @@ impl MainWindow {
         use crate::settings_window::instant_resolution_label;
         let suggestion = config
             .instant_resolution_suggestion()
-            .and_then(|(maximum, lower)| {
+            .and_then(|(maximum, prompt)| {
                 Some((
-                    lower,
-                    instant_resolution_label(lower)?,
+                    instant_resolution_label(prompt.resolution)?,
                     instant_resolution_label(maximum)?,
+                    prompt,
                 ))
             });
-        let Some((lower, suggested, current)) = suggestion else {
+        let Some((suggested, current, prompt)) = suggestion else {
             self.check_storage_before_start(config, false, permit, cx);
             return;
         };
+        let lower = permit.0.resolution_prompt.get_or_init(|| prompt).resolution;
         let main = cx.global::<app_windows::AppWindows>().main;
         cx.spawn(async move |this, cx| {
             let receiver = cx.update(|cx| {
@@ -3210,7 +3231,9 @@ impl MainWindow {
                         return;
                     }
                 }
-                crate::upload::bandwidth::dismiss();
+                if let Some(prompt) = permit.0.resolution_prompt.get() {
+                    prompt.dismiss();
+                }
                 this.check_storage_before_start(config, false, permit, cx);
             })
             .ok();

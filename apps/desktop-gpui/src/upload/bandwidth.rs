@@ -11,10 +11,10 @@ const MAX_AGE: Duration = Duration::from_secs(5 * 60);
 const MIN_BACKLOG: u32 = 3;
 const MIN_WIDTH: u32 = crate::store::INSTANT_RESOLUTION_TIERS[0].0;
 
-#[derive(Clone)]
-struct Suggestion {
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Suggestion {
     at: SystemTime,
-    resolution: u32,
+    pub(crate) resolution: u32,
     server: String,
     owner: String,
 }
@@ -25,26 +25,36 @@ impl Suggestion {
     fn fresh(&self, now: SystemTime) -> bool {
         now.duration_since(self.at).is_ok_and(|age| age < MAX_AGE)
     }
+
+    pub(crate) fn is_current(&self) -> bool {
+        let auth = crate::store::auth_snapshot();
+        let server = if auth.server_url.trim().is_empty() {
+            crate::store::DEFAULT_SERVER_URL
+        } else {
+            auth.server_url.trim_end_matches('/')
+        };
+        self.fresh(SystemTime::now())
+            && auth.signed_in()
+            && auth.user_id.as_deref() == Some(self.owner.as_str())
+            && server == self.server
+    }
+
+    pub(crate) fn dismiss(&self) {
+        if let Ok(mut recent) = RECENT.lock()
+            && recent.as_ref() == Some(self)
+        {
+            *recent = None;
+        }
+    }
+}
+
+pub(crate) fn recent_suggestion() -> Option<Suggestion> {
+    let suggestion = RECENT.lock().ok()?.clone()?;
+    suggestion.is_current().then_some(suggestion)
 }
 
 pub(crate) fn recent_resolution() -> Option<u32> {
-    let suggestion = RECENT.lock().ok()?.clone()?;
-    if !suggestion.fresh(SystemTime::now())
-        || suggestion.server != crate::auth::server_url()
-        || crate::store::store_section("auth")
-            .get("user_id")?
-            .as_str()?
-            != suggestion.owner
-    {
-        return None;
-    }
-    Some(suggestion.resolution)
-}
-
-pub(crate) fn dismiss() {
-    if let Ok(mut recent) = RECENT.lock() {
-        *recent = None;
-    }
+    recent_suggestion().map(|suggestion| suggestion.resolution)
 }
 
 fn effective_width((width, height): (u32, u32)) -> u32 {
@@ -467,6 +477,32 @@ mod tests {
     }
 
     #[test]
+    fn pending_prompt_rechecks_the_original_account_and_server() {
+        let scratch = Scratch::new("instant-prompt-account");
+        let server = "https://example.test";
+        scratch.sign_in(server);
+        let prompt = Suggestion {
+            at: SystemTime::now(),
+            resolution: 1280,
+            server: server.into(),
+            owner: OWNER.into(),
+        };
+        assert!(prompt.is_current());
+        assert!(crate::store::set_store_setting(
+            "auth",
+            "user_id",
+            "another-owner".into()
+        ));
+        assert!(!prompt.is_current());
+        scratch.sign_in("https://different.test");
+        assert!(!prompt.is_current());
+        scratch.sign_in(server);
+        assert!(prompt.is_current());
+        assert!(crate::store::set_auth(None));
+        assert!(!prompt.is_current());
+    }
+
+    #[test]
     fn only_video_media_counts_and_advice_stays_with_the_account_and_server() {
         let scratch = Scratch::new("instant-bandwidth");
         let server = "https://example.test";
@@ -510,7 +546,7 @@ mod tests {
         assert_eq!(recent_resolution(), None);
         scratch.sign_in(server);
         assert_eq!(recent_resolution(), Some(1280));
-        dismiss();
+        recent_suggestion().unwrap().dismiss();
         assert_eq!(recent_resolution(), None);
     }
 }
