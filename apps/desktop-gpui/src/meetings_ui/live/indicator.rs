@@ -1426,6 +1426,8 @@ impl Indicator {
             countdown: None,
             tick_fast: false,
             hiding: None,
+            #[cfg(target_os = "linux")]
+            linux: Default::default(),
         }
     }
 
