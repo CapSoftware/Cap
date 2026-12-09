@@ -1218,6 +1218,13 @@ impl CompletedRecording {
     }
 }
 
+// Construct this large future in a separate frame so its temporary is gone before polling it.
+#[cfg(windows)]
+#[inline(never)]
+fn boxed_studio_start<F: Future>(build: impl FnOnce() -> F) -> std::pin::Pin<Box<F>> {
+    Box::pin(build())
+}
+
 async fn start_recording(
     params: &RecordParams,
     target: ScreenCaptureTarget,
@@ -1323,16 +1330,18 @@ async fn start_recording(
                 .with_video_encoder(params.video_encoder.into())
                 .with_video_bitrate(params.video_bitrate.map(video_bitrate_bps));
 
-            builder
+            #[cfg(windows)]
+            let result = boxed_studio_start(|| builder.build()).await;
+            #[cfg(not(windows))]
+            let result = builder
                 .build(
                     #[cfg(target_os = "macos")]
                     Some(
                         acquire_shareable_content_for_target(&target_for_shareable_content).await?,
                     ),
                 )
-                .await
-                .map(ActorHandle::Studio)
-                .map_err(|e| e.to_string())
+                .await;
+            result.map(ActorHandle::Studio).map_err(|e| e.to_string())
         }
         RecordMode::Instant => {
             let upload_lock = upload_lock
