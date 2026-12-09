@@ -619,6 +619,19 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
                 delay = next_check_delay(channel);
                 continue;
             }
+            #[cfg(target_os = "linux")]
+            if let Some(reason) = release.manual_reason.clone() {
+                cx.update(|cx| set_status(UpdateStatus::Idle, cx));
+                let open = download_page_notice(&release.version, reason);
+                cx.update(|cx| {
+                    finish_manual_check(cx, manual);
+                    if open {
+                        cx.open_url(DOWNLOAD_PAGE_URL);
+                    }
+                });
+                ignored_version = Some(release.version);
+                continue;
+            }
             if policy == UpdateDownloadPolicy::Auto {
                 cx.update(|cx| finish_manual_check(cx, manual));
                 cx.update(|cx| start_download(release, cx));
@@ -652,6 +665,21 @@ pub(crate) fn update_download_policy_changed(policy: UpdateDownloadPolicy, cx: &
     }
     cx.global_mut::<UpdateScheduler>().download_policy = policy;
     let _ = cx.global::<UpdateScheduler>().wake.try_send(());
+}
+
+#[cfg(target_os = "linux")]
+const DOWNLOAD_PAGE_URL: &str = "https://cap.so/download";
+
+#[cfg(target_os = "linux")]
+fn download_page_notice(version: &Version, reason: String) -> bool {
+    crate::platform::activate_app();
+    crate::platform::confirm_dialog(
+        tr::dialog::update::title(),
+        &tr::dialog::update::available_elsewhere(version, shown_reason(reason)),
+        tr::dialog::update::open_download_page(),
+        tr::dialog::update::not_now(),
+        false,
+    )
 }
 
 /// Linux explains why a package cannot update itself in English where the
@@ -956,10 +984,14 @@ fn apply_package(
 #[cfg(target_os = "linux")]
 fn apply_package(package: &std::path::Path, kind: ArtifactKind) -> Result<Option<PathBuf>, String> {
     match kind {
-        ArtifactKind::Deb => {
+        ArtifactKind::Deb | ArtifactKind::Rpm | ArtifactKind::Pacman => {
             let executable = std::env::current_exe().map_err(|error| error.to_string())?;
             let executable = without_deleted_suffix(&executable);
-            installer::install_deb(package)?;
+            match kind {
+                ArtifactKind::Rpm => installer::install_rpm(package)?,
+                ArtifactKind::Pacman => installer::install_pacman(package)?,
+                _ => installer::install_deb(package)?,
+            }
             Ok(Some(executable))
         }
         ArtifactKind::AppImage => {
@@ -996,6 +1028,7 @@ mod tests {
             url: format!("https://cdn.crabnebula.app/asset/{value}"),
             signature: "c2ln".to_string(),
             notes: None,
+            manual_reason: None,
         }
     }
 
