@@ -1,0 +1,77 @@
+name: Frame and playback recovery proof
+on:
+  push:
+    branches: [shots064-probe/proof-frame-recovery]
+permissions:
+  contents: read
+jobs:
+  reproduce:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            target: x86_64-pc-windows-msvc
+            case: camera
+          - runner: windows-2022
+            target: x86_64-pc-windows-msvc
+            case: audio
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            case: audio
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            case: metal
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      RUST_TARGET_TRIPLE: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: ${{ matrix.target }}
+          prefix-key: v1-rust-sync
+          save-cache: "false"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.13"
+      - name: Prepare isolated test fixtures
+        shell: bash
+        run: |
+          set -eu
+          cp -R scripts/frame-proof "$RUNNER_TEMP/frame-proof"
+          git checkout --detach -q 54e7511f57dc3e858607556cf7299006403c737c
+          node scripts/setup.js
+      - name: Set Windows FFmpeg paths
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-Content -Path $env:GITHUB_PATH -Value "${{ github.workspace }}\target\ffmpeg\bin"
+          Add-Content -Path $env:GITHUB_PATH -Value "${{ github.workspace }}\target\debug"
+      - name: Compare the release base with the pull request
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            export DYLD_LIBRARY_PATH="$PWD/target/debug:$PWD/target/native-deps/lib"
+            export DYLD_FRAMEWORK_PATH="$PWD/target/Frameworks"
+          fi
+          python -B "$RUNNER_TEMP/frame-proof/repro.py" ${{ matrix.case }}
+      - name: Verify Windows packet and replay recovery
+        if: matrix.case == 'camera'
+        shell: bash
+        run: |
+          cargo test --locked -p cap-media-info --test video_allocation
+          cargo test --locked -p cap-camera-ffmpeg --lib raw_frames_require_every_plane_before_copying
+          cargo test --locked -p cap-recording --lib output_pipeline::mjpeg
+          cargo test --locked -p cap-recording --lib missing_video_planes_cannot_be_retained_for_replay
