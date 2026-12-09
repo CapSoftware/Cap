@@ -309,24 +309,53 @@ fn permissions() -> Permissions {
 }
 
 #[cfg(target_os = "linux")]
-fn permissions(session: cap_utils::linux_portals::SessionType) -> Permissions {
+fn linux_permissions(
+    session: cap_utils::linux_portals::SessionType,
+    has_display: bool,
+) -> (Permissions, Check) {
     use cap_utils::linux_portals::SessionType;
 
-    let reason = match session {
-        SessionType::Wayland => {
+    let reason = match (session, has_display) {
+        (SessionType::Unknown, _) => {
+            "No desktop session detected. Run Cap in an X11 or Wayland session"
+        }
+        (SessionType::X11, false) => {
+            "No X11 display is accessible. Check DISPLAY and X11 authorization"
+        }
+        (SessionType::Wayland, false) => {
+            "No Wayland display is accessible. Check WAYLAND_DISPLAY and XDG_RUNTIME_DIR"
+        }
+        (SessionType::Wayland, true) => {
             "On Wayland the desktop asks for screen access in its own share dialog when a \
              recording starts, so Cap cannot read the answer ahead of time"
         }
-        SessionType::X11 | SessionType::Unknown => {
-            "X11 does not gate screen capture behind a permission"
-        }
+        (SessionType::X11, true) => "X11 does not gate screen capture behind a permission",
     };
-    Permissions {
+    let permissions = Permissions {
         screen_recording: PermissionStatus::Unknown,
         camera: PermissionStatus::Unknown,
         microphone: PermissionStatus::Unknown,
         reason: Some(reason.to_string()),
+    };
+    let mut check = permission_check(&permissions);
+    if session == SessionType::Unknown || !has_display {
+        check.status = CheckStatus::Fail;
     }
+    (permissions, check)
+}
+
+#[cfg(target_os = "linux")]
+async fn linux_display_available() -> bool {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    // A stale X11 server can accept the socket and never finish the handshake.
+    std::thread::spawn(move || {
+        let displays = scap_targets::DisplayImpl::list_for_session();
+        let _ = tx.send(displays.is_some_and(|displays| !displays.is_empty()));
+    });
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(3), rx).await,
+        Ok(Ok(true))
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -644,10 +673,12 @@ fn capture_ready(permissions: &Permissions, checks: &[Check]) -> bool {
     }
 
     #[cfg(target_os = "linux")]
-    if checks
-        .iter()
-        .any(|check| check.id == CheckId::ScreenCastPortal && check.status == CheckStatus::Fail)
-    {
+    if checks.iter().any(|check| {
+        matches!(
+            check.id,
+            CheckId::ScreenRecordingPermission | CheckId::ScreenCastPortal
+        ) && check.status == CheckStatus::Fail
+    }) {
         return false;
     }
 
@@ -719,18 +750,21 @@ pub async fn run_doctor(format: OutputFormat) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     let session = cap_utils::linux_portals::SessionType::current();
     #[cfg(target_os = "linux")]
-    let permissions = permissions(session);
+    let (has_display, portal_versions) =
+        tokio::join!(linux_display_available(), read_portal_versions());
+    #[cfg(target_os = "linux")]
+    let (permissions, screen_check) = linux_permissions(session, has_display);
     #[cfg(not(target_os = "linux"))]
     let permissions = permissions();
+    #[cfg(not(target_os = "linux"))]
+    let screen_check = permission_check(&permissions);
     let install = cap_cli_install::status();
 
-    let mut checks = vec![ffmpeg_check(), permission_check(&permissions)];
+    let mut checks = vec![ffmpeg_check(), screen_check];
 
     #[cfg(target_os = "macos")]
     checks.push(screen_capture_kit_check(&permissions).await);
 
-    #[cfg(target_os = "linux")]
-    let portal_versions = read_portal_versions().await;
     #[cfg(target_os = "linux")]
     checks.extend(
         cap_utils::linux_portals::Portal::ALL
@@ -833,6 +867,33 @@ mod linux_tests {
     }
 
     #[test]
+    fn an_inaccessible_display_blocks_capture_even_when_the_portal_is_present() {
+        for session in [SessionType::Unknown, SessionType::X11, SessionType::Wayland] {
+            let (permissions, check) = linux_permissions(session, false);
+            let portal = portal_check(Portal::ScreenCast, session, &all_but(Portal::Screenshot));
+            assert!(check.status == CheckStatus::Fail, "{session:?}");
+            assert!(
+                !capture_ready(&permissions, &[check, portal]),
+                "{session:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_permission_or_portal_status_does_not_block_a_live_display() {
+        for session in [SessionType::X11, SessionType::Wayland] {
+            let (permissions, check) = linux_permissions(session, true);
+            let portal = Check {
+                id: CheckId::ScreenCastPortal,
+                status: CheckStatus::Unknown,
+                message: String::new(),
+            };
+            assert!(check.status == CheckStatus::Unknown, "{session:?}");
+            assert!(capture_ready(&permissions, &[check, portal]), "{session:?}");
+        }
+    }
+
+    #[test]
     fn a_present_portal_reports_its_version() {
         let check = portal_check(
             Portal::ScreenCast,
@@ -853,7 +914,7 @@ mod linux_tests {
             .into_iter()
             .map(|portal| portal_check(portal, session, &versions))
             .collect();
-        assert!(!capture_ready(&permissions(session), &checks));
+        assert!(!capture_ready(&linux_permissions(session, true).0, &checks));
     }
 
     #[test]
@@ -870,7 +931,10 @@ mod linux_tests {
                 .into_iter()
                 .map(|portal| portal_check(portal, session, &versions))
                 .collect();
-            assert!(capture_ready(&permissions(session), &checks), "{portal:?}");
+            assert!(
+                capture_ready(&linux_permissions(session, true).0, &checks),
+                "{portal:?}"
+            );
         }
     }
 

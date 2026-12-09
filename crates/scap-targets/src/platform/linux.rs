@@ -50,13 +50,15 @@ impl DisplayImpl {
     }
 
     pub fn list() -> Vec<Self> {
+        Self::list_for_session().unwrap_or_else(wayland_displays)
+    }
+
+    pub fn list_for_session() -> Option<Vec<Self>> {
         if prefers_wayland() {
-            return wayland_displays();
+            return Some(wayland_displays());
         }
-        let Ok((conn, screen_num)) = x11_connection() else {
-            return wayland_displays();
-        };
-        displays_on_connection(&conn, screen_num)
+        let (conn, screen_num) = x11_connection().ok()?;
+        Some(displays_on_connection(&conn, screen_num))
     }
 
     pub fn wayland_uuid(&self) -> Option<uuid::Uuid> {
