@@ -827,6 +827,9 @@ fn recovery_config(path: &Path) -> Result<Option<serde_json::Value>, String> {
     // ProjectConfiguration::load may migrate the original in place, even on failure.
     let bytes = std::fs::read(path).map_err(|_| RECOVERY_REFUSED)?;
     let config: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| RECOVERY_REFUSED)?;
+    if !config.is_object() {
+        return Err(RECOVERY_REFUSED.into());
+    }
     let parsed: ProjectConfiguration =
         serde_json::from_slice(&bytes).map_err(|_| RECOVERY_REFUSED)?;
     parsed.validate().map_err(|_| RECOVERY_REFUSED)?;
@@ -1477,12 +1480,14 @@ mod tests {
     async fn failed_studio_export_keeps_an_unreadable_config() {
         let project = failed_studio_project();
         let config = project.path().join("project-config.json");
-        std::fs::write(&config, b"{").unwrap();
-        let error = export_project_default(project.path().to_path_buf())
-            .await
-            .unwrap_err();
-        assert!(error.contains("timeline"), "{error}");
-        assert_eq!(std::fs::read(&config).unwrap(), b"{");
+        for saved in ["{", "[]"] {
+            std::fs::write(&config, saved).unwrap();
+            let error = export_project_default(project.path().to_path_buf())
+                .await
+                .unwrap_err();
+            assert!(error.contains("timeline"), "{error}");
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), saved);
+        }
     }
 
     #[tokio::test]
