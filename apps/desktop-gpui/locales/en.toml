@@ -4601,6 +4601,7 @@ field_transcript = "Transcript"
 field_unknown = "Made by a newer Cap"
 file_read_only = "Smart folders were changed by a newer Cap, so they are read only here."
 file_unreadable = "Your smart folders could not be read. A copy was kept next to them."
+filter_all = "All"
 folder = "Folder"
 folders = "Folders"
 import_image = "Import image…"
@@ -4620,6 +4621,7 @@ match_none = "No items match yet. New ones that do will appear here on their own
 match_prefix = { text = "Show items that match", context = "Before a menu with all/any, then match_suffix: 'Show items that match [all] of these rules'." }
 match_suffix = { text = "of these rules", context = "After the all/any menu." }
 minutes = "{minutes} min"
+mode_filter = "Recording mode"
 name_placeholder = "Smart folder name"
 new = "New"
 new_note = "New note"

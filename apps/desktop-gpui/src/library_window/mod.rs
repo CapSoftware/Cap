@@ -170,6 +170,90 @@ pub enum Section {
     Trash,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RecordingModeFilter {
+    #[default]
+    All,
+    Studio,
+    Instant,
+}
+
+fn recording_mode_label(mode: crate::library::RecordingMode) -> &'static str {
+    match mode {
+        crate::library::RecordingMode::Studio => tr::main::mode::name::studio(),
+        crate::library::RecordingMode::Instant => tr::main::mode::name::instant(),
+    }
+}
+
+fn badge_mode_for_item(item: &Item) -> Option<crate::library::RecordingMode> {
+    item.recording_mode
+        .filter(|_| item.kind == ItemKind::Recording)
+}
+
+impl RecordingModeFilter {
+    const ALL: [Self; 3] = [Self::All, Self::Studio, Self::Instant];
+
+    fn all() -> &'static [Self] {
+        &Self::ALL
+    }
+
+    fn matches(self, mode: Option<crate::library::RecordingMode>) -> bool {
+        match self {
+            Self::All => true,
+            Self::Studio => mode == Some(crate::library::RecordingMode::Studio),
+            Self::Instant => mode == Some(crate::library::RecordingMode::Instant),
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::All => Self::Studio,
+            Self::Studio => Self::Instant,
+            Self::Instant => Self::All,
+        }
+    }
+
+    fn prev(self) -> Self {
+        match self {
+            Self::All => Self::Instant,
+            Self::Studio => Self::All,
+            Self::Instant => Self::Studio,
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::All => 0,
+            Self::Studio => 1,
+            Self::Instant => 2,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => tr::library::filter_all(),
+            Self::Studio => recording_mode_label(crate::library::RecordingMode::Studio),
+            Self::Instant => recording_mode_label(crate::library::RecordingMode::Instant),
+        }
+    }
+
+    fn icon(self) -> Option<&'static str> {
+        match self {
+            Self::All => None,
+            Self::Studio => Some(crate::library::RecordingMode::Studio.icon()),
+            Self::Instant => Some(crate::library::RecordingMode::Instant.icon()),
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::All => "library-recording-filter-all",
+            Self::Studio => "library-recording-filter-studio",
+            Self::Instant => "library-recording-filter-instant",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
     /// Tile view: big pictures, a lead story, a balanced grid.
@@ -284,10 +368,12 @@ pub(crate) fn section_after(section: &Section, file: &store::LibraryFile) -> Sec
 
 pub struct LibraryWindow {
     focus: FocusHandle,
+    recording_filter_focus: [FocusHandle; 3],
     theme: Theme,
     palette: Palette,
     direction: Direction,
     section: Section,
+    recording_filter: RecordingModeFilter,
     layout: Layout,
     scan: Rc<Scan>,
     file: store::LibraryFile,
@@ -644,6 +730,7 @@ enum LibraryKeyAction {
     BlurSearch,
     SelectSection(Section),
     StepSidebar(isize),
+    StepRecordingFilter(isize),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -652,6 +739,7 @@ struct LibraryKeyContext {
     editor_open: bool,
     editor_saving: bool,
     search_focused: bool,
+    recordings_section: bool,
     macos: bool,
 }
 
@@ -702,6 +790,8 @@ fn library_key_action(keystroke: &gpui::Keystroke, ctx: LibraryKeyContext) -> Li
         match key {
             "up" => return LibraryKeyAction::StepSidebar(-1),
             "down" => return LibraryKeyAction::StepSidebar(1),
+            "left" if ctx.recordings_section => return LibraryKeyAction::StepRecordingFilter(-1),
+            "right" if ctx.recordings_section => return LibraryKeyAction::StepRecordingFilter(1),
             _ => {}
         }
     }
@@ -739,6 +829,85 @@ fn step_nav_section(sections: &[Section], current: &Section, delta: isize) -> Op
     (next != index).then(|| sections[next].clone())
 }
 
+fn section_item_indexes(
+    items: &[Item],
+    section: &Section,
+    recording_filter: RecordingModeFilter,
+    membership: &index::Membership,
+    smart_members: &HashMap<String, Vec<u32>>,
+) -> Vec<u32> {
+    let all = || (0..items.len() as u32).filter(|i| !items[*i as usize].trashed);
+    match section {
+        Section::Home => all().collect(),
+        Section::Kind(kind) => all()
+            .filter(|i| {
+                let item = &items[*i as usize];
+                kind.holds(item.kind)
+                    && (*kind != KindView::Recordings
+                        || recording_filter.matches(item.recording_mode))
+            })
+            .collect(),
+        Section::Pinned => all().filter(|i| items[*i as usize].pinned).collect(),
+        Section::Folder(id) => all()
+            .filter(|i| membership.holds(id, &items[*i as usize]))
+            .collect(),
+        Section::Smart(id) => smart_members.get(id).cloned().unwrap_or_default(),
+        Section::Trash => (0..items.len() as u32)
+            .filter(|i| items[*i as usize].trashed)
+            .collect(),
+    }
+}
+
+fn filter_visible(items: &[Item], indexes: Vec<u32>, folded_query: &str) -> Vec<u32> {
+    indexes
+        .into_iter()
+        .filter(|i| items[*i as usize].matches_query(folded_query))
+        .collect()
+}
+
+fn empty_state(
+    section: &Section,
+    recording_filter: RecordingModeFilter,
+    has_query: bool,
+) -> (&'static str, &'static str) {
+    if *section == Section::Kind(KindView::Recordings) {
+        match (recording_filter, has_query) {
+            (RecordingModeFilter::Studio, false) => (
+                tr::settings::recordings::empty::studio(),
+                tr::library::nothing_yet_body(),
+            ),
+            (RecordingModeFilter::Studio, true) => (
+                tr::settings::recordings::empty::studio_matching(),
+                tr::library::no_matches_body(),
+            ),
+            (RecordingModeFilter::Instant, false) => (
+                tr::settings::recordings::empty::instant(),
+                tr::library::nothing_yet_body(),
+            ),
+            (RecordingModeFilter::Instant, true) => (
+                tr::settings::recordings::empty::instant_matching(),
+                tr::library::no_matches_body(),
+            ),
+            (RecordingModeFilter::All, true) => (
+                tr::library::no_matches(),
+                tr::library::no_matches_body(),
+            ),
+            (RecordingModeFilter::All, false) => (
+                tr::library::nothing_yet(),
+                tr::library::nothing_yet_body(),
+            ),
+        }
+    } else if has_query {
+        (tr::library::no_matches(), tr::library::no_matches_body())
+    } else {
+        match section {
+            Section::Smart(_) => (tr::library::smart_empty(), tr::library::smart_empty_body()),
+            Section::Trash => (tr::library::trash_empty(), tr::library::trash_empty_body()),
+            _ => (tr::library::nothing_yet(), tr::library::nothing_yet_body()),
+        }
+    }
+}
+
 fn rescan_plan(same_scan: bool, evaluated_on: Option<NaiveDate>, today: NaiveDate) -> Rescan {
     Rescan {
         take_scan: !same_scan,
@@ -768,6 +937,12 @@ impl LibraryWindow {
             })
         });
         let subscriptions = vec![
+            crate::ui::keyboard_nav::install(window, cx, |this: &Self, _| {
+                this.menu.is_some() || this.editor.is_some()
+            }),
+            cx.on_focus_lost(window, |this, window, cx| {
+                window.focus(&this.focus, cx);
+            }),
             cx.subscribe_in(
                 &search,
                 window,
@@ -841,14 +1016,17 @@ impl LibraryWindow {
             ));
         }
         let focus = cx.focus_handle();
+        let recording_filter_focus = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
         // Escape closes menus and the smart folder sheet from the start.
         window.focus(&focus, cx);
         let mut this = Self {
             focus,
+            recording_filter_focus,
             theme,
             palette,
             direction: Direction::from_env(),
             section: Section::Home,
+            recording_filter: RecordingModeFilter::All,
             layout: Layout::saved(),
             scan: Rc::new(Scan::default()),
             file: loaded.file,
@@ -1326,34 +1504,31 @@ impl LibraryWindow {
     }
 
     fn section_indexes(&self) -> Vec<u32> {
-        let items = &self.scan.items;
-        let all = || (0..items.len() as u32).filter(|i| !items[*i as usize].trashed);
-        match &self.section {
-            Section::Home => all().collect(),
-            Section::Kind(kind) => all()
-                .filter(|i| kind.holds(items[*i as usize].kind))
-                .collect(),
-            Section::Pinned => all().filter(|i| items[*i as usize].pinned).collect(),
-            Section::Folder(id) => all()
-                .filter(|i| self.in_folder(id, &items[*i as usize]))
-                .collect(),
-            Section::Smart(id) => self.smart_members.get(id).cloned().unwrap_or_default(),
-            Section::Trash => (0..items.len() as u32)
-                .filter(|i| items[*i as usize].trashed)
-                .collect(),
-        }
+        section_item_indexes(
+            &self.scan.items,
+            &self.section,
+            self.recording_filter,
+            &self.membership,
+            &self.smart_members,
+        )
     }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
-        let query = self.query.clone();
-        let items = &self.scan.items;
-        let visible: Vec<u32> = self
-            .section_indexes()
-            .into_iter()
-            .filter(|i| items[*i as usize].matches_query(&query))
-            .collect();
+        let visible = filter_visible(&self.scan.items, self.section_indexes(), &self.query);
         self.visible = Rc::new(visible);
         cx.notify();
+    }
+
+    fn set_recording_filter(&mut self, filter: RecordingModeFilter, cx: &mut Context<Self>) {
+        if self.recording_filter == filter {
+            return;
+        }
+        self.recording_filter = filter;
+        self.list_scroll
+            .scroll_to_item(0, gpui::ScrollStrategy::Top);
+        self.grid_scroll
+            .scroll_to_item(0, gpui::ScrollStrategy::Top);
+        self.refilter(cx);
     }
 
     fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
@@ -2458,6 +2633,75 @@ impl LibraryWindow {
             .into_any_element()
     }
 
+    fn render_recording_filter(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let dark = p.dark;
+        let track = div()
+            .id("library-recording-filter")
+            .role(gpui::Role::Group)
+            .aria_label(tr::library::mode_filter())
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(8.))
+            .bg(p.field)
+            .children(RecordingModeFilter::all().iter().copied().map(|filter| {
+                let selected = self.recording_filter == filter;
+                let label = filter.label();
+                let ink = if selected { p.text } else { p.muted };
+                let focus_handle = &self.recording_filter_focus[filter.index()];
+                div()
+                    .id(filter.id())
+                    .when(p.keyboard, |el| {
+                        crate::ui::keyboard_nav::stop(el.track_focus(focus_handle))
+                    })
+                    .h(px(24.))
+                    .px(px(10.))
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(5.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .role(gpui::Role::Button)
+                    .aria_label(label)
+                    .aria_selected(selected)
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ink)
+                    .when(selected, |el| {
+                        el.bg(if dark {
+                            gpui::hsla(0., 0., 1., 0.16)
+                        } else {
+                            gpui::white()
+                        })
+                        .when(!dark, |el| el.shadow(crate::theme::raised_pill_shadow()))
+                    })
+                    .when(!selected, |el| el.hover(move |s| s.bg(p.hover)))
+                    .children(filter.icon().map(|icon| {
+                        svg()
+                            .path(icon)
+                            .size(px(11.))
+                            .flex_shrink_0()
+                            .text_color(ink)
+                    }))
+                    .child(self.text(label))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_recording_filter(filter, cx);
+                    }))
+            }));
+        div()
+            .flex_shrink_0()
+            .w_full()
+            .px(px(style::CONTENT_PAD))
+            .pb(px(10.))
+            .flex()
+            .items_center()
+            .child(track)
+            .into_any_element()
+    }
+
     /// An installed app's icon at `size` points, nothing for the moment it
     /// is looked up or when the app is not on this computer.
     fn app_icon(&self, app: &'static AppInfo, size: f32) -> Option<AnyElement> {
@@ -2655,6 +2899,30 @@ impl LibraryWindow {
             .text_color(if on_picture { gpui::white() } else { p.muted })
             .child(self.text(format::duration(ms)))
             .into_any_element()
+    }
+
+    fn mode_badge(&self, mode: crate::library::RecordingMode) -> impl IntoElement {
+        let p = self.palette;
+        div()
+            .flex_shrink_0()
+            .h(px(18.))
+            .px(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .rounded_full()
+            .bg(p.field)
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(p.muted)
+            .child(
+                svg()
+                    .path(mode.icon())
+                    .size(px(10.))
+                    .flex_shrink_0()
+                    .text_color(p.muted),
+            )
+            .child(self.text(recording_mode_label(mode)))
     }
 
     fn media(&self, item: &Item, height: f32, radius: f32) -> AnyElement {
@@ -2906,8 +3174,31 @@ impl LibraryWindow {
             .hover(move |s| s.bg(p.hover))
             .child(self.thumb(item, thumb_h, style::MEDIA_RADIUS))
             .child(title.mt(px(8.)).px(px(4.)))
-            .child(
-                div()
+            .child(match badge_mode_for_item(item) {
+                Some(mode) => div()
+                    .mt(px(2.))
+                    .px(px(4.))
+                    .h(px(18.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .child(self.mode_badge(mode))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(p.muted)
+                            .child(self.text(format!(
+                                "{}  ·  {}",
+                                when_line(item, today),
+                                self.meta(item)
+                            ))),
+                    )
+                    .into_any_element(),
+                None => div()
                     .mt(px(2.))
                     .px(px(4.))
                     .truncate()
@@ -2917,8 +3208,9 @@ impl LibraryWindow {
                         "{}  ·  {}",
                         when_line(item, today),
                         self.meta(item)
-                    ))),
-            )
+                    )))
+                    .into_any_element(),
+            })
             .when(has_menu, |el| {
                 el.when(self.shows_more(index, &item.key), |el| {
                     el.child(
@@ -2988,8 +3280,36 @@ impl LibraryWindow {
                             .text_color(p.text)
                             .child(self.text(shown_title(item))),
                     )
-                    .child(
-                        div()
+                    .child(match badge_mode_for_item(item) {
+                        Some(mode) => div()
+                            .h(px(18.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .min_w_0()
+                            .child(self.mode_badge(mode))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(p.muted)
+                                    .child(self.text(match when {
+                                        When::Inline => {
+                                            let local = format::local(item.at);
+                                            let day = if local.date() == today {
+                                                format::clock(local)
+                                            } else {
+                                                format::short_date(local.date(), today)
+                                            };
+                                            format!("{day}  ·  {}", self.meta(item))
+                                        }
+                                        When::Full | When::Time => self.meta(item),
+                                    })),
+                            )
+                            .into_any_element(),
+                        None => div()
                             .truncate()
                             .text_size(px(12.))
                             .text_color(p.muted)
@@ -3004,8 +3324,9 @@ impl LibraryWindow {
                                     format!("{day}  ·  {}", self.meta(item))
                                 }
                                 When::Full | When::Time => self.meta(item),
-                            })),
-                    ),
+                            }))
+                            .into_any_element(),
+                    }),
             )
             .when(item.pinned, |el| {
                 el.child(
@@ -3416,15 +3737,11 @@ impl LibraryWindow {
 
     fn render_empty(&self) -> AnyElement {
         let p = self.palette;
-        let (title, body) = if !self.query.is_empty() {
-            (tr::library::no_matches(), tr::library::no_matches_body())
-        } else {
-            match &self.section {
-                Section::Smart(_) => (tr::library::smart_empty(), tr::library::smart_empty_body()),
-                Section::Trash => (tr::library::trash_empty(), tr::library::trash_empty_body()),
-                _ => (tr::library::nothing_yet(), tr::library::nothing_yet_body()),
-            }
-        };
+        let (title, body) = empty_state(
+            &self.section,
+            self.recording_filter,
+            !self.query.is_empty(),
+        );
         div()
             .pt(px(80.))
             .flex()
@@ -4007,6 +4324,7 @@ impl LibraryWindow {
 impl Render for LibraryWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_theme(window, cx);
+        self.palette.keyboard = crate::ui::keyboard_nav::active(window, cx);
         self.a11y = window.is_a11y_active();
         self.texts.borrow_mut().next_frame();
         if !self.first_paint {
@@ -4049,6 +4367,9 @@ impl Render for LibraryWindow {
             .flex()
             .flex_col()
             .child(self.render_toolbar(window, cx))
+            .when(self.section == Section::Kind(KindView::Recordings), |el| {
+                el.child(self.render_recording_filter(cx))
+            })
             .child(body);
         let main = match self.direction {
             Direction::Gallery => main.bg(p.content).into_any_element(),
@@ -4091,6 +4412,7 @@ impl Render for LibraryWindow {
             .font_family(crate::theme::UI_FONT)
             .locale_font()
             .text_color(p.text)
+            .child(crate::ui::keyboard_nav::pointer_watcher())
             .child(
                 self.sidebar.clone().cached(
                     gpui::StyleRefinement::default()
@@ -4111,6 +4433,7 @@ impl Render for LibraryWindow {
                     editor_open: this.editor.is_some(),
                     editor_saving: this.editor.as_ref().is_some_and(|editor| editor.saving),
                     search_focused: this.search.read(cx).is_focused(window),
+                    recordings_section: this.section == Section::Kind(KindView::Recordings),
                     macos: cfg!(target_os = "macos"),
                 };
                 match library_key_action(&event.keystroke, ctx) {
@@ -4136,6 +4459,22 @@ impl Render for LibraryWindow {
                         let sections = this.sidebar.read(cx).nav_sections();
                         if let Some(next) = step_nav_section(&sections, &this.section, delta) {
                             this.show(next, cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                    LibraryKeyAction::StepRecordingFilter(delta) => {
+                        let filter_focused = this
+                            .recording_filter_focus
+                            .iter()
+                            .any(|handle| handle.is_focused(window));
+                        let next = if delta < 0 {
+                            this.recording_filter.prev()
+                        } else {
+                            this.recording_filter.next()
+                        };
+                        this.set_recording_filter(next, cx);
+                        if filter_focused {
+                            window.focus(&this.recording_filter_focus[next.index()], cx);
                         }
                         cx.stop_propagation();
                     }
@@ -4699,5 +5038,282 @@ mod save_tests {
                 (style::MIN_WIDTH - sidebar_width - style::CONTENT_PAD * 2.).max(320.);
             assert_eq!(grid_columns_for_width(content_width), 2);
         }
+    }
+
+    fn recording_item(
+        path: &str,
+        title: &str,
+        mode: Option<crate::library::RecordingMode>,
+        trashed: bool,
+    ) -> Item {
+        Item::new(
+            ItemKey::Path(PathBuf::from(path)),
+            ItemKind::Recording,
+            title,
+            Utc::now(),
+            items::ItemFacts {
+                recording_mode: mode,
+                trashed,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn recording_mode_filter_partitions_studio_instant_and_untyped_recordings() {
+        use crate::library::RecordingMode::{Instant, Studio};
+
+        let items = vec![
+            recording_item("/r/studio.cap", "Studio demo", Some(Studio), false),
+            recording_item("/r/instant.cap", "Instant demo", Some(Instant), false),
+            recording_item("/r/untyped.cap", "Legacy demo", None, false),
+            recording_item("/r/trashed.cap", "Deleted studio", Some(Studio), true),
+            Item::new(
+                ItemKey::Path(PathBuf::from("/s/shot.cap")),
+                ItemKind::Screenshot,
+                "Shot",
+                Utc::now(),
+                items::ItemFacts::default(),
+            ),
+            Item::new(
+                ItemKey::Doc("note-1".into()),
+                ItemKind::Note,
+                "Note",
+                Utc::now(),
+                items::ItemFacts::default(),
+            ),
+        ];
+        let membership = index::Membership::default();
+        let smart = HashMap::new();
+        let recordings = Section::Kind(KindView::Recordings);
+
+        assert_eq!(
+            section_item_indexes(
+                &items,
+                &recordings,
+                RecordingModeFilter::All,
+                &membership,
+                &smart,
+            ),
+            vec![0, 1, 2]
+        );
+        assert_eq!(
+            section_item_indexes(
+                &items,
+                &recordings,
+                RecordingModeFilter::Studio,
+                &membership,
+                &smart,
+            ),
+            vec![0]
+        );
+        assert_eq!(
+            section_item_indexes(
+                &items,
+                &recordings,
+                RecordingModeFilter::Instant,
+                &membership,
+                &smart,
+            ),
+            vec![1]
+        );
+        assert_eq!(
+            section_item_indexes(
+                &items,
+                &Section::Home,
+                RecordingModeFilter::Studio,
+                &membership,
+                &smart,
+            ),
+            vec![0, 1, 2, 4, 5]
+        );
+        assert_eq!(
+            section_item_indexes(
+                &items,
+                &Section::Kind(KindView::Screenshots),
+                RecordingModeFilter::Instant,
+                &membership,
+                &smart,
+            ),
+            vec![4]
+        );
+    }
+
+    #[test]
+    fn untyped_recordings_show_no_mode_badge_and_only_match_all() {
+        use crate::library::RecordingMode::{Instant, Studio};
+
+        let studio = recording_item("/r/a.cap", "A", Some(Studio), false);
+        let instant = recording_item("/r/b.cap", "B", Some(Instant), false);
+        let untyped = recording_item("/r/c.cap", "C", None, false);
+        let screenshot = Item::new(
+            ItemKey::Path(PathBuf::from("/s/d.cap")),
+            ItemKind::Screenshot,
+            "D",
+            Utc::now(),
+            items::ItemFacts {
+                recording_mode: Some(Studio),
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(badge_mode_for_item(&studio), Some(Studio));
+        assert_eq!(badge_mode_for_item(&instant), Some(Instant));
+        assert_eq!(badge_mode_for_item(&untyped), None);
+        assert_eq!(badge_mode_for_item(&screenshot), None);
+
+        assert!(RecordingModeFilter::All.matches(None));
+        assert!(!RecordingModeFilter::Studio.matches(None));
+        assert!(!RecordingModeFilter::Instant.matches(None));
+        assert_eq!(recording_mode_label(Studio), "Studio");
+        assert_eq!(recording_mode_label(Instant), "Instant");
+    }
+
+    #[test]
+    fn recording_mode_filter_composes_with_search_query() {
+        use crate::library::RecordingMode::{Instant, Studio};
+
+        let items = vec![
+            recording_item("/r/0.cap", "Release Walkthrough", Some(Studio), false),
+            recording_item("/r/1.cap", "Release Quick Clip", Some(Instant), false),
+            recording_item("/r/2.cap", "Release Legacy", None, false),
+            recording_item("/r/3.cap", "Standup", Some(Studio), false),
+        ];
+        let membership = index::Membership::default();
+        let smart = HashMap::new();
+        let recordings = Section::Kind(KindView::Recordings);
+
+        let visible = |filter: RecordingModeFilter, query: &str| {
+            let indexes = section_item_indexes(&items, &recordings, filter, &membership, &smart);
+            filter_visible(&items, indexes, &text::fold(query))
+        };
+
+        assert_eq!(visible(RecordingModeFilter::All, "release"), vec![0, 1, 2]);
+        assert_eq!(visible(RecordingModeFilter::Studio, "release"), vec![0]);
+        assert_eq!(visible(RecordingModeFilter::Instant, "release"), vec![1]);
+        assert_eq!(visible(RecordingModeFilter::All, "legacy"), vec![2]);
+        assert!(visible(RecordingModeFilter::Studio, "legacy").is_empty());
+        assert!(visible(RecordingModeFilter::Instant, "legacy").is_empty());
+        assert_eq!(visible(RecordingModeFilter::Studio, "standup"), vec![3]);
+    }
+
+    #[test]
+    fn recording_mode_filter_cycles_and_keys_respect_section_and_focus() {
+        use RecordingModeFilter::{All, Instant, Studio};
+
+        assert_eq!(RecordingModeFilter::all(), &[All, Studio, Instant]);
+        assert_eq!(All.next(), Studio);
+        assert_eq!(Studio.next(), Instant);
+        assert_eq!(Instant.next(), All);
+        assert_eq!(All.prev(), Instant);
+        assert_eq!(Instant.prev(), Studio);
+        assert_eq!(Studio.prev(), All);
+
+        let in_recordings = LibraryKeyContext {
+            recordings_section: true,
+            macos: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            library_key_action(&key("left"), in_recordings),
+            LibraryKeyAction::StepRecordingFilter(-1)
+        );
+        assert_eq!(
+            library_key_action(&key("right"), in_recordings),
+            LibraryKeyAction::StepRecordingFilter(1)
+        );
+        assert_eq!(
+            library_key_action(&key("up"), in_recordings),
+            LibraryKeyAction::StepSidebar(-1)
+        );
+        assert_eq!(
+            library_key_action(&key("down"), in_recordings),
+            LibraryKeyAction::StepSidebar(1)
+        );
+        assert_eq!(
+            library_key_action(
+                &key("right"),
+                LibraryKeyContext {
+                    recordings_section: false,
+                    ..in_recordings
+                }
+            ),
+            LibraryKeyAction::None
+        );
+        assert_eq!(
+            library_key_action(
+                &key("right"),
+                LibraryKeyContext {
+                    search_focused: true,
+                    ..in_recordings
+                }
+            ),
+            LibraryKeyAction::None
+        );
+        assert_eq!(
+            library_key_action(
+                &key("left"),
+                LibraryKeyContext {
+                    menu_open: true,
+                    ..in_recordings
+                }
+            ),
+            LibraryKeyAction::None
+        );
+        assert_eq!(
+            library_key_action(
+                &key("left"),
+                LibraryKeyContext {
+                    editor_open: true,
+                    ..in_recordings
+                }
+            ),
+            LibraryKeyAction::None
+        );
+        assert_eq!(
+            library_key_action(&key("shift-right"), in_recordings),
+            LibraryKeyAction::None
+        );
+    }
+
+    #[test]
+    fn recording_mode_filter_empty_states_use_localized_copy() {
+        let recordings = Section::Kind(KindView::Recordings);
+        assert_eq!(
+            empty_state(&recordings, RecordingModeFilter::Studio, false),
+            (
+                tr::settings::recordings::empty::studio(),
+                tr::library::nothing_yet_body(),
+            )
+        );
+        assert_eq!(
+            empty_state(&recordings, RecordingModeFilter::Studio, true),
+            (
+                tr::settings::recordings::empty::studio_matching(),
+                tr::library::no_matches_body(),
+            )
+        );
+        assert_eq!(
+            empty_state(&recordings, RecordingModeFilter::Instant, false),
+            (
+                tr::settings::recordings::empty::instant(),
+                tr::library::nothing_yet_body(),
+            )
+        );
+        assert_eq!(
+            empty_state(&recordings, RecordingModeFilter::Instant, true),
+            (
+                tr::settings::recordings::empty::instant_matching(),
+                tr::library::no_matches_body(),
+            )
+        );
+        assert_eq!(
+            empty_state(&recordings, RecordingModeFilter::All, false),
+            (tr::library::nothing_yet(), tr::library::nothing_yet_body())
+        );
+        assert_eq!(
+            empty_state(&recordings, RecordingModeFilter::All, true),
+            (tr::library::no_matches(), tr::library::no_matches_body())
+        );
     }
 }
