@@ -37,10 +37,29 @@ fn get_muxer_buffer_size() -> usize {
         .unwrap_or(DEFAULT_MUXER_BUFFER_SIZE)
 }
 
-pub(super) fn reference_video_frame(frame: &ffmpeg::frame::Video) -> Option<ffmpeg::frame::Video> {
-    let mut reference = cap_media_info::try_empty_video_frame().ok()?;
+fn try_reference_video_frame(
+    frame: &ffmpeg::frame::Video,
+) -> Result<ffmpeg::frame::Video, ffmpeg::Error> {
+    let mut reference = cap_media_info::try_empty_video_frame()?;
     let status = unsafe { ffmpeg::ffi::av_frame_ref(reference.as_mut_ptr(), frame.as_ptr()) };
-    (status >= 0).then_some(reference)
+    if status < 0 {
+        return Err(status.into());
+    }
+    Ok(reference)
+}
+
+pub(super) fn reference_video_frame(frame: &ffmpeg::frame::Video) -> Option<ffmpeg::frame::Video> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static FAILURES: AtomicU64 = AtomicU64::new(0);
+    try_reference_video_frame(frame)
+        .inspect_err(|error| {
+            let failures = FAILURES.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+            if failures.is_power_of_two() {
+                warn!(%error, failures, "Failed to retain a video frame for replay");
+            }
+        })
+        .ok()
 }
 
 struct FrameDropTracker {
@@ -538,7 +557,9 @@ mod tests {
 
     #[test]
     fn missing_video_planes_cannot_be_retained_for_replay() {
-        assert!(reference_video_frame(&ffmpeg::frame::Video::empty()).is_none());
+        let empty = ffmpeg::frame::Video::empty();
+        assert!(super::try_reference_video_frame(&empty).is_err());
+        assert!(reference_video_frame(&empty).is_none());
     }
 
     #[test]

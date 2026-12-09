@@ -299,6 +299,25 @@ pub enum RawVideoFormat {
     P010,
 }
 
+pub fn try_copy_packet(bytes: &[u8]) -> Result<ffmpeg::Packet, ffmpeg::Error> {
+    use ffmpeg::packet::Mut;
+
+    if bytes.is_empty() {
+        return Err(ffmpeg::Error::InvalidData);
+    }
+    let size = i32::try_from(bytes.len()).map_err(|_| ffmpeg::Error::InvalidData)?;
+    let mut packet = ffmpeg::Packet::empty();
+    let result = unsafe { ffmpeg::ffi::av_new_packet(packet.as_mut_ptr(), size) };
+    if result < 0 {
+        return Err(result.into());
+    }
+    packet
+        .data_mut()
+        .ok_or(ffmpeg::Error::InvalidData)?
+        .copy_from_slice(bytes);
+    Ok(packet)
+}
+
 pub fn try_empty_video_frame() -> Result<frame::Video, ffmpeg::Error> {
     let frame = frame::Video::empty();
     if unsafe { frame.as_ptr().is_null() } {

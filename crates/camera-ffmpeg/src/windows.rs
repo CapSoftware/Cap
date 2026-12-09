@@ -2,8 +2,8 @@ use std::{cell::RefCell, collections::VecDeque};
 
 use cap_camera::CapturedFrame;
 use cap_camera_windows::PixelFormat;
-use cap_media_info::{try_empty_video_frame, try_video_frame};
-use ffmpeg::{Packet, format::Pixel, frame::Video as FFVideo};
+use cap_media_info::{try_copy_packet, try_empty_video_frame, try_video_frame};
+use ffmpeg::{format::Pixel, frame::Video as FFVideo};
 
 use crate::CapturedFrameExt;
 
@@ -44,12 +44,13 @@ impl MjpegDecoder {
     }
 
     fn decode(&mut self, bytes: &[u8]) -> Result<FFVideo, AsFFmpegError> {
-        let packet = Packet::copy(bytes);
+        // A failed allocation after send would leave unread output and stall later sends.
+        let mut decoded_frame = try_empty_video_frame()?;
+        let packet = try_copy_packet(bytes)?;
         self.decoder
             .send_packet(&packet)
             .map_err(|e| AsFFmpegError::MjpegDecodeError(format!("Failed to send packet: {e}")))?;
 
-        let mut decoded_frame = try_empty_video_frame()?;
         self.decoder
             .receive_frame(&mut decoded_frame)
             .map_err(|e| {
@@ -109,11 +110,7 @@ impl H264Decoder {
             return Ok(None);
         }
 
-        if Self::contains_keyframe(bytes) {
-            self.received_keyframe = true;
-        }
-
-        let packet = Packet::copy(bytes);
+        let packet = try_copy_packet(bytes)?;
 
         loop {
             match self.decoder.send_packet(&packet) {
@@ -129,6 +126,7 @@ impl H264Decoder {
             }
         }
 
+        self.received_keyframe = true;
         self.drain_frames()?;
 
         Ok(self.frame_buffer.pop_front())
