@@ -387,7 +387,11 @@ pub async fn bundle_pixels(bundle: PathBuf) -> Result<RgbaImage, String> {
 /// The capture as its project and canvas edit draw it, ignoring the image
 /// Done last wrote: what a change made outside the editor renders from.
 pub async fn render_bundle_unedited(bundle: PathBuf) -> Result<RgbaImage, String> {
-    let config = ProjectConfiguration::load(&bundle).ok();
+    let loaded = ProjectConfiguration::load(&bundle);
+    if crate::screenshot_canvas::stale_edit::project_lost(&bundle, &loaded) {
+        return Err("The screenshot project did not load".into());
+    }
+    let config = loaded.ok();
     if config.as_ref().is_none_or(is_unstyled) {
         let path = crate::screenshot_editor::bundle_image_path(&bundle)
             .ok_or_else(|| format!("No image in {}", bundle.display()))?;
@@ -427,6 +431,9 @@ async fn render_bundle(bundle: PathBuf) -> Result<RgbaImage, String> {
     let source = tokio::task::spawn_blocking(move || crate::screenshot_editor::load_source(&bundle))
         .await
         .map_err(|error| error.to_string())??;
+    if source.project_lost || source.project_missing {
+        return Err("The screenshot project did not load".into());
+    }
     let options = RenderOptions {
         screen_size: cap_project::XY::new(source.width, source.height),
         camera_size: None,

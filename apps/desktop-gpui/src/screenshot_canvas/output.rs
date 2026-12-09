@@ -304,7 +304,14 @@ pub fn file_meta(bundle: &Path) -> ImageMeta {
 /// redactions followed the text under them. Whole or not at all: a reader
 /// never sees half a file.
 pub fn write_edit(image: &RgbaImage, bundle: &Path) -> Result<PathBuf, String> {
-    write_edit_from(image, bundle, project_digest(bundle).as_deref())
+    write_edit_marked(
+        image,
+        bundle,
+        super::stale_edit::mark,
+        project_digest(bundle).as_deref(),
+        None,
+        false,
+    )
 }
 
 pub fn write_edit_from(
@@ -312,7 +319,7 @@ pub fn write_edit_from(
     bundle: &Path,
     drawn_from: Option<&str>,
 ) -> Result<PathBuf, String> {
-    write_edit_marked(image, bundle, super::stale_edit::mark, drawn_from, None)
+    write_edit_marked(image, bundle, super::stale_edit::mark, drawn_from, None, true)
 }
 
 /// [`write_edit`] for an edit drawn again from its project rather than made
@@ -332,6 +339,7 @@ pub fn write_redrawn_edit_from(
         super::stale_edit::mark_redrawn,
         drawn_from,
         None,
+        false,
     )
 }
 
@@ -349,6 +357,7 @@ pub fn write_redrawn_edit_since(
         super::stale_edit::mark_redrawn,
         drawn_from,
         Some(generation),
+        true,
     )
 }
 
@@ -364,12 +373,26 @@ pub(crate) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", sha2::Sha256::digest(bytes))
 }
 
+enum RenderProject {
+    Current,
+    NewerEdit,
+    Replaced,
+}
+
+fn same_project(bundle: &Path, drawn_from: Option<&str>) -> bool {
+    match drawn_from {
+        Some(digest) => project_digest(bundle).as_deref() == Some(digest),
+        None => !super::stale_edit::project_appeared(bundle),
+    }
+}
+
 fn write_edit_marked(
     image: &RgbaImage,
     bundle: &Path,
     mark: fn(Vec<u8>) -> Vec<u8>,
     drawn_from: Option<&str>,
     since: Option<u64>,
+    check_project: bool,
 ) -> Result<PathBuf, String> {
     let (width, height) = image.dimensions();
     let png = crate::screenshot_export::encode_rgba_png(image.as_raw(), width, height)?;
@@ -381,7 +404,12 @@ fn write_edit_marked(
     let write = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let part = bundle.join(format!(".edited.png.{}-{write}.part", std::process::id()));
     std::fs::write(&part, png)
-        .and_then(|()| std::fs::rename(&part, &path))
+        .and_then(|()| {
+            if check_project && !same_project(bundle, drawn_from) {
+                return Err(std::io::Error::other("The screenshot project changed"));
+            }
+            std::fs::rename(&part, &path)
+        })
         .map_err(|error| {
             let _ = std::fs::remove_file(&part);
             error.to_string()
@@ -885,12 +913,18 @@ impl ScreenshotEditorWindow {
         {
             return false;
         }
-        if self.canvas.output.retry_canvas || self.requires_editor_save() {
-            self.finish_annotation_history_edit(window, cx);
-            return self.pending_save().borrow_mut().save_now(&self.project);
+        let recovering = self.project_unavailable();
+        self.finish_annotation_history_edit(window, cx);
+        let pending = self.pending_save();
+        let mut pending = pending.borrow_mut();
+        if recovering {
+            return pending.replace_project(&self.project);
         }
-        self.commit_open_edits(window, cx);
-        !self.project_unavailable()
+        if self.canvas.output.retry_canvas || super::stale_edit::needs_editor_save(&self.bundle) {
+            return pending.save_now(&self.project);
+        }
+        pending.flush();
+        !pending.has_pending_write() && !pending.project_appeared()
     }
 
     /// Writes the edit into the bundle as Done does (the card is told) and
@@ -930,16 +964,35 @@ impl ScreenshotEditorWindow {
         let attempted_canvas = canvas.and_then(super::stale_edit::canvas_source);
         // The project just written above is the one this render draws.
         let drawn_from = project_digest(&bundle);
+        let previous = self.pending_save().borrow().written.clone();
+        let failed_from = (drawn_from.clone(), previous.clone());
         self.canvas.output.writing = true;
         self.render_output_image(true, window, cx, move |_this, image, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
                 let source = bundle.clone();
+                let expected = drawn_from.clone();
                 let written = cx
                     .background_executor()
                     .spawn(async move { write_edit_from(&image, &source, drawn_from.as_deref()) })
                     .await;
                 this.update_in(cx, |this, window, cx| {
                     this.canvas.output.writing = false;
+                    match this.render_project(expected.as_deref(), previous.as_deref()) {
+                        RenderProject::Current => {}
+                        RenderProject::NewerEdit => {
+                            this.canvas.output.queued_writes.push((hide, Box::new(then)));
+                            this.drain_queued_writes(window, cx);
+                            return;
+                        }
+                        RenderProject::Replaced => {
+                            if written.is_ok() {
+                                super::stale_edit::supersede_attempt(&bundle, false, attempted_canvas);
+                            }
+                            this.project_replaced(window, cx);
+                            this.drain_queued_writes(window, cx);
+                            return;
+                        }
+                    }
                     match written {
                         Ok(path) => {
                             this.canvas.output.project_unavailable = false;
@@ -975,8 +1028,40 @@ impl ScreenshotEditorWindow {
             .detach();
         }, move |this, window, cx| {
             this.canvas.output.writing = false;
-            this.edit_write_failed(edit, attempted_canvas, window, cx);
+            match this.render_project(failed_from.0.as_deref(), failed_from.1.as_deref()) {
+                RenderProject::Replaced => this.project_replaced(window, cx),
+                _ => this.edit_write_failed(edit, attempted_canvas, window, cx),
+            }
         });
+    }
+
+    fn render_project(&self, expected: Option<&str>, previous: Option<&str>) -> RenderProject {
+        let pending = self.pending_save();
+        let pending = pending.borrow();
+        let current = project_digest(&self.bundle);
+        let saved = pending.written.as_deref();
+        let autosaved = saved != previous;
+        if pending.project_appeared() || (autosaved && saved != current.as_deref()) {
+            return RenderProject::Replaced;
+        }
+        if current.as_deref() == expected {
+            RenderProject::Current
+        } else if autosaved {
+            RenderProject::NewerEdit
+        } else {
+            RenderProject::Replaced
+        }
+    }
+
+    fn project_replaced(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(native) = super::window::fade_handle(window) {
+            native.set(1.);
+        }
+        self.canvas.output.closing = false;
+        self.canvas.output.close_task = None;
+        self.pending_save().borrow_mut().discard();
+        self.canvas.output.project_unavailable = true;
+        self.toast_error(tr::screenshot_editor::project_lost(), window, cx);
     }
 
     /// A write of the edit failed (its render or the file). The error toast

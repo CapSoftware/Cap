@@ -496,6 +496,7 @@ async fn render_export_png(
 /// `EditorWindow` and this window has no reason to share its cell.
 #[derive(Default)]
 pub struct PendingConfigSave {
+    pub(crate) written: Option<String>,
     pub(crate) project_missing: bool,
     pub(crate) path: Option<PathBuf>,
     config: Option<ProjectConfiguration>,
@@ -510,18 +511,28 @@ impl PendingConfigSave {
 
     /// Writes `config` now; `false` when it is not on disk.
     pub(crate) fn save_now(&mut self, config: &ProjectConfiguration) -> bool {
+        if self.project_appeared() {
+            return false;
+        }
+        self.replace_project(config)
+    }
+
+    pub(crate) fn replace_project(&mut self, config: &ProjectConfiguration) -> bool {
         self.config = Some(config.clone());
         self.write();
         self.config.is_none()
     }
 
-    fn project_appeared(&self) -> bool {
+    pub(crate) fn has_pending_write(&self) -> bool {
+        self.config.is_some()
+    }
+
+    pub(crate) fn project_appeared(&self) -> bool {
         self.project_missing
-            && self.path.as_ref().is_some_and(|path| {
-                path.join("project-config.json")
-                    .try_exists()
-                    .unwrap_or(true)
-            })
+            && self
+                .path
+                .as_deref()
+                .is_some_and(crate::screenshot_canvas::stale_edit::project_appeared)
     }
 
     pub fn flush(&mut self) {
@@ -536,6 +547,10 @@ impl PendingConfigSave {
         };
         match config.write(path) {
             Ok(()) => {
+                self.written = config
+                    .to_file_json()
+                    .ok()
+                    .map(|json| crate::screenshot_canvas::output::digest(json.as_bytes()));
                 self.config = None;
                 self.project_missing = false;
                 tracing::debug!(path = %path.display(), "screenshot config written");
@@ -5335,6 +5350,7 @@ mod tests {
         let mut edited = original.clone();
         edited.background.padding = 42.;
         let mut pending = PendingConfigSave {
+            written: None,
             path: Some(root.path().to_path_buf()),
             config: Some(edited.clone()),
             project_missing: false,

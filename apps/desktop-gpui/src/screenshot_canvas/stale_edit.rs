@@ -434,6 +434,11 @@ fn lost_project(bundle: &Path) -> bool {
     })
 }
 
+pub(crate) fn project_appeared(bundle: &Path) -> bool {
+    bundle.join("project-config.json").try_exists().unwrap_or(true)
+        || needs_saved_project(&super::output::edited_path(bundle))
+}
+
 fn needs_saved_project(edited: &Path) -> bool {
     let Some(drawn_from) = head_text(edited, DRAWN_FROM) else {
         return false;
