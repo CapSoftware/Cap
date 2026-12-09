@@ -5459,43 +5459,52 @@ pub fn open_camera_window(cx: &mut App) {
     let display_id = gpui_display_id(Some(&display), cx);
 
     let inline = camera_preview_is_inline(cx);
-    let handle = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds {
-                origin: point(px(x), px(y)),
-                size: size(px(width), px(height)),
-            })),
-            display_id,
-            #[cfg(not(target_os = "linux"))]
-            titlebar: None,
-            #[cfg(target_os = "linux")]
-            titlebar: Some(gpui::TitlebarOptions {
-                title: Some("Cap Camera".into()),
+    // Wayland: a layer surface where the desktop has layer shell, so Cap can
+    // place, move and read the bubble; a normal window elsewhere (GNOME).
+    #[cfg(target_os = "linux")]
+    let layer = open_camera_layer(&display, (x, y), (width, height), inline, cx);
+    #[cfg(not(target_os = "linux"))]
+    let layer: Option<WindowHandle<CameraWindow>> = None;
+    let handle = match layer {
+        Some(handle) => Ok(handle),
+        None => cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: point(px(x), px(y)),
+                    size: size(px(width), px(height)),
+                })),
+                display_id,
+                #[cfg(not(target_os = "linux"))]
+                titlebar: None,
+                #[cfg(target_os = "linux")]
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some("Cap Camera".into()),
+                    ..Default::default()
+                }),
+                #[cfg(target_os = "linux")]
+                app_id: Some(crate::app_windows::app_id().into()),
+                #[cfg(target_os = "linux")]
+                window_decorations: Some(gpui::WindowDecorations::Client),
+                // Non-activating panel, same as the bar: the bubble is clickable
+                // without stealing focus from what is being recorded.
+                #[cfg(not(target_os = "linux"))]
+                kind: WindowKind::PopUp,
+                #[cfg(target_os = "linux")]
+                kind: if cap_recording::screenshot::uses_wayland_portal() {
+                    WindowKind::Floating
+                } else {
+                    WindowKind::PopUp
+                },
+                focus: false,
+                show: !inline,
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: gpui::WindowBackgroundAppearance::Transparent,
                 ..Default::default()
-            }),
-            #[cfg(target_os = "linux")]
-            app_id: Some(crate::app_windows::app_id().into()),
-            #[cfg(target_os = "linux")]
-            window_decorations: Some(gpui::WindowDecorations::Client),
-            // Non-activating panel, same as the bar: the bubble is clickable
-            // without stealing focus from what is being recorded.
-            #[cfg(not(target_os = "linux"))]
-            kind: WindowKind::PopUp,
-            #[cfg(target_os = "linux")]
-            kind: if cap_recording::screenshot::uses_wayland_portal() {
-                WindowKind::Floating
-            } else {
-                WindowKind::PopUp
             },
-            focus: false,
-            show: !inline,
-            is_resizable: false,
-            is_minimizable: false,
-            window_background: gpui::WindowBackgroundAppearance::Transparent,
-            ..Default::default()
-        },
-        |window, cx| cx.new(|cx| CameraWindow::new(window, cx)),
-    );
+            |window, cx| cx.new(|cx| CameraWindow::new(window, cx)),
+        ),
+    };
 
     match handle {
         Ok(handle) => {
@@ -5535,6 +5544,73 @@ pub fn open_camera_window(cx: &mut App) {
         }
         Err(error) => tracing::error!("camera window failed to open: {error:#}"),
     }
+}
+
+/// The bubble as a layer-shell overlay on `display`, at `origin` (global
+/// logical points); `None` where the desktop has no layer shell.
+#[cfg(target_os = "linux")]
+fn open_camera_layer(
+    display: &scap_targets::Display,
+    origin: (f32, f32),
+    dims: (f32, f32),
+    inline: bool,
+    cx: &mut App,
+) -> Option<WindowHandle<CameraWindow>> {
+    use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
+
+    if !cap_recording::screenshot::uses_wayland_portal() {
+        return None;
+    }
+    let bounds = display.raw_handle().logical_bounds()?;
+    let output = platform_display_for_capture(display, cx)?;
+    let mut layer = camera_window::CameraLayer {
+        display: (
+            bounds.position().x() as f32,
+            bounds.position().y() as f32,
+            bounds.size().width() as f32,
+            bounds.size().height() as f32,
+        ),
+        origin,
+    };
+    layer.origin = layer.clamped(origin, dims);
+    let (top, left) = layer.margins();
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: point(px(layer.origin.0), px(layer.origin.1)),
+                size: size(px(dims.0), px(dims.1)),
+            })),
+            display_id: Some(output.id()),
+            titlebar: None,
+            app_id: Some(crate::app_windows::app_id().into()),
+            kind: WindowKind::LayerShell(LayerShellOptions {
+                namespace: "cap-camera".into(),
+                layer: Layer::Overlay,
+                anchor: Anchor::TOP | Anchor::LEFT,
+                margin: Some((px(top as f32), px(0.), px(0.), px(left as f32))),
+                keyboard_interactivity: KeyboardInteractivity::None,
+                ..Default::default()
+            }),
+            focus: false,
+            show: !inline,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        },
+        move |window, cx| {
+            cx.new(|cx| {
+                let mut view = CameraWindow::new(window, cx);
+                view.set_layer(layer);
+                view
+            })
+        },
+    )
+    .inspect(|_| tracing::info!(?layer, "camera preview opens as a layer surface"))
+    .inspect_err(|error| {
+        tracing::info!("camera preview opens as a normal window here (no layer shell): {error:#}")
+    })
+    .ok()
 }
 
 pub fn close_camera_window(cx: &mut App) {
@@ -5668,6 +5744,10 @@ enum CameraNativeFrame {
     Windows(platform::NativeWindow),
     #[cfg(target_os = "linux")]
     X11 { window_id: u32, scale: f64 },
+    /// Wayland layer bubble: moved by its own margins, inside a camera
+    /// update (see `queue_camera_placement`), and already above windows.
+    #[cfg(target_os = "linux")]
+    WaylandLayer,
 }
 
 #[cfg(target_os = "macos")]
@@ -5725,11 +5805,35 @@ fn camera_native_frame(window: &gpui::Window) -> Option<(CameraNativeFrame, Area
     ))
 }
 
+#[cfg(target_os = "linux")]
+fn camera_layer_frame(
+    layer: camera_window::CameraLayer,
+    window: &gpui::Window,
+) -> (CameraNativeFrame, AreaRect) {
+    let size = window.bounds().size;
+    (
+        CameraNativeFrame::WaylandLayer,
+        AreaRect {
+            x: layer.origin.0,
+            y: layer.origin.1,
+            width: f32::from(size.width),
+            height: f32::from(size.height),
+        },
+    )
+}
+
 fn camera_frame(cx: &mut App) -> Option<CameraFrame> {
     let handle = cx.global::<AppWindows>().camera?;
     handle
         .update(cx, |view, window, _| {
-            let (native, bounds) = camera_native_frame(window)?;
+            #[cfg(target_os = "linux")]
+            let frame = match view.layer() {
+                Some(layer) => Some(camera_layer_frame(layer, window)),
+                None => camera_native_frame(window),
+            };
+            #[cfg(not(target_os = "linux"))]
+            let frame = camera_native_frame(window);
+            let (native, bounds) = frame?;
             Some(CameraFrame {
                 native,
                 visible: platform::window_is_visible(window),
@@ -5875,6 +5979,8 @@ impl CameraFrame {
                     connection.flush()?;
                 }
             }
+            #[cfg(target_os = "linux")]
+            CameraNativeFrame::WaylandLayer => {}
         }
         Ok(())
     }
@@ -5933,6 +6039,8 @@ impl CameraFrame {
                 connection.configure_window(window_id, &changes)?.check()?;
                 connection.flush()?;
             }
+            #[cfg(target_os = "linux")]
+            CameraNativeFrame::WaylandLayer => {}
         }
         Ok(())
     }
@@ -5964,6 +6072,24 @@ fn queue_camera_placement(placement: CameraPlacement, cx: &mut App) {
                     view.invalidate_pending_resize();
                     if let CameraSizeOverride::Set(picker_size) = placement.size_override {
                         view.set_picker_size(picker_size, window, cx);
+                    }
+                    #[cfg(target_os = "linux")]
+                    if let Some(layer) = view.layer() {
+                        let bounds = placement.bounds;
+                        let centre = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+                        // A layer surface lives on one output.
+                        if layer.contains(centre) {
+                            view.move_layer(
+                                (bounds.x, bounds.y),
+                                (bounds.width, bounds.height),
+                                window,
+                                cx,
+                            );
+                        } else {
+                            tracing::info!(
+                                "the camera preview stays on its own display: the target is on another"
+                            );
+                        }
                     }
                 })
                 .ok()?;

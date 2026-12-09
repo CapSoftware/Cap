@@ -1793,10 +1793,65 @@ struct BlurBridge {
     _pump: gpui::Task<()>,
 }
 
+/// Wayland with layer shell (KDE, wlroots): the bubble is a layer surface
+/// held on one output by its margins, so Cap knows where it is and moves it
+/// itself. A normal Wayland window (GNOME) can be neither placed nor read.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CameraLayer {
+    /// The output's bounds (x, y, width, height) in global logical points.
+    pub(crate) display: (f32, f32, f32, f32),
+    /// The bubble's top-left in global logical points.
+    pub(crate) origin: (f32, f32),
+}
+
+#[cfg(target_os = "linux")]
+impl CameraLayer {
+    /// `origin` for a bubble of `size`, kept on the output.
+    pub(crate) fn clamped(&self, origin: (f32, f32), size: (f32, f32)) -> (f32, f32) {
+        let (dx, dy, dw, dh) = self.display;
+        (
+            origin.0.clamp(dx, dx + (dw - size.0).max(0.)).round(),
+            origin.1.clamp(dy, dy + (dh - size.1).max(0.)).round(),
+        )
+    }
+
+    /// Whether `point` (global logical points) is on the bubble's output.
+    pub(crate) fn contains(&self, point: (f32, f32)) -> bool {
+        let (dx, dy, dw, dh) = self.display;
+        point.0 >= dx && point.1 >= dy && point.0 < dx + dw && point.1 < dy + dh
+    }
+
+    /// The (top, left) margins that hold the bubble at `origin`.
+    pub(crate) fn margins(&self) -> (i32, i32) {
+        (
+            (self.origin.1 - self.display.1).round() as i32,
+            (self.origin.0 - self.display.0).round() as i32,
+        )
+    }
+
+    /// The window rect in the space Linux capture targets use: the output's
+    /// position, then physical pixels from there.
+    fn physical_rect(&self, size: (f32, f32), scale: f32) -> LinuxCameraPhysicalRect {
+        let (dx, dy, _, _) = self.display;
+        LinuxCameraPhysicalRect {
+            x: (dx + (self.origin.0 - dx) * scale).round() as i32,
+            y: (dy + (self.origin.1 - dy) * scale).round() as i32,
+            width: (size.0 * scale).round().max(1.) as u32,
+            height: (size.1 * scale).round().max(1.) as u32,
+        }
+    }
+}
+
 pub struct CameraWindow {
     theme: Theme,
     state: CameraWindowState,
     inline: bool,
+    #[cfg(target_os = "linux")]
+    layer: std::cell::Cell<Option<CameraLayer>>,
+    /// A layer bubble being dragged: the pointer's offset from its origin.
+    #[cfg(target_os = "linux")]
+    layer_grab: Option<(f32, f32)>,
     picker_size: Option<(f32, f32)>,
     size_generation: Arc<AtomicU64>,
     chrome_visible: bool,
@@ -1876,7 +1931,10 @@ impl CameraWindow {
             };
             #[cfg(target_os = "linux")]
             let bounds = {
-                let snapshot = self.recording_snapshot(window).ok()?;
+                let snapshot = match self.layer.get() {
+                    Some(layer) => self.layer_recording_snapshot(window, layer).ok()?,
+                    None => self.recording_snapshot(window).ok()?,
+                };
                 let rect = snapshot.content_rect;
                 [
                     f64::from(rect.x),
@@ -1895,15 +1953,10 @@ impl CameraWindow {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn recording_snapshot(
-        &self,
-        window: &Window,
-    ) -> anyhow::Result<LinuxCameraRecordingSnapshot> {
+    fn recording_aspect(&self) -> anyhow::Result<BubbleAspect> {
         use anyhow::Context as _;
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use x11rb::protocol::xproto::ConnectionExt as _;
 
-        let aspect = match self.picture_aspect {
+        Ok(match self.picture_aspect {
             Some(aspect) => BubbleAspect::Picture(aspect),
             None => {
                 let (width, height) = self
@@ -1914,7 +1967,39 @@ impl CameraWindow {
                 }
                 BubbleAspect::Camera(Some(width as f32 / height as f32))
             }
-        };
+        })
+    }
+
+    /// A layer bubble's place comes from its own margins: Wayland has no
+    /// window position to read.
+    #[cfg(target_os = "linux")]
+    fn layer_recording_snapshot(
+        &self,
+        window: &Window,
+        layer: CameraLayer,
+    ) -> anyhow::Result<LinuxCameraRecordingSnapshot> {
+        let viewport = window.viewport_size();
+        let viewport = (f32::from(viewport.width), f32::from(viewport.height));
+        let scale = window.scale_factor();
+        linux_bubble_recording_snapshot(
+            self.state,
+            self.recording_aspect()?,
+            layer.physical_rect(viewport, scale),
+            viewport,
+            scale,
+            self.picker_size,
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn recording_snapshot(
+        &self,
+        window: &Window,
+    ) -> anyhow::Result<LinuxCameraRecordingSnapshot> {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use x11rb::protocol::xproto::ConnectionExt as _;
+
+        let aspect = self.recording_aspect()?;
         let window_id = match HasWindowHandle::window_handle(window)?.as_raw() {
             RawWindowHandle::Xlib(handle) => u32::try_from(handle.window)?,
             RawWindowHandle::Xcb(handle) => handle.window.get(),
@@ -2086,6 +2171,10 @@ impl CameraWindow {
             theme,
             state,
             inline: false,
+            #[cfg(target_os = "linux")]
+            layer: std::cell::Cell::new(None),
+            #[cfg(target_os = "linux")]
+            layer_grab: None,
             picker_size: None,
             size_generation: Arc::new(AtomicU64::new(0)),
             chrome_visible: false,
@@ -2131,6 +2220,10 @@ impl CameraWindow {
         self.inline = inline;
         self.invalidate_pending_resize();
         self.resizing = None;
+        #[cfg(target_os = "linux")]
+        {
+            self.layer_grab = None;
+        }
         self.chrome_visible = false;
         self.hovered_handle = None;
         self.hints.dismiss();
@@ -2150,6 +2243,129 @@ impl CameraWindow {
 
     pub fn picker_size(&self) -> Option<(f32, f32)> {
         self.picker_size
+    }
+
+    /// Where a layer bubble is; `None` for any other bubble.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn layer(&self) -> Option<CameraLayer> {
+        self.layer.get()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set_layer(&mut self, layer: CameraLayer) {
+        self.layer.set(Some(layer));
+    }
+
+    /// Moves a layer bubble to `origin` (global logical points) at `dims`,
+    /// kept on its output. Does nothing for any other bubble.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn move_layer(
+        &mut self,
+        origin: (f32, f32),
+        dims: (f32, f32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.place_layer(origin, dims, window) {
+            return false;
+        }
+        let current = window.bounds().size;
+        if (f32::from(current.width) - dims.0).abs() >= 0.5
+            || (f32::from(current.height) - dims.1).abs() >= 0.5
+        {
+            window.resize(size(px(dims.0), px(dims.1)));
+        }
+        self.queue_position_save(window, cx);
+        true
+    }
+
+    #[cfg(target_os = "linux")]
+    fn place_layer(&self, origin: (f32, f32), dims: (f32, f32), window: &Window) -> bool {
+        let Some(mut layer) = self.layer.get() else {
+            return false;
+        };
+        layer.origin = layer.clamped(origin, dims);
+        if self.layer.get() == Some(layer) {
+            return true;
+        }
+        let (top, left) = layer.margins();
+        if !window.set_layer_shell_margin(top, 0, 0, left) {
+            tracing::warn!("the camera preview's layer surface did not take its margins");
+            return false;
+        }
+        self.layer.set(Some(layer));
+        true
+    }
+
+    /// A press on a layer bubble: it follows the pointer from here.
+    #[cfg(target_os = "linux")]
+    fn begin_layer_move(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.layer.get().is_none() || !crate::camera_picture::can_change(cx) {
+            return false;
+        }
+        self.layer_grab = Some((f32::from(position.x), f32::from(position.y)));
+        cx.notify();
+        true
+    }
+
+    /// The pointer moved while a layer bubble is held. Positions are in the
+    /// surface, which moves with the bubble, so the grab point stays put.
+    /// Only Linux has layer bubbles.
+    fn layer_drag_moved(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(not(target_os = "linux"))]
+        let _ = (event, window, cx);
+        #[cfg(target_os = "linux")]
+        self.follow_layer_move(event, window, cx);
+    }
+
+    fn layer_drag_ended(&mut self, cx: &mut Context<Self>) {
+        #[cfg(not(target_os = "linux"))]
+        let _ = cx;
+        #[cfg(target_os = "linux")]
+        self.end_layer_move(cx);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn follow_layer_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(grab), Some(layer)) = (self.layer_grab, self.layer.get()) else {
+            return;
+        };
+        if !event.dragging() || !crate::camera_picture::can_change(cx) {
+            self.end_layer_move(cx);
+            return;
+        }
+        let origin = (
+            layer.origin.0 + f32::from(event.position.x) - grab.0,
+            layer.origin.1 + f32::from(event.position.y) - grab.1,
+        );
+        let dims = window.bounds().size;
+        self.move_layer(
+            origin,
+            (f32::from(dims.width), f32::from(dims.height)),
+            window,
+            cx,
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn end_layer_move(&mut self, cx: &mut Context<Self>) {
+        if self.layer_grab.take().is_some() {
+            cx.notify();
+        }
     }
 
     pub fn invalidate_pending_resize(&self) {
@@ -2617,6 +2833,14 @@ impl CameraWindow {
         let generation = self.size_generation.fetch_add(1, Ordering::AcqRel) + 1;
         let generations = self.size_generation.clone();
 
+        // A layer bubble grows from its top-left and stays on its output.
+        #[cfg(target_os = "linux")]
+        if let Some(layer) = self.layer.get() {
+            self.place_layer(layer.origin, (width, height), window);
+            window.resize(size(px(width), px(height)));
+            return;
+        }
+
         let bounds = window.bounds();
         let (x, y) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
         let (mut new_x, mut new_y) = (x, y);
@@ -2704,6 +2928,11 @@ impl CameraWindow {
     /// pixel.
     fn queue_position_save(&mut self, window: &Window, cx: &mut Context<Self>) {
         let origin = window.bounds().origin;
+        // A Wayland window does not know where it is; a layer bubble does.
+        #[cfg(target_os = "linux")]
+        let origin = self.layer.get().map_or(origin, |layer| {
+            gpui::point(px(layer.origin.0), px(layer.origin.1))
+        });
         let (x, y) = (f32::from(origin.x), f32::from(origin.y));
         let capture_scale = f64::from(crate::target_overlay::capture_scale_factor(window));
         if self
@@ -3302,6 +3531,10 @@ impl Render for CameraWindow {
         #[cfg(not(target_os = "windows"))]
         let _ = window;
         let resizing = self.resizing.is_some();
+        #[cfg(target_os = "linux")]
+        let layer_moving = self.layer_grab.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let layer_moving = false;
 
         div()
             .id("camera-root")
@@ -3328,12 +3561,46 @@ impl Render for CameraWindow {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, window, _| {
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
                     if this.resizing.is_none() && !this.inline {
+                        // A layer surface cannot be moved by the desktop.
+                        #[cfg(target_os = "linux")]
+                        if this.begin_layer_move(event.position, cx) {
+                            return;
+                        }
+                        #[cfg(not(target_os = "linux"))]
+                        let _ = (event, cx);
                         window.start_window_move();
                     }
                 }),
             )
+            .when(layer_moving, |this| {
+                let move_camera = cx.entity().downgrade();
+                let up_camera = cx.entity().downgrade();
+                this.child(gpui::canvas(
+                    |_bounds, _window, _cx| (),
+                    move |_bounds, (), window, _cx| {
+                        let camera = move_camera.clone();
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                            if phase != gpui::DispatchPhase::Bubble {
+                                return;
+                            }
+                            camera
+                                .update(cx, |this, cx| this.layer_drag_moved(event, window, cx))
+                                .ok();
+                        });
+                        let camera = up_camera.clone();
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
+                            if phase != gpui::DispatchPhase::Bubble
+                                || event.button != MouseButton::Left
+                            {
+                                return;
+                            }
+                            camera.update(cx, |this, cx| this.layer_drag_ended(cx)).ok();
+                        });
+                    },
+                ))
+            })
             .when(resizing, |this| {
                 let move_camera = cx.entity().downgrade();
                 let up_camera = cx.entity().downgrade();
@@ -3645,6 +3912,84 @@ fn persist_camera_position(x: f64, y: f64, capture_scale: f64) {
             "cameraWindowPositionsByMonitorName",
             Value::Object(map),
         );
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod layer_bubble_tests {
+    use super::*;
+    use cap_project::Camera;
+    use cap_recording::camera_placement::RecordingCameraPlacement;
+
+    fn layer(display: (f32, f32, f32, f32), origin: (f32, f32)) -> CameraLayer {
+        CameraLayer { display, origin }
+    }
+
+    #[test]
+    fn a_layer_bubble_stays_on_its_output() {
+        let bubble = layer((1920., 0., 1280., 800.), (0., 0.));
+        assert_eq!(bubble.clamped((1900., -50.), (230., 286.)), (1920., 0.));
+        assert_eq!(bubble.clamped((3500., 900.), (230., 286.)), (2970., 514.));
+        assert_eq!(bubble.clamped((2400.4, 300.6), (230., 286.)), (2400., 301.));
+        assert!(bubble.contains((1920., 0.)));
+        assert!(!bubble.contains((1919.5, 10.)));
+        assert!(!bubble.contains((3200., 10.)));
+    }
+
+    #[test]
+    fn margins_measure_from_the_output_corner() {
+        let bubble = layer((1920., 0., 1280., 800.), (2020., 40.));
+        assert_eq!(bubble.margins(), (40, 100));
+    }
+
+    /// Studio's camera corner comes from where a layer bubble sits: the
+    /// place Wayland never reports for a normal window.
+    #[test]
+    fn studio_puts_the_camera_where_a_layer_bubble_sits() {
+        let state = CameraWindowState::default();
+        let size = window_size(&state, Some(16. / 9.));
+        let output = [0., 0., 1920., 1080.];
+        for (scale, origin, x, y) in [
+            (1.0, (120., 120.), "left", "top"),
+            (2.0, (120., 120.), "left", "top"),
+            (1.0, (1560., 700.), "right", "bottom"),
+            (1.5, (845., 120.), "center", "top"),
+        ] {
+            let bubble = layer((0., 0., 1920., 1080.), origin);
+            let snapshot = linux_bubble_recording_snapshot(
+                state,
+                BubbleAspect::Camera(Some(16. / 9.)),
+                bubble.physical_rect(size, scale),
+                size,
+                scale,
+                None,
+            )
+            .unwrap();
+            let rect = snapshot.content_rect;
+            let reference = [
+                output[0],
+                output[1],
+                output[2] * f64::from(scale),
+                output[3] * f64::from(scale),
+            ];
+            let mut camera = Camera::default();
+            RecordingCameraPlacement::from_bounds(
+                [
+                    f64::from(rect.x),
+                    f64::from(rect.y),
+                    f64::from(rect.width),
+                    f64::from(rect.height),
+                ],
+                reference,
+            )
+            .unwrap()
+            .apply(&mut camera);
+            assert_eq!(
+                serde_json::to_value(&camera.position).unwrap(),
+                serde_json::json!({ "x": x, "y": y }),
+                "{scale} {origin:?}"
+            );
+        }
     }
 }
 
