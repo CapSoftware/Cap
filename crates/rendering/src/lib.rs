@@ -1309,6 +1309,40 @@ fn export_segments_may_need_layer_filters(
     )
 }
 
+pub enum FrameSelection {
+    Export(Option<FrameWindows>),
+    Exact(FrameWindows),
+}
+
+impl From<Option<FrameWindows>> for FrameSelection {
+    fn from(windows: Option<FrameWindows>) -> Self {
+        Self::Export(windows)
+    }
+}
+
+impl FrameSelection {
+    fn windows(&self, total_frames: u32) -> FrameWindows {
+        match self {
+            Self::Export(None) => FrameWindows::all(total_frames),
+            Self::Export(Some(windows)) | Self::Exact(windows) => {
+                windows.clone().clamped_to(total_frames)
+            }
+        }
+    }
+
+    fn check_decode(
+        &self,
+        frame_number: u32,
+        decoded: bool,
+        transition_ready: bool,
+    ) -> Result<(), RenderingError> {
+        if matches!(self, Self::Exact(_)) && !(decoded && transition_ready) {
+            return Err(RenderingError::FrameUndecodable { frame_number });
+        }
+        Ok(())
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn render_video_to_channel(
     constants: &RenderVideoConstants,
@@ -1320,7 +1354,7 @@ pub async fn render_video_to_channel(
     fps: u32,
     resolution_base: XY<u32>,
     recordings: &ProjectRecordingsMeta,
-    frame_windows: Option<FrameWindows>,
+    selection: impl Into<FrameSelection>,
     owned_frames: bool,
 ) -> Result<(), RenderingError> {
     ffmpeg::init().unwrap();
@@ -1332,9 +1366,8 @@ pub async fn render_video_to_channel(
     let duration = get_duration(recordings, recording_meta, meta, project);
 
     let total_frames = (fps as f64 * duration).ceil() as u32;
-    let frame_windows = frame_windows
-        .unwrap_or_else(|| FrameWindows::all(total_frames))
-        .clamped_to(total_frames);
+    let selection = selection.into();
+    let frame_windows = selection.windows(total_frames);
 
     let cursor_smoothing =
         (!project.cursor.raw).then_some(spring_mass_damper::SpringMassDamperSimulationConfig {
@@ -1530,6 +1563,11 @@ pub async fn render_video_to_channel(
             (incoming_decode.await, None)
         };
         let segment_frames = segment_frames?;
+        selection.check_decode(
+            current_frame_number,
+            segment_frames.is_some(),
+            transition_mapping.is_none() || outgoing_frames.is_some(),
+        )?;
 
         if let Some(segment_frames) = segment_frames {
             consecutive_failures = 0;
@@ -1665,6 +1703,11 @@ pub async fn render_video_to_channel(
                     last_successful_frame = Some(frame.clone());
                     sender.send((frame, current_frame_number)).await?;
                 }
+                Ok(Some(frame)) if matches!(selection, FrameSelection::Exact(_)) => {
+                    return Err(RenderingError::ExportFrameLost {
+                        frame_number: frame.frame_number,
+                    });
+                }
                 Ok(Some(frame)) => {
                     in_flight.rendered(current_frame_number, Some(frame.frame_number))?;
                     tracing::warn!(
@@ -1677,6 +1720,7 @@ pub async fn render_video_to_channel(
                     }
                 }
                 Ok(None) => in_flight.rendered(current_frame_number, None)?,
+                Err(e) if matches!(selection, FrameSelection::Exact(_)) => return Err(e),
                 Err(e @ RenderingError::ReadbackAllocationFailed { .. }) => return Err(e),
                 Err(e) => {
                     tracing::error!(
@@ -8152,11 +8196,17 @@ mod export_order_tests {
     /// Answers every request with that source frame. Requests for
     /// `slow_frame` are answered only after `delay`, like a decoder on a
     /// starved machine.
-    fn scripted_decoder(slow_frame: Option<(u32, Duration)>) -> AsyncVideoDecoderHandle {
+    fn scripted_decoder(
+        slow_frame: Option<(u32, Duration)>,
+        missing: Option<u32>,
+    ) -> AsyncVideoDecoderHandle {
         let (sender, receiver) = std::sync::mpsc::channel::<decoder::VideoDecoderMessage>();
         std::thread::spawn(move || {
             while let Ok(decoder::VideoDecoderMessage::GetFrame(time, _, reply)) = receiver.recv() {
                 let frame = (time * FPS as f32).round() as u32;
+                if missing == Some(frame) {
+                    continue;
+                }
                 if let Some((slow, delay)) = slow_frame
                     && slow == frame
                 {
@@ -8178,6 +8228,7 @@ mod export_order_tests {
         constants: &RenderVideoConstants,
         screen: AsyncVideoDecoderHandle,
         rgba: bool,
+        selection: FrameSelection,
     ) -> (Result<(), RenderingError>, Vec<u32>) {
         let project = ProjectConfiguration {
             timeline: Some(
@@ -8224,7 +8275,7 @@ mod export_order_tests {
                 FPS,
                 XY::new(SIZE, SIZE),
                 &recordings,
-                None,
+                selection,
                 false,
             );
             let collect = async {
@@ -8302,7 +8353,15 @@ mod export_order_tests {
                             constants.is_software_adapter = true;
                             frame_pipeline::readback_allocation_failure::inject(frame_number);
                         }
-                        Some(export(&constants, scripted_decoder(slow_decode), rgba).await)
+                        Some(
+                            export(
+                                &constants,
+                                scripted_decoder(slow_decode, None),
+                                rgba,
+                                FrameSelection::Export(None),
+                            )
+                            .await,
+                        )
                     })
             })
             .expect("export thread")
@@ -8313,6 +8372,72 @@ mod export_order_tests {
             started.elapsed()
         );
         result
+    }
+
+    #[test]
+    fn exact_frames_cannot_hold_a_previous_sample_or_drop_a_transition() {
+        let windows = FrameWindows::new(vec![0..1, 600..601]);
+        let export = FrameSelection::Export(Some(windows.clone()));
+        let preview = FrameSelection::Exact(windows);
+        assert_eq!(preview.windows(601), export.windows(601));
+        preview.check_decode(0, true, true).unwrap();
+        for (incoming, outgoing) in [(false, true), (true, false), (false, false)] {
+            export.check_decode(600, incoming, outgoing).unwrap();
+            assert!(matches!(
+                preview.check_decode(600, incoming, outgoing),
+                Err(RenderingError::FrameUndecodable { frame_number: 600 })
+            ));
+        }
+    }
+
+    #[test]
+    fn exact_frames_reject_a_missing_later_sample_in_the_render_loop() {
+        let _guard = EXPORTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        let Some(constants) = constants(false).await else {
+                            eprintln!("No graphics adapter available for the sparse frame test");
+                            return;
+                        };
+                        let windows = FrameWindows::new(vec![0..3, 10..11]);
+                        let (result, order) = export(
+                            &constants,
+                            scripted_decoder(None, Some(10)),
+                            true,
+                            FrameSelection::Export(Some(windows.clone())),
+                        )
+                        .await;
+                        result.unwrap();
+                        assert_eq!(order, [0, 1, 2, 10]);
+                        let (result, order) = export(
+                            &constants,
+                            scripted_decoder(None, Some(10)),
+                            true,
+                            FrameSelection::Exact(windows),
+                        )
+                        .await;
+                        assert!(
+                            matches!(
+                                result,
+                                Err(RenderingError::FrameUndecodable { frame_number: 10 })
+                            ),
+                            "{result:?}"
+                        );
+                        assert!(!order.contains(&10));
+                        assert_eq!(order.first(), Some(&0));
+                    });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

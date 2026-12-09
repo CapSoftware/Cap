@@ -87,7 +87,7 @@ impl ExporterBase {
             fps,
             resolution_base,
             &self.recordings,
-            Some(windows),
+            cap_rendering::FrameSelection::Exact(windows),
             true,
         ));
         let collect = async move {
