@@ -21,53 +21,49 @@ pub fn is_latest(copy: u64) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn private_clipboard_file(
+#[derive(Default)]
+struct ClipboardFiles {
+    paths: std::sync::Mutex<Vec<(u64, PathBuf)>>,
+}
+
+#[cfg(target_os = "linux")]
+impl ClipboardFiles {
+    fn write(&self, copy: u64, name: &str, bytes: &[u8]) -> Result<Option<PathBuf>, String> {
+        use std::io::Write as _;
+
+        let (path, mut file) =
+            crate::linux_private_temp::create_file(name).map_err(|error| error.to_string())?;
+        if let Err(error) = file.write_all(bytes) {
+            crate::linux_private_temp::remove(&path);
+            return Err(error.to_string());
+        }
+
+        let mut paths = self.paths.lock().unwrap_or_else(|error| error.into_inner());
+        if paths.last().is_some_and(|(newest, _)| *newest >= copy) {
+            crate::linux_private_temp::remove(&path);
+            return Ok(None);
+        }
+        paths.retain(|(id, path)| {
+            if copy.saturating_sub(*id) < KEEP_COPIES {
+                return true;
+            }
+            crate::linux_private_temp::remove(path);
+            false
+        });
+        paths.push((copy, path.clone()));
+        Ok(Some(path))
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn write_clipboard_file(
     copy: u64,
     name: &str,
-    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
-) -> Result<PathBuf, String> {
-    use std::sync::Mutex;
-
-    static FILES: Mutex<Vec<(u64, PathBuf)>> = Mutex::new(Vec::new());
-
-    let (path, mut file) =
-        crate::linux_private_temp::create_file(name).map_err(|error| error.to_string())?;
-    if let Err(error) = write(&mut file) {
-        crate::linux_private_temp::remove(&path);
-        return Err(error.to_string());
-    }
-
-    let mut files = FILES.lock().unwrap_or_else(|error| error.into_inner());
-    files.retain(|(id, path)| {
-        if copy.saturating_sub(*id) < KEEP_COPIES {
-            return true;
-        }
-        crate::linux_private_temp::remove(path);
-        false
-    });
-    files.push((copy, path.clone()));
-    Ok(path)
-}
-
-#[cfg(target_os = "linux")]
-pub fn write_clipboard_file(copy: u64, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-    use std::io::Write as _;
-
-    private_clipboard_file(copy, name, |file| file.write_all(bytes))
-}
-
-#[cfg(target_os = "linux")]
-pub fn clone_clipboard_file(copy: u64, name: &str, source: &Path) -> Result<PathBuf, String> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-
-    private_clipboard_file(copy, name, |file| {
-        let mut source = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(source)?;
-        std::io::copy(&mut source, file)?;
-        Ok(())
-    })
+    bytes: &[u8],
+) -> Result<Option<PathBuf>, String> {
+    static FILES: std::sync::LazyLock<ClipboardFiles> =
+        std::sync::LazyLock::new(ClipboardFiles::default);
+    FILES.write(copy, name, bytes)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -368,6 +364,50 @@ mod windows {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_copies_keep_their_names_in_separate_private_folders() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let files = ClipboardFiles::default();
+        let root = crate::linux_private_temp::root().unwrap();
+        let first = files.write(1, "same.png", b"one").unwrap().unwrap();
+        let second = files.write(2, "same.png", b"two").unwrap().unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(&first).unwrap(), b"one");
+        assert_eq!(std::fs::read(&second).unwrap(), b"two");
+        for path in [first, second] {
+            let folder = path.parent().unwrap();
+            assert_eq!(folder.parent(), Some(root.as_path()));
+            assert_eq!(
+                folder.metadata().unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            assert_eq!(path.file_name().unwrap(), "same.png");
+            crate::linux_private_temp::remove(&path);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_clipboard_files_expire_in_click_order() {
+        let files = ClipboardFiles::default();
+        let save = |copy| files.write(copy, "same.png", b"image").unwrap();
+        let first = save(1).unwrap();
+        let second = save(2).unwrap();
+        let fourth = save(4).unwrap();
+        assert!(first.exists());
+        let fifth = save(5).unwrap();
+        assert!(!first.exists());
+        assert!(save(1).is_none());
+        assert!(save(3).is_none());
+        for path in [second, fourth, fifth] {
+            assert_eq!(std::fs::read(&path).unwrap(), b"image");
+            crate::linux_private_temp::remove(&path);
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn each_copy_gets_its_own_file_and_old_ones_are_cleared() {
         let base = 1_000_000;
@@ -376,31 +416,6 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(std::fs::read(&first).unwrap(), b"one");
         assert_eq!(std::fs::read(&second).unwrap(), b"two");
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-
-            let root = crate::linux_private_temp::root().unwrap();
-            let cloned = clone_clipboard_file(base + 2, "same.png", &first).unwrap();
-            assert_eq!(std::fs::read(&cloned).unwrap(), b"one");
-            for path in [&first, &second, &cloned] {
-                let folder = path.parent().unwrap();
-                assert_eq!(folder.parent(), Some(root.as_path()));
-                assert_eq!(
-                    folder.metadata().unwrap().permissions().mode() & 0o777,
-                    0o700
-                );
-                assert_eq!(path.file_name().unwrap(), "same.png");
-            }
-            let fourth = write_clipboard_file(base + 3, "same.png", b"four").unwrap();
-            assert_eq!(std::fs::read(&first).unwrap(), b"one");
-            let fifth = write_clipboard_file(base + 4, "same.png", b"five").unwrap();
-            assert!(!first.exists());
-            assert_eq!(std::fs::read(&second).unwrap(), b"two");
-            for path in [cloned, fourth, fifth] {
-                crate::linux_private_temp::remove(&path);
-            }
-        }
         let later = write_clipboard_file(base + KEEP_COPIES + 1, "same.png", b"three").unwrap();
         assert!(!first.exists());
         assert!(!second.exists());
