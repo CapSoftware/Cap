@@ -1,0 +1,222 @@
+name: "probe-lic1-windows"
+
+# Scratch probe for LIC-1: the release job's Windows build and verify steps,
+# without secrets, signing, cache saves, uploads or publishing.
+
+on:
+  push:
+    branches: [probe/lic1-windows2]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 170
+    env:
+      CAP_BUNDLE: apps/desktop-gpui/target/x86_64-pc-windows-msvc/release/bundle
+      CN_CHANNEL_FLAG: ""
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Test GPUI patch checkout
+        if: ${{ hashFiles('scripts/prepare-gpui-dependency.test.mjs') != '' }}
+        run: node --test scripts/prepare-gpui-dependency.test.mjs
+
+      - name: Test desktop packaging scripts
+        run: node --test scripts/build-macos-packages.test.mjs scripts/bundle-gpui.test.mjs scripts/finalize-macos-packages.test.mjs
+
+      - name: Test Linux bundle config
+        run: node --test scripts/linux-bundle-config.test.mjs
+
+      - name: Rust setup
+        uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Verify Rust toolchain
+        shell: bash
+        run: |
+          rustc -Vv
+          cargo -V
+          rustup show active-toolchain
+
+      # Release builds get their own cache flavour (release-profile rlibs for
+      # both the root workspace and the standalone GPUI workspace). Save it
+      # even when the job fails later, because the Windows job most often dies
+      # at SignPath approval, long after the compile it would have cached.
+      # The Linux key names its build image: objects built against a newer
+      # glibc must never be restored into the older image's build.
+
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-rust-release
+          save-cache: false
+          cache-on-failure: true
+          workspaces: |
+            . -> target
+            apps/desktop-gpui -> target
+
+      # Nightly and promoted builds carry a version that differs from the
+      # committed Cargo.toml; Tauri reads the app version from package.version,
+      # and the GPUI build syncs its own manifest from this one.
+      # Runs after the cache step so the stamped version never lands in the
+      # cache key's Cargo.toml hash (a fresh nightly version each night would
+      # otherwise write a fresh multi-GB cache entry per target per night).
+
+      - name: Stamp build version
+        shell: bash
+        run: |
+          BUILD_VERSION="$(node -e 'const t=require("fs").readFileSync("apps/desktop-gpui/Cargo.toml","utf8");const m=/^version = "(.*)"$/m.exec(t);if(!m)process.exit(1);console.log(m[1])')"
+          test -n "$BUILD_VERSION"
+          echo "CAP_PROBE_VERSION=$BUILD_VERSION" >> "$GITHUB_ENV"
+          node scripts/sync-desktop-versions.mjs
+
+      - uses: ./.github/actions/setup-js
+
+      - name: Create .env file in root
+        shell: bash
+        run: |
+          {
+            echo "appVersion=$CAP_PROBE_VERSION"
+            echo "VITE_ENVIRONMENT=production"
+            echo "NEXT_PUBLIC_WEB_URL=https://cap.so"
+            echo 'NEXTAUTH_URL=https://cap.so'
+            echo 'VITE_OPENPANEL_CLIENT_ID=probe-placeholder'
+            echo 'VITE_OPENPANEL_API_URL=https://cap.so'
+            echo 'VITE_SERVER_URL=https://cap.so'
+            echo 'RUST_TARGET_TRIPLE=x86_64-pc-windows-msvc'
+          } >> .env
+
+      - name: Run cap-setup
+        shell: bash
+        run: bun run cap-setup
+        env:
+          RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+          APPLE_SIGNING_IDENTITY: ""
+          APPLE_KEYCHAIN: ""
+
+      - name: Build desktop binaries
+        shell: bash
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: ./scripts/build-desktop-binaries.sh x86_64-pc-windows-msvc
+
+      # The final link used to peak well above the 16GB stock Linux runner and
+      # get OOM-killed ("runner received a shutdown signal") under fat LTO +
+      # full debuginfo. The release profile is thin LTO + line tables now, but
+      # the headroom is cheap, so keep it. The runner already ships an active
+      # /swapfile (resizing it fails with "Text file busy"), so add a large
+      # swapfile on the roomy /mnt disk on top of the existing swap.
+      # macOS runs on xlarge runners and is unaffected.
+
+      - name: Increase pagefile size (Windows)
+        if: ${{ runner.os == 'Windows' }}
+        uses: al-cheb/configure-pagefile-action@a3b6ebd6b634da88790d9c58d4b37a7f4a7b8708 # v1.4
+        with:
+          minimum-size: 16GB
+          maximum-size: 24GB
+          disk-root: "D:"
+
+      # The AppImage's fallback libva (for hosts without one) is Ubuntu's 2.23
+      # rebuilt on Ubuntu 22.04, so it needs no newer glibc than Cap. It builds
+      # in a container so its build dependencies never reach Cap's build.
+
+      # Throwaway updater key generated here; never a repository secret.
+      - name: Build Cap
+        shell: bash
+        run: |
+          set -euo pipefail
+          keydir="$RUNNER_TEMP/probe-key"
+          mkdir -p "$keydir"
+          bunx tauri signer generate --ci -p probe -w "$keydir/probe.key" -f
+          TAURI_SIGNING_PRIVATE_KEY="$(cat "$keydir/probe.key")"
+          export TAURI_SIGNING_PRIVATE_KEY
+          export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=probe
+          {
+            echo "PROBE_TAURI_KEY<<PROBE_KEY_EOF"
+            printf '%s\n' "$TAURI_SIGNING_PRIVATE_KEY"
+            echo "PROBE_KEY_EOF"
+          } >> "$GITHUB_ENV"
+          node scripts/bundle-gpui.mjs "$TARGET" --no-bundle
+        env:
+          TARGET: x86_64-pc-windows-msvc
+          CI: false
+          RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+
+      - name: Bundle Windows installer
+        if: ${{ runner.os == 'Windows' }}
+        shell: bash
+        run: node scripts/bundle-gpui.mjs "$TARGET" --skip-build --bundles nsis
+        env:
+          TARGET: x86_64-pc-windows-msvc
+          TAURI_SIGNING_PRIVATE_KEY: ${{ env.PROBE_TAURI_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: probe
+
+      - name: Probe inventory
+        continue-on-error: true
+        shell: bash
+        run: |
+          set +e
+          T=x86_64-pc-windows-msvc
+          echo "== target/ffmpeg"; ls -la target/ffmpeg target/ffmpeg/bin
+          echo "== Gyan README"; cat target/ffmpeg/README.txt
+          echo "== FFmpeg buildconf"; ./target/ffmpeg/bin/ffmpeg.exe -hide_banner -version
+          echo "== VC runtime"; ls -la target/native-deps/vcruntime; powershell -NoProfile -Command "Get-ChildItem target/native-deps/vcruntime/*.dll | ForEach-Object { \$_.Name + ' ' + \$_.VersionInfo.FileVersion }"
+          echo "== dxc"; ls -la target/native-deps/dxc
+          echo "== freetype-sys / whisper-rs-sys build outputs"
+          for d in apps/desktop-gpui/target/$T/release/build/freetype-sys-*/ apps/desktop-gpui/target/$T/release/build/whisper-rs-sys-*/; do
+            echo "-- $d"; ls "$d/out" 2>/dev/null | head; grep -E 'rustc-link-(lib|search)' "$d/output" 2>/dev/null | head
+          done
+          INSTALLER="$(ls "$CAP_BUNDLE"/nsis/*.exe | head -n1)"
+          echo "== installer paths"; 7z l -slt "$INSTALLER" | grep '^Path = '
+          exit 0
+
+      - name: Verify Windows installer contents
+        if: ${{ runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem -Path "$env:CAP_BUNDLE/nsis" -Filter *.exe)
+          if ($installers.Count -ne 1) {
+            throw "Expected one Windows NSIS installer, found $($installers.Count)."
+          }
+          $sevenZip = Get-Command 7z -ErrorAction Stop
+          $requiredFiles = @(
+            "Cap.exe", "cap-muxer.exe", "cap-cli.exe",
+            "avcodec-61.dll", "avdevice-61.dll", "avfilter-10.dll", "avformat-61.dll",
+            "avutil-59.dll", "postproc-58.dll", "swresample-5.dll", "swscale-8.dll",
+            "dxcompiler.dll", "dxil.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll",
+            "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"
+          )
+          $forbiddenFiles = @("cap-gpui.exe", "cap-exporter.exe")
+          $requiredLicenses = @(
+            "licenses\NOTICE.txt", "licenses\onnxruntime\LICENSE.txt", "licenses\whisper.cpp\LICENSE.txt",
+            "licenses\ffmpeg\LICENSE.txt", "licenses\ffmpeg\README.txt",
+            "licenses\dxc\LICENSE-LLVM.txt", "licenses\dxc\LICENSE-MS.txt"
+          )
+          foreach ($installer in $installers) {
+            $contents = & $sevenZip.Source l -slt $installer.FullName
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not inspect Windows installer '$($installer.Name)'."
+            }
+            foreach ($file in $requiredFiles) {
+              if ($contents -notcontains "Path = $file") {
+                throw "Windows installer '$($installer.Name)' is missing bundled '$file'."
+              }
+            }
+            foreach ($file in $forbiddenFiles) {
+              if ($contents -contains "Path = $file") {
+                throw "Windows installer '$($installer.Name)' unexpectedly bundles '$file'."
+              }
+            }
+            $paths = @($contents | Where-Object { $_ -like "Path = *" } | ForEach-Object { $_.Substring(7).Replace("/", "\") })
+            foreach ($file in $requiredLicenses) {
+              if ($paths -notcontains $file) {
+                throw "Windows installer '$($installer.Name)' is missing the licence file '$file'."
+              }
+            }
+          }
