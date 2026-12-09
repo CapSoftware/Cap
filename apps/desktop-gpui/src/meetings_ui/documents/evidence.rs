@@ -1,4 +1,7 @@
-use std::{collections::HashSet, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -37,29 +40,42 @@ pub(super) struct Passage {
     text: String,
     time: Excerpt,
     words: Vec<Word>,
+    playable: Range<u64>,
 }
 
 pub(super) fn passages(transcript: &Transcript, hidden: &HashSet<String>) -> Vec<Passage> {
-    transcript
-        .utterances()
-        .iter()
-        .filter(|u| {
-            u.is_final
-                && !u.text.trim().is_empty()
-                && !hidden.contains(&u.id)
-                && !transcript.is_left_out(u.source, u.speaker.as_deref(), u.speaker_id)
-        })
-        .map(|u| Passage {
+    let mut passages: Vec<Passage> = Vec::new();
+    let mut tracks: HashMap<Source, (u64, Vec<usize>)> = HashMap::new();
+    for u in transcript.utterances() {
+        let (after, pending) = tracks.entry(u.source).or_default();
+        if hidden.contains(&u.id)
+            || transcript.is_left_out(u.source, u.speaker.as_deref(), u.speaker_id)
+        {
+            // Removing a line can make the lines on either side look adjacent.
+            // Keep its audio out of both paired excerpts and their padding.
+            for index in pending.drain(..) {
+                passages[index].playable.end = u.start_ms;
+            }
+            *after = (*after).max(u.end_ms);
+            continue;
+        }
+        if !u.is_final || u.text.trim().is_empty() {
+            continue;
+        }
+        pending.push(passages.len());
+        passages.push(Passage {
             id: u.id.clone(),
             text: u.text.clone(),
             words: u.words.clone(),
+            playable: *after..u64::MAX,
             time: Excerpt {
                 source: u.source,
                 start_ms: u.start_ms,
                 end_ms: u.end_ms,
             },
-        })
-        .collect()
+        });
+    }
+    passages
 }
 
 pub(super) struct Match {
@@ -221,6 +237,10 @@ pub(super) fn matches(points: &[&str], passages: &[Passage], parts: &[Part]) -> 
             continue;
         }
         let time = focus(Excerpt { end_ms, ..first }, lines, text);
+        let playable = &lines[0].playable;
+        if time.start_ms < playable.start || time.end_ms > playable.end {
+            continue;
+        }
         let Some(part) = retained.iter().find(|p| time.covered_by(p)) else {
             continue;
         };
@@ -230,11 +250,16 @@ pub(super) fn matches(points: &[&str], passages: &[Passage], parts: &[Part]) -> 
             ids: lines.iter().map(|p| p.id.clone()).collect(),
             start_ms: time.start_ms,
             excerpt: Excerpt {
-                start_ms: time.start_ms.saturating_sub(300).max(part.offset_ms),
+                start_ms: time
+                    .start_ms
+                    .saturating_sub(300)
+                    .max(part.offset_ms)
+                    .max(playable.start),
                 end_ms: time
                     .end_ms
                     .saturating_add(400)
-                    .min(part.offset_ms.saturating_add(part.duration_ms)),
+                    .min(part.offset_ms.saturating_add(part.duration_ms))
+                    .min(playable.end),
                 ..time
             },
         });
@@ -327,6 +352,72 @@ mod tests {
         assert!(passages(&transcript, &HashSet::from(["b".into()])).is_empty());
         transcript.choose_voice(Voice::Source(Source::System), Some(true));
         assert!(passages(&transcript, &HashSet::new()).is_empty());
+    }
+
+    #[test]
+    fn an_excluded_interjection_cannot_be_played_between_two_claims() {
+        let mut first = line("a", "Conference budget launch");
+        first.end_ms = 11_000;
+        let mut aside = line("b", "Please leave this comment out");
+        aside.start_ms = 11_000;
+        aside.end_ms = 12_000;
+        aside.speaker = Some("Guest".into());
+        let mut last = line("c", "Video contract signature");
+        last.start_ms = 12_000;
+        let mut transcript = Transcript::new();
+        for turn in [first, aside, last] {
+            assert!(transcript.upsert(turn));
+        }
+        let point = "Conference budget launch video contract signature";
+        let parts = [part(Source::System)];
+        let hidden = HashSet::from(["b".into()]);
+        assert!(matches(&[point], &passages(&transcript, &hidden), &parts)[0].is_none());
+        transcript.choose_voice(Voice::Named("Guest".into()), Some(true));
+        assert!(matches(&[point], &passages(&transcript, &HashSet::new()), &parts)[0].is_none());
+    }
+
+    #[test]
+    fn excerpt_padding_stays_clear_of_hidden_audio_on_the_same_track() {
+        let mut before = line("before", "Private");
+        before.end_ms = 11_000;
+        let mut speech = line("speech", CLAIM);
+        speech.start_ms = 11_100;
+        speech.end_ms = 14_900;
+        let mut after = line("after", "Private");
+        after.start_ms = 15_000;
+        let mut transcript = Transcript::new();
+        for turn in [before, speech, after] {
+            assert!(transcript.upsert(turn));
+        }
+        let hidden = HashSet::from(["before".into(), "after".into()]);
+        let lines = passages(&transcript, &hidden);
+        let hit = matches(&[CLAIM], &lines, &[part(Source::System)])
+            .pop()
+            .flatten()
+            .unwrap();
+        assert_eq!(hit.excerpt.start_ms, 11_000);
+        assert_eq!(hit.excerpt.end_ms, 15_000);
+        let mut overlapping = line("after", "Private");
+        overlapping.start_ms = 14_600;
+        assert!(transcript.upsert(overlapping.clone()));
+        assert!(
+            matches(
+                &[CLAIM],
+                &passages(&transcript, &hidden),
+                &[part(Source::System)]
+            )[0]
+            .is_none()
+        );
+        overlapping.source = Source::Mic;
+        assert!(transcript.upsert(overlapping));
+        assert!(
+            matches(
+                &[CLAIM],
+                &passages(&transcript, &hidden),
+                &[part(Source::System)]
+            )[0]
+            .is_some()
+        );
     }
 
     #[test]
