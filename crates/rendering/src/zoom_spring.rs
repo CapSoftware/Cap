@@ -720,7 +720,7 @@ pub(crate) fn build_clusters(
     // must never reach the cluster math: NaN propagates through min/max and
     // clamp, which would poison the spring targets for the whole timeline.
     let finite = |m: &&cap_project::CursorMoveEvent| {
-        m.x.is_finite() && m.y.is_finite() && m.time_ms.is_finite()
+        !m.is_visibility_break() && m.x.is_finite() && m.y.is_finite() && m.time_ms.is_finite()
     };
 
     // The narrowed slices only drop moves the filters below would reject, so
@@ -2028,6 +2028,9 @@ impl ZoomTransformTimeline {
         ) * 1000.0;
         let after = moves.partition_point(|event| event.time_ms <= recording_ms);
         let event = moves.get(after.saturating_sub(1))?;
+        if event.is_visibility_break() {
+            return None;
+        }
         let crop = crops
             .styles
             .iter()
@@ -2535,6 +2538,19 @@ mod tests {
         );
         timeline.precompute();
         timeline
+    }
+
+    #[test]
+    fn cursor_visibility_break_does_not_aim_zoom_at_the_hidden_marker() {
+        let cursor = CursorEvents {
+            moves: vec![move_event(0.0, 0.999, 0.8), move_event(1000.0, -1.0, -1.0)],
+            clicks: vec![],
+        };
+        for rule in [FollowRule::BoxMiddle, FollowRule::TimeWeighted] {
+            let clusters = build_clusters(&cursor, true, 0.0, 2.0, 2.0, None, rule);
+            assert_eq!(clusters.len(), 1);
+            assert!((clusters[0].center().0 - 0.999).abs() < 1e-6);
+        }
     }
 
     #[test]

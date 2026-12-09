@@ -95,12 +95,13 @@ impl CursorBoundary {
                     time_ms,
                 });
             }
+            let (x, y) = CursorMoveEvent::HIDDEN_POSITION;
             response.moves.push(CursorMoveEvent {
                 active_modifiers: vec![],
                 cursor_id,
                 time_ms,
-                x: -1.0,
-                y: -1.0,
+                x,
+                y,
             });
         }
         false
@@ -2606,7 +2607,7 @@ mod cursor_image_tests {
         }
         assert_eq!(response.moves.len(), 1);
         let hidden = &response.moves[0];
-        assert_eq!((hidden.x, hidden.y), (-1.0, -1.0));
+        assert!(hidden.is_visibility_break());
         assert!(response.clicks.is_empty());
         assert!(response.cursors.is_empty());
         assert!(boundary.includes(Some((0.0, 0.0)), 30.0, &mut response));
@@ -2634,6 +2635,7 @@ mod cursor_image_tests {
         assert!(!boundary.includes(Some((2.1, 0.6)), 10.0, &mut response));
         assert!(!boundary.includes(Some((2.2, 0.7)), 20.0, &mut response));
         assert_eq!(response.moves.len(), 2);
+        assert!(response.moves[1].is_visibility_break());
         assert_eq!(response.clicks.len(), 1);
         let release = &response.clicks[0];
         assert!(!release.down);

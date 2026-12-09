@@ -5131,7 +5131,14 @@ impl ProjectUniforms {
         let crop = Self::get_crop(options, project);
 
         let interpolated_cursor = cursor_interp_fn(cursor_time_for_interp);
-        let prev_interpolated_cursor = cursor_interp_fn(prev_cursor_time_for_interp);
+        let cursor_history = |time| {
+            if cursor_event_order.continuous_between(cursor_events, time, cursor_time_for_interp) {
+                cursor_interp_fn(time)
+            } else {
+                None
+            }
+        };
+        let prev_interpolated_cursor = cursor_history(prev_cursor_time_for_interp);
         let click_ripples = collect_click_ripples(
             project,
             cursor_events,
@@ -5141,7 +5148,7 @@ impl ProjectUniforms {
             cursor_event_order.clicks,
         );
         let lookback_t = (cursor_time_for_interp - 0.4).max(0.0);
-        let past_cursor_for_tilt = cursor_interp_fn(lookback_t);
+        let past_cursor_for_tilt = cursor_history(lookback_t);
 
         let cursor_x_axis_tilt_radians =
             if let (Some(cur), Some(past)) = (&interpolated_cursor, past_cursor_for_tilt) {
@@ -12346,7 +12353,8 @@ mod project_uniforms_tests {
                 order,
                 CursorEventOrder {
                     moves: true,
-                    clicks: true
+                    clicks: true,
+                    visibility_breaks: false,
                 }
             );
             let zoom =
@@ -12486,7 +12494,8 @@ mod project_uniforms_tests {
             cursor.event_order(),
             CursorEventOrder {
                 moves: true,
-                clicks: true
+                clicks: true,
+                visibility_breaks: false,
             }
         );
         let zoom = ZoomTransformTimeline::from_project(&project, &events, 4.0, size);
@@ -12545,6 +12554,88 @@ mod project_uniforms_tests {
             distinct_frames.insert(ordered.data);
         }
         assert!(distinct_frames.len() > 8);
+    }
+
+    #[tokio::test]
+    async fn cursor_visibility_break_leaves_no_pixels_after_a_right_edge_exit() {
+        let directory = tempfile::tempdir().unwrap();
+        image::RgbaImage::from_pixel(52, 52, image::Rgba([255, 30, 30, 255]))
+            .save(directory.path().join("pointer.png"))
+            .unwrap();
+        let mut recording: RecordingMeta = serde_json::from_value(serde_json::json!({
+            "pretty_name": "cursor-exit",
+            "segments": [{ "display": { "path": "display.mp4", "fps": 60 } }],
+            "cursors": {
+                "primary": { "imagePath": "pointer.png", "hotspot": { "x": 0.5, "y": 0.5 } }
+            }
+        }))
+        .unwrap();
+        recording.project_path = directory.path().to_path_buf();
+        let size = XY::new(640, 360);
+        let meta = recording.studio_meta().unwrap().clone();
+        let constants = RenderVideoConstants::new_with_options(
+            RenderOptions {
+                screen_size: size,
+                camera_size: None,
+                preserve_screen_alpha: false,
+            },
+            recording,
+            meta,
+        )
+        .await
+        .unwrap();
+        let events = CursorEvents {
+            moves: vec![
+                cursor_move(0.0, 0.999, 0.8),
+                cursor_move(995.0, 0.999, 0.8),
+                cursor_move(1000.0, -1.0, -1.0),
+            ],
+            clicks: vec![],
+        };
+        let mut project = ProjectConfiguration::default();
+        project.background.padding = 0.0;
+        project.cursor.use_svg = false;
+        let cursor = PrecomputedCursorTimeline::from_project(&events, &[], &project);
+        let zoom = ZoomTransformTimeline::from_project(&project, &events, 2.0, size);
+        let project = Arc::new(project);
+        let source = DecodedFrame::new([160, 160, 160, 255].repeat(640 * 360), size.x, size.y);
+        let mut renderer = FrameRenderer::new(&constants);
+        let mut layers = RendererLayers::new(&constants.device, &constants.queue);
+        let mut render = async |frame_number: u32, hide: bool| {
+            let time = frame_number as f32 / 60.0;
+            let frames = DecodedSegmentFrames {
+                screen_size: size,
+                screen_frame: Some(source.clone()),
+                camera_frame: None,
+                segment_time: time,
+                recording_time: time,
+                segment_has_camera: false,
+                display_placeholder: false,
+            };
+            let mut uniforms = ProjectUniforms::new_with_precomputed_cursor(
+                &constants,
+                &project,
+                frame_number,
+                60,
+                size,
+                &events,
+                &frames,
+                2.0,
+                &zoom,
+                &cursor,
+            );
+            Arc::make_mut(&mut uniforms.project).cursor.hide = hide;
+            renderer
+                .render_immediate(frames, uniforms, &events, true, &mut layers)
+                .await
+                .unwrap()
+                .data
+        };
+        for frame in [0, 57, 59, 60, 61, 63, 66, 69] {
+            let with_cursor = render(frame, false).await;
+            let without_cursor = render(frame, true).await;
+            assert_eq!(with_cursor != without_cursor, frame < 60, "frame {frame}");
+        }
     }
 
     #[tokio::test]
