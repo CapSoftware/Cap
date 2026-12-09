@@ -1371,10 +1371,32 @@ pub fn heal_main_window_style(cx: &mut App) {
 pub fn hide_main_for_meeting_window(cx: &mut App) {
     if cx.has_global::<AppWindows>() {
         #[cfg(target_os = "linux")]
-        cx.defer(hide_main_window);
+        {
+            offer_main_activation(cx);
+            cx.defer(hide_main_window);
+        }
         #[cfg(not(target_os = "linux"))]
         cx.defer(hide_main_and_park_camera_preview);
     }
+}
+
+/// Wayland raises an open window only with a token from the window the
+/// person used. The main window still has their click here, so it hands its
+/// activation on to the meeting window activated next, before it hides.
+#[cfg(target_os = "linux")]
+fn offer_main_activation(cx: &mut App) {
+    let main = cx.global::<AppWindows>().main;
+    let offered = main.update(cx, |_, window, _| {
+        let active = window.is_window_active();
+        if active {
+            window.offer_activation();
+        }
+        active
+    });
+    tracing::info!(
+        offered = offered.unwrap_or(false),
+        "main window offers its activation"
+    );
 }
 
 /// `getCurrentWindow().hide()` -- same rule, same reason.
