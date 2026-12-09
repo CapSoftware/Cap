@@ -417,6 +417,10 @@ impl ManagedRecordingSegmentDecoders {
             ))?;
         let (camera_time, recording_time) =
             segment_frame_times(segment_time, self.segment_offset, offsets);
+        let camera = self
+            .camera
+            .as_ref()
+            .filter(|decoder| decoder.get_time(camera_time) >= 0.0);
         let result = tokio::try_join!(
             async {
                 if !needs_display {
@@ -431,7 +435,7 @@ impl ManagedRecordingSegmentDecoders {
                 .map_err(ManagedSegmentVideoError::Display)
             },
             async {
-                let Some(camera) = self.camera.as_ref().filter(|_| needs_camera) else {
+                let Some(camera) = camera.filter(|_| needs_camera) else {
                     return Ok(None);
                 };
                 if INITIAL {
@@ -461,7 +465,7 @@ impl ManagedRecordingSegmentDecoders {
             camera_frame,
             segment_time,
             recording_time,
-            segment_has_camera: self.camera.is_some(),
+            segment_has_camera: camera.is_some(),
             display_placeholder: self.display_placeholder,
         })
     }

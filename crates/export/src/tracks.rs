@@ -1002,6 +1002,10 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
             )
             .await
             .map_err(|error| format!("Decoding frame {frame_number} failed: {error}"))?;
+        let camera_active = wants_camera
+            && frames
+                .as_ref()
+                .is_none_or(|frames| frames.segment_has_camera);
         let (screen_frame, camera_frame) = match frames {
             Some(frames) => (frames.screen_frame, frames.camera_frame),
             None => (None, None),
@@ -1011,7 +1015,7 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
         if screen.is_some() {
             screen_misses.record(TrackKind::Screen, screen_frame.is_some(), time)?;
         }
-        if wants_camera {
+        if camera_active {
             camera_misses.record(TrackKind::Camera, camera_frame.is_some(), time)?;
         }
         if let Some(writer) = screen {
@@ -1022,7 +1026,7 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
             // only a frame the decoder failed to return repeats the last one.
             writer.send(match camera_frame {
                 Some(frame) => VideoJob::Frame(frame),
-                None if wants_camera => VideoJob::Repeat,
+                None if camera_active => VideoJob::Repeat,
                 None => VideoJob::Black,
             })?;
         }
@@ -1033,7 +1037,7 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
             "The screen recording could not be decoded".into(),
         ));
     }
-    if camera.is_some() && camera_misses.decoded == 0 {
+    if camera_misses.decoded == 0 && camera_misses.consecutive > 0 {
         return Err(TrackExportError::Failed(
             "The camera recording could not be decoded".into(),
         ));

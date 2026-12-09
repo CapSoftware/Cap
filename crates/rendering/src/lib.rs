@@ -1025,7 +1025,12 @@ impl RecordingSegmentDecoders {
             segment_timing::segment_frame_times(segment_time, self.segment_offset, offsets);
         let (screen_width, screen_height) = self.screen_video_dimensions();
         let screen_size = XY::new(screen_width, screen_height);
-        let camera = needs_camera.then_some(self.camera.as_ref()).flatten();
+        let camera = self
+            .camera
+            .as_ref()
+            .filter(|decoder| decoder.get_time(camera_request_time) >= 0.0);
+        let segment_has_camera = camera.is_some();
+        let camera = camera.filter(|_| needs_camera);
 
         if needs_display {
             let screen_decoder = match (&self.source_video, fetch) {
@@ -1059,7 +1064,7 @@ impl RecordingSegmentDecoders {
                 camera_frame,
                 segment_time,
                 recording_time,
-                segment_has_camera: self.camera.is_some(),
+                segment_has_camera,
                 display_placeholder: self.display_placeholder,
             }))
         } else {
@@ -1081,7 +1086,7 @@ impl RecordingSegmentDecoders {
                 camera_frame,
                 segment_time,
                 recording_time,
-                segment_has_camera: self.camera.is_some(),
+                segment_has_camera,
                 display_placeholder: self.display_placeholder,
             }))
         }
@@ -8052,6 +8057,38 @@ mod next_index_tests {
             source_video: None,
             segment_offset: 0.0,
             transition_readers: None,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn delayed_camera_is_absent_before_its_first_sample_and_after_a_cut_back() {
+        let mut decoders = decoder(&[]);
+        decoders.camera = Some(decoder(&[]).screen);
+        let offsets = ClipOffsets {
+            camera: -0.5,
+            ..Default::default()
+        };
+        for (time, end, active) in [
+            (0.0, 0.25, false),
+            (0.5, 1.0, true),
+            (0.75, 2.0, true),
+            (0.0, 1.0, false),
+        ] {
+            for fetch in [
+                FrameFetch::Playback,
+                FrameFetch::Still,
+                FrameFetch::Offline(OfflineFetch::Export { initial: true, end }),
+                FrameFetch::Offline(OfflineFetch::ExactPreview { initial: true, end }),
+            ] {
+                let frames = decoders
+                    .fetch_frames(time, true, true, offsets, fetch)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(frames.screen_frame.is_some());
+                assert_eq!(frames.segment_has_camera, active);
+                assert_eq!(frames.camera_frame.is_some(), active);
+            }
         }
     }
 

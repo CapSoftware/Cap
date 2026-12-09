@@ -1835,6 +1835,10 @@ pub struct ManagedVideoDecoder {
 }
 
 impl ManagedVideoDecoder {
+    pub(super) fn get_time(&self, time: f32) -> f32 {
+        time + self.offset as f32
+    }
+
     pub fn with_max_fallback_distance(mut self, max_fallback_distance: u32) -> Self {
         self.max_fallback_distance = max_fallback_distance.min(DEFAULT_MAX_FALLBACK_DISTANCE);
         if let Some(decoder) = self.decoder.as_mut() {
