@@ -36,7 +36,7 @@ const MAX_TEXT_WIDTH: f32 = 520.;
 const MAX_LINK_WIDTH: f32 = 240.;
 /// Room for the longest install command in the Tesseract hint, whole.
 #[cfg(target_os = "linux")]
-const MAX_COMMAND_WIDTH: f32 = 440.;
+const MAX_COMMAND_WIDTH: f32 = 560.;
 /// Between the selection and the pill.
 const SELECTION_GAP: f32 = 10.;
 /// From the bottom of the work area, when there is no selection to sit by.
@@ -317,8 +317,21 @@ fn text_width(text: &str, font_size: f32, cx: &App) -> f32 {
 
 #[cfg(target_os = "linux")]
 fn mono_width(text: &str, cx: &App) -> f32 {
-    // Monospace: every character as wide as an "M" of the control size.
-    text.chars().count() as f32 * text_width("M", CONTROL_FONT_SIZE, cx)
+    let run = gpui::TextRun {
+        len: text.len(),
+        font: gpui::font(crate::screenshot_tools::MONO_FONT),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let layout = gpui::WindowTextSystem::new(cx.text_system().clone()).layout_line(
+        text,
+        px(CONTROL_FONT_SIZE),
+        &[run],
+        None,
+    );
+    f32::from(layout.width).ceil()
 }
 
 fn control_width(label: &str, cx: &App) -> f32 {
