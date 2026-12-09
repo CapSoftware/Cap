@@ -1954,6 +1954,8 @@ fn a_failed_pactl_start_leaves_detection_free_to_retry(cx: &mut gpui::TestAppCon
             ("missing", "#!/no-such-interpreter\n"),
             ("idle", "exit 42\n"),
             ("recording", "exit 42\n"),
+            ("browser", "exit 42\n"),
+            ("both", "exit 42\n"),
         ] {
             let pactl = dir.path().join("pactl");
             std::fs::write(&pactl, script).unwrap();
@@ -1986,11 +1988,20 @@ fn a_failed_pactl_start_leaves_detection_free_to_retry(cx: &mut gpui::TestAppCon
     };
     let meetings = cx
         .update(|cx| super::Meetings::install_for_tests(settings, dir.path().join("calendar"), cx));
+    let linked = matches!(case.as_str(), "browser" | "both");
     meetings.update(cx, |m, cx| {
         m.start_watch(cx);
         assert!(m.watch.is_some());
         if case == "missing" {
             return;
+        }
+        if linked {
+            let _ = m.session.start(m.now(), Some("chrome".into()));
+            m.session.set_own_call(cap_meetings::session::OwnCall {
+                joining: true,
+                link_app: Some("zoom".into()),
+            });
+            let _ = m.session.on_capture_started(m.now());
         }
         let mut config = m.detect_config();
         config.start_hold_ms = 0;
@@ -2050,6 +2061,29 @@ fn a_failed_pactl_start_leaves_detection_free_to_retry(cx: &mut gpui::TestAppCon
             assert_eq!(m.session.state(), super::SessionState::Recording);
             assert_eq!(m.session.attached_app(), Some("zoom"));
             assert!(m.session.warning().is_none());
+        }
+        if linked {
+            assert_eq!(m.session.attached_app(), Some("chrome"));
+            assert!(m.session.warning().is_none());
+            let _ = m.session.on_call_started(m.now(), "chrome");
+            if case == "both" {
+                let _ = m.session.on_call_started(m.now(), "zoom");
+            }
+            let _ = m.session.on_call_ended(m.now(), "chrome");
+            if case == "both" {
+                assert_eq!(m.session.attached_app(), Some("zoom"));
+                assert!(m.session.warning().is_none());
+            } else {
+                assert_eq!(
+                    m.session.attached_app(),
+                    Some("chrome"),
+                    "stale Zoom took over"
+                );
+                assert!(matches!(
+                    m.session.warning(),
+                    Some(cap_meetings::session::Warning::Ending { .. })
+                ));
+            }
         }
     });
 }

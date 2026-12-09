@@ -348,13 +348,31 @@ impl PromptPlanner {
     pub fn forget_detected_calls(&mut self) -> Vec<PromptAction> {
         self.calls.clear();
         self.prompted_calls.clear();
-        let ids: Vec<_> = self
-            .slots
-            .iter()
-            .filter(|slot| slot.call.is_some())
-            .map(|slot| slot.prompt.id)
-            .collect();
+        let mut ids = Vec::new();
         let mut actions = Vec::new();
+        for slot in &mut self.slots {
+            if slot.call.take().is_none() {
+                continue;
+            }
+            let prompt = &mut slot.prompt;
+            if !self.config.auto_record.for_scheduled() {
+                prompt.countdown = None;
+            }
+            if let Some(event) = prompt.event.clone()
+                && self.events.contains(&event)
+                && (self.config.scheduled_enabled || prompt.countdown.is_some())
+            {
+                prompt.kind = PromptKind::Scheduled;
+                prompt.app_id = None;
+                prompt.app_name = None;
+                prompt.detail = event.link_provider_name.clone();
+                prompt.title.clear();
+                apply_event(prompt, event);
+                actions.push(PromptAction::Update(prompt.clone()));
+            } else {
+                ids.push(prompt.id);
+            }
+        }
         for id in ids {
             self.remove(id, DismissReason::Cancelled, &mut actions);
         }
