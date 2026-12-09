@@ -554,8 +554,6 @@ if want windowclick && [[ $input == yes ]]; then
       pointer "click-at 1500 300"
       if wait_log "window screenshot through the desktop's window picker" 15; then
         result "${name}_chooser" opened
-        # The row is picked as the window step picks it: through the list's
-        # selection, then with the keyboard on the focused row.
         picked_by=none
         for how in select focus; do
           case $how in
