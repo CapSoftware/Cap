@@ -293,6 +293,27 @@ fn intermediate_shrinks_suppress_stripes_during_motion() {
 }
 
 #[test]
+fn zoom_preserves_source_texel_centres_and_bounds_halos() {
+    let Some(gpu) = gpu() else { return };
+    let source = Source::from_fn(64, 32, |x, _| {
+        let v = if x < 32 { 64 } else { 192 };
+        [v, v, v, 255]
+    });
+    let pixels = render(&gpu, &source, &full_frame_draw(&source, [192, 96]));
+    for x in 6..186 {
+        let value = pixels[(48 * 192 + x) * 4];
+        assert!((53..=203).contains(&value), "x {x}: {value}");
+        if x % 3 == 1 {
+            let original = source.rgba[(x / 3) * 4];
+            assert!(
+                value.abs_diff(original) <= 1,
+                "x {x}: {value} vs {original}"
+            );
+        }
+    }
+}
+
+#[test]
 fn shrunk_one_pixel_stripes_average_instead_of_beating() {
     let Some(gpu) = gpu() else { return };
     let source = Source::from_fn(192, 96, |x, _| {

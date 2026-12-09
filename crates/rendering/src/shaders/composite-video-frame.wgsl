@@ -626,6 +626,38 @@ fn sample_texture(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
 }
 // layer filters: end sample_texture
 
+// Collapse the two central cubic weights into a bilinear read. The four
+// outer taps correct the two axes without sharpening exact texel centres.
+fn sample_upscaled(
+    uv: vec2<f32>,
+    texel: vec2<f32>,
+    safe_min: vec2<f32>,
+    safe_max: vec2<f32>,
+    ratio: f32,
+) -> vec3<f32> {
+    let phase = fract(uv * uniforms.frame_size - vec2<f32>(0.5));
+    let basis = phase * (vec2<f32>(1.0) - phase);
+    let strength = min((ratio - 1.0) * 0.4, 0.55);
+    let shift = (1.0 - strength) * 0.92 * smoothstep(1.05, 1.3, ratio);
+    let mid = uv + basis * (2.0 * phase - vec2<f32>(1.0)) * shift * texel;
+    let lo = uv - (vec2<f32>(1.0) + phase) * texel;
+    let hi = uv + (vec2<f32>(2.0) - phase) * texel;
+
+    let center = sample_clamped(mid, safe_min, safe_max);
+    let x = mix(
+        sample_clamped(vec2<f32>(lo.x, mid.y), safe_min, safe_max),
+        sample_clamped(vec2<f32>(hi.x, mid.y), safe_min, safe_max),
+        phase.x,
+    );
+    let y = mix(
+        sample_clamped(vec2<f32>(mid.x, lo.y), safe_min, safe_max),
+        sample_clamped(vec2<f32>(mid.x, hi.y), safe_min, safe_max),
+        phase.y,
+    );
+    let weight = strength * basis;
+    return saturate(center + (center - x) * weight.x + (center - y) * weight.y);
+}
+
 fn sample_frame(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
     if uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0 {
         var sample_uv = uv;
@@ -647,6 +679,10 @@ fn sample_frame(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
         let is_downscaling = max(scale_ratio.x, scale_ratio.y) > 1.1;
         let upscale_ratio = max(target_size.x / source_size.x, target_size.y / source_size.y);
         let is_upscaling = upscale_ratio > 1.05;
+
+        if is_upscaling && !is_downscaling && uniforms.preserve_source_alpha <= 0.5 {
+            return vec4(sample_upscaled(cropped_uv, texel_offset, safe_min, safe_max, upscale_ratio), 1.0);
+        }
 
         let center_sample = textureSample(frame_texture, frame_sampler, cropped_uv);
         let center_color = center_sample.rgb;
