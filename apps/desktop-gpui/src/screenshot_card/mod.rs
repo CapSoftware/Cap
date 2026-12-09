@@ -679,6 +679,7 @@ struct ShareSource {
     video_id: Option<String>,
     /// The capture's saved record, whether or not its link is current.
     saved_id: Option<String>,
+    saved_hash: Option<String>,
     /// The edited image's fingerprint, saved with the link, so a later Get
     /// link knows whether the link still shows the current edit.
     content_hash: Option<String>,
@@ -689,12 +690,16 @@ fn share_source(bundle: &Path, shown: &Path) -> ShareSource {
         .ok()
         .and_then(|meta| meta.sharing);
     let saved_id = sharing.as_ref().map(|sharing| sharing.id.clone());
+    let saved_hash = sharing
+        .as_ref()
+        .and_then(|sharing| sharing.content_hash.clone());
     let Some(edited) = crate::screenshot_canvas::output::edited_image(bundle) else {
         return ShareSource {
             image: shown.to_path_buf(),
             link: sharing.map(|sharing| sharing.link),
             video_id: None,
             saved_id,
+            saved_hash,
             content_hash: None,
         };
     };
@@ -706,6 +711,7 @@ fn share_source(bundle: &Path, shown: &Path) -> ShareSource {
                 link: Some(sharing.link),
                 video_id: None,
                 saved_id,
+                saved_hash,
                 content_hash,
             }
         }
@@ -714,6 +720,7 @@ fn share_source(bundle: &Path, shown: &Path) -> ShareSource {
             link: None,
             video_id: sharing.map(|sharing| sharing.id),
             saved_id,
+            saved_hash,
             content_hash,
         },
     }
@@ -1037,6 +1044,7 @@ impl ShareOps for AppShare {
                 link: None,
                 video_id: None,
                 saved_id: None,
+                saved_hash: None,
                 content_hash: None,
             };
         }
@@ -1057,7 +1065,7 @@ impl ShareOps for AppShare {
                     .read(cx)
                     .map_err(|_| tr::screenshot_card::editor_busy().to_string())?
                     .link_edit()
-                    .map(Some)
+                    .map(|edit| Some((handle.window_id(), edit)))
             })
         };
         let before = editor_edit()?;
@@ -1067,7 +1075,8 @@ impl ShareOps for AppShare {
             .background_executor()
             .spawn(async move { CheckedEdit::load(&check) })
             .await;
-        if editor_edit()? != before {
+        let after = editor_edit()?;
+        if after.is_some() && after != before {
             return Err(tr::screenshot_card::editor_busy().to_string());
         }
         edit
@@ -1170,6 +1179,7 @@ impl CheckedEdit {
 pub(crate) struct SavedShare {
     id: String,
     pub(crate) link: String,
+    saved_hash: Option<String>,
     edit: CheckedEdit,
 }
 
@@ -1181,7 +1191,7 @@ impl SavedShare {
             .is_some_and(|sharing| {
                 sharing.id == self.id
                     && sharing.link == self.link
-                    && sharing.content_hash == self.edit.hash
+                    && sharing.content_hash == self.saved_hash
             })
             && self.edit.is_current(bundle)
     }
@@ -1269,7 +1279,12 @@ async fn share_turn_as(
             let id = source
                 .saved_id
                 .ok_or_else(|| tr::screenshot_card::editor_busy().to_string())?;
-            let saved = SavedShare { id, link, edit };
+            let saved = SavedShare {
+                id,
+                link,
+                saved_hash: source.saved_hash,
+                edit,
+            };
             if !saved.is_current(bundle) {
                 return Err(tr::screenshot_card::editor_busy().to_string());
             }
@@ -1324,7 +1339,12 @@ async fn share_turn_as(
             ops.replaced(&id);
         }
         ops.save(bundle, id.clone(), link.clone(), source.content_hash);
-        let saved = SavedShare { id, link, edit };
+        let saved = SavedShare {
+            id,
+            link,
+            saved_hash: edit.hash.clone(),
+            edit,
+        };
         if !saved.is_current(bundle) {
             return Err(tr::screenshot_card::editor_busy().to_string());
         }
@@ -6271,6 +6291,37 @@ mod share_turn_tests {
             record.link,
             record.content_hash,
         );
+    }
+
+    #[tokio::test]
+    async fn a_project_link_without_an_edited_image_keeps_its_saved_hash() {
+        let (dir, original) = capture();
+        let bundle = dir.path();
+        let hash = format!("sha256:{}", "1".repeat(64));
+        let link = "https://example.invalid/project";
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "project".into(),
+            link.into(),
+            Some(hash.clone()),
+        );
+        let ops = FakeShare::new();
+        ops.release.notify_one();
+        let slot = UploadSlot::new();
+        let result = share_turn(&slot, bundle, &original, &ops).await;
+        assert_eq!(returned_link(&result), link);
+        assert_eq!(saved(bundle).content_hash, Some(hash));
+        *ops.after_check.lock().unwrap() = Some(|bundle| {
+            let record = saved(bundle);
+            crate::recordings_overlay::save_share_link(
+                bundle,
+                record.id,
+                record.link,
+                Some(format!("sha256:{}", "2".repeat(64))),
+            );
+        });
+        assert!(share_turn(&slot, bundle, &original, &ops).await.is_err());
+        assert!(ops.uploads.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
