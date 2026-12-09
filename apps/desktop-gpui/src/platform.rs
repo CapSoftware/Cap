@@ -698,6 +698,15 @@ pub fn follow_system_reduce_motion(cx: &mut gpui::App) {
     let _ = cx;
 }
 
+/// Text renders grayscale-antialiased with no stroke dilation, the way the
+/// web app's `-webkit-font-smoothing: antialiased` draws it. gpui only
+/// dilates glyphs when `AppleFontSmoothing` allows it, and reads that once,
+/// so this must run before the first frame.
+pub fn use_antialiased_text() {
+    #[cfg(target_os = "macos")]
+    mac::use_antialiased_text();
+}
+
 #[cfg(target_os = "macos")]
 mod macos_exception_guard;
 
@@ -706,6 +715,31 @@ mod macos_occlusion;
 
 #[cfg(target_os = "macos")]
 mod mac {
+    pub fn use_antialiased_text() {
+        use core_foundation::base::TCFType;
+        use core_foundation::number::CFNumber;
+        use core_foundation::string::{CFString, CFStringRef};
+
+        unsafe extern "C" {
+            static kCFPreferencesCurrentApplication: CFStringRef;
+            fn CFPreferencesSetAppValue(
+                key: CFStringRef,
+                value: core_foundation::base::CFTypeRef,
+                application: CFStringRef,
+            );
+        }
+
+        let key = CFString::new("AppleFontSmoothing");
+        let value = CFNumber::from(0i32);
+        unsafe {
+            CFPreferencesSetAppValue(
+                key.as_concrete_TypeRef(),
+                value.as_CFTypeRef(),
+                kCFPreferencesCurrentApplication,
+            );
+        }
+    }
+
     pub fn follow_system_reduce_motion(cx: &mut gpui::App) {
         use objc2_app_kit::{
             NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
@@ -1598,12 +1632,12 @@ mod mac {
         super::MAIN_WINDOW_LEVEL + 1
     }
 
-    /// The target picker runs one level above the menu bar's status items
-    /// (`kCGStatusWindowLevelKey`, level 25; the menu bar itself is 24). At the
-    /// Tauri app's level 7 the menu bar sat over the overlay, so an area could
-    /// not be started or dragged into it (#1852).
+    /// The target picker runs at the screen saver level
+    /// (`kCGScreenSaverWindowLevelKey`, 1000). It has to clear the menu bar
+    /// (#1852) and also apps whose full-screen view is an ordinary window just
+    /// below that, like Adobe Premiere Pro at level 999 (#5008).
     pub fn target_overlay_level() -> isize {
-        unsafe { CGWindowLevelForKey(9) as isize + 1 }
+        unsafe { CGWindowLevelForKey(13) as isize }
     }
 
     /// Where an Area overlay kept on screen as the recording outline goes once
@@ -1632,9 +1666,8 @@ mod mac {
         ns_window(window).map(NativeWindow)
     }
 
-    /// Re-assert the buttonless style mask the main window was created with:
-    /// `NSTitledWindowMask | NSFullSizeContentViewWindowMask` (gpui's
-    /// `titlebar: None`). During the recording flow -- after the hidden main
+    /// Re-assert the buttonless style mask the main window was created with,
+    /// [`BORDERLESS_STYLE_MASK`]. During the recording flow -- after the hidden main
     /// window's `orderOut:` and the in-process ScreenCaptureKit start -- macOS
     /// 26 adds `NSMiniaturizableWindowMask` to the hidden window on its own
     /// (no app or gpui code writes the mask), which materializes all three
@@ -1654,9 +1687,11 @@ mod mac {
         }
     }
 
-    /// `NSTitledWindowMask | NSFullSizeContentViewWindowMask`: what gpui's
-    /// `titlebar: None` creates the main window with.
-    const BORDERLESS_STYLE_MASK: usize = (1 << 0) | (1 << 15);
+    /// `NSTitledWindowMask | NSWindowStyleMaskNonactivatingPanel |
+    /// NSFullSizeContentViewWindowMask`: what gpui's `titlebar: None` and
+    /// `WindowKind::PopUp` create the main window with. Dropping the
+    /// non-activating bit takes the window off other apps' fullscreen Spaces.
+    const BORDERLESS_STYLE_MASK: usize = (1 << 0) | (1 << 7) | (1 << 15);
 
     static STYLE_MASK_LOCK_KEY: u8 = 0;
     static SET_STYLE_MASK_SUPER: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
@@ -2219,6 +2254,7 @@ mod mac {
     }
 
     const KEY_ON_CLICK: &str = "so.cap.key-on-click";
+    const KEY_WHEN_ACTIVE: &str = "so.cap.key-when-active";
 
     type CanBecomeKey = unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> objc2::runtime::Bool;
 
@@ -2243,23 +2279,50 @@ mod mac {
         }
     }
 
+    /// Let `window`, a non-activating panel, become key only while Cap is the
+    /// active app or from a click inside it, so it never takes the keyboard
+    /// from the app in use when another Cap window hides.
+    pub fn take_key_only_when_active(window: &Window) {
+        use objc2::msg_send;
+        let Some(ns_window) = ns_window(window) else {
+            return;
+        };
+        if !install_key_on_click_shim() {
+            return;
+        }
+        let identifier = NSString::from_str(KEY_WHEN_ACTIVE);
+        unsafe {
+            let _: () = msg_send![&*ns_window, setIdentifier: &*identifier];
+        }
+    }
+
     /// `canBecomeKeyWindow` for gpui's panel class: unchanged for every panel
-    /// except those [`take_key_only_on_click`] tagged, which say yes only
-    /// while AppKit handles a mouse-down inside them.
+    /// except those [`take_key_only_on_click`] or [`take_key_only_when_active`]
+    /// tagged, which say yes while AppKit handles a mouse-down inside them,
+    /// and the latter also while Cap is active.
     unsafe extern "C-unwind" fn panel_can_become_key(
         this: *mut AnyObject,
         selector: Sel,
     ) -> objc2::runtime::Bool {
         use objc2::{class, msg_send, runtime::Bool};
         let identifier: Option<Retained<NSString>> = unsafe { msg_send![this, identifier] };
-        if identifier.is_none_or(|identifier| identifier.to_string() != KEY_ON_CLICK) {
-            return match PANEL_CAN_BECOME_KEY.get() {
-                Some(original) => unsafe { original(this, selector) },
-                None => Bool::YES,
-            };
+        let identifier = identifier.map(|identifier| identifier.to_string());
+        let inherited = || match PANEL_CAN_BECOME_KEY.get() {
+            Some(original) => unsafe { original(this, selector) },
+            None => Bool::YES,
+        };
+        let when_active = identifier.as_deref() == Some(KEY_WHEN_ACTIVE);
+        if !when_active && identifier.as_deref() != Some(KEY_ON_CLICK) {
+            return inherited();
         }
         unsafe {
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            if when_active {
+                let active: bool = msg_send![app, isActive];
+                if active {
+                    return inherited();
+                }
+            }
             let event: *mut AnyObject = msg_send![app, currentEvent];
             if event.is_null() {
                 return Bool::NO;
@@ -3440,6 +3503,14 @@ mod mac {
         applied
     }
 
+    pub fn app_is_active() -> bool {
+        use objc2::{class, msg_send};
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            !app.is_null() && msg_send![app, isActive]
+        }
+    }
+
     /// The policy AppKit currently reports, for the dock-policy probe.
     pub fn activation_policy() -> isize {
         use objc2::{class, msg_send};
@@ -3588,6 +3659,7 @@ mod stub {
     }
     pub fn kick_display_link(_window: &Window) {}
     pub fn take_key_only_on_click(_window: &Window) {}
+    pub fn take_key_only_when_active(_window: &Window) {}
     pub fn apply_panel_behavior(window: &Window, behavior: PanelBehavior) {
         let _ = (behavior.level, behavior.join_all_spaces, behavior.shadow);
         apply_always_on_top(window);
@@ -3882,10 +3954,10 @@ mod tests {
     fn target_picker_sits_above_the_menu_bar_and_recording_stacking_is_unchanged() {
         const MAIN_MENU_LEVEL: isize = 24;
         const STATUS_LEVEL: isize = 25;
-        const POP_UP_MENU_LEVEL: isize = 101;
+        const FULL_SCREEN_APP_LEVEL: isize = 999;
         let picker = super::target_overlay_level();
         assert!(picker > STATUS_LEVEL && picker > MAIN_MENU_LEVEL);
-        assert!(picker < POP_UP_MENU_LEVEL);
+        assert!(picker > FULL_SCREEN_APP_LEVEL);
         assert_eq!(super::recording_controls_level(), 8);
         assert_eq!(super::recording_area_level(), 7);
     }

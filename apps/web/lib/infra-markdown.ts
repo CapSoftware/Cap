@@ -60,6 +60,8 @@ export const infraLlmsTxt = (origin: string) =>
 		"",
 		"Cap Infra is an API, separate from the Cap screen recorder. It needs no Cap Desktop, no `cap` CLI and no user sign-in, only an app's secret key (`csk_`) sent as `Authorization: Bearer` from server code. Take every path and field name from the OpenAPI description.",
 		"",
+		"Every app also has a free test key (`csk_test_`) that works with no credit. Test videos are free, limited to 10 a day and two minutes each, play at up to 720p and are deleted after 24 hours. Live keys use prepaid credit, and Cap Pro includes $5 of Infra credit every month.",
+		"",
 		"## Docs",
 		"",
 		...infraDocs().map(

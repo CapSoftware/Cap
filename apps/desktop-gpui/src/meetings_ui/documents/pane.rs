@@ -3086,12 +3086,10 @@ impl Pane {
             PaneAction::Microphone(name) => {
                 if let Some(meetings) = Meetings::try_global(cx) {
                     meetings.update(cx, |m, cx| {
-                        m.update_settings(
-                            |s| {
-                                s.recording.microphone = match name {
-                                    Some(name) => Microphone::Named(name),
-                                    None => Microphone::Auto,
-                                }
+                        m.pick_microphone(
+                            match name {
+                                Some(name) => Microphone::Named(name),
+                                None => Microphone::Auto,
                             },
                             cx,
                         )
@@ -3129,24 +3127,125 @@ impl Pane {
     }
 }
 
+fn mic_entries(
+    current: &Microphone,
+    microphones: &[String],
+    next_note_only: bool,
+) -> Vec<Entry<PaneAction>> {
+    let mut entries = vec![
+        Entry::new(
+            tr::documents::panel::mic_auto(),
+            PaneAction::Microphone(None),
+        )
+        .checked(*current == Microphone::Auto),
+    ];
+    for name in microphones {
+        entries.push(
+            Entry::new(name.clone(), PaneAction::Microphone(Some(name.clone())))
+                .checked(*current == Microphone::Named(name.clone())),
+        );
+    }
+    if next_note_only {
+        entries.push(Entry::separator());
+        entries.push(Entry::disabled(tr::documents::panel::mic_next_note()));
+    }
+    entries
+}
+
+#[cfg(test)]
+mod mic_menu_tests {
+    use super::*;
+
+    #[test]
+    fn the_picker_says_a_pick_waits_for_the_next_note_only_where_it_does() {
+        let mics = ["HD Pro Webcam C920".to_string()];
+        let current = Microphone::Named(mics[0].clone());
+        let recording = mic_entries(&current, &mics, true);
+        let last = recording.last().unwrap();
+        assert_eq!(
+            last.label,
+            SharedString::from(tr::documents::panel::mic_next_note())
+        );
+        assert!(last.action.is_none(), "a line, not a choice");
+        assert!(recording[1].checked);
+        let moves = mic_entries(&current, &mics, false);
+        assert_eq!(moves.len(), 2, "Automatic and the one input");
+        assert_eq!(
+            mic_entries(&current, &mics, !crate::meetings::MIC_FOLLOWS_SETTING).len(),
+            if cfg!(target_os = "macos") { 2 } else { 4 },
+            "this computer's picker while a note records"
+        );
+        let pick_moves_note = crate::meetings::pick_moves_note;
+        assert!(pick_moves_note(true, true));
+        assert!(
+            !pick_moves_note(true, false),
+            "a screen recording holds the microphone"
+        );
+        assert!(!pick_moves_note(false, true));
+        assert!(!pick_moves_note(false, false));
+        let pick_retries = crate::meetings::pick_retries;
+        let other = Microphone::Named("MacBook Pro Microphone".into());
+        assert!(
+            pick_retries(&current, &current),
+            "the same microphone picked again"
+        );
+        assert!(!pick_retries(&other, &current), "another microphone");
+        assert!(!pick_retries(&current, &Microphone::Auto));
+        assert!(!pick_retries(&Microphone::Auto, &Microphone::Auto));
+    }
+}
+
+/// A running note keeps the language it started with, so while one records
+/// the picker says so above the list (which is long).
+fn language_entries(current: &Language, next_note_only: bool) -> Vec<Entry<PaneAction>> {
+    let mut entries = Vec::new();
+    if next_note_only {
+        entries.push(Entry::disabled(tr::documents::panel::mic_next_note()));
+        entries.push(Entry::separator());
+    }
+    entries.extend(crate::editor_tabs::CAPTION_LANGUAGES.iter().map(|(code, label)| {
+        let checked = match current {
+            Language::Auto => *code == "auto",
+            Language::Code(c) => c == code,
+        };
+        Entry::new(label(), PaneAction::Language((*code).to_string())).checked(checked)
+    }));
+    entries
+}
+
+#[cfg(test)]
+mod language_menu_tests {
+    use super::*;
+
+    #[test]
+    fn the_language_picker_says_a_pick_waits_for_the_next_note_while_one_records() {
+        let current = Language::Code("de".into());
+        let all = crate::editor_tabs::CAPTION_LANGUAGES.len();
+        let recording = language_entries(&current, true);
+        assert_eq!(
+            recording[0].label,
+            SharedString::from(tr::documents::panel::mic_next_note())
+        );
+        assert!(recording[0].action.is_none(), "a line, not a choice");
+        assert_eq!(recording.len(), all + 2);
+        let idle = language_entries(&current, false);
+        assert_eq!(idle.len(), all, "no line between notes");
+        assert!(idle.iter().all(|e| e.action.is_some()));
+        let checked: Vec<_> = idle.iter().filter(|e| e.checked).collect();
+        assert_eq!(checked.len(), 1);
+        assert!(matches!(&checked[0].action, Some(PaneAction::Language(code)) if code == "de"));
+        assert_eq!(recording.iter().filter(|e| e.checked).count(), 1);
+    }
+}
+
 impl Pane {
     fn open_mic_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let current = Meetings::try_global(cx)
             .map(|m| m.read(cx).settings().recording.microphone.clone())
             .unwrap_or_default();
-        let mut entries = vec![
-            Entry::new(
-                tr::documents::panel::mic_auto(),
-                PaneAction::Microphone(None),
-            )
-            .checked(current == Microphone::Auto),
-        ];
-        for name in &self.microphones {
-            entries.push(
-                Entry::new(name.clone(), PaneAction::Microphone(Some(name.clone())))
-                    .checked(current == Microphone::Named(name.clone())),
-            );
-        }
+        let next_note_only = self.bar.read(cx).recording(cx)
+            && !Meetings::try_global(cx).is_some_and(|m| m.read(cx).mic_pick_moves_note(cx));
+        let entries = mic_entries(&current, &self.microphones, next_note_only);
         self.menu = Some(OpenMenu {
             id: "documents-mic-menu",
             position,
@@ -3177,16 +3276,7 @@ impl Pane {
         let current = Meetings::try_global(cx)
             .map(|m| m.read(cx).settings().transcription.language.clone())
             .unwrap_or_default();
-        let entries = crate::editor_tabs::CAPTION_LANGUAGES
-            .iter()
-            .map(|(code, label)| {
-                let checked = match &current {
-                    Language::Auto => *code == "auto",
-                    Language::Code(c) => c == code,
-                };
-                Entry::new(label(), PaneAction::Language((*code).to_string())).checked(checked)
-            })
-            .collect();
+        let entries = language_entries(&current, self.bar.read(cx).recording(cx));
         self.menu = Some(OpenMenu {
             id: "documents-language-menu",
             position,

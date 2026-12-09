@@ -201,6 +201,7 @@ describe("developer transcripts API", () => {
 				offset: 0,
 				userId: null,
 				status: null,
+				test: false,
 			});
 		});
 
@@ -213,6 +214,7 @@ describe("developer transcripts API", () => {
 				offset: 20,
 				userId: "user-9",
 				status: "complete",
+				test: false,
 			});
 		});
 
@@ -395,6 +397,7 @@ describe("developer transcripts API", () => {
 					language: "en",
 					metadata: { a: 1 },
 					idempotencyKey: "retry-key-1",
+					test: false,
 				},
 			);
 			expect(mocks.store.createTranscriptFromUrl).not.toHaveBeenCalled();

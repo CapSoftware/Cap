@@ -1,6 +1,9 @@
 import { db } from "@cap/database";
 import { developerVideos } from "@cap/database/schema";
-import { DEVELOPER_VIDEO_RESOLUTION_TIERS } from "@cap/database/types";
+import {
+	DEVELOPER_VIDEO_RESOLUTION_TIERS,
+	type DeveloperKeyMode,
+} from "@cap/database/types";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { Hono } from "hono";
 import { start } from "workflow/api";
@@ -23,6 +26,7 @@ import { markDeveloperVideoDeleted } from "@/lib/developer-video-delete";
 import { keyedDeveloperVideoId } from "@/lib/developer-video-ids";
 import { redriveDeveloperVideoProcessing } from "@/lib/developer-video-start";
 import { developerVideoRedrive } from "@/lib/developer-video-state";
+import { TEST_VIDEO_NOTE } from "@/lib/infra-test-mode";
 import {
 	createInfraVideoImport,
 	developerVideoImportView,
@@ -58,10 +62,14 @@ const ownedBy = (userId: string | undefined) =>
 		? undefined
 		: exactUserIdMatch(developerVideos.externalUserId, userId);
 
+const inMode = (mode: DeveloperKeyMode) =>
+	eq(developerVideos.test, mode === "test");
+
 async function findAppVideo(
 	appId: string,
 	videoId: string,
 	userId: string | undefined,
+	mode: DeveloperKeyMode,
 ) {
 	const [video] = await db()
 		.select()
@@ -71,6 +79,7 @@ async function findAppVideo(
 				eq(developerVideos.id, videoId),
 				eq(developerVideos.appId, appId),
 				isNull(developerVideos.deletedAt),
+				inMode(mode),
 				ownedBy(userId),
 			),
 		)
@@ -82,11 +91,12 @@ async function findAppVideoAndRedrive(
 	appId: string,
 	videoId: string,
 	userId: string | undefined,
+	mode: DeveloperKeyMode,
 ) {
-	const video = await findAppVideo(appId, videoId, userId);
+	const video = await findAppVideo(appId, videoId, userId, mode);
 	if (!video || !developerVideoRedrive(video, Date.now())) return video;
 	const started = await redriveDeveloperVideoProcessing(videoId);
-	return started ? findAppVideo(appId, videoId, userId) : video;
+	return started ? findAppVideo(appId, videoId, userId, mode) : video;
 }
 
 const videoNotFound = (userId: string | undefined) =>
@@ -103,6 +113,7 @@ export const app = new Hono<{
 		developerAppId: string;
 		developerKeyId: string;
 		developerKeyType: "secret";
+		developerKeyMode: DeveloperKeyMode;
 	};
 }>().use(withDeveloperSecretAuth);
 
@@ -125,6 +136,16 @@ app.post(
 		}),
 	),
 	async (c) => {
+		if (c.get("developerKeyMode") === "test") {
+			return c.json(
+				apiErrorBody(
+					"test_key_not_allowed",
+					"Test keys cannot import a video from a URL",
+					`Create an upload with POST /api/developer/v1/uploads and send the file instead, or use a live key. ${TEST_VIDEO_NOTE}`,
+				),
+				403,
+			);
+		}
 		const idempotency = readIdempotencyKey(c.req.header("idempotency-key"));
 		if (!idempotency.ok) return c.json(invalidIdempotencyKey(), 400);
 		const appId = c.get("developerAppId");
@@ -148,7 +169,7 @@ app.post(
 		if (result.status !== 202) {
 			return c.json(result.body, result.status, result.headers);
 		}
-		const video = await findAppVideo(appId, result.videoId, undefined);
+		const video = await findAppVideo(appId, result.videoId, undefined, "live");
 		if (!video) return c.json(videoNotFound(undefined), 404);
 		const [data] = await withCaptions(appId, [video]);
 		return c.json({ data: await withImport(data) }, 200);
@@ -175,6 +196,7 @@ app.get("/", async (c) => {
 			and(
 				eq(developerVideos.appId, appId),
 				isNull(developerVideos.deletedAt),
+				inMode(c.get("developerKeyMode")),
 				ownedBy(scope.userId),
 			),
 		)
@@ -198,6 +220,7 @@ app.get("/:id", async (c) => {
 		appId,
 		c.req.param("id"),
 		scope.userId,
+		c.get("developerKeyMode"),
 	);
 
 	if (!video) {
@@ -223,6 +246,7 @@ app.delete("/:id", async (c) => {
 			and(
 				eq(developerVideos.id, videoId),
 				eq(developerVideos.appId, appId),
+				inMode(c.get("developerKeyMode")),
 				ownedBy(scope.userId),
 			),
 		)
@@ -248,6 +272,7 @@ app.get("/:id/status", async (c) => {
 		c.get("developerAppId"),
 		c.req.param("id"),
 		scope.userId,
+		c.get("developerKeyMode"),
 	);
 
 	if (!video) {

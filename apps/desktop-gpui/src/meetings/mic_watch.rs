@@ -111,6 +111,56 @@ fn wait_after(tries: u32) -> Duration {
     })
 }
 
+/// How long the watch leaves the feed alone while an open the meeting asked
+/// for (a pick, a closed-lid move, its first input) is still being waited
+/// on. A look then would open the input again, which cancels the open in
+/// progress, and the cancel reads as an input that did not open.
+const OPEN_WAIT: Duration = Duration::from_secs(10);
+
+/// An older open answering (a newer one cancelled it) leaves the newer
+/// one's wait in place: only the open the wait is for ends it.
+pub fn ends_wait(waiting_since: Option<Instant>, began: Option<Instant>) -> bool {
+    began.is_some() && waiting_since == began
+}
+
+pub fn waits_for_open(opening_for: Option<Duration>) -> bool {
+    opening_for.is_some_and(|waited| waited < OPEN_WAIT)
+}
+
+/// What a note's first open leaves for the watch to wait on, where
+/// `follows` says a pick moves a recording note on this computer: only
+/// there can a pick land while that input is still opening. Elsewhere
+/// nothing, and the watch keeps its own schedule from the start.
+pub fn first_open_mark(follows: bool, now: Instant) -> Option<Instant> {
+    follows.then_some(now)
+}
+
+/// What the answer of the open a pick waited on means for the pick.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PickOpen {
+    /// The picked input is open: nothing to undo.
+    Stands,
+    /// A newer open of the same input replaced the one waited on (its format
+    /// was changed) and has not answered: that one decides.
+    Wait,
+    /// The newest open of it failed: the note goes back to what it was on.
+    Failed,
+}
+
+/// `opened`: the answer of the open waited on. `newest`: the feed's open of
+/// the input now, `Some(None)` while it has not answered. An open that a
+/// newer one replaced answers with an error although the input may open.
+pub fn pick_open(opened: bool, newest: Option<Option<bool>>) -> PickOpen {
+    if opened {
+        return PickOpen::Stands;
+    }
+    match newest {
+        Some(None) => PickOpen::Wait,
+        Some(Some(true)) => PickOpen::Stands,
+        Some(Some(false)) | None => PickOpen::Failed,
+    }
+}
+
 /// While the meeting is on another microphone, how often to look for its own.
 const AWAY_EVERY: Duration = Duration::from_secs(5);
 
@@ -164,6 +214,61 @@ mod tests {
     }
 
     const BUILT_IN: &str = "MacBook Pro Microphone";
+
+    #[test]
+    fn the_watch_leaves_an_input_alone_while_its_open_is_waited_on() {
+        assert!(!waits_for_open(None), "nothing is opening");
+        assert!(waits_for_open(Some(Duration::from_secs(3))), "a slow open");
+        assert!(waits_for_open(Some(
+            OPEN_WAIT.saturating_sub(Duration::from_millis(1))
+        )));
+        assert!(
+            !waits_for_open(Some(OPEN_WAIT)),
+            "an open that never answers does not hold the watch for good"
+        );
+    }
+
+    #[test]
+    fn a_first_open_is_waited_on_only_where_a_pick_moves_a_note() {
+        let now = Instant::now();
+        let waited = |follows| first_open_mark(follows, now).map(|_| Duration::from_secs(3));
+        assert!(waits_for_open(waited(true)));
+        assert!(
+            !waits_for_open(waited(false)),
+            "the watch acts three seconds in, as it did before"
+        );
+        assert_eq!(first_open_mark(false, now), None);
+    }
+
+    #[test]
+    fn a_pick_is_undone_only_when_the_newest_open_of_it_failed() {
+        assert_eq!(pick_open(true, Some(Some(true))), PickOpen::Stands);
+        assert_eq!(
+            pick_open(false, Some(None)),
+            PickOpen::Wait,
+            "a newer open of the input replaced the one waited on"
+        );
+        assert_eq!(
+            pick_open(false, Some(Some(true))),
+            PickOpen::Stands,
+            "the newer open opened it"
+        );
+        assert_eq!(pick_open(false, Some(Some(false))), PickOpen::Failed);
+        assert_eq!(pick_open(false, None), PickOpen::Failed);
+    }
+
+    #[test]
+    fn only_the_open_the_wait_is_for_ends_it() {
+        let older = Instant::now();
+        let newer = older + Duration::from_secs(1);
+        assert!(ends_wait(Some(older), Some(older)));
+        assert!(
+            !ends_wait(Some(newer), Some(older)),
+            "an older open answering while a newer one is waited on"
+        );
+        assert!(!ends_wait(Some(newer), None));
+        assert!(!ends_wait(None, Some(older)));
+    }
 
     #[test]
     fn unplugged_headphones_move_the_meeting_to_the_default_input() {

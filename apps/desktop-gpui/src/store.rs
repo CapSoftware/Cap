@@ -274,6 +274,9 @@ fn bundled_resource_dirs_for(
             && let Some(prefix) = parent.parent()
         {
             directories.push(prefix.join("lib").join("cap"));
+            // The Linux packages (deb, rpm, AppImage) install bundled
+            // resources under the product name, `/usr/lib/Cap/assets`.
+            directories.push(prefix.join("lib").join("Cap"));
         }
         directories.push(parent.join("resources"));
         directories.push(parent.to_path_buf());
@@ -1218,9 +1221,6 @@ pub struct GeneralSettings {
     /// `!!settings.outOfProcessMuxer` in experimental.tsx).
     pub enable_native_camera_preview: bool,
     pub out_of_process_muxer: bool,
-    /// Experimental: the header Library button opens the Library window
-    /// instead of the panel. Off until the window is proven.
-    pub library_window: bool,
     /// Not part of `general_settings` at all: the mic-confirmation toggle
     /// lives in the store's own `recording_start_safety` section
     /// (`RECORDING_START_SAFETY_DEFAULTS`), and the page renders it in the
@@ -1800,7 +1800,6 @@ impl GeneralSettings {
             editor_preview_enhance: bool_at(general, EDITOR_PREVIEW_ENHANCE_KEY, false),
             enable_native_camera_preview: bool_at(general, "enableNativeCameraPreview", false),
             out_of_process_muxer: bool_at(general, "outOfProcessMuxer", false),
-            library_window: bool_at(general, "libraryWindow", false),
             confirm_without_microphone: bool_at(
                 safety,
                 "confirmBeforeRecordingWithoutMicrophone",
@@ -3892,9 +3891,26 @@ mod tests {
             super::bundled_resource_dirs_for(Some(executable), None),
             vec![
                 std::path::PathBuf::from("/usr/lib/cap"),
+                std::path::PathBuf::from("/usr/lib/Cap"),
                 std::path::PathBuf::from("/usr/bin/resources"),
                 std::path::PathBuf::from("/usr/bin"),
             ]
+        );
+    }
+
+    #[test]
+    fn bundled_resources_resolve_in_the_linux_package_layout() {
+        let root = tempfile::tempdir().unwrap();
+        let executable = root.path().join("usr/bin/Cap");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::write(&executable, b"").unwrap();
+        std::fs::create_dir_all(root.path().join("usr/lib/Cap/assets/backgrounds/macOS")).unwrap();
+
+        assert!(
+            super::bundled_resource_dirs_for(Some(&executable), None)
+                .iter()
+                .any(|directory| directory.join("assets/backgrounds").is_dir()),
+            "no resource directory holds the packaged backgrounds"
         );
     }
 

@@ -62,7 +62,9 @@ vi.mock("@cap/database", async () => {
 
 	const selectRows = (fields: Record<string, unknown>, where?: Condition) => {
 		const keys = Object.keys(fields).sort().join(",");
-		if (keys === "appId,deletedAt,duration,maxResolutionTier,s3Key,status") {
+		if (
+			keys === "appId,deletedAt,duration,maxResolutionTier,s3Key,status,test"
+		) {
 			return [
 				{
 					appId: "app-1",
@@ -71,6 +73,7 @@ vi.mock("@cap/database", async () => {
 					deletedAt: mocks.deletedAt,
 					maxResolutionTier: mocks.maxTier,
 					status: mocks.status,
+					test: false,
 				},
 			];
 		}
@@ -638,7 +641,7 @@ describe("developer SDK multipart completion", () => {
 			error: "Insufficient credits",
 			code: "insufficient_credits",
 			message: refused.message,
-			hint: "Add credits to this app at https://cap.so/dashboard/infra/app-1/billing, then retry.",
+			hint: "Add credit to this app at https://cap.so/dashboard/infra/app-1/billing, then retry. To try the API for free, use the app's test key (csk_test_) from https://cap.so/dashboard/infra/app-1/keys: test videos are free, limited and deleted after 24 hours. Cap Pro includes $5 of Infra credit every month.",
 			docs: "https://cap.so/docs/api/rest-api",
 			standing: "active",
 			pausesAt: null,

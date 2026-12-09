@@ -566,7 +566,11 @@ impl PartialEq for MaskStyle {
 
 impl Default for MaskStyle {
     fn default() -> Self {
-        Self::of(&crate::editor_edits::default_mask_segment(0., 0., 0))
+        let contract = cap_project::mask_effect_contract();
+        Self {
+            pixelation: contract.blur_encoding_offset + contract.default_amount,
+            ..Self::of(&crate::editor_edits::default_mask_segment(0., 0., 0))
+        }
     }
 }
 
@@ -1310,6 +1314,18 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&created_mask).unwrap(),
             serde_json::to_value(crate::editor_edits::default_mask_segment(1., 3., 0)).unwrap()
+        );
+        assert_eq!(
+            mask_effect(&created_mask),
+            crate::editor_panels::MaskEffect::Solid
+        );
+        let mut from_a_bare_preset = created_mask.clone();
+        serde_json::from_value::<MaskStyle>(json!({}))
+            .unwrap()
+            .apply_to(&mut from_a_bare_preset);
+        assert_eq!(
+            mask_effect(&from_a_bare_preset),
+            crate::editor_panels::MaskEffect::Blur
         );
         let created_style = new_style_segment(1., 3., 0);
         assert!(created_style.overrides.background.is_none());

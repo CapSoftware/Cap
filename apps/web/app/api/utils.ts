@@ -10,6 +10,7 @@ import {
 	developerVideos,
 	users,
 } from "@cap/database/schema";
+import type { DeveloperKeyMode } from "@cap/database/types";
 import { buildEnv } from "@cap/env";
 import { and, eq, gt, inArray, isNull } from "drizzle-orm";
 import type { Context } from "hono";
@@ -39,6 +40,7 @@ import {
 	uploadTokenRefusal,
 	verifyDeveloperUploadToken,
 } from "@/lib/developer-upload-token";
+import { developerKeyMode } from "@/lib/infra-test-mode";
 import {
 	isRateLimited,
 	RATE_LIMIT_IDS,
@@ -319,7 +321,12 @@ const bearerCredential = (c: Context) =>
 // credential outside this shape is refused without being hashed or looked up.
 const SECRET_KEY_SHAPE = /^csk_[A-Za-z0-9_-]{1,124}$/;
 
-type DeveloperSecretKey = { appId: string; keyId: string; ownerId: string };
+type DeveloperSecretKey = {
+	appId: string;
+	keyId: string;
+	ownerId: string;
+	mode: DeveloperKeyMode;
+};
 
 async function findDeveloperSecretKey(
 	credential: string,
@@ -331,6 +338,7 @@ async function findDeveloperSecretKey(
 			keyId: developerApiKeys.id,
 			ownerId: developerApps.ownerId,
 			ownerEmail: users.email,
+			mode: developerApiKeys.mode,
 		})
 		.from(developerApiKeys)
 		.innerJoin(
@@ -350,8 +358,12 @@ async function findDeveloperSecretKey(
 		)
 		.limit(1);
 	if (!row || isBlockedAccountEmail(row.ownerEmail)) return null;
+	// The prefix and the stored mode must agree, so a key can never act in
+	// the other mode whatever its row says.
+	const mode = row.mode === "test" ? "test" : "live";
+	if (mode !== developerKeyMode(credential)) return null;
 	debouncedLastUsedUpdate(row.keyId);
-	return { appId: row.appId, keyId: row.keyId, ownerId: row.ownerId };
+	return { appId: row.appId, keyId: row.keyId, ownerId: row.ownerId, mode };
 }
 
 const unknownSecretKey = () =>
@@ -366,6 +378,7 @@ type DeveloperSecretVariables = {
 	developerKeyId: string;
 	developerOwnerId: string;
 	developerKeyType: "secret";
+	developerKeyMode: DeveloperKeyMode;
 };
 
 // Every path that accepts a secret key sets the same variables, so a route
@@ -378,6 +391,7 @@ function setDeveloperSecretKey(
 	c.set("developerKeyId", key.keyId);
 	c.set("developerOwnerId", key.ownerId);
 	c.set("developerKeyType", "secret");
+	c.set("developerKeyMode", key.mode);
 }
 
 // A request without a well formed key costs nothing here and is answered by
@@ -657,6 +671,7 @@ export const withDeveloperUploadToken = createMiddleware<{
 				and(
 					eq(developerApiKeys.appId, appId),
 					eq(developerApiKeys.keyType, "secret"),
+					eq(developerApiKeys.mode, "live"),
 					gt(
 						developerApiKeys.revokedAt,
 						new Date(check.token.expiresAt - UPLOAD_TOKEN_MAX_SECONDS * 1000),

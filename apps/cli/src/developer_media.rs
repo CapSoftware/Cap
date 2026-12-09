@@ -542,11 +542,16 @@ pub async fn preview_app_delete(
 pub async fn preview_key_rotation(
     client: &AgentClient,
     app_id: &str,
+    test: bool,
 ) -> Result<Value, AgentApiError> {
     let context = app_context(client, app_id).await?;
     Ok(preview(
         "rotate_developer_keys",
-        "Revokes the active keys at once and prints a new public and secret key one time.",
+        if test {
+            "Revokes the active test keys at once and prints a new public and secret test key one time. Live keys keep working."
+        } else {
+            "Revokes the active live keys at once and prints a new public and secret key one time. Test keys keep working."
+        },
         app_target(&context),
     ))
 }

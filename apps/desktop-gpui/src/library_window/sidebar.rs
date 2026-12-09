@@ -51,12 +51,15 @@ impl SidebarView {
         Self { model }
     }
 
-    /// Takes the latest rows; redraws only when something visible changed.
-    pub fn set_model(&mut self, model: Model, cx: &mut Context<Self>) {
-        if self.model != model {
-            self.model = model;
-            cx.notify();
+    /// Takes the latest rows; redraws only when something visible changed,
+    /// and says whether it did.
+    pub fn set_model(&mut self, model: Model, cx: &mut Context<Self>) -> bool {
+        if self.model == model {
+            return false;
         }
+        self.model = model;
+        cx.notify();
+        true
     }
 
     fn label(&self, text: &'static str) -> gpui::Div {

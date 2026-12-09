@@ -5,16 +5,18 @@ import {
 	PaymentRecovery,
 	paymentRecoverySubject,
 } from "@cap/database/emails/payment-recovery";
+import { greetingFirstName } from "@cap/database/helpers";
 import {
 	type PaymentRecoveryStep,
 	paymentRecoveries,
 	users,
 } from "@cap/database/schema";
 import { buildEnv, serverEnv } from "@cap/env";
-import { stripe } from "@cap/utils";
+import { stripe, userIsPro } from "@cap/utils";
 import type { User } from "@cap/web-domain";
 import { and, asc, eq, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import type Stripe from "stripe";
+import { checkoutPath, parseCheckoutSeats } from "@/lib/checkout/plans";
 import { trackServerEvent } from "@/lib/server-analytics";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -345,6 +347,35 @@ export const updateCardUrl = (webUrl: string, source: string) =>
 		next: `${UPDATE_CARD_PATH}?${new URLSearchParams({ from: source })}`,
 	}).toString()}`;
 
+// Stripe cancels the subscription at the last retry, and a canceled
+// subscription cannot be revived by a new card. Send those customers to
+// checkout on the plan and seats they had instead of a card form that
+// leaves Pro off.
+export async function lapsedPlanCheckoutPath(
+	user: Pick<
+		typeof users.$inferSelect,
+		| "stripeCustomerId"
+		| "stripeSubscriptionId"
+		| "stripeSubscriptionStatus"
+		| "thirdPartyStripeSubscriptionId"
+	>,
+): Promise<string | null> {
+	if (!user.stripeCustomerId || !user.stripeSubscriptionId) return null;
+	if (userIsPro(user)) return null;
+	const subscription = await stripe().subscriptions.retrieve(
+		user.stripeSubscriptionId,
+	);
+	if (subscription.status !== "canceled") return null;
+	if (idOf(subscription.customer) !== user.stripeCustomerId) return null;
+	const item = subscription.items.data[0];
+	if (!item) return null;
+	return checkoutPath({
+		plan: item.price.recurring?.interval === "year" ? "yearly" : "monthly",
+		seats: parseCheckoutSeats(item.quantity),
+		source: "card_update",
+	});
+}
+
 export type CardFixResult = "paid" | "declined" | "saved";
 
 const isCardError = (error: unknown) =>
@@ -552,7 +583,7 @@ export const liveRecoveryDeps = (): RecoveryDeps => ({
 		if (!user?.email) return null;
 		return {
 			email: user.email,
-			firstName: user.name?.trim().split(/\s+/)[0] ?? "",
+			firstName: greetingFirstName(user.name),
 		};
 	},
 	send: async ({ invoiceId, step, recipient }) => {
