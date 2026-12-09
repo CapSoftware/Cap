@@ -19,6 +19,7 @@ extension Engine {
         /// Why words were left out or kept the coarser 80 ms times of the word timestamp head, worded as transformers
         /// words it (`alignment_error`); nil when every word was placed.
         public let alignmentError: String?
+        public let weakAlignment: Bool
     }
 
     public func transcribe(_ audio: UnsafeBufferPointer<Float>, mode: Mode, language: String) throws -> Transcript {
@@ -37,12 +38,14 @@ extension Engine {
             }
         }
         return Transcript(text: out.texts.joined(separator: Engine.separator(language)), words: out.words, timing: out.timing,
-                          alignSeconds: out.alignSeconds, alignmentError: out.errors.isEmpty ? nil : out.errors.joined(separator: " "))
+                          alignSeconds: out.alignSeconds, alignmentError: out.errors.isEmpty ? nil : out.errors.joined(separator: " "),
+                          weakAlignment: chunks.count == 1 && out.weakAlignment)
     }
 
     private struct Timed {
         var texts: [String] = [], words: [Word] = [], errors: [String] = []
         var timing = Timing(), alignSeconds = 0.0
+        var weakAlignment = false
     }
 
     /// One chunk starting `offset` frames into the audio: skipped when silent, split in two at its quietest point near
@@ -71,7 +74,10 @@ extension Engine {
         let T = chunk.count / hop
         guard !text.isEmpty && T >= 2 else { return }
         let start = Date()
-        let (timed, error) = WordTimes.align(text: text, tokenizer: tokenizer, heads: heads, T: T, T3: (T + 7) / 8)
+        var weakAlignment = false
+        let (timed, error) = WordTimes.align(text: text, tokenizer: tokenizer, heads: heads, T: T, T3: (T + 7) / 8,
+                                             weakAlignment: &weakAlignment)
+        out.weakAlignment = depth == 0 && weakAlignment
         if tokenTiming && (timed.isEmpty || timed.count > 2 || error != nil) {
             throw EngineError.unsupportedTiming
         }

@@ -1419,7 +1419,7 @@ impl Worker {
         &self,
         local: &LocalModel,
         job: &SegmentJob,
-        retry_language: Option<&str>,
+        retry: Option<crate::transcription::MeetingRetry>,
     ) -> Result<Vec<cap_project::CaptionWord>, String> {
         #[cfg(test)]
         if let Some(words) = &self.hooks.local {
@@ -1430,7 +1430,7 @@ impl Worker {
             &local.language,
             &job.samples,
             &self.config.vocabulary,
-            retry_language,
+            retry,
         )
     }
 
@@ -1438,10 +1438,10 @@ impl Worker {
         &self,
         local: &LocalModel,
         job: &SegmentJob,
-        retry_language: Option<&str>,
+        retry: Option<crate::transcription::MeetingRetry>,
     ) -> Result<Vec<Word>, String> {
         self.busy.store(true, Ordering::Release);
-        let result = self.local_words(local, job, retry_language);
+        let result = self.local_words(local, job, retry);
         self.busy.store(false, Ordering::Release);
         let base = job.start_ms();
         result.map(|words| {
@@ -1478,8 +1478,13 @@ impl Worker {
     fn local_final(&mut self, local: &LocalModel, job: SegmentJob) {
         let index = source_index(job.source);
         let duration = timeline::samples_to_ms(job.samples.len() as u64);
-        let hint = self.languages[index].hint(&local.language, job.start_ms(), duration);
-        match self.transcribe(local, &job, hint) {
+        let retry = self.languages[index]
+            .hint(&local.language, job.start_ms(), duration)
+            .map(|language| crate::transcription::MeetingRetry {
+                language,
+                system: job.source == Source::System,
+            });
+        match self.transcribe(local, &job, retry) {
             Ok(words) => {
                 if local.language == "auto" && local.model == crate::transcription::NANO_MODEL {
                     self.languages[index].observe(

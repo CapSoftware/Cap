@@ -7,11 +7,13 @@ use std::{
     },
 };
 
-use cap_nano_metal::Model;
+use cap_nano_metal::{Model, Transcript};
 use cap_project::CaptionWord;
 use sha2::{Digest, Sha256};
 
-use super::{NANO_MODEL, fetch, model_path, set_download_progress, supports_nano, tr};
+use super::{
+    MeetingRetry, NANO_MODEL, fetch, model_path, set_download_progress, supports_nano, tr,
+};
 
 const RELEASE: &str = "https://github.com/CapSoftware/transcription-models/releases/download/cohere-transcribe-2.0-nano-metal-v1";
 const FILES: &[(&str, u64, &str)] = &[
@@ -114,13 +116,31 @@ pub(super) fn release() {
 fn decode(
     samples: &[f32],
     requested: Option<&str>,
-    retry_language: Option<&str>,
-    mut transcribe: impl FnMut(&[f32], Option<&str>) -> Result<Vec<cap_nano_metal::Word>, String>,
+    retry: Option<MeetingRetry>,
+    mut transcribe: impl FnMut(&[f32], Option<&str>) -> Result<Transcript, String>,
 ) -> Result<Vec<cap_nano_metal::Word>, String> {
     let first = transcribe(samples, requested);
-    let (None, Some(language)) = (requested, retry_language) else {
-        return first;
+    let (None, Some(retry)) = (requested, retry) else {
+        return first.map(|result| result.words);
     };
+    let weak_phrase = retry.system
+        && retry.language == "en"
+        && first.as_ref().is_ok_and(|result| {
+            if !result.weak_alignment || result.words.len() < 4 {
+                return false;
+            }
+            let words: Vec<_> = result
+                .words
+                .iter()
+                .map(|w| CaptionWord {
+                    text: w.text.clone(),
+                    start: w.start,
+                    end: w.end,
+                })
+                .collect();
+            cap_project::caption_words::reads_as_english(&words)
+        });
+    let first = first.map(|result| result.words);
     let needs_token_timing = |words: &[cap_nano_metal::Word]| {
         words.iter().any(|w| {
             w.text.chars().any(|c| {
@@ -135,7 +155,7 @@ fn decode(
         Err(error) => error.starts_with(cap_nano_metal::UNSUPPORTED_TIMING_LANGUAGE),
         Ok(words) => needs_token_timing(words),
     };
-    if !ambiguous {
+    if !ambiguous && !weak_phrase {
         return first;
     }
     // A forced language can turn faint background noise into a sentence.
@@ -156,21 +176,36 @@ fn decode(
         return first;
     }
     let check = match transcribe(&samples[lead..samples.len() - tail], None) {
-        Ok(check) if !needs_token_timing(&check) => check,
+        Ok(check) if !needs_token_timing(&check.words) => check.words,
         _ => return first,
-    };
-    let Ok(words) = transcribe(samples, Some(language)) else {
-        return first;
     };
     let normalized =
         |word: &cap_nano_metal::Word| cap_project::disfluency::normalize_word(&word.text);
-    if words.iter().any(|w| !normalized(w).is_empty())
-        && words
-            .iter()
-            .map(normalized)
-            .eq(check.iter().map(normalized))
-    {
-        return Ok(words);
+    if weak_phrase {
+        let words = first?;
+        let mut heard: Vec<_> = check.iter().map(normalized).collect();
+        let mut matches = 0;
+        for word in words.iter().map(normalized) {
+            if let Some(index) = heard.iter().position(|other| *other == word) {
+                heard.swap_remove(index);
+                matches += 1;
+            }
+        }
+        if matches * 2 >= words.len() {
+            return Ok(words);
+        }
+    } else {
+        let Ok(Transcript { words, .. }) = transcribe(samples, Some(retry.language)) else {
+            return first;
+        };
+        if words.iter().any(|w| !normalized(w).is_empty())
+            && words
+                .iter()
+                .map(normalized)
+                .eq(check.iter().map(normalized))
+        {
+            return Ok(words);
+        }
     }
     Ok(vec![cap_nano_metal::Word {
         text: super::UNCLEAR_SPEECH.into(),
@@ -182,7 +217,7 @@ fn decode(
 pub(super) fn process(
     samples: &[f32],
     language: &str,
-    retry_language: Option<&str>,
+    retry: Option<MeetingRetry>,
 ) -> Result<Vec<Vec<CaptionWord>>, String> {
     let hint = (language != "auto").then_some(language);
     let mut boosted;
@@ -195,7 +230,7 @@ pub(super) fn process(
             samples
         };
     with_model(|model| {
-        let words = decode(samples, hint, retry_language, |audio, language| {
+        let words = decode(samples, hint, retry, |audio, language| {
             model.transcribe(audio, language)
         })?;
         Ok(vec![
@@ -306,31 +341,95 @@ mod tests {
         }
     }
 
+    const SYSTEM_RETRY: MeetingRetry = MeetingRetry {
+        language: "en",
+        system: true,
+    };
+
+    fn prediction(words: Vec<cap_nano_metal::Word>) -> Transcript {
+        Transcript {
+            words,
+            weak_alignment: false,
+        }
+    }
+
     #[test]
     fn retry_preserves_the_original_timing_and_never_rewrites_ordinary_answers() {
         let mut audio = vec![0.1; 16_000];
         audio[..1600].fill(0.0);
         for text in ["No.", "Merci.", "안녕"] {
-            let result = decode(&audio, None, Some("en"), |_, lang| {
+            let result = decode(&audio, None, Some(SYSTEM_RETRY), |_, lang| {
                 assert!(lang.is_none());
-                Ok(vec![word(text)])
+                Ok(prediction(vec![word(text)]))
             });
             assert_eq!(result, Ok(vec![word(text)]));
         }
-        let result = decode(&audio, None, Some("en"), |input, lang| {
-            Ok(match lang {
+        let result = decode(&audio, None, Some(SYSTEM_RETRY), |input, lang| {
+            Ok(prediction(match lang {
                 None if input.len() == audio.len() => vec![word("うん。")],
                 None => vec![word("yeah")],
                 Some("en") => vec![word("Yeah.")],
                 _ => unreachable!(),
-            })
+            }))
         });
         assert_eq!(result, Ok(vec![word("Yeah.")]));
-        let original = decode(&audio, None, Some("en"), |_, lang| {
+        let original = decode(&audio, None, Some(SYSTEM_RETRY), |_, lang| {
             assert!(lang.is_none());
-            Ok(vec![word("ありがとう")])
+            Ok(prediction(vec![word("ありがとう")]))
         });
         assert_eq!(original, Ok(vec![word("ありがとう")]));
+    }
+
+    #[test]
+    fn weak_alignment_needs_an_unstable_automatic_system_phrase() {
+        let mut audio = vec![0.1; 32_000];
+        audio[..1600].fill(0.0);
+        let phrase = |text: &str| Transcript {
+            words: text.split_whitespace().map(word).collect(),
+            weak_alignment: true,
+        };
+        let original = "We should call tomorrow.";
+        let mic = MeetingRetry {
+            system: false,
+            ..SYSTEM_RETRY
+        };
+        for (text, language, retry) in [
+            (original, None, Some(mic)),
+            (original, None, None),
+            (original, Some("en"), Some(SYSTEM_RETRY)),
+            ("I agree.", None, Some(SYSTEM_RETRY)),
+            ("Nous avons bien reçu.", None, Some(SYSTEM_RETRY)),
+        ] {
+            let words = decode(&audio, language, retry, |input, requested| {
+                assert_eq!(input.len(), audio.len());
+                assert_eq!(requested, language);
+                Ok(phrase(text))
+            });
+            assert_eq!(words, Ok(phrase(text).words));
+        }
+        for (original, second, keep) in [
+            (original, "we should call tomorrow", true),
+            (original, "We should meet today.", true),
+            (original, "The wind was loud.", false),
+            ("We know we can.", "We need more time.", false),
+        ] {
+            let words = decode(&audio, None, Some(SYSTEM_RETRY), |input, requested| {
+                assert!(requested.is_none());
+                Ok(phrase(if input.len() == audio.len() {
+                    original
+                } else {
+                    second
+                }))
+            })
+            .unwrap();
+            if keep {
+                assert_eq!(words, phrase(original).words);
+            } else {
+                assert_eq!(words.len(), 1);
+                assert_eq!(words[0].text, "[unclear]");
+                assert_eq!((words[0].start, words[0].end), (0.0, 2.0));
+            }
+        }
     }
 
     #[test]
@@ -338,24 +437,24 @@ mod tests {
         let mut audio = vec![0.1; 32_000];
         audio[30_400..].fill(0.0);
         for empty in [false, true] {
-            let result = decode(&audio, None, Some("en"), |input, lang| match lang {
+            let result = decode(&audio, None, Some(SYSTEM_RETRY), |input, lang| match lang {
                 None if input.len() == audio.len() => {
                     Err(cap_nano_metal::UNSUPPORTED_TIMING_LANGUAGE.to_string())
                 }
-                _ if empty => Ok(vec![]),
-                None => Ok(vec![word("Agree.")]),
-                Some(_) => Ok(vec![word("Disagree.")]),
+                _ if empty => Ok(prediction(vec![])),
+                None => Ok(prediction(vec![word("Agree.")])),
+                Some(_) => Ok(prediction(vec![word("Disagree.")])),
             });
             let result = result.unwrap();
             assert_eq!(result.len(), 1);
             assert_eq!(result[0].text, "[unclear]");
             assert_eq!(result[0].end, 2.0);
         }
-        for (language, hint) in [(Some("fr"), Some("en")), (None, None)] {
+        for (language, hint) in [(Some("fr"), Some(SYSTEM_RETRY)), (None, None)] {
             assert_eq!(
                 decode(&audio, language, hint, |_, lang| {
                     assert_eq!(lang, language);
-                    Ok(vec![word("はい")])
+                    Ok(prediction(vec![word("はい")]))
                 }),
                 Ok(vec![word("はい")])
             );

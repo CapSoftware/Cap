@@ -7,7 +7,8 @@ import Foundation
 enum WordTimes {
     /// One chunk's words: (text, start frame, end frame) on the spectrogram frames (10 ms), and what went wrong, if
     /// anything (as transformers' `alignment_error`).
-    static func align(text: String, tokenizer: AlignmentTokenizer, heads: AlignmentHeads, T: Int, T3: Int)
+    static func align(text: String, tokenizer: AlignmentTokenizer, heads: AlignmentHeads, T: Int, T3: Int,
+                      weakAlignment: inout Bool)
         -> (words: [(text: String, start: Int, end: Int)], error: String?)
     {
         let cfg = heads.config
@@ -70,6 +71,17 @@ enum WordTimes {
             return (ctcTimed, "Infeasible word boundary placement: \(wordSpans.count) words in \(T) spectrogram frames with "
                 + "`word_boundary_min_duration_frames=\(cfg.min_duration)` and `word_boundary_window_frames=\(cfg.window)`; "
                 + "the words keep the word timestamp head's times.")
+        }
+        // Forced alignment assigns every label a frame even on noise. Only flag a phrase
+        // when neither head finds convincing evidence, leaving short replies alone.
+        if wordSpans.count >= 4 && !startScores.contains(where: { $0 >= -0.5 })
+            && !endScores.contains(where: { $0 >= -0.5 }) {
+            var labels = 0, aboveBlank = 0
+            for f in path.indices where path[f] != nc - 1 {
+                labels += 1
+                if lp[f * nc + path[f]] > lp[f * nc + nc - 1] { aboveBlank += 1 }
+            }
+            weakAlignment = aboveBlank * 10 < labels * 9
         }
         return (zip(wordSpans, placed).map { ($0.text, $1.0, $1.1) }, nil)
     }

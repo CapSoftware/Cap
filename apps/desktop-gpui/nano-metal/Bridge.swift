@@ -73,6 +73,11 @@ public func capNanoLoad(
     }
 }
 
+private struct TimedWords: Encodable {
+    let words: [Engine.Word]
+    let weakAlignment: Bool
+}
+
 @_cdecl("cap_nano_transcribe")
 public func capNanoTranscribe(
     _ handle: UnsafeMutableRawPointer,
@@ -90,7 +95,8 @@ public func capNanoTranscribe(
             guard result.text.isEmpty || !result.words.isEmpty else {
                 throw EngineError.badModel("missing word timestamps")
             }
-            let encoded = try JSONEncoder().encode(result.words)
+            let words = TimedWords(words: result.words, weakAlignment: result.weakAlignment)
+            let encoded = try JSONEncoder().encode(words)
             return strdup(String(decoding: encoded, as: UTF8.self))
         } catch {
             failure.pointee = strdup(error.localizedDescription)

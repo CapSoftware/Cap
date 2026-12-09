@@ -2703,11 +2703,11 @@ fn decode_first_pass(
     samples: &[f32],
     options: &VerbatimOptions,
     live_hints: Option<&[String]>,
-    retry_language: Option<&str>,
+    retry: Option<MeetingRetry>,
 ) -> Result<Vec<Vec<CaptionWord>>, String> {
     let fallback_file;
     let path = if *model == NANO_MODEL {
-        match nano::process(samples, language, retry_language) {
+        match nano::process(samples, language, retry) {
             Ok(groups) => return Ok(groups),
             Err(error) => {
                 let parakeet = supports_parakeet()
@@ -2755,12 +2755,18 @@ pub(crate) fn transcribe_samples_blocking(
     transcribe_meeting_samples(model, language, samples, hints, None)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct MeetingRetry {
+    pub language: &'static str,
+    pub system: bool,
+}
+
 pub(crate) fn transcribe_meeting_samples(
     model: &str,
     language: &str,
     samples: &[f32],
     hints: &[String],
-    retry_language: Option<&str>,
+    retry: Option<MeetingRetry>,
 ) -> Result<Vec<CaptionWord>, String> {
     if samples.is_empty() {
         return Ok(Vec::new());
@@ -2784,7 +2790,7 @@ pub(crate) fn transcribe_meeting_samples(
         samples,
         &options,
         Some(hints),
-        retry_language,
+        retry,
     )?;
     Ok(finish_words_tuned(
         groups,

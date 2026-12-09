@@ -1,4 +1,4 @@
-use super::{UNSUPPORTED_TIMING_LANGUAGE, Word, prompt};
+use super::{Transcript, UNSUPPORTED_TIMING_LANGUAGE, Word, prompt};
 use std::{
     ffi::{CStr, CString, c_char, c_void},
     path::Path,
@@ -66,10 +66,10 @@ impl Model {
         &mut self,
         samples: &[f32],
         language: Option<&str>,
-    ) -> Result<Vec<Word>, String> {
+    ) -> Result<Transcript, String> {
         let language = prompt(language.unwrap_or("auto")).ok_or(UNSUPPORTED_TIMING_LANGUAGE)?;
         if samples.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Transcript::default());
         }
         if !samples.iter().all(|sample| sample.is_finite()) {
             return Err("Nano received non-finite audio samples".into());
@@ -89,11 +89,11 @@ impl Model {
             return Err(unsafe { take_error(error) });
         }
         let bytes = unsafe { CStr::from_ptr(output) }.to_bytes();
-        let words = serde_json::from_slice::<Vec<Word>>(bytes);
+        let result = serde_json::from_slice::<Transcript>(bytes);
         unsafe { cap_nano_free(output) };
-        let words = words.map_err(|e| e.to_string())?;
-        validate(&words, samples.len())?;
-        Ok(words)
+        let result = result.map_err(|e| e.to_string())?;
+        validate(&result.words, samples.len())?;
+        Ok(result)
     }
 }
 

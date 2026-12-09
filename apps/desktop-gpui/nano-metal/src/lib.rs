@@ -11,6 +11,17 @@ pub struct Word {
     pub end: f32,
 }
 
+#[derive(Debug, Default, PartialEq)]
+#[cfg_attr(
+    all(target_os = "macos", target_arch = "aarch64"),
+    derive(serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
+pub struct Transcript {
+    pub words: Vec<Word>,
+    pub weak_alignment: bool,
+}
+
 fn prompt(language: &str) -> Option<&'static str> {
     let primary = language.trim().split(['-', '_']).next()?;
     [
@@ -31,7 +42,7 @@ pub use native::{Model, is_supported};
 
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 mod unsupported {
-    use super::Word;
+    use super::Transcript;
     use std::path::Path;
 
     pub enum Model {}
@@ -49,7 +60,7 @@ mod unsupported {
             &mut self,
             _samples: &[f32],
             _language: Option<&str>,
-        ) -> Result<Vec<Word>, String> {
+        ) -> Result<Transcript, String> {
             match *self {}
         }
     }
