@@ -239,3 +239,152 @@ fn a_short_meeting_never_ends_with_more_people_than_nemotron_heard() {
     let new_id = mic.iter().find(|s| s.0 == 10_000).map(|s| s.2).expect("a cut at 10 s");
     assert!(new_id != 1 && new_id != 2, "{mic:?}");
 }
+
+fn established(
+    track: Track,
+    spans: Vec<Span>,
+    turns: &[(u64, u64, usize)],
+) -> (FinalPass, HybridStats) {
+    let mut p = pass(
+        vec![
+            seg(track, 1, vec![span(0, 20_000, 7)]),
+            seg(track, 2, vec![span(20_000, 40_000, 8)]),
+            seg(track, 3, spans),
+        ],
+        None,
+    );
+    let mut seen = vec![(0, 20_000, 0), (20_000, 40_000, 1)];
+    seen.extend_from_slice(turns);
+    let mut model = [TrackVoices::default(), TrackVoices::default()];
+    model[track_slot(track)] = voices(50_000, &seen);
+    let stats = apply(&mut p, &model);
+    (p, stats)
+}
+
+#[test]
+fn an_isolated_call_switch_needs_the_same_voice_on_both_sides() {
+    let spans = vec![
+        span(40_000, 42_000, 7),
+        span(42_000, 43_000, 8),
+        span(43_000, 46_000, 7),
+    ];
+    let (p, stats) = established(Track::System, spans.clone(), &[(40_000, 46_000, 0)]);
+    assert_eq!(p.segments[2].spans, vec![span(40_000, 46_000, 7)]);
+    assert_eq!(stats.relabelled_ms, 1_000);
+    assert_eq!(p.speakers.len(), 2);
+    assert!(p.merged.is_empty());
+    for turns in [
+        vec![
+            (40_000, 42_000, 0),
+            (42_000, 43_000, 1),
+            (43_000, 46_000, 0),
+        ],
+        vec![(40_000, 46_000, 0), (42_200, 42_300, 1)],
+        vec![(40_000, 42_000, 0), (43_000, 46_000, 0)],
+        vec![(40_000, 43_000, 0)],
+        vec![(42_000, 46_000, 0)],
+    ] {
+        let (p, stats) = established(Track::System, spans.clone(), &turns);
+        assert_eq!(p.segments[2].spans, spans);
+        assert_eq!(stats.relabelled_ms, 0);
+    }
+    let (p, _) = established(Track::Mic, spans.clone(), &[(40_000, 46_000, 0)]);
+    assert_eq!(p.segments[2].spans, spans);
+}
+
+#[test]
+fn a_call_tail_needs_the_previous_voice_then_recorded_silence() {
+    let spans = vec![span(40_000, 42_000, 7), span(42_000, 43_500, 8)];
+    let (p, _) = established(Track::System, spans.clone(), &[(40_000, 42_600, 0)]);
+    assert_eq!(p.segments[2].spans, vec![span(40_000, 43_500, 7)]);
+    for turns in [
+        vec![(40_000, 43_500, 0)],
+        vec![(40_000, 42_600, 0), (42_580, 42_640, 1)],
+        vec![(40_000, 42_000, 0)],
+    ] {
+        let (p, _) = established(Track::System, spans.clone(), &turns);
+        assert_eq!(p.segments[2].spans, spans);
+    }
+    let echo = vec![span(40_000, 42_000, 7), echo(42_000, 43_500, 8)];
+    let (p, _) = established(Track::System, echo.clone(), &[(40_000, 42_600, 0)]);
+    assert_eq!(p.segments[2].spans, echo);
+}
+
+#[test]
+fn a_short_switch_stays_when_the_call_voices_are_ambiguous() {
+    let spans = vec![
+        span(40_000, 42_000, 7),
+        span(42_000, 43_000, 8),
+        span(43_000, 46_000, 7),
+    ];
+    for turns in [
+        vec![(0, 20_000, 0), (20_000, 24_000, 1), (40_000, 46_000, 0)],
+        vec![(0, 46_000, 0)],
+        vec![(0, 28_000, 0), (28_000, 40_000, 1), (40_000, 46_000, 0)],
+    ] {
+        let mut p = pass(
+            vec![
+                seg(Track::System, 1, vec![span(0, 20_000, 7)]),
+                seg(Track::System, 2, vec![span(20_000, 40_000, 8)]),
+                seg(Track::System, 3, spans.clone()),
+            ],
+            None,
+        );
+        apply(&mut p, &[TrackVoices::default(), voices(50_000, &turns)]);
+        assert_eq!(p.segments[2].spans, spans);
+    }
+}
+
+#[test]
+fn silence_and_brief_interruptions_do_not_establish_continuity() {
+    let spans = vec![span(40_000, 42_000, 7), span(42_000, 44_000, 8)];
+    for turns in [
+        vec![(40_000, 42_300, 0)],
+        vec![(40_000, 41_900, 0), (42_000, 42_600, 0)],
+        vec![(40_000, 42_000, 0), (42_400, 43_000, 0)],
+        vec![(40_000, 42_600, 0), (42_700, 42_760, 1)],
+    ] {
+        let (p, _) = established(Track::System, spans.clone(), &turns);
+        assert_eq!(p.segments[2].spans, spans);
+    }
+    let mut interior = spans;
+    interior.push(span(44_000, 46_000, 7));
+    for turns in [
+        vec![(40_000, 42_500, 0), (43_500, 46_000, 0)],
+        vec![(40_000, 41_700, 0), (42_100, 46_000, 0)],
+        vec![(40_000, 46_000, 0), (42_900, 42_980, 1)],
+    ] {
+        let (p, _) = established(Track::System, interior.clone(), &turns);
+        assert_eq!(p.segments[2].spans, interior);
+    }
+}
+
+#[test]
+fn near_tied_model_output_never_moves_an_established_speaker() {
+    let spans = vec![
+        span(40_000, 42_000, 7),
+        span(42_000, 43_000, 8),
+        span(43_000, 46_000, 7),
+    ];
+    let mut p = pass(
+        vec![
+            seg(Track::System, 1, vec![span(0, 20_000, 7)]),
+            seg(Track::System, 2, vec![span(20_000, 40_000, 8)]),
+            seg(Track::System, 3, spans.clone()),
+        ],
+        None,
+    );
+    let turns = voices(
+        50_000,
+        &[(0, 20_000, 0), (20_000, 40_000, 1), (40_000, 46_000, 0)],
+    );
+    let mut raw = turns.raw().to_vec();
+    for frame in raw.chunks_exact_mut(SPEAKERS).skip(4_200).take(100) {
+        frame[0] = 131;
+        frame[1] = 124;
+    }
+    let uncertain = TrackVoices::from_raw(raw, &turns.parts());
+    let stats = apply(&mut p, &[TrackVoices::default(), uncertain]);
+    assert_eq!(stats.relabelled_ms, 0);
+    assert_eq!(p.segments[2].spans, spans);
+}
