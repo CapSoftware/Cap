@@ -1,0 +1,48 @@
+Third-party libraries and data in Cap for Windows
+
+Each entry names a native library, data set or model Cap for Windows ships,
+the exact version, its licence and where its source code is published. Paths
+are inside the licenses folder of the Cap install unless they name a file next
+to Cap.exe.
+
+FFmpeg 7.1
+  Files next to Cap.exe: avcodec-61.dll (61.19.100), avdevice-61.dll
+  (61.3.100), avfilter-10.dll (10.4.100), avformat-61.dll (61.7.100),
+  avutil-59.dll (59.39.100), postproc-58.dll (58.3.100), swresample-5.dll
+  (5.3.100) and swscale-8.dll (8.3.100).
+  Build: the 7.1 full_build-shared release from gyan.dev, built from FFmpeg
+  commit b08d7969c5 with --enable-gpl and --enable-version3. ffmpeg/README.txt
+  lists its full configuration and the external libraries built into it.
+  Licence: GNU General Public License, version 3, in ffmpeg/LICENSE.txt.
+  Source: https://github.com/FFmpeg/FFmpeg/commit/b08d7969c5
+  Build: https://www.gyan.dev/ffmpeg/builds/ and
+  https://github.com/GyanD/codexffmpeg/releases/tag/7.1
+
+DirectX Shader Compiler 1.9.2607.13
+  Files next to Cap.exe: dxcompiler.dll and dxil.dll, from the
+  Microsoft.Direct3D.DXC NuGet package.
+  Licence: dxcompiler.dll is under the LLVM Release License, in
+  dxc/LICENSE-LLVM.txt. dxil.dll is under Microsoft's licence, in
+  dxc/LICENSE-MS.txt.
+  Source: https://github.com/microsoft/DirectXShaderCompiler
+
+ONNX Runtime 1.30.0
+  Files next to Cap.exe: onnxruntime.dll and onnxruntime_providers_shared.dll,
+  from the Microsoft.ML.OnnxRuntime NuGet package.
+  Licence: MIT, in onnxruntime/LICENSE.txt.
+  Source: https://github.com/microsoft/onnxruntime
+
+whisper.cpp 1.5.4
+  Compiled into Cap through the whisper-rs-sys 0.9.0 crate.
+  Licence: MIT, in whisper.cpp/LICENSE.txt.
+  Source: https://github.com/ggerganov/whisper.cpp
+
+Microsoft Visual C++ runtime
+  Files next to Cap.exe: msvcp140.dll, msvcp140_1.dll, vcruntime140.dll and
+  vcruntime140_1.dll, from the Visual Studio that built Cap. Each file's
+  version is in its file properties. Redistributed with Cap under the Visual
+  Studio redistribution terms.
+
+Speaker models
+  The notices for nemotron-3-diarization and wespeaker-campplus are in the
+  folders of the same name.

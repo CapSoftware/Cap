@@ -593,6 +593,10 @@ jobs:
             codesign --verify "$dmg"
           }
           verify_app "$CAP_BUNDLE/macos/Cap.app" Cap cap-muxer cap-cli
+          for licence in NOTICE.txt onnxruntime/LICENSE.txt whisper.cpp/LICENSE.txt nemotron-3-diarization/NOTICE.txt wespeaker-campplus/NOTICE.txt; do
+            test -s "$CAP_BUNDLE/macos/Cap.app/Contents/Resources/licenses/$licence"
+          done
+          test -s "$CAP_BUNDLE/macos/Cap.app/Contents/Frameworks/Spacedrive.framework/Resources/Licenses/ffmpeg.COPYING.GPLv3"
           if [[ -e "$CAP_BUNDLE/macos/Cap.app/Contents/MacOS/cap-exporter" ]]; then
             echo "::error::Cap still bundles the duplicate cap-exporter sidecar."
             exit 1
@@ -665,6 +669,10 @@ jobs:
           echo "Inspecting $DEB"
           WORK="$(mktemp -d)"
           dpkg-deb -x "$DEB" "$WORK"
+          for licence in NOTICE.txt onnxruntime/LICENSE.txt whisper.cpp/LICENSE.txt freetype/FTL.TXT cldr/LICENSE.txt native-deps/ffmpeg.COPYING.GPLv3; do
+            test -s "$WORK/usr/lib/cap/licenses/$licence"
+          done
+          head -n1 "$WORK/usr/lib/cap/licenses/NOTICE.txt" | grep -q 'deb'
 
           EXECUTABLES=()
           for binary in Cap cap-muxer cap-cli; do
@@ -773,6 +781,14 @@ jobs:
             done
             test ! -e "$root/usr/bin/cap-gpui"
           }
+          verify_licenses() {
+            local root="$1" format="$2"
+            shift 2
+            for licence in NOTICE.txt onnxruntime/LICENSE.txt whisper.cpp/LICENSE.txt freetype/FTL.TXT cldr/LICENSE.txt native-deps/ffmpeg.COPYING.GPLv3 alsa-plugins/LGPL-2.1.txt "$@"; do
+              test -s "$root/usr/lib/cap/licenses/$licence"
+            done
+            head -n1 "$root/usr/lib/cap/licenses/NOTICE.txt" | grep -q "$format"
+          }
           verify_root "$APPROOT" Cap cap-muxer cap-cli
           # Every ELF in the AppImage and the rpm, bundled libraries included,
           # must load on the glibc the deb declares, or Cap cannot start there.
@@ -814,10 +830,14 @@ jobs:
             fi
             verify_root "$WORK/rpm" Cap cap-muxer cap-cli
             verify_glibc_floor "$WORK/rpm"
+            verify_licenses "$WORK/rpm" RPM
           fi
           test "$(cat "$APPROOT/usr/lib/cap/package-format")" = appimage
           test -x "$APPROOT/usr/bin/pactl"
           test -x "$APPROOT/usr/bin/parec"
+          verify_licenses "$APPROOT" AppImage pulseaudio/LGPL-2.1.txt pulseaudio/NOTICE.txt packages/pulseaudio-utils/copyright packages/libpulse0/copyright
+          grep -qP '^usr/bin/parec\tpulseaudio-utils\t[^\t]+\tpulseaudio\t' "$APPROOT/usr/lib/cap/licenses/packages/PACKAGES.txt"
+          grep -qP '^usr/lib/libpulse\.so\.0\tlibpulse0\t' "$APPROOT/usr/lib/cap/licenses/packages/PACKAGES.txt"
           test -s "$APPROOT/usr/lib/alsa-lib/libasound_module_pcm_pulse.so"
           test -s "$APPROOT/usr/lib/cap/alsa-pulse.conf"
           grep -qx "<confdir:alsa.conf>" "$APPROOT/usr/lib/cap/alsa-pulse-appimage.conf"
@@ -859,6 +879,8 @@ jobs:
           test "${#PACKAGES[@]}" -eq 1
           test -s "${PACKAGES[0]}"
           test "$(bsdtar -xOf "${PACKAGES[0]}" usr/lib/cap/package-format)" = arch
+          bsdtar -xOf "${PACKAGES[0]}" usr/lib/cap/licenses/NOTICE.txt | head -n1 | grep -q 'Arch'
+          test -n "$(bsdtar -xOf "${PACKAGES[0]}" usr/lib/cap/licenses/native-deps/ffmpeg.COPYING.GPLv3)"
 
       # The Arch package is built offline in a container, so it is signed for
       # the updater here, with the same key and helper as the other Linux packages.
@@ -895,6 +917,11 @@ jobs:
             "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"
           )
           $forbiddenFiles = @("cap-gpui.exe", "cap-exporter.exe")
+          $requiredLicenses = @(
+            "licenses\NOTICE.txt", "licenses\onnxruntime\LICENSE.txt", "licenses\whisper.cpp\LICENSE.txt",
+            "licenses\ffmpeg\LICENSE.txt", "licenses\ffmpeg\README.txt",
+            "licenses\dxc\LICENSE-LLVM.txt", "licenses\dxc\LICENSE-MS.txt"
+          )
           foreach ($installer in $installers) {
             $contents = & $sevenZip.Source l -slt $installer.FullName
             if ($LASTEXITCODE -ne 0) {
@@ -908,6 +935,12 @@ jobs:
             foreach ($file in $forbiddenFiles) {
               if ($contents -contains "Path = $file") {
                 throw "Windows installer '$($installer.Name)' unexpectedly bundles '$file'."
+              }
+            }
+            $paths = @($contents | Where-Object { $_ -like "Path = *" } | ForEach-Object { $_.Substring(7).Replace("/", "\") })
+            foreach ($file in $requiredLicenses) {
+              if ($paths -notcontains $file) {
+                throw "Windows installer '$($installer.Name)' is missing the licence file '$file'."
               }
             }
           }

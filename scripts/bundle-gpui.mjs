@@ -40,6 +40,13 @@ export function gpuiBinaryPath(target, profile = "release") {
 	);
 }
 
+const sharedLicenses = {
+	"../../packaging/licenses/onnxruntime/LICENSE.txt":
+		"licenses/onnxruntime/LICENSE.txt",
+	"../../packaging/licenses/whisper.cpp/LICENSE.txt":
+		"licenses/whisper.cpp/LICENSE.txt",
+};
+
 export function gpuiPlatformConfig(platform) {
 	if (platform === "darwin") {
 		return {
@@ -47,6 +54,8 @@ export function gpuiPlatformConfig(platform) {
 				resources: {
 					"../../target/native-deps/onnxruntime/lib/libonnxruntime.dylib":
 						"onnxruntime/lib/libonnxruntime.dylib",
+					"../../packaging/licenses/macos/NOTICE.txt": "licenses/NOTICE.txt",
+					...sharedLicenses,
 				},
 			},
 		};
@@ -56,10 +65,14 @@ export function gpuiPlatformConfig(platform) {
 			bundle: {
 				resources: {
 					"../../target/ffmpeg/bin/*.dll": "./",
+					"../../target/ffmpeg/LICENSE": "licenses/ffmpeg/LICENSE.txt",
+					"../../target/ffmpeg/README.txt": "licenses/ffmpeg/README.txt",
 					"../../target/native-deps/dxc/*.dll": "./",
 					"../../target/native-deps/dxc/LICENSE-*.txt": "licenses/dxc/",
 					"../../target/native-deps/onnxruntime/lib/*.dll": "./",
 					"../../target/native-deps/vcruntime/*.dll": "./",
+					"../../packaging/licenses/windows/NOTICE.txt": "licenses/NOTICE.txt",
+					...sharedLicenses,
 				},
 			},
 		};
