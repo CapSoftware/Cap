@@ -207,8 +207,14 @@ fn persist_segment_input_events(
     (response.cursors, response.next_cursor_id)
 }
 
-fn minimum_segment_stop_deadline(discard: bool, segment_start: Instant) -> Option<Instant> {
-    (!discard).then(|| segment_start + Duration::from_secs(1))
+fn minimum_segment_stop_deadline(
+    discard: bool,
+    segment_start: Instant,
+    now: Instant,
+) -> Option<Instant> {
+    (!discard)
+        .then(|| segment_start + Duration::from_secs(1))
+        .filter(|deadline| *deadline > now)
 }
 
 #[cfg(target_os = "linux")]
@@ -938,7 +944,7 @@ impl Actor {
                     .map(|armed| armed.instant().max(segment_start_instant))
                     .unwrap_or(segment_start_instant);
                 if let Some(deadline) =
-                    minimum_segment_stop_deadline(discard, segment_start_instant)
+                    minimum_segment_stop_deadline(discard, segment_start_instant, Instant::now())
                 {
                     tokio::time::sleep_until(deadline.into()).await;
                 }
@@ -5065,14 +5071,21 @@ mod tests {
     }
 
     #[test]
-    fn discard_skips_the_minimum_segment_deadline() {
-        let segment_start = Instant::now();
-
-        assert_eq!(minimum_segment_stop_deadline(true, segment_start), None);
-        assert_eq!(
-            minimum_segment_stop_deadline(false, segment_start),
-            Some(segment_start + Duration::from_secs(1))
-        );
+    fn only_saved_segments_under_one_second_wait_to_stop() {
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(1);
+        assert_eq!(minimum_segment_stop_deadline(true, start, start), None);
+        for elapsed in [0, 999] {
+            let now = start + Duration::from_millis(elapsed);
+            assert_eq!(
+                minimum_segment_stop_deadline(false, start, now),
+                Some(deadline)
+            );
+        }
+        for elapsed in [1000, 1001, 15000] {
+            let now = start + Duration::from_millis(elapsed);
+            assert_eq!(minimum_segment_stop_deadline(false, start, now), None);
+        }
     }
 
     #[cfg(any(target_os = "macos", windows))]
