@@ -827,6 +827,13 @@ impl RecordingSession {
         let countdown = crate::store::GeneralSettings::load()
             .recording_countdown
             .unwrap_or(0);
+        // A clean capture counted down in the main window before Cap hid.
+        #[cfg(target_os = "linux")]
+        let countdown = if crate::app_windows::take_clean_capture_countdown_shown(cx) {
+            0
+        } else {
+            countdown
+        };
         let start_gate = cap_recording::RecordingStartGate::new();
         let config = StartConfig {
             start_gate: Some(start_gate.clone()),
@@ -866,6 +873,20 @@ impl RecordingSession {
         // `Some(0)` keeps the controls in their pre-start state while the cue plays.
         self.countdown_remaining = Some(countdown);
         cx.notify();
+
+        // A Wayland clean capture asks for the screen first, then counts down
+        // with Cap still on screen, and hides Cap at zero.
+        #[cfg(target_os = "linux")]
+        if let Some(seconds) = crate::app_windows::take_clean_capture_count_after_grant(cx) {
+            // No failsafe while the share dialog is open; the count restarts it.
+            if let Some(gate) = &self.start_gate {
+                gate.hold_failsafe();
+            }
+            self.countdown_remaining = Some(0);
+            self.prime_engine(config, generation, cx);
+            self.count_after_grant(seconds, generation, cx);
+            return;
+        }
 
         // The pipeline warms up during the final countdown second so capture is
         // live when the cue ends; without a countdown it warms up before the cue.
@@ -920,6 +941,134 @@ impl RecordingSession {
                     return;
                 }
             }
+        })
+        .detach();
+    }
+
+    /// The Wayland clean capture count: once the share dialog is answered
+    /// and the pipeline is primed, count down in the main window, then hide
+    /// Cap while the cue plays, and arm the start only after both.
+    #[cfg(target_os = "linux")]
+    fn count_after_grant(&mut self, seconds: u32, generation: u64, cx: &mut Context<Self>) {
+        let primed = self.primed_ready.as_ref().map(|ready| ready.subscribe());
+        fn live(this: &RecordingSession, generation: u64) -> bool {
+            this.phase == Phase::Starting
+                && this.recording_generation == generation
+                && this.countdown_remaining.is_some()
+        }
+        cx.spawn(async move |this, cx| {
+            if let Some(mut primed) = primed
+                && primed.wait_for(|primed| *primed).await.is_err()
+            {
+                return;
+            }
+            // The failsafe was held while the share dialog was open; the
+            // count restarts it, so it still guards a start that stalls.
+            let restarted = this
+                .update(cx, |this, _| {
+                    if !live(this, generation) {
+                        return false;
+                    }
+                    if let Some(gate) = &this.start_gate {
+                        gate.restart_failsafe();
+                    }
+                    true
+                })
+                .unwrap_or(false);
+            if !restarted {
+                return;
+            }
+            for remaining in (1..=seconds).rev() {
+                let counting = this
+                    .update(cx, |this, cx| {
+                        if !live(this, generation) {
+                            return false;
+                        }
+                        this.countdown_remaining = Some(remaining);
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !counting {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+            }
+            let zero = this
+                .update(cx, |this, cx| {
+                    if !live(this, generation) {
+                        return None;
+                    }
+                    this.countdown_remaining = Some(0);
+                    cx.notify();
+                    crate::app_windows::end_clean_capture_count(cx);
+                    let hidden = match crate::app_windows::hide_clean_capture_for_start(cx) {
+                        Ok(visibility) => gpui_tokio::Tokio::spawn(cx, visibility),
+                        Err(error) => gpui_tokio::Tokio::spawn(
+                            cx,
+                            Box::pin(async move { Err::<(), anyhow::Error>(error) })
+                                as crate::app_windows::CleanVisibility,
+                        ),
+                    };
+                    let gate = this.start_gate.clone().unwrap_or_default();
+                    let cue = this.start_cue.take();
+                    let (abort, registration) = futures_util::future::AbortHandle::new_pair();
+                    this.countdown_cue_abort = Some(abort);
+                    let sound = gpui_tokio::Tokio::spawn(
+                        cx,
+                        futures_util::future::Abortable::new(
+                            async move {
+                                if let Some(cue) = cue {
+                                    crate::app_sounds::play_recording_start_sound(
+                                        cue,
+                                        cap_recording::RecordingStartGate::new(),
+                                    )
+                                    .await;
+                                }
+                            },
+                            registration,
+                        ),
+                    );
+                    Some((hidden, sound, gate))
+                })
+                .ok()
+                .flatten();
+            let Some((hidden, sound, gate)) = zero else {
+                return;
+            };
+            let hidden = hidden
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|result| result);
+            if let Err(error) = hidden {
+                this.update(cx, |this, cx| {
+                    if live(this, generation) {
+                        this.error = Some(format!("{error:#}"));
+                        this.stop(cx);
+                    }
+                })
+                .ok();
+                return;
+            }
+            // As the X11 start does: let the compositor drop Cap's windows
+            // from the stream before the first frame.
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            // Aborted means the start was stopped. A cue task that failed
+            // still arms, as play_start_cue does.
+            let played = !matches!(sound.await, Ok(Err(_)));
+            this.update(cx, |this, cx| {
+                if !played || !live(this, generation) {
+                    return;
+                }
+                gate.arm();
+                this.countdown_remaining = None;
+                this.countdown_cue_abort = None;
+                this.activate_primed(cx);
+                cx.notify();
+            })
+            .ok();
         })
         .detach();
     }
@@ -1415,6 +1564,12 @@ impl RecordingSession {
     }
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        // The X11 countdown runs before the session starts: Stop cancels it.
+        #[cfg(target_os = "linux")]
+        if stop_cancels_pre_hide_count(self.phase, crate::app_windows::clean_capture_countdown(cx)) {
+            cx.defer(crate::app_windows::cancel_clean_capture);
+            return;
+        }
         #[cfg(target_os = "linux")]
         if matches!(self.phase, Phase::Starting | Phase::Stopping)
             && let Some(attempt) = self.instant_attempt.clone()
@@ -2669,6 +2824,13 @@ fn clean_capture_stop_must_wait(phase: Phase, transition: Option<CleanControlKin
     phase == Phase::Starting || transition == Some(CleanControlKind::Pause)
 }
 
+/// Stop while the X11 countdown runs before the session starts: the session
+/// is still Idle, so the clean capture has to be cancelled instead.
+#[cfg(target_os = "linux")]
+fn stop_cancels_pre_hide_count(phase: Phase, countdown: Option<u32>) -> bool {
+    phase == Phase::Idle && countdown.is_some()
+}
+
 #[cfg(target_os = "linux")]
 fn clean_capture_controls_can_reveal(
     mode: Option<crate::recording::RecordingMode>,
@@ -2683,6 +2845,17 @@ fn clean_capture_controls_can_reveal(
 #[cfg(all(test, target_os = "linux"))]
 mod clean_capture_tests {
     use super::*;
+
+    #[test]
+    fn stop_cancels_only_the_count_that_runs_before_the_session_starts() {
+        assert!(stop_cancels_pre_hide_count(Phase::Idle, Some(2)));
+        assert!(!stop_cancels_pre_hide_count(Phase::Idle, None));
+        assert!(!stop_cancels_pre_hide_count(Phase::Starting, Some(2)));
+        assert!(!stop_cancels_pre_hide_count(
+            Phase::Recording { paused: false },
+            Some(2)
+        ));
+    }
 
     #[tokio::test]
     async fn resume_waits_for_visibility_before_polling_capture_control() {

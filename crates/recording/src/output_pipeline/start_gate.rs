@@ -26,6 +26,11 @@ pub struct RecordingStartGate(Arc<Inner>);
 struct Inner {
     armed_at: OnceLock<Timestamps>,
     created: Instant,
+    /// Where the failsafe counts from, when a caller restarted it.
+    failsafe_from: OnceLock<Instant>,
+    /// Set while the caller waits on the person before its countdown; the
+    /// failsafe cannot open the gate until it is restarted.
+    failsafe_held: AtomicBool,
     failsafe_logged: AtomicBool,
     video_origin_at_arm: AtomicBool,
 }
@@ -41,6 +46,8 @@ impl RecordingStartGate {
         Self(Arc::new(Inner {
             armed_at: OnceLock::new(),
             created: Instant::now(),
+            failsafe_from: OnceLock::new(),
+            failsafe_held: AtomicBool::new(false),
             failsafe_logged: AtomicBool::new(false),
             video_origin_at_arm: AtomicBool::new(false),
         }))
@@ -89,6 +96,21 @@ impl RecordingStartGate {
         armed
     }
 
+    /// Holds the failsafe while a start waits on the person (a screen-share
+    /// dialog). Frames stay dropped until [`Self::arm`] or
+    /// [`Self::restart_failsafe`]; nothing waits on the gate meanwhile.
+    pub fn hold_failsafe(&self) {
+        self.0.failsafe_held.store(true, Ordering::Release);
+    }
+
+    /// Releases a hold and restarts the failsafe from now, once. For a start
+    /// whose countdown begins after the person answered.
+    pub fn restart_failsafe(&self) -> bool {
+        let restarted = self.0.failsafe_from.set(Instant::now()).is_ok();
+        self.0.failsafe_held.store(false, Ordering::Release);
+        restarted
+    }
+
     pub fn armed_at(&self) -> Option<Timestamps> {
         self.0.armed_at.get().copied()
     }
@@ -105,7 +127,16 @@ impl RecordingStartGate {
         if let Some(at) = self.0.armed_at.get() {
             return Some(*at);
         }
-        if self.0.created.elapsed() < START_GATE_FAILSAFE {
+        if self.0.failsafe_held.load(Ordering::Acquire) {
+            return None;
+        }
+        let from = self
+            .0
+            .failsafe_from
+            .get()
+            .copied()
+            .unwrap_or(self.0.created);
+        if from.elapsed() < START_GATE_FAILSAFE {
             return None;
         }
         let _ = self.0.armed_at.set(Timestamps::now());
@@ -180,6 +211,50 @@ mod tests {
                     .unwrap(),
             )
         }
+    }
+
+    fn gate_created_ago(ago: Duration) -> RecordingStartGate {
+        RecordingStartGate(Arc::new(Inner {
+            armed_at: OnceLock::new(),
+            created: Instant::now().checked_sub(ago).unwrap(),
+            failsafe_from: OnceLock::new(),
+            failsafe_held: AtomicBool::new(false),
+            failsafe_logged: AtomicBool::new(false),
+            video_origin_at_arm: AtomicBool::new(false),
+        }))
+    }
+
+    #[test]
+    fn held_failsafe_keeps_a_late_gate_closed_until_restarted_and_armed() {
+        let late = START_GATE_FAILSAFE + Duration::from_secs(1);
+        let base = Timestamps::now();
+        let held = gate_created_ago(late);
+        held.hold_failsafe();
+        assert!(held.armed_instant().is_none());
+        assert!(!held.admits_video(at(base, 0)));
+        assert_eq!(
+            held.admit_audio(at(base, 0), 480, 48_000),
+            AudioAdmission::Drop
+        );
+        assert!(held.restart_failsafe());
+        assert!(held.armed_instant().is_none());
+        assert!(held.arm());
+        assert!(held.armed_instant().is_some());
+    }
+
+    #[test]
+    fn restarted_failsafe_keeps_the_gate_closed_until_armed() {
+        let late = START_GATE_FAILSAFE + Duration::from_secs(1);
+        let unrestarted = gate_created_ago(late);
+        assert!(unrestarted.armed_instant().is_some());
+
+        let restarted = gate_created_ago(late);
+        assert!(restarted.restart_failsafe());
+        assert!(!restarted.restart_failsafe());
+        assert!(restarted.armed_instant().is_none());
+        assert!(!restarted.is_armed());
+        assert!(restarted.arm());
+        assert!(restarted.armed_instant().is_some());
     }
 
     #[test]

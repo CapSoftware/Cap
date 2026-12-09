@@ -4540,6 +4540,7 @@ impl MainWindow {
 
     fn render_clean_capture_preflight(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
+        let countdown = app_windows::clean_capture_countdown(cx);
         div()
             .absolute()
             .inset_0()
@@ -4552,21 +4553,23 @@ impl MainWindow {
             .justify_center()
             .gap(px(16.))
             .p(px(24.))
-            .child(
-                div()
-                    .text_size(px(18.))
-                    .child(tr::main::clean_capture::title()),
-            )
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .child(app_windows::clean_capture_camera_message(cx)),
-            )
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .child(app_windows::clean_capture_shortcut_message(cx)),
-            )
+            .child(div().text_size(px(18.)).child(match countdown {
+                Some(remaining) => tr::main::recording::starts_in(remaining),
+                None => tr::main::clean_capture::title().to_string(),
+            }))
+            .when(countdown.is_none(), |panel| {
+                panel
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .child(app_windows::clean_capture_camera_message(cx)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .child(app_windows::clean_capture_shortcut_message(cx)),
+                    )
+            })
             .child(
                 div()
                     .id("cancel-clean-capture")
