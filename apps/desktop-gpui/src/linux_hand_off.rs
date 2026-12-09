@@ -39,9 +39,11 @@ pub async fn probe() {
     );
 }
 
-/// The portal answers for an interface's `version` only when a backend implements it.
+/// The portal answers for an interface's `version` only when a backend
+/// implements it. Only a clear "not there" hides the hand-off: a portal that
+/// is slow or restarting at launch must not remove it until Cap restarts.
 async fn exported(connection: &ashpd::zbus::Connection, interface: &str) -> bool {
-    connection
+    match connection
         .call_method(
             Some("org.freedesktop.portal.Desktop"),
             "/org/freedesktop/portal/desktop",
@@ -50,7 +52,21 @@ async fn exported(connection: &ashpd::zbus::Connection, interface: &str) -> bool
             &(interface, "version"),
         )
         .await
-        .is_ok()
+    {
+        Ok(_) => true,
+        Err(ashpd::zbus::Error::MethodError(name, _, _)) => !portal_lacks(name.as_str()),
+        Err(_) => true,
+    }
+}
+
+fn portal_lacks(error: &str) -> bool {
+    matches!(
+        error,
+        "org.freedesktop.DBus.Error.InvalidArgs"
+            | "org.freedesktop.DBus.Error.UnknownInterface"
+            | "org.freedesktop.DBus.Error.UnknownProperty"
+            | "org.freedesktop.DBus.Error.ServiceUnknown"
+    )
 }
 
 fn portals_bits(open_uri: bool, email: bool, print: bool) -> u8 {
@@ -388,6 +404,16 @@ mod tests {
 
     fn a4() -> Page {
         Page::from_setup(&PageSetup::default())
+    }
+
+    #[test]
+    fn only_a_clear_answer_hides_a_hand_off() {
+        assert!(portal_lacks("org.freedesktop.DBus.Error.InvalidArgs"));
+        assert!(portal_lacks("org.freedesktop.DBus.Error.UnknownInterface"));
+        assert!(portal_lacks("org.freedesktop.DBus.Error.ServiceUnknown"));
+        assert!(!portal_lacks("org.freedesktop.DBus.Error.NoReply"));
+        assert!(!portal_lacks("org.freedesktop.DBus.Error.Timeout"));
+        assert!(!portal_lacks("org.freedesktop.DBus.Error.NameHasNoOwner"));
     }
 
     #[test]
