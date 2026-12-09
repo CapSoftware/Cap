@@ -225,10 +225,18 @@ pub struct NotesBody {
 
 pub fn notes_body(input: NotesInput<'_>) -> Result<NotesBody, NotesError> {
     let meeting = input.meta.meeting.clone().unwrap_or_default();
-    let prompt = input
+    let shared = input.transcript.microphone_may_be_shared();
+    let prompt = input.transcript.labelled_for_prompt(
+        TRANSCRIPT_MAX_CHARS,
+        if shared {
+            Some("Microphone")
+        } else {
+            input.self_name
+        },
+    );
+    let heard = input
         .transcript
-        .labelled_for_prompt(TRANSCRIPT_MAX_CHARS, input.self_name);
-    let heard = input.transcript.named_speakers(input.self_name);
+        .named_speakers(if shared { None } else { input.self_name });
     let participants = participant_names(&meeting, &heard);
     let mut builder = NotesRequest::builder(input.meta.title.clone(), input.template)
         .participants(participants)
@@ -396,9 +404,21 @@ pub fn ask_body(
     self_name: Option<&str>,
     vocabulary: &[String],
 ) -> Result<Value, NotesError> {
-    let user_label = transcript.user_label(self_name);
+    let shared = transcript.microphone_may_be_shared();
+    let user_label = if shared {
+        None
+    } else {
+        transcript.user_label(self_name)
+    };
     let transcript = transcript
-        .labelled_for_prompt(ASK_TRANSCRIPT_MAX_CHARS, self_name)
+        .labelled_for_prompt(
+            ASK_TRANSCRIPT_MAX_CHARS,
+            if shared {
+                Some("Microphone")
+            } else {
+                self_name
+            },
+        )
         .text;
     if question.trim().is_empty() {
         return Err(NotesError::Failed("empty question".into()));

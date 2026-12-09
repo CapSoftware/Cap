@@ -653,6 +653,51 @@ impl Transcript {
         }
     }
 
+    // A microphone can carry both sides of an interview. A recording account
+    // alone cannot identify who answered the questions on that track.
+    pub fn microphone_may_be_shared(&self) -> bool {
+        if self.user_label(None).is_some() {
+            return false;
+        }
+        let mut other_words = 0;
+        let mut exchanges = false;
+        for turn in self.turns().iter().filter(|turn| !self.turn_left_out(turn)) {
+            if turn.source != Source::Mic || self.turn_speaker(turn) != SpeakerLabel::User {
+                other_words += turn.text.split_whitespace().take(2).count();
+                if other_words > 1 {
+                    return false;
+                }
+                continue;
+            }
+            let mut answers = 0;
+            for (index, _) in turn.text.match_indices('?') {
+                let question = turn.text[..index]
+                    .rsplit(['.', '!', '?'])
+                    .next()
+                    .unwrap_or_default();
+                let reply = turn.text[index + 1..]
+                    .split(['.', '!', '?'])
+                    .next()
+                    .unwrap_or_default();
+                if question
+                    .split_whitespace()
+                    .any(|w| w.eq_ignore_ascii_case("you"))
+                    && reply
+                        .split_whitespace()
+                        .take(8)
+                        .any(|w| w.eq_ignore_ascii_case("I"))
+                {
+                    answers += 1;
+                    if answers == 2 {
+                        exchanges = true;
+                        break;
+                    }
+                }
+            }
+        }
+        exchanges
+    }
+
     pub fn turn_speaker(&self, turn: &Turn) -> SpeakerLabel {
         self.speaker(turn.source, turn.speaker.as_deref(), turn.speaker_id)
     }

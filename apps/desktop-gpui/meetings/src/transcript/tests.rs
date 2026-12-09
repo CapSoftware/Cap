@@ -1648,3 +1648,28 @@ fn speaker_count_is_the_voices_heard() {
     t.apply(LogLine::SpeakerNames { names });
     assert_eq!(t.speaker_count(), 2);
 }
+
+#[test]
+fn a_shared_microphone_does_not_identify_an_interview_guest_as_the_owner() {
+    let mut t = Transcript::new();
+    let exchange = "Where did you start? I worked in a small workshop.";
+    t.upsert(utt("one", Source::Mic, 0, 1000, exchange, true));
+    assert!(!t.microphone_may_be_shared());
+    let interview = format!("{exchange} How did you move on? Well, I moved to another city.");
+    t.upsert(utt("one", Source::Mic, 0, 1000, &interview, true));
+    assert!(t.microphone_may_be_shared());
+    t.upsert(utt("two", Source::System, 1200, 1500, "Right.", true));
+    assert!(t.microphone_may_be_shared());
+    t.upsert(utt(
+        "two",
+        Source::System,
+        1200,
+        1500,
+        "How interesting.",
+        true,
+    ));
+    assert!(!t.microphone_may_be_shared());
+    t.upsert(utt("two", Source::System, 1200, 1500, "Right.", true));
+    t.set_speaker_label_for_source(Source::Mic, Some("Sam".into()));
+    assert!(!t.microphone_may_be_shared());
+}
