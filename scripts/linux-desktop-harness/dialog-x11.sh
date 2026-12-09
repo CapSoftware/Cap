@@ -10,7 +10,7 @@ command -v xdotool >/dev/null && command -v Xvfb >/dev/null || { echo "install x
 bin=$1; libs=$2
 export LD_LIBRARY_PATH=$libs
 unset WAYLAND_DISPLAY
-Xvfb :77 -screen 0 1280x800x24 >/dev/null 2>&1 & xvfb=$!
+Xvfb :77 -screen 0 1280x800x24 -noreset >/dev/null 2>&1 & xvfb=$!
 export DISPLAY=:77
 sleep 1
 confirm='{"title":"Run diagnostic?","message":"Cap will take over your screen with a flashing pattern and play loud beeps.","accept":"Run Diagnostic","cancel":"Cancel"}'
