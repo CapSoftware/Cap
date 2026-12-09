@@ -1,8 +1,9 @@
 mod probe;
+mod protection;
 
 use std::{
     fs,
-    io::{ErrorKind, Write},
+    io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -362,35 +363,66 @@ fn io_error(error: std::io::Error) -> String {
     error.to_string()
 }
 
-fn read_config_file(path: &Path) -> Result<Option<(Vec<u8>, fs::Permissions)>, String> {
-    match path.symlink_metadata() {
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(io_error(e)),
-        Ok(meta) if !meta.is_file() => {
-            Err("The agent configuration must be a regular file.".into())
-        }
-        Ok(meta) => Ok(Some((
-            fs::read(path).map_err(io_error)?,
-            meta.permissions(),
-        ))),
+fn read_config_file(path: &Path) -> Result<Option<(Vec<u8>, fs::File)>, String> {
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let mut file = match options.open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io_error(e)),
+    };
+    if !file.metadata().map_err(io_error)?.is_file() {
+        return Err("The agent configuration must be a regular file.".into());
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(io_error)?;
+    Ok(Some((bytes, file)))
 }
 
 pub fn read_config(path: &Path) -> Result<Option<Vec<u8>>, String> {
     Ok(read_config_file(path)?.map(|(bytes, _)| bytes))
 }
 
-pub fn write_config(path: &Path, expected: Option<&[u8]>, content: &[u8]) -> Result<(), String> {
-    let parent = path.parent().ok_or("Missing agent config folder")?;
-    fs::create_dir_all(parent).map_err(io_error)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(io_error)?;
-    file.write_all(content).map_err(io_error)?;
-    file.as_file().sync_all().map_err(io_error)?;
+fn verify_config(
+    path: &Path,
+    expected: Option<&[u8]>,
+    staged: &fs::File,
+) -> Result<Option<fs::Permissions>, String> {
     let current = read_config_file(path)?;
     if current.as_ref().map(|(bytes, _)| bytes.as_slice()) != expected {
         return Err("Your agent changed its settings. Try again.".into());
     }
-    if let Some((_, permissions)) = current {
+    let original = current.as_ref().map(|(_, file)| file);
+    protection::check(staged, original).map_err(io_error)?;
+    original
+        .map(|file| file.metadata().map(|meta| meta.permissions()))
+        .transpose()
+        .map_err(io_error)
+}
+
+pub fn write_config(path: &Path, expected: Option<&[u8]>, content: &[u8]) -> Result<(), String> {
+    let parent = path.parent().ok_or("Missing agent config folder")?;
+    fs::create_dir_all(parent).map_err(io_error)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(io_error)?;
+    // An inherited ACL may grant read access even to a mode 0600 file.
+    let permissions = verify_config(path, expected, file.as_file())?;
+    file.write_all(content).map_err(io_error)?;
+    file.as_file().sync_all().map_err(io_error)?;
+    if verify_config(path, expected, file.as_file())? != permissions {
+        return Err("Your agent changed its settings. Try again.".into());
+    }
+    if let Some(permissions) = permissions {
         file.as_file()
             .set_permissions(permissions)
             .map_err(io_error)?;
