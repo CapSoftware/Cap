@@ -3978,7 +3978,7 @@ impl SettingsWindow {
         Some(
             self.setting_row(
                 tr::settings::general::app::open_at_login::label(),
-                Some(tr::settings::general::app::open_at_login::description()),
+                Some(crate::login_item::setting_description()),
                 self.toggle(
                     "open-at-login",
                     tr::settings::general::app::open_at_login::label(),

@@ -171,6 +171,7 @@ label = "システム通知"
 
 [settings.general.app.open_at_login]
 description = "ログイン時にCapをバックグラウンドで起動し、ショートカットをすぐに使えるようにします。"
+description_linux = "ログイン時にCapを開きます。"
 label = "ログイン時に開く"
 
 [settings.general.recording]
@@ -5505,6 +5506,7 @@ failed_title = "ログイン時にCapを開けません"
 offer_accept = "ログイン時に開く"
 offer_cancel = "今はしない"
 offer_message = "スクリーンショットのキーはCapの実行中だけ使えます。Capはログインのたびにバックグラウンドで起動できます。設定の「一般」でいつでも変更できます。"
+offer_message_linux = "スクリーンショットのキーはCapの実行中だけ使えます。Capはログインのたびに開くことができます。設定の「一般」でいつでも変更できます。"
 offer_title = "ログイン時にCapを開きますか？"
 with_keys = "ログイン時にもCapを開き、再起動後もキーが使えるようにする"
 

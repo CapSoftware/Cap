@@ -171,6 +171,7 @@ label = "系统通知"
 
 [settings.general.app.open_at_login]
 description = "登录时在后台启动 Cap，让快捷键立即可用。"
+description_linux = "登录时打开 Cap。"
 label = "登录时打开"
 
 [settings.general.recording]
@@ -5505,6 +5506,7 @@ failed_title = "Cap 无法在登录时打开"
 offer_accept = "登录时打开"
 offer_cancel = "暂不"
 offer_message = "截图快捷键只在 Cap 运行时有效。Cap 可以在每次登录时于后台启动。你可以在设置的“通用”中更改。"
+offer_message_linux = "截图快捷键只在 Cap 运行时有效。Cap 可以在每次登录时打开。你可以在设置的“通用”中更改。"
 offer_title = "登录时打开 Cap？"
 with_keys = "同时在登录时打开 Cap，重启后快捷键依然可用"
 

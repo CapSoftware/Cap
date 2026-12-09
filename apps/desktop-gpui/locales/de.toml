@@ -171,6 +171,7 @@ label = "Systemmitteilungen"
 
 [settings.general.app.open_at_login]
 description = "Cap beim Anmelden im Hintergrund starten, damit Ihre Kurzbefehle sofort funktionieren."
+description_linux = "Cap beim Anmelden öffnen."
 label = "Beim Anmelden öffnen"
 
 [settings.general.recording]
@@ -5505,6 +5506,7 @@ failed_title = "Cap kann nicht beim Anmelden öffnen"
 offer_accept = "Beim Anmelden öffnen"
 offer_cancel = "Nicht jetzt"
 offer_message = "Ihre Bildschirmfoto-Tasten funktionieren nur, solange Cap läuft. Cap kann bei jeder Anmeldung im Hintergrund starten. Sie können das in den Einstellungen unter Allgemein ändern."
+offer_message_linux = "Ihre Bildschirmfoto-Tasten funktionieren nur, solange Cap läuft. Cap kann sich bei jeder Anmeldung öffnen. Sie können das in den Einstellungen unter Allgemein ändern."
 offer_title = "Cap beim Anmelden öffnen?"
 with_keys = "Cap auch beim Anmelden öffnen, damit die Tasten nach einem Neustart funktionieren"
 
