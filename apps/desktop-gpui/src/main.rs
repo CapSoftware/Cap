@@ -82,6 +82,8 @@ mod linux_close_key;
 #[cfg(target_os = "linux")]
 mod linux_display;
 #[cfg(target_os = "linux")]
+mod linux_controls_place;
+#[cfg(target_os = "linux")]
 mod linux_hand_off;
 #[cfg(target_os = "linux")]
 mod linux_input;

@@ -26,3 +26,55 @@ diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/s
              }
              _ => {}
          }
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -859,6 +859,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+         false
+     }
+ 
++    /// Every display the window is on, where the platform tells each window
++    /// (Wayland's surface enter and leave). `None` where it does not; an empty
++    /// list for a window on no display yet.
++    fn entered_displays(&self) -> Option<Vec<DisplayId>> {
++        None
++    }
++
+     /// Asks again for a fullscreen window to fill the output it was opened
+     /// for. False where there is no such window or request.
+     fn fullscreen_on_preferred_output(&self) -> bool {
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -5964,6 +5964,11 @@ impl Window {
+             .set_layer_shell_margin(top, right, bottom, left)
+     }
+ 
++    /// See [`PlatformWindow::entered_displays`].
++    pub fn entered_displays(&self) -> Option<Vec<DisplayId>> {
++        self.platform_window.entered_displays()
++    }
++
+     /// See [`PlatformWindow::fullscreen_on_preferred_output`].
+     pub fn fullscreen_on_preferred_output(&self) -> bool {
+         self.platform_window.fullscreen_on_preferred_output()
+diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
+--- a/crates/gpui_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_linux/src/linux/wayland/window.rs
+@@ -2173,6 +2173,16 @@ impl PlatformWindow for WaylandWindow {
+         true
+     }
+ 
++    fn entered_displays(&self) -> Option<Vec<gpui::DisplayId>> {
++        Some(
++            self.borrow()
++                .outputs
++                .keys()
++                .map(|id| gpui::DisplayId::new(id.protocol_id() as u64))
++                .collect(),
++        )
++    }
++
+     fn fullscreen_on_preferred_output(&self) -> bool {
+         let state = self.borrow();
+         if !state.fullscreen {
