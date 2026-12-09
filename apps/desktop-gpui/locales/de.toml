@@ -1649,6 +1649,7 @@ hidden = "Dieses Fenster ist in Cap-Aufnahmen ausgeblendet"
 mirror = "Text spiegeln"
 paused = "Scrollen zusammen mit der Aufnahme pausiert"
 placeholder = "Skript einfügen oder eingeben…"
+shows_in_recordings = "Erscheint in Bildschirmaufnahmen"
 words_per_minute = "{wpm} Wörter/Min."
 
 [import]

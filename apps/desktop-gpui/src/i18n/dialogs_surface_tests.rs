@@ -347,6 +347,10 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::dialog::teleprompter::placeholder(),
             "Paste or type your script…",
         ),
+        (
+            tr::dialog::teleprompter::shows_in_recordings(),
+            "Shows in screen recordings",
+        ),
         (tr::auth::sign_in_failed(), "Sign in failed"),
         (tr::import::error_title(), "Import error"),
         (tr::import::blank_name(), "Untitled"),
