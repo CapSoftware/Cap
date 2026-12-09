@@ -78,6 +78,7 @@ pub async fn change_capture(bundle: PathBuf, change: Change) -> Result<PathBuf, 
         let image = crate::screenshot_output::render_bundle_unedited(bundle.clone()).await?;
         let target = bundle.clone();
         tokio::task::spawn_blocking(move || {
+            loaded_canvas(&target)?;
             super::output::write_edit_from(&image, &target, drawn_from.as_deref())
         })
         .await
@@ -152,13 +153,22 @@ impl Drop for Held {
     }
 }
 
+fn loaded_canvas(bundle: &Path) -> Result<super::CanvasInfo, String> {
+    super::canvas_info(bundle)
+        .filter(|info| super::stale_edit::canvas_source_matches(bundle, Some(&info.edit)))
+        .ok_or_else(|| "The canvas edit did not load".into())
+}
+
 /// Saves the new canvas edit and the project with its annotations moved,
 /// answering what they replaced (`None` when nothing changed). Blocking. On a
 /// failure the canvas edit is put back.
 fn change_canvas(bundle: &Path, change: Change) -> Result<Option<Before>, String> {
-    let project = std::fs::read(bundle.join(PROJECT_FILE)).ok();
+    if !super::stale_edit::canvas_source_matches(bundle, Some(&CanvasEdit::load(bundle))) {
+        return Err("The canvas edit did not load".into());
+    }
     let before = crate::screenshot_editor::load_source(bundle)?;
-    let old = super::canvas_info(bundle).ok_or("The canvas edit did not load")?;
+    let old = loaded_canvas(bundle)?;
+    let project = std::fs::read(bundle.join(PROJECT_FILE)).ok();
     let layers: Vec<_> = old
         .edit
         .layers
@@ -195,7 +205,7 @@ fn move_annotations(
 ) -> Result<(), String> {
     let (frame_size, _) = apply::frame_layout(old_size, &project);
     let after = crate::screenshot_editor::load_source_with_inset(bundle, Some(old.inset))?;
-    let new = super::canvas_info(bundle).ok_or("The canvas edit did not load")?;
+    let new = loaded_canvas(bundle)?;
     apply::drop_display_position(&mut project, frame_size);
     let to_original = apply::frame_to_original(&project, old_size, frame_size, old);
     project.background.crop = None;
@@ -283,11 +293,7 @@ mod tests {
         assert_eq!(apply_all(&[Change::Scale(100)]).resize, None);
     }
 
-    /// The whole path on a real bundle: the image comes out turned, the
-    /// original stays as it was, and an arrow drawn over the image's top-left
-    /// corner ends up over its top-right corner.
-    #[test]
-    fn turning_a_capture_turns_its_image_and_its_annotations() {
+    fn capture() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let bundle = dir.path().join("turn.cap");
         std::fs::create_dir_all(&bundle).unwrap();
@@ -318,6 +324,63 @@ mod tests {
         }
         .save_for_project()
         .unwrap();
+        (dir, bundle)
+    }
+
+    #[tokio::test]
+    async fn changes_keep_the_saved_canvas_source() {
+        use super::super::output::{display_image, write_edit};
+        use super::super::stale_edit;
+
+        let (_dir, bundle) = capture();
+        crate::screenshot_output::capture_config()
+            .write(&bundle)
+            .unwrap();
+        let previous = image::RgbaImage::new(40, 20);
+        let path = write_edit(&previous, &bundle).unwrap();
+        let source = bundle.join("flattened-1.png");
+        CanvasEdit {
+            base: Some("flattened-1.png".into()),
+            crop: Some(IRect::new(4, 0, 32, 20)),
+            ..Default::default()
+        }
+        .save(&bundle)
+        .unwrap();
+        let saved = CanvasEdit::load(&bundle);
+        let project = std::fs::read(bundle.join(PROJECT_FILE)).unwrap();
+        assert!(stale_edit::supersede(&bundle, true));
+        for change in [Change::TurnRight, Change::FlipHorizontal, Change::Scale(50)] {
+            assert!(change_capture(bundle.clone(), change).await.is_err());
+            assert_eq!(CanvasEdit::load(&bundle), saved);
+            assert_eq!(std::fs::read(bundle.join(PROJECT_FILE)).unwrap(), project);
+            assert_eq!(image::open(&path).unwrap().to_rgba8(), previous);
+            assert!(display_image(&bundle).is_none());
+            std::fs::write(&source, b"invalid").unwrap();
+        }
+
+        let color = image::Rgba([0, 100, 0, 255]);
+        image::RgbaImage::from_pixel(40, 20, color)
+            .save(source)
+            .unwrap();
+        for (change, size) in [
+            (Change::TurnRight, (20, 32)),
+            (Change::FlipHorizontal, (20, 32)),
+            (Change::Scale(50), (10, 16)),
+        ] {
+            let path = change_capture(bundle.clone(), change).await.unwrap();
+            let image = image::open(&path).unwrap().to_rgba8();
+            assert_eq!(image.dimensions(), size);
+            assert!(image.pixels().all(|pixel| *pixel == color));
+            assert_eq!(display_image(&bundle), Some(path));
+        }
+    }
+
+    /// The whole path on a real bundle: the image comes out turned, the
+    /// original stays as it was, and an arrow drawn over the image's top-left
+    /// corner ends up over its top-right corner.
+    #[test]
+    fn turning_a_capture_turns_its_image_and_its_annotations() {
+        let (_dir, bundle) = capture();
         let mut project = crate::screenshot_output::capture_config();
         project.annotations.push(cap_project::Annotation {
             id: "a".into(),
