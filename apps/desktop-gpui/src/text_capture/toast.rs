@@ -544,7 +544,6 @@ impl Toast {
             )
     }
 
-    /// Linux: the install command, whole, and a button that copies it.
     #[cfg(target_os = "linux")]
     fn install_command(&self, command: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
@@ -570,7 +569,6 @@ impl Toast {
             )
     }
 
-    /// Linux: copies the install command, then says so.
     #[cfg(target_os = "linux")]
     fn copy_command(&mut self, cx: &mut Context<Self>) {
         let Kind::NeedsTesseract {

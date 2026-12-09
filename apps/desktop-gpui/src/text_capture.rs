@@ -427,7 +427,6 @@ fn failed_kind(error: &anyhow::Error) -> toast::Kind {
     toast::Kind::Failed
 }
 
-/// Linux: whether the Tesseract install hint has been shown once already.
 #[cfg(target_os = "linux")]
 const TESSERACT_HINT_SHOWN_KEY: &str = "tesseractHintShown";
 
