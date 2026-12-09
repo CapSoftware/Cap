@@ -687,7 +687,7 @@ fn forget(places: &Places, undo: Option<&Undo>) {
         return;
     }
     for path in std::iter::once(&places.note).chain(places.autostart.as_ref()) {
-        match std::fs::remove_file(&path) {
+        match std::fs::remove_file(path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => tracing::warn!("removing {} failed: {error}", path.display()),
