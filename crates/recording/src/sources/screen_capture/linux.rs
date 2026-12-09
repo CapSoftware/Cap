@@ -105,6 +105,7 @@ struct WaylandInputConfig {
     node_id: u32,
     fps: u32,
     crop_bounds: Option<CropBounds>,
+    window: bool,
     portal_session: WaylandPortalSession,
 }
 
@@ -383,6 +384,8 @@ struct PipewireCaptureState {
     video_info: VideoInfo,
     crop_bounds: Option<CropBounds>,
     video_crop_meta: bool,
+    keep_shape: bool,
+    outside_region_logged: bool,
     video_tx: mpsc::Sender<FFmpegVideoFrame>,
     health_tx: output_pipeline::HealthSender,
     stop_requested: Arc<AtomicBool>,
@@ -431,8 +434,35 @@ async fn create_wayland_source_config(
         LinuxCaptureSource::Area => config.config.crop_bounds,
         LinuxCaptureSource::Display | LinuxCaptureSource::Window { .. } => None,
     };
+    let window = matches!(
+        config.config.linux_source,
+        LinuxCaptureSource::Window { .. }
+    );
+    let window_size = if window {
+        let probe_started = Instant::now();
+        let size = wayland_window_frame_size(&portal).await;
+        let probe_ms = probe_started.elapsed().as_millis() as u64;
+        match size {
+            Ok((width, height)) => {
+                tracing::info!(
+                    width,
+                    height,
+                    probe_ms,
+                    portal_size = ?portal.stream.size(),
+                    "Wayland window recording takes the window's own size"
+                );
+                i32::try_from(width).ok().zip(i32::try_from(height).ok())
+            }
+            Err(error) => {
+                tracing::warn!(%error, probe_ms, "Wayland window size unknown; using the portal's");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let video_info = wayland_video_info(
-        portal.stream.size(),
+        window_size.or(portal.stream.size()),
         config.video_info,
         &config.config.linux_source,
     );
@@ -444,9 +474,27 @@ async fn create_wayland_source_config(
             node_id: portal.stream.pipe_wire_node_id(),
             fps: config.config.fps,
             crop_bounds,
+            window,
             portal_session: portal.portal_session,
         },
     ))
+}
+
+/// The size a picked window's frames have once cut to the window: GNOME
+/// shares a window in a monitor-sized buffer with the window in one corner,
+/// and its portal reports the monitor's size, so the stream size alone makes
+/// a video that is mostly black. Read from one frame of a second connection
+/// to the same stream.
+async fn wayland_window_frame_size(portal: &WaylandPortalCapture) -> anyhow::Result<(u32, u32)> {
+    let proxy: Screencast<'static> = Screencast::new()
+        .await
+        .context("connect to XDG Desktop Portal ScreenCast")?;
+    let fd = proxy
+        .open_pipe_wire_remote(&portal.portal_session.session)
+        .await
+        .context("open PipeWire remote to size the Wayland window")?;
+    let frame = first_wayland_window_frame(fd, portal.stream.pipe_wire_node_id()).await?;
+    Ok((frame.inner.width() & !1, frame.inner.height() & !1))
 }
 
 async fn open_wayland_portal(
@@ -572,6 +620,7 @@ fn capture_wayland(
         node_id,
         fps,
         crop_bounds,
+        window,
         portal_session: _portal_session,
     } = input;
     capture_pipewire_node(
@@ -581,7 +630,8 @@ fn capture_wayland(
             node_id,
             fps,
             crop_bounds,
-            video_crop_meta: false,
+            video_crop_meta: window,
+            keep_shape: window,
         },
         video_tx,
         stop_token,
@@ -610,6 +660,18 @@ pub(crate) async fn capture_wayland_window_frame(id: WindowId) -> anyhow::Result
         size = ?stream.size(),
         "window picked for a screenshot; waiting for its frame"
     );
+    let frame = first_wayland_window_frame(fd, node_id).await;
+    drop(portal_session);
+    let frame = frame?;
+    tracing::info!(
+        width = frame.inner.width(),
+        height = frame.inner.height(),
+        "window frame received"
+    );
+    bgrz_frame_to_rgb(&frame.inner)
+}
+
+async fn first_wayland_window_frame(fd: OwnedFd, node_id: u32) -> anyhow::Result<FFmpegVideoFrame> {
     let (video_tx, mut video_rx) = mpsc::channel(2);
     let (health_tx, _health_rx) = tokio::sync::mpsc::channel(16);
     let stop = CancellationToken::new();
@@ -624,6 +686,7 @@ pub(crate) async fn capture_wayland_window_frame(id: WindowId) -> anyhow::Result
                     fps: WAYLAND_WINDOW_FRAME_FPS,
                     crop_bounds: None,
                     video_crop_meta: true,
+                    keep_shape: false,
                 },
                 video_tx,
                 stop,
@@ -635,23 +698,17 @@ pub(crate) async fn capture_wayland_window_frame(id: WindowId) -> anyhow::Result
     stop.cancel();
     drop(video_rx);
     // The capture loop checks the stop every 20 ms; a PipeWire call that never
-    // returns must not hold the screenshot up with it.
+    // returns must not hold the caller up with it.
     let ended = match tokio::time::timeout(Duration::from_secs(3), capture).await {
         Ok(joined) => joined.context("Wayland window capture task failed")?,
         Err(_) => Err(anyhow!("The window capture did not stop")),
     };
-    drop(portal_session);
     match frame {
         Ok(Some(frame)) => {
-            tracing::info!(
-                width = frame.inner.width(),
-                height = frame.inner.height(),
-                "window frame received"
-            );
             if let Err(error) = ended {
                 tracing::debug!(%error, "Wayland window stream ended after its frame");
             }
-            bgrz_frame_to_rgb(&frame.inner)
+            Ok(frame)
         }
         Ok(None) => Err(ended
             .err()
@@ -703,6 +760,9 @@ struct PipewireNodeInput {
     /// (`SPA_META_VideoCrop`): GNOME shares a window in a monitor-sized
     /// buffer with the window in one corner.
     video_crop_meta: bool,
+    /// A window recording: frames whose size differs from the video's (the
+    /// window was resized) are fitted into it with their shape kept.
+    keep_shape: bool,
 }
 
 fn capture_pipewire_node(
@@ -747,6 +807,8 @@ fn capture_pipewire_node(
         video_info,
         crop_bounds: input.crop_bounds,
         video_crop_meta: input.video_crop_meta,
+        keep_shape: input.keep_shape,
+        outside_region_logged: false,
         video_tx,
         health_tx,
         stop_requested: stop_requested.clone(),
@@ -1119,6 +1181,22 @@ fn process_pipewire_frame(
     } else {
         state.crop_bounds
     };
+    let crop_bounds = if state.keep_shape {
+        let size = state.format.size();
+        let inside = region_inside(crop_bounds, size.width, size.height);
+        if crop_bounds.is_some() && inside.is_none() && !state.outside_region_logged {
+            state.outside_region_logged = true;
+            tracing::warn!(
+                region = ?crop_bounds,
+                width = size.width,
+                height = size.height,
+                "Wayland window region is outside its buffer; recording the whole buffer"
+            );
+        }
+        even_region(inside, size.width, size.height)
+    } else {
+        crop_bounds
+    };
     let datas = buffer.datas_mut();
     if datas.is_empty() {
         return Ok(None);
@@ -1157,7 +1235,11 @@ fn process_pipewire_frame(
     let Some(raw_frame) = raw_frame else {
         return Ok(Some(StallSendOutcome::StalledAndDropped { waited_ms: 0 }));
     };
-    let frame = prepare_pipewire_frame(raw_frame, &mut state.scaler, state.video_info)?;
+    let frame = if state.keep_shape {
+        fit_pipewire_frame(raw_frame, &mut state.scaler, state.video_info)?
+    } else {
+        prepare_pipewire_frame(raw_frame, &mut state.scaler, state.video_info)?
+    };
     let timestamp = Timestamp::Instant(captured_at);
 
     Ok(Some(send_with_stall_budget_futures(
@@ -1169,6 +1251,110 @@ fn process_pipewire_frame(
         "linux-wayland-video",
         &state.health_tx,
     )))
+}
+
+/// A region that starts outside its buffer would end the recording when read,
+/// so a window recording drops it and reads the whole buffer.
+fn region_inside(
+    crop_bounds: Option<CropBounds>,
+    source_width: u32,
+    source_height: u32,
+) -> Option<CropBounds> {
+    crop_bounds.filter(|crop| {
+        let (x, y) = (crop.position().x(), crop.position().y());
+        x.is_finite()
+            && y.is_finite()
+            && x.max(0.0).floor() < f64::from(source_width)
+            && y.max(0.0).floor() < f64::from(source_height)
+    })
+}
+
+/// The region of a buffer to read, cut to whole even sizes: the video takes
+/// even sizes, and dropping a window's odd last row or column keeps its
+/// frames unscaled.
+fn even_region(
+    crop_bounds: Option<CropBounds>,
+    source_width: u32,
+    source_height: u32,
+) -> Option<CropBounds> {
+    let (x, y, width, height) = match crop_bounds {
+        Some(crop) => (
+            crop.position().x(),
+            crop.position().y(),
+            crop.size().width(),
+            crop.size().height(),
+        ),
+        None => (0.0, 0.0, f64::from(source_width), f64::from(source_height)),
+    };
+    let even = |value: f64| ((value.max(0.0).floor() as u32) & !1).max(2);
+    let (even_width, even_height) = (even(width), even(height));
+    if crop_bounds.is_none() && even_width == source_width && even_height == source_height {
+        return None;
+    }
+    Some(CropBounds::new(
+        PhysicalPosition::new(x, y),
+        PhysicalSize::new(f64::from(even_width), f64::from(even_height)),
+    ))
+}
+
+fn fitted_placement(
+    width: u32,
+    height: u32,
+    video_width: u32,
+    video_height: u32,
+) -> (u32, u32, u32, u32) {
+    let scale = (f64::from(video_width) / f64::from(width.max(1)))
+        .min(f64::from(video_height) / f64::from(height.max(1)));
+    let fit = |value: u32, limit: u32| {
+        (((f64::from(value) * scale).round() as u32).min(limit) & !1).max(2)
+    };
+    let (fit_width, fit_height) = (fit(width, video_width), fit(height, video_height));
+    (
+        fit_width,
+        fit_height,
+        (video_width - fit_width) / 2,
+        (video_height - fit_height) / 2,
+    )
+}
+
+/// A window frame for a video of a fixed size: as is when it has that size,
+/// otherwise scaled to fit with its shape kept and centred on black, so a
+/// window resized during a recording is never stretched.
+fn fit_pipewire_frame(
+    frame: ffmpeg::frame::Video,
+    scaler: &mut Option<FrameScaler>,
+    output: VideoInfo,
+) -> anyhow::Result<ffmpeg::frame::Video> {
+    if output.width == 0
+        || output.height == 0
+        || (frame.width() == output.width && frame.height() == output.height)
+        || output.pixel_format != ffmpeg::format::Pixel::BGRZ
+    {
+        return prepare_pipewire_frame(frame, scaler, output);
+    }
+    let (width, height, x, y) =
+        fitted_placement(frame.width(), frame.height(), output.width, output.height);
+    let fitted = prepare_pipewire_frame(
+        frame,
+        scaler,
+        VideoInfo {
+            width,
+            height,
+            ..output
+        },
+    )?;
+    let mut placed = ffmpeg::frame::Video::new(output.pixel_format, output.width, output.height);
+    placed.data_mut(0).fill(0);
+    let (source_stride, target_stride) = (fitted.stride(0), placed.stride(0));
+    let row = width as usize * 4;
+    for line in 0..height as usize {
+        let source = line * source_stride;
+        let target = (y as usize + line) * target_stride + x as usize * 4;
+        placed.data_mut(0)[target..target + row]
+            .copy_from_slice(&fitted.data(0)[source..source + row]);
+    }
+    placed.set_pts(fitted.pts());
+    Ok(placed)
 }
 
 fn prepare_pipewire_frame(
@@ -5217,6 +5403,7 @@ mod pipewire_frame_tests {
                         fps: 30,
                         crop_bounds: None,
                         video_crop_meta: false,
+                        keep_shape: false,
                     },
                     video_tx,
                     stop,
@@ -5689,7 +5876,120 @@ mod shm_publish_tests {
 
 #[cfg(test)]
 mod wayland_window_frame_tests {
-    use super::{bgrz_frame_to_rgb, native_size_video_info, prepare_pipewire_frame};
+    use super::{
+        CropBounds, PhysicalPosition, PhysicalSize, VideoInfo, bgrz_frame_to_rgb, even_region,
+        fit_pipewire_frame, fitted_placement, native_size_video_info, pipewire_crop,
+        prepare_pipewire_frame, region_inside,
+    };
+
+    fn white_frame(width: u32, height: u32) -> ffmpeg::frame::Video {
+        let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::BGRZ, width, height);
+        frame.data_mut(0).fill(255);
+        frame
+    }
+
+    fn white_rows(frame: &ffmpeg::frame::Video) -> Vec<usize> {
+        let stride = frame.stride(0);
+        (0..frame.height() as usize)
+            .filter(|row| frame.data(0)[row * stride + (frame.width() as usize / 2) * 4] == 255)
+            .collect()
+    }
+
+    fn white_columns(frame: &ffmpeg::frame::Video) -> Vec<usize> {
+        let middle = (frame.height() as usize / 2) * frame.stride(0);
+        (0..frame.width() as usize)
+            .filter(|column| frame.data(0)[middle + column * 4] == 255)
+            .collect()
+    }
+
+    #[test]
+    fn a_window_widened_during_a_recording_keeps_its_shape() {
+        let output = VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 200, 200, 30);
+        let mut scaler = None;
+        let frame = fit_pipewire_frame(white_frame(400, 200), &mut scaler, output).unwrap();
+        assert_eq!((frame.width(), frame.height()), (200, 200));
+        let rows = white_rows(&frame);
+        assert_eq!(
+            (rows.first(), rows.last(), rows.len()),
+            (Some(&50), Some(&149), 100)
+        );
+        assert_eq!(white_columns(&frame).len(), 200);
+    }
+
+    #[test]
+    fn a_window_narrowed_during_a_recording_keeps_its_shape() {
+        let output = VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 540, 900, 30);
+        let mut scaler = None;
+        let frame = fit_pipewire_frame(white_frame(900, 540), &mut scaler, output).unwrap();
+        assert_eq!((frame.width(), frame.height()), (540, 900));
+        let rows = white_rows(&frame);
+        assert_eq!((rows.first(), rows.len()), (Some(&288), 324));
+        assert_eq!(white_columns(&frame).len(), 540);
+    }
+
+    #[test]
+    fn a_window_frame_at_the_video_size_is_passed_through() {
+        let output = VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 540, 900, 30);
+        let frame = white_frame(540, 900);
+        let source = frame.data(0).as_ptr();
+        let mut scaler = None;
+        let frame = fit_pipewire_frame(frame, &mut scaler, output).unwrap();
+        assert_eq!(frame.data(0).as_ptr(), source);
+        assert!(scaler.is_none());
+    }
+
+    #[test]
+    fn fitted_sizes_are_even_and_centred() {
+        assert_eq!(fitted_placement(400, 200, 200, 200), (200, 100, 0, 50));
+        assert_eq!(fitted_placement(900, 540, 540, 900), (540, 324, 0, 288));
+        assert_eq!(fitted_placement(541, 901, 540, 900), (540, 898, 0, 1));
+    }
+
+    #[test]
+    fn a_window_region_outside_its_buffer_is_dropped_not_fatal() {
+        let region = |x: f64, y: f64| {
+            Some(CropBounds::new(
+                PhysicalPosition::new(x, y),
+                PhysicalSize::new(540.0, 900.0),
+            ))
+        };
+        assert!(region_inside(region(1920.0, 0.0), 1920, 1080).is_none());
+        assert!(region_inside(region(0.0, 1080.0), 1920, 1080).is_none());
+        assert!(region_inside(region(f64::NAN, 0.0), 1920, 1080).is_none());
+        assert!(region_inside(region(10.0, 20.0), 1920, 1080).is_some());
+        assert!(region_inside(None, 1920, 1080).is_none());
+        let read = even_region(region_inside(region(1920.0, 0.0), 1920, 1080), 1920, 1080);
+        assert_eq!(pipewire_crop(1920, 1080, read).unwrap(), (0, 0, 1920, 1080));
+    }
+
+    #[test]
+    fn a_window_region_is_cut_to_even_sizes() {
+        let region = |x: f64, y: f64, width: f64, height: f64| {
+            Some(CropBounds::new(
+                PhysicalPosition::new(x, y),
+                PhysicalSize::new(width, height),
+            ))
+        };
+        let size = |crop: Option<CropBounds>| {
+            crop.map(|crop| {
+                (
+                    crop.position().x(),
+                    crop.position().y(),
+                    crop.size().width(),
+                    crop.size().height(),
+                )
+            })
+        };
+        assert_eq!(
+            size(even_region(region(3.0, 5.0, 541.0, 901.0), 1920, 1080)),
+            Some((3.0, 5.0, 540.0, 900.0))
+        );
+        assert_eq!(size(even_region(None, 1920, 1080)), None);
+        assert_eq!(
+            size(even_region(None, 541, 901)),
+            Some((0.0, 0.0, 540.0, 900.0))
+        );
+    }
 
     #[test]
     fn a_window_frame_keeps_its_own_size_and_colours() {
