@@ -5,7 +5,10 @@
 //! from a screen reader's speech while one runs). It hears what the
 //! output's monitor hears, without Cap. Cap makes the copies as the sound
 //! server announces each link, so a stream that starts mid-meeting is heard
-//! from its first cycles. An output whose monitor is not the plain sum of what
+//! from its first cycles. A guard reads the output's monitor at a low rate:
+//! if the copy delivers nothing but digital silence for a second while
+//! something plays into it and the output plays, the monitor is read
+//! instead, at once (a note never loses the other side). An output whose monitor is not the plain sum of what
 //! plays to it (one that applies its volume to its monitor, or a layout
 //! other than stereo or mono) is read through its monitor, as before.
 
@@ -209,10 +212,10 @@ mod platform {
         rc::Rc,
         sync::{
             Arc, OnceLock,
-            atomic::{AtomicBool, AtomicU32, Ordering},
+            atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         },
         thread::JoinHandle,
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     use pipewire as pw;
@@ -255,6 +258,108 @@ mod platform {
         })
     }
 
+    /// How long the copy may deliver nothing but digital silence while the
+    /// output plays before it gives way to the output's monitor.
+    const SILENT_FOR: Duration = Duration::from_secs(1);
+
+    /// Test builds only: `CAP_GPUI_TEST_MIRROR_ZEROS` makes the copy deliver
+    /// silence, as a copy that hears nothing would, to prove the guard.
+    fn zeros_for_test() -> bool {
+        cfg!(debug_assertions) && std::env::var_os("CAP_GPUI_TEST_MIRROR_ZEROS").is_some()
+    }
+
+    /// Makes `command`'s process die with the thread that starts it, and with
+    /// Cap: it never keeps capturing on its own.
+    fn dies_with_cap(command: &mut Process) {
+        let parent = unsafe { libc::getpid() };
+        // SAFETY: only async-signal-safe calls between fork and exec.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // Cap went before the line above took effect.
+                if libc::getppid() != parent {
+                    libc::_exit(1);
+                }
+                Ok(())
+            });
+        }
+    }
+
+    /// The output's monitor, read at 8 kHz only to know whether the output
+    /// plays anything: the guard against a copy that hears nothing. When it
+    /// last heard sound goes to `heard` (ms since `epoch`, plus one).
+    struct Probe {
+        child: Child,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl Probe {
+        fn start(output: &str, heard: Arc<AtomicU64>, epoch: Instant) -> Result<Self, String> {
+            let device = format!("--device={output}.monitor");
+            let mut command = Process::new("parec");
+            command
+                .args([
+                    device.as_str(),
+                    "--raw",
+                    "--format=s16le",
+                    "--rate=8000",
+                    "--channels=1",
+                    "--latency-msec=100",
+                    "--client-name=Cap",
+                    "--stream-name=Cap meeting audio check",
+                ])
+                .env("LC_ALL", "C")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            dies_with_cap(&mut command);
+            let mut child = command.spawn().map_err(|e| e.to_string())?;
+            let Some(mut stdout) = child.stdout.take() else {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("the output check has no output".into());
+            };
+            let thread = std::thread::Builder::new()
+                .name("cap-meeting-audio-check".into())
+                .spawn(move || {
+                    // 100 ms at 8 kHz.
+                    let mut bytes = [0u8; 1600];
+                    while stdout.read_exact(&mut bytes).is_ok() {
+                        // About -60 dBFS.
+                        if bytes
+                            .chunks_exact(2)
+                            .any(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs() > 32)
+                        {
+                            heard.store(epoch.elapsed().as_millis() as u64 + 1, Ordering::Release);
+                        }
+                    }
+                });
+            match thread {
+                Ok(thread) => Ok(Self {
+                    child,
+                    thread: Some(thread),
+                }),
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    Err(error.to_string())
+                }
+            }
+        }
+    }
+
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
     /// The capture node, in a process of its own so nothing of Cap sits in
     /// the sound server's cycle: a busy Cap can never hold up what plays.
     /// It dies with the thread that starts it, and with Cap: it never keeps
@@ -277,20 +382,7 @@ mod platform {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let parent = unsafe { libc::getpid() };
-        // SAFETY: only async-signal-safe calls between fork and exec.
-        unsafe {
-            command.pre_exec(move || {
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                // Cap went before the line above took effect.
-                if libc::getppid() != parent {
-                    libc::_exit(1);
-                }
-                Ok(())
-            });
-        }
+        dies_with_cap(&mut command);
         command.spawn().map_err(|e| e.to_string())
     }
 
@@ -300,6 +392,8 @@ mod platform {
         Fail,
         /// The capture process ended on its own.
         RecorderEnded,
+        /// The copy delivered only silence while the output played.
+        Silent,
         Quit,
     }
 
@@ -348,6 +442,8 @@ mod platform {
         nodes: HashMap<u32, (pw::node::Node, pw::node::NodeListener)>,
         synced: bool,
         ready: Option<flume::Sender<Result<(), String>>>,
+        /// Something plays into the copy (a link the server has shown).
+        linked: Arc<AtomicBool>,
     }
 
     impl Mirror {
@@ -497,6 +593,7 @@ mod platform {
             .filter(|link| link.in_node == ours)
             .map(|link| (link.out_port, link.in_port))
             .collect();
+        state.linked.store(!present.is_empty(), Ordering::Release);
         // Seen once and gone since: the server removed it (a failed link);
         // asked for again below if still wanted.
         state.made.retain(|pair, (_, seen)| {
@@ -565,6 +662,11 @@ mod platform {
         let core = context.connect_rc(None).map_err(text)?;
         let registry = core.get_registry_rc().map_err(text)?;
         let hooks = Rc::new(hooks);
+        let linked = Arc::new(AtomicBool::new(false));
+        let epoch = Instant::now();
+        let heard = Arc::new(AtomicU64::new(0));
+        // The guard needs the output's monitor; without it the copy is not used.
+        let probe = Rc::new(RefCell::new(Some(Probe::start(&output, heard.clone(), epoch)?)));
         let state = Rc::new(RefCell::new(State {
             graph: Graph::default(),
             output,
@@ -576,13 +678,32 @@ mod platform {
             nodes: HashMap::new(),
             synced: false,
             ready: Some(ready),
+            linked: linked.clone(),
         }));
 
         let _commands = commands.attach(mainloop.loop_(), {
-            let (mainloop, core, state, hooks) =
-                (mainloop.clone(), core.clone(), state.clone(), hooks.clone());
+            let (mainloop, core, state, hooks, probe, heard) = (
+                mainloop.clone(),
+                core.clone(),
+                state.clone(),
+                hooks.clone(),
+                probe.clone(),
+                heard.clone(),
+            );
             move |command| match command {
                 Command::Follow(output) => {
+                    // The guard checks the output now read.
+                    if state.borrow().output != output {
+                        drop(probe.borrow_mut().take());
+                        match Probe::start(&output, heard.clone(), epoch) {
+                            Ok(next) => *probe.borrow_mut() = Some(next),
+                            Err(_) => {
+                                hooks.fail("could not check the output");
+                                mainloop.quit();
+                                return;
+                            }
+                        }
+                    }
                     state.borrow_mut().output = output;
                     reconcile(&core, &state, &hooks);
                 }
@@ -596,6 +717,10 @@ mod platform {
                 }
                 Command::RecorderEnded => {
                     hooks.fail("the capture process ended");
+                    mainloop.quit();
+                }
+                Command::Silent => {
+                    hooks.fail("the copy heard nothing for a second while the output played");
                     mainloop.quit();
                 }
                 Command::Quit => {
@@ -761,6 +886,10 @@ mod platform {
                 let mut bytes = vec![0u8; CHUNK * 2 * 4];
                 let mut frames = Vec::with_capacity(CHUNK * 2);
                 let mut mono = Vec::with_capacity(CHUNK);
+                let zeros = zeros_for_test();
+                // Since when the copy has delivered nothing but digital
+                // silence (`None`: it delivers sound).
+                let mut silent_since: Option<Instant> = None;
                 while stdout.read_exact(&mut bytes).is_ok() {
                     frames.clear();
                     frames.extend(
@@ -770,7 +899,26 @@ mod platform {
                     );
                     mono.clear();
                     to_mono(&frames, &mut mono);
+                    if zeros {
+                        mono.fill(0.0);
+                    }
                     sink(&mono);
+                    if mono.iter().any(|v| *v != 0.0) {
+                        silent_since = None;
+                        continue;
+                    }
+                    let since = *silent_since.get_or_insert_with(Instant::now);
+                    // Something plays into the copy and the output has
+                    // played since the silence began, yet the copy hears
+                    // nothing: the monitor is read instead, at once.
+                    let since_ms = since.saturating_duration_since(epoch).as_millis() as u64;
+                    if since.elapsed() >= SILENT_FOR
+                        && linked.load(Ordering::Acquire)
+                        && heard.load(Ordering::Acquire) > since_ms
+                    {
+                        let _ = sender.send(Command::Silent);
+                        break;
+                    }
                 }
                 let _ = sender.send(Command::RecorderEnded);
             })
@@ -791,6 +939,7 @@ mod platform {
             let _ = recorder.kill();
             let _ = recorder.wait();
             let _ = reader.join();
+            drop(probe.borrow_mut().take());
             return Err(error.to_string());
         }
         mainloop.run();
@@ -802,6 +951,7 @@ mod platform {
         let _ = recorder.kill();
         let _ = recorder.wait();
         let _ = reader.join();
+        drop(probe.borrow_mut().take());
         {
             let mut s = state.borrow_mut();
             let made: Vec<pw::link::Link> = s.made.drain().map(|(_, (link, _))| link).collect();
