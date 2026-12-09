@@ -82,14 +82,16 @@ pub fn accessibility_bus_enabled() -> bool {
     else {
         return false;
     };
-    runtime
-        .block_on(tokio::time::timeout(DEADLINE, async {
+    runtime.block_on(async {
+        tokio::time::timeout(DEADLINE, async {
             match session_bus().await {
                 Some(session) => enabled(&session).await,
                 None => false,
             }
-        }))
+        })
+        .await
         .unwrap_or(false)
+    })
 }
 
 /// Whether the desktop runs the accessibility bus and asks apps to show
@@ -226,7 +228,7 @@ pub(crate) async fn probe_on(bus: &Connection, lineage: &[u32], probe: &mut Brow
         visited: 0,
         started: Instant::now(),
         incomplete: false,
-        pages: 0,
+        shown: 0,
     };
     let Some(app) = walk.find_app(lineage).await else {
         return;
@@ -240,13 +242,13 @@ pub(crate) async fn probe_on(bus: &Connection, lineage: &[u32], probe: &mut Brow
     for window in &windows {
         let title = walk.name(window).await;
         walk.push_title(title);
-        let pages = walk.pages;
+        let shown = walk.shown;
         if walk.visit(window).await.is_break() {
             break;
         }
-        // Chrome shows its windows without their pages unless its own
+        // Chrome shows its windows without their pages or tabs unless its own
         // accessibility is on: a title alone cannot rule a meeting out.
-        if walk.pages == pages {
+        if walk.shown == shown {
             walk.incomplete = true;
         }
     }
@@ -259,7 +261,7 @@ struct Walk<'a> {
     visited: usize,
     started: Instant,
     incomplete: bool,
-    pages: usize,
+    shown: usize,
 }
 
 impl Walk<'_> {
@@ -352,7 +354,7 @@ impl Walk<'_> {
             }
             match self.role(&node).await {
                 Some(ROLE_DOCUMENT_WEB) => {
-                    self.pages += 1;
+                    self.shown += 1;
                     if let Some(url) = self.url(&node).await
                         && !self.probe.urls.contains(&url)
                     {
@@ -363,6 +365,7 @@ impl Walk<'_> {
                     continue;
                 }
                 Some(ROLE_PAGE_TAB) => {
+                    self.shown += 1;
                     let title = self.name(&node).await;
                     self.push_title(title);
                     continue;
