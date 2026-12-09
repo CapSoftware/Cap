@@ -257,6 +257,24 @@ pub fn show_display_disconnected(cx: &mut App) {
     toast::show(toast::Kind::DisplayDisconnected, None, cx);
 }
 
+/// Linux: the last try's failure notice goes before the next capture.
+#[cfg(target_os = "linux")]
+pub fn close_capture_failed(cx: &mut App) {
+    toast::close_failure(cx);
+}
+
+/// Linux: a capture that failed, said where the pointer is rather than only
+/// logged. `picker` when the picker could not open on a display.
+#[cfg(target_os = "linux")]
+pub fn show_capture_failed(picker: bool, cx: &mut App) {
+    let kind = if picker {
+        toast::Kind::PickerUnavailable
+    } else {
+        toast::Kind::ScreenshotFailed
+    };
+    toast::show(kind, None, cx);
+}
+
 pub fn take_pending() -> Option<LineBreaks> {
     set_pending(None)
 }

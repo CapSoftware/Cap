@@ -4990,6 +4990,8 @@ keys = "Leertaste nimmt jetzt auf · Esc bricht ab"
 display_disconnected = "Bildschirm getrennt. Bildschirmfoto abgebrochen."
 cancel_key_description = "Timer für das Bildschirmfoto abbrechen"
 now_key_description = "Bildschirmfoto jetzt aufnehmen"
+screenshot_failed = "Bildschirmfoto fehlgeschlagen. Versuchen Sie es erneut."
+picker_unavailable = "Die Auswahl konnte auf einem Ihrer Bildschirme nicht geöffnet werden."
 
 [capture_overlay.settings]
 capture_title = "Beim Auswählen"

@@ -4990,6 +4990,8 @@ keys = "Espace capture maintenant · Échap annule"
 display_disconnected = "Écran déconnecté. Capture d'écran annulée."
 cancel_key_description = "Annuler le minuteur de la capture"
 now_key_description = "Capturer l'écran maintenant"
+screenshot_failed = "La capture d'écran a échoué. Réessayez."
+picker_unavailable = "Le sélecteur n'a pas pu s'ouvrir sur l'un de vos écrans."
 
 [capture_overlay.settings]
 capture_title = "Pendant la sélection"
