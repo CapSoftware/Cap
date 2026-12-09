@@ -580,6 +580,17 @@ pub fn pin_screenshot(path: PathBuf, cx: &mut App) {
     pin_screenshot_at(path, None, cx);
 }
 
+fn pin_bundle_image(bundle: &Path, alert: impl FnOnce(&str, &str)) -> Option<PathBuf> {
+    let image = crate::screenshot_canvas::output::display_image(bundle);
+    if image.is_none() {
+        alert(
+            tr::pinned_screenshots::error_title(),
+            tr::pinned_screenshots::edit_not_ready(),
+        );
+    }
+    image
+}
+
 /// Pin `path` with its top-left at `origin` (global points, for example the
 /// captured area's own position), or centred on the pointer's display.
 pub fn pin_screenshot_at(path: PathBuf, origin: Option<Point<Pixels>>, cx: &mut App) {
@@ -600,7 +611,7 @@ pub fn pin_screenshot_at(path: PathBuf, origin: Option<Point<Pixels>>, cx: &mut 
                 {
                     return;
                 }
-                let Some(image) = crate::screenshot_canvas::output::display_image(&bundle) else {
+                let Some(image) = pin_bundle_image(&bundle, platform::alert_dialog) else {
                     return;
                 };
                 image
@@ -2235,13 +2246,14 @@ impl PinView {
         let Some(bundle) = owning_bundle(&self.png) else {
             return Some(self.png.clone());
         };
-        if crate::capture_history::open_edits_written(&bundle, cx)
-            && let Some(image) = crate::screenshot_canvas::output::display_image(&bundle)
-        {
-            if self.edit_notice.take().is_some() {
-                cx.notify();
+        if crate::capture_history::open_edits_written(&bundle, cx) {
+            if let Some(image) = crate::screenshot_canvas::output::display_image(&bundle) {
+                if self.edit_notice.take().is_some() {
+                    cx.notify();
+                }
+                return Some(image);
             }
-            return Some(image);
+            crate::screenshot_canvas::stale_edit::asked(&bundle);
         }
         self.edit_notice = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(3)).await;
@@ -3260,7 +3272,9 @@ impl PinView {
     fn drag_out_file(&mut self, cx: &mut Context<Self>) -> Option<PathBuf> {
         let image = self.action_image(cx)?;
         match owning_bundle(&image) {
-            Some(bundle) => crate::capture_history::named_drag_copy(&bundle, &image),
+            Some(bundle) => {
+                crate::capture_history::named_drag_copy(&bundle, &image).or(Some(image))
+            }
             None => Some(image),
         }
     }

@@ -416,6 +416,7 @@ fn settled((edit, project): (Stamp, Stamp), checked_at: SystemTime) -> bool {
 thread_local! {
     static JUDGED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    pub(crate) static LAST_REDRAW: std::cell::Cell<Option<Job>> = const { std::cell::Cell::new(None) };
 }
 
 /// The capture's edit predates the marker and covers a redaction (or its
@@ -721,6 +722,8 @@ fn send(job: Job) {
     if !job.1 && in_editor(&job.0) {
         return;
     }
+    #[cfg(test)]
+    LAST_REDRAW.set(Some(job.clone()));
     let Some(queue) = queue().get() else {
         return;
     };
