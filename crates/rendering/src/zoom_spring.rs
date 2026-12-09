@@ -1129,10 +1129,11 @@ struct SegmentTransition {
     start: f64,
 }
 
-impl SegmentTransition {
-    fn is_paced(&self) -> bool {
-        self.into != 1.0 || self.after != 1.0 || self.cut_in || self.cut_out
-    }
+fn requests_pacing(segment: &ZoomSegment) -> bool {
+    !segment.cuts_both_sides()
+        && [ZoomSide::In, ZoomSide::Out]
+            .into_iter()
+            .any(|side| segment.cuts(side) || segment.transition_speed(side) != 1.0)
 }
 
 #[cfg(test)]
@@ -1481,6 +1482,9 @@ impl ZoomTransformTimeline {
             prefer_outgoing,
         } = selection;
         let mut zoom_segments = zoom_segments.to_vec();
+        // A clip overlap can collapse a zoom to a point. Even without an active
+        // frame it could attract an early start or slow the previous zoom out.
+        zoom_segments.retain(|segment| can_play(segment) || !requests_pacing(segment));
         zoom_segments.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.end.total_cmp(&b.end)));
         let segment_index = ZoomSegmentIndex::new(&zoom_segments);
         let moves_time_ordered = zoom_segments
@@ -2231,14 +2235,7 @@ fn segment_transitions(
 
     let paced = zoom_segments
         .iter()
-        .zip(&transitions)
-        .any(|(segment, transition)| {
-            transition.is_paced()
-                || (!segment.cuts_both_sides()
-                    && [ZoomSide::In, ZoomSide::Out]
-                        .into_iter()
-                        .any(|side| !segment.cuts(side) && segment.transition_speed(side) != 1.0))
-        });
+        .any(|segment| can_play(segment) && requests_pacing(segment));
     let mut settled_secs = None;
     let omega = f64::from((spring.stiffness / spring.mass.max(0.001)).sqrt());
     // The latest end of any zoom so far; a bound that is not a number is
@@ -5206,6 +5203,75 @@ mod tests {
 
     fn into_speed(segment: ZoomSegment, spring: ScreenMovementSpring) -> f32 {
         segment_transitions(&[segment], spring, 0.0).0[0].into
+    }
+
+    #[test]
+    fn only_a_playable_fast_zoom_can_pace_earlier_zooms_even_after_a_trim() {
+        let spring = ScreenMovementSpring::NEW_PROJECT;
+        let mut segments = [
+            manual_segment(0.1, 1.2, 1.75, 0.45, 0.44),
+            manual_segment(1.3, 2.5, 1.4, 0.62, 0.51),
+            ZoomSegment {
+                in_speed: 2.0,
+                ..auto_segment(9.8, 9.8, 2.1)
+            },
+        ];
+        let removed = precomputed(&segments[..2], spring, 18.6);
+        assert_samples_identical(&removed, &precomputed(&segments, spring, 18.6));
+
+        segments[2].end = 11.0;
+        let trimmed = precomputed(&segments, spring, 3.2);
+        let full = precomputed(&segments, spring, 20.0);
+        let differs = |timeline: &ZoomTransformTimeline| {
+            first_difference(&trimmed, &timeline.samples[..trimmed.samples.len()])
+        };
+        assert_eq!(differs(&full), None);
+        assert!(differs(&removed).is_some());
+    }
+
+    #[test]
+    fn an_empty_fast_zoom_has_no_early_start() {
+        let timeline = precomputed(
+            &[speed_segment(9.8, 9.8, 2.1, 2.0)],
+            early(ScreenMovementSpring::NEW_PROJECT),
+            18.6,
+        );
+        assert_eq!(timeline.sample(9.79).display_amount(), 1.0);
+    }
+
+    #[test]
+    fn an_empty_slow_zoom_cannot_slow_a_touching_zoom_out() {
+        let segments = [
+            speed_segment(1.0, 3.0, 2.0, 2.0),
+            speed_segment(3.0, 3.0, 1.5, 0.5),
+        ];
+        let spring = ScreenMovementSpring::NEW_PROJECT;
+        for spring in [spring, early(spring)] {
+            assert_samples_identical(
+                &precomputed(&segments[..1], spring, 5.0),
+                &precomputed(&segments, spring, 5.0),
+            );
+        }
+    }
+
+    #[test]
+    fn empty_one_sided_cuts_do_not_break_a_join() {
+        let segments = [
+            speed_segment(1.0, 3.0, 2.0, 2.0),
+            ZoomSegment {
+                instant_in: true,
+                ..auto_segment(3.1, 3.1, 2.0)
+            },
+            manual_segment(3.2, 5.0, 1.5, 0.7, 0.6),
+        ];
+        let spring = ScreenMovementSpring::NEW_PROJECT;
+        let kept = [segments[0].clone(), segments[2].clone()];
+        for spring in [spring, early(spring)] {
+            assert_samples_identical(
+                &precomputed(&kept, spring, 6.0),
+                &precomputed(&segments, spring, 6.0),
+            );
+        }
     }
 
     /// Segments, cursor and springs covering auto (both follow rules), manual,
