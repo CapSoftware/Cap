@@ -1621,6 +1621,10 @@ images_filter = "图像"
 unavailable_title = "文件对话框不可用"
 unconfirmed = "Cap 无法确认文件对话框已关闭。请关闭所有剩余的文件对话框并重启 Cap，然后再试。"
 
+[dialog.linux]
+picker_window = "录制时选择窗口"
+picker_window_source = "Wayland 门户"
+
 [dialog.mode_select]
 instant = "通过链接即时分享。边录边上传。"
 screenshot = "即时截图并添加标注。"
@@ -3734,6 +3738,26 @@ verification_failed = "录制验证失败：{status}"
 
 [message.cli]
 binary_missing = "未在 {path} 找到内置的 CLI 程序"
+
+[message.linux]
+area_display_mismatch = "请在屏幕共享对话框中选择录制区域所在的同一屏幕"
+camera_preview_waiting = "录制前请等待所选摄像头的预览出现"
+controls_still_open = "开始干净录制前，请先关闭上一次的录制控件。"
+no_system_audio_source = "Cap 找不到可用于录制系统音频的声音输出。请关闭系统音频，或检查声音设置，然后重试。"
+pactl_missing = "在 Linux 上录制系统音频需要 `pactl` 来查找监听源，但在 PATH 中找不到它。请用 `apt install pulseaudio-utils`、`dnf install pulseaudio-utils` 或 `pacman -S libpulse` 安装后重试。可用的输入设备：{devices}。"
+shortcut_removed = "录制快捷键已被移除。录制已停止。"
+shortcut_reserved = "已有一个录制快捷键被占用。"
+shortcuts_unavailable = "全局快捷键不可用。录制尚未开始。"
+stop_key_taken = "另一个应用正在使用 Ctrl+Shift+F9，因此录制尚未开始。请关闭该应用或更改它的快捷键，然后重试。"
+stop_key_unavailable = "Ctrl+Shift+F9 不可用：{error}。录制尚未开始。"
+stop_tray_gone = "录制的“停止”托盘图标已不可用"
+system_audio_unreachable = "Linux 系统音频无法连接到输出监听源"
+update_appimage_only = "这份 Cap 不是从 AppImage 运行的"
+update_arch = "请通过 Arch 软件包管理器更新 Cap，或从 cap.so/download 安装最新的 Arch 软件包。"
+update_extracted_appimage = "请启动原始的 Cap AppImage 以使用自动更新。解压后的 AppImage 无法自行更新。"
+update_package_kind = "此软件包无法在 Linux 上安装"
+update_rpm = "请通过 RPM 软件包管理器更新 Cap，或从 cap.so/download 安装最新的 RPM。"
+update_unknown_install = "此 Cap 安装无法自动更新。请通过软件包管理器或 cap.so/download 更新。"
 
 [meeting.time]
 starts_in_minutes = "{minutes} 分钟后开始"

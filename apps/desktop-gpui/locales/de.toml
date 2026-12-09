@@ -1621,6 +1621,10 @@ images_filter = "Bilder"
 unavailable_title = "Dateidialog nicht verfügbar"
 unconfirmed = "Cap konnte nicht bestätigen, dass der Dateidialog geschlossen wurde. Schließen Sie alle verbleibenden Dateidialoge und starten Sie Cap neu, bevor Sie es erneut versuchen."
 
+[dialog.linux]
+picker_window = "Fenster bei der Aufnahme auswählen"
+picker_window_source = "Wayland-Portal"
+
 [dialog.mode_select]
 instant = "Sofort per Link teilen. Lädt während der Aufnahme hoch."
 screenshot = "Bildschirmfotos sofort aufnehmen und beschriften."
@@ -3734,6 +3738,26 @@ verification_failed = "Die Prüfung der Aufnahme ist fehlgeschlagen: {status}"
 
 [message.cli]
 binary_missing = "Mitgelieferte CLI unter {path} nicht gefunden"
+
+[message.linux]
+area_display_mismatch = "Wählen Sie im Dialog zur Bildschirmfreigabe denselben Bildschirm wie den Aufnahmebereich"
+camera_preview_waiting = "Warten Sie vor der Aufnahme auf die Vorschau der ausgewählten Kamera"
+controls_still_open = "Schließen Sie die vorherige Aufnahmesteuerung, bevor Sie eine saubere Aufnahme starten."
+no_system_audio_source = "Cap hat keine Tonausgabe gefunden, von der Systemaudio aufgenommen werden kann. Schalten Sie Systemaudio aus oder prüfen Sie Ihre Toneinstellungen und versuchen Sie es dann erneut."
+pactl_missing = "Für Systemaudio unter Linux braucht Cap `pactl`, um Monitorquellen zu finden, aber es wurde nicht im PATH gefunden. Installieren Sie es mit `apt install pulseaudio-utils`, `dnf install pulseaudio-utils` oder `pacman -S libpulse` und versuchen Sie es erneut. Verfügbare Eingabegeräte: {devices}."
+shortcut_removed = "Das Aufnahmekürzel wurde entfernt. Die Aufnahme wurde beendet."
+shortcut_reserved = "Ein Aufnahmekürzel ist bereits reserviert."
+shortcuts_unavailable = "Globale Tastenkürzel sind nicht verfügbar. Die Aufnahme hat nicht begonnen."
+stop_key_taken = "Eine andere App verwendet Ctrl+Shift+F9, daher hat die Aufnahme nicht begonnen. Schließen Sie diese App oder ändern Sie ihr Tastenkürzel und versuchen Sie es dann erneut."
+stop_key_unavailable = "Ctrl+Shift+F9 ist nicht verfügbar: {error}. Die Aufnahme hat nicht begonnen."
+stop_tray_gone = "Das Stopp-Symbol für die Aufnahme in der Taskleiste ist nicht mehr verfügbar"
+system_audio_unreachable = "Systemaudio unter Linux hat den Ausgabemonitor nicht erreicht"
+update_appimage_only = "Diese Cap-Kopie wird nicht aus einem AppImage ausgeführt"
+update_arch = "Aktualisieren Sie Cap über Ihren Arch-Paketmanager oder installieren Sie das neueste Arch-Paket von cap.so/download."
+update_extracted_appimage = "Starten Sie das ursprüngliche Cap-AppImage, um automatische Updates zu nutzen. Ein entpacktes AppImage kann sich nicht selbst aktualisieren."
+update_package_kind = "Dieses Paket kann unter Linux nicht installiert werden"
+update_rpm = "Aktualisieren Sie Cap über Ihren RPM-Paketmanager oder installieren Sie das neueste RPM von cap.so/download."
+update_unknown_install = "Für diese Cap-Installation sind keine automatischen Updates verfügbar. Aktualisieren Sie sie über Ihren Paketmanager oder cap.so/download."
 
 [meeting.time]
 starts_in_minutes = "Beginnt in {minutes} Min."

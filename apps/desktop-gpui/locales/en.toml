@@ -1623,6 +1623,10 @@ images_filter = { text = "Images", context = "File type name in the file picker'
 unavailable_title = "File dialog unavailable"
 unconfirmed = "Cap could not confirm that the file dialog closed. Close any remaining file dialog and restart Cap before trying again."
 
+[dialog.linux]
+picker_window = { text = "Select window when recording", context = "Linux on Wayland: the only entry in the window list. The desktop's own window picker opens when recording starts." }
+picker_window_source = { text = "Wayland Portal", context = "Second line under picker_window, where an app name usually goes. Wayland is a name; keep it." }
+
 [dialog.mode_select]
 instant = "Share instantly with a link. Uploads as you record."
 screenshot = "Capture and annotate screenshots instantly."
@@ -3736,6 +3740,26 @@ verification_failed = { text = "Recording verification failed: {status}", contex
 
 [message.cli]
 binary_missing = { text = "Bundled CLI binary not found at {path}", context = "{path} is a file path." }
+
+[message.linux]
+area_display_mismatch = "Select the same display in the screen-sharing dialog as the recording area"
+camera_preview_waiting = "Wait for the selected camera preview before recording"
+controls_still_open = "Close the previous recording controls before starting a clean capture."
+no_system_audio_source = "Cap couldn't find a sound output to record system audio from. Turn off system audio, or check your sound settings, then try again."
+pactl_missing = { text = "Linux system audio capture needs `pactl` to discover monitor sources, but it was not found on PATH. Install it with `apt install pulseaudio-utils`, `dnf install pulseaudio-utils`, or `pacman -S libpulse`, then try again. Available input devices: {devices}.", context = "{devices} is a list of device names. Text in backticks is a command or program name; keep it as written." }
+shortcut_removed = "The recording shortcut was removed. Recording has stopped."
+shortcut_reserved = "A recording shortcut is already reserved."
+shortcuts_unavailable = "Global shortcuts are unavailable. Recording has not started."
+stop_key_taken = "Another app is using Ctrl+Shift+F9, so recording has not started. Close that app or change its shortcut, then try again."
+stop_key_unavailable = { text = "Ctrl+Shift+F9 is unavailable: {error}. Recording has not started.", context = "{error} is a technical error message, usually in English. Ctrl+Shift+F9 is a keyboard shortcut; keep it as written." }
+stop_tray_gone = "The recording Stop tray is no longer available"
+system_audio_unreachable = "Linux system audio could not reach the output monitor"
+update_appimage_only = "This copy of Cap isn't running from an AppImage"
+update_arch = "Update Cap through your Arch package manager or install the latest Arch package from cap.so/download."
+update_extracted_appimage = "Launch the original Cap AppImage to use automatic updates. An extracted AppImage cannot update itself."
+update_package_kind = "This package can't be installed on Linux"
+update_rpm = "Update Cap through your RPM package manager or install the latest RPM from cap.so/download."
+update_unknown_install = "Automatic updates are unavailable for this Cap installation. Update it through your package manager or cap.so/download."
 
 [meeting.time]
 starts_in_minutes = { text = "Starts in {minutes} min", context = "{minutes} is a whole number of minutes." }

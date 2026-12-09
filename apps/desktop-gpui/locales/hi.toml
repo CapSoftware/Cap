@@ -1621,6 +1621,10 @@ images_filter = "इमेज"
 unavailable_title = "फ़ाइल डायलॉग उपलब्ध नहीं है"
 unconfirmed = "Cap पुष्टि नहीं कर सका कि फ़ाइल डायलॉग बंद हुआ। बचे हुए फ़ाइल डायलॉग बंद करें और दोबारा कोशिश करने से पहले Cap रीस्टार्ट करें।"
 
+[dialog.linux]
+picker_window = "रिकॉर्डिंग के समय विंडो चुनें"
+picker_window_source = "Wayland पोर्टल"
+
 [dialog.mode_select]
 instant = "लिंक से तुरंत शेयर करें। रिकॉर्ड करते समय ही अपलोड होता है।"
 screenshot = "तुरंत स्क्रीनशॉट लें और उन पर एनोटेशन जोड़ें।"
@@ -3734,6 +3738,26 @@ verification_failed = "रिकॉर्डिंग की जाँच वि
 
 [message.cli]
 binary_missing = "{path} पर बंडल की गई CLI नहीं मिली"
+
+[message.linux]
+area_display_mismatch = "स्क्रीन शेयर करने वाले डायलॉग में वही डिस्प्ले चुनें जिस पर रिकॉर्डिंग का क्षेत्र है"
+camera_preview_waiting = "रिकॉर्ड करने से पहले चुने गए कैमरा के प्रीव्यू का इंतज़ार करें"
+controls_still_open = "क्लीन कैप्चर शुरू करने से पहले पिछली रिकॉर्डिंग के कंट्रोल बंद करें।"
+no_system_audio_source = "Cap को सिस्टम ऑडियो रिकॉर्ड करने के लिए कोई साउंड आउटपुट नहीं मिला। सिस्टम ऑडियो बंद करें, या अपनी साउंड सेटिंग्स जाँचें, फिर दोबारा कोशिश करें।"
+pactl_missing = "Linux पर सिस्टम ऑडियो रिकॉर्ड करने के लिए मॉनिटर सोर्स खोजने को `pactl` चाहिए, लेकिन यह PATH में नहीं मिला। इसे `apt install pulseaudio-utils`, `dnf install pulseaudio-utils` या `pacman -S libpulse` से इंस्टॉल करें, फिर दोबारा कोशिश करें। उपलब्ध इनपुट डिवाइस: {devices}।"
+shortcut_removed = "रिकॉर्डिंग शॉर्टकट हटा दिया गया। रिकॉर्डिंग रुक गई है।"
+shortcut_reserved = "एक रिकॉर्डिंग शॉर्टकट पहले से रिज़र्व है।"
+shortcuts_unavailable = "ग्लोबल शॉर्टकट उपलब्ध नहीं हैं। रिकॉर्डिंग शुरू नहीं हुई है।"
+stop_key_taken = "कोई दूसरा ऐप Ctrl+Shift+F9 इस्तेमाल कर रहा है, इसलिए रिकॉर्डिंग शुरू नहीं हुई। उस ऐप को बंद करें या उसका शॉर्टकट बदलें, फिर दोबारा कोशिश करें।"
+stop_key_unavailable = "Ctrl+Shift+F9 उपलब्ध नहीं है: {error}। रिकॉर्डिंग शुरू नहीं हुई है।"
+stop_tray_gone = "रिकॉर्डिंग का Stop ट्रे आइकन अब उपलब्ध नहीं है"
+system_audio_unreachable = "Linux सिस्टम ऑडियो आउटपुट मॉनिटर तक नहीं पहुँच सका"
+update_appimage_only = "Cap की यह कॉपी AppImage से नहीं चल रही है"
+update_arch = "Cap को अपने Arch पैकेज मैनेजर से अपडेट करें, या cap.so/download से नया Arch पैकेज इंस्टॉल करें।"
+update_extracted_appimage = "अपने-आप अपडेट के लिए मूल Cap AppImage खोलें। एक्सट्रैक्ट किया गया AppImage खुद को अपडेट नहीं कर सकता।"
+update_package_kind = "यह पैकेज Linux पर इंस्टॉल नहीं हो सकता"
+update_rpm = "Cap को अपने RPM पैकेज मैनेजर से अपडेट करें, या cap.so/download से नया RPM इंस्टॉल करें।"
+update_unknown_install = "Cap के इस इंस्टॉलेशन के लिए अपने-आप अपडेट उपलब्ध नहीं हैं। इसे अपने पैकेज मैनेजर या cap.so/download से अपडेट करें।"
 
 [meeting.time]
 starts_in_minutes = "{minutes} मिनट में शुरू"

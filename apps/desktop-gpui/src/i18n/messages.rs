@@ -156,6 +156,68 @@ const EXACT: &[(&str, fn() -> &'static str)] = &[
         "This recording has no resumable upload state",
         tr::message::upload::no_resumable_state,
     ),
+    // Linux only: the clean capture Stop control, the Wayland area check and
+    // the package updater.
+    (
+        "Select the same display in the screen-sharing dialog as the recording area",
+        tr::message::linux::area_display_mismatch,
+    ),
+    (
+        "Linux system audio could not reach the output monitor",
+        tr::message::linux::system_audio_unreachable,
+    ),
+    (
+        "Another app is using Ctrl+Shift+F9, so recording has not started. Close that app or change its shortcut, then try again.",
+        tr::message::linux::stop_key_taken,
+    ),
+    (
+        "Wait for the selected camera preview before recording",
+        tr::message::linux::camera_preview_waiting,
+    ),
+    (
+        "Close the previous recording controls before starting a clean capture.",
+        tr::message::linux::controls_still_open,
+    ),
+    (
+        "The recording shortcut was removed. Recording has stopped.",
+        tr::message::linux::shortcut_removed,
+    ),
+    (
+        "A recording shortcut is already reserved.",
+        tr::message::linux::shortcut_reserved,
+    ),
+    (
+        "Global shortcuts are unavailable. Recording has not started.",
+        tr::message::linux::shortcuts_unavailable,
+    ),
+    (
+        "The recording Stop tray is no longer available",
+        tr::message::linux::stop_tray_gone,
+    ),
+    (
+        "This copy of Cap isn't running from an AppImage",
+        tr::message::linux::update_appimage_only,
+    ),
+    (
+        "Update Cap through your Arch package manager or install the latest Arch package from cap.so/download.",
+        tr::message::linux::update_arch,
+    ),
+    (
+        "Launch the original Cap AppImage to use automatic updates. An extracted AppImage cannot update itself.",
+        tr::message::linux::update_extracted_appimage,
+    ),
+    (
+        "This package can't be installed on Linux",
+        tr::message::linux::update_package_kind,
+    ),
+    (
+        "Update Cap through your RPM package manager or install the latest RPM from cap.so/download.",
+        tr::message::linux::update_rpm,
+    ),
+    (
+        "Automatic updates are unavailable for this Cap installation. Update it through your package manager or cap.so/download.",
+        tr::message::linux::update_unknown_install,
+    ),
 ];
 
 /// `prefix{inner}suffix`. `nested` translates the inner part too, for an
@@ -276,10 +338,91 @@ const WRAPPED: &[Wrapped] = &[
         nested: false,
         translate: |status| tr::message::upload::verification_failed(status),
     },
+    Wrapped {
+        prefix: "Ctrl+Shift+F9 is unavailable: ",
+        suffix: ". Recording has not started.",
+        nested: false,
+        translate: |error| tr::message::linux::stop_key_unavailable(error),
+    },
+    Wrapped {
+        prefix: "Linux system audio capture needs `pactl` to discover monitor sources, but it was not found on PATH. Install it with `apt install pulseaudio-utils`, `dnf install pulseaudio-utils`, or `pacman -S libpulse`, then try again. Available input devices: ",
+        suffix: ".",
+        nested: false,
+        translate: |devices| tr::message::linux::pactl_missing(devices),
+    },
 ];
 
 /// Wrappers nest only a few deep; the bound keeps hostile text cheap.
 const MAX_DEPTH: u8 = 4;
+
+/// Linux capture errors that reach the person as the last link of an engine
+/// error chain (`studio recording actor: ...: <cause>`). Only these causes
+/// make the links before them translatable; the rest of a chain passes
+/// through as before.
+const LINUX_CAUSES: &[&str] = &[
+    "Select the same display in the screen-sharing dialog as the recording area",
+    "Linux system audio capture needs `pactl` to discover monitor sources, ",
+];
+
+/// Linux capture errors whose engine text is written for the CLI (it names
+/// `--mic`). In the app the whole chain gives way to a message for a desktop
+/// user, in every language; the session log keeps the engine text.
+const LINUX_REPLACED: &[(&str, fn() -> &'static str)] = &[(
+    "No PulseAudio/PipeWire monitor input was found for Linux system audio. ",
+    tr::message::linux::no_system_audio_source,
+)];
+
+fn replaced_linux_cause(message: &str) -> Option<String> {
+    std::iter::once(message)
+        .chain(
+            message
+                .match_indices(": ")
+                .map(|(at, _)| &message[at + 2..]),
+        )
+        .find_map(|cause| {
+            let (cause, cleanup) = split_instant_cleanup(cause);
+            LINUX_REPLACED
+                .iter()
+                .find(|(english, _)| cause.starts_with(english))
+                .map(|(_, shown)| format!("{}{cleanup}", shown()))
+        })
+}
+
+/// Instant startup appends how its capture cleanup ended
+/// (`instant_recording.rs`). A cleanup that joined tells the person nothing;
+/// any other outcome stays as the engine wrote it.
+const INSTANT_CLEANUP: &str = "; capture cleanup: ";
+
+fn split_instant_cleanup(text: &str) -> (&str, &str) {
+    match text.rfind(INSTANT_CLEANUP) {
+        Some(at) if &text[at + INSTANT_CLEANUP.len()..] == "Joined" => (&text[..at], ""),
+        Some(at) => text.split_at(at),
+        None => (text, ""),
+    }
+}
+
+fn localize_linux_chain(message: &str, depth: u8) -> Option<String> {
+    let start = std::iter::once(0)
+        .chain(message.match_indices(": ").map(|(at, _)| at + 2))
+        .find(|&start| {
+            LINUX_CAUSES
+                .iter()
+                .any(|known| message[start..].starts_with(known))
+        })?;
+    let (cause, cleanup) = split_instant_cleanup(&message[start..]);
+    let shown_cause = localize_at(cause, depth + 1);
+    if shown_cause == cause {
+        return None;
+    }
+    if start == 0 {
+        return Some(format!("{shown_cause}{cleanup}"));
+    }
+    let links: Vec<String> = message[..start - 2]
+        .split(": ")
+        .map(|link| localize_at(link, depth + 1))
+        .collect();
+    Some(format!("{}: {shown_cause}{cleanup}", links.join(": ")))
+}
 
 pub fn localize(message: &str) -> String {
     localize_at(message, 0)
@@ -313,6 +456,14 @@ fn localize_at(message: &str, depth: u8) -> String {
             };
             return (wrapped.translate)(inner);
         }
+        if let Some(shown) = localize_linux_chain(message, depth) {
+            return shown;
+        }
+    }
+    // After the wrappers, so a warning Cap adds around the engine error
+    // (such as retrying Stop) is kept and translated.
+    if let Some(shown) = replaced_linux_cause(message) {
+        return shown;
     }
     message.to_string()
 }

@@ -16,7 +16,20 @@ fn english_messages_read_exactly_as_before() {
         let message = permission.unavailable_message();
         assert_eq!(localize(&message), message);
     }
+    // The engine's CLI wording never reaches the app; English gets the
+    // desktop message too.
+    assert_eq!(
+        localize(SYSTEM_AUDIO_CHAIN),
+        "Cap couldn't find a sound output to record system audio from. Turn off system audio, or check your sound settings, then try again."
+    );
+    for (english, shown) in LINUX_REPLACED {
+        assert!(!shown().contains("--mic"), "{english}");
+    }
 }
+
+/// What the main window showed for a Studio start with system audio and no
+/// monitor source, on X11 at fa64e1392a.
+const SYSTEM_AUDIO_CHAIN: &str = "studio recording actor: Linux system audio could not reach the output monitor: No PulseAudio/PipeWire monitor input was found for Linux system audio. Available input devices: [\"default\"]. Select a monitor source with --mic, or enable a monitor source in your audio server.";
 
 #[test]
 fn every_message_is_still_written_by_the_app() {
@@ -36,21 +49,44 @@ fn every_message_is_still_written_by_the_app() {
             }
         }
     }
-    let cli_install = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../crates/cli-install/src/lib.rs");
-    sources.push_str(&std::fs::read_to_string(cli_install).unwrap());
-    let texts = EXACT.iter().map(|(english, _)| *english).chain(
-        WRAPPED
-            .iter()
-            .flat_map(|wrapped| [wrapped.prefix, wrapped.suffix])
-            .filter(|text| !text.is_empty()),
-    );
+    for crate_source in [
+        "../../crates/cli-install/src/lib.rs",
+        "../../crates/recording/src/sources/screen_capture/linux.rs",
+        "../../crates/utils/src/linux_package.rs",
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(crate_source);
+        sources.push_str(&std::fs::read_to_string(path).unwrap());
+    }
+    // A string literal split with a trailing backslash reads as one line, with
+    // either line ending (Windows checkouts use CRLF).
+    let sources = joined_string_continuations(&sources.replace("\r\n", "\n"));
+    let texts = EXACT
+        .iter()
+        .chain(LINUX_REPLACED)
+        .map(|(english, _)| *english)
+        .chain(
+            WRAPPED
+                .iter()
+                .flat_map(|wrapped| [wrapped.prefix, wrapped.suffix])
+                .filter(|text| !text.is_empty()),
+        );
     for text in texts {
         assert!(
             sources.contains(text),
             "no code writes {text:?} any more; update i18n::messages"
         );
     }
+}
+
+fn joined_string_continuations(source: &str) -> String {
+    let mut joined = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(at) = rest.find("\\\n") {
+        joined.push_str(&rest[..at]);
+        rest = rest[at + 2..].trim_start();
+    }
+    joined.push_str(rest);
+    joined
 }
 
 #[test]
@@ -69,6 +105,19 @@ fn unknown_and_hostile_text_passes_through() {
         ". Use Stop if recording cannot continue safely.".repeat(64)
     );
     assert_eq!(localize(&deep), deep);
+    let chained = format!(
+        "{}Select the same display in the screen-sharing dialog as the recording area",
+        "a: ".repeat(4096)
+    );
+    assert_eq!(localize(&chained), chained);
+    let replaced = format!(
+        "{}No PulseAudio/PipeWire monitor input was found for Linux system audio. x",
+        "a: ".repeat(4096)
+    );
+    assert_eq!(
+        localize(&replaced),
+        tr::message::linux::no_system_audio_source()
+    );
 }
 
 #[test]
@@ -120,6 +169,81 @@ fn messages_follow_the_language() {
         "ストレージの空き容量が不足しています。録画ファイルは/Users/me/Cap/Stop task failed: xに保持されています。空き容量を確保してから、Capで録画を復元してください。"
     );
 
+    init(Some(Locale::De.code()));
+    assert_eq!(
+        localize(SYSTEM_AUDIO_CHAIN),
+        "Cap hat keine Tonausgabe gefunden, von der Systemaudio aufgenommen werden kann. Schalten Sie Systemaudio aus oder prüfen Sie Ihre Toneinstellungen und versuchen Sie es dann erneut."
+    );
+    assert_eq!(
+        localize(
+            "studio recording actor: Select the same display in the screen-sharing dialog as the recording area"
+        ),
+        "studio recording actor: Wählen Sie im Dialog zur Bildschirmfreigabe denselben Bildschirm wie den Aufnahmebereich"
+    );
+    assert_eq!(
+        localize(
+            "Another app is using Ctrl+Shift+F9, so recording has not started. Close that app or change its shortcut, then try again."
+        ),
+        "Eine andere App verwendet Ctrl+Shift+F9, daher hat die Aufnahme nicht begonnen. Schließen Sie diese App oder ändern Sie ihr Tastenkürzel und versuchen Sie es dann erneut."
+    );
+    assert_eq!(
+        localize(
+            "studio recording actor: Linux system audio could not reach the output monitor: Linux system audio capture needs `pactl` to discover monitor sources, but it was not found on PATH. Install it with `apt install pulseaudio-utils`, `dnf install pulseaudio-utils`, or `pacman -S libpulse`, then try again. Available input devices: []."
+        ),
+        "studio recording actor: Systemaudio unter Linux hat den Ausgabemonitor nicht erreicht: Für Systemaudio unter Linux braucht Cap `pactl`, um Monitorquellen zu finden, aber es wurde nicht im PATH gefunden. Installieren Sie es mit `apt install pulseaudio-utils`, `dnf install pulseaudio-utils` oder `pacman -S libpulse` und versuchen Sie es erneut. Verfügbare Eingabegeräte: []."
+    );
+    assert_eq!(
+        localize(
+            "Ctrl+Shift+F9 is unavailable: HotKey already registered. Recording has not started."
+        ),
+        "Ctrl+Shift+F9 ist nicht verfügbar: HotKey already registered. Die Aufnahme hat nicht begonnen."
+    );
+    assert_eq!(
+        localize(
+            "Automatic updates are unavailable for this Cap installation. Update it through your package manager or cap.so/download."
+        ),
+        "Für diese Cap-Installation sind keine automatischen Updates verfügbar. Aktualisieren Sie sie über Ihren Paketmanager oder cap.so/download."
+    );
+    // Instant startup appends how its cleanup ended; that detail stays.
+    assert_eq!(
+        localize(
+            "instant recording actor: Select the same display in the screen-sharing dialog as the recording area; capture cleanup: Joined"
+        ),
+        "instant recording actor: Wählen Sie im Dialog zur Bildschirmfreigabe denselben Bildschirm wie den Aufnahmebereich"
+    );
+    assert_eq!(
+        localize(
+            "instant recording actor: Select the same display in the screen-sharing dialog as the recording area; capture cleanup: Unconfirmed"
+        ),
+        "instant recording actor: Wählen Sie im Dialog zur Bildschirmfreigabe denselben Bildschirm wie den Aufnahmebereich; capture cleanup: Unconfirmed"
+    );
+    assert_eq!(
+        localize(
+            "Linux system audio capture needs `pactl` to discover monitor sources, but it was not found on PATH. Install it with `apt install pulseaudio-utils`, `dnf install pulseaudio-utils`, or `pacman -S libpulse`, then try again. Available input devices: [].; capture cleanup: Joined"
+        ),
+        "Für Systemaudio unter Linux braucht Cap `pactl`, um Monitorquellen zu finden, aber es wurde nicht im PATH gefunden. Installieren Sie es mit `apt install pulseaudio-utils`, `dnf install pulseaudio-utils` oder `pacman -S libpulse` und versuchen Sie es erneut. Verfügbare Eingabegeräte: []."
+    );
+    assert_eq!(
+        localize(
+            "instant recording actor: Linux system audio could not reach the output monitor: No PulseAudio/PipeWire monitor input was found for Linux system audio. Available input devices: []. Select a monitor source with --mic, or enable a monitor source in your audio server.; capture cleanup: Joined"
+        ),
+        tr::message::linux::no_system_audio_source()
+    );
+    // A warning Cap adds around the engine error survives the replacement.
+    assert_eq!(
+        localize(&format!(
+            "{SYSTEM_AUDIO_CHAIN}; capture cleanup: Unconfirmed. Capture cleanup is unconfirmed. Use Ctrl+Shift+F9 to retry Stop."
+        )),
+        tr::message::recording::then_cleanup_unconfirmed_shortcut(format!(
+            "{}; capture cleanup: Unconfirmed",
+            tr::message::linux::no_system_audio_source()
+        ))
+    );
+    // Only a Linux capture cause opens a chain; any other chain stays as the
+    // engine wrote it.
+    let other_chain = "studio recording actor: Recording startup cancelled; local files preserved";
+    assert_eq!(localize(other_chain), other_chain);
+
     for (locale, shown) in [
         (Locale::En, "1.5"),
         (Locale::ZhCn, "1.5"),
@@ -153,5 +277,5 @@ fn every_message_key_has_one_english_source() {
         .iter()
         .filter(|key| key.starts_with(KEY_PREFIX))
         .count();
-    assert_eq!(keys, EXACT.len() + WRAPPED.len() + 1);
+    assert_eq!(keys, EXACT.len() + WRAPPED.len() + LINUX_REPLACED.len() + 1);
 }

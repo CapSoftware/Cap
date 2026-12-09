@@ -1621,6 +1621,10 @@ images_filter = "Imágenes"
 unavailable_title = "Cuadro de diálogo de archivos no disponible"
 unconfirmed = "Cap no pudo confirmar que el cuadro de diálogo de archivos se cerró. Cierra cualquier cuadro de diálogo abierto y reinicia Cap antes de volver a intentarlo."
 
+[dialog.linux]
+picker_window = "Seleccionar la ventana al grabar"
+picker_window_source = "Portal de Wayland"
+
 [dialog.mode_select]
 instant = "Comparte al instante con un enlace. Se sube mientras grabas."
 screenshot = "Haz y anota capturas de pantalla al instante."
@@ -3734,6 +3738,26 @@ verification_failed = "La verificación de la grabación ha fallado: {status}"
 
 [message.cli]
 binary_missing = "No se encontró la CLI incluida en {path}"
+
+[message.linux]
+area_display_mismatch = "Elige en el diálogo para compartir pantalla la misma pantalla que la del área de grabación"
+camera_preview_waiting = "Espera a la vista previa de la cámara seleccionada antes de grabar"
+controls_still_open = "Cierra los controles de la grabación anterior antes de empezar una captura limpia."
+no_system_audio_source = "Cap no encontró ninguna salida de sonido para grabar el audio del sistema. Desactiva el audio del sistema o revisa tus ajustes de sonido y vuelve a intentarlo."
+pactl_missing = "Para grabar el audio del sistema en Linux, Cap necesita `pactl` para encontrar las fuentes de monitor, pero no está en el PATH. Instálalo con `apt install pulseaudio-utils`, `dnf install pulseaudio-utils` o `pacman -S libpulse` y vuelve a intentarlo. Dispositivos de entrada disponibles: {devices}."
+shortcut_removed = "Se eliminó el atajo de grabación. La grabación se ha detenido."
+shortcut_reserved = "Ya hay un atajo de grabación reservado."
+shortcuts_unavailable = "Los atajos globales no están disponibles. La grabación no ha empezado."
+stop_key_taken = "Otra app está usando Ctrl+Shift+F9, así que la grabación no ha empezado. Cierra esa app o cambia su atajo y vuelve a intentarlo."
+stop_key_unavailable = "Ctrl+Shift+F9 no está disponible: {error}. La grabación no ha empezado."
+stop_tray_gone = "El icono de detener la grabación en la bandeja ya no está disponible"
+system_audio_unreachable = "El audio del sistema en Linux no pudo llegar al monitor de salida"
+update_appimage_only = "Esta copia de Cap no se ejecuta desde un AppImage"
+update_arch = "Actualiza Cap con tu gestor de paquetes de Arch o instala el último paquete de Arch desde cap.so/download."
+update_extracted_appimage = "Abre el AppImage original de Cap para usar las actualizaciones automáticas. Un AppImage extraído no puede actualizarse solo."
+update_package_kind = "Este paquete no se puede instalar en Linux"
+update_rpm = "Actualiza Cap con tu gestor de paquetes RPM o instala el último RPM desde cap.so/download."
+update_unknown_install = "Las actualizaciones automáticas no están disponibles para esta instalación de Cap. Actualízala con tu gestor de paquetes o desde cap.so/download."
 
 [meeting.time]
 starts_in_minutes = "Empieza en {minutes} min"

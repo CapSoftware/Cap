@@ -264,6 +264,11 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             "The selected window is no longer available. Select it again.",
         ),
         (
+            tr::dialog::linux::picker_window(),
+            "Select window when recording",
+        ),
+        (tr::dialog::linux::picker_window_source(), "Wayland Portal"),
+        (
             tr::dialog::clipboard::copy_file_failed(),
             "Failed to copy file to clipboard",
         ),
