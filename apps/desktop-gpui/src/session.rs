@@ -1874,7 +1874,7 @@ impl RecordingSession {
             }
             SleepAction::PauseStudio => {
                 self.toggle_pause(cx);
-                let pausing = self.pause_control.pending.is_some();
+                let pausing = self.pause_pending();
                 if pausing {
                     self.paused_for_sleep = true;
                     cx.notify();
