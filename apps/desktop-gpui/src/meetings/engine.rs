@@ -1044,13 +1044,21 @@ impl Worker {
         if self.coverage_sweep(&mut plan) {
             self.repair_after_stop();
         }
-        self.review_words(plan, nano.as_ref());
+        let changes = self.review_words(plan, nano.as_ref());
         // The last meeting lets the live model go before the speaker pass
         // after Stop starts, so the two never overlap
         if self.live_meeting.finish() {
             crate::transcription::release_live_models_if_idle();
         }
         self.finish_voices();
+        // Deliver echo deletions first. An earlier correction could otherwise
+        // queue an upsert after the speaker pass has deleted that same line.
+        if !changes.is_empty() && Arc::ptr_eq(&terms, &self.config.dictionary.current()) {
+            let _ = self.config.events.send(EngineEvent::Refined {
+                doc_id: self.config.doc_id.clone(),
+                changes,
+            });
+        }
         self.flush_unwritten();
         self.publish_status();
         self.drained = true;
@@ -1607,10 +1615,14 @@ impl Worker {
         clip.words_by_part(&result.ok()?.words).pop()
     }
 
-    fn review_words(&self, plan: refine::Plan, nano: Option<&LocalModel>) {
+    fn review_words(
+        &self,
+        plan: refine::Plan,
+        nano: Option<&LocalModel>,
+    ) -> Vec<refine::Correction> {
         let mut cloud = self.can_review_in_cloud();
         let mut local_time = Duration::ZERO;
-        let changes = plan.finish(|base, samples, keyword| {
+        plan.finish(|base, samples, keyword| {
             if cloud && keyword {
                 cloud = false;
                 if let Some(words) = self.review_cloud_words(base, samples) {
@@ -1625,13 +1637,7 @@ impl Worker {
             let words = crate::transcription::review_meeting_audio(samples, &model.language);
             local_time += started.elapsed();
             Some(Self::timed_words(base, &words?))
-        });
-        if !changes.is_empty() {
-            let _ = self.config.events.send(EngineEvent::Refined {
-                doc_id: self.config.doc_id.clone(),
-                changes,
-            });
-        }
+        })
     }
 
     fn spell(&self, words: &mut Vec<Word>) {

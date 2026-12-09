@@ -21,6 +21,7 @@ impl Correction {
     pub fn apply(self, transcript: &Transcript) -> Option<LogLine> {
         let mut line = transcript.get(&self.before.id)?.clone();
         if !line.is_final
+            || transcript.is_left_out(line.source, line.speaker.as_deref(), line.speaker_id)
             || line.source != self.before.source
             || line.start_ms != self.before.start_ms
             || line.end_ms != self.before.end_ms
@@ -32,15 +33,17 @@ impl Correction {
         }
         for (index, spelling) in self.replacements {
             let word = &mut line.words[index].text;
-            if transcript.names().is_some_and(|names| {
-                names
-                    .renames()
-                    .values()
-                    .flat_map(|n| n.split_whitespace())
-                    .any(|n| {
-                        n.eq_ignore_ascii_case(core(word)) || n.eq_ignore_ascii_case(&spelling)
-                    })
-            }) {
+            if !still_supported(transcript, &line.id, &spelling)
+                || transcript.names().is_some_and(|names| {
+                    names
+                        .renames()
+                        .values()
+                        .flat_map(|n| n.split_whitespace())
+                        .any(|n| {
+                            n.eq_ignore_ascii_case(core(word)) || n.eq_ignore_ascii_case(&spelling)
+                        })
+                })
+            {
                 return None;
             }
             *word = word.replacen(core(word), &spelling, 1);
@@ -48,6 +51,31 @@ impl Correction {
         line.text = text(&line.words);
         Some(LogLine::Upsert { utterance: line })
     }
+}
+
+fn still_supported(transcript: &Transcript, target: &str, spelling: &str) -> bool {
+    let mut first = u64::MAX;
+    let mut last = 0;
+    for u in transcript.utterances() {
+        if u.id == target
+            || !u.is_final
+            || transcript.is_left_out(u.source, u.speaker.as_deref(), u.speaker_id)
+        {
+            continue;
+        }
+        for (i, word) in u.words.iter().enumerate() {
+            if name(&u.words, i).is_some_and(|n| n.eq_ignore_ascii_case(spelling))
+                && u.text == text(&u.words)
+            {
+                first = first.min(word.start_ms);
+                last = last.max(word.start_ms);
+                if last.saturating_sub(first) >= 5_000 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn text(words: &[Word]) -> String {
@@ -102,7 +130,8 @@ fn anchored(words: &[Word], i: usize, other: &[Word], j: usize) -> bool {
             && key.eq_ignore_ascii_case(core(&b.text))
             && a.start_ms.abs_diff(b.start_ms) <= 400
     };
-    (matches(-1) && (matches(-2) || matches(1))) || (matches(1) && matches(2))
+    (matches(-1) && (matches(-2) || matches(1) || (i + 1 == words.len() && matches(-3))))
+        || (matches(1) && matches(2))
 }
 
 struct Occurrences<'a> {
@@ -390,12 +419,51 @@ mod tests {
         let mut changes = review.plan(&[], false).finish(|_, _, _| panic!());
         assert_eq!(changes.len(), 1);
         let mut current = Transcript::default();
+        current.upsert(line(0, "we chose Acme today"));
+        current.upsert(line(10_000, "we chose Acme today"));
         before.speaker_id = Some(17);
         current.upsert(before.clone());
         current.apply(changes.pop().unwrap().apply(&current).unwrap());
         before.words[2].text = "Acme,".into();
         before.text = "we chose Acme, today".into();
-        assert_eq!(current.utterances(), &[before]);
+        assert_eq!(current.get(&before.id), Some(&before));
+    }
+
+    #[test]
+    fn removed_echoes_and_excluded_speakers_cannot_support_a_correction() {
+        use cap_meetings::transcript::Voice;
+        let (review, before) = example("we chose Acma today", "we chose Acme today");
+        let change = review
+            .plan(&[], false)
+            .finish(|_, _, _| panic!())
+            .pop()
+            .unwrap();
+        let mut current = Transcript::default();
+        current.upsert(before.clone());
+        current.upsert(line(0, "we use Acme now"));
+        let mut second = line(10_000, "we use Acme now");
+        second.source = Source::System;
+        current.upsert(second.clone());
+        assert!(change.clone().apply(&current).is_some());
+        current.choose_voice(Voice::Source(Source::System), Some(true));
+        assert!(change.clone().apply(&current).is_none());
+        current.choose_voice(Voice::Source(Source::System), None);
+        current.remove(std::slice::from_ref(&second.id));
+        assert!(change.clone().apply(&current).is_none());
+        current.upsert(second);
+        current.apply(LogLine::Delete {
+            ids: vec![before.id],
+        });
+        assert!(change.apply(&current).is_none());
+    }
+
+    #[test]
+    fn an_uncertain_final_name_needs_two_anchors_even_when_the_neighbour_also_changed() {
+        let original = line(0, "move from Atlas to Acma.");
+        let alternate = line(0, "move from Atla to Acme.");
+        assert!(aligned(&original.words, 4, &alternate.words).is_some());
+        let alternate = line(0, "move the task to Acme.");
+        assert!(aligned(&original.words, 4, &alternate.words).is_none());
     }
 
     #[test]
