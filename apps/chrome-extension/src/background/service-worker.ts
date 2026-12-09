@@ -362,6 +362,9 @@ const sendOverlay = async (
 	const delivered = await sendOverlayMessage(tabId, message);
 	if (delivered) return true;
 	if (!injectIfMissing) return false;
+	if (isRecorderHostPage((await getTab(tabId))?.url)) {
+		return sendOverlayMessageWithRetries(tabId, message);
+	}
 
 	const injected = await new Promise<boolean>((resolve) => {
 		chrome.scripting.executeScript(
@@ -1314,14 +1317,9 @@ const resolveMicWarning = async (
 		type: "probe-microphone",
 		microphone: settings.microphone,
 	}).catch(() => null);
-	if (
-		response?.ok &&
-		response.micProbe?.available &&
-		!response.micProbe.hasSound
-	) {
-		return "no-sound";
-	}
-	return null;
+	if (!response?.ok || !response.micProbe) return null;
+	if (!response.micProbe.available) return "unavailable";
+	return response.micProbe.hasSound ? null : "no-sound";
 };
 
 // How long a start may sit in "creating" before it is abandoned. Nearly all

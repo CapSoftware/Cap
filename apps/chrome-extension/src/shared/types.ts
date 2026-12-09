@@ -102,9 +102,7 @@ export type MicrophoneWarningSettings = {
 	enabled: boolean;
 };
 
-// "no-mic" — recording with the microphone disabled; "no-sound" — a mic is
-// selected but the offscreen probe heard nothing from it.
-export type MicrophoneWarningVariant = "no-mic" | "no-sound";
+export type MicrophoneWarningVariant = "no-mic" | "no-sound" | "unavailable";
 
 export type ExtensionSettings = {
 	apiBaseUrl: string;

@@ -1,6 +1,6 @@
 import type { VideoId } from "@cap/recorder-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AUTH_KEY } from "../shared/storage";
+import { AUTH_KEY, defaultSettings, SETTINGS_KEY } from "../shared/storage";
 import { RECORDING_STATE_KEY } from "../shared/storage-keys";
 import type {
 	BootstrapData,
@@ -117,7 +117,7 @@ const deferred = <T>() => {
 	return { promise, resolve };
 };
 
-describe("bootstrap account ownership", () => {
+describe("signed-in requests", () => {
 	const cacheKey = "cap-extension-bootstrap-cache";
 	const oldAuth: ExtensionAuth = {
 		authApiKey: "old-fixture-key",
@@ -163,6 +163,65 @@ describe("bootstrap account ownership", () => {
 		requests = vi.fn<typeof fetch>();
 		requests.mockImplementation(async () => Response.json({ success: true }));
 		vi.stubGlobal("fetch", requests);
+	});
+
+	it("asks before recording when the selected microphone cannot be opened", async () => {
+		requests.mockImplementation(async () => Response.json(oldBootstrap));
+		vi.mocked(chrome.runtime.getContexts).mockImplementationOnce(
+			(_filter, callback) =>
+				callback([
+					{
+						documentUrl: chrome.runtime.getURL("offscreen.html"),
+					} as chrome.runtime.ExtensionContext,
+				]),
+		);
+		const sendMessage = vi.fn(
+			(_id: number, _message: { requestId: string }, callback: () => void) =>
+				callback(),
+		);
+		Object.assign(chrome.tabs, { sendMessage });
+		const started = new Promise<ServiceWorkerResponse>((resolve) => {
+			onMessage(
+				{
+					target: "service-worker",
+					type: "start-recording",
+					mode: "fullscreen",
+				},
+				{ tab: { id: 7, url: "https://example.test/" } as chrome.tabs.Tab },
+				resolve,
+			);
+		});
+		await vi.waitFor(() => expect(pollReplies).toHaveLength(1));
+		pollReplies[0]({
+			ok: true,
+			micProbe: { available: false, hasSound: false },
+		});
+		await vi.waitFor(() =>
+			expect(sendMessage).toHaveBeenCalledWith(
+				7,
+				expect.objectContaining({
+					type: "overlay-confirm",
+					variant: "unavailable",
+				}),
+				expect.any(Function),
+			),
+		);
+		const requestId = sendMessage.mock.calls[0][1].requestId;
+		onMessage(
+			{
+				target: "service-worker",
+				type: "confirm-result",
+				requestId,
+				confirmed: false,
+			},
+			{},
+			vi.fn(),
+		);
+		expect(await started).toMatchObject({ ok: false, canceled: true });
+		expect(chrome.runtime.sendMessage).not.toHaveBeenCalledWith(
+			expect.objectContaining({ type: "start-recording" }),
+			expect.any(Function),
+		);
 	});
 
 	it("does not restore a signed-out account when a background refresh finishes", async () => {
@@ -409,6 +468,50 @@ describe("offscreen messaging", () => {
 });
 
 describe("recorder on browser pages", () => {
+	it("retries the preview while the welcome page switches overlay listeners", async () => {
+		const tab = {
+			id: 7,
+			url: chrome.runtime.getURL("welcome.html"),
+		} as chrome.tabs.Tab;
+		stored[AUTH_KEY] = { authApiKey: "fixture-key", userId: "test-user" };
+		stored[SETTINGS_KEY] = {
+			...defaultSettings,
+			webcam: { ...defaultSettings.webcam, enabled: true, deviceId: "camera" },
+		};
+		vi.mocked(chrome.runtime.getContexts).mockImplementation(
+			(_filter, callback) => callback([]),
+		);
+		const runtime = chrome.runtime as { lastError?: { message: string } };
+		const sendMessage = vi
+			.fn((_tabId, _message, callback) => callback())
+			.mockImplementationOnce((_tabId, _message, callback) => {
+				runtime.lastError = { message: "Receiving end does not exist." };
+				callback();
+				runtime.lastError = undefined;
+			});
+		Object.assign(chrome.tabs, {
+			get: (_id: number, callback: (tab: chrome.tabs.Tab) => void) =>
+				callback(tab),
+			sendMessage,
+		});
+
+		const response = await new Promise<ServiceWorkerResponse>((resolve) => {
+			onMessage(
+				{ target: "service-worker", type: "show-recorder-panel" },
+				{ tab, frameId: 0, url: tab.url },
+				resolve,
+			);
+		});
+
+		expect(response.ok).toBe(true);
+		expect(sendMessage).toHaveBeenCalledTimes(2);
+		expect(sendMessage).toHaveBeenLastCalledWith(
+			tab.id,
+			expect.objectContaining({ type: "overlay-settings" }),
+			expect.any(Function),
+		);
+	});
+
 	const clickOn = async (url: string) => {
 		onActionClicked({ id: 7, index: 2, windowId: 1, url } as chrome.tabs.Tab);
 		// No recorder document exists, however many times the worker asks.
