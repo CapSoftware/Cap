@@ -1,17 +1,28 @@
-//! A pop-up menu on X11, where the pins and the screenshot card have no
-//! native one: a small window at the pointer listing the same rows the
-//! macOS and Windows menus show. A row is chosen with a click; Escape or a
-//! press anywhere outside the menu closes it with nothing chosen. Both are
-//! read from the X server, since a window the window manager leaves alone
-//! (override-redirect) does not get the keyboard.
+//! A pop-up menu on Linux, where the pins and the screenshot card have no
+//! native one: a small window listing the same rows the macOS and Windows
+//! menus show. A row is chosen with a click; Escape or a press anywhere
+//! outside the menu closes it with nothing chosen.
+//!
+//! On X11 the menu opens at the pointer, and both are read from the X
+//! server, since a window the window manager leaves alone (override-redirect)
+//! does not get the keyboard. On Wayland a client knows neither the pointer
+//! nor where its windows are, so the menu is a popup of the window that was
+//! clicked, at the click. It takes a grab: the desktop gives it the keyboard
+//! and closes it on a press in another app. A press in Cap's own windows
+//! still reaches them, so the pin and the card close it themselves
+//! ([`close_open`]).
 
-use std::time::Duration;
+use std::{
+    cell::{Cell, RefCell},
+    time::{Duration, Instant},
+};
 
 use gpui::{
-    App, AppContext as _, AsyncApp, Bounds, Context, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, WindowBounds, WindowKind, WindowOptions,
-    div, point, prelude::FluentBuilder as _, px, size,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
+    Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point,
+    prelude::FluentBuilder as _, px, size,
 };
 
 use crate::theme::LocaleFont as _;
@@ -85,13 +96,208 @@ pub fn pointer(scale: f32) -> Option<(f32, f32)> {
     Some((x as f32 / scale, y as f32 / scale))
 }
 
-/// Shows `entries` at `at` (gpui's global points) and resolves to the index
-/// of the row chosen, or `None` when the menu closed without a choice or
-/// could not open.
-pub async fn choose(entries: Vec<Entry>, at: (f32, f32), cx: &mut AsyncApp) -> Option<usize> {
+/// Where a menu opens.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place {
+    /// At the pointer, in gpui's global points (X11).
+    Pointer((f32, f32)),
+    /// As a popup of `parent` at `at`, a point in that window (Wayland).
+    Popup {
+        parent: AnyWindowHandle,
+        at: Point<Pixels>,
+    },
+}
+
+/// Where the menu for a press in `window` opens: at the pointer on X11, at
+/// the press in `window` on Wayland. `None` where neither is known.
+pub fn place(window: &Window) -> Option<Place> {
+    place_for(
+        pointer(window.scale_factor()),
+        cap_recording::screenshot::uses_wayland_portal(),
+        window.window_handle(),
+        window.mouse_position(),
+    )
+}
+
+/// `pointer`: the X server's, where there is one. `parent` and `at`: the
+/// window pressed and where in it.
+fn place_for(
+    pointer: Option<(f32, f32)>,
+    wayland: bool,
+    parent: AnyWindowHandle,
+    at: Point<Pixels>,
+) -> Option<Place> {
+    match pointer {
+        Some(pointer) => Some(Place::Pointer(pointer)),
+        None => wayland.then_some(Place::Popup { parent, at }),
+    }
+}
+
+/// Shows `entries` at `place` and resolves to the index of the row chosen,
+/// or `None` when the menu closed without a choice or could not open.
+pub async fn choose(entries: Vec<Entry>, place: Place, cx: &mut AsyncApp) -> Option<usize> {
     let (sender, receiver) = flume::bounded(1);
-    cx.update(|cx| open(entries, at, sender, cx));
+    cx.update(|cx| match place {
+        Place::Pointer(at) => open(entries, at, sender, cx),
+        Place::Popup { parent, at } => open_popup(entries, parent, at, sender, cx),
+    });
     receiver.recv_async().await.ok().flatten()
+}
+
+/// The Wayland menu that is up and the window it is a popup of.
+#[derive(Clone, Copy)]
+struct OpenPopup {
+    menu: WindowHandle<PopupMenu>,
+    parent: AnyWindowHandle,
+}
+
+impl OpenPopup {
+    fn is_on(&self, parent: AnyWindowHandle) -> bool {
+        self.parent == parent
+    }
+}
+
+thread_local! {
+    /// The Wayland menu that is up. Only one popup may hold the grab.
+    static OPEN_POPUP: RefCell<Option<OpenPopup>> = const { RefCell::new(None) };
+    /// When a press in Cap last closed a Wayland menu.
+    static CLOSED_BY_PRESS: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// A press that closes a menu opens none: a right-click or ⋯ while a menu is
+/// up only closes it, as on macOS. Long enough to cover the press and its
+/// release.
+const PRESS_CLOSES_FOR: Duration = Duration::from_millis(500);
+
+/// Closes the Wayland menu that is up, if any, for a press in one of Cap's
+/// own windows: the desktop sends those to Cap rather than closing the menu.
+pub fn close_open(cx: &mut App) {
+    if close_menu(|_| true, cx) {
+        CLOSED_BY_PRESS.with(|closed| closed.set(Some(Instant::now())));
+    }
+}
+
+/// Closes the Wayland menu that is up on `parent`, before `parent` goes: a
+/// desktop drops the app that destroys a window with a popup still open on
+/// it.
+pub fn close_on(parent: AnyWindowHandle, cx: &mut App) {
+    close_menu(|open| open.is_on(parent), cx);
+}
+
+/// Closes the menu that is up if `which` picks it. Whether one closed.
+fn close_menu(which: impl FnOnce(&OpenPopup) -> bool, cx: &mut App) -> bool {
+    let Some(open) = OPEN_POPUP.with(|open| {
+        let mut open = open.borrow_mut();
+        if open.as_ref().is_some_and(which) {
+            open.take()
+        } else {
+            None
+        }
+    }) else {
+        return false;
+    };
+    open.menu
+        .update(cx, |menu, window, cx| menu.finish(None, window, cx))
+        .is_ok()
+}
+
+/// Whether a menu request opens a menu: not when it closed the one that was
+/// up, nor right after a press closed one. Either way it uses up that press,
+/// so the next request is not held back by it.
+fn request_opens(was_open: bool, now: Instant) -> bool {
+    let closed_by_press = CLOSED_BY_PRESS.with(Cell::take);
+    !was_open && !just_closed(closed_by_press, now)
+}
+
+/// Whether a press closed a menu `since` ago or less, which a new menu
+/// request then only finishes.
+fn just_closed(closed_at: Option<Instant>, now: Instant) -> bool {
+    closed_at.is_some_and(|at| now.saturating_duration_since(at) < PRESS_CLOSES_FOR)
+}
+
+/// The popup grows down and right from the press, and flips or slides to
+/// stay on the monitor, as the X11 menu does.
+fn popup_options(parent: AnyWindowHandle, at: Point<Pixels>) -> gpui::popup::PopupOptions {
+    use gpui::popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions};
+    PopupOptions {
+        parent,
+        anchor_rect: Bounds {
+            origin: at,
+            size: size(px(1.), px(1.)),
+        },
+        anchor: PopupAnchor::TopLeft,
+        gravity: PopupGravity::BottomRight,
+        constraint_adjustment: PopupConstraintAdjustment::FLIP_X
+            | PopupConstraintAdjustment::FLIP_Y
+            | PopupConstraintAdjustment::SLIDE_X
+            | PopupConstraintAdjustment::SLIDE_Y,
+        offset: point(px(0.), px(0.)),
+        grab: true,
+    }
+}
+
+fn open_popup(
+    entries: Vec<Entry>,
+    parent: AnyWindowHandle,
+    at: Point<Pixels>,
+    sender: flume::Sender<Option<usize>>,
+    cx: &mut App,
+) {
+    // A press in Cap while a menu is up closes that menu, as a press outside
+    // a menu does on macOS, and opens none: a second grabbing popup may not
+    // open beside the first.
+    let was_open = close_menu(|_| true, cx);
+    if !request_opens(was_open, Instant::now()) {
+        let _ = sender.try_send(None);
+        return;
+    }
+    let height = parent
+        .update(cx, |_, window, cx| {
+            window
+                .display(cx)
+                .map(|display| f32::from(display.bounds().size.height))
+        })
+        .ok()
+        .flatten()
+        .or_else(|| {
+            cx.primary_display()
+                .map(|display| f32::from(display.bounds().size.height))
+        })
+        .unwrap_or_else(|| menu_size(&entries).1 + 2. * SCREEN_MARGIN);
+    let size_points = fitted_size(&entries, height);
+    let reply = sender.clone();
+    let opened = cx.open_window(
+        WindowOptions {
+            app_id: Some(crate::app_windows::app_id().into()),
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size(px(size_points.0), px(size_points.1)),
+            })),
+            titlebar: None,
+            kind: WindowKind::AnchoredPopup(popup_options(parent, at)),
+            focus: true,
+            show: true,
+            is_resizable: false,
+            is_minimizable: false,
+            ..Default::default()
+        },
+        move |window, cx| cx.new(|cx| PopupMenu::new(entries, reply, false, window, cx)),
+    );
+    match opened {
+        Ok(handle) => {
+            OPEN_POPUP.with(|open| {
+                *open.borrow_mut() = Some(OpenPopup {
+                    menu: handle,
+                    parent,
+                })
+            });
+            tracing::info!(x = f32::from(at.x), y = f32::from(at.y), "context menu opened");
+        }
+        Err(error) => {
+            tracing::warn!("context menu popup failed to open: {error:#}");
+            let _ = sender.try_send(None);
+        }
+    }
 }
 
 fn open(entries: Vec<Entry>, at: (f32, f32), sender: flume::Sender<Option<usize>>, cx: &mut App) {
@@ -128,7 +334,7 @@ fn open(entries: Vec<Entry>, at: (f32, f32), sender: flume::Sender<Option<usize>
             is_minimizable: false,
             ..Default::default()
         },
-        move |window, cx| cx.new(|cx| PopupMenu::new(entries, reply, window, cx)),
+        move |window, cx| cx.new(|cx| PopupMenu::new(entries, reply, true, window, cx)),
     );
     match opened {
         Ok(_) => tracing::info!(x = origin.0, y = origin.1, "context menu opened"),
@@ -142,15 +348,36 @@ fn open(entries: Vec<Entry>, at: (f32, f32), sender: flume::Sender<Option<usize>
 struct PopupMenu {
     entries: Vec<Entry>,
     reply: Option<flume::Sender<Option<usize>>>,
+    handle: AnyWindowHandle,
+    focus: FocusHandle,
 }
 
 impl PopupMenu {
+    /// `x11`: Escape and outside presses are read from the X server. A
+    /// Wayland popup gets the keyboard from its grab, and the desktop closes
+    /// it on a press in another app.
     fn new(
         entries: Vec<Entry>,
         reply: flume::Sender<Option<usize>>,
+        x11: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let focus = cx.focus_handle();
+        if x11 {
+            Self::watch_x11(window, cx);
+        } else {
+            window.focus(&focus, cx);
+        }
+        Self {
+            entries,
+            reply: Some(reply),
+            handle: window.window_handle(),
+            focus,
+        }
+    }
+
+    fn watch_x11(window: &mut Window, cx: &mut Context<Self>) {
         // Escape, or a press outside the menu, closes it. A button still
         // down from the click that opened the menu is not a press.
         cx.spawn_in(window, async move |this, cx| {
@@ -191,9 +418,12 @@ impl PopupMenu {
             }
         })
         .detach();
-        Self {
-            entries,
-            reply: Some(reply),
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" {
+            cx.stop_propagation();
+            self.finish(None, window, cx);
         }
     }
 
@@ -206,15 +436,33 @@ impl PopupMenu {
                 tracing::info!("context menu closed");
             }
         }
+        self.forget();
         window.remove_window();
+    }
+
+    /// No longer the Wayland menu that is up.
+    fn forget(&self) {
+        let _ = OPEN_POPUP.try_with(|open| {
+            let mut open = open.borrow_mut();
+            if open
+                .as_ref()
+                .is_some_and(|open| AnyWindowHandle::from(open.menu) == self.handle)
+            {
+                *open = None;
+            }
+        });
     }
 }
 
 impl Drop for PopupMenu {
     fn drop(&mut self) {
+        // The desktop closed the popup (a press in another app), or its
+        // parent window closed.
         if let Some(reply) = self.reply.take() {
             let _ = reply.try_send(None);
+            tracing::info!("context menu closed");
         }
+        self.forget();
     }
 }
 
@@ -281,6 +529,8 @@ impl Render for PopupMenu {
                         .into_any_element(),
                 });
         div()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
             .size_full()
             .p(px(PAD))
             .bg(background)
@@ -333,6 +583,80 @@ mod tests {
         let size = fitted_size(&entries, 450.);
         let (_, top) = menu_origin((100., 400.), size, (0., 0., 800., 450.));
         assert!(top >= 0. && top + size.1 <= 450.);
+    }
+
+    fn window(id: u64) -> AnyWindowHandle {
+        WindowHandle::<PopupMenu>::new(gpui::WindowId::from(id)).into()
+    }
+
+    #[test]
+    fn on_wayland_the_menu_opens_at_the_press_in_the_window_pressed() {
+        let parent = window(7);
+        let at = point(px(120.), px(40.));
+        assert_eq!(
+            place_for(None, true, parent, at),
+            Some(Place::Popup { parent, at })
+        );
+        // X11 keeps opening it at the pointer.
+        assert_eq!(
+            place_for(Some((300., 200.)), false, parent, at),
+            Some(Place::Pointer((300., 200.)))
+        );
+        assert_eq!(place_for(None, false, parent, at), None);
+    }
+
+    #[test]
+    fn the_wayland_menu_takes_the_grab_and_stays_on_the_monitor() {
+        use gpui::popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity};
+        let parent = window(3);
+        let at = point(px(50.), px(60.));
+        let options = popup_options(parent, at);
+        assert!(options.grab);
+        assert_eq!(options.parent, parent);
+        assert_eq!(options.anchor_rect.origin, at);
+        // Down and right from the press, like the X11 menu, flipped or slid
+        // where that would leave the monitor.
+        assert_eq!(options.anchor, PopupAnchor::TopLeft);
+        assert_eq!(options.gravity, PopupGravity::BottomRight);
+        assert!(options.constraint_adjustment.contains(
+            PopupConstraintAdjustment::FLIP_X
+                | PopupConstraintAdjustment::FLIP_Y
+                | PopupConstraintAdjustment::SLIDE_X
+                | PopupConstraintAdjustment::SLIDE_Y
+        ));
+    }
+
+    #[test]
+    fn a_press_that_closed_a_menu_opens_none() {
+        let now = Instant::now();
+        assert!(!just_closed(None, now));
+        assert!(just_closed(Some(now), now + Duration::from_millis(200)));
+        assert!(!just_closed(Some(now), now + PRESS_CLOSES_FOR));
+    }
+
+    #[test]
+    fn a_request_that_closes_a_menu_does_not_hold_back_the_next() {
+        let now = Instant::now();
+        // A right-click on the pin closes its menu (`close_open` marks the
+        // press) and opens none...
+        CLOSED_BY_PRESS.with(|closed| closed.set(Some(now)));
+        assert!(!request_opens(true, now));
+        // ...and the next right-click, even right after, opens one.
+        assert!(request_opens(false, now + Duration::from_millis(100)));
+        // A press that closed a menu still holds back the request it made.
+        CLOSED_BY_PRESS.with(|closed| closed.set(Some(now)));
+        assert!(!request_opens(false, now + Duration::from_millis(100)));
+        assert!(request_opens(false, now + Duration::from_millis(200)));
+    }
+
+    #[test]
+    fn a_window_closes_only_its_own_menu() {
+        let open = OpenPopup {
+            menu: WindowHandle::<PopupMenu>::new(gpui::WindowId::from(9)),
+            parent: window(3),
+        };
+        assert!(open.is_on(window(3)));
+        assert!(!open.is_on(window(4)));
     }
 
     #[test]
