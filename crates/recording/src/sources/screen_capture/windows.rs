@@ -409,6 +409,9 @@ enum KeptPacing {
     RemoteSession,
     HdrDisplay,
     MixedDpi,
+    /// A software adapter (no GPU) records still screens as more frames of
+    /// the same picture, and so more keyframes, when it follows the refresh.
+    SoftwareAdapter,
     AdapterNotMeasured,
     DisplayOnOtherAdapter,
     RefreshNotMeasured,
@@ -478,8 +481,8 @@ fn refresh_pacing(facts: &PacingFacts) -> Result<(), KeptPacing> {
         facts.adapter.vendor_id,
         facts.adapter.drives_monitor,
     ) {
-        (Some(true), _, _) => Ok(()),
-        (Some(false), Some(MICROSOFT_VENDOR_ID), _) => Ok(()),
+        (Some(true), _, _) => Err(KeptPacing::SoftwareAdapter),
+        (Some(false), Some(MICROSOFT_VENDOR_ID), _) => Err(KeptPacing::SoftwareAdapter),
         (Some(false), Some(NVIDIA_VENDOR_ID), Some(true)) => Ok(()),
         (Some(false), Some(NVIDIA_VENDOR_ID), Some(false)) => {
             Err(KeptPacing::DisplayOnOtherAdapter)
@@ -2046,12 +2049,9 @@ mod update_interval_tests {
                                         && remote_session == Some(false)
                                         && hdr == Some(false)
                                         && uniform_dpi == Some(true)
-                                        && (software == Some(true)
-                                            || (software == Some(false)
-                                                && vendor_id == Some(0x1414))
-                                            || (software == Some(false)
-                                                && vendor_id == Some(0x10DE)
-                                                && drives_monitor == Some(true)));
+                                        && software == Some(false)
+                                        && vendor_id == Some(0x10DE)
+                                        && drives_monitor == Some(true);
                                     assert_eq!(
                                         refresh_pacing(&facts).is_ok(),
                                         measured,
@@ -2065,7 +2065,7 @@ mod update_interval_tests {
                 }
             }
         }
-        assert_eq!(enabled, 3 * 5 + 3 + 1);
+        assert_eq!(enabled, 1);
     }
 
     #[test]
@@ -2102,6 +2102,14 @@ mod update_interval_tests {
         assert_eq!(
             with(|f| f.uniform_dpi = Some(false)),
             Err(KeptPacing::MixedDpi)
+        );
+        assert_eq!(
+            with(|f| f.adapter.software = Some(true)),
+            Err(KeptPacing::SoftwareAdapter)
+        );
+        assert_eq!(
+            with(|f| f.adapter.vendor_id = Some(0x1414)),
+            Err(KeptPacing::SoftwareAdapter)
         );
         assert_eq!(
             with(|f| f.adapter.vendor_id = Some(0x8086)),
