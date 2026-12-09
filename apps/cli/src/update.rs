@@ -1,8 +1,10 @@
+#[cfg(not(target_os = "linux"))]
 use std::process::Command;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 use std::process::Output;
 
+#[cfg(not(target_os = "linux"))]
 use serde::Serialize;
 
 use crate::OutputFormat;
@@ -30,6 +32,7 @@ $env:CAP_DESKTOP_FORCE_INSTALL = "1"
 irm https://cap.so/install-cli.ps1 | iex
 "#;
 
+#[cfg(not(target_os = "linux"))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdateReport {
@@ -130,7 +133,7 @@ const fn installer_url() -> &'static str {
     ""
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn update_error(output: &Output) -> String {
     let stderr = text(&output.stderr);
     if !stderr.trim().is_empty() {
@@ -145,7 +148,7 @@ fn update_error(output: &Output) -> String {
     format!("Cap update installer exited with {}", output.status)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn print_output(output: &Output) {
     let stdout = text(&output.stdout);
     if !stdout.is_empty() {
@@ -158,7 +161,7 @@ fn print_output(output: &Output) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
