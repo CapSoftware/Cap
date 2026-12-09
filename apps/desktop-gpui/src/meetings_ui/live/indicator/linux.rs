@@ -9,17 +9,17 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Context, Pixels, Task, Window, WindowHandle, WindowKind,
-    px, size,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, Pixels, Task, Window, WindowHandle,
+    WindowId, WindowKind, px, size,
 };
 
 use super::Indicator;
 use super::model::{self, Rect};
 use super::native;
 
-/// How often the indicator looks at which window is active. gpui has no
-/// app-wide activation event; this reads a field.
-const WATCH: Duration = Duration::from_millis(150);
+/// When focus moves between two of Cap's windows, one loses it a moment
+/// before the other gains it: look once it has landed.
+const FOCUS_SETTLES: Duration = Duration::from_millis(60);
 /// One step of a glide.
 const FRAME: Duration = Duration::from_millis(16);
 /// The settle after a drop, as on macOS.
@@ -46,13 +46,19 @@ pub(super) struct State {
     frame: Rect,
     scale: f64,
     glide: Option<Task<()>>,
-    watch: Option<Task<()>>,
+    /// One listener per other Cap window; they end with the indicator.
+    watchers: Vec<(WindowId, Entity<Watcher>)>,
+    check: Option<Task<()>>,
+    tour: bool,
     /// Hidden while one of Cap's own windows is active, as on macOS.
     hidden: bool,
     /// The fade under way: when it started, from and to which opacity.
     fade: Option<(Instant, f32, f32, Duration)>,
     unmap: Option<Task<()>>,
 }
+
+/// Owns one window's focus listener for the indicator.
+pub(super) struct Watcher;
 
 /// The overlay's window: a layer-shell surface at `frame` on `display`,
 /// measured from the display's own edge, not from below its bars.
@@ -214,7 +220,8 @@ pub(super) fn opened(
         None => Place::X11,
     };
     let own: AnyWindowHandle = handle.into();
-    let hide = hides_for(cx.active_window(), own, tour_keeps_it_up());
+    let tour = tour_keeps_it_up();
+    let hide = hides_for(cx.active_window(), own, tour);
     handle
         .update(cx, |indicator, window, cx| {
             let state = &mut indicator.linux;
@@ -222,33 +229,82 @@ pub(super) fn opened(
             state.handle = Some(handle);
             state.frame = frame;
             state.scale = f64::from(window.scale_factor());
+            state.tour = tour;
             if hide {
                 indicator.set_hidden(true, Duration::ZERO, window, cx);
             }
         })
         .ok();
     tracing::info!(?place, hidden = hide, "meeting indicator placed");
-    let watch = cx.spawn(async move |cx| {
-        loop {
-            cx.background_executor().timer(WATCH).await;
-            let alive = cx.update(|cx| {
-                let hide = hides_for(cx.active_window(), own, tour_keeps_it_up());
-                let fade = native::motion(cx, native::FADE_OUT);
-                handle
-                    .update(cx, |indicator, window, cx| {
-                        if indicator.linux.hidden != hide {
-                            indicator.set_hidden(hide, fade, window, cx);
-                        }
-                    })
-                    .is_ok()
-            });
-            if !alive {
-                return;
-            }
+    watch_windows(handle, cx);
+}
+
+/// gpui tells each window when it gains or loses focus and has no app-wide
+/// event, so the indicator listens on every other Cap window it does not
+/// listen on yet, and forgets the ones that closed.
+fn watch_windows(handle: WindowHandle<Indicator>, cx: &mut App) {
+    let own: AnyWindowHandle = handle.into();
+    let windows: Vec<AnyWindowHandle> = cx
+        .windows()
+        .into_iter()
+        .filter(|window| *window != own)
+        .collect();
+    let Ok(known) = handle.update(cx, |indicator, _, _| {
+        indicator
+            .linux
+            .watchers
+            .iter()
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>()
+    }) else {
+        return;
+    };
+    let mut added = Vec::new();
+    for window in windows
+        .iter()
+        .filter(|window| !known.contains(&window.window_id()))
+    {
+        let watcher = window.update(cx, |_, window, cx| {
+            cx.new(|cx: &mut Context<Watcher>| {
+                cx.observe_window_activation(window, move |_, _, cx| focus_moved(handle, cx))
+                    .detach();
+                Watcher
+            })
+        });
+        if let Ok(watcher) = watcher {
+            added.push((window.window_id(), watcher));
         }
+    }
+    let ids: Vec<WindowId> = windows.iter().map(|window| window.window_id()).collect();
+    handle
+        .update(cx, |indicator, _, _| {
+            let watchers = &mut indicator.linux.watchers;
+            watchers.retain(|(id, _)| ids.contains(id));
+            watchers.extend(added);
+        })
+        .ok();
+    focus_moved(handle, cx);
+}
+
+/// A Cap window gained or lost focus: once focus has landed, hide or show.
+fn focus_moved(handle: WindowHandle<Indicator>, cx: &mut App) {
+    let check = cx.spawn(async move |cx| {
+        cx.background_executor().timer(FOCUS_SETTLES).await;
+        cx.update(|cx| {
+            let fade = native::motion(cx, native::FADE_OUT);
+            let active = cx.active_window();
+            handle
+                .update(cx, |indicator, window, cx| {
+                    let hide = hides_for(active, handle.into(), indicator.linux.tour);
+                    if indicator.linux.hidden != hide {
+                        indicator.set_hidden(hide, fade, window, cx);
+                    }
+                })
+                .ok();
+        });
     });
     handle
-        .update(cx, |indicator, _, _| indicator.linux.watch = Some(watch))
+        .update(cx, |indicator, _, _| indicator.linux.check = Some(check))
         .ok();
 }
 
@@ -543,8 +599,25 @@ impl Indicator {
         cx.notify();
     }
 
-    /// The opacity to draw at; asks for the next frame while it fades.
-    pub(super) fn linux_opacity(&mut self, window: &mut Window) -> f32 {
+    /// Before a frame: listen on Cap windows opened since the last one, and
+    /// the opacity to draw at (asking for the next frame while it fades).
+    pub(super) fn linux_opacity(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
+        if let Some(handle) = self.linux.handle {
+            let own: AnyWindowHandle = handle.into();
+            let others = cx.windows().into_iter().filter(|other| *other != own);
+            let unseen = others
+                .filter(|other| {
+                    !self
+                        .linux
+                        .watchers
+                        .iter()
+                        .any(|(id, _)| *id == other.window_id())
+                })
+                .count();
+            if unseen > 0 {
+                cx.defer(move |cx| watch_windows(handle, cx));
+            }
+        }
         let (opacity, fading) = fade_at(self.linux.fade, Instant::now());
         if fading {
             window.request_animation_frame();
