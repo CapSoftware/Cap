@@ -5312,9 +5312,11 @@ impl Meetings {
         };
         if !finishing.repair && self.recording.as_ref().is_none_or(|r| r.doc_id != doc_id) {
             let terms = cap_meetings::dictionary::spellings(self.settings.transcription.entries());
-            let edits = finishing
-                .transcript
-                .mixed_echo_edits(&terms, &echo_prefixes);
+            let edits = finishing.transcript.mixed_echo_edits(
+                &terms,
+                &echo_prefixes,
+                &finishing.echo.heard_spans(),
+            );
             if !edits.is_empty() {
                 self.edit_voices(&doc_id, edits, cx);
             }

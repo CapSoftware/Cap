@@ -28,6 +28,10 @@ fn variant(a: &Word, b: &Word) -> bool {
         && [a, b]
             .iter()
             .all(|s| s.bytes().all(|c| c.is_ascii_lowercase()))
+        && matches!(
+            (a.as_bytes().last(), b.as_bytes().last()),
+            (Some(b'd'), Some(b't')) | (Some(b't'), Some(b'd'))
+        )
         && a[..a.len() - 1] == b[..b.len() - 1]
 }
 
@@ -95,12 +99,13 @@ struct CopySpan {
     repair: Option<(usize, Vec<Word>)>,
 }
 
-struct Evidence {
+struct Evidence<'a> {
+    heard: &'a [(u64, u64)],
     protected: HashSet<String>,
     names: HashMap<String, Vec<u64>>,
 }
 
-impl Evidence {
+impl Evidence<'_> {
     fn protected(&self, word: &Word) -> bool {
         let key = term(word).to_ascii_lowercase();
         self.protected.contains(&key)
@@ -236,6 +241,15 @@ impl Evidence {
             {
                 continue;
             }
+            let exact = run.len() == end - start + 1 && run.len() == right - left + 1;
+            if !exact
+                && !self.heard.iter().any(|&(a, b)| {
+                    a <= mic[start].start_ms.min(call[left].start_ms)
+                        && mic[end].end_ms.max(call[right].end_ms) <= b
+                })
+            {
+                continue;
+            }
             let mut repair = None;
             let mut valid = true;
             for pair in run.windows(2) {
@@ -304,8 +318,10 @@ impl Transcript {
         &self,
         vocabulary: &[String],
         prefixes: &HashMap<String, Vec<Word>>,
+        heard: &[(u64, u64)],
     ) -> Vec<LogLine> {
         let mut evidence = Evidence {
+            heard,
             protected: vocabulary
                 .iter()
                 .flat_map(|s| s.split_whitespace())
