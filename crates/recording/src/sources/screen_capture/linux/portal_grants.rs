@@ -120,6 +120,27 @@ pub(super) fn store(path: &Path, key: &str, token: Option<&str>) -> std::io::Res
     result
 }
 
+fn outputs(
+    displays: &[Display],
+    display: Option<&DisplayId>,
+) -> (Vec<(Option<String>, LogicalBounds)>, Option<String>) {
+    let outputs = displays
+        .iter()
+        .filter_map(|display| {
+            let handle = display.raw_handle();
+            Some((
+                handle.wayland_uuid().map(|uuid| uuid.to_string()),
+                handle.logical_bounds()?,
+            ))
+        })
+        .collect::<Vec<_>>();
+    let selected = display
+        .and_then(|id| displays.iter().find(|display| display.id() == *id))
+        .and_then(|display| display.raw_handle().wayland_uuid())
+        .map(|uuid| uuid.to_string());
+    (outputs, selected)
+}
+
 pub(super) async fn open(
     proxy: &Screencast<'static>,
     source: &LinuxCaptureSource,
@@ -135,20 +156,7 @@ pub(super) async fn open(
     } else {
         Vec::new()
     };
-    let outputs = displays
-        .iter()
-        .filter_map(|display| {
-            let handle = display.raw_handle();
-            Some((
-                handle.wayland_uuid().map(|uuid| uuid.to_string()),
-                handle.logical_bounds()?,
-            ))
-        })
-        .collect::<Vec<_>>();
-    let selected = display
-        .and_then(|id| displays.iter().find(|display| display.id() == *id))
-        .and_then(|display| display.raw_handle().wayland_uuid())
-        .map(|uuid| uuid.to_string());
+    let (outputs, selected) = outputs(&displays, display);
     open_wayland_portal_with(
         proxy,
         source,
@@ -158,6 +166,89 @@ pub(super) async fn open(
         grants.as_deref(),
     )
     .await
+}
+
+/// GNOME takes the share dialog down only after its session closes; a
+/// screenshot taken at once still shows the dialog's dock icon.
+pub(super) const DIALOG_GONE: std::time::Duration = std::time::Duration::from_millis(500);
+
+pub(super) enum Restored {
+    Capture(WaylandPortalCapture),
+    NoGrant,
+    Dropped,
+}
+
+/// A desktop that no longer honours a token shows its share dialog instead of
+/// restoring. Giving the request up after `wait` closes its session, which
+/// closes the dialog, and the approval is dropped.
+pub(super) async fn restore_only(
+    proxy: &Screencast<'static>,
+    display: &DisplayId,
+    cursor_mode: CursorMode,
+    wait: std::time::Duration,
+) -> anyhow::Result<Restored> {
+    let Some(grants) = default_path() else {
+        return Ok(Restored::NoGrant);
+    };
+    let displays = Display::list();
+    let (outputs, selected) = outputs(&displays, Some(display));
+    let Some(selected) = selected else {
+        return Ok(Restored::NoGrant);
+    };
+    restore_only_with(proxy, cursor_mode, &selected, &outputs, &grants, wait).await
+}
+
+pub(super) async fn restore_only_with(
+    proxy: &Screencast<'static>,
+    cursor_mode: CursorMode,
+    selected: &str,
+    outputs: &[(Option<String>, LogicalBounds)],
+    grants: &Path,
+    wait: std::time::Duration,
+) -> anyhow::Result<Restored> {
+    // Each start hands back a new token: two restores at once would each
+    // replace or drop the token the other one is using.
+    static RESTORES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one_at_a_time = RESTORES.lock().await;
+    let key = display_key(selected, cursor_mode);
+    let Some(token) = load(grants, &key) else {
+        return Ok(Restored::NoGrant);
+    };
+    let request = request_wayland_portal(
+        proxy,
+        &LinuxCaptureSource::Display,
+        cursor_mode,
+        Some(&token),
+        PersistMode::ExplicitlyRevoked,
+    )
+    .boxed();
+    match tokio::time::timeout(wait, request).await {
+        Ok(Ok((capture, next))) => {
+            let shown = wayland_stream_output(
+                capture.stream.mapping_id(),
+                capture.stream.position(),
+                capture.stream.size(),
+                outputs,
+            );
+            if shown == Some(selected) {
+                keep_wayland_grant(grants, &key, next.as_deref());
+                return Ok(Restored::Capture(capture));
+            }
+            tracing::info!("the restored screen share is not the selected display; dropping it");
+        }
+        Ok(Err(error)) => {
+            tracing::info!(
+                error = format!("{error:#}"),
+                "the kept screen share approval was refused; dropping it"
+            );
+        }
+        Err(_) => {
+            tracing::info!("the desktop asked again instead of restoring; closed it");
+            tokio::time::sleep(DIALOG_GONE).await;
+        }
+    }
+    keep_wayland_grant(grants, &key, None);
+    Ok(Restored::Dropped)
 }
 
 /// Cap names a Wayland output by uuid v5 of its `wl_output` name
@@ -187,6 +278,33 @@ pub(super) fn wayland_stream_output<'a>(
     wayland_area_matches_display(false, stream_position, stream_size, *bounds, true)
         .then_some(output.as_deref())
         .flatten()
+}
+
+pub(super) fn kept(capture: &WaylandPortalCapture, cursor_mode: CursorMode) -> bool {
+    let Some(grants) = default_path() else {
+        return false;
+    };
+    let (outputs, _) = outputs(&Display::list(), None);
+    kept_with(capture, cursor_mode, &outputs, &grants)
+}
+
+pub(super) fn kept_with(
+    capture: &WaylandPortalCapture,
+    cursor_mode: CursorMode,
+    outputs: &[(Option<String>, LogicalBounds)],
+    grants: &Path,
+) -> bool {
+    wayland_stream_output(
+        capture.stream.mapping_id(),
+        capture.stream.position(),
+        capture.stream.size(),
+        outputs,
+    )
+    .is_some_and(|output| load(grants, &display_key(output, cursor_mode)).is_some())
+}
+
+pub(super) fn cancelled(error: &anyhow::Error) -> bool {
+    wayland_portal_cancelled(error)
 }
 
 fn wayland_portal_cancelled(error: &anyhow::Error) -> bool {

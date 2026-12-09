@@ -263,6 +263,12 @@ fn capture_without_overlays(
         .flatten()
         .filter(|shot| crate::capture_overlay::cursor::on_target(shot, &target))
         .zip(crate::capture_overlay::cursor::target_frame(&target));
+    // Wayland hands no app its pointer: the desktop draws it into the capture.
+    #[cfg(target_os = "linux")]
+    let wayland_cursor = cap_recording::screenshot::uses_wayland_portal()
+        && options.draws_cursor(&target, &settings);
+    #[cfg(not(target_os = "linux"))]
+    let wayland_cursor = false;
     let frozen = options.frozen.clone();
     let finish = options.clone();
     let notch = window_shot
@@ -288,7 +294,8 @@ fn capture_without_overlays(
             // the compositor needs a beat to actually drop them from screen.
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
-        let png = capture_and_write(target, frozen, cursor, window_shot, notch).await?;
+        let png =
+            capture_and_write(target, frozen, cursor, wayland_cursor, window_shot, notch).await?;
         if shutter_on_capture {
             crate::screenshot_output::shutter::play_shutter(desktop_sounds);
         }
@@ -464,6 +471,7 @@ async fn capture_and_write(
     target: ScreenCaptureTarget,
     frozen: Option<FrozenCrop>,
     cursor: Option<(crate::capture_overlay::cursor::CursorShot, ((f64, f64), f64))>,
+    wayland_cursor: bool,
     window_shot: Option<WindowShotPlan>,
     notch: Option<crate::notch_crop::Band>,
 ) -> anyhow::Result<PathBuf> {
@@ -511,12 +519,22 @@ async fn capture_and_write(
                 .context("cutting the screenshot from the frozen screen")?,
             None,
         ),
-        (None, None) => (
-            capture_screen(target.clone())
+        #[cfg(target_os = "linux")]
+        (None, None) if wayland_cursor => (
+            crate::wayland_cursor_grant::capture(target.clone())
                 .await
                 .context("capturing the screenshot")?,
             None,
         ),
+        (None, None) => {
+            let _ = wayland_cursor;
+            (
+                capture_screen(target.clone())
+                    .await
+                    .context("capturing the screenshot")?,
+                None,
+            )
+        }
     };
     // Read before the pointer is drawn in, so a pointer over the strip
     // does not keep it.

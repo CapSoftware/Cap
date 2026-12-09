@@ -1164,7 +1164,7 @@ fn try_fast_capture(target: &ScreenCaptureTarget) -> Option<DynamicImage> {
 #[cfg(target_os = "linux")]
 pub async fn capture_screenshot(target: ScreenCaptureTarget) -> anyhow::Result<DynamicImage> {
     if uses_wayland_portal() {
-        let image = capture_screenshot_wayland(&target).await?;
+        let image = capture_screenshot_wayland(&target, false).await?;
         return Ok(finalize_screenshot(image, &target));
     }
 
@@ -1175,6 +1175,107 @@ pub async fn capture_screenshot(target: ScreenCaptureTarget) -> anyhow::Result<D
 #[cfg(target_os = "linux")]
 pub fn uses_wayland_portal() -> bool {
     prefers_wayland_portal()
+}
+
+/// GNOME draws the pointer only into a screen share, and an open share puts
+/// GNOME's screen sharing indicator into the screenshot's top bar, so Show
+/// cursor stays off there.
+#[cfg(target_os = "linux")]
+pub fn wayland_cursor_screenshots_supported() -> bool {
+    wayland_cursor_screenshots_supported_for(
+        &std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_cursor_screenshots_supported_for(desktop: &str) -> bool {
+    desktop
+        .split(':')
+        .any(|name| name.eq_ignore_ascii_case("KDE"))
+}
+
+#[cfg(target_os = "linux")]
+pub fn wayland_cursor_needs_grant() -> bool {
+    uses_wayland_portal() && !is_kde_session() && is_gnome_session()
+}
+
+#[cfg(target_os = "linux")]
+fn is_gnome_session() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| {
+        desktop
+            .split(':')
+            .any(|name| name.eq_ignore_ascii_case("GNOME"))
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaylandCursor {
+    Drawn,
+    NoGrant,
+    GrantDropped,
+}
+
+/// GNOME draws the pointer only into a screen share, and asks before sharing:
+/// a screenshot uses only an approval kept from the Show cursor ask, and
+/// without one is taken as always, without the pointer.
+#[cfg(target_os = "linux")]
+pub async fn capture_screenshot_with_cursor(
+    target: ScreenCaptureTarget,
+) -> anyhow::Result<(DynamicImage, WaylandCursor)> {
+    if !uses_wayland_portal() || matches!(target, ScreenCaptureTarget::Window { .. }) {
+        return Ok((capture_screenshot(target).await?, WaylandCursor::NoGrant));
+    }
+    if is_kde_session() {
+        let image = capture_screenshot_wayland(&target, true).await?;
+        return Ok((finalize_screenshot(image, &target), WaylandCursor::Drawn));
+    }
+    let display_id = wayland_screenshot_display_id(&target)?.clone();
+    let outcome = match crate::sources::screen_capture::capture_wayland_display_frame_with_cursor(
+        &display_id,
+    )
+    .await
+    {
+        Ok(crate::sources::screen_capture::WaylandCursorFrame::Frame(frame)) => {
+            match crop_cursor_frame(&target, &display_id, frame) {
+                Ok(image) => {
+                    return Ok((finalize_screenshot(image, &target), WaylandCursor::Drawn));
+                }
+                Err(error) => {
+                    tracing::warn!("Wayland pointer frame unusable: {error:#}");
+                    WaylandCursor::NoGrant
+                }
+            }
+        }
+        Ok(crate::sources::screen_capture::WaylandCursorFrame::NoGrant) => WaylandCursor::NoGrant,
+        Ok(crate::sources::screen_capture::WaylandCursorFrame::GrantDropped) => {
+            WaylandCursor::GrantDropped
+        }
+        Err(error) => {
+            tracing::warn!("Wayland pointer frame failed: {error:#}");
+            WaylandCursor::NoGrant
+        }
+    };
+    Ok((capture_screenshot(target).await?, outcome))
+}
+
+#[cfg(target_os = "linux")]
+fn crop_cursor_frame(
+    target: &ScreenCaptureTarget,
+    display_id: &scap_targets::DisplayId,
+    frame: RgbImage,
+) -> anyhow::Result<RgbImage> {
+    let display = scap_targets::Display::from_id(display_id)
+        .ok_or_else(|| anyhow!("Selected Wayland display is no longer available"))?;
+    let logical_size = display
+        .logical_size()
+        .ok_or_else(|| anyhow!("Selected Wayland display logical size unavailable"))?;
+    match checked_wayland_screenshot_crop(target, frame.width(), frame.height(), logical_size)? {
+        Some((x, y, width, height)) => {
+            Ok(image::imageops::crop_imm(&frame, x, y, width, height).to_image())
+        }
+        None => Ok(frame),
+    }
 }
 
 /// Asks the screenshot portal for one screenshot and throws it away. Before
@@ -1203,7 +1304,10 @@ pub async fn request_wayland_screenshot_permission() -> anyhow::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-async fn capture_screenshot_wayland(target: &ScreenCaptureTarget) -> anyhow::Result<RgbImage> {
+async fn capture_screenshot_wayland(
+    target: &ScreenCaptureTarget,
+    cursor: bool,
+) -> anyhow::Result<RgbImage> {
     // The screenshot portal cannot isolate a window; the ScreenCast portal
     // lets the user pick one in the desktop's own window picker.
     if let ScreenCaptureTarget::Window { id } = target {
@@ -1214,7 +1318,7 @@ async fn capture_screenshot_wayland(target: &ScreenCaptureTarget) -> anyhow::Res
 
     let displays = scap_targets::Display::list();
     if displays.len() > 1 {
-        return capture_wayland_layout_display(target, display_id, &displays).await;
+        return capture_wayland_layout_display(target, display_id, &displays, cursor).await;
     }
     let [display] = displays.as_slice() else {
         return Err(anyhow!(
@@ -1238,7 +1342,7 @@ async fn capture_screenshot_wayland(target: &ScreenCaptureTarget) -> anyhow::Res
         .ok_or_else(|| anyhow!("Selected Wayland display logical size unavailable"))?;
     let crop = checked_wayland_screenshot_crop(target, width, height, logical_size)?;
 
-    let image = take_wayland_desktop_screenshot().await?;
+    let image = take_wayland_desktop_screenshot(cursor).await?;
 
     if !wayland_screenshot_matches_display(image.width(), image.height(), width, height) {
         return Err(anyhow!(
@@ -1263,6 +1367,7 @@ async fn capture_wayland_layout_display(
     target: &ScreenCaptureTarget,
     display_id: &scap_targets::DisplayId,
     displays: &[scap_targets::Display],
+    cursor: bool,
 ) -> anyhow::Result<RgbImage> {
     let selected = displays
         .iter()
@@ -1289,7 +1394,7 @@ async fn capture_wayland_layout_display(
         _ => None,
     };
 
-    let image = take_wayland_desktop_screenshot().await?;
+    let image = take_wayland_desktop_screenshot(cursor).await?;
     let crop = wayland_layout_crop(&outputs, selected, image.width(), image.height(), area)?;
     tracing::info!(
         displays = outputs.len(),
@@ -1308,7 +1413,7 @@ async fn capture_wayland_layout_display(
 #[cfg(target_os = "linux")]
 pub async fn capture_wayland_displays() -> anyhow::Result<Vec<(scap_targets::DisplayId, RgbImage)>>
 {
-    cut_wayland_displays(take_wayland_desktop_screenshot()).await
+    cut_wayland_displays(take_wayland_desktop_screenshot(false)).await
 }
 
 /// KWin only, never the portal: a display thumbnail must not cost a portal
@@ -1318,7 +1423,7 @@ pub async fn capture_wayland_displays() -> anyhow::Result<Vec<(scap_targets::Dis
 pub async fn capture_kwin_displays() -> anyhow::Result<Vec<(scap_targets::DisplayId, RgbImage)>> {
     anyhow::ensure!(kwin_screenshots_wanted(), "KWin screenshots are not in use");
     cut_wayland_displays(async {
-        let shot = tokio::time::timeout(KWIN_SCREENSHOT_TIMEOUT, kwin_workspace_screenshot())
+        let shot = tokio::time::timeout(KWIN_SCREENSHOT_TIMEOUT, kwin_workspace_screenshot(false))
             .await
             .map_err(|_| anyhow!("KWin did not answer a screenshot"))
             .and_then(|shot| shot);
@@ -1600,7 +1705,7 @@ fn wayland_layout_crop(
 /// and when KWin refuses (an AppImage, an older KWin), through the portal.
 /// `CAP_KWIN_SCREENSHOTS=off` keeps Cap on the portal.
 #[cfg(target_os = "linux")]
-async fn take_wayland_desktop_screenshot() -> anyhow::Result<RgbImage> {
+async fn take_wayland_desktop_screenshot(cursor: bool) -> anyhow::Result<RgbImage> {
     use std::sync::atomic::{AtomicU8, Ordering};
     static LAST_PATH: AtomicU8 = AtomicU8::new(0);
     let log_path = |path: u8, name: &str| {
@@ -1610,7 +1715,8 @@ async fn take_wayland_desktop_screenshot() -> anyhow::Result<RgbImage> {
     };
 
     if kwin_screenshots_wanted() {
-        match tokio::time::timeout(KWIN_SCREENSHOT_TIMEOUT, kwin_workspace_screenshot()).await {
+        match tokio::time::timeout(KWIN_SCREENSHOT_TIMEOUT, kwin_workspace_screenshot(cursor)).await
+        {
             Ok(Ok(image)) => {
                 log_path(1, "KWin");
                 return Ok(image);
@@ -1657,7 +1763,7 @@ fn is_kde_session() -> bool {
 /// KWin's `org.kde.KWin.ScreenShot2.CaptureWorkspace`: the whole workspace at
 /// its highest output scale, written raw into a pipe.
 #[cfg(target_os = "linux")]
-async fn kwin_workspace_screenshot() -> anyhow::Result<RgbImage> {
+async fn kwin_workspace_screenshot(cursor: bool) -> anyhow::Result<RgbImage> {
     use std::collections::HashMap;
     use std::io::Read as _;
     use std::os::fd::AsFd as _;
@@ -1669,7 +1775,7 @@ async fn kwin_workspace_screenshot() -> anyhow::Result<RgbImage> {
         .context("connecting to the session bus")?;
     let (mut reader, writer) = std::io::pipe().context("making a pipe for KWin")?;
     let options: HashMap<&str, Value<'_>> = HashMap::from([
-        ("include-cursor", Value::from(false)),
+        ("include-cursor", Value::from(cursor)),
         ("native-resolution", Value::from(true)),
         // KWin leaves the caller's windows out by default. Cap takes its own
         // windows down before a capture, and pins stay in, as on the portal.
@@ -2872,6 +2978,26 @@ mod x11_screenshot_tests {
 mod wayland_screenshot_tests {
     use super::*;
     use scap_targets::bounds::{LogicalBounds, LogicalPosition, LogicalSize};
+
+    #[test]
+    fn show_cursor_is_offered_on_plasma_only() {
+        for (desktop, offered) in [
+            ("KDE", true),
+            ("kde", true),
+            ("GNOME", false),
+            ("ubuntu:GNOME", false),
+            ("Hyprland", false),
+            ("niri", false),
+            ("sway", false),
+            ("", false),
+        ] {
+            assert_eq!(
+                wayland_cursor_screenshots_supported_for(desktop),
+                offered,
+                "{desktop}"
+            );
+        }
+    }
 
     fn area_target(x: f64, y: f64, width: f64, height: f64) -> ScreenCaptureTarget {
         ScreenCaptureTarget::Area {
