@@ -194,34 +194,60 @@ fn edit_state(bundle: &Path) -> Here {
 }
 
 fn saved_canvas(bundle: &Path) -> Option<CanvasEdit> {
-    let edit = match std::fs::read(CanvasEdit::path(bundle)) {
-        Ok(bytes) => serde_json::from_slice(&bytes).ok()?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => CanvasEdit::default(),
-        Err(_) => return None,
-    };
-    if edit.is_identity() && matches!(edit_state(bundle), Here::Replaced { canvas: true, .. }) {
-        return None;
+    match std::fs::read(CanvasEdit::path(bundle)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(CanvasEdit::default()),
+        Err(_) => None,
     }
-    Some(edit)
+}
+
+pub(super) fn canvas_baseline(edit: &CanvasEdit) -> bool {
+    if edit.base.as_deref() == Some(super::window_shot::BARE_WINDOW) {
+        let mut geometry = edit.clone();
+        geometry.base = None;
+        geometry.is_identity()
+    } else {
+        edit.is_identity()
+    }
+}
+
+pub(super) fn needs_editor_save(bundle: &Path) -> bool {
+    matches!(edit_state(bundle), Here::Replaced { canvas: true, .. })
 }
 
 pub(super) fn needs_canvas_output(bundle: &Path) -> bool {
-    saved_canvas(bundle).is_none_or(|mut edit| {
-        if edit.base.as_deref() == Some(super::window_shot::BARE_WINDOW) {
-            edit.base = None;
-            return !edit.is_identity();
-        }
-        edit.crop.is_some() || edit.base.is_some() || !edit.layers.is_empty()
+    saved_canvas(bundle).is_none_or(|edit| {
+        edit.crop.is_some()
+            || !edit.layers.is_empty()
+            || (edit.base.is_some() && !canvas_baseline(&edit))
     })
 }
 
 pub(super) fn canvas_source_matches(bundle: &Path, loaded: Option<&CanvasEdit>) -> bool {
+    !needs_editor_save(bundle) && editor_source_matches(bundle, loaded, false)
+}
+
+pub(super) fn editor_source_matches(
+    bundle: &Path,
+    loaded: Option<&CanvasEdit>,
+    reverting: bool,
+) -> bool {
     saved_canvas(bundle).is_some_and(|saved| {
-        saved.is_identity()
-            || loaded.is_some_and(|edit| {
+        if canvas_baseline(&saved) && !reverting && needs_editor_save(bundle) {
+            return false;
+        }
+        loaded.map_or_else(
+            || saved.is_identity(),
+            |edit| {
                 edit.crop == saved.crop && edit.base == saved.base && edit.layers == saved.layers
-            })
+            },
+        )
     })
+}
+
+#[cfg(test)]
+pub fn supersede(bundle: &Path, project_saved: bool) -> bool {
+    supersede_attempt(bundle, project_saved, false)
 }
 
 /// A write of the editor's newer edit failed: the older `edited.png` stays on
@@ -231,15 +257,22 @@ pub(super) fn canvas_source_matches(bundle: &Path, loaded: Option<&CanvasEdit>) 
 /// The mark goes in the capture's folder, else in Cap's data folder, so it
 /// outlives this run; `false` when neither could take it. The next edit the
 /// editor writes clears it.
-pub fn supersede(bundle: &Path, project_saved: bool) -> bool {
+pub(super) fn supersede_attempt(
+    bundle: &Path,
+    project_saved: bool,
+    attempted_canvas: bool,
+) -> bool {
     let missing = super::output::edited_image(bundle).is_none();
-    let canvas = saved_canvas(bundle).is_none_or(|edit| !edit.is_identity());
-    if missing && !canvas {
+    let saved = saved_canvas(bundle);
+    let canvas = attempted_canvas
+        || needs_editor_save(bundle)
+        || saved.as_ref().is_none_or(|edit| !canvas_baseline(edit));
+    if missing && !canvas && saved.as_ref().is_some_and(CanvasEdit::is_identity) {
         return true;
     }
-    // A crop or flattened base lives outside the project. The canvas loader
-    // can fall back to the original, so only an editor write clears this case.
-    let redraw = project_saved && !missing;
+    // A project does not identify the canvas or the files it referenced
+    // when the write failed. Only an editor save can confirm those pixels.
+    let redraw = project_saved && !missing && !canvas;
     let key = editor_key(bundle);
     *generations()
         .lock()
@@ -247,11 +280,12 @@ pub fn supersede(bundle: &Path, project_saved: bool) -> bool {
         .entry(key)
         .or_default() += 1;
     set_here(bundle, Here::Replaced { redraw, canvas });
-    let content: &[u8] = match (redraw, canvas) {
-        (true, false) => b"",
-        (true, true) => CANVAS,
-        (false, false) => UNSAVED,
-        (false, true) => UNSAVED_CANVAS,
+    let content: &[u8] = if canvas {
+        UNSAVED_CANVAS
+    } else if redraw {
+        b""
+    } else {
+        UNSAVED
     };
     let written = std::fs::write(bundle.join(SUPERSEDED), content).or_else(|error| {
         tracing::warn!(bundle = %bundle.display(), %error, "the capture's folder did not take the replaced-edit mark");
@@ -297,9 +331,7 @@ pub(crate) fn can_redraw(bundle: &Path) -> bool {
     }
     match edit_state(bundle) {
         Here::Replaced { redraw, canvas } => {
-            redraw
-                && (!canvas || saved_canvas(bundle).is_some())
-                && ProjectConfiguration::load(bundle).is_ok()
+            redraw && !canvas && ProjectConfiguration::load(bundle).is_ok()
         }
         Here::Cleared => hides_anything(bundle, false) == Some(true),
     }
@@ -1344,8 +1376,10 @@ mod tests {
         }
         let restored = image::RgbaImage::from_pixel(8, 4, image::Rgba([0, 100, 0, 255]));
         restored.save(&flattened).unwrap();
-        assert!(refresh(bundle.to_owned()).await.unwrap());
-        assert_eq!(image::open(&path).unwrap().to_rgba8(), restored);
+        assert!(refresh(bundle.to_owned()).await.is_err());
+        assert_eq!(image::open(&path).unwrap().to_rgba8(), previous);
+        write_edit(&restored, bundle).unwrap();
+        assert_eq!(display_image(bundle), Some(path.clone()));
         CanvasEdit {
             crop: Some(IRect::new(1, 0, 6, 4)),
             ..Default::default()
@@ -1353,8 +1387,36 @@ mod tests {
         .save(bundle)
         .unwrap();
         assert!(supersede(bundle, true));
-        assert!(refresh(bundle.to_owned()).await.unwrap());
-        assert_eq!(image::image_dimensions(&path).unwrap(), (6, 4));
+        assert!(refresh(bundle.to_owned()).await.is_err());
+        assert!(display_image(bundle).is_none());
+    }
+
+    #[tokio::test]
+    async fn canvas_output_waits_for_the_editor_after_a_replacement() {
+        use super::super::model::IRect;
+        use super::super::output::{display_image, write_edit};
+
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path();
+        crate::screenshot_output::capture_config()
+            .write(bundle)
+            .unwrap();
+        let original = image::RgbaImage::from_pixel(16, 8, image::Rgba([100, 0, 0, 255]));
+        original.save(bundle.join("original.png")).unwrap();
+        let previous = image::RgbaImage::new(8, 8);
+        let path = write_edit(&previous, bundle).unwrap();
+        let mut edit = CanvasEdit {
+            crop: Some(IRect::new(8, 0, 8, 8)),
+            ..Default::default()
+        };
+        edit.save(bundle).unwrap();
+        assert!(supersede(bundle, true));
+        forget_here(bundle);
+        edit.crop = Some(IRect::new(0, 0, 8, 8));
+        edit.save(bundle).unwrap();
+        assert!(refresh(bundle.to_owned()).await.is_err());
+        assert!(display_image(bundle).is_none());
+        assert_eq!(image::open(&path).unwrap().to_rgba8(), previous);
     }
 
     #[tokio::test]
@@ -1388,8 +1450,10 @@ mod tests {
         assert_eq!(image::open(&path).unwrap().to_rgba8(), previous);
         let restored = image::RgbaImage::from_pixel(8, 4, image::Rgba([0, 100, 0, 255]));
         restored.save(&layer).unwrap();
-        assert!(refresh(bundle.to_owned()).await.unwrap());
-        assert_eq!(image::open(&path).unwrap().to_rgba8(), restored);
+        assert!(refresh(bundle.to_owned()).await.is_err());
+        assert_eq!(image::open(&path).unwrap().to_rgba8(), previous);
+        write_edit(&restored, bundle).unwrap();
+        assert_eq!(display_image(bundle), Some(path.clone()));
         edit.crop = None;
         edit.save(bundle).unwrap();
         std::fs::write(layer, b"invalid").unwrap();
