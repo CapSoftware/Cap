@@ -4973,6 +4973,8 @@ hint_title = "定时"
 hint_body = "选择后，Cap 会等待几秒再截取。"
 keys = "空格键立即截取 · Esc 取消"
 display_disconnected = "显示器已断开。截图已取消。"
+cancel_key_description = "取消定时截图"
+now_key_description = "立即截图"
 
 [capture_overlay.settings]
 capture_title = "选择时"

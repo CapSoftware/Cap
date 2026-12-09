@@ -4973,6 +4973,8 @@ hint_title = "Minuteur"
 hint_body = "Sélectionnez, et Cap attend quelques secondes avant de capturer."
 keys = "Espace capture maintenant · Échap annule"
 display_disconnected = "Écran déconnecté. Capture d'écran annulée."
+cancel_key_description = "Annuler le minuteur de la capture"
+now_key_description = "Capturer l'écran maintenant"
 
 [capture_overlay.settings]
 capture_title = "Pendant la sélection"

@@ -4973,6 +4973,8 @@ hint_title = "タイマー"
 hint_body = "選択すると、Capは数秒待ってからキャプチャします。"
 keys = "スペースで今すぐキャプチャ · Escでキャンセル"
 display_disconnected = "ディスプレイが切断されました。スクリーンショットをキャンセルしました。"
+cancel_key_description = "スクリーンショットのタイマーをキャンセル"
+now_key_description = "今すぐスクリーンショットをキャプチャ"
 
 [capture_overlay.settings]
 capture_title = "選択中"

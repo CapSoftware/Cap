@@ -4973,6 +4973,8 @@ hint_title = "Timer"
 hint_body = "Nach der Auswahl wartet Cap einige Sekunden, bevor es aufnimmt."
 keys = "Leertaste nimmt jetzt auf · Esc bricht ab"
 display_disconnected = "Bildschirm getrennt. Bildschirmfoto abgebrochen."
+cancel_key_description = "Timer für das Bildschirmfoto abbrechen"
+now_key_description = "Bildschirmfoto jetzt aufnehmen"
 
 [capture_overlay.settings]
 capture_title = "Beim Auswählen"

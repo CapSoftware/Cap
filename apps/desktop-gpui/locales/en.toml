@@ -4975,6 +4975,8 @@ hint_title = "Timer"
 hint_body = "Select, and Cap waits a few seconds before it captures."
 keys = "Space capture now · Esc cancel"
 display_disconnected = "Display disconnected. Screenshot cancelled."
+cancel_key_description = { text = "Cancel the screenshot timer", context = "Shown by the Linux desktop when it asks the user to approve Escape as a key during a screenshot countdown." }
+now_key_description = { text = "Capture the screenshot now", context = "Shown by the Linux desktop when it asks the user to approve Space as a key during a screenshot countdown." }
 
 [capture_overlay.settings]
 capture_title = "While you select"
