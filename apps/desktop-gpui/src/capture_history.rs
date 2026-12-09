@@ -922,15 +922,28 @@ pub fn band_frame(display: Frame) -> Frame {
 }
 
 /// Where named drag copies live; each is kept long enough for a drop.
-fn drag_dir() -> PathBuf {
-    std::env::temp_dir().join("cap-recent-drag")
+#[cfg(not(target_os = "linux"))]
+fn drag_dir() -> Option<PathBuf> {
+    Some(std::env::temp_dir().join("cap-recent-drag"))
+}
+
+/// In the private per-user folder; none when there is no usable one.
+#[cfg(target_os = "linux")]
+fn drag_dir() -> Option<PathBuf> {
+    match crate::linux_private_temp::root() {
+        Ok(root) => Some(root.join("recent-drag")),
+        Err(error) => {
+            tracing::warn!(%error, "capture history: no private folder for drag copies");
+            None
+        }
+    }
 }
 
 const DRAG_COPY_KEEP: Duration = Duration::from_secs(60 * 60);
 
 /// Drops named drag copies older than [`DRAG_COPY_KEEP`]. Blocking.
 fn sweep_drag_copies() {
-    let Ok(entries) = std::fs::read_dir(drag_dir()) else {
+    let Some(Ok(entries)) = drag_dir().map(std::fs::read_dir) else {
         return;
     };
     for entry in entries.flatten() {
@@ -1005,8 +1018,8 @@ fn make_drag_copy(item: &HistoryItem) -> Option<PathBuf> {
 /// Drops the named drag copies made for `bundle`, from this run or an
 /// earlier one. Blocking.
 pub(crate) fn drop_drag_copies(bundle: &Path) {
-    if let Some(name) = bundle.file_name() {
-        let _ = std::fs::remove_dir_all(drag_dir().join(name));
+    if let (Some(dir), Some(name)) = (drag_dir(), bundle.file_name()) {
+        let _ = std::fs::remove_dir_all(dir.join(name));
     }
 }
 
@@ -1016,7 +1029,7 @@ pub(crate) fn named_drag_copy(bundle: &Path, file: &Path) -> Option<PathBuf> {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let dir = drag_dir().join(bundle_key);
+    let dir = drag_dir()?.join(bundle_key);
     let named = dir.join(drag_out_name(bundle, file));
     // Each writer copies to its own file and renames it into place, so the
     // named path only ever holds a whole image, even when a drag and the
@@ -1026,6 +1039,7 @@ pub(crate) fn named_drag_copy(bundle: &Path, file: &Path) -> Option<PathBuf> {
     let part = dir.join(format!(".{}-{writer}.part", std::process::id()));
     let copied = std::fs::create_dir_all(&dir)
         .and_then(|_| std::fs::copy(file, &part))
+        .and_then(|_| private_mode(&part))
         .and_then(|_| std::fs::rename(&part, &named));
     if copied.is_err() {
         let _ = std::fs::remove_file(&part);
@@ -1037,6 +1051,18 @@ pub(crate) fn named_drag_copy(bundle: &Path, file: &Path) -> Option<PathBuf> {
             None
         }
     }
+}
+
+/// The copy keeps the image's own mode elsewhere.
+#[cfg(not(target_os = "linux"))]
+fn private_mode(_file: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn private_mode(file: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))
 }
 
 /// The image at its own aspect, never enlarged, within most of the display,
@@ -3562,6 +3588,40 @@ mod tests {
     use super::*;
 
     const HOUR: f64 = 60. * 60. * 1000.;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn drag_copies_are_whole_private_files_that_stay_after_a_drag() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().file_name().unwrap().to_string_lossy().into_owned();
+        let bundle = dir.path().join(format!("{key}.cap"));
+        std::fs::create_dir_all(&bundle).unwrap();
+        let file = bundle.join("original.png");
+        let bytes = vec![7u8; 256 * 1024];
+        std::fs::write(&file, &bytes).unwrap();
+        let copy = named_drag_copy(&bundle, &file).unwrap();
+        let again = named_drag_copy(&bundle, &file).unwrap();
+        let root = crate::linux_private_temp::root().unwrap();
+        let folder = copy.parent().unwrap().to_path_buf();
+        let listed: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        let (read, mode) = (
+            std::fs::read(&copy).ok(),
+            std::fs::metadata(&copy).map(|meta| meta.permissions().mode() & 0o777),
+        );
+        drop_drag_copies(&bundle);
+        assert!(copy.is_absolute() && copy.starts_with(&root), "{}", copy.display());
+        assert!(!copy.starts_with(std::env::temp_dir()));
+        assert_eq!(copy.file_name().unwrap().to_string_lossy(), drag_out_name(&bundle, &file));
+        assert_eq!(again, copy, "a later drag hands out the same file");
+        assert_eq!(read.as_deref(), Some(&bytes[..]), "the copy is whole and still there");
+        assert_eq!(mode.unwrap(), 0o600);
+        assert_eq!(listed.len(), 1, "no partial copies left beside it: {listed:?}");
+        assert!(!folder.exists());
+    }
     const NOW: f64 = 1_800_000_000_000.;
 
     fn item(kind: Kind, name: &str, hours_ago: f64) -> HistoryItem {
