@@ -209,6 +209,8 @@ jobs:
 
       - name: Virtual sound card
         shell: pwsh
+        env:
+          CAP_MEETINGS_RUNNER: ${{ runner.environment }}
         run: scripts/ci/meetings/setup_audio.ps1
 
       # The FFmpeg build setup.js downloaded: choco install ffmpeg sometimes

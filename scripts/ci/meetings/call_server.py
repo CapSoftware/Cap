@@ -57,7 +57,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         query = urllib.parse.parse_qs(url.query)
         if url.path.endswith("/mic"):
             log_line(f"mic {query.get('state', ['?'])[0]}")
-        else:
+        elif url.path == "/ended":
+            epoch = query.get("epoch", [""])[0]
+            if len(epoch) == 13 and epoch.isascii() and epoch.isdigit():
+                log_line(f"ended {epoch}")
+        elif url.path.endswith("/started"):
             log_line(f"started {query.get('epoch', ['?'])[0]}")
         self.send_response(204)
         self.end_headers()
