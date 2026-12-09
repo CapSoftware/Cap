@@ -38,7 +38,6 @@ pub struct SegmentOption {
     pub icon: Option<SharedString>,
     pub selected: bool,
     pub disabled: bool,
-    /// Hover text and its keys, for a segment that shows only an icon.
     pub tooltip: Option<(&'static str, &'static [&'static str])>,
 }
 

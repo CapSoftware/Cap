@@ -16,7 +16,6 @@ pub(super) struct RangeState {
     marquee: Option<Marquee>,
 }
 
-/// A tool's icon, the name it shows when lit, its tooltip and its keys.
 type ToolFace = (
     &'static str,
     Option<&'static str>,
@@ -699,8 +698,6 @@ impl EditorWindow {
         )
     }
 
-    /// The tool the next press on the timeline uses. Select, Split and
-    /// Marker each switch the others off, so at most one is on.
     pub(super) fn timeline_tool(&self) -> TimelineTool {
         if self.range.mode {
             TimelineTool::Select
@@ -719,8 +716,6 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A second press on the lit tool goes back to the pointer, as the
-        // separate buttons did.
         let tool = if tool == self.timeline_tool() {
             TimelineTool::Pointer
         } else {
@@ -746,8 +741,6 @@ impl EditorWindow {
         cx.notify();
     }
 
-    /// Pointer, Select, Split and Marker in one switch. The lit tool shows
-    /// its name; the others are icons named in their tooltips.
     pub(super) fn render_tool_switch(
         &self,
         compact: bool,

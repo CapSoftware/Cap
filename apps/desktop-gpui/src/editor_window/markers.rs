@@ -913,8 +913,6 @@ impl EditorWindow {
         )
     }
 
-    /// Opens the list of markers. Marker mode itself lives in the tool
-    /// switch beside it; this shows how many markers there are.
     pub(super) fn render_marker_list_button(
         &self,
         compact: bool,

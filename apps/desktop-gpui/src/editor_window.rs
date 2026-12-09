@@ -2554,9 +2554,7 @@ fn clip_menu_placement(
 
 enum ClipMenuTrailing {
     None,
-    /// Why the row is off, shown on hover.
     Hint(&'static str),
-    /// The row's keys, and why it is off when it is.
     Gated(&'static [&'static str], &'static str),
     Kbd(&'static str),
     Value(&'static str),
@@ -2690,8 +2688,6 @@ fn clip_menu_row(
             .text_ellipsis()
             .child(label),
     );
-    // A row that is off says why on hover, so the menu stays one clean
-    // column of labels and keys.
     let reason = match trailing {
         ClipMenuTrailing::Hint(hint) | ClipMenuTrailing::Gated(_, hint) if !enabled => Some(hint),
         _ => None,
@@ -5415,10 +5411,6 @@ impl EditorWindow {
         );
     }
 
-    /// Whether a wheel turn over the timeline moves through time rather than
-    /// through the tracks: a sideways swipe, anything with Shift, and a mouse
-    /// wheel while every track already fits. Trackpads keep their up and down
-    /// (see [`mouse_wheel_lines`]).
     fn wheel_pans_time(&self, event: &gpui::ScrollWheelEvent, window: &Window) -> bool {
         let pixels = event.delta.pixel_delta(window.line_height());
         let (x, y) = (f32::from(pixels.x).abs(), f32::from(pixels.y).abs());
@@ -6657,8 +6649,6 @@ impl EditorWindow {
         cx.notify();
     }
 
-    /// The release of a press on empty lane space that never became a
-    /// marquee: the click adds there.
     pub(crate) fn lane_mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pending) = self.range.pending_add.take() else {
             return;
@@ -8688,8 +8678,6 @@ impl EditorWindow {
     /// (`Player.tsx:246-254, 409-427`).
     fn toggle_split_mode(&mut self, cx: &mut Context<Self>) {
         self.split_mode = !self.split_mode;
-        // Splitting, selecting a range and placing markers all claim a press
-        // on the timeline.
         if self.split_mode {
             self.markers.mode = false;
             self.range.mode = false;
@@ -11456,7 +11444,6 @@ impl EditorWindow {
             .clips
             .get(index)
             .is_some_and(|clip| playhead > clip.start && playhead < clip.end);
-        // Q and W act on the playhead itself, not the hover time.
         let can_trim =
             edits::clip_at_output(timeline, self.playhead).is_some_and(|(clip, _)| clip == index);
         let merge_previous = edits::clip_merge_blocker(
@@ -13677,9 +13664,6 @@ impl EditorWindow {
                     // playbackTime)`; `IconCapZoomIn` -> `zoom / 1.1`
                     // (`Player.tsx:432-449`).
                     .child(self.zoom_button("transport-zoom-out", "icons/zoom-out.svg", 1.1, cx))
-                    // `Slider class="w-24" minValue={0} maxValue={1}
-                    // step={0.001}`. Fully left is the whole recording, and
-                    // the scale is logarithmic (`Transform::slider_fraction`).
                     .children((!compact).then(|| {
                         ui::Slider::new(
                             "timeline-zoom",
@@ -14182,8 +14166,6 @@ impl EditorWindow {
             selection: self.selection.as_ref(),
             group: &self.range.group,
             split_mode: self.split_mode,
-            // The Select tool claims a press the same way marker mode does,
-            // so it hides the trim handles and create ghosts too.
             marker_mode: self.markers.mode
                 || self.range.mode
                 || matches!(self.scrub, Some(Scrub::Range { .. })),
@@ -15910,8 +15892,6 @@ mod tests {
             }
         }
 
-        /// However wide the window, the play controls never draw under the
-        /// tool switch beside them.
         #[gpui::test]
         fn the_transport_keeps_clear_of_the_tool_switch(cx: &mut gpui::TestAppContext) {
             let project = tempfile::tempdir().unwrap();

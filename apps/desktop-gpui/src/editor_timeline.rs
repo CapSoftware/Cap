@@ -539,8 +539,6 @@ pub fn preview_time_from_x(x: f32, viewport_width: f32, transform: Transform) ->
     })
 }
 
-/// `markingResolution` (`TL/context.ts:50-55`), with the ladder carried on
-/// past 30 s so a zoomed-out long recording keeps readable labels.
 pub fn marking_resolution(zoom: f64) -> f64 {
     for candidate in TIMELINE_MARKING_RESOLUTIONS {
         if zoom / candidate <= MAX_TIMELINE_MARKINGS {
@@ -2313,8 +2311,6 @@ pub fn render_ruler(theme: &Theme, view: TimelineView, viewport_width: f32) -> A
         .into_any_element()
 }
 
-/// Returns the strip's window x and width, which the drag maths and the
-/// drawn bar have to agree on.
 pub fn minimap_bounds(viewport_width: f32) -> (f32, f32) {
     (content_left(), ruler_width(viewport_width))
 }
