@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cap_project::{ProjectConfiguration, RecordingMeta, StudioRecordingStatus};
+use cap_project::{CaptionSegment, ProjectConfiguration, RecordingMeta, StudioRecordingStatus};
 use cap_recording::ProjectEditLock;
 use cap_rendering::ProjectRecordingsMeta;
 use clap::{ArgGroup, Args};
@@ -219,7 +219,10 @@ fn expand_voice_eq(segment: &mut Map<String, Value>, current: Option<&Value>) {
     *eq = settings;
 }
 
-fn patch(document: &mut Value, mut changes: Changes) -> Result<(), String> {
+fn patch(
+    document: &mut Value,
+    mut changes: Changes,
+) -> Result<Vec<Option<CaptionSegment>>, String> {
     if changes.set.is_empty()
         && changes.update.is_empty()
         && changes.remove.is_empty()
@@ -304,19 +307,34 @@ fn patch(document: &mut Value, mut changes: Changes) -> Result<(), String> {
         }
     }
     merge(document, changes.set);
+    let mut caption_sources = Vec::new();
     for (name, edits) in changes.update {
         let track = track_mut(document, &name)?;
+        if name == "captionSegments" {
+            caption_sources.resize_with(track.len(), || None);
+        }
         for mut edit in edits {
             let item = track
                 .get_mut(edit.index)
                 .ok_or_else(|| format!("{name}[{}] does not exist", edit.index))?;
+            // A set or earlier update can supply new timings, and this update can rename the caption.
+            let timed_caption = name == "captionSegments"
+                && item["words"]
+                    .as_array()
+                    .is_some_and(|words| !words.is_empty());
+            if timed_caption {
+                caption_sources[edit.index] = Some(
+                    CaptionSegment::deserialize(&*item)
+                        .map_err(|e| format!("Invalid captionSegments[{}]: {e}", edit.index))?,
+                );
+            }
             let fields = item
                 .as_object_mut()
                 .ok_or_else(|| format!("{name}[{}] must be an object", edit.index))?;
             if name == "transitions" && edit.set.contains_key("type") {
                 fields.remove("effect");
             }
-            if name == "captionSegments"
+            if timed_caption
                 && !edit.set.contains_key("words")
                 && ["text", "start", "end"]
                     .iter()
@@ -344,12 +362,15 @@ fn patch(document: &mut Value, mut changes: Changes) -> Result<(), String> {
                 return Err(format!("{name}[{index}] does not exist"));
             }
             track.remove(index);
+            if name == "captionSegments" && !caption_sources.is_empty() {
+                let _ = caption_sources.remove(index);
+            }
         }
     }
     for (name, items) in changes.append {
         track_mut(document, &name)?.extend(items);
     }
-    Ok(())
+    Ok(caption_sources)
 }
 
 fn decode(document: &Value) -> Result<ProjectConfiguration, String> {
@@ -412,9 +433,16 @@ fn prepare(
     let changes: Changes =
         serde_path_to_error::deserialize(changes).map_err(|e| format!("Invalid changes at {e}"))?;
     let mut document = json!(config);
-    patch(&mut document, changes)?;
+    let caption_sources = patch(&mut document, changes)?;
     let mut edited = decode(&document)?;
-    validate::check(&document, config, &mut edited, durations, display_durations)?;
+    validate::check(
+        &document,
+        config,
+        &mut edited,
+        durations,
+        display_durations,
+        &caption_sources,
+    )?;
     edited.set_overlay_order(edited.overlay_order().to_vec());
     cap_project::synchronize_captions(&mut edited, display_durations);
     Ok(edited)

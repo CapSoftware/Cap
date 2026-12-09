@@ -116,7 +116,7 @@ fn reconcile_caption_words(
             .words
             .iter()
             .zip(&caption.words)
-            .all(|(old, new)| old.text == new.text);
+            .all(|(old, new)| old.text.trim() == new.text.trim());
     if same_tokens
         && previous.recording_clip == caption.recording_clip
         && previous
@@ -158,6 +158,16 @@ fn reconcile_caption_words(
             }
         });
         if newly_visible {
+            if !same_tokens && !caption.words.is_empty() {
+                let visible_text = |segment: &CaptionSegment| {
+                    caption_text_from_words(segment.words.iter().filter(|word| {
+                        overlaps(word.start, word_end(word), segment.recording_clip)
+                    }))
+                };
+                if visible_text(previous) == visible_text(caption) {
+                    continue;
+                }
+            }
             return Err(format!(
                 "captions.segments[{index}] would reveal words from a cut. Keep their original timings or replace the caption with the intended visible text"
             ));
@@ -219,6 +229,7 @@ pub(super) fn check(
     config: &mut ProjectConfiguration,
     durations: &[f64],
     display_durations: &[f64],
+    caption_sources: &[Option<CaptionSegment>],
 ) -> Result<(), String> {
     let timeline = config
         .timeline
@@ -400,18 +411,21 @@ pub(super) fn check(
             }
             let prior = previous.get(caption.id.as_str()).copied().or_else(|| {
                 original.captions.as_ref()?.segments.get(i).filter(|old| {
-                    old.text == caption.text && old.start == caption.start && old.end == caption.end
+                    old.text == caption.text && old.start < caption.end && caption.start < old.end
                 })
             });
-            if let Some(prior) = prior {
+            let source = caption_sources.get(i).and_then(Option::as_ref);
+            let mut supplied_words = document["captions"]["segments"][i].get("words").is_some();
+            for previous in [source, prior].into_iter().flatten() {
                 reconcile_caption_words(
                     i,
-                    prior,
+                    previous,
                     caption,
-                    document["captions"]["segments"][i].get("words").is_some(),
+                    supplied_words,
                     timeline,
                     display_durations,
                 )?;
+                supplied_words = true;
             }
             caption_words(i, caption, prior)?;
         }

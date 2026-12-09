@@ -124,15 +124,19 @@ fn caption_updates_invalidate_old_words_and_keep_explicit_replacements() {
     assert!(cleared.timeline.unwrap().caption_segments.is_empty());
 }
 
-#[test]
-fn caption_no_ops_and_shorter_ranges_preserve_cut_words_in_every_repeat() {
-    let caption = json!({
+fn timed_caption() -> Value {
+    json!({
         "id":"spoken","start":0.125,"end":1.875,"text":"SECRET visible",
         "words":[
             {"start":0.125,"end":0.875,"text":"SECRET"},
             {"start":1.125,"end":1.875,"text":"visible"}
         ]
-    });
+    })
+}
+
+#[test]
+fn caption_no_ops_and_shorter_ranges_preserve_cut_words_in_every_repeat() {
+    let caption = timed_caption();
     for clips in [
         json!([{"start":1,"end":2,"timescale":1}]),
         json!([
@@ -193,6 +197,122 @@ fn caption_no_ops_and_shorter_ranges_preserve_cut_words_in_every_repeat() {
             assert!(error.contains("would reveal words from a cut"), "{error}");
         }
     }
+}
+
+#[test]
+fn caption_renames_and_batched_updates_preserve_the_latest_word_timings() {
+    let cut = change(
+        &config(),
+        json!({"set":{"timeline":{"segments":[
+            {"start":0,"end":2,"timescale":1},
+            {"start":1,"end":2,"timescale":1}
+        ]}}}),
+    );
+    let caption = timed_caption();
+    let before = change(&cut, json!({"append":{"captionSegments":[caption]}}));
+    let replay = change(
+        &cut,
+        json!({
+            "set":{"captions":{"segments":[caption]}},
+            "update":{"captionSegments":[{"index":0,"set":{"end":1.875}}]}
+        }),
+    );
+    assert_eq!(json!(replay), json!(before));
+
+    let mut fresh_words = caption["words"].clone();
+    fresh_words[0]["end"] = json!(0.75);
+    for (project, edits, expected_end) in [
+        (
+            &before,
+            json!({"update":{"captionSegments":[
+                {"index":0,"set":{"id":"renamed","end":1.75}}
+            ]}}),
+            0.875,
+        ),
+        (
+            &before,
+            json!({"set":{"captions":{"segments":[
+                {"id":"renamed","text":"SECRET visible","start":0.125,"end":1.75}
+            ]}}}),
+            0.875,
+        ),
+        (
+            &before,
+            json!({"update":{"captionSegments":[
+                {"index":0,"set":{"words":fresh_words}},
+                {"index":0,"set":{"id":"renamed","end":1.75}}
+            ]}}),
+            0.75,
+        ),
+        (
+            &cut,
+            json!({
+                "set":{"captions":{"segments":[
+                    {"id":"remove","text":"Discard","start":0,"end":0.1},caption
+                ]}},
+                "update":{"captionSegments":[{"index":1,"set":{"id":"renamed","end":1.75}}]},
+                "remove":{"captionSegments":[0]}
+            }),
+            0.875,
+        ),
+    ] {
+        let after = change(project, edits);
+        let source = &after.captions.as_ref().unwrap().segments[0];
+        assert_eq!(source.id, "renamed");
+        assert_eq!(source.words[0].end, expected_end);
+        assert_eq!(source.words[1].end, 1.75);
+        let projected = &after.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!(projected.len(), 2);
+        assert_eq!(projected[0].text, "SECRET visible");
+        assert_eq!(projected[1].text, "visible");
+    }
+    let clearing = json!({"captionSegments":[{"index":0,"set":{
+        "id":"renamed","end":1.75,"words":[]
+    }}]});
+    for (project, edits) in [
+        (&before, json!({"update":clearing})),
+        (
+            &cut,
+            json!({"set":{"captions":{"segments":[caption]}},"update":clearing}),
+        ),
+    ] {
+        let error = prepare(project, edits, &[8.0], &[8.0]).unwrap_err();
+        assert!(error.contains("would reveal words from a cut"), "{error}");
+    }
+}
+
+#[test]
+fn caption_token_splits_must_preserve_the_visible_text_of_each_occurrence() {
+    let mut caption = timed_caption();
+    caption["text"] = json!("SECRET, visible");
+    caption["words"][0]["text"] = json!(" SECRET,");
+    let before = change(
+        &config(),
+        json!({"set":{
+            "timeline":{"segments":[
+                {"start":0,"end":2,"timescale":1},
+                {"start":1,"end":2,"timescale":1}
+            ]},
+            "captions":{"segments":[caption]}
+        }}),
+    );
+    let mut words = json!([
+        {"start":0.125,"end":0.75,"text":"SECRET"},
+        {"start":0.75,"end":0.875,"text":","},
+        {"start":1.125,"end":1.875,"text":" visible"}
+    ]);
+    let edit = |words: &Value| {
+        json!({"update":{"captionSegments":[
+            {"index":0,"set":{"words":words}}
+        ]}})
+    };
+    let after = change(&before, edit(&words));
+    let projected = &after.timeline.as_ref().unwrap().caption_segments;
+    assert_eq!(projected[0].text, "SECRET, visible");
+    assert_eq!(projected[1].text, "visible");
+    words[1]["end"] = json!(1.0625);
+    let error = prepare(&before, edit(&words), &[8.0], &[8.0]).unwrap_err();
+    assert!(error.contains("would reveal words from a cut"), "{error}");
 }
 
 #[test]
