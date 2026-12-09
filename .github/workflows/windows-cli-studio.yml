@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "apps/cli/**"
+      - "crates/cli-install/**"
       - "crates/camera/**"
       - "crates/camera-windows/**"
       - "crates/recording/**"
@@ -45,6 +46,7 @@ jobs:
         with:
           target: x86_64-pc-windows-msvc
           prefix-key: v1-windows-cli-studio
+          save-on-failure: "true"
       - name: Prepare native libraries
         shell: pwsh
         run: |
@@ -53,10 +55,12 @@ jobs:
           New-Item -ItemType Directory -Force target/ci-verify | Out-Null
           Copy-Item target/native-deps/dxc/dxcompiler.dll,target/native-deps/dxc/dxil.dll target/ci-verify/
           Add-Content -Path $env:GITHUB_PATH -Value "$env:GITHUB_WORKSPACE\target\ffmpeg\bin"
-      - name: Test CLI and MCP
-        run: cargo test --locked --profile ci-verify -p cap
       - name: Build CLI
+        id: build
         run: cargo build --locked --profile ci-verify -p cap
       - name: Record an occluded window, edit, preview and export
         timeout-minutes: 6
         run: python -u scripts/verify/windows-cli-studio.py target/ci-verify/cap.exe
+      - name: Test CLI and MCP
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo test --locked --profile ci-verify -p cap -p cap-cli-install --no-fail-fast
