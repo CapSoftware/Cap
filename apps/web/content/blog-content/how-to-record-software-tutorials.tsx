@@ -68,7 +68,7 @@ export const howToRecordSoftwareTutorialsContent = {
 					title: "Keep going when you make a mistake",
 					content: `
             <p>If you click the wrong thing or lose a sentence, stop talking for a moment, then say it again and carry on. You can cut the first attempt in the editor.</p>
-            <p>On a Mac, when you record a display or an area, you can draw on screen while you record, with a pen, highlighter, arrows and rectangles. On a Mac or Windows PC, the editor can add arrows, boxes, circles and highlights after you record.</p>
+            <p>On a Mac or Windows PC, the editor can add arrows, boxes, circles and highlights after you record.</p>
             <p>Cap records in fragments that can be recovered after a crash or power loss, and this is on by default.</p>
           `,
 				},
@@ -105,7 +105,7 @@ export const howToRecordSoftwareTutorialsContent = {
 					title: "Add captions",
 					content: `
             <p>Open the <strong>Captions</strong> tab. If you have not downloaded a model yet, click the download button first, then click <strong>Generate Captions</strong>. Captions are generated on your own computer.</p>
-            <p>Pick a style such as Classic, Highlight, Karaoke, Minimal or Pop. To put the captions on a help page or in a course, download them as <strong>SubRip (.srt)</strong> or <strong>WebVTT (.vtt)</strong>.</p>
+            <p>Pick a style such as Classic, Highlight, Karaoke, Minimal or Pop.</p>
           `,
 				},
 				{
