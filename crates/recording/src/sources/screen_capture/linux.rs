@@ -235,9 +235,8 @@ impl WaylandPortalReuse {
 }
 
 /// One PipeWire stream a Studio recording keeps from its first segment to
-/// Stop. A recording segment attaches to it; while paused nothing is attached,
-/// and each frame only replaces the kept newest one. The capture stops when
-/// the last clone drops.
+/// Stop. A recording segment attaches to it; while paused nothing is attached
+/// and the stream is inactive. The capture stops when the last clone drops.
 #[derive(Clone)]
 struct KeptCapture(Arc<KeptCaptureInner>);
 
@@ -256,8 +255,8 @@ impl Drop for KeptCaptureInner {
 #[derive(Default)]
 struct KeptFrames {
     sink: parking_lot::Mutex<Option<FrameSink>>,
-    /// The newest frame, sent first on attach: a kept stream sends nothing
-    /// more until the screen changes. Lock after `sink`.
+    /// The newest frame before the first segment attaches, sent first on
+    /// attach. Lock after `sink`.
     latest: parking_lot::Mutex<Option<ffmpeg::frame::Video>>,
     ended: parking_lot::Mutex<Option<String>>,
     /// Set while no segment is attached and the stream is inactive, so the
@@ -265,6 +264,10 @@ struct KeptFrames {
     inactive: AtomicBool,
     /// When the stream was made active again, until its first frame is sent.
     reactivated_at: parking_lot::Mutex<Option<Instant>>,
+    /// The last frame before the pause. Sent, stamped at reactivation, only if
+    /// the compositor sends nothing soon after: some send only on damage, and
+    /// a segment without a frame is left out with its audio. Lock after `sink`.
+    fallback: parking_lot::Mutex<Option<ffmpeg::frame::Video>>,
 }
 
 struct FrameSink {
@@ -1094,6 +1097,10 @@ struct PipewireNodeInput {
     keep_shape: bool,
 }
 
+/// How long a resumed segment waits for the kept stream's first frame before
+/// it starts with the last frame before the pause.
+const KEPT_STREAM_FALLBACK_AFTER: Duration = Duration::from_millis(200);
+
 fn capture_pipewire_node(
     video_info: VideoInfo,
     input: PipewireNodeInput,
@@ -1259,6 +1266,7 @@ fn capture_pipewire_node(
 
     let mut active = true;
     let mut attached_once = false;
+    let mut activity_error_logged = false;
     while !stop_token.is_cancelled() && !stop_requested.load(Ordering::Relaxed) {
         if fatal_error.lock().is_some() {
             break;
@@ -1270,23 +1278,47 @@ fn capture_pipewire_node(
             attached_once |= attached;
             if attached_once && attached != active {
                 let _lock = thread_loop.lock();
-                if attached {
-                    frames.inactive.store(false, Ordering::Relaxed);
+                if attached && frames.reactivated_at.lock().is_none() {
                     *frames.reactivated_at.lock() = Some(Instant::now());
                 }
                 match stream.set_active(attached) {
                     Ok(()) => {
                         active = attached;
+                        activity_error_logged = false;
+                        frames.inactive.store(!attached, Ordering::Relaxed);
                         if !attached {
-                            // The kept frame would be stale by the resume: the
-                            // resumed segment starts with the stream's next frame.
-                            frames.inactive.store(true, Ordering::Relaxed);
-                            frames.latest.lock().take();
+                            // Not sent on attach: the resumed segment starts
+                            // with the stream's next frame, or this one if
+                            // none comes.
+                            let newest = frames.latest.lock().take();
+                            if newest.is_some() {
+                                *frames.fallback.lock() = newest;
+                            }
                         }
                         tracing::info!(active, "kept Wayland stream activity changed");
                     }
-                    Err(error) => {
-                        tracing::warn!(%error, attached, "set the kept Wayland stream's activity");
+                    Err(error) if !activity_error_logged => {
+                        activity_error_logged = true;
+                        tracing::error!(%error, attached, "set the kept Wayland stream's activity");
+                    }
+                    Err(_) => {}
+                }
+            }
+            if attached {
+                let mut sink = frames.sink.lock();
+                let waited = (*frames.reactivated_at.lock())
+                    .filter(|at| at.elapsed() >= KEPT_STREAM_FALLBACK_AFTER);
+                if let (Some(at), Some(target)) = (waited, sink.as_mut()) {
+                    frames.reactivated_at.lock().take();
+                    if let Some(frame) = frames.fallback.lock().take() {
+                        tracing::info!(
+                            "kept Wayland stream sent no frame after resume: the last frame before the pause starts the segment"
+                        );
+                        *frames.latest.lock() = share_frame(&frame);
+                        let _ = target.video_tx.try_send(FFmpegVideoFrame {
+                            inner: frame,
+                            timestamp: Timestamp::Instant(at),
+                        });
                     }
                 }
             }
@@ -1584,8 +1616,8 @@ fn process_pipewire_frame(
             .as_nanos(),
     )
     .unwrap_or(i64::MAX);
-    // While paused every frame replaces the kept newest one, so the frame sent
-    // on resume shows the screen as it is.
+    // Before the first segment attaches, every frame replaces the kept newest
+    // one, so the first frame shows the screen as it is.
     let parked = matches!(&state.target, FrameTarget::Kept(frames) if frames.sink.lock().is_none());
     if !parked && !state.cadence_gate.admit(ticks) {
         state.rate_limited.fetch_add(1, Ordering::Relaxed);
@@ -1638,6 +1670,7 @@ fn process_pipewire_frame(
             match sink.as_mut() {
                 Some(attached) => {
                     if let Some(at) = frames.reactivated_at.lock().take() {
+                        frames.fallback.lock().take();
                         tracing::info!(
                             after_ms = at.elapsed().as_millis() as u64,
                             "kept Wayland stream: first frame after it was made active"
@@ -6005,13 +6038,27 @@ mod pipewire_frame_tests {
         drop(child);
     }
 
-    /// The screen changes several times while paused, faster than any rate
-    /// limit, then holds still: a kept stream sends nothing more, so the first
-    /// frame after resume must be the last change, not an older one.
+    /// The screen changes several times before the first segment, faster than
+    /// any rate limit, then holds still. Each resume after a pause on the still
+    /// screen must start with the screen as it is: the producer's new frame
+    /// when it sends one on STREAMING, like mutter, else the kept one.
     #[test]
     #[ignore = "needs a PipeWire daemon and CAP_FAKE_NIRI_PRODUCER"]
     fn frames_from_a_producer_that_shares_only_dmabufs_are_captured_through_a_kept_stream_after_a_still_pause()
      {
+        kept_stream_still_pause(true);
+    }
+
+    /// A producer that sends only on damage: a resume on a still screen
+    /// still starts with a frame, so the segment and its audio are kept.
+    #[test]
+    #[ignore = "needs a PipeWire daemon and CAP_FAKE_NIRI_PRODUCER"]
+    fn frames_from_a_producer_that_shares_only_dmabufs_are_captured_through_a_kept_stream_after_a_still_pause_without_a_new_frame()
+     {
+        kept_stream_still_pause(false);
+    }
+
+    fn kept_stream_still_pause(restream: bool) {
         use std::io::BufRead;
         use std::time::{Duration, Instant};
 
@@ -6020,7 +6067,7 @@ mod pipewire_frame_tests {
             .expect("set CAP_FAKE_NIRI_PRODUCER to the built producer");
         let mut child = std::process::Command::new(producer)
             .env("CAP_FAKE_PRODUCER_FRAMES", FRAMES.to_string())
-            .env("CAP_FAKE_PRODUCER_RESTREAM", "1")
+            .envs(restream.then_some(("CAP_FAKE_PRODUCER_RESTREAM", "1")))
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
@@ -6101,18 +6148,26 @@ mod pipewire_frame_tests {
             level(FRAMES - 1),
             "the first frame is not the last change"
         );
-        // Paused: the stream is inactive and keeps no frame. The producer, like
-        // mutter, sends its current screen when the stream is active again.
-        std::thread::sleep(Duration::from_millis(500));
-        let resumed = segment();
-        let frame = resumed
-            .first()
-            .expect("no frame after resume on a still screen");
-        assert_eq!(
-            frame.data(0)[0],
-            level(FRAMES),
-            "the first frame after resume is not the screen at resume"
-        );
+        // Paused: the stream is inactive. A producer that, like mutter, sends
+        // its current screen when the stream is active again starts the
+        // resumed segment with that; one that sends nothing gets the last
+        // frame before the pause, which is still the screen.
+        for resume in 0..2 {
+            std::thread::sleep(Duration::from_millis(500));
+            let resumed = segment();
+            let frame = resumed
+                .first()
+                .unwrap_or_else(|| panic!("no frame after resume {resume} on a still screen"));
+            assert_eq!(
+                frame.data(0)[0],
+                if restream {
+                    level(FRAMES + resume)
+                } else {
+                    level(FRAMES - 1)
+                },
+                "the first frame after resume {resume} is not the screen at resume"
+            );
+        }
         drop(capture);
         drop(child);
     }
