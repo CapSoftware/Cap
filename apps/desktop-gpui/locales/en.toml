@@ -5606,10 +5606,11 @@ upload = "get a link"
 
 [wayland_shortcuts]
 approve = "Approve shortcuts"
-declined = "Screenshot shortcuts were not approved, so they may not work in every app."
-pending = "Approve Cap's screenshot shortcuts when your desktop asks."
-ready = "Screenshot shortcuts work in every app. Change them in your desktop's keyboard settings."
-unavailable = "This desktop does not let apps add global shortcuts, so screenshot shortcuts may not work in every app."
+declined = "Cap's shortcuts were not approved, so they may not work in every app."
+hyprland = "Hyprland runs app shortcuts only when you bind them in its config. Run hyprctl globalshortcuts to see Cap's."
+pending = "Approve Cap's shortcuts when your desktop asks."
+ready = "Cap's shortcuts work in every app. Change them in your desktop's keyboard settings."
+unavailable = "This desktop does not let apps add global shortcuts, so Cap's shortcuts may not work in every app."
 
 [pro_link]
 badge = { text = "Pro", context = "Small marker beside Get Link in the screenshot editor on a plan without links." }

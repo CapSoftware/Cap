@@ -5604,10 +5604,11 @@ upload = "obtenir un lien"
 
 [wayland_shortcuts]
 approve = "Approuver les raccourcis"
-declined = "Les raccourcis de capture n'ont pas été approuvés et risquent de ne pas fonctionner dans toutes les apps."
-pending = "Approuvez les raccourcis de capture de Cap lorsque votre bureau le demande."
-ready = "Les raccourcis de capture fonctionnent dans toutes les apps. Modifiez-les dans les réglages clavier de votre bureau."
-unavailable = "Ce bureau ne permet pas aux apps d'ajouter des raccourcis globaux, les raccourcis de capture risquent donc de ne pas fonctionner dans toutes les apps."
+declined = "Les raccourcis de Cap n'ont pas été approuvés et risquent de ne pas fonctionner dans toutes les apps."
+hyprland = "Hyprland n'exécute les raccourcis d'apps que si vous les assignez dans sa configuration. Lancez hyprctl globalshortcuts pour voir ceux de Cap."
+pending = "Approuvez les raccourcis de Cap lorsque votre bureau le demande."
+ready = "Les raccourcis de Cap fonctionnent dans toutes les apps. Modifiez-les dans les réglages clavier de votre bureau."
+unavailable = "Ce bureau ne permet pas aux apps d'ajouter des raccourcis globaux, les raccourcis de Cap risquent donc de ne pas fonctionner dans toutes les apps."
 
 [pro_link]
 badge = "Pro"
