@@ -472,6 +472,18 @@ fn should_reset_prefetch(
 type CachedTransition = (Arc<DecodedSegmentFrames>, u32, ClipTransitionType, f32);
 type CachedFrame = (Arc<DecodedSegmentFrames>, u32, Option<CachedTransition>);
 
+fn resolve_transition(
+    transition: Option<CachedTransition>,
+    outgoing_zoom_timelines: &mut [ZoomTransformTimeline],
+    zoom_until: f32,
+) -> Option<(CachedTransition, &ZoomTransformTimeline)> {
+    let transition = transition?;
+    // A live edit can remove the last transition after its frames were prefetched.
+    let outgoing_zoom = outgoing_zoom_timelines.get_mut(transition.1 as usize)?;
+    outgoing_zoom.ensure_precomputed_until(zoom_until);
+    Some((transition, outgoing_zoom))
+}
+
 fn decoded_frame_byte_len(frame: &DecodedFrame) -> usize {
     frame.byte_len()
 }
@@ -1487,16 +1499,13 @@ impl Playback {
                     let uniforms_duration = uniforms_start.elapsed();
                     let submit_start = Instant::now();
                     let submitted_frame_number = frame_number;
-                    let rendered = if let Some((outgoing_frames, outgoing_index, kind, progress)) =
-                        transition
+                    let rendered = if let Some((
+                        (outgoing_frames, outgoing_index, kind, progress),
+                        outgoing_zoom,
+                    )) =
+                        resolve_transition(transition, &mut outgoing_zoom_timelines, zoom_until)
                     {
                         let outgoing_media = &self.segment_medias[outgoing_index as usize];
-                        if let Some(timeline) =
-                            outgoing_zoom_timelines.get_mut(outgoing_index as usize)
-                        {
-                            timeline.ensure_precomputed_until(zoom_until);
-                        }
-                        let outgoing_zoom = &outgoing_zoom_timelines[outgoing_index as usize];
                         let outgoing_uniforms = ProjectUniforms::new_with_precomputed_cursor(
                             &self.render_constants,
                             &cached_project,
@@ -2228,13 +2237,12 @@ impl Playback {
                     let uniforms_duration = uniforms_start.elapsed();
                     let submit_start = Instant::now();
                     let submitted_frame_number = frame_number;
-                    if let Some((outgoing_frames, outgoing_index, kind, progress)) = transition {
+                    if let Some((
+                        (outgoing_frames, outgoing_index, kind, progress),
+                        outgoing_zoom,
+                    )) = resolve_transition(transition, &mut outgoing_zoom_timelines, zoom_until)
+                    {
                         let outgoing_media = &self.segment_medias[outgoing_index as usize];
-                        if let Some(timeline) =
-                            outgoing_zoom_timelines.get_mut(outgoing_index as usize)
-                        {
-                            timeline.ensure_precomputed_until(zoom_until);
-                        }
                         let outgoing_uniforms = ProjectUniforms::new_with_precomputed_cursor(
                             &self.render_constants,
                             &cached_project,
@@ -2244,7 +2252,7 @@ impl Playback {
                             &outgoing_media.cursor,
                             &outgoing_frames,
                             duration,
-                            &outgoing_zoom_timelines[outgoing_index as usize],
+                            outgoing_zoom,
                             &cursor_timelines[outgoing_index as usize],
                         );
                         self.renderer.render_transition_frame(
@@ -2907,6 +2915,40 @@ mod tests {
             segment_has_camera: false,
             display_placeholder: false,
         }
+    }
+
+    #[test]
+    fn removing_the_last_transition_keeps_the_queued_primary_frame() {
+        let mut queued = prefetched_frame(1, 42);
+        queued.segment_index = 1;
+        queued.transition = Some(PrefetchedTransition {
+            segment_frames: decoded_frames(4),
+            segment_index: 0,
+            kind: ClipTransitionType::PushLeft,
+            progress: 0.375,
+        });
+        let (primary, primary_index, transition) = queued.into_cached();
+        let mut timelines = vec![ZoomTransformTimeline::new(
+            &[],
+            None,
+            &cap_project::CursorEvents::default(),
+            ProjectConfiguration::default().screen_movement_spring,
+            3.0,
+            None,
+        )];
+        let ((frames, index, kind, progress), _) =
+            resolve_transition(transition.clone(), &mut timelines, 1.0).unwrap();
+        assert!(Arc::ptr_eq(&frames, &transition.as_ref().unwrap().0));
+        assert_eq!(
+            (index, kind, progress),
+            (0, ClipTransitionType::PushLeft, 0.375)
+        );
+
+        timelines.clear();
+        assert!(resolve_transition(transition, &mut timelines, 1.0).is_none());
+        assert_eq!(primary_index, 1);
+        assert!(primary.screen_frame.is_some());
+        assert!(resolve_transition(None, &mut timelines, 1.0).is_none());
     }
 
     fn prefetched_frame(seek_generation: u64, frame_number: u32) -> PrefetchedFrame {
