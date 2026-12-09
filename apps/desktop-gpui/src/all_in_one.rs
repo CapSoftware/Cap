@@ -1256,8 +1256,16 @@ fn wayland_copy_with_held_picker(target: ScreenCaptureTarget, cx: &mut App) {
         let image = crate::screenshot::capture_screen(target).await?;
         tokio::task::spawn_blocking(move || {
             use std::io::Write as _;
+            use std::os::unix::fs::OpenOptionsExt as _;
             let chunks = cap_gpui_kernels::image_meta::png_chunks(&meta);
-            let file = std::io::BufWriter::new(std::fs::File::create(&written)?);
+            // Owner-only and created new: the temp folder is shared with other users.
+            let file = std::io::BufWriter::new(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&written)?,
+            );
             let mut out = cap_gpui_kernels::image_meta::PngChunkWriter::new(file, chunks);
             image.write_with_encoder(image::codecs::png::PngEncoder::new(&mut out))?;
             out.flush()?;
@@ -1272,10 +1280,11 @@ fn wayland_copy_with_held_picker(target: ScreenCaptureTarget, cx: &mut App) {
         match captured {
             Ok(()) => {
                 crate::app_sounds::AppSound::Notification.play();
-                let copied =
-                    crate::app_windows::copy_with_held_picker(held, path.clone(), cx).await;
-                if let Err(error) = copied {
-                    tracing::error!("copying the selection to the clipboard failed: {error}");
+                match crate::app_windows::copy_with_held_picker(held, path.clone(), cx).await {
+                    Ok(()) => tracing::info!("Quick Capture selection copied"),
+                    Err(error) => {
+                        tracing::error!("copying the selection to the clipboard failed: {error}")
+                    }
                 }
             }
             Err(error) => {

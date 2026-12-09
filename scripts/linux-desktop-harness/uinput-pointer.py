@@ -98,7 +98,6 @@ def main() -> int:
             return f"layout {layout[0]}x{layout[1]}"
         names = parts[1].split("+") if parts[0] == "key" and len(parts) == 2 else []
         if names and all(name in e.ecodes for name in names):
-            # A chord: each key goes down in order and comes up in reverse.
             codes = [e.ecodes[name] for name in names]
             for code in codes:
                 keyboard.write(e.EV_KEY, code, 1)

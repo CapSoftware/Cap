@@ -555,7 +555,7 @@ if want quickcopy && [[ $input == yes ]]; then
     else
       timeout 20 python3 "$here/mutter-keys.py" Control_L+c >>"$out/actions.log" 2>&1
     fi
-    sleep 3
+    wait_log "Quick Capture selection copied\|copying the selection to the clipboard failed\|capturing the selection to copy failed\|All-In-One copy is not available" 20
     types=$(clip_types)
     note "quickcopy clipboard types: $types"
     note "quickcopy log: $(grep -a -i 'copy\|clipboard\|held' "$log" | tail -4 | cut -c1-200 | tr '\n' ' ')"
