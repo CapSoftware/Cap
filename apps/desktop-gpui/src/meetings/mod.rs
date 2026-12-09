@@ -5408,10 +5408,7 @@ impl Meetings {
             // through resumes into it even if nobody had spoken yet.
             let resumable = self.session.last_stop_reason() == Some(StopReason::Sleep)
                 && self.session.resume_may_follow();
-            let empty = saved.is_ok()
-                && !again
-                && written
-                && false_start(&library, &meta, chars);
+            let empty = saved.is_ok() && !again && written && false_start(&library, &meta, chars);
             if resumable && empty {
                 self.sleep_kept = Some(doc_id.clone());
             } else if empty {

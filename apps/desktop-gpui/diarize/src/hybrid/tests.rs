@@ -379,7 +379,7 @@ fn near_tied_model_output_never_moves_an_established_speaker() {
         &[(0, 20_000, 0), (20_000, 40_000, 1), (40_000, 46_000, 0)],
     );
     let mut raw = turns.raw().to_vec();
-    for frame in raw.chunks_exact_mut(SPEAKERS).skip(4_200).take(100) {
+    for frame in &mut raw.as_chunks_mut::<SPEAKERS>().0[4_200..4_300] {
         frame[0] = 131;
         frame[1] = 124;
     }

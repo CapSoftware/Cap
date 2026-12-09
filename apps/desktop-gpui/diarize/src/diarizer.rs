@@ -1539,10 +1539,8 @@ impl MeetingDiarizer {
         let call_voices = self.leaky_voices(&finals, &scores, &assignment, &mut leaked);
         self.mark_leaks(&leaked, &mut assignment);
         let folded = self.fold_echo_voices(&finals, &mut assignment);
-        let user = self.final_user(&finals, &assignment);
         self.recheck_echo(
             &finals,
-            user,
             &call_voices,
             &folded,
             &hears,
@@ -2026,13 +2024,13 @@ impl MeetingDiarizer {
     fn recheck_echo(
         &self,
         finals: &[FinalCluster],
-        user: Option<usize>,
         call_voices: &[bool],
         folded: &[Option<usize>],
         hears: &[bool],
         leaked: &mut [bool],
         assignment: &mut [Option<usize>],
     ) {
+        let user = self.final_user(finals, assignment);
         let slack = self.config.echo_slack_ms;
         let mut spans: [Vec<(u64, u64, usize)>; 2] = [Vec::new(), Vec::new()];
         for (piece, a) in self.pieces.iter().zip(assignment.iter()) {

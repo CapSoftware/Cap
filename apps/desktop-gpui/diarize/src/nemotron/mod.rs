@@ -561,7 +561,14 @@ impl Spool {
             bytes.resize(n * 4, 0);
             file.read_exact(&mut bytes).map_err(|e| format!("could not read the meeting's speech back: {e}"))?;
             samples.clear();
-            samples.extend(bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+            samples.extend(
+                bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(f32::from_le_bytes),
+            );
             each(track, start_ms, &samples)?;
         }
         Ok(())

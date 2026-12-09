@@ -388,11 +388,11 @@ fn cut(tv: &TrackVoices, start_ms: u64, end_ms: u64) -> Vec<(u64, u64, Option<us
     // runs shorter than MIN_PIECE_MS join a neighbour
     let mut kept: Vec<(u64, u64, usize)> = Vec::new();
     for r in runs {
-        if r.1 - r.0 < MIN_PIECE_MS {
-            if let Some(last) = kept.last_mut() {
-                last.1 = r.1;
-                continue;
-            }
+        if r.1 - r.0 < MIN_PIECE_MS
+            && let Some(last) = kept.last_mut()
+        {
+            last.1 = r.1;
+            continue;
         }
         match kept.last_mut() {
             Some(last) if last.2 == r.2 => last.1 = r.1,
