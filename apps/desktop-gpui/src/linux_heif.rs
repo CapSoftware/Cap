@@ -156,14 +156,47 @@ struct Libraries {
     own: Option<Api>,
 }
 
+static LIBRARIES: OnceLock<Libraries> = OnceLock::new();
+
 /// Loaded once per run: plugins installed later need a restart of Cap.
+/// Loading reads every codec plugin from disk, so `warm` starts it off the
+/// UI thread when a screenshot opens.
 fn libraries() -> &'static Libraries {
-    static LIBRARIES: OnceLock<Libraries> = OnceLock::new();
-    LIBRARIES.get_or_init(|| {
+    if let Some(libraries) = LIBRARIES.get() {
+        return libraries;
+    }
+    let started = std::time::Instant::now();
+    let libraries = LIBRARIES.get_or_init(|| {
         let system = load_first(system_copies(), None);
-        let own = load_first(own_copies(), system.as_ref().map(|api| api.path.as_path()));
+        // Cap's own copy only decodes, so it is needed only when the
+        // system's cannot.
+        let own = if system.as_ref().is_some_and(Api::decodes) {
+            None
+        } else {
+            load_first(own_copies(), system.as_ref().map(|api| api.path.as_path()))
+        };
         Libraries { system, own }
-    })
+    });
+    tracing::info!(
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        thread = std::thread::current().name().unwrap_or("unnamed"),
+        system = libraries.system.is_some(),
+        own = libraries.own.is_some(),
+        "libheif ready"
+    );
+    libraries
+}
+
+/// Starts loading libheif on a background thread, once.
+pub fn warm() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let _ = std::thread::Builder::new()
+            .name("libheif-load".into())
+            .spawn(|| {
+                libraries();
+            });
+    });
 }
 
 fn decoder() -> Option<&'static Api> {
@@ -298,6 +331,9 @@ pub fn encode(image: &RgbaImage, path: &Path) -> Result<(), String> {
     ) else {
         return Err("The image is too large for HEIC".into());
     };
+    if width == 0 || height == 0 {
+        return Err("The image is empty".into());
+    }
     let row = image.width() as usize * 4;
     unsafe {
         let context = Owned((api.context_alloc)(), api.context_free);
@@ -352,6 +388,7 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
+        assert!(encode(&RgbaImage::new(0, 4), &dir.path().join("empty.heic")).is_err());
         for (width, height) in [(64, 48), (7, 5)] {
             let image = RgbaImage::from_pixel(width, height, image::Rgba([200, 40, 30, 255]));
             let path = dir.path().join(format!("out-{width}x{height}.heic"));
