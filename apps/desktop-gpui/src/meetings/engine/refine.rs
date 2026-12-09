@@ -4,6 +4,10 @@ use cap_meetings::transcript::{LogLine, Source, Transcript, Utterance, Word};
 
 use super::timeline;
 
+mod phrases;
+
+const MAX_LISTENS: usize = 8;
+
 #[derive(Default)]
 pub(super) struct Review {
     lines: HashMap<String, (Utterance, Vec<Word>)>,
@@ -15,6 +19,7 @@ pub(super) struct Review {
 pub struct Correction {
     before: Utterance,
     replacements: Vec<(usize, String)>,
+    split: Option<Box<phrases::Split>>,
 }
 
 impl Correction {
@@ -47,6 +52,9 @@ impl Correction {
                 return None;
             }
             *word = word.replacen(core(word), &spelling, 1);
+        }
+        if let Some(split) = self.split {
+            split.apply(transcript, &mut line)?;
         }
         line.text = text(&line.words);
         Some(LogLine::Upsert { utterance: line })
@@ -153,11 +161,17 @@ impl Review {
         if let Some((old, previous)) = self.lines.remove(&line.id) {
             self.words -= old.words.len() + previous.len();
         }
-        if self
-            .words
-            .saturating_add(line.words.len() + alternate.len())
-            > 50_000
-            || !(0..line.words.len()).any(|i| name(&line.words, i).is_some())
+        let alternate = if (0..line.words.len()).any(|i| name(&line.words, i).is_some()) {
+            alternate
+        } else {
+            &[]
+        };
+        if !line.is_final
+            || line.words.is_empty()
+            || self
+                .words
+                .saturating_add(line.words.len() + alternate.len())
+                > 50_000
         {
             return;
         }
@@ -166,7 +180,7 @@ impl Review {
             .insert(line.id.clone(), (line.clone(), alternate.to_vec()));
     }
 
-    pub(super) fn plan(self, vocabulary: &[String], listen: bool) -> Plan {
+    pub(super) fn plan(self, vocabulary: &[String], nano: bool, cloud: bool) -> Plan {
         let mut submitted = self.submitted;
         submitted.sort_unstable();
         let mut lines: Vec<_> = self.lines.into_values().collect();
@@ -204,10 +218,16 @@ impl Review {
                 *v = term;
             }
         }
-        if known.is_empty() {
-            return Plan::default();
-        }
-        let mut plan = Plan::default();
+        let phrase = if nano {
+            phrases::plan(&lines, &protected)
+        } else {
+            None
+        };
+        let limit = MAX_LISTENS - if phrase.is_some() { 2 } else { 0 };
+        let mut plan = Plan {
+            phrase,
+            ..Plan::default()
+        };
         for (line, alt) in &lines {
             let mut replacements = Vec::new();
             for (i, word) in line.words.iter().enumerate() {
@@ -229,8 +249,8 @@ impl Review {
                     && let Some(spelling) = candidate(w)
                 {
                     replacements.push((i, spelling.to_owned()));
-                } else if listen
-                    && plan.windows.len() < 8
+                } else if (nano || cloud)
+                    && plan.windows.len() < limit
                     && known.keys().any(|target| related(&key, target))
                 {
                     let keyword = known.keys().any(|&term| {
@@ -238,14 +258,13 @@ impl Review {
                     });
                     let start_ms = word.start_ms.saturating_sub(7_000);
                     let end_ms = word.start_ms.saturating_add(3_000);
-                    let cloud = keyword && covered(&submitted, line.source, start_ms, end_ms);
+                    let cloud =
+                        cloud && keyword && covered(&submitted, line.source, start_ms, end_ms);
                     plan.windows.push(Window {
                         cloud,
                         line: plan.lines.len(),
                         index: i,
-                        start_ms,
-                        end_ms,
-                        samples: Vec::new(),
+                        audio: Audio::new(start_ms, end_ms),
                     });
                 }
             }
@@ -258,6 +277,7 @@ impl Review {
                 plan.lines.push(Correction {
                     before: line.clone(),
                     replacements,
+                    split: None,
                 });
             }
         }
@@ -299,9 +319,36 @@ struct Window {
     cloud: bool,
     line: usize,
     index: usize,
+    audio: Audio,
+}
+
+struct Audio {
     start_ms: u64,
     end_ms: u64,
     samples: Vec<f32>,
+}
+
+impl Audio {
+    fn new(start_ms: u64, end_ms: u64) -> Self {
+        Self {
+            start_ms,
+            end_ms,
+            samples: Vec::new(),
+        }
+    }
+
+    fn capture(&mut self, start: u64, audio: &[f32]) {
+        let next = timeline::ms_to_samples(self.start_ms) + self.samples.len() as u64;
+        let end = timeline::ms_to_samples(self.end_ms).min(start + audio.len() as u64);
+        if start <= next && next < end {
+            self.samples
+                .extend_from_slice(&audio[(next - start) as usize..(end - start) as usize]);
+        }
+    }
+
+    fn ready(&self) -> bool {
+        self.samples.len() as u64 == timeline::ms_to_samples(self.end_ms - self.start_ms)
+    }
 }
 
 #[derive(Default)]
@@ -309,6 +356,7 @@ pub(super) struct Plan {
     lines: Vec<Correction>,
     windows: Vec<Window>,
     known: HashMap<String, String>,
+    phrase: Option<phrases::Check>,
 }
 
 impl Plan {
@@ -319,13 +367,10 @@ impl Plan {
             if self.lines[window.line].before.source != source {
                 continue;
             }
-            let next = timeline::ms_to_samples(window.start_ms) + window.samples.len() as u64;
-            let end = timeline::ms_to_samples(window.end_ms).min(start + audio.len() as u64);
-            if start <= next && next < end {
-                window
-                    .samples
-                    .extend_from_slice(&audio[(next - start) as usize..(end - start) as usize]);
-            }
+            window.audio.capture(start, audio);
+        }
+        if let Some(check) = &mut self.phrase {
+            check.capture(source, start, audio);
         }
     }
 
@@ -336,12 +381,11 @@ impl Plan {
         for window in self.windows {
             let change = &mut self.lines[window.line];
             let words = &change.before.words;
-            if window.samples.len() as u64
-                != timeline::ms_to_samples(window.end_ms - window.start_ms)
-            {
+            if !window.audio.ready() {
                 continue;
             }
-            let Some(other) = listen(window.start_ms, &window.samples, window.cloud) else {
+            let Some(other) = listen(window.audio.start_ms, &window.audio.samples, window.cloud)
+            else {
                 continue;
             };
             let Some(word) = aligned(words, window.index, &other) else {
@@ -356,6 +400,15 @@ impl Plan {
             }
         }
         self.lines.retain(|line| !line.replacements.is_empty());
+        if let Some(check) = self.phrase
+            && let Some(change) = check.confirm(|start, audio| listen(start, audio, false))
+            && !self
+                .lines
+                .iter()
+                .any(|line| line.before.id == change.before.id)
+        {
+            self.lines.push(change);
+        }
         self.lines
     }
 }
@@ -407,7 +460,7 @@ mod tests {
             review.submitted(Source::System, start, 160_000);
             review.submitted(Source::Mic, start + 64_000 + gap, 96_000);
             review.submitted(Source::Mic, start, 64_000);
-            let plan = review.plan(&[spelling.into()], true);
+            let plan = review.plan(&[spelling.into()], false, true);
             assert_eq!(plan.windows.len(), 1);
             assert_eq!(plan.windows[0].cloud, allowed);
         }
@@ -416,7 +469,7 @@ mod tests {
     #[test]
     fn matching_cloud_and_local_context_preserves_punctuation_times_and_voice_edits() {
         let (review, mut before) = example("we chose Acma, today", "we chose Acme today");
-        let mut changes = review.plan(&[], false).finish(|_, _, _| panic!());
+        let mut changes = review.plan(&[], false, false).finish(|_, _, _| panic!());
         assert_eq!(changes.len(), 1);
         let mut current = Transcript::default();
         current.upsert(line(0, "we chose Acme today"));
@@ -434,7 +487,7 @@ mod tests {
         use cap_meetings::transcript::Voice;
         let (review, before) = example("we chose Acma today", "we chose Acme today");
         let change = review
-            .plan(&[], false)
+            .plan(&[], false, false)
             .finish(|_, _, _| panic!())
             .pop()
             .unwrap();
@@ -470,7 +523,7 @@ mod tests {
     fn a_local_recheck_requires_continuous_audio_on_the_right_track() {
         for missing in [false, true] {
             let (review, before) = example("we chose Acma today", "");
-            let mut plan = review.plan(&[], true);
+            let mut plan = review.plan(&[], true, false);
             let start = timeline::ms_to_samples(33_700);
             plan.capture(Source::System, start, &vec![1.; 160_000]);
             plan.capture(Source::Mic, start, &vec![0.2; 64_000]);
@@ -495,7 +548,7 @@ mod tests {
     fn corrections_do_not_overwrite_edits_or_revive_removed_words() {
         let (review, mut before) = example("we chose Acma today", "we chose Acme today");
         let change = review
-            .plan(&[], false)
+            .plan(&[], false, false)
             .finish(|_, _, _| panic!())
             .pop()
             .unwrap();
@@ -523,13 +576,13 @@ mod tests {
             let (review, _) = example(original, alt);
             assert!(
                 review
-                    .plan(&[], false)
+                    .plan(&[], false, false)
                     .finish(|_, _, _| panic!())
                     .is_empty()
             );
         }
         let (review, _) = example("we chose Acma today", "we chose Acme today");
-        let plan = review.plan(&["Acma Corp".into()], true);
+        let plan = review.plan(&["Acma Corp".into()], true, false);
         assert!(plan.windows.is_empty());
         assert!(plan.finish(|_, _, _| panic!()).is_empty());
     }
@@ -540,7 +593,7 @@ mod tests {
         review.observe(&before, &line(41_000, "we chose Acme today").words);
         assert!(
             review
-                .plan(&[], false)
+                .plan(&[], false, false)
                 .finish(|_, _, _| panic!())
                 .is_empty()
         );
@@ -551,9 +604,100 @@ mod tests {
         review.observe(&before, &line(40_000, "we chose Acme today").words);
         assert!(
             review
-                .plan(&[], false)
+                .plan(&[], false, false)
                 .finish(|_, _, _| panic!())
                 .is_empty()
         );
+    }
+
+    fn phrase_example() -> (Review, Transcript, Vec<Word>) {
+        let mut review = Review::default();
+        let mut transcript = Transcript::default();
+        let original = line(40_000, "we need proceeds, today");
+        let mut heard = original.words.clone();
+        let mut first = heard[2].clone();
+        first.text = "pro".into();
+        first.end_ms = 40_850;
+        heard[2].text = "seats".into();
+        heard[2].start_ms = first.end_ms;
+        heard.insert(2, first);
+        for u in [
+            line(10_000, "one pro seat remains"),
+            line(20_000, "three seats remain"),
+            original,
+        ] {
+            review.observe(&u, &[]);
+            transcript.upsert(u);
+        }
+        (review, transcript, heard)
+    }
+
+    #[test]
+    fn split_requires_two_distinct_local_checks_and_current_evidence() {
+        let (review, mut transcript, heard) = phrase_example();
+        let mut plan = review.plan(&[], true, true);
+        let mut calls = 0;
+        let mut audio = vec![0.3; 16 * 45_000];
+        audio[..16 * 15_000].fill(0.1);
+        audio[16 * 15_000..16 * 25_000].fill(0.2);
+        plan.capture(Source::Mic, 0, &audio);
+        let mut changes = plan.finish(|start, samples, cloud| {
+            assert!(!cloud);
+            assert_eq!(start, 34_480);
+            assert_eq!(samples[0], [0.1, 0.2][calls]);
+            assert_eq!(samples[16 * 3_200], 0.);
+            assert_eq!(samples[16 * 3_420], 0.3);
+            calls += 1;
+            Some(heard.clone())
+        });
+        assert_eq!(calls, 2);
+        let change = changes.pop().unwrap();
+        let Some(LogLine::Upsert { utterance }) = change.clone().apply(&transcript) else {
+            panic!()
+        };
+        assert_eq!(utterance.text, "we need pro seats, today");
+        assert_eq!(utterance.words[2].start_ms, 40_700);
+        assert_eq!(utterance.words[2].end_ms, 40_850);
+        assert_eq!(utterance.words[3].start_ms, 40_850);
+        assert_eq!(utterance.words[3].end_ms, 41_000);
+        let mut other = transcript.get("20000").unwrap().clone();
+        other.words[1].start_ms += 1;
+        transcript.upsert(other);
+        assert!(change.apply(&transcript).is_none());
+    }
+
+    #[test]
+    fn preserve_one_word_when_the_audio_or_dictionary_disagrees() {
+        for protected in ["proceeds", "pro seat", "seats"] {
+            let (review, _, _) = phrase_example();
+            assert!(
+                review
+                    .plan(&[protected.into()], true, true)
+                    .phrase
+                    .is_none()
+            );
+        }
+        let (review, _, _) = phrase_example();
+        assert!(review.plan(&[], false, true).phrase.is_none());
+        for kind in ["missing", "same word", "neighbour", "timing"] {
+            let (review, transcript, mut heard) = phrase_example();
+            let mut plan = review.plan(&[], true, false);
+            plan.capture(Source::Mic, 0, &vec![0.2; 16 * 45_000]);
+            let mut first = true;
+            let changes = plan.finish(|_, _, _| {
+                if first {
+                    first = false;
+                } else {
+                    match kind {
+                        "missing" => return None,
+                        "same word" => return Some(transcript.get("40000").unwrap().words.clone()),
+                        "neighbour" => heard[4].text = "tomorrow".into(),
+                        _ => heard[3].end_ms += 101,
+                    }
+                }
+                Some(heard.clone())
+            });
+            assert!(changes.is_empty());
+        }
     }
 }

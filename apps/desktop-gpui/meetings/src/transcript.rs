@@ -10,6 +10,7 @@ pub use cap_diarize::SpeakerNames;
 use crate::serde_util::{lenient, lenient_option};
 use crate::text::{char_count, find_ci, fold_query, normalised_words, snippet};
 
+mod echo;
 #[cfg(test)]
 mod tests;
 
@@ -660,26 +661,36 @@ impl Transcript {
             return false;
         }
         let mut other_words = 0;
-        let mut exchanges = false;
+        let mut mic = String::new();
+        let mut last = 0;
         for turn in self.turns().iter().filter(|turn| !self.turn_left_out(turn)) {
-            if turn.source != Source::Mic || self.turn_speaker(turn) != SpeakerLabel::User {
+            if turn.source != Source::Mic
+                || matches!(self.turn_speaker(turn), SpeakerLabel::Named(_))
+            {
                 other_words += turn.text.split_whitespace().take(2).count();
                 if other_words > 1 {
                     return false;
                 }
                 continue;
             }
-            let mut answers = 0;
-            for (index, _) in turn.text.match_indices('?') {
-                let question = turn.text[..index]
+            if turn.start_ms.saturating_sub(last) >= TURN_GAP_MS {
+                mic.push('.');
+            }
+            mic.push(' ');
+            mic.push_str(&turn.text);
+            last = turn.end_ms;
+        }
+        mic.match_indices('?')
+            .filter(|&(index, _)| {
+                let question = mic[..index]
                     .rsplit(['.', '!', '?'])
                     .next()
                     .unwrap_or_default();
-                let reply = turn.text[index + 1..]
+                let reply = mic[index + 1..]
                     .split(['.', '!', '?'])
                     .next()
                     .unwrap_or_default();
-                if question
+                question
                     .split_whitespace()
                     .any(|w| w.eq_ignore_ascii_case("you"))
                     && reply
@@ -687,16 +698,9 @@ impl Transcript {
                         .take(8)
                         .filter_map(|word| word.split(['\'', '’']).next())
                         .any(|w| w.eq_ignore_ascii_case("I"))
-                {
-                    answers += 1;
-                    if answers == 2 {
-                        exchanges = true;
-                        break;
-                    }
-                }
-            }
-        }
-        exchanges
+            })
+            .nth(1)
+            .is_some()
     }
 
     pub fn turn_speaker(&self, turn: &Turn) -> SpeakerLabel {

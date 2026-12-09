@@ -151,6 +151,7 @@ pub struct Missed {
 pub enum EngineCommand {
     SetMode(EngineMode),
     Append(Vec<LogLine>),
+    Flush(flume::Sender<bool>),
     Respell(Arc<Corrector>),
     /// Capture opened another file for a track (after a failed write).
     AudioPart(AudioPart),
@@ -204,6 +205,7 @@ pub enum EngineEvent {
         doc_id: String,
         wait: Option<RepairWait>,
         attempts: Vec<(String, bool)>,
+        echo_prefixes: HashMap<String, Vec<Word>>,
     },
 }
 
@@ -1039,7 +1041,8 @@ impl Worker {
         let terms = self.config.dictionary.current();
         let mut plan = std::mem::take(&mut self.review).plan(
             &terms.vocabulary,
-            nano.is_some() || self.can_review_in_cloud(),
+            nano.is_some(),
+            self.can_review_in_cloud(),
         );
         if self.coverage_sweep(&mut plan) {
             self.repair_after_stop();
@@ -1066,6 +1069,11 @@ impl Worker {
             doc_id: self.config.doc_id.clone(),
             wait: self.repair_wait(),
             attempts: self.repair_attempts(),
+            echo_prefixes: self
+                .voices
+                .as_mut()
+                .map(Voices::take_echo_prefixes)
+                .unwrap_or_default(),
         });
     }
 
@@ -1120,6 +1128,10 @@ impl Worker {
         match command {
             EngineCommand::SetMode(mode) => self.set_mode(mode, None),
             EngineCommand::Append(lines) => self.append(&lines),
+            EngineCommand::Flush(done) => {
+                self.flush_unwritten();
+                let _ = done.send(!self.status.disk_failed);
+            }
             EngineCommand::Respell(corrector) => self.respell(corrector),
             EngineCommand::AudioPart(part) => {
                 if !self.config.audio.contains(&part) {

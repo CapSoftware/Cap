@@ -2404,3 +2404,32 @@ fn a_context_check_discards_a_reply_when_permission_is_revoked() {
     );
     assert!(!enabled.load(Ordering::Acquire));
 }
+
+#[test]
+fn the_final_flush_retries_pending_edits_before_notes_read_the_log() {
+    let mut b = bench(tail_gap(START, 32_000), Vec::new());
+    let full = Arc::new(AtomicBool::new(true));
+    b.worker.hooks.disk_full = Some(full.clone());
+    let reply = Utterance {
+        id: "reply".into(),
+        text: "Here is the answer.".into(),
+        is_final: true,
+        ..Default::default()
+    };
+    b.worker
+        .command(EngineCommand::Append(vec![LogLine::Upsert {
+            utterance: reply.clone(),
+        }]));
+    assert!(!b.worker.unwritten.is_empty());
+    let (done, saved) = flume::bounded(1);
+    b.worker.command(EngineCommand::Flush(done));
+    assert!(!saved.try_recv().unwrap());
+    full.store(false, Ordering::Release);
+    let (done, saved) = flume::bounded(1);
+    b.worker.command(EngineCommand::Flush(done));
+    assert!(saved.try_recv().unwrap());
+    assert_eq!(
+        Transcript::load_jsonl(&b.path).unwrap().0.get("reply"),
+        Some(&reply)
+    );
+}

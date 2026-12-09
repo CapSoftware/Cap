@@ -43,7 +43,7 @@ use cap_meetings::{
     session::{OwnCall, Session, SessionAction, SessionState, Warning},
     settings::{Engine, Language, MeetingSettings, Microphone},
     templates::{self, Template},
-    transcript::{EchoConfig, EchoReport, LogLine, Transcript, Utterance, append_jsonl},
+    transcript::{EchoConfig, EchoReport, LogLine, Transcript, Utterance, Word, append_jsonl},
 };
 use cap_recording::feeds::microphone::{
     AddSender, MicrophoneFeed, MicrophoneSamples, RemoveSender,
@@ -783,7 +783,7 @@ struct Finishing {
     /// them have no saved audio to fill them from.
     open_gaps: u32,
     unrepairable: u32,
-    disk_failed: bool,
+    late: Option<Box<voices::LateResult>>,
     /// Finishing a meeting from an earlier run, not one just stopped.
     repair: bool,
     /// The transcript's size before the repair, to tell if it grew.
@@ -4867,7 +4867,7 @@ impl Meetings {
             voices,
             open_gaps: 0,
             unrepairable: 0,
-            disk_failed: false,
+            late: None,
             repair: false,
             chars_before: 0,
         });
@@ -5274,13 +5274,16 @@ impl Meetings {
                 self.apply_final_voices(&doc_id, *voices, cx);
             }
             EngineEvent::LateSpeakers { doc_id, late } => {
-                self.apply_late_voices(&doc_id, *late, cx);
+                if let Some(finishing) = self.finishing.iter_mut().find(|f| f.doc_id == doc_id) {
+                    finishing.late = Some(late);
+                } else {
+                    self.apply_late_voices(&doc_id, *late, cx);
+                }
             }
             EngineEvent::Status { doc_id, status } => {
                 if let Some(finishing) = self.finishing.iter_mut().find(|f| f.doc_id == doc_id) {
                     finishing.open_gaps = status.gaps;
                     finishing.unrepairable = status.unrepairable;
-                    finishing.disk_failed = status.disk_failed;
                 }
                 if let Some(active) = self.active.as_mut().filter(|a| a.doc_id == doc_id) {
                     active.engine = status;
@@ -5291,7 +5294,47 @@ impl Meetings {
                 doc_id,
                 wait,
                 attempts,
-            } => self.on_drained(doc_id, wait, attempts, cx),
+                echo_prefixes,
+            } => self.finish_transcript(doc_id, wait, attempts, echo_prefixes, cx),
+        }
+    }
+
+    fn finish_transcript(
+        &mut self,
+        doc_id: String,
+        wait: Option<engine::RepairWait>,
+        attempts: Vec<(String, bool)>,
+        echo_prefixes: HashMap<String, Vec<Word>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(finishing) = self.finishing.iter().find(|f| f.doc_id == doc_id) else {
+            return;
+        };
+        if !finishing.repair && self.recording.as_ref().is_none_or(|r| r.doc_id != doc_id) {
+            let terms = cap_meetings::dictionary::spellings(self.settings.transcription.entries());
+            let edits = finishing
+                .transcript
+                .mixed_echo_edits(&terms, &echo_prefixes);
+            if !edits.is_empty() {
+                self.edit_voices(&doc_id, edits, cx);
+            }
+        }
+        // Auto-notes reload the file as soon as the meeting leaves finishing.
+        // Its last speaker and transcript edits can still be in the writer queue.
+        let (done, saved) = flume::bounded(1);
+        if let Some(finishing) = self.finishing.iter().find(|f| f.doc_id == doc_id)
+            && finishing.engine.send(EngineCommand::Flush(done)).is_ok()
+        {
+            cx.spawn(async move |this, cx| {
+                let written = saved.recv_async().await.unwrap_or(false);
+                this.update(cx, |this, cx| {
+                    this.on_drained(doc_id, wait, attempts, written, cx)
+                })
+                .ok();
+            })
+            .detach();
+        } else {
+            self.on_drained(doc_id, wait, attempts, false, cx);
         }
     }
 
@@ -5300,6 +5343,7 @@ impl Meetings {
         doc_id: String,
         wait: Option<engine::RepairWait>,
         attempts: Vec<(String, bool)>,
+        written: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(index) = self.finishing.iter().position(|f| f.doc_id == doc_id) else {
@@ -5340,7 +5384,7 @@ impl Meetings {
                 tracing::info!(doc_id, added = chars - finishing.chars_before, "a repair added words after the notes were written");
                 persist::set_flag(&mut meta, persist::NOTES_STALE_KEY, true);
             }
-            match persist::after_drain(&mut meta, &attempts, finishing.disk_failed, wait) {
+            match persist::after_drain(&mut meta, &attempts, !written, wait) {
                 (true, _) => {
                     tracing::warn!(doc_id, gaps = finishing.open_gaps, "meeting audio left to repair at the next launch");
                 }
@@ -5364,7 +5408,7 @@ impl Meetings {
                 && self.session.resume_may_follow();
             let empty = saved.is_ok()
                 && !again
-                && !finishing.disk_failed
+                && written
                 && false_start(&library, &meta, chars);
             if resumable && empty {
                 self.sleep_kept = Some(doc_id.clone());
@@ -5389,13 +5433,19 @@ impl Meetings {
             && self.session_doc.as_deref() == Some(doc_id.as_str())
         {
             self.session_doc = None;
-            let actions = self.session.on_capture_stopped(self.now(), chars);
+            let mut actions = self.session.on_capture_stopped(self.now(), chars);
+            if !written {
+                actions.retain(|action| !matches!(action, SessionAction::GenerateNotes));
+            }
             self.apply_session_actions(actions, cx);
         }
-        if finishing.generate_notes && !heard_nothing {
+        if written && let Some(late) = finishing.late {
+            self.apply_late_voices(&doc_id, *late, cx);
+        }
+        if written && finishing.generate_notes && !heard_nothing {
             self.start_auto_notes(doc_id.clone(), cx);
         }
-        if finishing.repair && !heard_nothing && !finishing.generate_notes {
+        if written && finishing.repair && !heard_nothing && !finishing.generate_notes {
             self.notes_after_repair(&doc_id, cx);
         }
         self.drop_scratch_when_done(&doc_id, cx);
@@ -5523,7 +5573,7 @@ impl Meetings {
             voices: LiveVoices::default(),
             open_gaps,
             unrepairable: 0,
-            disk_failed: false,
+            late: None,
             repair: true,
             chars_before,
         });
@@ -7747,6 +7797,8 @@ fn late_labels(
         tracing::info!(offered, "Nemotron after Stop: nothing left to move");
         return None;
     }
+    let skipped = offered - assign.len();
+    transcript.include_split_replies(&mut assign);
     let mut relabelled = transcript.clone();
     relabelled.assign_speakers(&assign);
     pass.speakers = speakers_with_lines(&pass.speakers, &relabelled);
@@ -7764,7 +7816,7 @@ fn late_labels(
     let changes = names.apply_late(&pass);
     tracing::info!(
         relabelled = assign.len(),
-        skipped = offered - assign.len(),
+        skipped,
         voices = pass.speakers.len(),
         renamed = changes.len(),
         "Nemotron after Stop moved lines"

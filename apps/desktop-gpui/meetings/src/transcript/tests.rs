@@ -1684,3 +1684,214 @@ fn a_shared_microphone_does_not_identify_an_interview_guest_as_the_owner() {
     t.set_speaker_label_for_source(Source::Mic, Some("Sam".into()));
     assert!(!t.microphone_may_be_shared());
 }
+
+#[test]
+fn automatic_voice_numbers_do_not_identify_a_guest_on_a_shared_microphone() {
+    use cap_diarize::Track;
+
+    let mut t = Transcript::new();
+    t.upsert(voiced("a", Source::Mic, 0, "Where did you learn?", 2));
+    t.upsert(voiced("b", Source::Mic, 1_100, "I learnt at home.", 1));
+    t.upsert(voiced("c", Source::Mic, 2_200, "Do you still practise?", 2));
+    t.upsert(voiced(
+        "d",
+        Source::Mic,
+        3_300,
+        "I practise every morning.",
+        1,
+    ));
+    t.set_names(names_for(&[
+        info(1, Track::Mic, 0, true),
+        info(2, Track::Mic, 1_000, false),
+    ]));
+    assert!(t.microphone_may_be_shared());
+    t.set_speaker_label_for_source(Source::Mic, Some("Alex".into()));
+    assert!(!t.microphone_may_be_shared());
+}
+
+fn mixed(mic: &str, call: &str) -> Transcript {
+    let mut transcript = Transcript::new();
+    transcript.upsert(timed("call", Source::System, 10_020, call, 200));
+    transcript.upsert(timed("mic", Source::Mic, 10_000, mic, 200));
+    transcript
+}
+
+#[test]
+fn a_question_inside_a_mic_segment_keeps_both_replies_in_order() {
+    let mut t = Transcript::new();
+    let mut mic = timed(
+        "mic",
+        Source::Mic,
+        9_600,
+        "All set. Have you got the slides for today? One moment. Shall we invite the other team too? Please do.",
+        200,
+    );
+    mic.speaker_id = Some(7);
+    t.upsert(mic);
+    t.upsert(timed(
+        "a",
+        Source::System,
+        9_830,
+        "Right. Have you got the slides for today?",
+        200,
+    ));
+    t.upsert(timed(
+        "b",
+        Source::System,
+        11_830,
+        "Shall we invite the other team too?",
+        200,
+    ));
+    let original = t.clone();
+    let edits = t.mixed_echo_edits(&[], &Default::default());
+    for edit in &edits {
+        t.apply(edit.clone());
+    }
+    assert_eq!(
+        t.turns()
+            .iter()
+            .map(|u| u.text.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "All set.",
+            "Right. Have you got the slides for today?",
+            "One moment.",
+            "Shall we invite the other team too?",
+            "Please do."
+        ]
+    );
+    assert_eq!(t.get("mic").unwrap().end_ms, 10_000);
+    assert_eq!(t.get("mic:reply@11400").unwrap().speaker_id, Some(7));
+    assert_eq!(t.get("mic:reply@13200").unwrap().end_ms, 13_600);
+    assert!(t.mixed_echo_edits(&[], &Default::default()).is_empty());
+    let mut replay = original;
+    for edit in edits {
+        replay.apply(serde_json::from_str(&serde_json::to_string(&edit).unwrap()).unwrap());
+    }
+    assert_eq!(replay.utterances(), t.utterances());
+    t.assign_speakers(&[("mic:reply@13200".into(), 9)]);
+    let mut late = vec![("mic".to_owned(), 8)];
+    t.include_split_replies(&mut late);
+    t.assign_speakers(&late);
+    assert_eq!(t.get("mic:reply@11400").unwrap().speaker_id, Some(8));
+    assert_eq!(t.get("mic:reply@13200").unwrap().speaker_id, Some(9));
+}
+
+#[test]
+fn similar_sentences_with_different_facts_remain_intact() {
+    for (mic, call) in [
+        ("not", "now"),
+        ("five", "nine"),
+        ("$40", "$14"),
+        ("Tuesday", "Thursday"),
+        ("cancel", "book"),
+        ("me", "us"),
+        ("can't", "can"),
+    ] {
+        let t = mixed(
+            &format!("Are you sure we said {mic} on the last call with them? Sure."),
+            &format!("Are you sure we said {call} on the last call with them?"),
+        );
+        assert!(
+            t.mixed_echo_edits(&[], &Default::default()).is_empty(),
+            "{mic} versus {call}"
+        );
+    }
+}
+
+#[test]
+fn only_simultaneous_original_and_included_speech_can_be_trimmed() {
+    let q = "Can you share your latest draft today?";
+    let baseline = mixed(&format!("{q} I can."), q);
+    assert_eq!(baseline.mixed_echo_edits(&[], &Default::default()).len(), 1);
+    for id in ["mic", "call"] {
+        for i in 0..7 {
+            let mut t = baseline.clone();
+            let mut line = t.get(id).unwrap().clone();
+            match i {
+                0 => line.is_final = false,
+                1 => line.text.push_str(" Edited"),
+                2 => line.words[2].end_ms += 1,
+                3 => line.words.clear(),
+                4 => t.choose_voice(Voice::Source(line.source), Some(true)),
+                5 => line.speaker = Some("Guest".into()),
+                _ => line = timed(id, line.source, 11_200, &line.text, 200),
+            }
+            t.remove(&[id]);
+            t.upsert(line);
+            assert!(
+                t.mixed_echo_edits(&[], &Default::default()).is_empty(),
+                "{id} {i}"
+            );
+        }
+    }
+    let mut occupied = mixed(&format!("Thanks. {q} I can."), q);
+    occupied.upsert(timed("call", Source::System, 10_220, q, 200));
+    occupied.upsert(timed(
+        "mic:reply@11600",
+        Source::Mic,
+        50_000,
+        "Other text",
+        200,
+    ));
+    assert!(
+        occupied
+            .mixed_echo_edits(&[], &Default::default())
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_misheard_phrase_needs_agreement_in_a_separate_reply() {
+    let phrase = "Would that be a fixed rate per mile each way?";
+    let mut t = mixed(&format!("{phrase} It is per mile."), phrase);
+    let mut call = t.get("call").unwrap().clone();
+    call.words[6].text = "permit".into();
+    call.words[6].end_ms = call.words[7].end_ms;
+    call.words.remove(7);
+    call.text = phrase.replace("per mile", "permit");
+    t.upsert(call);
+    assert!(
+        t.mixed_echo_edits(&["permit".into()], &Default::default())
+            .is_empty()
+    );
+    let mut split = t.clone();
+    let prefix = split.get("mic").unwrap().words[..10].to_vec();
+    let prefixes = std::collections::HashMap::from([("mic".into(), prefix)]);
+    split.upsert(timed("mic", Source::Mic, 12_000, "It is per mile.", 200));
+    let edits = split.mixed_echo_edits(&[], &prefixes);
+    assert_eq!(edits.len(), 1);
+    let mut excluded = split.clone();
+    excluded.choose_voice(Voice::Source(Source::Mic), Some(true));
+    assert!(excluded.mixed_echo_edits(&[], &prefixes).is_empty());
+    excluded.choose_voice(Voice::Source(Source::Mic), None);
+    excluded.remove(&["mic"]);
+    assert!(excluded.mixed_echo_edits(&[], &prefixes).is_empty());
+    for edit in edits {
+        split.apply(edit);
+    }
+    assert_eq!(split.get("call").unwrap().text, phrase);
+    assert_eq!(split.get("mic").unwrap().text, "It is per mile.");
+    let mut no_repeat = t.clone();
+    no_repeat.upsert(timed(
+        "mic",
+        Source::Mic,
+        10_000,
+        &format!("{phrase} It is per day."),
+        200,
+    ));
+    assert!(
+        no_repeat
+            .mixed_echo_edits(&[], &Default::default())
+            .is_empty()
+    );
+    for edit in t.mixed_echo_edits(&[], &Default::default()) {
+        t.apply(edit);
+    }
+    let corrected = t.get("call").unwrap();
+    assert_eq!(corrected.text, phrase);
+    assert!(has_original_words(corrected));
+    assert_eq!(corrected.words[6].start_ms, 11_220);
+    assert_eq!(corrected.words[7].end_ms, 11_620);
+    assert_eq!(t.get("mic").unwrap().text, "It is per mile.");
+}
