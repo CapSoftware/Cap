@@ -452,7 +452,7 @@ impl RecoveryManager {
         if finishing::contains(project_path) {
             return Ok(());
         }
-        RecoveryLock::acquire_for_open(project_path).map(drop)
+        RecoveryLock::acquire_for_open(project_path, true).map(drop)
     }
 
     pub fn remux_if_needed(project_path: &Path) -> Result<bool, RecoveryError> {
@@ -472,7 +472,7 @@ impl RecoveryManager {
         }
         let _release = recording_lock::ReleaseWhenDone(project_path);
         let incomplete = {
-            let _lock = RecoveryLock::acquire_for_open(project_path)?;
+            let _lock = RecoveryLock::acquire_for_open(project_path, false)?;
             let Ok(meta) = RecordingMeta::load_for_project(project_path) else {
                 return Ok(false);
             };
@@ -4204,11 +4204,11 @@ struct RecoveryLock {
 }
 
 impl RecoveryLock {
-    fn acquire_for_open(project: &Path) -> Result<Self, RecoveryError> {
+    fn acquire_for_open(project: &Path, allow_read_only: bool) -> Result<Self, RecoveryError> {
         let root = recovery_root(project)?;
         if completed_without_pending_recovery(&root)? {
             // Stop can save Complete before it finishes writing the edit. Keep both locks.
-            let lock = Self::lock(&root, true)?;
+            let lock = Self::lock(&root, allow_read_only)?;
             if completed_without_pending_recovery(&root)? {
                 return Ok(lock);
             }
@@ -4246,7 +4246,7 @@ impl RecoveryLock {
         Ok(lock)
     }
 
-    fn lock(project: &Path, settled: bool) -> Result<Self, RecoveryError> {
+    fn lock(project: &Path, allow_read_only: bool) -> Result<Self, RecoveryError> {
         let recording = recording_lock::probe(project)?;
         let path = project.join(".recovery.lock");
         let mut options = std::fs::OpenOptions::new();
@@ -4256,7 +4256,7 @@ impl RecoveryLock {
             use std::os::unix::fs::OpenOptionsExt;
             options
                 .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
         }
         #[cfg(windows)]
         {
@@ -4274,7 +4274,7 @@ impl RecoveryLock {
         };
         let file = match options.open(&path) {
             Err(error)
-                if settled
+                if allow_read_only
                     && matches!(
                         error.kind(),
                         std::io::ErrorKind::PermissionDenied
