@@ -2202,6 +2202,59 @@ fn instant_live_cached_media_and_stop_do_not_wait_for_unused_batch() {
 }
 
 #[test]
+fn instant_live_late_batch_supplies_pending_individual_signers() {
+    for (skip, pairs) in [(0, 10), (1, 30)] {
+        let scratch = Scratch::new("instant_late_batch");
+        virtual_time(async {
+            let mock = MockCap::start(vec![Rule {
+                skip,
+                ..rule(
+                    Route::Api("/api/upload/signed"),
+                    Fault::Delay(Duration::from_secs(13)),
+                )
+                .times(32)
+            }])
+            .await;
+            scratch.sign_in(&mock.url);
+            let (video, audio) = instant_tracks(&scratch.0, pairs);
+            let (sender, events) = flume::unbounded();
+            for (video, audio) in video.iter().zip(&audio) {
+                sender.send(video.clone()).unwrap();
+                sender.send(audio.clone()).unwrap();
+            }
+            drop(sender);
+            let started = tokio::time::Instant::now();
+            upload_segments(
+                &LiveSegmentTransport::default(),
+                INSTANT_VIDEO_ID,
+                events,
+                mock.cancel_flag(),
+                None,
+            )
+            .await
+            .unwrap();
+            let delayed = mock.lock().rules[0].fired;
+            assert!(
+                delayed > 1,
+                "no individual fallback started: {}",
+                mock.timeline()
+            );
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "{}",
+                mock.timeline()
+            );
+            assert_eq!(mock.count("POST", "signed/batch"), skip as usize + 1);
+            assert_eq!(mock.count("PUT", "/segments/video/"), video.len());
+            assert_eq!(mock.count("PUT", "/segments/audio/"), audio.len());
+            assert_segments_stored(&mock, INSTANT_VIDEO_ID, &video, &audio);
+            assert_eq!(mock.confirmations().len(), 1);
+            mock.assert_clean();
+        });
+    }
+}
+
+#[test]
 fn instant_live_hung_batch_falls_back_to_individual_urls() {
     for (skip, pairs, seconds) in [(0, 3, 15), (1, 24, 52)] {
         let scratch = Scratch::new("instant_batch_timeout");

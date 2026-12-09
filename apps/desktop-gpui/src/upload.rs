@@ -30,7 +30,7 @@ const MAX_CHUNK_SIZE: u64 = 15 * 1024 * 1024;
 const DRIVE_CHUNK_ALIGNMENT: u64 = 256 * 1024;
 const MAX_SEGMENT_UPLOADS: usize = 6;
 const SEGMENT_URL_PREFETCH: u32 = 20;
-const SEGMENT_URL_BATCH_TIMEOUT: Duration = Duration::from_secs(12);
+const SEGMENT_URL_FALLBACK_DELAY: Duration = Duration::from_secs(12);
 const SEGMENT_URL_BATCH_COOLDOWN: Duration = Duration::from_secs(4);
 const SEGMENT_UPLOAD_ATTEMPTS: u32 = 3;
 const SEGMENT_RETRY_WINDOW: Duration = Duration::from_secs(5 * 60);
@@ -753,6 +753,51 @@ fn segment_retry_backoff(round: u32) -> Duration {
         .min(SEGMENT_RETRY_MAX_DELAY)
 }
 
+#[derive(Default)]
+struct SegmentUrls {
+    urls: Mutex<HashMap<String, String>>,
+    updated: tokio::sync::Notify,
+}
+
+impl SegmentUrls {
+    fn extend(&self, urls: HashMap<String, String>) {
+        self.urls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .extend(urls);
+        self.updated.notify_waiters();
+    }
+
+    async fn target(
+        &self,
+        video_id: &str,
+        subpath: &str,
+        cancel: &AtomicBool,
+    ) -> Result<SignedUploadTarget, AuthApiError> {
+        let individual = presign_put_target(video_id, subpath, Some(cancel));
+        tokio::pin!(individual);
+        loop {
+            let updated = self.updated.notified();
+            if let Some(url) = self
+                .urls
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(subpath)
+            {
+                return Ok(SignedUploadTarget {
+                    url,
+                    headers: HashMap::new(),
+                });
+            }
+
+            tokio::select! {
+                target = &mut individual => return target,
+                _ = updated => {}
+            }
+        }
+    }
+}
+
 trait SegmentTransport: Send + Sync {
     fn prepare(
         &self,
@@ -771,7 +816,7 @@ trait SegmentTransport: Send + Sync {
         &self,
         video_id: String,
         event: SegmentCompletedEvent,
-        signed_urls: Arc<Mutex<HashMap<String, String>>>,
+        signed_urls: Arc<SegmentUrls>,
         cancel: Arc<AtomicBool>,
     ) -> impl Future<Output = Result<SegmentCompletedEvent, SegmentUploadError>> + Send;
     fn manifest(
@@ -868,13 +913,9 @@ impl SegmentTransport for LiveSegmentTransport {
         count: u32,
     ) -> Result<HashMap<String, String>, String> {
         let signed_at = tokio::time::Instant::now();
-        let mut urls = tokio::time::timeout(
-            SEGMENT_URL_BATCH_TIMEOUT,
-            prefetch_segment_urls(video_id, start, count),
-        )
-        .await
-        .map_err(|_| AuthApiError::Timeout.to_string())?
-        .map_err(|error| error.to_string())?;
+        let mut urls = prefetch_segment_urls(video_id, start, count)
+            .await
+            .map_err(|error| error.to_string())?;
         if let Some(url) = urls.remove(MANIFEST_SUBPATH) {
             self.keep_manifest_target(ReusableUploadTarget::new(
                 SignedUploadTarget {
@@ -890,7 +931,7 @@ impl SegmentTransport for LiveSegmentTransport {
         &self,
         video_id: String,
         event: SegmentCompletedEvent,
-        signed_urls: Arc<Mutex<HashMap<String, String>>>,
+        signed_urls: Arc<SegmentUrls>,
         cancel: Arc<AtomicBool>,
     ) -> Result<SegmentCompletedEvent, SegmentUploadError> {
         upload_segment_with_retry(
@@ -935,26 +976,20 @@ async fn upload_segments(
     preparation_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut preparation_request = None;
     let mut next_preparation_request = tokio::time::Instant::now();
-    let mut next_prefetch = SEGMENT_URL_PREFETCH + 1;
-    let mut refill = None;
+    let signed_urls = Arc::new(SegmentUrls::default());
+    let mut next_prefetch = 1;
+    let mut refill = Some(Box::pin(transport.prefetch(
+        video_id,
+        next_prefetch,
+        SEGMENT_URL_PREFETCH,
+    )));
+    let mut fallback_at = Some(tokio::time::Instant::now() + SEGMENT_URL_FALLBACK_DELAY);
     let mut waiting_for_refill = None;
     let mut refill_retry_at = None;
     let mut deferred = VecDeque::new();
     let mut first_failures: HashMap<String, (tokio::time::Instant, String)> = HashMap::new();
     let mut retry_round = 0u32;
     let mut retry_at = tokio::time::Instant::now();
-    let prefetched = checked_segment_step(&cancel, || async {
-        Ok(transport.prefetch(video_id, 1, SEGMENT_URL_PREFETCH).await)
-    })
-    .await?;
-    let prefetched = match prefetched {
-        Err(error) if error == GOOGLE_DRIVE_FULL => return Err(error),
-        prefetched => prefetched,
-    };
-    let signed_urls = Arc::new(Mutex::new(prefetched.unwrap_or_else(|error| {
-        tracing::warn!("Failed to prefetch instant upload URLs: {error}");
-        HashMap::new()
-    })));
 
     loop {
         if cancel.load(Ordering::Acquire) {
@@ -1016,6 +1051,7 @@ async fn upload_segments(
                 permission.map_err(|_| "Instant completion was not authorized".to_string())?;
                 authorized = true;
                 // Don't spend the post-Stop retry budget while capture is still writing to disk.
+                retry_round = 0;
                 retry_at = tokio::time::Instant::now();
                 for (since, _) in first_failures.values_mut() {
                     *since = retry_at;
@@ -1029,17 +1065,25 @@ async fn upload_segments(
                 check_segment_cancelled(&cancel)?;
                 return Err("Instant completion authorization was revoked".into());
             }
+            // Keep the batch alive so a late response can still supply the fallback signers.
+            _ = async { tokio::time::sleep_until(fallback_at.unwrap()).await }, if fallback_at.is_some() => {
+                fallback_at = None;
+            }
             response = async { refill.as_mut().unwrap().await }, if refill.is_some() => {
                 refill = None;
+                fallback_at = None;
                 check_segment_cancelled(&cancel)?;
                 match response {
                     Ok(urls) => {
-                        signed_urls.lock().unwrap_or_else(|error| error.into_inner()).extend(urls);
+                        signed_urls.extend(urls);
                         next_prefetch = next_prefetch.saturating_add(SEGMENT_URL_PREFETCH);
                         refill_retry_at = None;
                     }
                     Err(error) if error == GOOGLE_DRIVE_FULL => return Err(error),
                     Err(error) => {
+                        if next_prefetch == 1 {
+                            next_prefetch = SEGMENT_URL_PREFETCH + 1;
+                        }
                         refill_retry_at = Some(tokio::time::Instant::now() + SEGMENT_URL_BATCH_COOLDOWN);
                         tracing::warn!("Failed to extend instant upload URLs: {error}");
                     }
@@ -1051,7 +1095,7 @@ async fn upload_segments(
                     None => events.recv_async().await,
                 }
             }, if !events_closed && deferred.len() + uploads.len() < MAX_SEGMENT_UPLOADS
-                && (waiting_for_refill.is_none() || refill.is_none()) => {
+                && (waiting_for_refill.is_none() || fallback_at.is_none()) => {
                 match next_event {
                     Ok(event) => {
                         if cancel.load(Ordering::Acquire) {
@@ -1064,8 +1108,9 @@ async fn upload_segments(
                         {
                             next_prefetch = next_prefetch.max(event.index);
                             refill = Some(Box::pin(transport.prefetch(video_id, next_prefetch, SEGMENT_URL_PREFETCH)));
+                            fallback_at = Some(tokio::time::Instant::now() + SEGMENT_URL_FALLBACK_DELAY);
                         }
-                        if event.index >= next_prefetch && refill.is_some() {
+                        if event.index.max(1) >= next_prefetch && fallback_at.is_some() {
                             waiting_for_refill = Some(event);
                             continue;
                         }
@@ -1146,6 +1191,7 @@ async fn upload_segments(
         }
     }
 
+    drop(refill);
     drop(preparation_request);
     if cancel.load(Ordering::Acquire) {
         return Err("Instant recording upload cancelled".to_string());
@@ -1263,17 +1309,12 @@ async fn prefetch_segment_urls(
 async fn upload_segment_with_retry(
     video_id: String,
     event: SegmentCompletedEvent,
-    signed_urls: Arc<Mutex<HashMap<String, String>>>,
+    signed_urls: Arc<SegmentUrls>,
     cancel: Arc<AtomicBool>,
     monitor: Option<&bandwidth::Monitor>,
 ) -> Result<SegmentCompletedEvent, SegmentUploadError> {
     let subpath = segment_subpath(&event);
     let bytes = bytes::Bytes::from(read_completed_segment(&event, &subpath, &cancel).await?);
-    let mut cached_url = signed_urls
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .remove(&subpath);
-
     for attempt in 0..SEGMENT_UPLOAD_ATTEMPTS {
         if cancel.load(Ordering::Acquire) {
             return Err("Instant recording upload cancelled".to_string().into());
@@ -1282,14 +1323,7 @@ async fn upload_segment_with_retry(
             segment_retry_delay(&cancel, Duration::from_millis(250u64 << attempt)).await?;
         }
 
-        let target = if let Some(url) = cached_url.take() {
-            Ok(SignedUploadTarget {
-                url,
-                headers: HashMap::new(),
-            })
-        } else {
-            presign_put_target(&video_id, &subpath, Some(&cancel)).await
-        };
+        let target = signed_urls.target(&video_id, &subpath, &cancel).await;
         let started = monitor.map(|_| tokio::time::Instant::now());
         let result = match target {
             Ok(target) => {
@@ -4135,7 +4169,7 @@ mod tests {
             &self,
             _: String,
             event: SegmentCompletedEvent,
-            _: Arc<Mutex<HashMap<String, String>>>,
+            _: Arc<SegmentUrls>,
             _: Arc<AtomicBool>,
         ) -> Result<SegmentCompletedEvent, SegmentUploadError> {
             let calls = self.segment_calls.fetch_add(1, Ordering::AcqRel) + 1;
@@ -4778,29 +4812,39 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn stop_retries_deferred_segments_without_waiting_for_live_backoff() {
-        let transport = FakeSegmentTransport::default();
-        transport.fail_segment.store(true, Ordering::Release);
-        let authorization = CompletionAuthorization::new();
-        let future = upload_segments(
-            &transport,
-            "reconnected-at-stop",
-            closed_segment_events(),
-            authorization.control.cancel.clone(),
-            Some(authorization.required),
-        );
-        tokio::pin!(future);
-        tokio::select! {
-            result = &mut future => panic!("Upload ended before Stop: {result:?}"),
-            _ = tokio::time::sleep(Duration::from_secs(31)) => {}
+        for still_offline in [false, true] {
+            let transport = FakeSegmentTransport::default();
+            transport.fail_segment.store(true, Ordering::Release);
+            let authorization = CompletionAuthorization::new();
+            let future = upload_segments(
+                &transport,
+                "reconnected-at-stop",
+                closed_segment_events(),
+                authorization.control.cancel.clone(),
+                Some(authorization.required),
+            );
+            tokio::pin!(future);
+            tokio::select! {
+                result = &mut future => panic!("Upload ended before Stop: {result:?}"),
+                _ = tokio::time::sleep(Duration::from_secs(31)) => {}
+            }
+            assert!(transport.segment_calls.load(Ordering::Acquire) > 2);
+            transport.fail_segment.store(false, Ordering::Release);
+            if still_offline {
+                transport.retryable_failures.store(2, Ordering::Release);
+            }
+            let stopped = tokio::time::Instant::now();
+            authorization.permit.send(()).unwrap();
+            future.await.unwrap();
+            let delay = if still_offline {
+                SEGMENT_RETRY_MIN_DELAY
+            } else {
+                Duration::ZERO
+            };
+            assert_eq!(stopped.elapsed(), delay);
+            assert_eq!(transport.uploaded.load(Ordering::Acquire), 2);
+            assert_eq!(transport.completed.load(Ordering::Acquire), 1);
         }
-        assert!(transport.segment_calls.load(Ordering::Acquire) > 2);
-        transport.fail_segment.store(false, Ordering::Release);
-        let stopped = tokio::time::Instant::now();
-        authorization.permit.send(()).unwrap();
-        future.await.unwrap();
-        assert_eq!(stopped.elapsed(), Duration::ZERO);
-        assert_eq!(transport.uploaded.load(Ordering::Acquire), 2);
-        assert_eq!(transport.completed.load(Ordering::Acquire), 1);
     }
 
     #[tokio::test(start_paused = true)]
