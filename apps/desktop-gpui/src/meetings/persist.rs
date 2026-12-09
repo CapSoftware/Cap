@@ -370,7 +370,6 @@ pub fn repairable(gaps: &[Gap], parts: &[AudioPart]) -> Vec<Gap> {
 /// Recorded audio after the last line this close is left alone: it is the
 /// end of a line already written, not speech nobody transcribed.
 const TAIL_MARGIN_MS: u64 = 300;
-const TAIL_MIN_MS: u64 = 500;
 
 pub fn meetings_dir() -> PathBuf {
     crate::store::app_data_dir().join("meetings")
@@ -595,7 +594,21 @@ pub fn audio_tracks(library: &Library, id: &str) -> Vec<AudioTrack> {
 
 /// The meeting's saved files and where each starts on its timeline.
 pub fn audio_parts(library: &Library, meta: &DocMeta) -> Vec<AudioPart> {
-    audio_parts_with(library, meta, &scratch_root())
+    let mut parts = audio_parts_with(library, meta, &scratch_root());
+    if flag(meta, REPAIR_KEY)
+        && let Some(meeting) = &meta.meeting
+    {
+        restrict_parts(&mut parts, meeting.extra.get(REMAINING_PARTS_KEY));
+    }
+    parts
+}
+
+fn restrict_parts(parts: &mut Vec<AudioPart>, subset: Option<&serde_json::Value>) {
+    if let Some(subset) = subset
+        && let Ok(allowed) = serde_json::from_value::<Vec<(Source, u64)>>(subset.clone())
+    {
+        parts.retain(|part| allowed.contains(&(part.source, part.offset_samples)));
+    }
 }
 
 /// The kept files (relative to the note) and any scratch copy (relative to
@@ -643,55 +656,82 @@ fn parts_under(meta: &DocMeta, key: &str, base: &Path) -> Vec<AudioPart> {
 
 /// What each track recorded after its last written line: the part a crash
 /// cut off before it was transcribed.
-pub(super) fn tail_gaps(parts: &[AudioPart], transcript: &Transcript) -> Option<Vec<Gap>> {
+pub(super) fn tail_gaps(
+    parts: &[AudioPart],
+    transcript: &Transcript,
+) -> (Vec<Gap>, Vec<(Source, u64)>) {
     let mut gaps = Vec::new();
+    let mut unreadable = Vec::new();
+    let min_ms = u64::from(cap_meetings::segment::SegmenterConfig::default().min_speech_ms);
+    let session_start = parts
+        .iter()
+        .filter(|part| {
+            !part
+                .path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|stem| {
+                    stem.rsplit_once(".r")
+                        .is_some_and(|(_, index)| index.parse::<u64>().is_ok())
+                })
+        })
+        .map(|part| part.offset_samples)
+        .max()
+        .unwrap_or(0);
     for source in [Source::Mic, Source::System] {
-        let Some(last) = parts
-            .iter()
-            .filter(|p| p.source == source)
-            .max_by_key(|p| p.offset_samples)
-        else {
-            continue;
-        };
-        let Some(duration_ms) = audio_file::probe_duration_ms(&last.path) else {
-            match fs::metadata(&last.path) {
-                Ok(file) if file.len() == 0 => continue,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                _ => return None,
-            }
-        };
         let written_ms = transcript
             .utterances()
             .iter()
             .filter(|u| u.source == source && u.is_final)
             .map(|u| u.end_ms)
             .max()
-            .map_or(0, |end| end + TAIL_MARGIN_MS);
-        let start = timeline::ms_to_samples(written_ms).max(last.offset_samples);
-        let end = last
-            .offset_samples
-            .saturating_add(timeline::ms_to_samples(duration_ms));
-        let covered: Vec<_> = transcript
-            .gaps()
-            .iter()
-            .filter(|g| g.source == source)
-            .map(|g| (g.start_sample, g.end_sample))
-            .collect();
-        for (start_sample, end_sample) in super::engine::uncovered(start, end, &covered) {
-            if timeline::samples_to_ms(end_sample - start_sample) < TAIL_MIN_MS {
-                continue;
+            .map_or(0, |end| end.saturating_add(TAIL_MARGIN_MS));
+        let mut covered = Vec::new();
+        for gap in transcript.gaps().iter().filter(|g| g.source == source) {
+            if gap.segments.is_empty() {
+                covered.push((gap.start_sample, gap.end_sample));
+            } else {
+                covered.extend(
+                    gap.segments
+                        .iter()
+                        .map(|&(start, len)| (start, start.saturating_add(len))),
+                );
             }
-            gaps.push(Gap {
-                id: Gap::id_for(source, start_sample),
-                source,
-                start_sample,
-                end_sample,
-                segments: Vec::new(),
-                reason: super::engine::reason::TAIL.into(),
-            });
+        }
+        for part in parts
+            .iter()
+            .filter(|p| p.source == source && p.offset_samples >= session_start)
+        {
+            let Some(duration_ms) = audio_file::probe_duration_ms(&part.path) else {
+                match fs::metadata(&part.path) {
+                    Ok(file) if file.len() == 0 => continue,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                    _ => {
+                        unreadable.push((source, part.offset_samples));
+                        continue;
+                    }
+                }
+            };
+            let start = timeline::ms_to_samples(written_ms).max(part.offset_samples);
+            let end = part
+                .offset_samples
+                .saturating_add(timeline::ms_to_samples(duration_ms));
+            for (start_sample, end_sample) in super::engine::uncovered(start, end, &covered) {
+                if timeline::samples_to_ms(end_sample - start_sample) < min_ms {
+                    continue;
+                }
+                gaps.push(Gap {
+                    id: Gap::id_for(source, start_sample),
+                    source,
+                    start_sample,
+                    end_sample,
+                    segments: Vec::new(),
+                    reason: super::engine::reason::TAIL.into(),
+                });
+            }
         }
     }
-    Some(gaps)
+    (gaps, unreadable)
 }
 
 pub fn settle_and_sweep_at_launch(
@@ -876,6 +916,14 @@ pub fn mark_finishing(meta: &mut DocMeta) {
 }
 
 const REPAIR_AFTER_KEY: &str = "repairAfter";
+const SCAN_PARTS_KEY: &str = "tailScanParts";
+const REMAINING_PARTS_KEY: &str = "remainingRepairParts";
+
+pub fn scan_pending(meta: &DocMeta) -> bool {
+    meta.meeting
+        .as_ref()
+        .is_some_and(|m| m.extra.contains_key(SCAN_PARTS_KEY))
+}
 
 pub fn waiting_for_reset(meta: &DocMeta) -> bool {
     let now = Utc::now().timestamp();
@@ -892,7 +940,7 @@ pub fn after_drain(
     disk_failed: bool,
     wait: Option<super::engine::RepairWait>,
 ) -> (bool, bool) {
-    if disk_failed {
+    if disk_failed || (!open && scan_pending(meta)) {
         mark_finishing(meta);
         return (true, false);
     }
@@ -926,6 +974,15 @@ pub fn after_repair(meta: &mut DocMeta, open: bool) -> (bool, bool) {
         meeting.extra.insert(REPAIR_TRIES_KEY.into(), serde_json::Value::from(tries));
     } else {
         meeting.extra.remove(REPAIR_TRIES_KEY);
+    }
+    if give_up && let Some(unscanned) = meeting.extra.get(SCAN_PARTS_KEY).cloned() {
+        // The retry limit applies only to the tracks this run could read.
+        meeting.extra.insert(REMAINING_PARTS_KEY.into(), unscanned);
+        mark_finishing(meta);
+        return (true, false);
+    }
+    if !open || give_up {
+        meeting.extra.remove(REMAINING_PARTS_KEY);
     }
     let pending = open && !give_up;
     set_flag(meta, REPAIR_KEY, pending);
@@ -1020,7 +1077,7 @@ pub fn recover_unfinished_in(library: &Library, opened: &OpenedHere, root: &Path
         let Some(started_at) = meeting.started_at else {
             continue;
         };
-        if meeting.ended_at.is_some() && !flag(&listed, FINISH_KEY) {
+        if meeting.ended_at.is_some() && !flag(&listed, FINISH_KEY) && !scan_pending(&listed) {
             continue;
         }
         let Ok(path) = library.transcript_path(&listed.id) else {
@@ -1036,9 +1093,15 @@ pub fn recover_unfinished_in(library: &Library, opened: &OpenedHere, root: &Path
             .duration_ms
             .max(stats.last_speech_end_ms.unwrap_or(0))
             .max(audio_ms);
-        let Some(tail) = tail_gaps(&audio_parts_with(library, &listed, root), &transcript) else {
+        let mut parts = audio_parts_with(library, &listed, root);
+        restrict_parts(&mut parts, meeting.extra.get(SCAN_PARTS_KEY));
+        let (tail, unreadable) = tail_gaps(&parts, &transcript);
+        let no_work = tail.is_empty()
+            && (transcript.gaps().is_empty()
+                || (flag(&listed, FINISH_KEY) && meeting.extra.contains_key(REMAINING_PARTS_KEY)));
+        if no_work && !unreadable.is_empty() {
             continue;
-        };
+        }
 
         let opened = opened.lock();
         let _meta = cap_meetings::library::lock_meta();
@@ -1048,7 +1111,7 @@ pub fn recover_unfinished_in(library: &Library, opened: &OpenedHere, root: &Path
         let Ok(mut meta) = library.load(&listed.id) else {
             continue;
         };
-        let finishing = flag(&meta, FINISH_KEY);
+        let finishing = flag(&meta, FINISH_KEY) || scan_pending(&meta);
         let Some(meeting) = meta
             .meeting
             .as_mut()
@@ -1067,6 +1130,13 @@ pub fn recover_unfinished_in(library: &Library, opened: &OpenedHere, root: &Path
         meeting.set_speaker_count(transcript.speaker_count());
         if !tracks.is_empty() {
             meeting.audio = tracks;
+        }
+        if unreadable.is_empty() {
+            meeting.extra.remove(SCAN_PARTS_KEY);
+        } else {
+            meeting
+                .extra
+                .insert(SCAN_PARTS_KEY.into(), serde_json::json!(unreadable));
         }
         // What was recorded but never transcribed goes in the ledger, so the
         // repair after launch finishes the meeting.

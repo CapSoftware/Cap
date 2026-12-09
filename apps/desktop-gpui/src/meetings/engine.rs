@@ -196,7 +196,22 @@ pub enum EngineEvent {
 #[derive(Clone, Copy, Debug)]
 pub enum RepairWait {
     SignIn,
+    Unavailable,
     DailyLimit(i64),
+}
+
+impl RepairWait {
+    fn for_error(error: &CloudError) -> Option<Self> {
+        match error {
+            CloudError::NotSignedIn => Some(Self::SignIn),
+            CloudError::UpgradeRequired | CloudError::NotConfigured => Some(Self::Unavailable),
+            CloudError::RateLimited { retry_after_secs }
+            | CloudError::DailyLimit { retry_after_secs } => Some(Self::DailyLimit(
+                chrono::Utc::now().timestamp() + (*retry_after_secs).clamp(1, 86_400) as i64,
+            )),
+            _ => None,
+        }
+    }
 }
 
 pub struct EngineConfig {
@@ -501,6 +516,9 @@ struct Worker {
     gaps: Vec<Gap>,
     /// Repair clips still out, by gap.
     repairs: HashMap<String, usize>,
+    // The other track can still answer after this gap was refused.
+    repair_waits: HashMap<String, RepairWait>,
+    attempted_cloud_repair: bool,
     /// Segments whose words come from a repair: they skip the live voices.
     repairing: HashSet<(usize, u64)>,
     /// When to send gaps to the cloud again while the meeting runs.
@@ -826,6 +844,8 @@ impl Worker {
             inflight: HashMap::new(),
             gaps,
             repairs: HashMap::new(),
+            repair_waits: HashMap::new(),
+            attempted_cloud_repair: false,
             repairing: HashSet::new(),
             readers: [None, None],
             repair_context: HashMap::new(),
@@ -1111,12 +1131,18 @@ impl Worker {
     }
 
     fn open_gap_for(&mut self, source: Source, start_sample: u64, len: u64, why: &str) {
-        self.open_gap(source, vec![(start_sample, len)], why);
+        self.open_gap(source, vec![(start_sample, len)], why, None);
     }
 
     /// Writes down audio whose words did not land, joining the track's last
     /// gap when it is close and the same kind.
-    fn open_gap(&mut self, source: Source, segments: Vec<(u64, u64)>, why: &str) {
+    fn open_gap(
+        &mut self,
+        source: Source,
+        segments: Vec<(u64, u64)>,
+        why: &str,
+        wait: Option<RepairWait>,
+    ) {
         let Some(start) = segments.iter().map(|s| s.0).min() else {
             return;
         };
@@ -1155,6 +1181,9 @@ impl Worker {
             }
         };
         tracing::info!(id = gap.id, reason = why, ms = timeline::samples_to_ms(gap.end_sample - gap.start_sample), "meeting audio kept for repair");
+        if let Some(wait) = wait {
+            self.repair_waits.insert(gap.id.clone(), wait);
+        }
         self.append(&[LogLine::Gap { gap }]);
         self.publish_status();
     }
@@ -1163,6 +1192,7 @@ impl Worker {
         let before = self.gaps.len();
         self.gaps.retain(|g| g.id != id);
         self.repairs.remove(id);
+        self.repair_waits.remove(id);
         if self.gaps.len() != before {
             tracing::info!(id, "meeting gap repaired");
             self.append(&[LogLine::GapClosed {
@@ -1503,7 +1533,7 @@ impl Worker {
     /// Finals for segments the cloud will not answer: the local words
     /// already shown when there are some, otherwise a local pass now, and
     /// failing both the audio goes in the ledger.
-    fn finalize_locally(&mut self, jobs: Vec<SegmentJob>) {
+    fn finalize_locally(&mut self, jobs: Vec<SegmentJob>, wait: Option<RepairWait>) {
         let mut kept = Vec::new();
         for job in jobs {
             let key = (source_index(job.source), job.start_sample);
@@ -1520,7 +1550,7 @@ impl Worker {
                 .iter()
                 .map(|j| (j.start_sample, j.samples.len() as u64))
                 .collect();
-            self.open_gap(source, segments, reason::CLOUD);
+            self.open_gap(source, segments, reason::CLOUD, wait);
         }
     }
 
@@ -1716,10 +1746,10 @@ impl Worker {
                     if probe && let Some(bridge) = self.bridge.as_mut() {
                         bridge.probing = false;
                     }
-                    self.finalize_locally(clip.jobs);
+                    self.finalize_locally(clip.jobs, None);
                 }
             }
-            None => self.finalize_locally(clip.jobs),
+            None => self.finalize_locally(clip.jobs, None),
         }
     }
 
@@ -1753,6 +1783,11 @@ impl Worker {
         }
         if probe && let Some(bridge) = self.bridge.as_mut() {
             bridge.probing = false;
+        }
+        self.attempted_cloud_repair |= clip.repair.is_some();
+        let wait = result.as_ref().err().and_then(RepairWait::for_error);
+        if let (Some(gap), Some(wait)) = (&clip.repair, wait) {
+            self.repair_waits.insert(gap.clone(), wait);
         }
         match result {
             Ok(transcript) => {
@@ -1815,7 +1850,7 @@ impl Worker {
                     ),
                 }
                 if clip.repair.is_none() {
-                    self.finalize_locally(clip.jobs);
+                    self.finalize_locally(clip.jobs, wait);
                 }
                 self.drain_batches_locally();
             }
@@ -1823,27 +1858,27 @@ impl Worker {
                 self.cloud_down(&error);
                 match clip.repair.clone() {
                     Some(gap) => self.repair_clip_done(gap, false),
-                    None => self.finalize_locally(clip.jobs),
+                    None => self.finalize_locally(clip.jobs, wait),
                 }
             }
         }
     }
 
     fn repair_wait(&self) -> Option<RepairWait> {
-        let bridge = self.bridge.as_ref()?;
         if self.local_model().is_some() {
             return None;
         }
-        if bridge.sign_in {
-            return Some(RepairWait::SignIn);
-        }
-        let left = bridge
-            .daily_until?
-            .saturating_duration_since(Instant::now());
-        let seconds = left.as_secs().saturating_add(1).min(86_400);
-        Some(RepairWait::DailyLimit(
-            chrono::Utc::now().timestamp() + seconds as i64,
-        ))
+        self.repair_waits
+            .values()
+            .copied()
+            .max_by_key(|wait| match wait {
+                RepairWait::DailyLimit(until) => *until,
+                RepairWait::SignIn | RepairWait::Unavailable => 0,
+            })
+            .or_else(|| {
+                (!self.attempted_cloud_repair && !self.gaps.is_empty())
+                    .then_some(RepairWait::Unavailable)
+            })
     }
 
     /// The day's cloud audio is used up and its reset has not come yet.
@@ -2092,6 +2127,11 @@ impl Worker {
     /// Sends one gap to the cloud as repair clips. False when it could not
     /// go (no audio, no lane).
     fn repair_by_cloud(&mut self, gap: &Gap, budget: Duration) -> bool {
+        if let Some(RepairWait::DailyLimit(until)) = self.repair_waits.get(&gap.id)
+            && *until > chrono::Utc::now().timestamp()
+        {
+            return false;
+        }
         let Some(jobs) = self.gap_jobs(gap) else {
             return false;
         };
@@ -2123,6 +2163,7 @@ impl Worker {
             }
         }
         if sent > 0 {
+            self.repair_waits.remove(&gap.id);
             self.repairs.insert(gap.id.clone(), sent);
         }
         sent > 0
@@ -2352,7 +2393,7 @@ impl Worker {
             if !missing.is_empty() {
                 found = true;
                 for chunk in missing.chunks(GAP_SEGMENTS_MAX) {
-                    self.open_gap(source, chunk.to_vec(), reason::SWEEP);
+                    self.open_gap(source, chunk.to_vec(), reason::SWEEP, None);
                 }
             }
         }
@@ -2391,7 +2432,7 @@ impl Worker {
                 }
             }
             if !missing.is_empty() {
-                self.open_gap(source, missing, reason::CLOUD);
+                self.open_gap(source, missing, reason::CLOUD, None);
             }
         }
     }
@@ -2399,7 +2440,7 @@ impl Worker {
     fn drain_batches_locally(&mut self) {
         for index in 0..2 {
             if let Some(clip) = self.batchers[index].take() {
-                self.finalize_locally(clip.jobs);
+                self.finalize_locally(clip.jobs, None);
             }
         }
     }

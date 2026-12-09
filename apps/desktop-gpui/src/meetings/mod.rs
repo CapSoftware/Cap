@@ -2097,11 +2097,27 @@ impl Meetings {
         result
     }
 
+    fn check_recording_target(&mut self, origin: &Origin) -> Result<(), MeetingError> {
+        if origin.resume_doc.as_deref().is_some_and(|id| {
+            self.is_finishing(id)
+                || self
+                    .library()
+                    .and_then(|library| library.load(id).ok())
+                    .is_some_and(|meta| {
+                        persist::flag(&meta, persist::FINISH_KEY) || persist::scan_pending(&meta)
+                    })
+        }) {
+            return Err(MeetingError::NoAudioSource(STILL_STARTING.into()));
+        }
+        Ok(())
+    }
+
     fn start_internal(
         &mut self,
         origin: Origin,
         cx: &mut Context<Self>,
     ) -> Result<String, MeetingError> {
+        self.check_recording_target(&origin)?;
         if self.recording.is_some() {
             self.stop_recording(StopReason::Replaced, cx);
         }
@@ -3907,6 +3923,7 @@ impl Meetings {
             .cloned()
             .ok_or_else(|| MeetingError::Library("the library is unavailable".into()))?;
         if let Some(doc_id) = &origin.resume_doc {
+            self.check_recording_target(origin)?;
             self.opened_here.mark(doc_id);
             let lock = lock_meta();
             let mut meta = library.load(doc_id).map_err(|_| MeetingError::NotFound)?;
@@ -5306,7 +5323,9 @@ impl Meetings {
             return;
         }
         while let Some(doc_id) = self.repair_queue.pop_front() {
-            if self.finishing.iter().any(|f| f.doc_id == doc_id) {
+            if self.starting_doc.as_deref() == Some(doc_id.as_str())
+                || self.finishing.iter().any(|f| f.doc_id == doc_id)
+            {
                 continue;
             }
             if self.repair_meeting(&doc_id, cx) {
@@ -6361,6 +6380,7 @@ impl Meetings {
                 && let (_lock, Ok(mut meta)) = (lock_meta(), library.load(&finishing.doc_id))
             {
                 // Whatever the drain did not reach is finished next launch.
+                let finished = finished && !persist::scan_pending(&meta);
                 let open = !finished
                     || !persist::repairable(transcript.gaps(), &persist::audio_parts(library, &meta))
                         .is_empty();
