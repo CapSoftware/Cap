@@ -19,7 +19,7 @@ struct Fake {
 impl Fake {
     async fn get_role(&self) -> u32 {
         if self.slow {
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            std::future::pending::<()>().await;
         }
         self.role
     }

@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    ops::ControlFlow,
+    time::{Duration, Instant},
+};
 
 use serde::{Serialize, de::DeserializeOwned};
 use zbus::{
@@ -228,7 +231,7 @@ pub(crate) async fn probe_on(bus: &Connection, lineage: &[u32], probe: &mut Brow
     for window in &windows {
         let title = walk.name(window).await;
         walk.push_title(title);
-        if !walk.visit(window).await {
+        if walk.visit(window).await.is_break() {
             break;
         }
     }
@@ -323,14 +326,13 @@ impl Walk<'_> {
         }
     }
 
-    /// False once the walk ran out of nodes or time.
-    async fn visit(&mut self, window: &Node) -> bool {
+    async fn visit(&mut self, window: &Node) -> ControlFlow<()> {
         let mut stack = vec![(window.clone(), 0usize)];
         while let Some((node, depth)) = stack.pop() {
             self.visited += 1;
             if self.visited > NODE_BUDGET || self.started.elapsed() > DEADLINE {
                 self.incomplete = true;
-                return false;
+                return ControlFlow::Break(());
             }
             match self.role(&node).await {
                 Some(ROLE_DOCUMENT_WEB) => {
@@ -360,6 +362,6 @@ impl Walk<'_> {
             let children = self.children(&node).await;
             stack.extend(children.into_iter().rev().map(|child| (child, depth + 1)));
         }
-        true
+        ControlFlow::Continue(())
     }
 }
