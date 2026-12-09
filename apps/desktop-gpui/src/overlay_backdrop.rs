@@ -8,7 +8,9 @@
 //! through [`crate::ui::glass::Backdrop`].
 //!
 //! Linux has no way to leave a window out of a capture short of unmapping
-//! it, so its panes keep the plain fallback fill. X11 can still grab a
+//! it, so it never captures under a live picker. Its panes read the still
+//! grabbed before the picker mapped over the display instead ([`STILL_ONLY`]),
+//! and keep the plain fallback fill where there is none. X11 can grab a
 //! display before a picker maps over it, which is all a frozen screen needs
 //! ([`still_supported`]).
 
@@ -39,7 +41,11 @@ const TIMEOUT: Duration = Duration::from_millis(1500);
 /// enough there; this leaves margin.
 const EXCLUDE_SETTLE: Duration = Duration::from_millis(40);
 
+/// The glass captures the desktop under a live overlay.
 pub const SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
+
+/// The glass reads only the still grabbed as the picker opened.
+pub const STILL_ONLY: bool = cfg!(target_os = "linux");
 
 /// Set by the picker probe to measure the picker without captures.
 static DISABLED: AtomicBool = AtomicBool::new(false);
@@ -48,7 +54,36 @@ static DISABLED: AtomicBool = AtomicBool::new(false);
 static LAST_CAPTURE_MS: AtomicU64 = AtomicU64::new(0);
 
 pub fn enabled() -> bool {
-    SUPPORTED && !DISABLED.load(Ordering::Relaxed)
+    (SUPPORTED || STILL_ONLY) && !DISABLED.load(Ordering::Relaxed)
+}
+
+/// Linux draws the glass only on a GPU: on a software renderer (llvmpipe,
+/// lavapipe) the blur cost more than opening the picker. Unknown counts as
+/// software.
+#[cfg(target_os = "linux")]
+pub fn glass_drawn(specs: Option<&gpui::GpuSpecs>) -> bool {
+    specs.is_some_and(|specs| !crate::onboarding_window::draws_on_cpu(specs))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub const fn glass_drawn(_specs: Option<&gpui::GpuSpecs>) -> bool {
+    true
+}
+
+/// Whether a picker may grab a still for its glass alone. Only where the
+/// grab is silent: X11 reads the screen itself. A Wayland grab goes through
+/// the desktop's screenshot service, which on GNOME flashes the screen, plays
+/// its shutter and saves a file, so Wayland glass only reads a still grabbed
+/// for something else (a freeze, the magnifier).
+pub fn glass_grab_silent() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        !crate::app_windows::uses_wayland()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
 }
 
 /// Whether a display can be grabbed before a picker opens over it
