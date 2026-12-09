@@ -1182,7 +1182,16 @@ pub fn uses_wayland_portal() -> bool {
 /// cursor stays off there.
 #[cfg(target_os = "linux")]
 pub fn wayland_cursor_screenshots_supported() -> bool {
-    is_kde_session()
+    wayland_cursor_screenshots_supported_for(
+        &std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_cursor_screenshots_supported_for(desktop: &str) -> bool {
+    desktop
+        .split(':')
+        .any(|name| name.eq_ignore_ascii_case("KDE"))
 }
 
 #[cfg(target_os = "linux")]
@@ -2866,6 +2875,26 @@ mod x11_screenshot_tests {
 mod wayland_screenshot_tests {
     use super::*;
     use scap_targets::bounds::{LogicalBounds, LogicalPosition, LogicalSize};
+
+    #[test]
+    fn show_cursor_is_offered_on_plasma_only() {
+        for (desktop, offered) in [
+            ("KDE", true),
+            ("kde", true),
+            ("GNOME", false),
+            ("ubuntu:GNOME", false),
+            ("Hyprland", false),
+            ("niri", false),
+            ("sway", false),
+            ("", false),
+        ] {
+            assert_eq!(
+                wayland_cursor_screenshots_supported_for(desktop),
+                offered,
+                "{desktop}"
+            );
+        }
+    }
 
     fn area_target(x: f64, y: f64, width: f64, height: f64) -> ScreenCaptureTarget {
         ScreenCaptureTarget::Area {
