@@ -880,7 +880,10 @@ fn rasterize_text(annotation: &Annotation, mut pixel: impl FnMut((f64, f64), (u3
         cosmic_text::Buffer::new(font_system, cosmic_text::Metrics::new(font_size, font_size));
     buffer.set_size(font_system, None, None);
     let attrs = cosmic_text::Attrs::new().family(cosmic_text::Family::Name(annotations::TEXT_FONT));
+    #[cfg(not(target_os = "linux"))]
     buffer.set_text(font_system, &text, &attrs, cosmic_text::Shaping::Advanced);
+    #[cfg(target_os = "linux")]
+    emoji_text::set_text(&mut buffer, font_system, &text, &attrs);
     buffer.shape_until_scroll(font_system, false);
 
     // The buffer's own baseline, cancelled out so ours lands exactly at
@@ -934,14 +937,193 @@ fn run_buffer(
     if bold {
         attrs = attrs.weight(cosmic_text::Weight::BOLD);
     }
+    #[cfg(not(target_os = "linux"))]
     buffer.set_text(
         font_system,
         &text.replace('\n', " "),
         &attrs,
         cosmic_text::Shaping::Advanced,
     );
+    #[cfg(target_os = "linux")]
+    emoji_text::set_text(&mut buffer, font_system, &text.replace('\n', " "), &attrs);
     buffer.shape_until_scroll(font_system, false);
     buffer
+}
+
+/// Linux: emoji-presentation graphemes shape with the colour emoji face.
+/// cosmic-text's own fallback reaches DejaVu Sans first, and DejaVu draws
+/// U+1F600-1F64F and other emoji as one-colour outlines in the text colour.
+/// Same rule as the gpui text system, so the export matches the canvas.
+#[cfg(target_os = "linux")]
+mod emoji_text {
+    use std::sync::OnceLock;
+
+    use unicode_segmentation::UnicodeSegmentation as _;
+
+    /// The colour emoji face of the export's one font system, looked up once.
+    static FACE: OnceLock<Option<(cosmic_text::fontdb::ID, String)>> = OnceLock::new();
+
+    pub(super) fn set_text(
+        buffer: &mut cosmic_text::Buffer,
+        font_system: &mut cosmic_text::FontSystem,
+        text: &str,
+        attrs: &cosmic_text::Attrs,
+    ) {
+        let face = FACE.get_or_init(|| {
+            font_system
+                .db()
+                .faces()
+                .find(|face| face.post_script_name == "NotoColorEmoji")
+                .and_then(|face| Some((face.id, face.families.first()?.0.clone())))
+        });
+        let font = face
+            .as_ref()
+            .and_then(|(id, _)| font_system.get_font(*id));
+        let (Some((_, family)), Some(font)) = (face.as_ref(), font) else {
+            buffer.set_text(font_system, text, attrs, cosmic_text::Shaping::Advanced);
+            return;
+        };
+        // The family alone: the colour face has one regular weight, and a bold
+        // request would land on the text font's bold face instead.
+        let emoji = cosmic_text::Attrs::new().family(cosmic_text::Family::Name(family));
+        let mut spans = Vec::new();
+        let mut start = 0;
+        for (at, grapheme) in text.grapheme_indices(true) {
+            let covered = grapheme
+                .chars()
+                .next()
+                .is_some_and(|ch| font.as_swash().charmap().map(ch) != 0);
+            if !covered || !wants_emoji_font(grapheme) {
+                continue;
+            }
+            if at > start {
+                spans.push((&text[start..at], attrs.clone()));
+            }
+            spans.push((grapheme, emoji.clone()));
+            start = at + grapheme.len();
+        }
+        if start < text.len() {
+            spans.push((&text[start..], attrs.clone()));
+        }
+        buffer.set_rich_text(
+            font_system,
+            spans,
+            attrs,
+            cosmic_text::Shaping::Advanced,
+            None,
+        );
+    }
+
+    /// A VS16 or keycap sequence, a flag, or an `Emoji_Presentation` code
+    /// point. VS15 and text-default characters (☺, ✈) stay text.
+    pub(super) fn wants_emoji_font(grapheme: &str) -> bool {
+        if grapheme.contains('\u{FE0E}') {
+            return false;
+        }
+        if grapheme.contains('\u{FE0F}') || grapheme.contains('\u{20E3}') {
+            return true;
+        }
+        let Some(first) = grapheme.chars().next() else {
+            return false;
+        };
+        let code = first as u32;
+        EMOJI_PRESENTATION
+            .binary_search_by(|&(start, end)| {
+                if end < code {
+                    std::cmp::Ordering::Less
+                } else if start > code {
+                    std::cmp::Ordering::Greater
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .is_ok()
+    }
+
+    /// `Emoji_Presentation=Yes` from Unicode 15.0 `emoji-data.txt`, merged.
+    const EMOJI_PRESENTATION: &[(u32, u32)] = &[
+        (0x231A, 0x231B),
+        (0x23E9, 0x23EC),
+        (0x23F0, 0x23F0),
+        (0x23F3, 0x23F3),
+        (0x25FD, 0x25FE),
+        (0x2614, 0x2615),
+        (0x2648, 0x2653),
+        (0x267F, 0x267F),
+        (0x2693, 0x2693),
+        (0x26A1, 0x26A1),
+        (0x26AA, 0x26AB),
+        (0x26BD, 0x26BE),
+        (0x26C4, 0x26C5),
+        (0x26CE, 0x26CE),
+        (0x26D4, 0x26D4),
+        (0x26EA, 0x26EA),
+        (0x26F2, 0x26F3),
+        (0x26F5, 0x26F5),
+        (0x26FA, 0x26FA),
+        (0x26FD, 0x26FD),
+        (0x2705, 0x2705),
+        (0x270A, 0x270B),
+        (0x2728, 0x2728),
+        (0x274C, 0x274C),
+        (0x274E, 0x274E),
+        (0x2753, 0x2755),
+        (0x2757, 0x2757),
+        (0x2795, 0x2797),
+        (0x27B0, 0x27B0),
+        (0x27BF, 0x27BF),
+        (0x2B1B, 0x2B1C),
+        (0x2B50, 0x2B50),
+        (0x2B55, 0x2B55),
+        (0x1F004, 0x1F004),
+        (0x1F0CF, 0x1F0CF),
+        (0x1F18E, 0x1F18E),
+        (0x1F191, 0x1F19A),
+        (0x1F1E6, 0x1F1FF),
+        (0x1F201, 0x1F201),
+        (0x1F21A, 0x1F21A),
+        (0x1F22F, 0x1F22F),
+        (0x1F232, 0x1F236),
+        (0x1F238, 0x1F23A),
+        (0x1F250, 0x1F251),
+        (0x1F300, 0x1F320),
+        (0x1F32D, 0x1F335),
+        (0x1F337, 0x1F37C),
+        (0x1F37E, 0x1F393),
+        (0x1F3A0, 0x1F3CA),
+        (0x1F3CF, 0x1F3D3),
+        (0x1F3E0, 0x1F3F0),
+        (0x1F3F4, 0x1F3F4),
+        (0x1F3F8, 0x1F43E),
+        (0x1F440, 0x1F440),
+        (0x1F442, 0x1F4FC),
+        (0x1F4FF, 0x1F53D),
+        (0x1F54B, 0x1F54E),
+        (0x1F550, 0x1F567),
+        (0x1F57A, 0x1F57A),
+        (0x1F595, 0x1F596),
+        (0x1F5A4, 0x1F5A4),
+        (0x1F5FB, 0x1F64F),
+        (0x1F680, 0x1F6C5),
+        (0x1F6CC, 0x1F6CC),
+        (0x1F6D0, 0x1F6D2),
+        (0x1F6D5, 0x1F6D7),
+        (0x1F6DC, 0x1F6DF),
+        (0x1F6EB, 0x1F6EC),
+        (0x1F6F4, 0x1F6FC),
+        (0x1F7E0, 0x1F7EB),
+        (0x1F7F0, 0x1F7F0),
+        (0x1F90C, 0x1F93A),
+        (0x1F93C, 0x1F945),
+        (0x1F947, 0x1F9FF),
+        (0x1FA70, 0x1FA7C),
+        (0x1FA80, 0x1FA88),
+        (0x1FA90, 0x1FABD),
+        (0x1FABF, 0x1FAC5),
+        (0x1FACE, 0x1FADB),
+        (0x1FAE0, 0x1FAE8),
+        (0x1FAF0, 0x1FAF8),
+    ];
 }
 
 fn measure_run(text: &str, family: &str, bold: bool, size: f32) -> f64 {
@@ -1661,6 +1843,60 @@ mod tests {
                     if invisible { [0; 4] } else { [255; 4] }
                 );
             }
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod emoji_export_tests {
+    /// The faces each cluster of `text` shaped with, in order.
+    fn faces(text: &str, bold: bool) -> Option<Vec<(String, String)>> {
+        super::with_text_stack(|font_system, _| {
+            if !font_system
+                .db()
+                .faces()
+                .any(|face| face.post_script_name == "NotoColorEmoji")
+            {
+                return None;
+            }
+            let buffer = super::run_buffer(font_system, text, "Helvetica", bold, 30.);
+            let mut out = Vec::new();
+            for run in buffer.layout_runs() {
+                for glyph in run.glyphs.iter() {
+                    let face = font_system
+                        .db()
+                        .face(glyph.font_id)
+                        .map(|face| face.post_script_name.clone())
+                        .unwrap_or_default();
+                    out.push((run.text[glyph.start..glyph.end].to_string(), face));
+                }
+            }
+            Some(out)
+        })
+    }
+
+    #[test]
+    fn emoji_shape_with_the_colour_face_in_regular_and_bold() {
+        for bold in [false, true] {
+            let Some(faces) = faces("A😀B❤️C", bold) else {
+                eprintln!("skipped: Noto Color Emoji is not installed here");
+                return;
+            };
+            for (cluster, face) in faces {
+                let emoji = cluster == "😀" || cluster.starts_with('❤');
+                assert_eq!(face == "NotoColorEmoji", emoji, "{cluster} bold={bold} {face}");
+            }
+        }
+    }
+
+    #[test]
+    fn text_default_characters_stay_text() {
+        use super::emoji_text::wants_emoji_font;
+        for emoji in ["😀", "❤️", "☺️", "🇩🇪", "#️⃣", "👩‍💻"] {
+            assert!(wants_emoji_font(emoji), "{emoji}");
+        }
+        for text in ["A", "1", "#", "☺", "✈", "❤", "©", "☺\u{FE0E}"] {
+            assert!(!wants_emoji_font(text), "{text}");
         }
     }
 }
