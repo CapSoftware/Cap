@@ -190,6 +190,7 @@ pub enum EngineEvent {
     Drained {
         doc_id: String,
         wait: Option<RepairWait>,
+        attempts: Vec<(String, bool)>,
     },
 }
 
@@ -235,6 +236,7 @@ pub struct EngineConfig {
     pub audio: Vec<AudioPart>,
     /// Gaps already in the transcript (a resumed or recovered meeting).
     pub gaps: Vec<Gap>,
+    pub exhausted: Vec<Gap>,
     pub runtime: tokio::runtime::Handle,
     pub events: flume::Sender<EngineEvent>,
 }
@@ -518,7 +520,7 @@ struct Worker {
     repairs: HashMap<String, usize>,
     // The other track can still answer after this gap was refused.
     repair_waits: HashMap<String, RepairWait>,
-    attempted_cloud_repair: bool,
+    attempted_repairs: HashSet<String>,
     /// Segments whose words come from a repair: they skip the live voices.
     repairing: HashSet<(usize, u64)>,
     /// When to send gaps to the cloud again while the meeting runs.
@@ -817,7 +819,8 @@ impl Worker {
         let mode = config.mode.clone();
         let mut config = config;
         let voices = config.voices.take().map(Voices::new);
-        let gaps = std::mem::take(&mut config.gaps);
+        let mut gaps = std::mem::take(&mut config.gaps);
+        gaps.retain(|gap| !config.exhausted.iter().any(|old| old.id == gap.id));
         let mut worker = Self {
             config,
             segments,
@@ -845,7 +848,7 @@ impl Worker {
             gaps,
             repairs: HashMap::new(),
             repair_waits: HashMap::new(),
-            attempted_cloud_repair: false,
+            attempted_repairs: HashSet::new(),
             repairing: HashSet::new(),
             readers: [None, None],
             repair_context: HashMap::new(),
@@ -968,6 +971,7 @@ impl Worker {
         let _ = self.config.events.send(EngineEvent::Drained {
             doc_id: self.config.doc_id.clone(),
             wait: self.repair_wait(),
+            attempts: self.repair_attempts(),
         });
     }
 
@@ -1784,10 +1788,13 @@ impl Worker {
         if probe && let Some(bridge) = self.bridge.as_mut() {
             bridge.probing = false;
         }
-        self.attempted_cloud_repair |= clip.repair.is_some();
         let wait = result.as_ref().err().and_then(RepairWait::for_error);
-        if let (Some(gap), Some(wait)) = (&clip.repair, wait) {
-            self.repair_waits.insert(gap.clone(), wait);
+        if let Some(gap) = &clip.repair {
+            if let Some(wait) = wait {
+                self.repair_waits.insert(gap.clone(), wait);
+            } else {
+                self.attempted_repairs.insert(gap.clone());
+            }
         }
         match result {
             Ok(transcript) => {
@@ -1864,6 +1871,25 @@ impl Worker {
         }
     }
 
+    fn repair_attempts(&self) -> Vec<(String, bool)> {
+        self.gaps
+            .iter()
+            .filter(|gap| {
+                self.config
+                    .audio
+                    .iter()
+                    .any(|part| part.source == gap.source)
+            })
+            .map(|gap| {
+                (
+                    gap.id.clone(),
+                    self.attempted_repairs.contains(&gap.id)
+                        && !self.repair_waits.contains_key(&gap.id),
+                )
+            })
+            .collect()
+    }
+
     fn repair_wait(&self) -> Option<RepairWait> {
         if self.local_model().is_some() {
             return None;
@@ -1876,7 +1902,7 @@ impl Worker {
                 RepairWait::SignIn | RepairWait::Unavailable => 0,
             })
             .or_else(|| {
-                (!self.attempted_cloud_repair && !self.gaps.is_empty())
+                (self.attempted_repairs.is_empty() && !self.gaps.is_empty())
                     .then_some(RepairWait::Unavailable)
             })
     }
@@ -2188,6 +2214,8 @@ impl Worker {
         let Some(jobs) = self.gap_jobs(gap) else {
             return false;
         };
+        self.attempted_repairs.insert(gap.id.clone());
+        self.repair_waits.remove(&gap.id);
         for job in jobs {
             self.diarize(&job);
             let context = self.repair_context.remove(&(source_index(job.source), job.start_sample));
@@ -2372,17 +2400,30 @@ impl Worker {
         let mut found = false;
         for source in [Source::Mic, Source::System] {
             let (levels, end) = self.track_levels(source);
-            let missing = within_track(sweep_missing(
-                &levels,
-                &heard[source_index(source)],
-                if source == Source::Mic { &heard[1] } else { &[] },
-                &self
-                    .gaps
-                    .iter()
-                    .filter(|g| g.source == source)
-                    .map(|g| (timeline::samples_to_ms(g.start_sample), timeline::samples_to_ms(g.end_sample)))
-                    .collect::<Vec<_>>(),
-            ), end);
+            let missing = within_track(
+                sweep_missing(
+                    &levels,
+                    &heard[source_index(source)],
+                    if source == Source::Mic {
+                        &heard[1]
+                    } else {
+                        &[]
+                    },
+                    &self
+                        .gaps
+                        .iter()
+                        .chain(&self.config.exhausted)
+                        .filter(|g| g.source == source)
+                        .map(|g| {
+                            (
+                                timeline::samples_to_ms(g.start_sample),
+                                timeline::samples_to_ms(g.end_sample),
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                end,
+            );
             tracing::info!(
                 ?source,
                 frames = levels.len(),

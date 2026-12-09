@@ -594,13 +594,7 @@ pub fn audio_tracks(library: &Library, id: &str) -> Vec<AudioTrack> {
 
 /// The meeting's saved files and where each starts on its timeline.
 pub fn audio_parts(library: &Library, meta: &DocMeta) -> Vec<AudioPart> {
-    let mut parts = audio_parts_with(library, meta, &scratch_root());
-    if flag(meta, REPAIR_KEY)
-        && let Some(meeting) = &meta.meeting
-    {
-        restrict_parts(&mut parts, meeting.extra.get(REMAINING_PARTS_KEY));
-    }
-    parts
+    audio_parts_with(library, meta, &scratch_root())
 }
 
 fn restrict_parts(parts: &mut Vec<AudioPart>, subset: Option<&serde_json::Value>) {
@@ -679,13 +673,6 @@ pub(super) fn tail_gaps(
         .max()
         .unwrap_or(0);
     for source in [Source::Mic, Source::System] {
-        let written_ms = transcript
-            .utterances()
-            .iter()
-            .filter(|u| u.source == source && u.is_final)
-            .map(|u| u.end_ms)
-            .max()
-            .map_or(0, |end| end.saturating_add(TAIL_MARGIN_MS));
         let mut covered = Vec::new();
         for gap in transcript.gaps().iter().filter(|g| g.source == source) {
             if gap.segments.is_empty() {
@@ -712,10 +699,23 @@ pub(super) fn tail_gaps(
                     }
                 }
             };
-            let start = timeline::ms_to_samples(written_ms).max(part.offset_samples);
             let end = part
                 .offset_samples
                 .saturating_add(timeline::ms_to_samples(duration_ms));
+            let start = transcript
+                .utterances()
+                .iter()
+                .filter(|u| {
+                    u.source == source
+                        && u.is_final
+                        && timeline::ms_to_samples(u.start_ms) < end
+                        && timeline::ms_to_samples(u.end_ms) > part.offset_samples
+                })
+                .map(|u| u.end_ms)
+                .max()
+                .map_or(part.offset_samples, |ms| {
+                    timeline::ms_to_samples(ms.saturating_add(TAIL_MARGIN_MS))
+                });
             for (start_sample, end_sample) in super::engine::uncovered(start, end, &covered) {
                 if timeline::samples_to_ms(end_sample - start_sample) < min_ms {
                     continue;
@@ -917,7 +917,7 @@ pub fn mark_finishing(meta: &mut DocMeta) {
 
 const REPAIR_AFTER_KEY: &str = "repairAfter";
 const SCAN_PARTS_KEY: &str = "tailScanParts";
-const REMAINING_PARTS_KEY: &str = "remainingRepairParts";
+const GAP_TRIES_KEY: &str = "repairGapTries";
 
 pub fn scan_pending(meta: &DocMeta) -> bool {
     meta.meeting
@@ -934,59 +934,106 @@ pub fn waiting_for_reset(meta: &DocMeta) -> bool {
         .is_some_and(|until| until > now && until <= now + 86_400)
 }
 
+pub fn seed_repair_tries(meta: &mut DocMeta, existing: &[Gap]) {
+    let Some(meeting) = meta.meeting.as_mut() else {
+        return;
+    };
+    if !meeting.extra.contains_key(GAP_TRIES_KEY)
+        && let Some(tries) = meeting.extra.get(REPAIR_TRIES_KEY).and_then(|v| v.as_u64())
+    {
+        let counts: serde_json::Map<_, _> = existing
+            .iter()
+            .map(|gap| (gap.id.clone(), tries.into()))
+            .collect();
+        meeting.extra.insert(GAP_TRIES_KEY.into(), counts.into());
+    }
+}
+
+pub fn exhausted(meta: &DocMeta, gap: &Gap) -> bool {
+    meta.meeting
+        .as_ref()
+        .and_then(|m| m.extra.get(GAP_TRIES_KEY))
+        .and_then(|v| v.get(&gap.id))
+        .and_then(|v| v.as_u64())
+        .is_some_and(|tries| tries >= REPAIR_TRIES_MAX)
+}
+
+pub fn pending_gaps(meta: &DocMeta, gaps: &[Gap]) -> Vec<Gap> {
+    gaps.iter()
+        .filter(|g| !exhausted(meta, g))
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+pub fn after_repair(meta: &mut DocMeta, open: bool) -> (bool, bool) {
+    let attempts = open.then(|| ("gap".to_string(), true));
+    after_drain(meta, attempts.as_slice(), false, None)
+}
+
 pub fn after_drain(
     meta: &mut DocMeta,
-    open: bool,
+    open: &[(String, bool)],
     disk_failed: bool,
     wait: Option<super::engine::RepairWait>,
 ) -> (bool, bool) {
-    if disk_failed || (!open && scan_pending(meta)) {
+    if disk_failed {
+        mark_finishing(meta);
+        return (true, false);
+    }
+    let Some(meeting) = meta.meeting.as_mut() else {
+        return (false, false);
+    };
+    meeting.extra.remove(REPAIR_AFTER_KEY);
+    let legacy = meeting
+        .extra
+        .remove(REPAIR_TRIES_KEY)
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let prior = meeting.extra.remove(GAP_TRIES_KEY);
+    let mut counts = prior
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    counts.retain(|id, count| {
+        count.as_u64().is_some_and(|n| n >= REPAIR_TRIES_MAX)
+            || open.iter().any(|(gap, _)| gap == id)
+    });
+    let mut pending = false;
+    let mut most_tries = 0;
+    for (id, tried) in open {
+        let previous = counts
+            .get(id)
+            .and_then(|n| n.as_u64())
+            .unwrap_or(if prior.is_none() { legacy } else { 0 });
+        let attempts = previous
+            .saturating_add(u64::from(*tried))
+            .min(REPAIR_TRIES_MAX);
+        counts.insert(id.clone(), attempts.into());
+        if attempts < REPAIR_TRIES_MAX {
+            pending = true;
+            most_tries = most_tries.max(attempts);
+        }
+    }
+    if !counts.is_empty() {
+        meeting.extra.insert(GAP_TRIES_KEY.into(), counts.into());
+    }
+    if most_tries > 0 {
+        meeting
+            .extra
+            .insert(REPAIR_TRIES_KEY.into(), most_tries.into());
+    }
+    if pending && let Some(super::engine::RepairWait::DailyLimit(until)) = wait {
+        meeting.extra.insert(REPAIR_AFTER_KEY.into(), until.into());
+    }
+    if !pending && scan_pending(meta) {
         mark_finishing(meta);
         return (true, false);
     }
     set_flag(meta, FINISH_KEY, false);
-    if let Some(meeting) = meta.meeting.as_mut() {
-        meeting.extra.remove(REPAIR_AFTER_KEY);
-        if open && let Some(wait) = wait {
-            if let super::engine::RepairWait::DailyLimit(until) = wait {
-                meeting.extra.insert(REPAIR_AFTER_KEY.into(), until.into());
-            }
-            set_flag(meta, REPAIR_KEY, true);
-            return (true, false);
-        }
-    }
-    after_repair(meta, open)
-}
-
-/// Records how a finish left the meeting's repair: (tried again at the next
-/// launch, given up now).
-pub fn after_repair(meta: &mut DocMeta, open: bool) -> (bool, bool) {
-    let Some(meeting) = meta.meeting.as_mut() else {
-        return (false, false);
-    };
-    let tries = if open {
-        meeting.extra.get(REPAIR_TRIES_KEY).and_then(|v| v.as_u64()).unwrap_or(0) + 1
-    } else {
-        0
-    };
-    let give_up = tries >= REPAIR_TRIES_MAX;
-    if open && !give_up {
-        meeting.extra.insert(REPAIR_TRIES_KEY.into(), serde_json::Value::from(tries));
-    } else {
-        meeting.extra.remove(REPAIR_TRIES_KEY);
-    }
-    if give_up && let Some(unscanned) = meeting.extra.get(SCAN_PARTS_KEY).cloned() {
-        // The retry limit applies only to the tracks this run could read.
-        meeting.extra.insert(REMAINING_PARTS_KEY.into(), unscanned);
-        mark_finishing(meta);
-        return (true, false);
-    }
-    if !open || give_up {
-        meeting.extra.remove(REMAINING_PARTS_KEY);
-    }
-    let pending = open && !give_up;
     set_flag(meta, REPAIR_KEY, pending);
-    (pending, open && give_up)
+    (pending, !pending && !open.is_empty())
 }
 
 /// Whether a process with this pid runs; true when it can't tell.
@@ -1096,13 +1143,9 @@ pub fn recover_unfinished_in(library: &Library, opened: &OpenedHere, root: &Path
         let mut parts = audio_parts_with(library, &listed, root);
         restrict_parts(&mut parts, meeting.extra.get(SCAN_PARTS_KEY));
         let (tail, unreadable) = tail_gaps(&parts, &transcript);
-        let no_work = tail.is_empty()
-            && (transcript.gaps().is_empty()
-                || (flag(&listed, FINISH_KEY) && meeting.extra.contains_key(REMAINING_PARTS_KEY)));
-        if no_work && !unreadable.is_empty() {
-            continue;
-        }
-
+        let scan_only = !unreadable.is_empty()
+            && tail.is_empty()
+            && transcript.gaps().iter().all(|gap| exhausted(&listed, gap));
         let opened = opened.lock();
         let _meta = cap_meetings::library::lock_meta();
         if opened.contains(&listed.id) {
@@ -1112,6 +1155,7 @@ pub fn recover_unfinished_in(library: &Library, opened: &OpenedHere, root: &Path
             continue;
         };
         let finishing = flag(&meta, FINISH_KEY) || scan_pending(&meta);
+        seed_repair_tries(&mut meta, transcript.gaps());
         let Some(meeting) = meta
             .meeting
             .as_mut()
@@ -1148,7 +1192,7 @@ pub fn recover_unfinished_in(library: &Library, opened: &OpenedHere, root: &Path
                 continue;
             }
         }
-        set_flag(&mut meta, FINISH_KEY, false);
+        set_flag(&mut meta, FINISH_KEY, scan_only);
         set_flag(&mut meta, REPAIR_KEY, true);
         if interrupted_capture {
             set_flag(&mut meta, RECOVERED_KEY, true);

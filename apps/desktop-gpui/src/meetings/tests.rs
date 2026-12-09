@@ -1420,7 +1420,7 @@ fn a_stopped_note_interrupted_before_drain_recovers_its_audio_once() {
         }
         let mut saved = library.load(&meta.id).unwrap();
         assert_eq!(
-            persist::after_drain(&mut saved, false, true, None),
+            persist::after_drain(&mut saved, &[], true, None),
             (true, false)
         );
         library.save(&saved).unwrap();
@@ -1428,7 +1428,7 @@ fn a_stopped_note_interrupted_before_drain_recovers_its_audio_once() {
         assert!(persist::settle_finished(&library, &root, keep, &opened).is_empty());
         assert!(path.is_file());
         assert_eq!(
-            persist::after_drain(&mut saved, false, false, None),
+            persist::after_drain(&mut saved, &[], false, None),
             (false, false)
         );
         library.save(&saved).unwrap();
@@ -1525,6 +1525,16 @@ fn an_unreadable_scratch_track_waits_for_another_scan_without_claiming_a_crash()
     let audio = folder.join("you.ogg");
     std::fs::write(&audio, b"incomplete").unwrap();
     let opened = persist::OpenedHere::default();
+    let mut interrupted = meta.clone();
+    interrupted.meeting.as_mut().unwrap().ended_at = None;
+    persist::set_flag(&mut interrupted, persist::FINISH_KEY, false);
+    persist::set_flag(&mut interrupted, persist::REPAIR_KEY, false);
+    library.save(&interrupted).unwrap();
+    persist::recover_unfinished_in(&library, &opened, &root);
+    let interrupted = library.load(&meta.id).unwrap();
+    assert!(persist::flag(&interrupted, persist::FINISH_KEY));
+    assert!(persist::scan_pending(&interrupted));
+    library.save(&meta).unwrap();
     persist::recover_unfinished_in(&library, &opened, &root);
     let (settled, pending) = persist::settle_and_sweep_at_launch(&library, &root, false, &opened);
     assert!(settled.is_empty() && pending.is_empty());
@@ -1589,24 +1599,110 @@ fn recovery_releases_readable_tracks_while_another_track_waits() {
     let mut last_try = library.load(&meta.id).unwrap();
     for _ in 1..persist::REPAIR_TRIES_MAX {
         assert_eq!(
-            persist::after_drain(&mut last_try, true, false, None),
+            persist::after_drain(
+                &mut last_try,
+                &[(first.gaps()[0].id.clone(), true)],
+                false,
+                None
+            ),
             (true, false)
         );
     }
     assert_eq!(
-        persist::after_drain(&mut last_try, true, false, None),
+        persist::after_drain(
+            &mut last_try,
+            &[(first.gaps()[0].id.clone(), true)],
+            false,
+            None
+        ),
         (true, false)
     );
     assert!(persist::scan_pending(&last_try));
-    let remaining = persist::audio_parts(&library, &last_try);
-    assert_eq!(remaining.len(), 1);
-    assert_eq!(remaining[0].source, Source::Mic);
+    assert!(persist::pending_gaps(&last_try, first.gaps()).is_empty());
     assert!(persist::flag(&last_try, persist::FINISH_KEY));
     let prior = library.load(&meta.id).unwrap();
     library.save(&last_try).unwrap();
     assert!(persist::settle_finished(&library, &root, false, &opened).is_empty());
     assert_eq!(scan().gaps().len(), 1);
     assert!(persist::pending_repairs(&library).is_empty());
+    std::fs::remove_file(folder.join("you.ogg")).unwrap();
+    write("you.ogg");
+    let ready = scan();
+    assert_eq!(ready.gaps().len(), 2);
+    let mut resumed = library.load(&meta.id).unwrap();
+    assert!(!persist::scan_pending(&resumed));
+    assert!(persist::flag(&resumed, persist::REPAIR_KEY));
+    let resumed_meeting = resumed.meeting.as_mut().unwrap();
+    resumed_meeting.ended_at = None;
+    resumed_meeting
+        .extra
+        .get_mut(persist::SCRATCH_PARTS_KEY)
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"file":"others.2.ogg","source":"system","offsetMs":2000}));
+    write("others.2.ogg");
+    library.save(&resumed).unwrap();
+    let extended = scan();
+    assert_eq!(extended.gaps().len(), 3);
+    let mut resumed = library.load(&meta.id).unwrap();
+    assert!(
+        persist::audio_parts(&library, &resumed)
+            .iter()
+            .any(|p| p.source == Source::System && p.offset_samples == 32_000)
+    );
+    let eligible = persist::pending_gaps(&resumed, extended.gaps());
+    assert_eq!(eligible.len(), 2);
+    assert!(!eligible.iter().any(|g| g.id == first.gaps()[0].id));
+    let restored_mic = extended
+        .gaps()
+        .iter()
+        .find(|g| g.source == Source::Mic)
+        .unwrap();
+    let new_system = extended
+        .gaps()
+        .iter()
+        .find(|g| g.start_sample == 32_000)
+        .unwrap();
+    append_jsonl(
+        &path,
+        &[LogLine::GapClosed {
+            ids: vec![restored_mic.id.clone()],
+        }],
+    )
+    .unwrap();
+    assert_eq!(
+        persist::after_drain(
+            &mut resumed,
+            &[(new_system.id.clone(), false)],
+            false,
+            Some(engine::RepairWait::Unavailable)
+        ),
+        (true, false)
+    );
+    library.save(&resumed).unwrap();
+    assert!(persist::settle_finished(&library, &root, false, &opened).is_empty());
+    assert!(folder.join("others.2.ogg").is_file());
+    append_jsonl(
+        &path,
+        &[LogLine::GapClosed {
+            ids: vec![new_system.id.clone()],
+        }],
+    )
+    .unwrap();
+    let mut settled = library.load(&meta.id).unwrap();
+    let closed = Transcript::load_jsonl(&path).unwrap().0;
+    assert!(persist::pending_gaps(&settled, closed.gaps()).is_empty());
+    assert_eq!(
+        persist::after_drain(&mut settled, &[], false, None),
+        (false, false)
+    );
+    library.save(&settled).unwrap();
+    persist::settle_finished(&library, &root, false, &opened);
+    assert!(!folder.join("others.2.ogg").exists());
+    std::fs::create_dir_all(&folder).unwrap();
+    write("others.ogg");
+    std::fs::write(folder.join("you.ogg"), b"incomplete").unwrap();
     library.save(&prior).unwrap();
     append_jsonl(
         &path,
@@ -1617,7 +1713,7 @@ fn recovery_releases_readable_tracks_while_another_track_waits() {
     .unwrap();
     let mut saved = library.load(&meta.id).unwrap();
     assert_eq!(
-        persist::after_drain(&mut saved, false, false, None),
+        persist::after_drain(&mut saved, &[], false, None),
         (true, false)
     );
     library.save(&saved).unwrap();
@@ -1632,9 +1728,37 @@ fn recovery_releases_readable_tracks_while_another_track_waits() {
     assert_eq!(persist::pending_repairs(&library), vec![meta.id.clone()]);
     let mut saved = library.load(&meta.id).unwrap();
     assert_eq!(
-        persist::after_drain(&mut saved, false, false, None),
+        persist::after_drain(&mut saved, &[], false, None),
         (false, false)
     );
+}
+
+#[test]
+fn recovery_keeps_a_short_reply_before_a_later_file_with_final_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut parts = Vec::new();
+    for (name, offset_ms, seconds) in [("you.ogg", 0, 0.4), ("you.r1.ogg", 10_000, 1.0)] {
+        let path = dir.path().join(name);
+        let mut writer = OpusOggWriter::create(&path).unwrap();
+        writer.write(&tone(seconds)).unwrap();
+        writer.finish().unwrap();
+        parts.push(engine::AudioPart {
+            source: Source::Mic,
+            path,
+            offset_samples: timeline::ms_to_samples(offset_ms),
+        });
+    }
+    let mut transcript = Transcript::new();
+    transcript.upsert(utterance("m1", Source::Mic, 10_000, "After the jump"));
+    let (gaps, unreadable) = persist::tail_gaps(&parts, &transcript);
+    assert!(unreadable.is_empty());
+    assert_eq!(gaps.len(), 1);
+    assert_eq!(gaps[0].start_sample, 0);
+    assert!((6_400..=6_720).contains(&gaps[0].end_sample));
+    transcript.apply(LogLine::Gap {
+        gap: gaps.into_iter().next().unwrap(),
+    });
+    assert!(persist::tail_gaps(&parts, &transcript).0.is_empty());
 }
 
 #[test]
@@ -2010,13 +2134,16 @@ fn quota_and_sign_in_waits_leave_the_last_repair_attempt_available() {
     let mut meta = library.create(DocKind::Meeting, Utc::now(), 12).unwrap();
     meta.meeting = Some(MeetingDetails::default());
     for _ in 1..persist::REPAIR_TRIES_MAX {
-        assert_eq!(persist::after_repair(&mut meta, true), (true, false));
+        assert_eq!(
+            persist::after_drain(&mut meta, &[("gap".into(), true)], false, None),
+            (true, false)
+        );
     }
     let now = Utc::now().timestamp();
     for wait in [RepairWait::SignIn, RepairWait::DailyLimit(now + 3600)] {
         for _ in 0..4 {
             assert_eq!(
-                persist::after_drain(&mut meta, true, false, Some(wait)),
+                persist::after_drain(&mut meta, &[("gap".into(), false)], false, Some(wait)),
                 (true, false)
             );
             library.save(&meta).unwrap();
@@ -2030,13 +2157,13 @@ fn quota_and_sign_in_waits_leave_the_last_repair_attempt_available() {
     }
     persist::after_drain(
         &mut meta,
-        true,
+        &[("gap".into(), false)],
         false,
         Some(RepairWait::DailyLimit(now - 1)),
     );
     assert!(!persist::waiting_for_reset(&meta));
     assert_eq!(
-        persist::after_drain(&mut meta, true, false, None),
+        persist::after_drain(&mut meta, &[("gap".into(), true)], false, None),
         (false, true)
     );
 }
@@ -2051,10 +2178,20 @@ fn a_repair_that_never_fills_stops_after_a_few_launches() {
         assert_eq!(persist::after_repair(&mut meta, true), (true, false));
         assert!(persist::flag(&meta, persist::REPAIR_KEY));
     }
-    assert_eq!(persist::after_repair(&mut meta, true), (false, true), "given up");
-    assert!(!persist::flag(&meta, persist::REPAIR_KEY), "no longer tried at launch");
+    assert_eq!(
+        persist::after_repair(&mut meta, true),
+        (false, true),
+        "given up"
+    );
+    assert!(
+        !persist::flag(&meta, persist::REPAIR_KEY),
+        "no longer tried at launch"
+    );
     // A repair that fills clears the count, so a later gap gets its own tries.
-    assert_eq!(persist::after_repair(&mut meta, true), (true, false));
+    assert_eq!(
+        persist::after_drain(&mut meta, &[("new".into(), true)], false, None),
+        (true, false)
+    );
     assert_eq!(persist::after_repair(&mut meta, false), (false, false));
     assert!(!persist::flag(&meta, persist::REPAIR_KEY));
     let tries = meta.meeting.as_ref().unwrap().extra.get(persist::REPAIR_TRIES_KEY).cloned();

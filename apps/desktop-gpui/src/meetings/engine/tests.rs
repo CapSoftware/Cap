@@ -276,6 +276,10 @@ impl Default for Opts {
 }
 
 fn run_opts(opts: Opts) -> Ran {
+    run_with_audio(opts, Vec::new())
+}
+
+fn run_with_audio(opts: Opts, tracks: Vec<AudioPart>) -> Ran {
     let Opts {
         dictionary,
         mode,
@@ -320,6 +324,9 @@ fn run_opts(opts: Opts) -> Ran {
         .is_some_and(|(_, silent)| *silent);
     let closes =
         std::sync::Mutex::new(close_after_caption.map(|(job, _)| Some((job, segments_tx.clone()))));
+    if !tracks.is_empty() {
+        commands_tx.send(EngineCommand::Finish).unwrap();
+    }
     drop((segments_tx, partials_tx, commands_tx, missed_tx));
     let config = EngineConfig {
         doc_id: "doc".into(),
@@ -333,6 +340,7 @@ fn run_opts(opts: Opts) -> Ran {
         voices: None,
         audio: Vec::new(),
         gaps,
+        exhausted: Vec::new(),
         runtime: runtime.handle().clone(),
         events: events_tx,
     };
@@ -344,6 +352,7 @@ fn run_opts(opts: Opts) -> Ran {
         commands_rx,
         Arc::new(AtomicBool::new(false)),
     );
+    worker.config.audio = tracks;
     worker.policy = RetryPolicy {
         first: Duration::from_millis(1),
         max: Duration::from_millis(2),
@@ -617,12 +626,20 @@ fn repair_deferral_is_independent_of_track_completion_order() {
             let mut meta = DocMeta::new("doc".into(), DocKind::Meeting, chrono::Utc::now());
             meta.meeting = Some(MeetingDetails::default());
             for _ in 1..persist::REPAIR_TRIES_MAX {
-                assert_eq!(persist::after_repair(&mut meta, true), (true, false));
+                assert_eq!(
+                    persist::after_drain(
+                        &mut meta,
+                        &[(Gap::id_for(Source::System, START), true)],
+                        false,
+                        None
+                    ),
+                    (true, false)
+                );
             }
             let wait = worker.repair_wait();
             let open = worker.status.gaps > worker.status.unrepairable;
             assert!(open);
-            let retained = persist::after_drain(&mut meta, open, false, wait);
+            let retained = persist::after_drain(&mut meta, &worker.repair_attempts(), false, wait);
             match error {
                 CloudError::RateLimited { .. } | CloudError::DailyLimit { .. } => {
                     assert_eq!(retained, (true, false));
@@ -1236,6 +1253,7 @@ fn a_repair_never_writes_words_a_line_already_has() {
             voices: None,
             audio: Vec::new(),
             gaps: vec![gap],
+            exhausted: Vec::new(),
             runtime: runtime.handle().clone(),
             events: events_tx,
         },
@@ -1477,6 +1495,7 @@ fn bench(gap: Gap, audio: Vec<AudioPart>) -> Bench {
             voices: None,
             audio,
             gaps: vec![gap],
+            exhausted: Vec::new(),
             runtime: runtime.handle().clone(),
             events: events_tx,
         },
@@ -1498,6 +1517,71 @@ fn tail_gap(start: u64, len: u64) -> Gap {
         end_sample: start + len,
         segments: vec![(start, len)],
         reason: reason::SWEEP.into(),
+    }
+}
+
+#[test]
+fn a_failed_first_probe_leaves_the_other_track_its_own_attempts() {
+    use super::super::persist;
+    use cap_meetings::library::{DocKind, DocMeta, MeetingDetails};
+    let dir = tempfile::tempdir().unwrap();
+    let gaps = [Source::System, Source::Mic].map(|source| Gap {
+        source,
+        id: Gap::id_for(source, START),
+        ..tail_gap(START, 32_000)
+    });
+    let tracks = gaps
+        .iter()
+        .map(|gap| AudioPart {
+            source: gap.source,
+            path: dir.path().join("track.ogg"),
+            offset_samples: 0,
+        })
+        .collect();
+    let ran = run_with_audio(
+        Opts {
+            gaps: gaps.to_vec(),
+            cloud: Some(Answer::FailThen(usize::MAX, CLOUD)),
+            budget: Duration::ZERO,
+            ..Opts::default()
+        },
+        tracks,
+    );
+    let Some(EngineEvent::Drained { attempts, wait, .. }) = ran.events.last() else {
+        panic!("worker did not finish");
+    };
+    assert_eq!(
+        attempts,
+        &[(gaps[0].id.clone(), true), (gaps[1].id.clone(), false)]
+    );
+    let mut meta = DocMeta::new("doc".into(), DocKind::Meeting, chrono::Utc::now());
+    meta.meeting = Some(MeetingDetails::default());
+    for _ in 1..persist::REPAIR_TRIES_MAX {
+        assert_eq!(
+            persist::after_drain(
+                &mut meta,
+                &[(Gap::id_for(Source::System, START), true)],
+                false,
+                None
+            ),
+            (true, false)
+        );
+    }
+    assert_eq!(
+        persist::after_drain(&mut meta, attempts, false, *wait),
+        (true, false)
+    );
+    let pending = persist::pending_gaps(&meta, &gaps);
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].source, Source::Mic);
+    for attempt in 1..=persist::REPAIR_TRIES_MAX {
+        assert_eq!(
+            persist::after_drain(&mut meta, &[(pending[0].id.clone(), true)], false, None),
+            (
+                attempt < persist::REPAIR_TRIES_MAX,
+                attempt == persist::REPAIR_TRIES_MAX
+            )
+        );
     }
 }
 

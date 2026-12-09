@@ -3972,6 +3972,7 @@ impl Meetings {
                 .and_then(|p| Transcript::load_jsonl(&p).ok())
                 .map(|(t, _)| t)
                 .unwrap_or_default();
+            persist::seed_repair_tries(&mut meta, transcript.gaps());
             let meeting = meta.meeting.get_or_insert_with(MeetingDetails::default);
             let previous_ms = meeting
                 .duration_ms
@@ -4091,6 +4092,12 @@ impl Meetings {
             voices: voices_config,
             audio: persist::audio_parts(&library, &meta),
             gaps: transcript.gaps().to_vec(),
+            exhausted: transcript
+                .gaps()
+                .iter()
+                .filter(|g| persist::exhausted(&meta, g))
+                .cloned()
+                .collect(),
             runtime: gpui_tokio::Tokio::handle(cx),
             events: engine_tx,
         });
@@ -5036,7 +5043,11 @@ impl Meetings {
                     self.mark_active(cx);
                 }
             }
-            EngineEvent::Drained { doc_id, wait } => self.on_drained(doc_id, wait, cx),
+            EngineEvent::Drained {
+                doc_id,
+                wait,
+                attempts,
+            } => self.on_drained(doc_id, wait, attempts, cx),
         }
     }
 
@@ -5044,6 +5055,7 @@ impl Meetings {
         &mut self,
         doc_id: String,
         wait: Option<engine::RepairWait>,
+        attempts: Vec<(String, bool)>,
         cx: &mut Context<Self>,
     ) {
         let Some(index) = self.finishing.iter().position(|f| f.doc_id == doc_id) else {
@@ -5074,7 +5086,6 @@ impl Meetings {
             meeting.set_speaker_count(speakers);
             // Audio still waiting for its words is tried again next launch;
             // gaps with no saved audio can't be, so they don't keep it waiting.
-            let open = finishing.open_gaps > finishing.unrepairable;
             if finishing.unrepairable > 0 {
                 tracing::warn!(doc_id, gaps = finishing.unrepairable, "meeting words missing with no saved audio to repair them");
             }
@@ -5085,7 +5096,7 @@ impl Meetings {
                 tracing::info!(doc_id, added = chars - finishing.chars_before, "a repair added words after the notes were written");
                 persist::set_flag(&mut meta, persist::NOTES_STALE_KEY, true);
             }
-            match persist::after_drain(&mut meta, open, finishing.disk_failed, wait) {
+            match persist::after_drain(&mut meta, &attempts, finishing.disk_failed, wait) {
                 (true, _) => {
                     tracing::warn!(doc_id, gaps = finishing.open_gaps, "meeting audio left to repair at the next launch");
                 }
@@ -5222,6 +5233,12 @@ impl Meetings {
             voices,
             audio: parts.clone(),
             gaps: repairable,
+            exhausted: transcript
+                .gaps()
+                .iter()
+                .filter(|g| persist::exhausted(&meta, g))
+                .cloned()
+                .collect(),
             runtime: gpui_tokio::Tokio::handle(cx),
             events: engine_tx,
         });
@@ -6382,8 +6399,11 @@ impl Meetings {
                 // Whatever the drain did not reach is finished next launch.
                 let finished = finished && !persist::scan_pending(&meta);
                 let open = !finished
-                    || !persist::repairable(transcript.gaps(), &persist::audio_parts(library, &meta))
-                        .is_empty();
+                    || !persist::repairable(
+                        &persist::pending_gaps(&meta, transcript.gaps()),
+                        &persist::audio_parts(library, &meta),
+                    )
+                    .is_empty();
                 if open {
                     tracing::warn!(doc_id = finishing.doc_id, finished, "quitting before a meeting's transcript was finished");
                 }
