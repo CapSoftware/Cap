@@ -6696,6 +6696,21 @@ impl OverlayWindow {
                     self.crop = None;
                     self.area_snapped = None;
                     self.axis_lock = None;
+                    #[cfg(target_os = "linux")]
+                    if crate::app_windows::uses_wayland()
+                        && click_opens_desktop_window_chooser(
+                            is_click,
+                            picked.is_some(),
+                            self.area_ratio.is_some(),
+                            crate::text_capture::is_pending(),
+                            crate::capture_overlay::armed_timer(cx).is_some(),
+                        )
+                    {
+                        tracing::info!("a click with no window found opens the desktop's window chooser");
+                        cx.defer(crate::all_in_one::open_window_picker);
+                        cx.notify();
+                        return;
+                    }
                     self.dismiss(cx);
                     cx.notify();
                     return;
@@ -7109,6 +7124,22 @@ fn screenshot_draw_release(ctx: ScreenshotDrawContext<'_>) -> ScreenshotDrawRele
         return ScreenshotDrawRelease::Dismiss;
     }
     ScreenshotDrawRelease::KeepSelection
+}
+
+/// Wayland shows no app the other apps' windows, so a click in the screenshot
+/// picker never finds the window under it. Instead of closing the picker, the
+/// click opens the desktop's own window chooser, the nearest thing to taking
+/// that window. A set ratio, a Capture Text picker and an armed self-timer
+/// still close on a click: the chooser's capture would drop the countdown.
+#[cfg(target_os = "linux")]
+fn click_opens_desktop_window_chooser(
+    is_click: bool,
+    found_window: bool,
+    has_area_ratio: bool,
+    reading_text: bool,
+    timer_armed: bool,
+) -> bool {
+    is_click && !found_window && !has_area_ratio && !reading_text && !timer_armed
 }
 
 /// Ask for camera/mic access from the overlay. The macOS prompt floats above
@@ -8329,5 +8360,20 @@ mod snap_to_ratio_tests {
             }),
             ScreenshotDrawRelease::Dismiss
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_click_without_a_window_opens_the_desktop_window_chooser() {
+        // A click that found no window: the desktop's chooser opens.
+        assert!(click_opens_desktop_window_chooser(true, false, false, false, false));
+        // A drag too small to take still closes the picker.
+        assert!(!click_opens_desktop_window_chooser(false, false, false, false, false));
+        // A set ratio, Capture Text and an armed self-timer keep closing on a click.
+        assert!(!click_opens_desktop_window_chooser(true, false, true, false, false));
+        assert!(!click_opens_desktop_window_chooser(true, false, false, true, false));
+        assert!(!click_opens_desktop_window_chooser(true, false, false, false, true));
+        // A window found under the click is taken as before.
+        assert!(!click_opens_desktop_window_chooser(true, true, false, false, false));
     }
 }
