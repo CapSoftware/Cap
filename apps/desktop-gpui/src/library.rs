@@ -717,7 +717,8 @@ fn recover_interrupted_for_editing_in(
         // The editor reads only the top-level fragments, so footage from a
         // restarted muxer or a pending fragment needs recovery to join it.
         StudioRecordingStatus::NeedsRemux => {
-            studio.is_audio_only()
+            (studio.is_audio_only()
+                && RecoveryManager::audio_only_needs_recovery(project_path, &meta))
                 || RecoveryManager::has_media_beyond_direct_read(project_path, studio)
                 || !opens_as_is(project_path)
         }
@@ -1873,7 +1874,8 @@ pub fn create_screenshot(
     let parent = output.parent().ok_or("Missing screenshot directory")?;
     if is_bundle_display(output) {
         let project = parent.parent().ok_or("Missing recording directory")?;
-        cap_recording::recovery::validate_recording_outputs(project).map_err(|e| e.to_string())?;
+        cap_recording::recovery::validate_recording_thumbnail(project)
+            .map_err(|e| e.to_string())?;
     }
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
