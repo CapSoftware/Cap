@@ -62,7 +62,7 @@ pub fn built_in_templates() -> Vec<Template> {
                 ),
                 section(
                     "Key points",
-                    "The substantive points raised, grouped by topic, with who raised them when it matters.",
+                    "Group key points by topic, keeping concrete examples, names, numbers and caveats without guessing at unclear words or speakers.",
                 ),
                 section(
                     "Decisions",
@@ -70,11 +70,11 @@ pub fn built_in_templates() -> Vec<Template> {
                 ),
                 section(
                     "Action items",
-                    "Each follow-up as owner, task and due date when one was mentioned.",
+                    "List only agreed or explicitly requested follow-ups, using names and deadlines only when stated and skipping this section if there are none.",
                 ),
                 section(
                     "Open questions",
-                    "Questions that were raised but not resolved, and who is expected to answer them.",
+                    "List only questions someone actually asked that still need an answer, skipping this section if there are none.",
                 ),
             ],
         ),
