@@ -1200,13 +1200,78 @@ pub fn open_with_system(path: &Path, cx: &App) {
     cx.open_with_system(dunce::simplified(path));
 }
 
-pub fn copy_file_to_path(src: &Path, dest: &Path) -> Result<(), String> {
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+pub fn copy_file_to_path(src: &Path, dest: &Path) -> std::io::Result<()> {
+    let mut source = std::fs::File::open(src)?;
+    if src == dest {
+        return Ok(());
     }
-    std::fs::copy(src, dest)
-        .map(|_| ())
-        .map_err(|error| format!("Failed to copy file: {error}"))
+    let parent = dest.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    #[cfg(unix)]
+    if dest.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(dest)?;
+    }
+    let mut output = match tempfile::NamedTempFile::new_in(parent) {
+        Ok(output) => output,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            return overwrite_existing_screenshot(source, dest);
+        }
+        Err(error) => return Err(error),
+    };
+    std::io::copy(&mut source, &mut output)?;
+    #[cfg(unix)]
+    copy_screenshot_permissions(&source, output.as_file())?;
+    drop(source);
+    output.persist(dest)?;
+    Ok(())
+}
+
+fn overwrite_existing_screenshot(source: std::fs::File, dest: &Path) -> std::io::Result<()> {
+    use same_file::Handle;
+
+    // A writable file can live in a folder that forbids staging a sibling.
+    // Compare open handles before writing so aliases cannot truncate the original.
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    if !dest.symlink_metadata()?.is_file() || !source.metadata()?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let source = Handle::from_file(source)?;
+    let mut output = Handle::from_file(options.open(dest)?)?;
+    if source == output {
+        return Ok(());
+    }
+    if !output.as_file().metadata()?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    #[cfg(unix)]
+    copy_screenshot_permissions(source.as_file(), output.as_file())?;
+    let count = std::io::copy(&mut source.as_file(), output.as_file_mut())?;
+    output.as_file().set_len(count)
+}
+
+#[cfg(unix)]
+fn copy_screenshot_permissions(
+    source: &std::fs::File,
+    destination: &std::fs::File,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = source.metadata()?.permissions().mode() & 0o777;
+    destination.set_permissions(std::fs::Permissions::from_mode(mode))
 }
 
 /// One `(png_path, ScreenshotMetaWithMetadata)` pair out of `list_screenshots`.
@@ -2495,6 +2560,101 @@ mod tests {
             assert!(delete_screenshot_in(root, &link).is_err());
             assert!(keep.join("shot.png").is_file());
         }
+    }
+
+    #[test]
+    fn saving_a_screenshot_over_an_alias_preserves_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.heic");
+        let alias = dir.path().join("ORIGINAL.HEIC");
+        let export = dir.path().join("export.heic");
+        std::fs::write(&original, b"hdr original").unwrap();
+        copy_file_to_path(&original, &original).unwrap();
+        if alias.exists() {
+            copy_file_to_path(&original, &alias).unwrap();
+        }
+        std::fs::hard_link(&original, &export).unwrap();
+        copy_file_to_path(&original, &export).unwrap();
+        assert_eq!(std::fs::read(&export).unwrap(), b"hdr original");
+        assert_eq!(std::fs::read(&original).unwrap(), b"hdr original");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn screenshot_overwrite_checks_the_open_file_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.png");
+        let destination = dir.path().join("destination.png");
+        std::fs::write(&original, b"image").unwrap();
+        let overwrite =
+            || overwrite_existing_screenshot(std::fs::File::open(&original).unwrap(), &destination);
+        assert!(overwrite().is_err());
+        std::fs::hard_link(&original, &destination).unwrap();
+        overwrite().unwrap();
+        assert_eq!(std::fs::read(&original).unwrap(), b"image");
+        std::fs::remove_file(&destination).unwrap();
+        std::fs::write(&destination, b"longer old image").unwrap();
+        overwrite().unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), b"image");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn screenshot_save_preserves_source_permissions_and_respects_read_only_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.png");
+        let destination = dir.path().join("export.png");
+        std::fs::write(&original, b"image").unwrap();
+        std::fs::set_permissions(&original, std::fs::Permissions::from_mode(0o640)).unwrap();
+        copy_file_to_path(&original, &destination).unwrap();
+        assert_eq!(
+            destination.metadata().unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        std::fs::set_permissions(&destination, std::fs::Permissions::from_mode(0o444)).unwrap();
+        if std::fs::OpenOptions::new()
+            .write(true)
+            .open(&destination)
+            .is_err()
+        {
+            std::fs::write(&original, b"new image").unwrap();
+            assert!(copy_file_to_path(&original, &destination).is_err());
+            assert_eq!(std::fs::read(&destination).unwrap(), b"image");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn screenshot_save_can_replace_a_writable_file_in_a_restricted_folder() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.png");
+        let folder = dir.path().join("restricted");
+        std::fs::create_dir(&folder).unwrap();
+        let destination = folder.join("destination.png");
+        let link = folder.join("link.png");
+        std::fs::write(&original, b"image").unwrap();
+        std::fs::set_permissions(&original, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&destination, b"longer old image").unwrap();
+        std::fs::set_permissions(&destination, std::fs::Permissions::from_mode(0o644)).unwrap();
+        symlink(&original, &link).unwrap();
+        let permissions = folder.metadata().unwrap().permissions();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let saved = copy_file_to_path(&original, &destination);
+        let link_result =
+            overwrite_existing_screenshot(std::fs::File::open(&original).unwrap(), &link);
+        std::fs::set_permissions(&folder, permissions).unwrap();
+        saved.unwrap();
+        assert!(link_result.is_err());
+        assert_eq!(std::fs::read(&original).unwrap(), b"image");
+        assert_eq!(std::fs::read(&destination).unwrap(), b"image");
+        assert_eq!(
+            destination.metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[test]

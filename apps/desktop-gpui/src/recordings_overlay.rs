@@ -904,8 +904,7 @@ impl Overlay {
                 MediaKind::Screenshot => {
                     cx.background_executor()
                         .spawn(async move {
-                            std::fs::copy(&path, &destination)
-                                .map(|_| ())
+                            crate::library::copy_file_to_path(&path, &destination)
                                 .map_err(|error| error.to_string())
                         })
                         .await
