@@ -1,5 +1,6 @@
 "use client";
 
+import clsx from "clsx";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
@@ -16,6 +17,7 @@ import {
 	MESSENGER_HIDDEN_POLL_MS,
 	useMessengerPoll,
 } from "@/lib/messenger/use-messenger-poll";
+import { OPEN_MESSENGER_EVENT } from "./messenger-events";
 
 interface ConversationSummary {
 	id: string;
@@ -138,12 +140,13 @@ function PanelHeader({
 	onClose: () => void;
 }) {
 	return (
-		<div className="flex shrink-0 items-center gap-3 bg-gray-12 px-4 py-3">
+		<div className="flex shrink-0 items-center gap-2 border-b border-app-line bg-app-raised px-3 py-2.5 text-fg-1">
 			{showBack && (
 				<button
 					type="button"
 					onClick={onBack}
-					className="msngr-header-btn flex h-7 w-7 items-center justify-center rounded-full"
+					aria-label="Back to conversations"
+					className="msngr-header-btn flex size-8 items-center justify-center rounded-lg"
 				>
 					<svg
 						width="16"
@@ -163,21 +166,18 @@ function PanelHeader({
 				</button>
 			)}
 			<div
-				className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full"
-				style={{ backgroundColor: "var(--msngr-accent-subtle)" }}
+				className={`flex size-6 shrink-0 items-center justify-center rounded-full bg-app-sunken ${showBack ? "" : "ml-1"}`}
 			>
-				<Image src="/favicon.ico" alt="Cap Logo" width={32} height={32} />
+				<Image src="/favicon.ico" alt="" width={32} height={32} />
 			</div>
-			<span
-				className="flex-1 text-[14px] font-semibold"
-				style={{ color: "var(--msngr-on-accent)" }}
-			>
+			<span className="flex-1 text-body font-medium text-fg-1">
 				Cap Support
 			</span>
 			<button
 				type="button"
 				onClick={onClose}
-				className="msngr-header-btn flex h-7 w-7 items-center justify-center rounded-full"
+				aria-label="Close chat"
+				className="msngr-header-btn flex size-8 items-center justify-center rounded-lg"
 			>
 				<svg
 					width="14"
@@ -435,7 +435,7 @@ function ChatView({
 
 			if (hasNewReply) {
 				if (document.hidden) {
-					document.title = "New Reply — Cap";
+					document.title = "New Reply · Cap";
 				}
 				const inputFocused = document.activeElement === inputRef.current;
 				if (document.hidden || (!inputFocused && !isHoveringRef.current)) {
@@ -515,7 +515,7 @@ function ChatView({
 				<div className="msngr-human-banner flex shrink-0 items-center justify-center gap-2 border-b px-3 py-1.5 text-[13px] font-medium">
 					<span className="relative flex h-2 w-2">
 						<span
-							className="absolute inline-flex h-full w-full animate-ping rounded-full opacity-75"
+							className="absolute inline-flex h-full w-full animate-ping rounded-full opacity-75 motion-reduce:animate-none"
 							style={{ backgroundColor: "var(--msngr-human-ping)" }}
 						/>
 						<span
@@ -614,7 +614,11 @@ function ChatView({
 	);
 }
 
-export function MessengerWidget() {
+export function MessengerWidget({
+	openOnMount = false,
+}: {
+	openOnMount?: boolean;
+}) {
 	const [view, setView] = useState<PanelView>("closed");
 	const [isAnimating, setIsAnimating] = useState(false);
 	const [conversations, setConversations] = useState<ConversationSummary[]>([]);
@@ -745,6 +749,21 @@ export function MessengerWidget() {
 		loadConversations();
 	}, [loadConversations]);
 
+	const openedOnMount = useRef(false);
+	useEffect(() => {
+		if (!openOnMount || openedOnMount.current) return;
+		openedOnMount.current = true;
+		void openPanel();
+	}, [openOnMount, openPanel]);
+
+	useEffect(() => {
+		const handleOpen = () => {
+			if (!isOpen) void openPanel();
+		};
+		window.addEventListener(OPEN_MESSENGER_EVENT, handleOpen);
+		return () => window.removeEventListener(OPEN_MESSENGER_EVENT, handleOpen);
+	}, [isOpen, openPanel]);
+
 	useEffect(() => {
 		if (!isOpen) return;
 		const handleEsc = (e: KeyboardEvent) => {
@@ -765,17 +784,13 @@ export function MessengerWidget() {
 					position: fixed;
 					bottom: 88px;
 					right: 20px;
-					z-index: 9999;
+					z-index: 400;
 					width: min(440px, calc(100vw - 40px));
 					height: min(760px, calc(100dvh - 108px));
 					box-shadow:
 						0 0 0 1px rgba(0,0,0,0.08),
 						0 8px 40px rgba(0,0,0,0.12),
 						0 20px 60px rgba(0,0,0,0.06);
-					--msngr-on-accent: #fff;
-					--msngr-on-accent-muted: rgba(255,255,255,0.6);
-					--msngr-accent-overlay: rgba(255,255,255,0.1);
-					--msngr-accent-subtle: rgba(255,255,255,0.15);
 					--msngr-admin-bg: #ecfdf5;
 					--msngr-admin-ring: #a7f3d0;
 					--msngr-admin-text: #059669;
@@ -793,10 +808,6 @@ export function MessengerWidget() {
 						0 0 0 1px rgba(255,255,255,0.06),
 						0 8px 40px rgba(0,0,0,0.4),
 						0 20px 60px rgba(0,0,0,0.2);
-					--msngr-on-accent: var(--gray-1);
-					--msngr-on-accent-muted: rgba(0,0,0,0.45);
-					--msngr-accent-overlay: rgba(0,0,0,0.08);
-					--msngr-accent-subtle: rgba(0,0,0,0.1);
 					--msngr-admin-bg: rgba(16,185,129,0.1);
 					--msngr-admin-ring: rgba(16,185,129,0.2);
 					--msngr-admin-text: #6ee7b7;
@@ -810,12 +821,16 @@ export function MessengerWidget() {
 					--msngr-link-hover: #bfdbfe;
 				}
 				.msngr-header-btn {
-					color: var(--msngr-on-accent-muted);
-					transition: color 150ms, background-color 150ms;
+					color: var(--app-fg-muted);
+					transition: color 150ms var(--app-ease), background-color 150ms var(--app-ease);
 				}
 				.msngr-header-btn:hover {
-					color: var(--msngr-on-accent);
-					background-color: var(--msngr-accent-overlay);
+					color: var(--app-fg);
+					background-color: var(--app-hover);
+				}
+				.msngr-header-btn:focus-visible {
+					outline: none;
+					box-shadow: var(--app-shadow-ring);
 				}
 				.msngr-admin-bubble {
 					background-color: var(--msngr-admin-bg);
@@ -830,8 +845,8 @@ export function MessengerWidget() {
 				.messenger-markdown a:hover { color: var(--msngr-link-hover); }
 				@media (max-width: 1023.98px) {
 					.cap-messenger-panel-dashboard {
-						bottom: 152px;
-						height: min(760px, calc(100dvh - 172px));
+						bottom: 84px;
+						height: min(760px, calc(100dvh - 104px));
 					}
 				}
 				@media (max-width: 480px) {
@@ -841,6 +856,12 @@ export function MessengerWidget() {
 						right: 0;
 						bottom: 0;
 						border-radius: 0 !important;
+					}
+				}
+				@media (prefers-reduced-motion: reduce) {
+					.cap-messenger-panel {
+						transform: none !important;
+						transition-property: opacity !important;
 					}
 				}
 			`}</style>
@@ -905,12 +926,15 @@ export function MessengerWidget() {
 			<button
 				type="button"
 				onClick={togglePanel}
-				className={`fixed bottom-5 right-5 z-[9999] flex h-14 w-14 items-center justify-center rounded-full bg-gray-12 text-gray-1 transition-all duration-200 hover:scale-105 active:scale-95 ${onDashboard ? "max-lg:bottom-[84px]" : ""} ${isOpen ? "max-[480px]:hidden" : ""}`}
-				style={{
-					boxShadow:
-						"0 4px 14px rgba(0, 0, 0, 0.25), 0 2px 4px rgba(0, 0, 0, 0.1)",
-				}}
-				aria-label={isOpen ? "Close messenger" : "Open messenger"}
+				className={clsx(
+					"fixed bottom-5 right-5 z-[400] flex items-center justify-center rounded-full outline-none transition-colors duration-150 ease-app focus-visible:shadow-app-ring",
+					onDashboard
+						? "size-10 border border-app-line-strong bg-app-raised text-fg-2 shadow-app-xs hover:bg-app-surface-hover hover:text-fg-1 max-lg:hidden"
+						: "size-12 bg-gray-12 text-gray-1 shadow-app-pop hover:bg-gray-11 sm:size-14 dark:bg-app-raised dark:text-fg-1 dark:hover:bg-gray-4",
+					isOpen && "max-[480px]:hidden",
+				)}
+				aria-label={isOpen ? "Close support chat" : "Open support chat"}
+				aria-expanded={isOpen}
 			>
 				{isOpen ? (
 					<svg
@@ -930,15 +954,18 @@ export function MessengerWidget() {
 					</svg>
 				) : (
 					<svg
-						width="22"
-						height="22"
+						width={onDashboard ? 18 : 22}
+						height={onDashboard ? 18 : 22}
 						viewBox="0 0 24 24"
 						fill="none"
 						aria-hidden="true"
 					>
 						<path
 							d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"
-							fill="currentColor"
+							fill={onDashboard ? "none" : "currentColor"}
+							stroke={onDashboard ? "currentColor" : undefined}
+							strokeWidth={1.8}
+							strokeLinejoin="round"
 						/>
 					</svg>
 				)}

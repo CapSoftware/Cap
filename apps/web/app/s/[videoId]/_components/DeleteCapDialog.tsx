@@ -1,16 +1,22 @@
 "use client";
 
+import {
+	Button,
+	Dialog,
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
+} from "@cap/ui";
 import type { Video } from "@cap/web-domain";
-import { faVideo } from "@fortawesome/free-solid-svg-icons/faVideo";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { ConfirmationDialog } from "@/app/(org)/dashboard/_components/ConfirmationDialog";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 
 /**
- * The owner's delete confirmation, self-contained so its RPC mutation — and
- * the Effect runtime it drags along — loads only once deletion is actually
+ * The owner's delete confirmation, self-contained so its RPC mutation, and
+ * the Effect runtime it drags along, loads only once deletion is actually
  * requested, not on every share-page view.
  */
 export default function DeleteCapDialog({
@@ -27,31 +33,61 @@ export default function DeleteCapDialog({
 	const { push } = useRouter();
 	const rpc = useRpcClient();
 
+	// A failed delete keeps the dialog open, so the owner can retry or cancel
+	// from where they were.
 	const deleteMutation = useEffectMutation({
 		mutationFn: () => rpc.VideoDelete(videoId),
 		onSuccess: () => {
-			toast.success("Cap deleted successfully");
+			toast.success("Cap deleted");
+			onClose();
 			push("/dashboard/caps?page=1");
 		},
 		onError: () => {
-			toast.error("Failed to delete Cap");
-		},
-		onSettled: () => {
-			onClose();
+			toast.error("Couldn't delete this Cap. Try again.");
 		},
 	});
+	const deleting = deleteMutation.isPending;
 
 	return (
-		<ConfirmationDialog
+		<Dialog
 			open={open}
-			icon={<FontAwesomeIcon icon={faVideo} />}
-			title="Delete Cap"
-			description={`Are you sure you want to delete the cap "${videoTitle}"? This action cannot be undone.`}
-			confirmLabel={deleteMutation.isPending ? "Deleting..." : "Delete"}
-			confirmVariant="destructive"
-			loading={deleteMutation.isPending}
-			onConfirm={() => deleteMutation.mutate()}
-			onCancel={onClose}
-		/>
+			onOpenChange={(next) => {
+				if (!next && !deleting) onClose();
+			}}
+		>
+			<DialogContent className="max-w-md">
+				<DialogHeader>
+					<DialogTitle>Delete this Cap?</DialogTitle>
+				</DialogHeader>
+				<DialogDescription asChild className="p-5 text-body text-fg-2">
+					<div>
+						<span className="font-medium break-words line-clamp-2 text-fg-1">
+							{videoTitle}
+						</span>
+						will be deleted with its comments and reactions. You can't undo
+						this.
+					</div>
+				</DialogDescription>
+				<DialogFooter>
+					<Button
+						variant="gray"
+						size="sm"
+						disabled={deleting}
+						onClick={onClose}
+					>
+						Cancel
+					</Button>
+					<Button
+						variant="destructive"
+						size="sm"
+						spinner={deleting}
+						disabled={deleting}
+						onClick={() => deleteMutation.mutate()}
+					>
+						{deleting ? "Deleting…" : "Delete"}
+					</Button>
+				</DialogFooter>
+			</DialogContent>
+		</Dialog>
 	);
 }

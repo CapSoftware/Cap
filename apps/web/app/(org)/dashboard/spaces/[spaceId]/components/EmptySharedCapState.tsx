@@ -1,8 +1,6 @@
-import { Button } from "@cap/ui";
-import { faPlus } from "@fortawesome/free-solid-svg-icons/faPlus";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
-import { useRive } from "@/lib/rive";
-import { useTheme } from "../../../Contexts";
+import { Layers, Plus } from "lucide-react";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 
 interface EmptySharedCapStateProps {
 	organizationName: string;
@@ -26,49 +24,36 @@ export const EmptySharedCapState: React.FC<EmptySharedCapStateProps> = ({
 	canAddVideos,
 	onAddVideos,
 }) => {
-	const { theme } = useTheme();
-	const { RiveComponent: EmptyCap } = useRive({
-		src: "/rive/main.riv",
-		artboard: theme === "light" ? "emptyshared" : "darkemptyshared",
-		autoplay: true,
-	});
+	const isSpaceOwner =
+		type === "space" &&
+		Boolean(spaceData) &&
+		spaceData?.createdById === currentUserId;
+	const canAdd =
+		Boolean(onAddVideos) && (isSpaceOwner || Boolean(canAddVideos));
 
-	const isSpaceOwner = spaceData?.createdById === currentUserId;
-	const showAddButton =
-		(type === "space" && (isSpaceOwner || canAddVideos) && onAddVideos) ||
-		(type === "organization" && onAddVideos);
+	const name = type === "space" ? (spaceData?.name ?? "this space") : null;
+	const title = name
+		? `Nothing in ${name} yet`
+		: `Nothing shared with ${organizationName || "your organization"} yet`;
+	const body = canAdd
+		? type === "space"
+			? "Add videos you've recorded, or drag Caps onto this space in the sidebar."
+			: "Add videos you've recorded so everyone in the organization can watch them."
+		: `Videos shared to ${name ?? (organizationName || "this organization")} show up here.`;
 
 	return (
-		<div className="flex flex-col flex-1 justify-center items-center w-full h-full">
-			<div className="mx-auto mb-20 w-full max-w-md">
-				<EmptyCap
-					key={`${theme}empty-shared-cap`}
-					className="max-w-[300px] w-full mx-auto md:max-w-[600px] h-[250px]"
-				/>
-			</div>
-			<div className="text-center pb-[30px]">
-				<p className="mb-3 text-xl font-semibold text-gray-12">
-					{type === "space"
-						? "Start sharing videos to this Space"
-						: "No shared Caps yet!"}
-				</p>
-				<p className="mb-6 max-w-md text-md text-gray-10">
-					{type === "space"
-						? "Add videos directly here in this Space, or add videos from the My Caps page."
-						: `There are no Caps shared with ${organizationName} yet. Ask your team members to share their Caps with this ${type}.`}
-				</p>
-				{showAddButton && (
-					<Button
-						onClick={onAddVideos}
-						variant="dark"
-						size="lg"
-						className="flex gap-2 items-center mx-auto"
-					>
-						<FontAwesomeIcon icon={faPlus} className="size-3.5" />
-						Add videos to {type === "space" ? "Space" : "Organization"}
-					</Button>
-				)}
-			</div>
+		<div className="flex flex-col gap-2 items-center px-6 py-16 text-center rounded-xl border border-dashed border-app-line">
+			<Icon icon={Layers} size={24} className="mb-2 text-fg-3" />
+			<p className="font-medium text-title-sm text-fg-1 [overflow-wrap:anywhere]">
+				{title}
+			</p>
+			<p className="max-w-sm text-body text-fg-2 text-pretty">{body}</p>
+			{canAdd && (
+				<AppButton variant="secondary" className="mt-3" onClick={onAddVideos}>
+					<Icon icon={Plus} size={14} />
+					Add videos
+				</AppButton>
+			)}
 		</div>
 	);
 };

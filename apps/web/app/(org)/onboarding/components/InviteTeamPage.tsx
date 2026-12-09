@@ -1,17 +1,17 @@
 "use client";
 
 import { Button, Switch } from "@cap/ui";
-import { faMinus } from "@fortawesome/free-solid-svg-icons/faMinus";
-import { faPlus } from "@fortawesome/free-solid-svg-icons/faPlus";
 import NumberFlow from "@number-flow/react";
 import { useMutation } from "@tanstack/react-query";
 import clsx from "clsx";
 import { useCurrency } from "hooks/useCurrency";
+import { Minus, Plus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type MouseEvent, startTransition, useId, useState } from "react";
 import { toast } from "sonner";
 import { useStripeContext } from "@/app/Layout/StripeContext";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import { homepageCopy } from "../../../../data/homepage-copy";
 import { Base } from "./Base";
@@ -34,9 +34,7 @@ export function InviteTeamPage() {
 		(isAnnually
 			? CAP_PRO_ANNUAL_PRICE_PER_USER
 			: CAP_PRO_MONTHLY_PRICE_PER_USER);
-	const billingCycleText = isAnnually
-		? "per user, billed annually"
-		: "per user, billed monthly";
+	const billingCycleText = `${users === 1 ? "per user" : `for ${users} users`}, billed ${isAnnually ? "annually" : "monthly"}`;
 
 	const incrementUsers = () => setUsers((n) => n + 1);
 	const decrementUsers = () => setUsers((n) => (n > 1 ? n - 1 : 1));
@@ -113,146 +111,120 @@ export function InviteTeamPage() {
 
 	return (
 		<Base
-			title="Invite your team"
-			descriptionClassName="max-w-[360px]"
-			description="Invite members of your team to join your organization and share Caps together"
+			title="Choose your plan"
+			descriptionClassName="max-w-[320px]"
+			description="Add Pro seats for your team, or keep going on the free plan."
 		>
 			<div className="text-center">
-				<span className="mr-2 text-2xl tabular-nums lg:text-3xl text-gray-12">
-					{symbol}
-					<NumberFlow suffix="/mo" value={currentTotalPrice} />
-				</span>
-				<span className="text-base tabular-nums text-gray-10">
-					{" "}
-					{billingCycleText}
-				</span>
-				{isAnnually ? (
-					<p className="text-base text-gray-10">
-						or,{" "}
-						<NumberFlow
-							value={CAP_PRO_MONTHLY_PRICE_PER_USER * users}
-							className="text-sm tabular-nums lg:text-base text-gray-12"
-							format={{
-								notation: "compact",
-								style: "currency",
-								currency: currency.toUpperCase(),
-							}}
-							suffix="/mo"
-						/>{" "}
-						{users === 1 ? (
-							"per user, "
-						) : (
-							<>
-								for{" "}
-								<NumberFlow value={users} className="text-base tabular-nums" />{" "}
-								users,{" "}
-							</>
-						)}
-						billed monthly
-					</p>
-				) : (
-					<p className="text-base text-gray-10">
-						or,{" "}
-						<NumberFlow
-							value={CAP_PRO_ANNUAL_PRICE_PER_USER * users}
-							className="text-sm tabular-nums lg:text-base text-gray-12"
-							format={{
-								notation: "compact",
-								style: "currency",
-								currency: currency.toUpperCase(),
-							}}
-							suffix="/mo"
-						/>{" "}
-						{users === 1 ? (
-							"per user, "
-						) : (
-							<>
-								for{" "}
-								<NumberFlow value={users} className="text-base tabular-nums" />{" "}
-								users,{" "}
-							</>
-						)}
-						billed annually
-					</p>
-				)}
+				<p>
+					<span className="font-medium tabular-nums text-title-lg text-fg-1">
+						{symbol}
+						<NumberFlow suffix="/mo" value={currentTotalPrice} />
+					</span>{" "}
+					<span className="tabular-nums text-body text-fg-2">
+						{billingCycleText}
+					</span>
+				</p>
+				<p className="mt-1 text-body text-fg-2">
+					or{" "}
+					<NumberFlow
+						value={
+							(isAnnually
+								? CAP_PRO_MONTHLY_PRICE_PER_USER
+								: CAP_PRO_ANNUAL_PRICE_PER_USER) * users
+						}
+						className="tabular-nums text-fg-1"
+						format={{
+							notation: "compact",
+							style: "currency",
+							currency: currency.toUpperCase(),
+						}}
+						suffix="/mo"
+					/>{" "}
+					{users === 1 ? (
+						"per user, "
+					) : (
+						<>
+							for <NumberFlow value={users} className="tabular-nums" /> users,{" "}
+						</>
+					)}
+					billed {isAnnually ? "monthly" : "annually"}
+				</p>
 			</div>
 
-			<div className="space-y-3">
-				<div className="flex flex-wrap gap-5 justify-center items-center p-5 w-full rounded-xl border bg-gray-3 border-gray-4 xs:gap-3 xs:p-3 xs:rounded-full xs:justify-between">
-					<div className="flex gap-2 items-center">
-						<p className="text-sm text-gray-12">Per user</p>
-						<div className="flex items-center">
-							<Button
-								onClick={decrementUsers}
-								className="p-1 bg-gray-12 hover:bg-gray-11 min-w-fit h-fit"
-								aria-label="Decrease user count"
-							>
-								<FontAwesomeIcon
-									icon={faMinus}
-									className="text-gray-1 size-2.5"
-								/>
-							</Button>
-							<span className="w-6 font-medium tabular-nums text-center text-gray-12">
-								<NumberFlow value={users} />
-							</span>
-							<Button
-								onClick={incrementUsers}
-								className="p-1 bg-gray-12 hover:bg-gray-11 min-w-fit h-fit"
-								aria-label="Increase user count"
-							>
-								<FontAwesomeIcon
-									icon={faPlus}
-									className="text-gray-1 size-2.5"
-								/>
-							</Button>
-						</div>
-					</div>
-					<div className="flex items-center">
-						<span
-							className={clsx(
-								"text-sm",
-								!isAnnually ? "text-gray-12" : "text-gray-10",
-							)}
+			<div className="flex flex-wrap gap-x-4 gap-y-3 justify-between items-center p-3 mt-5 rounded-lg border border-app-line">
+				<div className="flex gap-2 items-center">
+					<span className="text-ui text-fg-1">Seats</span>
+					<div className="flex gap-1 items-center">
+						<AppButton
+							square
+							size="md"
+							className="hit"
+							onClick={decrementUsers}
+							disabled={users <= 1}
+							aria-label="Remove seat"
 						>
-							{homepageCopy.pricing.pro.labels.monthly}
+							<Icon icon={Minus} />
+						</AppButton>
+						<span className="w-8 font-medium text-center tabular-nums text-ui text-fg-1">
+							<NumberFlow value={users} />
 						</span>
-						<Switch
-							checked={isAnnually}
-							onCheckedChange={setIsAnnually}
-							aria-label="Billing Cycle"
-							className="scale-75"
-							id={billingCycleId}
-						/>
-						<span
-							className={clsx(
-								"text-sm",
-								isAnnually ? "text-gray-12" : "text-gray-10",
-							)}
+						<AppButton
+							square
+							size="md"
+							className="hit"
+							onClick={incrementUsers}
+							aria-label="Add seat"
 						>
-							{homepageCopy.pricing.pro.labels.annually}
-						</span>
+							<Icon icon={Plus} />
+						</AppButton>
 					</div>
 				</div>
+				<div className="flex gap-2 items-center">
+					<span
+						className={clsx("text-ui", !isAnnually ? "text-fg-1" : "text-fg-2")}
+					>
+						{homepageCopy.pricing.pro.labels.monthly}
+					</span>
+					<Switch
+						checked={isAnnually}
+						onCheckedChange={setIsAnnually}
+						aria-label="Bill annually"
+						id={billingCycleId}
+						className="hit"
+					/>
+					<span
+						className={clsx("text-ui", isAnnually ? "text-fg-1" : "text-fg-2")}
+					>
+						{homepageCopy.pricing.pro.labels.annually}
+					</span>
+				</div>
+			</div>
+			<div className="flex flex-col gap-2 mt-5">
 				<Button
 					className="w-full"
-					variant="blue"
+					variant="primary"
+					size="lg"
 					spinner={planCheckoutMutation.isPending}
-					disabled={planCheckoutMutation.isPending}
+					disabled={
+						planCheckoutMutation.isPending || inviteTeamMutation.isPending
+					}
 					onClick={planCheckoutMutation.mutate}
 				>
-					Get Started
+					Upgrade
 				</Button>
+				<AppButton
+					variant="ghost"
+					size="lg"
+					className="w-full"
+					onClick={handleSubmit}
+					disabled={
+						inviteTeamMutation.isPending || planCheckoutMutation.isPending
+					}
+				>
+					{inviteTeamMutation.isPending ? "Skipping…" : "Not now"}
+				</AppButton>
 			</div>
-			<div className="w-full h-px bg-gray-4" />
-			<Button
-				variant="dark"
-				className="mx-auto w-full"
-				onClick={handleSubmit}
-				spinner={inviteTeamMutation.isPending}
-				disabled={inviteTeamMutation.isPending}
-			>
-				Skip
-			</Button>
 		</Base>
 	);
 }

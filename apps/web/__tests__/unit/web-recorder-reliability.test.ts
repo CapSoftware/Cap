@@ -4,6 +4,7 @@ import { Blob as NodeBlob } from "node:buffer";
 import { Exit } from "effect";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -32,12 +33,12 @@ const mocks = vi.hoisted(() => ({
 	}>,
 }));
 
-vi.mock("@cap/recorder-core/capture-streams", () => ({
+vi.mock("@cap/recorder-core/capture-streams", async (original) => ({
+	...(await original<object>()),
 	acquireCameraStream: mocks.acquire,
 	acquireDisplayStream: mocks.acquire,
 	acquireMicStream: mocks.mic,
 	createAudioMixer: vi.fn(),
-	getCaptureErrorMessage: (error: Error) => error.message,
 }));
 vi.mock("@cap/recorder-core/recorder-utils", async (original) => ({
 	...(await original<object>()),
@@ -546,6 +547,23 @@ describe("web recording upload recovery", () => {
 		expect(button).toBeDefined();
 		button?.click();
 	};
+
+	it("identifies a denied microphone if the display track has ended during setup", async () => {
+		micEnabled = true;
+		recordingMode = "tab";
+		await rerender();
+		mocks.mic.mockImplementationOnce(async () => {
+			track.readyState = "ended";
+			throw new DOMException("Denied", "NotAllowedError");
+		});
+		await act(async () => recorder.startRecording());
+		expect(toast.error).toHaveBeenCalledWith(
+			expect.stringContaining("Microphone access"),
+		);
+		expect(mocks.create).not.toHaveBeenCalled();
+		expect(recorder.isMicrophoneUnavailable).toBe(false);
+		expect(recorder.phase).toBe("idle");
+	});
 
 	const startWithUnavailableMicrophone = async () => {
 		micEnabled = true;

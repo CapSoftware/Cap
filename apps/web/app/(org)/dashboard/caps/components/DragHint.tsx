@@ -1,7 +1,7 @@
 "use client";
 
 import clsx from "clsx";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useEffect, useState } from "react";
 import {
 	CAP_DRAG_TYPE,
@@ -114,31 +114,42 @@ export function DragHint({
 }) {
 	const drag = useLibraryDrag();
 	useDragAutoScroll(drag !== null);
+	const reduce = useReducedMotion() ?? false;
 
 	return (
 		<div
 			aria-live="polite"
-			className="flex fixed inset-x-3 bottom-24 z-50 justify-center pointer-events-none sm:bottom-12"
+			className="flex fixed inset-x-3 bottom-24 z-50 justify-center pointer-events-none sm:bottom-10"
 		>
 			<AnimatePresence>
 				{drag && (
 					<motion.div
 						key="drag-hint"
-						initial={{ opacity: 0, y: 8, scale: 0.97 }}
-						animate={{ opacity: 1, y: 0, scale: 1 }}
-						exit={{
-							opacity: 0,
-							y: 8,
-							scale: 0.97,
-							transition: { duration: 0.12 },
-						}}
-						transition={{ type: "spring", damping: 22, stiffness: 380 }}
+						initial={
+							reduce ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.98 }
+						}
+						animate={reduce ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}
+						exit={
+							reduce
+								? { opacity: 0 }
+								: {
+										opacity: 0,
+										y: 8,
+										scale: 0.98,
+										transition: { duration: 0.12 },
+									}
+						}
+						transition={
+							reduce
+								? { duration: 0.15 }
+								: { duration: 0.2, ease: [0.23, 1, 0.32, 1] }
+						}
 						className={clsx(
 							libraryDoodleHost,
-							"flex gap-3 items-center py-2 pr-4 pl-2 max-w-full rounded-2xl border shadow-lg border-gray-4 bg-gray-1",
+							"flex gap-3 items-center py-2 pr-4 pl-2 max-w-full rounded-2xl shadow-app-pop bg-app-raised",
 						)}
 					>
-						<span className="flex justify-center items-center rounded-xl size-9 shrink-0 bg-gray-3">
+						<span className="flex justify-center items-center rounded-lg size-9 shrink-0 bg-app-press">
 							{drag.kind === "folder" ? (
 								<FolderDoodle size={24} />
 							) : (
@@ -146,14 +157,14 @@ export function DragHint({
 							)}
 						</span>
 						<span className="flex flex-col min-w-0">
-							<span className="text-sm font-medium truncate text-gray-12">
+							<span className="font-medium truncate text-ui text-fg-1">
 								{drag.kind === "folder"
 									? "Moving a folder"
 									: drag.count > 1
 										? `Moving ${drag.count} Caps`
 										: "Moving 1 Cap"}
 							</span>
-							<span className="text-xs truncate text-gray-10">
+							<span className="truncate text-caption text-fg-2">
 								{drag.kind === "folder" ? folder : caps}
 							</span>
 						</span>

@@ -2,6 +2,7 @@ import { LogoSpinner } from "@cap/ui";
 import type { Video } from "@cap/web-domain";
 import clsx from "clsx";
 import { Effect } from "effect";
+import { ImageIcon, VideoIcon } from "lucide-react";
 import Image from "next/image";
 import type { CSSProperties, ReactNode } from "react";
 import {
@@ -15,6 +16,7 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { Icon } from "@/components/app-ui/icon";
 import { durationParts } from "@/lib/date-format";
 import { useEffectQuery } from "@/lib/EffectRuntime";
 import { ThumbnailRequest } from "@/lib/Requests/ThumbnailRequest";
@@ -59,6 +61,11 @@ interface VideoThumbnailProps {
 	setImageStatus: (status: ImageLoadingStatus) => void;
 	hasActiveUpload?: boolean;
 	showPreview?: boolean;
+	isScreenshot?: boolean;
+	/** False when the caller draws its own upload status over the thumbnail. */
+	showUploadSpinner?: boolean;
+	/** Upload percentage (0 to 100), drawn as a thin bar on the bottom edge. */
+	uploadProgress?: number;
 }
 
 export const formatDuration = (durationSecs: number) => {
@@ -78,15 +85,6 @@ export const formatDuration = (durationSecs: number) => {
 		return "< 1 sec"; // For very short durations
 	}
 };
-
-function generateRandomGrayScaleColor() {
-	const minGrayScaleValue = 190;
-	const maxGrayScaleValue = 235;
-	const grayScaleValue = Math.floor(
-		Math.random() * (maxGrayScaleValue - minGrayScaleValue) + minGrayScaleValue,
-	);
-	return `rgb(${grayScaleValue}, ${grayScaleValue}, ${grayScaleValue})`;
-}
 
 function getPreviewGifSrc(videoId: Video.VideoId) {
 	return `/api/video/preview?videoId=${encodeURIComponent(videoId)}&fallback=none`;
@@ -159,6 +157,9 @@ const VideoThumbnailView = memo(
 		setImageStatus,
 		hasActiveUpload = false,
 		showPreview = true,
+		isScreenshot = false,
+		showUploadSpinner = true,
+		uploadProgress,
 		awaitingSeed = false,
 		seededUrl,
 	}: VideoThumbnailProps & { awaitingSeed?: boolean; seededUrl?: string }) => {
@@ -176,8 +177,6 @@ const VideoThumbnailView = memo(
 			status: "loading",
 		}));
 		latestVideoId.current = videoId;
-
-		const randomGradient = `linear-gradient(to right, ${generateRandomGrayScaleColor()}, ${generateRandomGrayScaleColor()})`;
 
 		useEffect(() => {
 			if (imageRef.current?.complete && imageRef.current.naturalWidth !== 0) {
@@ -210,10 +209,14 @@ const VideoThumbnailView = memo(
 			};
 		}, []);
 
-		const showError =
-			!hasActiveUpload && (thumbnailUrl.isError || imageStatus === "error");
-		const showLoading =
-			hasActiveUpload || thumbnailUrl.isPending || imageStatus === "loading";
+		const isEmpty = thumbnailUrl.isSuccess && !thumbnailUrl.data;
+		const showPlaceholder =
+			!hasActiveUpload &&
+			(isEmpty || thumbnailUrl.isError || imageStatus === "error");
+		const showLoading = hasActiveUpload
+			? showUploadSpinner
+			: !showPlaceholder &&
+				(thumbnailUrl.isPending || imageStatus === "loading");
 		const previewStatus =
 			previewState.videoId === videoId ? previewState.status : "loading";
 		const isPreviewHovered =
@@ -235,20 +238,21 @@ const VideoThumbnailView = memo(
 			<div
 				ref={containerRef}
 				className={clsx(
-					`overflow-hidden relative mx-auto w-full h-full bg-black rounded-t-xl border-b border-gray-3 aspect-video`,
+					"overflow-hidden relative mx-auto w-full h-full bg-app-sunken rounded-t-xl aspect-video",
 					containerClass,
 				)}
 			>
 				<div className="flex absolute inset-0 z-10 justify-center items-center">
-					{showError ? (
-						<div
-							className="w-full h-full"
-							style={{ backgroundImage: randomGradient }}
+					{showPlaceholder ? (
+						<Icon
+							icon={isScreenshot ? ImageIcon : VideoIcon}
+							size={20}
+							className="text-fg-3"
 						/>
 					) : (
 						showLoading &&
 						!thumbnailUrl.data && (
-							<LogoSpinner className="w-5 h-auto animate-spin md:w-8" />
+							<LogoSpinner className="w-5 h-auto animate-spin motion-reduce:animate-none md:w-8" />
 						)
 					)}
 				</div>
@@ -288,6 +292,19 @@ const VideoThumbnailView = memo(
 						onLoad={() => setCurrentPreviewStatus("success")}
 						onError={() => setCurrentPreviewStatus("error")}
 					/>
+				)}
+				{uploadProgress !== undefined && (
+					<div
+						aria-hidden="true"
+						className="absolute inset-x-0 bottom-0 z-30 h-0.5 bg-white/20"
+					>
+						<div
+							className="h-full bg-white transition-[width] duration-200 ease-out motion-reduce:transition-none"
+							style={{
+								width: `${Math.min(100, Math.max(0, uploadProgress))}%`,
+							}}
+						/>
+					</div>
 				)}
 				{videoDuration && (
 					<p className="absolute bottom-2.5 left-2.5 z-10 px-1.5 py-[3px] text-[11px] font-medium tabular-nums leading-none text-white rounded-md backdrop-blur-sm bg-black/60">

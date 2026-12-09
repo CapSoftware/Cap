@@ -1,40 +1,33 @@
-"use client";
-
-import { SkeletonPage } from "@cap/ui";
+import {
+	SettingsCard,
+	SettingsSection,
+} from "../organization/_components/settings-ui";
 
 const ROWS = ["comments", "replies", "views", "anonViews", "reactions"];
+const fill = "bg-app-sunken motion-safe:animate-pulse";
+const bar = `rounded ${fill}`;
 
 export default function Loading() {
 	return (
-		<SkeletonPage
-			customSkeleton={(Skeleton) => (
-				<div className="p-5 rounded-2xl border divide-y bg-gray-3 border-gray-4 divide-gray-4">
+		<output aria-busy="true" className="block mx-auto w-full max-w-4xl">
+			<span className="sr-only">Loading notification settings</span>
+			<SettingsSection title="Notify me about">
+				<SettingsCard>
 					{ROWS.map((row) => (
 						<div
 							key={row}
-							className="flex gap-4 justify-between items-center py-4 first:pt-0 last:pb-0"
+							aria-hidden="true"
+							className="flex gap-4 justify-between items-center px-4 py-4 sm:px-5"
 						>
-							<div className="space-y-2">
-								<Skeleton
-									baseColor="var(--gray-4)"
-									highlightColor="var(--gray-5)"
-									className="w-32 h-5"
-								/>
-								<Skeleton
-									baseColor="var(--gray-4)"
-									highlightColor="var(--gray-5)"
-									className="w-64 h-4 max-w-full"
-								/>
+							<div className="flex flex-col flex-1 gap-2 min-w-0">
+								<div className={`h-4 w-24 ${bar}`} />
+								<div className={`h-3.5 w-72 max-w-full ${bar}`} />
 							</div>
-							<Skeleton
-								baseColor="var(--gray-4)"
-								highlightColor="var(--gray-5)"
-								className="w-11 h-6 rounded-full"
-							/>
+							<div className={`h-5 w-[34px] shrink-0 rounded-full ${fill}`} />
 						</div>
 					))}
-				</div>
-			)}
-		/>
+				</SettingsCard>
+			</SettingsSection>
+		</output>
 	);
 }

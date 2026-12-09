@@ -1,12 +1,11 @@
 "use client";
 
 import { Button } from "@cap/ui";
-import { faUpload } from "@fortawesome/free-solid-svg-icons/faUpload";
-import clsx from "clsx";
+import { Upload } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { type ReactNode, useState } from "react";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
 import { UpgradeModal } from "@/components/UpgradeModal";
 import {
 	loomImportDestinationFromPathname,
@@ -47,14 +46,11 @@ export const UploadCapButton = ({
 				<Button
 					onClick={handleClick}
 					variant="secondary"
-					className={clsx(
-						"flex gap-2 items-center",
-						size === "sm" && "px-4 h-9",
-					)}
+					className="flex gap-2 items-center"
 					size={size}
 				>
-					<FontAwesomeIcon className="size-3.5 text-gray-10" icon={faUpload} />
-					Import media
+					<Icon icon={Upload} size={14} className="text-fg-2" />
+					Upload or import
 				</Button>
 			)}
 			<UpgradeModal

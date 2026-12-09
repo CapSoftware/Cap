@@ -1,6 +1,6 @@
 "use client";
 
-import { Avatar, Button } from "@cap/ui";
+import { Avatar } from "@cap/ui";
 import { useMutation } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { dismissTeamPathCard } from "@/actions/organization/team-path";
 import { requestToJoinWorkspace } from "@/actions/organization/workspace-discovery";
 import { trackEvent } from "@/app/utils/analytics";
+import { AppButton } from "@/components/app-ui/button";
 import type { DiscoverableWorkspace } from "@/lib/workspace-discovery";
 
 function WorkspaceRow({
@@ -48,30 +49,27 @@ function WorkspaceRow({
 			<Avatar
 				name={workspace.name}
 				imageUrl={workspace.iconUrl}
-				className="rounded-lg size-9 shrink-0"
-				letterClass="text-sm"
+				className="rounded-lg size-8 shrink-0"
+				letterClass="text-ui"
 			/>
-			<div className="flex flex-col flex-1 min-w-0">
-				<p className="text-sm font-medium leading-5 truncate text-gray-12">
+			<div className="flex flex-col flex-1 gap-0.5 min-w-0">
+				<p className="font-medium truncate text-ui text-fg-1">
 					{workspace.name} is on Cap
 				</p>
-				<p className="text-[13px] leading-5 text-gray-10 text-pretty">
+				<p className="text-caption text-fg-2 text-pretty">
 					{requested
 						? "Request sent. You'll be added once an admin approves it."
 						: `People with a verified @${workspace.domain} email can ask to join.`}
 				</p>
 			</div>
-			<Button
-				type="button"
-				size="sm"
-				variant="dark"
-				className="shrink-0"
+			<AppButton
+				variant="secondary"
 				disabled={requested || ask.isPending}
-				spinner={ask.isPending}
+				aria-busy={ask.isPending || undefined}
 				onClick={() => ask.mutate()}
 			>
-				{requested ? "Requested" : "Ask to join"}
-			</Button>
+				{requested ? "Requested" : ask.isPending ? "Asking..." : "Ask to join"}
+			</AppButton>
 		</li>
 	);
 }
@@ -101,7 +99,7 @@ export function WorkspaceDiscoveryCard({
 	return (
 		<section
 			aria-label="Workspaces you can join"
-			className="flex flex-col gap-3 p-4 mb-6 rounded-xl border shadow-[0_1px_2px_rgba(0,0,0,0.04)] animate-in fade-in border-gray-3 bg-gray-1"
+			className="flex flex-col gap-3 p-3 mb-6 rounded-xl border animate-in fade-in motion-reduce:animate-none border-app-line bg-app-surface"
 		>
 			<ul className="flex flex-col gap-3">
 				{visible.map((workspace) => (
@@ -113,9 +111,9 @@ export function WorkspaceDiscoveryCard({
 				))}
 			</ul>
 			<div className="flex justify-end">
-				<Button type="button" size="sm" variant="gray" onClick={notNow}>
+				<AppButton variant="ghost" onClick={notNow}>
 					Not now
-				</Button>
+				</AppButton>
 			</div>
 		</section>
 	);

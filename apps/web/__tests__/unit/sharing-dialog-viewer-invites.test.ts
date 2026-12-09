@@ -96,7 +96,7 @@ async function flushUpdates() {
 
 function emailInput() {
 	const input = document.querySelector<HTMLInputElement>(
-		"input[placeholder='viewer@example.com']",
+		"input[aria-label='Invite by email']",
 	);
 	if (!input) throw new Error("Missing viewer email input");
 	return input;

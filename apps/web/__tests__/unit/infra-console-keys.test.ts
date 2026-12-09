@@ -130,10 +130,13 @@ const openNewApp = async () => {
 };
 
 const createApp = async (name: string) => {
-	const input = document.querySelector<HTMLInputElement>(
-		'input[placeholder^="App name"]',
+	const label = [...document.querySelectorAll("label")].find(
+		(element) => element.textContent?.trim() === "App name",
 	);
-	if (!input) throw new Error("Name input not found");
+	const input = label ? document.getElementById(label.htmlFor) : null;
+	if (!(input instanceof HTMLInputElement)) {
+		throw new Error("Name input not found");
+	}
 	await type(input, name);
 	await click(button("Create app"));
 	await until(() => text().includes("Secret key"), "the one-time key");
@@ -326,6 +329,11 @@ describe("the API keys page", () => {
 		await click(button("Create a test key"));
 		await until(() => text().includes("Your new test key"), "the test key");
 
+		expect(text()).not.toContain(TEST_SECRET_KEY);
+		await click(button("Show Test key"));
+		expect(text()).toContain(TEST_SECRET_KEY);
+		await click(button("Hide Test key"));
+		expect(text()).not.toContain(TEST_SECRET_KEY);
 		await click(button("Copy as .env"));
 
 		expect(mocks.regenerate).toHaveBeenCalledExactlyOnceWith("a1", "test");

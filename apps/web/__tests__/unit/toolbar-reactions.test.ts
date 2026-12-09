@@ -7,12 +7,12 @@ import {
 describe("toolbar reactions", () => {
 	it("exposes the standard reaction set in display order", () => {
 		expect(REACTIONS).toEqual([
-			{ emoji: "😂", label: "joy" },
-			{ emoji: "😍", label: "love" },
-			{ emoji: "😮", label: "wow" },
-			{ emoji: "🙌", label: "yay" },
-			{ emoji: "👍", label: "up" },
-			{ emoji: "👎", label: "down" },
+			{ emoji: "😂", id: "joy", label: "Haha" },
+			{ emoji: "😍", id: "love", label: "Love" },
+			{ emoji: "😮", id: "wow", label: "Wow" },
+			{ emoji: "🙌", id: "yay", label: "Yay" },
+			{ emoji: "👍", id: "up", label: "Like" },
+			{ emoji: "👎", id: "down", label: "Not for me" },
 		]);
 	});
 

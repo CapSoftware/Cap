@@ -70,7 +70,7 @@ async function mount(kind: "page" | "widget") {
 	);
 	if (kind === "widget") {
 		const open = container.querySelector<HTMLButtonElement>(
-			"[aria-label='Open messenger']",
+			"[aria-label='Open support chat']",
 		);
 		if (!open) throw new Error("Missing messenger button");
 		await act(async () => open.click());
@@ -199,7 +199,7 @@ it("keeps a once a minute poll in a hidden widget so new reply alerts still work
 it("does not poll once the widget panel is closed", async () => {
 	await mount("widget");
 	const close = container.querySelector<HTMLButtonElement>(
-		"[aria-label='Close messenger']",
+		"[aria-label='Close support chat']",
 	);
 	if (!close) throw new Error("Missing close button");
 	await act(async () => close.click());

@@ -58,17 +58,17 @@ const VideoCard: React.FC<VideoCardProps> = memo(
 				type="button"
 				onClick={onToggle}
 				className={clsx(
-					"flex relative flex-col p-3 w-full h-full rounded-xl border text-left transition-all duration-200 group",
+					"flex relative flex-col p-3 w-full h-full rounded-xl border text-left transition-colors duration-150 ease-snap focus-ring group",
 					className,
-					isAlreadyInEntity && isSelected && "border-red-500",
-					isAlreadyInEntity && !isSelected && "border-blue-500",
-					!isAlreadyInEntity && isSelected && "border-green-500",
-					!isAlreadyInEntity && !isSelected && "border-gray-4",
+					isAlreadyInEntity && isSelected && "border-app-danger",
+					isAlreadyInEntity && !isSelected && "border-app-accent",
+					!isAlreadyInEntity && isSelected && "border-green-9",
+					!isAlreadyInEntity && !isSelected && "border-app-line",
 					isAlreadyInEntity
-						? "bg-gray-3"
+						? "bg-app-sunken"
 						: isSelected
-							? "bg-gray-3"
-							: "bg-transparent cursor-pointer hover:bg-gray-3 hover:border-gray-5",
+							? "bg-app-sunken"
+							: "bg-app-surface cursor-pointer hover:bg-app-hover hover:border-app-line-strong",
 				)}
 			>
 				<motion.div
@@ -82,9 +82,9 @@ const VideoCard: React.FC<VideoCardProps> = memo(
 					}}
 					className={clsx(
 						"flex absolute -top-2 -right-2 z-10 justify-center items-center rounded-full size-5",
-						isSelected && isAlreadyInEntity && "bg-red-500",
-						isSelected && !isAlreadyInEntity && "bg-green-500",
-						!isSelected && isAlreadyInEntity && "bg-blue-500",
+						isSelected && isAlreadyInEntity && "bg-app-danger",
+						isSelected && !isAlreadyInEntity && "bg-green-9",
+						!isSelected && isAlreadyInEntity && "bg-app-accent-fill",
 					)}
 				>
 					{/* Use AnimatePresence to properly handle icon transitions */}
@@ -127,7 +127,7 @@ const VideoCard: React.FC<VideoCardProps> = memo(
 
 				<div
 					className={clsx(
-						"overflow-visible relative mb-2 w-full h-32 rounded-lg border transition-colors bg-gray-3 border-gray-5",
+						"overflow-visible relative mb-2 w-full h-32 rounded-lg border transition-colors bg-app-sunken border-app-line",
 					)}
 				>
 					<VideoThumbnail
@@ -135,10 +135,11 @@ const VideoCard: React.FC<VideoCardProps> = memo(
 						videoId={video.id}
 						alt={`${video.name} Thumbnail`}
 						objectFit="cover"
-						containerClass="!h-full !rounded-lg !border-b-0"
+						containerClass="!h-full !rounded-lg"
 						imageStatus={imageStatus}
 						setImageStatus={setImageStatus}
 						showPreview={video.isScreenshot !== true}
+						isScreenshot={video.isScreenshot === true}
 					/>
 					{video.isScreenshot === true && (
 						<span
@@ -154,19 +155,15 @@ const VideoCard: React.FC<VideoCardProps> = memo(
 				<div className="space-y-2 min-h-fit">
 					<div className="flex flex-col gap-1">
 						<Tooltip content={video.name}>
-							<h3
-								className={clsx(
-									"text-sm font-medium leading-tight truncate text-gray-12",
-								)}
-							>
+							<h3 className={clsx("font-medium truncate text-ui text-fg-1")}>
 								{video.name}
 							</h3>
 						</Tooltip>
-						<p className="text-xs text-gray-10">
+						<p className="text-caption text-fg-2">
 							{formatMonthDayYear(effectiveDate)}
 						</p>
 					</div>
-					<div className="flex gap-1 items-center text-xs text-gray-10">
+					<div className="flex gap-1.5 items-center text-caption text-fg-3">
 						{video.folderName ? (
 							<>
 								<FolderRive
@@ -174,25 +171,20 @@ const VideoCard: React.FC<VideoCardProps> = memo(
 									color={folderColor}
 									className="size-4"
 								/>
-								<p className="font-medium truncate text-gray-11">
-									{video.folderName}
-								</p>
+								<p className="truncate text-fg-2">{video.folderName}</p>
 							</>
 						) : isAlreadyInEntity ? (
 							<>
-								<FontAwesomeIcon
-									icon={faHome}
-									className="size-3 text-gray-10"
-								/>
-								<p className="font-medium truncate text-gray-11">Root</p>
+								<FontAwesomeIcon icon={faHome} className="size-3 text-fg-3" />
+								<p className="truncate text-fg-2">Root</p>
 							</>
 						) : (
 							<>
 								<FontAwesomeIcon
 									icon={faRecordVinyl}
-									className="size-3 text-gray-10"
+									className="size-3 text-fg-3"
 								/>
-								<p className="font-medium truncate text-gray-11">Caps</p>
+								<p className="truncate text-fg-2">Caps</p>
 							</>
 						)}
 					</div>

@@ -6,27 +6,30 @@ import {
 	DropdownMenuItem,
 	DropdownMenuTrigger,
 } from "@cap/ui";
-import { faArrowDownWideShort } from "@fortawesome/free-solid-svg-icons/faArrowDownWideShort";
-import { faArrowUpWideShort } from "@fortawesome/free-solid-svg-icons/faArrowUpWideShort";
-import { faCheck } from "@fortawesome/free-solid-svg-icons/faCheck";
-import { faChevronDown } from "@fortawesome/free-solid-svg-icons/faChevronDown";
-import { faGripVertical } from "@fortawesome/free-solid-svg-icons/faGripVertical";
 import clsx from "clsx";
+import {
+	ArrowDownWideNarrow,
+	ArrowUpWideNarrow,
+	Check,
+	ChevronDown,
+	GripVertical,
+	type LucideIcon,
+} from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useTransition } from "react";
 import { toast } from "sonner";
 import { setSpaceVideoOrder } from "@/actions/spaces/video-order";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
 import {
 	SPACE_VIDEO_ORDER_OPTIONS,
 	type SpaceVideoOrder,
 } from "@/lib/space-video-order";
 import { listControlClass } from "../../../caps/components/CapListHeader";
 
-const ORDER_ICONS: Record<SpaceVideoOrder, typeof faCheck> = {
-	newest: faArrowDownWideShort,
-	oldest: faArrowUpWideShort,
-	custom: faGripVertical,
+const ORDER_ICONS: Record<SpaceVideoOrder, LucideIcon> = {
+	newest: ArrowDownWideNarrow,
+	oldest: ArrowUpWideNarrow,
+	custom: GripVertical,
 };
 
 export function SpaceOrderSelect({
@@ -66,19 +69,13 @@ export function SpaceOrderSelect({
 					disabled={isPending}
 					className={clsx(listControlClass, "gap-2 px-3")}
 				>
-					<FontAwesomeIcon
-						icon={ORDER_ICONS[order]}
-						className="size-3.5 text-gray-10"
-					/>
+					<Icon icon={ORDER_ICONS[order]} size={16} className="text-fg-3" />
 					<span>{active?.label}</span>
-					<FontAwesomeIcon
-						icon={faChevronDown}
-						className="size-2.5 text-gray-9"
-					/>
+					<Icon icon={ChevronDown} size={14} className="text-fg-3" />
 				</button>
 			</DropdownMenuTrigger>
 			<DropdownMenuContent align="end" className="min-w-52">
-				<p className="px-2 pt-1 pb-1.5 text-xs text-gray-10">
+				<p className="px-2 pt-1 pb-1.5 text-caption text-fg-3">
 					Sets the order for everyone in this space
 				</p>
 				{SPACE_VIDEO_ORDER_OPTIONS.map((option) => (
@@ -87,16 +84,17 @@ export function SpaceOrderSelect({
 						onClick={() => choose(option.value)}
 						className={clsx(
 							"gap-2 rounded-lg",
-							option.value === order && "text-gray-12",
+							option.value === order && "text-fg-1",
 						)}
 					>
-						<FontAwesomeIcon
+						<Icon
 							icon={ORDER_ICONS[option.value]}
-							className="size-3 text-gray-10"
+							size={16}
+							className="text-fg-3"
 						/>
 						<span className="flex-1">{option.label}</span>
 						{option.value === order && (
-							<FontAwesomeIcon icon={faCheck} className="size-3 text-gray-12" />
+							<Icon icon={Check} size={16} className="text-fg-1" />
 						)}
 					</DropdownMenuItem>
 				))}

@@ -3,7 +3,7 @@
 import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { notifications } from "@cap/database/schema";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 
 export const markAsRead = async (notificationId?: string) => {
@@ -20,6 +20,7 @@ export const markAsRead = async (notificationId?: string) => {
 			.where(
 				and(
 					eq(notifications.recipientId, currentUser.id),
+					isNull(notifications.readAt),
 					notificationId
 						? eq(notifications.id, notificationId)
 						: eq(notifications.orgId, currentUser.activeOrganizationId),
@@ -30,5 +31,7 @@ export const markAsRead = async (notificationId?: string) => {
 		throw new Error("Error marking notification(s) as read");
 	}
 
-	revalidatePath("/dashboard");
+	// The bell's dot and Needs your reply both render on the server, so both
+	// pick up the change on the next render of the dashboard.
+	revalidatePath("/dashboard", "layout");
 };

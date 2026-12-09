@@ -17,6 +17,7 @@ vi.mock("@cap/ui", async () => ({
 	...(await import("../../../../packages/ui/src/components/Button")),
 	...(await import("../../../../packages/ui/src/components/Cmdk")),
 	...(await import("../../../../packages/ui/src/components/Dialog")),
+	...(await import("../../../../packages/ui/src/components/Dropdown")),
 	...(await import("../../../../packages/ui/src/components/Popover")),
 }));
 vi.mock("next/navigation", () => ({
@@ -40,9 +41,6 @@ vi.mock("@/app/(org)/dashboard/_components/AnimatedIcons", () => ({
 	CogIcon: () => null,
 	ImportIcon: () => null,
 	RecordIcon: () => null,
-}));
-vi.mock("@/app/(org)/dashboard/_components/Navbar/MemberAvatars", () => ({
-	MemberAvatars: () => null,
 }));
 vi.mock("@/app/(org)/dashboard/_components/Navbar/SpacesList", () => ({
 	default: () => null,
@@ -127,7 +125,9 @@ async function openSwitcher() {
 		root.render(createElement(AdminNavItems));
 	});
 	await act(async () => {
-		document.querySelector<HTMLElement>('[role="combobox"]')?.click();
+		document
+			.querySelector<HTMLElement>('button[aria-label^="Switch organization"]')
+			?.click();
 	});
 	await settle();
 }

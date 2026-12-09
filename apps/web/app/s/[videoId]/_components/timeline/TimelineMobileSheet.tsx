@@ -55,7 +55,7 @@ export function TimelineMobileSheet({
 					<motion.div
 						role="dialog"
 						aria-label="Comments at this point"
-						className="relative w-full rounded-t-2xl border-t border-gray-5 bg-white pb-[env(safe-area-inset-bottom)]"
+						className="relative w-full rounded-t-xl border-t border-app-line bg-app-surface pb-[env(safe-area-inset-bottom)] shadow-app-pop"
 						initial={reduceMotion ? { opacity: 0 } : { y: "100%" }}
 						animate={reduceMotion ? { opacity: 1 } : { y: 0 }}
 						exit={reduceMotion ? { opacity: 0 } : { y: "100%" }}
@@ -72,11 +72,11 @@ export function TimelineMobileSheet({
 						}}
 					>
 						<div className="flex justify-center py-2">
-							<span className="h-1 w-9 rounded-full bg-gray-5" />
+							<span className="h-1 w-9 rounded-full bg-app-line-strong" />
 						</div>
 
 						<div className="max-h-[60vh] overflow-y-auto px-4 pb-4">
-							<span className="block pb-2 text-[11px] font-medium uppercase tracking-wide text-gray-9">
+							<span className="block pb-2 text-caption font-medium tabular-nums text-fg-2">
 								{formatClock(node.t)}
 							</span>
 							<ul className="flex flex-col gap-3">
@@ -87,15 +87,15 @@ export function TimelineMobileSheet({
 												image={comment.authorImage ?? null}
 												name={comment.authorName || "Someone"}
 												className="size-full"
-												letterClass="text-[10px] font-medium"
+												letterClass="text-micro font-medium"
 											/>
 										</span>
 										<div className="min-w-0 flex-1">
 											<div className="flex items-center gap-2">
-												<span className="truncate text-[13px] font-medium text-gray-12">
+												<span className="truncate text-ui font-medium text-fg-1">
 													{comment.authorName || "Someone"}
 												</span>
-												<span className="text-[11px] text-gray-9">
+												<span className="shrink-0 text-caption text-fg-2">
 													<RelativeTime
 														date={new Date(comment.createdAt)}
 														format={formatTimeAgo}
@@ -107,7 +107,7 @@ export function TimelineMobileSheet({
 														onSeek(comment.timestamp ?? node.t);
 														close();
 													}}
-													className="ml-auto rounded-md bg-gray-2 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-gray-11 ring-1 ring-gray-4"
+													className="hit ml-auto inline-flex h-5 shrink-0 items-center rounded-md bg-app-accent-soft px-1.5 text-caption font-medium tabular-nums text-app-accent-text transition-colors duration-150 hover:bg-blue-4 focus-ring"
 												>
 													{formatClock(comment.timestamp ?? node.t)}
 												</button>
@@ -117,7 +117,7 @@ export function TimelineMobileSheet({
 													<MediaCommentBody comment={comment} />
 												</div>
 											) : (
-												<p className="whitespace-pre-wrap break-words pt-0.5 text-sm text-gray-11">
+												<p className="whitespace-pre-wrap break-words pt-0.5 text-body text-fg-1">
 													{comment.content}
 												</p>
 											)}

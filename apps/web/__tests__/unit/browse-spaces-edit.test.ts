@@ -17,14 +17,23 @@ vi.mock("next/navigation", () => ({
 	useParams: () => ({}),
 }));
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+type Children = { children?: React.ReactNode };
 vi.mock("@cap/ui", () => ({
-	Button: ({
+	DropdownMenu: ({ children }: Children) =>
+		React.createElement(React.Fragment, null, children),
+	DropdownMenuTrigger: ({ children }: Children) =>
+		React.createElement(React.Fragment, null, children),
+	DropdownMenuContent: ({ children }: Children) =>
+		React.createElement("div", { role: "menu" }, children),
+	DropdownMenuItem: ({
 		children,
-		onClick,
-	}: {
-		children: React.ReactNode;
-		onClick?: (e: unknown) => void;
-	}) => React.createElement("button", { type: "button", onClick }, children),
+		onSelect,
+	}: Children & { onSelect?: () => void }) =>
+		React.createElement(
+			"button",
+			{ type: "button", role: "menuitem", onClick: onSelect },
+			children,
+		),
 	Input: () => null,
 }));
 vi.mock("@/components/FontAwesomeIcon", () => ({
@@ -100,7 +109,9 @@ const editButton = () => {
 	const row = [...container.querySelectorAll("tr")].find((tr) =>
 		tr.textContent?.includes("Private space"),
 	);
-	const button = row?.querySelector("td:last-child button");
+	const button = [
+		...(row?.querySelectorAll('td:last-child [role="menuitem"]') ?? []),
+	].find((item) => item.textContent?.trim() === "Edit");
 	if (!button) throw new Error("Edit button missing");
 	return button as HTMLButtonElement;
 };

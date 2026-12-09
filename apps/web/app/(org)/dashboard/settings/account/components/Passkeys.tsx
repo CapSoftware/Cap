@@ -4,6 +4,7 @@ import {
 	Button,
 	Dialog,
 	DialogContent,
+	DialogDescription,
 	DialogFooter,
 	DialogHeader,
 	DialogTitle,
@@ -23,11 +24,16 @@ import {
 	type PasskeyListItem,
 	removePasskey,
 } from "@/actions/auth/passkeys";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
+import { Tooltip } from "@/components/Tooltip";
 import { isPasskeyCancellation } from "@/lib/passkey-errors";
 import {
 	SettingsCard,
+	SettingsNotice,
 	SettingsRow,
 	SettingsSection,
+	StatusChip,
 } from "../../organization/_components/settings-ui";
 import { VerifyIdentityDialog } from "./VerifyIdentityDialog";
 
@@ -180,73 +186,98 @@ export const Passkeys = ({
 		setVerifyOpen(true);
 	};
 
+	const atLimit = passkeys.length >= MAX_PASSKEYS;
+
 	return (
-		<SettingsSection title="Passkeys">
+		<SettingsSection
+			title="Passkeys"
+			action={
+				passkeys.length >= 5 ? (
+					<span className="tabular-nums text-caption text-fg-2">
+						{passkeys.length} of {MAX_PASSKEYS}
+					</span>
+				) : null
+			}
+		>
 			<SettingsCard>
 				<SettingsRow
 					title="Sign in with a passkey"
 					description={
-						supported === false
-							? "This browser doesn't support passkeys. Open Cap in a recent version of Safari, Chrome, Edge or Firefox to add one."
-							: "Use Face ID, Touch ID, Windows Hello or your password manager to sign in, instead of waiting for an email code."
+						atLimit
+							? `You have ${MAX_PASSKEYS} passkeys, the most an account can hold. Remove one to add another.`
+							: supported === false
+								? "This browser doesn't support passkeys. Open Cap in a recent version of Safari, Chrome, Edge or Firefox to add one."
+								: "Use Face ID, Touch ID, Windows Hello or your password manager to sign in, instead of waiting for an email code."
 					}
 					control={
 						<Button
 							type="button"
-							size="sm"
-							variant="dark"
-							className="px-4 h-9"
-							icon={<Fingerprint className="size-3.5" />}
-							disabled={
-								!supported || registering || passkeys.length >= MAX_PASSKEYS
+							variant="secondary"
+							icon={
+								registering ? undefined : <Icon icon={Fingerprint} size={14} />
 							}
+							disabled={!supported || registering || atLimit}
 							spinner={registering}
+							spinnerColor="currentColor"
+							spinnerBorderColor="rgba(128,128,128,0.25)"
 							onClick={addPasskey}
 						>
-							Add passkey
+							{registering ? "Creating…" : "Add passkey"}
 						</Button>
 					}
 				/>
 				{loadFailed && (
 					<div className="px-4 py-3.5 sm:px-5">
-						<div className="px-3 py-2.5 text-sm rounded-lg border border-red-4 bg-red-2 text-red-11">
+						<SettingsNotice tone="danger" role="alert">
 							Your passkeys could not be loaded. Refresh the page to try again.
-						</div>
+						</SettingsNotice>
 					</div>
 				)}
 				{passkeys.map((passkey) => (
 					<div
-						className="flex flex-col gap-2 px-4 py-3 sm:px-5 md:flex-row md:items-center md:justify-between"
+						className="flex gap-3 justify-between items-center px-4 py-3 sm:px-5"
 						key={passkey.id}
 					>
 						<div className="flex gap-3 items-center min-w-0">
-							<div className="flex justify-center items-center rounded-lg size-8 shrink-0 bg-gray-3">
-								<Fingerprint className="size-3.5 text-gray-10" />
+							<div className="flex justify-center items-center rounded-lg size-8 shrink-0 bg-app-sunken text-fg-2">
+								<Icon icon={Fingerprint} size={14} />
 							</div>
 							<div className="min-w-0">
-								<p className="text-sm font-medium truncate text-gray-12">
-									{passkey.name}
-								</p>
-								<p className="text-xs text-gray-10">
+								<div className="flex gap-2 items-center min-w-0">
+									<p className="font-medium truncate text-body text-fg-1">
+										{passkey.name}
+									</p>
+									{!passkey.confirmsIdentity && (
+										<Tooltip content="Signs you in, but can't confirm changes like a new email.">
+											<span className="inline-flex shrink-0">
+												<StatusChip>Sign-in only</StatusChip>
+												<span className="sr-only">
+													. Signs you in, but can't confirm changes like a new
+													email.
+												</span>
+											</span>
+										</Tooltip>
+									)}
+								</div>
+								<p className="tabular-nums text-caption text-fg-2">
 									Added {formatDate(passkey.createdAt)} ·{" "}
 									{passkey.lastUsedAt
 										? `last used ${formatDate(passkey.lastUsedAt)}`
 										: "never used"}
-									{passkey.confirmsIdentity ? "" : " · sign-in only"}
 								</p>
 							</div>
 						</div>
-						<Button
-							type="button"
-							size="xs"
-							variant="secondary"
-							className="px-3 h-8 text-red-500 hover:text-red-600"
-							icon={<Trash2 className="size-3.5" />}
-							aria-label={`Remove passkey ${passkey.name}`}
-							onClick={() => setRemoveTarget(passkey)}
-						>
-							Remove
-						</Button>
+						<Tooltip content="Remove">
+							<AppButton
+								variant="ghost"
+								square
+								className="hit text-fg-3 hover:bg-app-danger-soft hover:text-app-danger-text"
+								aria-label={`Remove passkey ${passkey.name}`}
+								onClick={() => setRemoveTarget(passkey)}
+							>
+								<Icon icon={Trash2} size={14} />
+							</AppButton>
+						</Tooltip>
 					</div>
 				))}
 			</SettingsCard>
@@ -261,8 +292,8 @@ export const Passkeys = ({
 				}
 				description={
 					verifyPurpose === "remove"
-						? "Removing a passkey changes how you can sign in, so we need to check it's you first."
-						: "Adding a passkey lets it sign in to your account, so we need to check it's you first."
+						? "Removing a passkey changes how you can sign in."
+						: "A new passkey can sign in to your account."
 				}
 				onVerified={(stepUpGrant) => {
 					setGrant(stepUpGrant);
@@ -282,33 +313,29 @@ export const Passkeys = ({
 
 			<Dialog open={readyOpen} onOpenChange={setReadyOpen}>
 				<DialogContent>
-					<DialogHeader
-						icon={<Fingerprint className="size-4" />}
-						description="Your browser will ask you to use Face ID, Touch ID, Windows Hello or your password manager."
-					>
+					<DialogHeader description="Your browser will ask for Face ID, Touch ID, Windows Hello or your password manager.">
 						<DialogTitle>Create your passkey</DialogTitle>
 					</DialogHeader>
 					<DialogFooter>
-						<Button
+						<AppButton
 							type="button"
-							size="sm"
-							variant="gray"
+							variant="secondary"
+							className="[@media(pointer:coarse)]:h-10"
 							onClick={() => setReadyOpen(false)}
 						>
 							Cancel
-						</Button>
-						<Button
+						</AppButton>
+						<AppButton
 							type="button"
-							size="sm"
-							variant="dark"
-							icon={<Fingerprint className="size-3.5" />}
+							variant="primary"
+							className="[@media(pointer:coarse)]:h-10"
 							onClick={() => {
 								setReadyOpen(false);
 								if (grant) register(grant);
 							}}
 						>
 							Create passkey
-						</Button>
+						</AppButton>
 					</DialogFooter>
 				</DialogContent>
 			</Dialog>
@@ -320,30 +347,35 @@ export const Passkeys = ({
 				}}
 			>
 				<DialogContent>
-					<DialogHeader
-						icon={<Trash2 className="size-4" />}
-						description="It will stop working for Cap sign-in. You can still sign in with your email, and you can also delete it from your device or password manager."
-					>
-						<DialogTitle>Remove "{removeTarget?.name}"?</DialogTitle>
+					<DialogHeader>
+						<DialogTitle>Remove this passkey?</DialogTitle>
+						<DialogDescription className="p-0 text-ui text-fg-2">
+							<span className="block font-medium truncate text-fg-1">
+								{removeTarget?.name}
+							</span>
+							It stops working for Cap sign-in. You can still sign in with your
+							email.
+						</DialogDescription>
 					</DialogHeader>
 					<DialogFooter>
-						<Button
+						<AppButton
 							type="button"
-							size="sm"
-							variant="gray"
+							variant="secondary"
+							className="[@media(pointer:coarse)]:h-10"
 							onClick={() => setRemoveTarget(null)}
 						>
 							Cancel
-						</Button>
+						</AppButton>
 						<Button
 							type="button"
-							size="sm"
 							variant="destructive"
 							disabled={removeMutation.isPending}
 							spinner={removeMutation.isPending}
+							spinnerColor="currentColor"
+							spinnerBorderColor="rgba(128,128,128,0.25)"
 							onClick={() => removeTarget && confirmRemove(removeTarget)}
 						>
-							{removeMutation.isPending ? "Removing..." : "Remove passkey"}
+							{removeMutation.isPending ? "Removing…" : "Remove passkey"}
 						</Button>
 					</DialogFooter>
 				</DialogContent>

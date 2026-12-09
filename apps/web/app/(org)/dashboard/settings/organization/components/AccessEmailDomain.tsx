@@ -69,16 +69,16 @@ export const AccessEmailDomain = () => {
 					<>
 						Restrict who can access public &quot;anyone with the link&quot;
 						videos. Add email domains (e.g.{" "}
-						<code className="px-1 py-0.5 text-xs rounded bg-gray-3">
-							company.com
+						<code className="px-1 py-0.5 rounded text-caption bg-app-sunken">
+							partner.com
 						</code>
 						) or specific email addresses (e.g.{" "}
-						<code className="px-1 py-0.5 text-xs rounded bg-gray-3">
-							larry@google.com
+						<code className="px-1 py-0.5 rounded text-caption bg-app-sunken">
+							name@partner.com
 						</code>
 						), separated by commas. Members of your organization and spaces can
 						always access videos shared with them.{" "}
-						<span className="font-medium text-gray-11">
+						<span className="text-fg-1">
 							Leave blank to allow anyone with the link.
 						</span>
 					</>
@@ -86,8 +86,8 @@ export const AccessEmailDomain = () => {
 			>
 				<div className="flex flex-col gap-3 mt-4">
 					<textarea
-						className="flex px-3 py-2.5 w-full text-[16px] md:text-[13px] text-gray-12 bg-gray-1 rounded-lg border border-gray-4 transition-colors duration-200 outline-none resize-y min-h-[76px] placeholder:text-gray-9 hover:border-gray-5 focus:border-gray-7 focus:ring-2 focus:ring-gray-4"
-						placeholder="e.g. company.com, partner.org, larry@google.com"
+						className="flex px-3 py-2.5 w-full text-[16px] md:text-ui text-fg-1 bg-app-surface rounded-lg border border-app-line-strong transition-[border-color,box-shadow] duration-150 ease-snap outline-none resize-y min-h-[76px] placeholder:text-fg-3 hover:border-gray-a8 focus:border-app-accent focus:shadow-[0_0_0_3px_var(--app-accent-soft)]"
+						placeholder="partner.com, name@partner.com"
 						value={emailDomain || ""}
 						id={emailDomainInputId}
 						name="allowedEmailDomain"
@@ -104,8 +104,8 @@ export const AccessEmailDomain = () => {
 							variant="dark"
 							disabled={
 								saveLoading ||
-								emailDomain ===
-									activeOrganization?.organization.allowedEmailDomain
+								(emailDomain ?? "").trim() ===
+									(activeOrganization?.organization.allowedEmailDomain ?? "")
 							}
 							onClick={handleEmailDomainSave}
 						>

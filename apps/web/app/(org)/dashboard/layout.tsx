@@ -10,6 +10,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { AuthContextProvider } from "@/app/Layout/AuthContext";
 import { resolveCurrentUser } from "@/app/Layout/current-user";
+import { AppSurface } from "@/components/app-ui/app-surface";
 import { shouldOfferPasskey } from "@/lib/passkey-prompt";
 import { dashboardSeatRequestOffer } from "@/lib/seat-requests";
 import { runPromise } from "@/lib/server";
@@ -18,7 +19,6 @@ import DashboardInner from "./_components/DashboardInner";
 import { DashboardPasteImport } from "./_components/DashboardPasteImport";
 import MobileTab from "./_components/MobileTab";
 import DesktopNav from "./_components/Navbar/Desktop";
-import MobileNav from "./_components/Navbar/Mobile";
 import { PasskeyPrompt } from "./_components/PasskeyPrompt";
 import { PastDueBanner } from "./_components/PastDueBanner";
 import { DashboardContexts } from "./Contexts";
@@ -155,17 +155,28 @@ export default async function DashboardLayout({
 				>
 					<DashboardPasteImport />
 					{offerPasskey && <PasskeyPrompt />}
-					<div className="dashboard-chrome dashboard-grid">
+					<div
+						className="flex flex-col w-screen h-[100dvh] min-h-[100dvh] md:flex-row dashboard-chrome"
+						data-app-surface=""
+					>
+						<a
+							href="#dashboard-main"
+							className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[600] focus:inline-flex focus:items-center focus:h-8 focus:px-3 focus:rounded-lg focus:bg-app-raised focus:font-medium focus:text-ui focus:text-fg-1 focus:shadow-app-pop focus-ring"
+						>
+							Skip to content
+						</a>
+						<AppSurface />
 						<DesktopNav />
-						<div className="flex h-full [grid-area:main] focus:outline-none">
-							<MobileNav />
+						<div className="flex flex-1 min-w-0 min-h-0">
 							<DashboardInner
 								notice={showPastDueBanner ? <PastDueBanner /> : null}
 							>
 								{children}
 							</DashboardInner>
 						</div>
-						<MobileTab />
+						<div className="shrink-0 md:hidden">
+							<MobileTab />
+						</div>
 					</div>
 				</DashboardContexts>
 			</UploadingProvider>

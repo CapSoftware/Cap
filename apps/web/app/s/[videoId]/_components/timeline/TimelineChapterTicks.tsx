@@ -40,7 +40,6 @@ export const TimelineChapterTicks = memo(function TimelineChapterTicks({
 			)
 			.map((chapter) => ({
 				key: `${chapter.start}-${chapter.title}`,
-				title: chapter.title,
 				left: railLeft(
 					fractionInWindow(chapter.start, windowStart, windowEnd) * 100,
 				),
@@ -54,7 +53,6 @@ export const TimelineChapterTicks = memo(function TimelineChapterTicks({
 			{ticks.map((tick) => (
 				<span
 					key={tick.key}
-					title={tick.title}
 					className="absolute inset-y-0 w-px -translate-x-1/2"
 					style={{ left: tick.left }}
 				>

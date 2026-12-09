@@ -9,6 +9,11 @@ import {
 } from "@/actions/videos/download";
 import { startBrowserDownload } from "@/lib/start-browser-download";
 
+/** A refusal the server worded for people, safe to show as is. */
+class DownloadRefusedError extends Error {}
+
+const DOWNLOAD_FAILED = "Couldn't start the download. Try again.";
+
 /**
  * Fetches a signed URL and saves it to disk, with a toast for the wait.
  *
@@ -27,7 +32,7 @@ export function useVideoDownload(videoId: Video.VideoId) {
 			const run = async () => {
 				const result = await getVideoDownloadInfo(videoId, variant);
 				if (!result.success) {
-					throw new Error(result.error);
+					throw new DownloadRefusedError(result.error);
 				}
 
 				startBrowserDownload(result.downloadUrl);
@@ -35,10 +40,13 @@ export function useVideoDownload(videoId: Video.VideoId) {
 
 			const promise = run();
 			toast.promise(promise, {
-				loading: "Preparing download...",
+				loading: "Preparing download…",
 				success: "Download started",
+				// Network and runtime errors ("Failed to fetch") never reach the toast.
 				error: (error) =>
-					error instanceof Error ? error.message : "Failed to download video",
+					error instanceof DownloadRefusedError
+						? error.message
+						: DOWNLOAD_FAILED,
 			});
 			promise.catch(() => undefined).finally(() => setIsDownloading(false));
 		},

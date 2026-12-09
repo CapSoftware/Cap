@@ -18,7 +18,7 @@ import { SignedBaaCard } from "../components/SignedBaaCard";
 import { SsoCard } from "../components/SsoCard";
 
 export const metadata: Metadata = {
-	title: "Security & Compliance — Cap",
+	title: "Security and compliance | Cap",
 };
 
 export default async function OrganizationSecurityPage({

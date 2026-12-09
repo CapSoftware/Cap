@@ -4,6 +4,7 @@ import {
 	Button,
 	Dialog,
 	DialogContent,
+	DialogDescription,
 	DialogFooter,
 	DialogHeader,
 	DialogTitle,
@@ -12,7 +13,7 @@ import {
 interface ConfirmationDialogProps {
 	open: boolean;
 	title?: string;
-	description?: string;
+	description?: React.ReactNode;
 	icon?: React.JSX.Element;
 	confirmLabel?: string;
 	cancelLabel?: string;
@@ -30,17 +31,25 @@ export function ConfirmationDialog({
 	cancelLabel = "Cancel",
 	confirmVariant = "dark",
 	loading = false,
-	icon,
 	onConfirm,
 	onCancel,
 }: ConfirmationDialogProps) {
 	return (
 		<Dialog open={open} onOpenChange={(open) => !open && onCancel()}>
-			<DialogContent className="p-0 w-[calc(100%-20px)] max-w-md rounded-xl border bg-gray-2 border-gray-4">
-				<DialogHeader icon={icon}>
-					<DialogTitle className="text-lg text-gray-12">{title}</DialogTitle>
+			<DialogContent
+				className="max-w-md"
+				{...(description ? {} : { "aria-describedby": undefined })}
+			>
+				<DialogHeader>
+					<DialogTitle className="[overflow-wrap:anywhere]">
+						{title}
+					</DialogTitle>
 				</DialogHeader>
-				<p className="p-5 text-[14px] leading-5 text-gray-11">{description}</p>
+				{description && (
+					<DialogDescription className="p-5 text-body text-fg-2 text-pretty [overflow-wrap:anywhere]">
+						{description}
+					</DialogDescription>
+				)}
 				<DialogFooter>
 					<Button
 						onClick={(e) => {
@@ -48,7 +57,7 @@ export function ConfirmationDialog({
 							onCancel();
 						}}
 						variant="gray"
-						size="sm"
+						size="md"
 						disabled={loading}
 					>
 						{cancelLabel}
@@ -59,9 +68,10 @@ export function ConfirmationDialog({
 							onConfirm();
 						}}
 						variant={confirmVariant}
-						size="sm"
+						size="md"
 						spinner={loading}
 						disabled={loading}
+						aria-busy={loading || undefined}
 					>
 						{confirmLabel}
 					</Button>

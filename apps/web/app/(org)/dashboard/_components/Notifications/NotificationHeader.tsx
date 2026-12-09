@@ -1,42 +1,37 @@
-import { faCheckDouble } from "@fortawesome/free-solid-svg-icons/faCheckDouble";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import clsx from "clsx";
+import { useMutation } from "@tanstack/react-query";
+import { CheckCheck } from "lucide-react";
 import { toast } from "sonner";
 import { markAsRead } from "@/actions/notifications/mark-as-read";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
 
-export const NotificationHeader = () => {
-	const queryClient = useQueryClient();
+export const NotificationHeader = ({
+	unreadCount,
+	onMarkedRead,
+}: {
+	unreadCount: number;
+	onMarkedRead: () => void;
+}) => {
 	const mutation = useMutation({
 		mutationFn: () => markAsRead(),
-		onSuccess: () => {
-			toast.success("Notifications marked as read");
-			queryClient.invalidateQueries({
-				queryKey: ["notifications"],
-			});
-		},
+		onSuccess: onMarkedRead,
 		onError: (error) => {
 			console.error("Error marking notifications as read:", error);
-			toast.error("Failed to mark notifications as read");
+			toast.error("Couldn't mark notifications as read");
 		},
 	});
 
 	return (
-		<div className="flex justify-between items-center px-5 py-3 bg-gray-1">
-			<p className="text-md text-gray-12">Notifications</p>
-			<div
+		<div className="flex justify-between items-center px-4 pt-3 pb-1 shrink-0">
+			<h2 className="font-medium text-title-sm text-fg-1">Notifications</h2>
+			<button
+				type="button"
 				onClick={() => mutation.mutate()}
-				className={clsx(
-					"flex gap-1 items-center transition-opacity duration-200 cursor-pointer hover:opacity-70",
-					mutation.isPending ? "opacity-50 cursor-not-allowed" : "",
-				)}
+				disabled={mutation.isPending || unreadCount === 0}
+				className="inline-flex gap-1.5 items-center px-2 -mr-2 h-8 font-medium rounded-md transition-colors duration-150 text-ui text-fg-2 ease-snap hover:bg-app-hover hover:text-fg-1 focus-ring [@media(pointer:coarse)]:h-10 disabled:opacity-50 disabled:pointer-events-none"
 			>
-				<FontAwesomeIcon
-					icon={faCheckDouble}
-					className="text-blue-9 size-2.5"
-				/>
-				<p className="text-[13px] text-blue-9">Mark all as read</p>
-			</div>
+				<Icon icon={CheckCheck} size={14} />
+				Mark all read
+			</button>
 		</div>
 	);
 };

@@ -47,7 +47,7 @@ import {
 import { SharedCaps } from "./SharedCaps";
 
 export const metadata: Metadata = {
-	title: "Shared Caps — Cap",
+	title: "Space · Cap",
 };
 
 export type SpaceMemberData = {

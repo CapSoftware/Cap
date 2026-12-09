@@ -10,11 +10,13 @@ import {
 	DropdownMenuSubContent,
 	DropdownMenuSubTrigger,
 	DropdownMenuTrigger,
+	LogoSpinner,
 } from "@cap/ui";
 import * as SliderPrimitive from "@radix-ui/react-slider";
 import { Slot } from "@radix-ui/react-slot";
 import {
 	AlertTriangleIcon,
+	AudioLinesIcon,
 	CaptionsOffIcon,
 	CheckIcon,
 	DownloadIcon,
@@ -33,7 +35,6 @@ import {
 	RewindIcon,
 	RotateCcwIcon,
 	SettingsIcon,
-	SparklesIcon,
 	SubtitlesIcon,
 	Volume1Icon,
 	Volume2Icon,
@@ -50,7 +51,7 @@ import {
 	timeUtils,
 	useMediaDispatch,
 } from "media-chrome/react/media-store";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import * as React from "react";
 import { forwardRef, useEffect } from "react";
 import * as ReactDOM from "react-dom";
@@ -63,7 +64,6 @@ import {
 } from "@/lib/playback-speed";
 import { seekLength } from "../early-length";
 import { displayedMediaTime } from "../media-source-refresh";
-import { Badge } from "./badge";
 import { Button as PlayerButton } from "./button";
 import {
 	createHandledKeyTracker,
@@ -83,6 +83,7 @@ const VOLUME_NAME = "MediaPlayerVolume";
 const PLAYBACK_SPEED_NAME = "MediaPlayerPlaybackSpeed";
 
 const FLOATING_MENU_SIDE_OFFSET = 10;
+const CONTROL_TOOLTIP_SIDE_OFFSET = 6;
 const SPEEDS: number[] = [...PLAYBACK_SPEEDS];
 const VOLUME_INDICATOR_BARS = Array.from({ length: 10 }, (_, index) => ({
 	id: `volume-bar-${index}`,
@@ -93,6 +94,10 @@ const VOLUME_INDICATOR_BARS = Array.from({ length: 10 }, (_, index) => ({
 
 const SEEK_STEP_SHORT = 5;
 const SEEK_STEP_LONG = 10;
+// Sliders are left out on purpose: they have no Space action of their own, so
+// Space on a focused seek bar still plays and pauses.
+const PLAYER_CONTROL_SELECTOR =
+	'button,a[href],input,select,textarea,summary,[role="button"],[role="switch"],[role="menuitem"],[role="menuitemradio"],[role="menuitemcheckbox"]';
 const SEEK_COLLISION_PADDING = 10;
 const SEEK_TOOLTIP_WIDTH_FALLBACK = 240;
 
@@ -544,9 +549,22 @@ function MediaPlayerRootImpl(props: MediaPlayerRootProps) {
 			if (!isMediaFocused && !isPlayerFocused) return;
 			if (hasBrowserShortcutModifier(event)) return;
 
+			const key = event.key.toLowerCase();
+
+			// Space and Enter belong to the focused control, so they press it
+			// instead of toggling playback.
+			const target = event.target as HTMLElement;
+			if (
+				(key === " " || key === "enter") &&
+				target !== event.currentTarget &&
+				target !== mediaElement &&
+				target.closest(PLAYER_CONTROL_SELECTOR)
+			) {
+				return;
+			}
+
 			if (autoHide) onControlsShow();
 
-			const key = event.key.toLowerCase();
 			handledKeys.down(key);
 
 			switch (key) {
@@ -892,51 +910,53 @@ function MediaPlayerRootImpl(props: MediaPlayerRootProps) {
 	const RootPrimitive = asChild ? Slot : "div";
 
 	return (
-		<TooltipProvider>
-			<MediaPlayerContext.Provider value={contextValue}>
-				<RootPrimitive
-					aria-labelledby={labelId}
-					aria-describedby={descriptionId}
-					aria-disabled={disabled}
-					data-disabled={disabled ? "" : undefined}
-					data-controls-visible={controlsVisible ? "" : undefined}
-					data-slot="media-player"
-					data-state={isFullscreen ? "fullscreen" : "windowed"}
-					dir={dir}
-					tabIndex={disabled ? undefined : 0}
-					{...rootImplProps}
-					ref={composedRef}
-					onMouseLeave={onMouseLeave}
-					onMouseMove={onMouseMove}
-					onKeyDown={onKeyDown}
-					onKeyUp={onKeyUp}
-					className={cn(
-						"dark relative isolate flex flex-col overflow-visible bg-background outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_video]:relative [&_video]:object-contain",
-						// The root never clips (overlays must escape), so a video whose
-						// aspect exactly fills the box would paint square corners over
-						// the root's radius. Inheriting keeps the video's corners in
-						// lockstep with whatever radius the instance sets — including
-						// rounded-none in the timeline's theater strip.
-						"[&_video]:rounded-[inherit]",
-						"data-[state=fullscreen]:[&_video]:size-full data-[state=fullscreen]:[&_video]:rounded-none [:fullscreen_&]:flex [:fullscreen_&]:h-full [:fullscreen_&]:max-h-screen [:fullscreen_&]:flex-col [:fullscreen_&]:justify-between",
-						"[&_[data-slider]::before]:-top-4 [&_[data-slider]::before]:-bottom-2 [&_[data-slider]::before]:absolute [&_[data-slider]::before]:inset-x-0 [&_[data-slider]::before]:z-10 [&_[data-slider]::before]:h-8 [&_[data-slider]::before]:cursor-pointer [&_[data-slider]::before]:content-[''] [&_[data-slider]]:relative [&_[data-slot='media-player-seek']:not([data-hovering])::before]:cursor-default",
-						"[&_video::-webkit-media-text-track-display]:top-auto! [&_video::-webkit-media-text-track-display]:bottom-[4%]! [&_video::-webkit-media-text-track-display]:mb-0! data-[state=fullscreen]:data-[controls-visible]:[&_video::-webkit-media-text-track-display]:bottom-[9%]! data-[controls-visible]:[&_video::-webkit-media-text-track-display]:bottom-[13%]! data-[state=fullscreen]:[&_video::-webkit-media-text-track-display]:bottom-[7%]!",
-						className,
-					)}
-				>
-					<span id={labelId} className="sr-only">
-						{label ?? "Media player"}
-					</span>
-					<span id={descriptionId} className="sr-only">
-						{isVideo
-							? "Video player with custom controls for playback, volume, seeking, and more. Use space bar to play/pause, arrow keys (←/→) to seek, and arrow keys (↑/↓) to adjust volume."
-							: "Audio player with custom controls for playback, volume, seeking, and more. Use space bar to play/pause, Shift + arrow keys (←/→) to seek, and arrow keys (↑/↓) to adjust volume."}
-					</span>
-					{children}
-					<MediaPlayerVolumeIndicator />
-				</RootPrimitive>
-			</MediaPlayerContext.Provider>
-		</TooltipProvider>
+		<MotionConfig reducedMotion="user">
+			<TooltipProvider>
+				<MediaPlayerContext.Provider value={contextValue}>
+					<RootPrimitive
+						aria-labelledby={labelId}
+						aria-describedby={descriptionId}
+						aria-disabled={disabled}
+						data-disabled={disabled ? "" : undefined}
+						data-controls-visible={controlsVisible ? "" : undefined}
+						data-slot="media-player"
+						data-state={isFullscreen ? "fullscreen" : "windowed"}
+						dir={dir}
+						tabIndex={disabled ? undefined : 0}
+						{...rootImplProps}
+						ref={composedRef}
+						onMouseLeave={onMouseLeave}
+						onMouseMove={onMouseMove}
+						onKeyDown={onKeyDown}
+						onKeyUp={onKeyUp}
+						className={cn(
+							"dark relative isolate flex flex-col overflow-visible bg-background outline-none focus-visible:shadow-app-ring data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_video]:relative [&_video]:object-contain",
+							// The root never clips (overlays must escape), so a video whose
+							// aspect exactly fills the box would paint square corners over
+							// the root's radius. Inheriting keeps the video's corners in
+							// lockstep with whatever radius the instance sets, including
+							// rounded-none in the timeline's theater strip.
+							"[&_video]:rounded-[inherit]",
+							"data-[state=fullscreen]:[&_video]:size-full data-[state=fullscreen]:[&_video]:rounded-none [:fullscreen_&]:flex [:fullscreen_&]:h-full [:fullscreen_&]:max-h-screen [:fullscreen_&]:flex-col [:fullscreen_&]:justify-between",
+							"[&_[data-slider]::before]:-top-4 [&_[data-slider]::before]:-bottom-2 [&_[data-slider]::before]:absolute [&_[data-slider]::before]:inset-x-0 [&_[data-slider]::before]:z-10 [&_[data-slider]::before]:h-8 [&_[data-slider]::before]:cursor-pointer [&_[data-slider]::before]:content-[''] [&_[data-slider]]:relative [&_[data-slot='media-player-seek']:not([data-hovering])::before]:cursor-default",
+							"[&_video::-webkit-media-text-track-display]:top-auto! [&_video::-webkit-media-text-track-display]:bottom-[4%]! [&_video::-webkit-media-text-track-display]:mb-0! data-[state=fullscreen]:data-[controls-visible]:[&_video::-webkit-media-text-track-display]:bottom-[9%]! data-[controls-visible]:[&_video::-webkit-media-text-track-display]:bottom-[13%]! data-[state=fullscreen]:[&_video::-webkit-media-text-track-display]:bottom-[7%]!",
+							className,
+						)}
+					>
+						<span id={labelId} className="sr-only">
+							{label ?? "Media player"}
+						</span>
+						<span id={descriptionId} className="sr-only">
+							{isVideo
+								? "Video player with custom controls for playback, volume, seeking, and more. Use space bar to play/pause, arrow keys (←/→) to seek, and arrow keys (↑/↓) to adjust volume."
+								: "Audio player with custom controls for playback, volume, seeking, and more. Use space bar to play/pause, Shift + arrow keys (←/→) to seek, and arrow keys (↑/↓) to adjust volume."}
+						</span>
+						{children}
+						<MediaPlayerVolumeIndicator />
+					</RootPrimitive>
+				</MediaPlayerContext.Provider>
+			</TooltipProvider>
+		</MotionConfig>
 	);
 }
 
@@ -1146,11 +1166,13 @@ function MediaPlayerLoading(props: MediaPlayerLoadingProps) {
 			data-slot="media-player-loading"
 			{...loadingProps}
 			className={cn(
-				"flex absolute inset-0 z-50 justify-center items-center duration-200 pointer-events-none fade-in-0 zoom-in-95 animate-in",
+				"flex absolute inset-0 z-50 justify-center items-center duration-200 pointer-events-none fade-in-0 animate-in",
 				className,
 			)}
 		>
-			<Loader2Icon className="size-20 animate-spin stroke-[.0938rem] text-white" />
+			<span className="flex justify-center items-center rounded-full size-12 bg-black/40 backdrop-blur-sm">
+				<LogoSpinner className="w-6 h-auto animate-spin" />
+			</span>
 		</LoadingPrimitive>
 	);
 }
@@ -1232,34 +1254,32 @@ function MediaPlayerError(props: MediaPlayerErrorProps) {
 	const errorLabel = React.useMemo(() => {
 		if (label) return label;
 
-		if (!error) return "Playback Error";
+		if (!error) return "Something went wrong";
 
 		const labelMap: Record<number, string> = {
-			[MediaError.MEDIA_ERR_ABORTED]: "Playback Interrupted",
-			[MediaError.MEDIA_ERR_NETWORK]: "Connection Problem",
-			[MediaError.MEDIA_ERR_DECODE]: "Media Error",
-			[MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED]: "Unsupported Format",
+			[MediaError.MEDIA_ERR_ABORTED]: "Playback stopped",
+			[MediaError.MEDIA_ERR_NETWORK]: "Video stopped loading",
+			[MediaError.MEDIA_ERR_DECODE]: "This video can't play here",
+			[MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED]: "This video can't play here",
 		};
 
-		return labelMap[error.code] ?? "Playback Error";
+		return labelMap[error.code] ?? "Something went wrong";
 	}, [label, error]);
 
 	const errorDescription = React.useMemo(() => {
 		if (description) return description;
 
-		if (!error) return "An unknown error occurred";
+		if (!error) return "Try again in a moment.";
 
 		const descriptionMap: Record<number, string> = {
-			[MediaError.MEDIA_ERR_ABORTED]: "Media playback was aborted",
-			[MediaError.MEDIA_ERR_NETWORK]:
-				"A network error occurred while loading the media",
-			[MediaError.MEDIA_ERR_DECODE]:
-				"An error occurred while decoding the media",
-			[MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED]:
-				"The media format is not supported",
+			[MediaError.MEDIA_ERR_ABORTED]:
+				"Press play to pick up where you left off.",
+			[MediaError.MEDIA_ERR_NETWORK]: "Check your connection and try again.",
+			[MediaError.MEDIA_ERR_DECODE]: "Try another browser.",
+			[MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED]: "Try another browser.",
 		};
 
-		return descriptionMap[error.code] ?? "An unknown error occurred";
+		return descriptionMap[error.code] ?? "Try again in a moment.";
 	}, [description, error]);
 
 	if (!error) return null;
@@ -1282,18 +1302,25 @@ function MediaPlayerError(props: MediaPlayerErrorProps) {
 		>
 			{children ?? (
 				<div className="flex flex-col gap-4 items-center px-6 py-8 max-w-md text-center">
-					<AlertTriangleIcon className="text-red-500 size-12" />
-					<div className="flex flex-col gap-px text-center">
-						<h3 className="text-xl font-semibold tracking-tight">
+					<AlertTriangleIcon
+						aria-hidden="true"
+						className="text-red-400 size-6"
+						strokeWidth={1.5}
+					/>
+					<div className="flex flex-col gap-1 text-center">
+						<h3 id={labelId} className="font-medium text-title-sm">
 							{errorLabel}
 						</h3>
-						<p className="text-sm leading-relaxed text-balance text-gray-11">
+						<p
+							id={descriptionId}
+							className="leading-relaxed text-ui text-balance text-white/70"
+						>
 							{errorDescription}
 						</p>
 					</div>
 					<div className="flex gap-2 items-center">
 						<Button
-							variant="primary"
+							variant="dark"
 							size="sm"
 							onClick={onRetry}
 							disabled={actionState.retryPending}
@@ -1356,11 +1383,11 @@ function MediaPlayerVolumeIndicator(props: MediaPlayerVolumeIndicatorProps) {
 			data-slot="media-player-volume-indicator"
 			{...indicatorProps}
 			className={cn(
-				"flex absolute inset-0 z-50 justify-center items-center pointer-events-none",
+				"flex absolute inset-0 z-50 justify-center items-start pt-6 pointer-events-none",
 				className,
 			)}
 		>
-			<div className="flex flex-col gap-3 items-center px-6 py-4 text-white rounded-lg duration-200 fade-in-0 zoom-in-95 animate-in bg-black/30 backdrop-blur-xs">
+			<div className="flex flex-col gap-2 items-center rounded-[10px] bg-black/60 px-4 py-2.5 text-white ring-1 ring-white/10 backdrop-blur-md animate-in fade-in-0 duration-150 motion-reduce:animate-none">
 				<div className="flex gap-2 items-center">
 					{mediaVolumeLevel === "off" || mediaMuted ? (
 						<VolumeXIcon className="size-6" />
@@ -1369,7 +1396,7 @@ function MediaPlayerVolumeIndicator(props: MediaPlayerVolumeIndicatorProps) {
 					) : (
 						<Volume1Icon className="size-6" />
 					)}
-					<span className="text-sm font-medium tabular-nums">
+					<span className="text-ui font-medium tabular-nums">
 						{mediaMuted ? "Muted" : `${volumePercentage}%`}
 					</span>
 				</div>
@@ -1414,7 +1441,9 @@ function MediaPlayerControlsOverlay(props: MediaPlayerControlsOverlayProps) {
 			data-visible={controlsVisible ? "" : undefined}
 			{...overlayProps}
 			className={cn(
-				"absolute inset-0 bg-gradient-to-t to-transparent opacity-0 transition-opacity duration-200 pointer-events-none -z-10 from-black/80 data-[visible]:opacity-100",
+				// Reaches above the bar so the seek track and markers keep contrast
+				// on light frames.
+				"absolute inset-x-0 bottom-0 -top-12 sm:-top-24 bg-[linear-gradient(to_top,rgb(0_0_0/0.72),rgb(0_0_0/0.38)_45%,transparent)] opacity-0 transition-opacity duration-200 pointer-events-none -z-10 data-[visible]:opacity-100",
 				className,
 			)}
 		/>
@@ -1429,8 +1458,10 @@ function MediaPlayerPlay(props: MediaPlayerPlayProps) {
 	const context = useMediaPlayerContext("MediaPlayerPlay");
 	const dispatch = useMediaDispatch();
 	const mediaPaused = useMediaSelector(selectPaused);
+	const mediaEnded = useMediaSelector(selectEnded);
 
 	const isDisabled = disabled || context.disabled;
+	const playLabel = mediaEnded ? "Replay" : mediaPaused ? "Play" : "Pause";
 
 	const onPlayToggle = React.useCallback(
 		(event: React.MouseEvent<HTMLButtonElement>) => {
@@ -1448,15 +1479,11 @@ function MediaPlayerPlay(props: MediaPlayerPlayProps) {
 	);
 
 	return (
-		<MediaPlayerTooltip
-			tooltip={mediaPaused ? "Play" : "Pause"}
-			shortcut="Space"
-		>
+		<MediaPlayerTooltip tooltip={playLabel} shortcut="Space">
 			<PlayerButton
 				type="button"
 				aria-controls={context.mediaId}
-				aria-label={mediaPaused ? "Play" : "Pause"}
-				aria-pressed={!mediaPaused}
+				aria-label={playLabel}
 				data-disabled={isDisabled ? "" : undefined}
 				data-slot="media-player-play-button"
 				data-state={mediaPaused ? "off" : "on"}
@@ -1470,7 +1497,14 @@ function MediaPlayerPlay(props: MediaPlayerPlayProps) {
 				)}
 				onClick={onPlayToggle}
 			>
-				{children ?? (mediaPaused ? <PlayIcon /> : <PauseIcon />)}
+				{children ??
+					(mediaEnded ? (
+						<RotateCcwIcon className="fill-none" />
+					) : mediaPaused ? (
+						<PlayIcon />
+					) : (
+						<PauseIcon />
+					))}
 			</PlayerButton>
 		</MediaPlayerTooltip>
 	);
@@ -1554,7 +1588,8 @@ function MediaPlayerSeekForward(props: MediaPlayerSeekForwardProps) {
 	const dispatch = useMediaDispatch();
 	const mediaCurrentTime = useMediaSelector(selectCurrentTime);
 	const [, seekableEnd] = useMediaSelector(selectSeekable);
-	const isDisabled = disabled || context.disabled;
+	const mediaEnded = useMediaSelector(selectEnded);
+	const isDisabled = disabled || context.disabled || mediaEnded;
 
 	const onSeekForward = React.useCallback(
 		(event: React.MouseEvent<HTMLButtonElement>) => {
@@ -1647,6 +1682,7 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 		tooltipCollisionBoundary,
 		className,
 		disabled,
+		onKeyDown: onKeyDownProp,
 		...seekProps
 	} = props;
 
@@ -2221,6 +2257,60 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 		[dispatch, store.getState, store.setState],
 	);
 
+	// The slider's step is fine-grained for smooth drags, so the keys seek in
+	// whole steps here before the slider applies its own.
+	const onSeekKeyDown = React.useCallback(
+		(event: React.KeyboardEvent<HTMLDivElement>) => {
+			onKeyDownProp?.(event);
+			if (event.defaultPrevented || hasBrowserShortcutModifier(event)) return;
+
+			const media = context.mediaRef.current;
+			const current = media?.currentTime ?? displayValue;
+			const end = media
+				? seekLength(media, effectiveDuration)
+				: effectiveDuration;
+			const shortStep = event.shiftKey ? SEEK_STEP_LONG : SEEK_STEP_SHORT;
+
+			let target: number;
+			switch (event.key) {
+				case "ArrowRight":
+				case "ArrowUp":
+					target = current + shortStep;
+					break;
+				case "ArrowLeft":
+				case "ArrowDown":
+					target = current - shortStep;
+					break;
+				case "PageUp":
+					target = current + SEEK_STEP_LONG;
+					break;
+				case "PageDown":
+					target = current - SEEK_STEP_LONG;
+					break;
+				case "Home":
+					target = seekableStart;
+					break;
+				case "End":
+					target = end;
+					break;
+				default:
+					return;
+			}
+
+			event.preventDefault();
+			const time = Math.max(seekableStart, Math.min(end, target));
+			dispatch({ type: MediaActionTypes.MEDIA_SEEK_REQUEST, detail: time });
+		},
+		[
+			onKeyDownProp,
+			context.mediaRef,
+			displayValue,
+			effectiveDuration,
+			seekableStart,
+			dispatch,
+		],
+	);
+
 	React.useEffect(() => {
 		return () => {
 			if (seekThrottleRef.current) {
@@ -2256,9 +2346,9 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 					role="presentation"
 					aria-hidden="true"
 					data-slot="media-player-seek-chapter-separator"
-					className="absolute top-0 h-full bg-black"
+					className="absolute top-0 h-full bg-black/40"
 					style={{
-						width: ".1563rem",
+						width: "2px",
 						left: `${position}%`,
 						transform: "translateX(-50%)",
 					}}
@@ -2298,7 +2388,6 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 		<div data-slot="media-player-seek-container" className="relative w-full">
 			<SliderPrimitive.Root
 				aria-controls={context.mediaId}
-				aria-valuetext={`${currentTime} of ${duration}`}
 				data-hovering={seekState.isHovering ? "" : undefined}
 				data-slider=""
 				data-slot="media-player-seek"
@@ -2309,20 +2398,21 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 				max={effectiveDuration}
 				step={0.01}
 				className={cn(
-					"flex relative items-center w-full select-none touch-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
+					"group/seek flex relative items-center w-full select-none touch-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
 					className,
 				)}
 				value={[displayValue]}
 				onValueChange={onSeek}
 				onValueCommit={onSeekCommit}
+				onKeyDown={onSeekKeyDown}
 				onPointerEnter={onPointerEnter}
 				onPointerLeave={onPointerLeave}
 				onPointerMove={onPointerMove}
 			>
-				<SliderPrimitive.Track className="overflow-hidden relative w-full h-1 rounded-full grow bg-white/40">
+				<SliderPrimitive.Track className="overflow-hidden relative w-full h-1 rounded-full grow bg-white/25 shadow-[0_0_0_0.5px_rgb(0_0_0/0.3)] transition-[height] duration-150 ease-snap motion-reduce:transition-none group-hover/seek:h-1.5 group-data-[hovering]/seek:h-1.5">
 					<div
 						data-slot="media-player-seek-buffered"
-						className="absolute h-full bg-white/10 will-change-[width]"
+						className="absolute h-full bg-white/35 will-change-[width]"
 						style={{
 							width: `${bufferedProgress * 100}%`,
 						}}
@@ -2351,7 +2441,11 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 					)}
 					{chapterSeparators}
 				</SliderPrimitive.Track>
-				<SliderPrimitive.Thumb className="player-brand-thumb relative z-10 block size-3 shrink-0 rounded-full bg-white shadow-sm  transition-[color,box-shadow] will-change-transform focus-visible:outline-hidden outline-0 disabled:pointer-events-none disabled:opacity-50" />
+				<SliderPrimitive.Thumb
+					aria-label="Seek"
+					aria-valuetext={`${currentTime} of ${duration}`}
+					className="player-brand-thumb focus-ring relative z-10 block size-3 shrink-0 rounded-full bg-white shadow-sm scale-0 transition-transform duration-150 ease-snap motion-reduce:transition-none will-change-transform group-hover/seek:scale-100 group-focus-within/seek:scale-100 group-data-[hovering]/seek:scale-100 [@media(pointer:coarse)]:scale-100 disabled:pointer-events-none disabled:opacity-50"
+				/>
 			</SliderPrimitive.Root>
 			{!withoutTooltip &&
 				!context.withoutTooltip &&
@@ -2547,13 +2641,15 @@ function MediaPlayerVolume(props: MediaPlayerVolumeProps) {
 				className,
 			)}
 		>
-			<MediaPlayerTooltip tooltip="Volume" shortcut="M">
+			<MediaPlayerTooltip
+				tooltip={displayMuted ? "Unmute" : "Mute"}
+				shortcut="M"
+			>
 				<PlayerButton
 					id={volumeTriggerId}
 					type="button"
 					aria-controls={`${context.mediaId} ${sliderId}`}
 					aria-label={displayMuted ? "Unmute" : "Mute"}
-					aria-pressed={displayMuted}
 					data-slot="media-player-volume-trigger"
 					data-state={displayMuted ? "on" : "off"}
 					variant="ghost"
@@ -2574,7 +2670,6 @@ function MediaPlayerVolume(props: MediaPlayerVolumeProps) {
 			<SliderPrimitive.Root
 				id={sliderId}
 				aria-controls={context.mediaId}
-				aria-valuetext={`${Math.round(effectiveVolume * 100)}% volume`}
 				data-slider=""
 				data-slot="media-player-volume"
 				{...volumeProps}
@@ -2598,7 +2693,13 @@ function MediaPlayerVolume(props: MediaPlayerVolumeProps) {
 				<SliderPrimitive.Track className="overflow-hidden relative w-full h-1 rounded-full grow bg-gray-8">
 					<SliderPrimitive.Range className="absolute h-full bg-gray-12 will-change-[width]" />
 				</SliderPrimitive.Track>
-				<SliderPrimitive.Thumb className="block size-2.5 shrink-0 rounded-full bg-gray-12 shadow-sm ring-ring/50 transition-[color,box-shadow] will-change-transform hover:ring-4 focus-visible:outline-hidden focus-visible:ring-4 disabled:pointer-events-none disabled:opacity-50" />
+				<SliderPrimitive.Thumb
+					aria-label="Volume"
+					aria-valuetext={
+						displayMuted ? "Muted" : `${Math.round(effectiveVolume * 100)}%`
+					}
+					className="focus-ring block size-2.5 shrink-0 rounded-full bg-gray-12 shadow-sm ring-ring/50 transition-[color,box-shadow] duration-150 will-change-transform hover:ring-4 disabled:pointer-events-none disabled:opacity-50"
+				/>
 			</SliderPrimitive.Root>
 		</div>
 	);
@@ -2706,10 +2807,13 @@ function MediaPlayerTime(props: MediaPlayerTimeProps) {
 			<span className="text-xs tabular-nums text-gray-12 min-w-fit md:text-base">
 				{times.current}
 			</span>
-			<span className="text-xs tabular-nums text-gray-11" aria-hidden="true">
+			<span
+				className="text-xs tabular-nums text-gray-11 max-[359px]:hidden"
+				aria-hidden="true"
+			>
 				/
 			</span>
-			<span className="text-xs tabular-nums text-gray-12 min-w-fit md:text-base">
+			<span className="text-xs tabular-nums text-gray-12 min-w-fit md:text-base max-[359px]:hidden">
 				{times.duration}
 			</span>
 		</TimePrimitive>
@@ -2784,7 +2888,7 @@ function MediaPlayerPlaybackSpeed(props: MediaPlayerPlaybackSpeedProps) {
 							className,
 						)}
 					>
-						{mediaPlaybackRate}x
+						{mediaPlaybackRate}×
 					</PlayerButton>
 				</DropdownMenuTrigger>
 			</MediaPlayerTooltip>
@@ -2800,7 +2904,7 @@ function MediaPlayerPlaybackSpeed(props: MediaPlayerPlaybackSpeedProps) {
 						className="justify-between"
 						onSelect={() => onPlaybackRateChange(speed)}
 					>
-						{speed}x{mediaPlaybackRate === speed && <CheckIcon />}
+						{speed}×{mediaPlaybackRate === speed && <CheckIcon />}
 					</DropdownMenuItem>
 				))}
 			</DropdownMenuContent>
@@ -2814,6 +2918,12 @@ interface MediaPlayerPlaybackSpeedDialProps {
 	speeds?: number[];
 	show?: boolean;
 	className?: string;
+	/**
+	 * "overlay" sits the dial in its own layer just under the centred play
+	 * ring. "inline" renders the dial alone so the caller can stack it with
+	 * the ring in one centred column that scales with the frame.
+	 */
+	layout?: "overlay" | "inline";
 }
 
 function MediaPlayerPlaybackSpeedDial(
@@ -2825,6 +2935,7 @@ function MediaPlayerPlaybackSpeedDial(
 		speeds = SPEEDS,
 		show = false,
 		className,
+		layout = "overlay",
 	} = props;
 
 	const dispatch = useMediaDispatch();
@@ -2836,6 +2947,9 @@ function MediaPlayerPlaybackSpeedDial(
 	const [pinned, setPinned] = React.useState(false);
 	const [previewSpeed, setPreviewSpeed] = React.useState<number | null>(null);
 	const dialRef = React.useRef<HTMLDivElement | null>(null);
+	const listRef = React.useRef<HTMLDivElement | null>(null);
+	const collapsedRef = React.useRef<HTMLButtonElement | null>(null);
+	const restoreFocusRef = React.useRef(false);
 	const open = hovered || pinned;
 
 	// Touch devices have no hover, so allow tap-to-open with tap-away to close.
@@ -2850,6 +2964,23 @@ function MediaPlayerPlaybackSpeedDial(
 		document.addEventListener("pointerdown", handlePointerDown);
 		return () => document.removeEventListener("pointerdown", handlePointerDown);
 	}, [pinned]);
+
+	// The collapsed button and the speed list replace each other, so focus
+	// moves across with them instead of falling back to the page.
+	React.useEffect(() => {
+		if (pinned) {
+			listRef.current
+				?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')
+				?.focus();
+		}
+	}, [pinned]);
+
+	React.useEffect(() => {
+		if (!open && restoreFocusRef.current) {
+			restoreFocusRef.current = false;
+			collapsedRef.current?.focus();
+		}
+	}, [open]);
 
 	React.useEffect(() => {
 		if (!show) {
@@ -2892,141 +3023,179 @@ function MediaPlayerPlaybackSpeedDial(
 		[dispatch],
 	);
 
+	const collapse = React.useCallback(() => {
+		restoreFocusRef.current =
+			dialRef.current?.contains(document.activeElement) ?? false;
+		setPinned(false);
+		setPreviewSpeed(null);
+	}, []);
+
 	const displaySpeed = previewSpeed ?? mediaPlaybackRate;
 	const acceleratedDuration =
 		effectiveDuration > 0 ? effectiveDuration / displaySpeed : 0;
 	const showSavings = effectiveDuration > 0 && displaySpeed > 1;
 
-	return (
-		<div className="flex absolute inset-0 z-20 justify-center items-center pointer-events-none">
-			<div className="translate-y-[3.5rem] xs:translate-y-20 md:translate-y-28">
-				<AnimatePresence>
-					{show && (
-						<motion.div
-							ref={dialRef}
-							data-slot="media-player-speed-dial"
-							initial={{ opacity: 0, y: 6, scale: 0.94 }}
-							animate={{ opacity: 1, y: 0, scale: 1 }}
-							exit={{ opacity: 0, y: 6, scale: 0.94 }}
-							transition={{
-								type: "spring",
-								stiffness: 520,
-								damping: 34,
-								mass: 0.7,
-							}}
-							onHoverStart={() => setHovered(true)}
-							onHoverEnd={() => {
-								setHovered(false);
-								setPreviewSpeed(null);
-							}}
-							style={{ willChange: "transform" }}
-							className={cn("pointer-events-auto select-none", className)}
-						>
-							<motion.div
-								layout
-								transition={{
-									type: "spring",
-									stiffness: 480,
-									damping: 38,
-									mass: 0.7,
-								}}
-								className="flex flex-col gap-0.5 sm:gap-1 items-center p-1 sm:p-1.5 rounded-xl sm:rounded-2xl ring-1 shadow-lg sm:shadow-xl bg-zinc-900/95 text-white ring-white/10"
-							>
-								<div className="flex justify-center items-center px-0.5 sm:px-1 min-h-0 sm:min-h-8">
-									<AnimatePresence mode="popLayout" initial={false}>
-										{open ? (
-											<motion.div
-												key="speeds"
-												layout="position"
-												initial={{ opacity: 0 }}
-												animate={{ opacity: 1 }}
-												exit={{ opacity: 0 }}
-												transition={{ duration: 0.13, ease: "easeOut" }}
-												className="flex gap-0 sm:gap-0.5 items-center"
-											>
-												{speeds.map((speed) => {
-													const isCurrent = speed === mediaPlaybackRate;
-													return (
-														<motion.button
-															key={speed}
-															type="button"
-															onClick={() => {
-																onSelectSpeed(speed);
-																setPinned(false);
-																setPreviewSpeed(null);
-															}}
-															onHoverStart={() => setPreviewSpeed(speed)}
-															onHoverEnd={() => setPreviewSpeed(null)}
-															whileHover={{ scale: 1.18 }}
-															whileTap={{ scale: 0.92 }}
-															transition={{
-																type: "spring",
-																stiffness: 600,
-																damping: 20,
-															}}
-															className={cn(
-																"rounded-md sm:rounded-lg px-0.5 sm:px-1.5 py-0.5 sm:py-1 text-[10px] sm:text-sm font-semibold transition-colors tabular-nums",
-																isCurrent
-																	? "text-white bg-white/15"
-																	: "text-white/50 hover:text-white",
-															)}
-														>
-															{speed}×
-														</motion.button>
-													);
-												})}
-											</motion.div>
-										) : (
-											<motion.button
-												key="current"
-												type="button"
-												layout="position"
-												initial={{ opacity: 0 }}
-												animate={{ opacity: 1 }}
-												exit={{ opacity: 0 }}
-												transition={{ duration: 0.13, ease: "easeOut" }}
-												whileTap={{ scale: 0.96 }}
-												onClick={() => setPinned(true)}
-												aria-label="Change playback speed"
-												className="flex gap-1 sm:gap-2 items-center px-1 sm:px-2"
-											>
-												<GaugeIcon className="size-3 sm:size-4 text-white/80" />
-												<span className="text-xs sm:text-base font-semibold tabular-nums">
-													{mediaPlaybackRate}×
-												</span>
-											</motion.button>
-										)}
-									</AnimatePresence>
-								</div>
-								{effectiveDuration > 0 && (
+	const dial = (
+		<AnimatePresence>
+			{show && (
+				<motion.div
+					ref={dialRef}
+					data-slot="media-player-speed-dial"
+					initial={{ opacity: 0, y: 6, scale: 0.94 }}
+					animate={{ opacity: 1, y: 0, scale: 1 }}
+					exit={{ opacity: 0, y: 6, scale: 0.94 }}
+					transition={{
+						type: "spring",
+						stiffness: 520,
+						damping: 34,
+						mass: 0.7,
+					}}
+					onHoverStart={() => setHovered(true)}
+					onHoverEnd={() => {
+						setHovered(false);
+						setPreviewSpeed(null);
+					}}
+					onKeyDown={(event) => {
+						if (event.key === "Escape" && pinned) {
+							event.stopPropagation();
+							collapse();
+						}
+					}}
+					onBlur={(event) => {
+						if (
+							pinned &&
+							!event.currentTarget.contains(event.relatedTarget as Node | null)
+						) {
+							setPinned(false);
+							setPreviewSpeed(null);
+						}
+					}}
+					style={{ willChange: "transform" }}
+					className={cn("pointer-events-auto select-none", className)}
+				>
+					<motion.div
+						layout
+						transition={{
+							type: "spring",
+							stiffness: 480,
+							damping: 38,
+							mass: 0.7,
+						}}
+						className="flex gap-1 items-center p-0.5 pr-3 h-8 text-white rounded-full ring-1 shadow-app-md backdrop-blur-md bg-black/60 ring-white/10"
+					>
+						<div className="flex items-center">
+							<AnimatePresence mode="popLayout" initial={false}>
+								{open ? (
+									// biome-ignore lint/a11y/useSemanticElements: an animated popover of speed buttons, not a form group.
 									<motion.div
+										key="speeds"
+										ref={listRef}
+										role="group"
+										aria-label="Playback speed"
 										layout="position"
-										className="flex gap-1 sm:gap-1.5 justify-center items-center px-2 sm:px-3 py-0.5 sm:py-1 text-[10px] sm:text-xs rounded-lg sm:rounded-xl tabular-nums bg-black/40"
+										initial={{ opacity: 0 }}
+										animate={{ opacity: 1 }}
+										exit={{ opacity: 0 }}
+										transition={{ duration: 0.13, ease: "easeOut" }}
+										className="flex gap-0 sm:gap-0.5 items-center"
 									>
-										{showSavings ? (
-											<>
-												<span className="line-through text-white/40">
-													{formatPlaybackDuration(effectiveDuration)}
-												</span>
-												<ZapIcon
-													className="text-yellow-400 size-2.5 sm:size-3"
-													fill="currentColor"
-												/>
-												<span className="font-medium text-white">
-													{formatPlaybackDuration(acceleratedDuration)}
-												</span>
-											</>
-										) : (
-											<span className="font-medium text-white/80">
-												{formatPlaybackDuration(acceleratedDuration)}
-											</span>
-										)}
+										{speeds.map((speed) => {
+											const isCurrent = speed === mediaPlaybackRate;
+											return (
+												<motion.button
+													key={speed}
+													type="button"
+													aria-pressed={isCurrent}
+													aria-label={`${speed}× speed`}
+													onClick={() => {
+														onSelectSpeed(speed);
+														collapse();
+													}}
+													onHoverStart={() => setPreviewSpeed(speed)}
+													onHoverEnd={() => setPreviewSpeed(null)}
+													onFocus={() => setPreviewSpeed(speed)}
+													whileTap={{ scale: 0.96 }}
+													transition={{ duration: 0.1 }}
+													className={`hit focus-ring inline-flex justify-center items-center px-1.5 min-w-8 h-7 font-medium sm:px-2 sm:min-w-9 tabular-nums rounded-full transition-colors duration-150 text-caption ${
+														isCurrent
+															? "text-white bg-white/15"
+															: "text-white/60 hover:text-white"
+													}`}
+												>
+													{speed}×
+												</motion.button>
+											);
+										})}
 									</motion.div>
+								) : (
+									<motion.button
+										key="current"
+										ref={collapsedRef}
+										type="button"
+										layout="position"
+										initial={{ opacity: 0 }}
+										animate={{ opacity: 1 }}
+										exit={{ opacity: 0 }}
+										transition={{ duration: 0.13, ease: "easeOut" }}
+										whileTap={{ scale: 0.96 }}
+										onClick={() => setPinned(true)}
+										aria-label={`Playback speed, ${mediaPlaybackRate}×`}
+										className="flex gap-1.5 items-center px-2.5 h-7 rounded-full transition-colors duration-150 hit focus-ring hover:bg-white/10"
+									>
+										<GaugeIcon
+											aria-hidden="true"
+											strokeWidth={1.5}
+											className="size-3.5 text-white/80"
+										/>
+										<span className="font-medium tabular-nums text-caption">
+											{mediaPlaybackRate}×
+										</span>
+									</motion.button>
+								)}
+							</AnimatePresence>
+						</div>
+						{/* The open picker needs the whole row on small screens. */}
+						{effectiveDuration > 0 && !open && (
+							<motion.div
+								layout="position"
+								className="flex gap-1 items-center pl-2.5 h-4 tabular-nums border-l text-caption text-white/80 border-white/20 max-[359px]:hidden"
+							>
+								{showSavings ? (
+									<>
+										<span className="line-through text-white/50">
+											{formatPlaybackDuration(effectiveDuration)}
+										</span>
+										<ZapIcon
+											aria-hidden="true"
+											className="text-yellow-400 size-2.5 sm:size-3"
+											fill="currentColor"
+										/>
+										<span className="font-medium text-white">
+											{formatPlaybackDuration(acceleratedDuration)}
+										</span>
+									</>
+								) : (
+									<span className="font-medium text-white/80">
+										{formatPlaybackDuration(acceleratedDuration)}
+									</span>
 								)}
 							</motion.div>
-						</motion.div>
-					)}
-				</AnimatePresence>
+						)}
+					</motion.div>
+				</motion.div>
+			)}
+		</AnimatePresence>
+	);
+
+	if (layout === "inline") return dial;
+
+	// Anchored to the ring's bottom edge (the ring is size-14 / xs:size-16 /
+	// md:size-20 and centred in the frame) plus an 8px gap, so it follows the
+	// ring instead of a fixed offset.
+	return (
+		<div className="absolute inset-0 z-20 pointer-events-none">
+			<div className="flex absolute left-0 right-0 justify-center top-[calc(50%+36px)] xs:top-[calc(50%+40px)] md:top-[calc(50%+48px)]">
+				{dial}
 			</div>
 		</div>
 	);
@@ -3085,7 +3254,6 @@ function MediaPlayerLoop(props: MediaPlayerLoopProps) {
 				type="button"
 				aria-controls={context.mediaId}
 				aria-label={isLooping ? "Disable loop" : "Enable loop"}
-				aria-pressed={isLooping}
 				data-disabled={isDisabled ? "" : undefined}
 				data-slot="media-player-loop"
 				data-state={isLooping ? "on" : "off"}
@@ -3135,10 +3303,13 @@ function MediaPlayerFullscreen(props: MediaPlayerFullscreenProps) {
 	);
 
 	return (
-		<MediaPlayerTooltip tooltip="Fullscreen" shortcut="F">
+		<MediaPlayerTooltip
+			tooltip={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
+			shortcut="F"
+		>
 			<PlayerButton
 				type="button"
-				aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+				aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
 				data-disabled={isDisabled ? "" : undefined}
 				data-slot="media-player-fullscreen"
 				data-state={isFullscreen ? "on" : "off"}
@@ -3199,11 +3370,18 @@ function MediaPlayerPiP(props: MediaPlayerPiPProps) {
 	);
 
 	return (
-		<MediaPlayerTooltip tooltip="Picture in picture" shortcut="P">
+		<MediaPlayerTooltip
+			tooltip={
+				isPictureInPicture ? "Exit picture in picture" : "Picture in picture"
+			}
+			shortcut="P"
+		>
 			<PlayerButton
 				type="button"
 				aria-controls={context.mediaId}
-				aria-label={isPictureInPicture ? "Exit pip" : "Enter pip"}
+				aria-label={
+					isPictureInPicture ? "Exit picture in picture" : "Picture in picture"
+				}
 				data-disabled={isDisabled ? "" : undefined}
 				data-slot="media-player-pip"
 				data-state={isPictureInPicture ? "on" : "off"}
@@ -3247,12 +3425,13 @@ function MediaPlayerCaptions(props: MediaPlayerCaptionsProps) {
 	}, [toggleCaptions, setToggleCaptions]);
 
 	return (
-		<MediaPlayerTooltip tooltip="Captions">
+		<MediaPlayerTooltip
+			tooltip={toggleCaptions ? "Turn off captions" : "Turn on captions"}
+		>
 			<PlayerButton
 				type="button"
 				aria-controls={context.mediaId}
-				aria-label={toggleCaptions ? "Disable captions" : "Enable captions"}
-				aria-pressed={toggleCaptions}
+				aria-label={toggleCaptions ? "Turn off captions" : "Turn on captions"}
 				data-disabled={isDisabled ? "" : undefined}
 				data-slot="media-player-captions"
 				data-state={toggleCaptions ? "on" : "off"}
@@ -3327,7 +3506,6 @@ function MediaPlayerEnhancedAudio(props: MediaPlayerEnhancedAudioProps) {
 							? "Disable enhanced audio"
 							: "Enable enhanced audio"
 				}
-				aria-pressed={enhancedAudioEnabled}
 				data-disabled={isDisabled ? "" : undefined}
 				data-slot="media-player-enhanced-audio"
 				data-state={enhancedAudioEnabled ? "on" : "off"}
@@ -3346,7 +3524,7 @@ function MediaPlayerEnhancedAudio(props: MediaPlayerEnhancedAudioProps) {
 					(isProcessing ? (
 						<Loader2Icon className="animate-spin" />
 					) : (
-						<SparklesIcon />
+						<AudioLinesIcon className="size-4" strokeWidth={1.5} />
 					))}
 			</PlayerButton>
 		</MediaPlayerTooltip>
@@ -3679,9 +3857,9 @@ function MediaPlayerSettings(props: MediaPlayerSettingsProps) {
 				<DropdownMenuSub>
 					<DropdownMenuSubTrigger>
 						<span className="flex-1">Speed</span>
-						<Badge variant="outline" className="rounded">
-							{mediaPlaybackRate}x
-						</Badge>
+						<span className="ml-auto text-caption text-gray-11 tabular-nums">
+							{mediaPlaybackRate}×
+						</span>
 					</DropdownMenuSubTrigger>
 					<DropdownMenuSubContent>
 						{speeds.map((speed) => (
@@ -3690,7 +3868,7 @@ function MediaPlayerSettings(props: MediaPlayerSettingsProps) {
 								className="justify-between"
 								onSelect={() => onPlaybackRateChange(speed)}
 							>
-								{speed}x{mediaPlaybackRate === speed && <CheckIcon />}
+								{speed}×{mediaPlaybackRate === speed && <CheckIcon />}
 							</DropdownMenuItem>
 						))}
 					</DropdownMenuSubContent>
@@ -3701,7 +3879,7 @@ function MediaPlayerSettings(props: MediaPlayerSettingsProps) {
 						onSelect={() => setEnhancedAudioEnabled?.(!enhancedAudioEnabled)}
 					>
 						<span className="flex items-center gap-2">
-							<SparklesIcon className="size-4" />
+							<AudioLinesIcon className="size-4" strokeWidth={1.5} />
 							Enhanced Audio
 						</span>
 						{enhancedAudioEnabled && <CheckIcon />}
@@ -3711,9 +3889,9 @@ function MediaPlayerSettings(props: MediaPlayerSettingsProps) {
 					<DropdownMenuSub>
 						<DropdownMenuSubTrigger>
 							<span className="flex-1">Quality</span>
-							<Badge variant="outline" className="rounded">
+							<span className="ml-auto text-caption text-gray-11 tabular-nums">
 								{selectedRenditionLabel}
-							</Badge>
+							</span>
 						</DropdownMenuSubTrigger>
 						<DropdownMenuSubContent>
 							<DropdownMenuItem
@@ -3760,7 +3938,7 @@ function MediaPlayerSettings(props: MediaPlayerSettingsProps) {
 								<GlobeIcon className="size-4" />
 								Captions
 							</span>
-							<Badge variant="outline" className="rounded">
+							<span className="ml-auto text-caption text-gray-11 tabular-nums">
 								{isCaptionLoading
 									? "..."
 									: captionLanguage === "off"
@@ -3770,7 +3948,7 @@ function MediaPlayerSettings(props: MediaPlayerSettingsProps) {
 											: (availableCaptions.find(
 													(c) => c.code === captionLanguage,
 												)?.name ?? captionLanguage)}
-							</Badge>
+							</span>
 						</DropdownMenuSubTrigger>
 						<DropdownMenuSubContent className="max-h-64 overflow-y-auto">
 							<DropdownMenuItem
@@ -3840,9 +4018,15 @@ function MediaPlayerTooltip(props: MediaPlayerTooltipProps) {
 
 	const context = useMediaPlayerContext("MediaPlayerTooltip");
 	const tooltipDelayDuration = delayDuration ?? context.tooltipDelayDuration;
-	const tooltipSideOffset = sideOffset ?? context.tooltipSideOffset;
+	const tooltipSideOffset = sideOffset ?? CONTROL_TOOLTIP_SIDE_OFFSET;
 
 	if ((!tooltip && !shortcut) || context.withoutTooltip) return <>{children}</>;
+
+	const shortcutKeys = Array.isArray(shortcut)
+		? shortcut
+		: shortcut
+			? [shortcut]
+			: [];
 
 	return (
 		<Tooltip {...tooltipProps} delayDuration={tooltipDelayDuration}>
@@ -3855,33 +4039,20 @@ function MediaPlayerTooltip(props: MediaPlayerTooltipProps) {
 			<TooltipContent
 				container={context.portalContainer}
 				sideOffset={tooltipSideOffset}
-				className="flex items-center gap-2 border bg-white px-2 py-1 font-medium text-black data-[side=top]:mb-3.5  [&>span]:hidden"
+				className="flex items-center gap-2 rounded-md bg-gray-1 px-2 py-1 font-medium text-xs text-gray-12 shadow-app-pop [&>span]:hidden"
 			>
 				<p>{tooltip}</p>
-				{Array.isArray(shortcut) ? (
+				{shortcutKeys.length > 0 && (
 					<div className="flex gap-1 items-center">
-						{shortcut.map((shortcutKey) => (
+						{shortcutKeys.map((shortcutKey) => (
 							<kbd
 								key={shortcutKey}
-								className="select-none rounded border bg-white px-1.5 py-0.5 font-mono text-[11.2px] text-black shadow-xs"
+								className="px-1 font-sans font-medium rounded border select-none border-gray-5 text-micro text-gray-11"
 							>
-								<abbr title={shortcutKey} className="no-underline">
-									{shortcutKey}
-								</abbr>
+								{shortcutKey}
 							</kbd>
 						))}
 					</div>
-				) : (
-					shortcut && (
-						<kbd
-							key={shortcut}
-							className="select-none rounded border bg-white px-1.5 py-px font-mono text-[11.2px] text-foreground shadow-xs"
-						>
-							<abbr title={shortcut} className="no-underline">
-								{shortcut}
-							</abbr>
-						</kbd>
-					)
 				)}
 			</TooltipContent>
 		</Tooltip>

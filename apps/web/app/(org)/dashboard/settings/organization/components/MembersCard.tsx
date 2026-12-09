@@ -1,11 +1,18 @@
 "use client";
 
 import { buildEnv } from "@cap/env";
-import { Avatar, Button, Select, Switch } from "@cap/ui";
-import { faUser } from "@fortawesome/free-solid-svg-icons/faUser";
+import {
+	Avatar,
+	SelectContent,
+	SelectItem,
+	SelectRoot,
+	SelectTrigger,
+	SelectValue,
+	Switch,
+} from "@cap/ui";
 import { useMutation } from "@tanstack/react-query";
 import { format } from "date-fns";
-import { Mail, Search, UserMinus } from "lucide-react";
+import { Mail, MailX, Search, UserMinus, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -16,7 +23,8 @@ import { toggleProSeat } from "@/actions/organization/toggle-pro-seat";
 import { updateOrganizationMemberRole } from "@/actions/organization/update-member-role";
 import { ConfirmationDialog } from "@/app/(org)/dashboard/_components/ConfirmationDialog";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import {
 	type AssignableOrganizationRole,
 	canChangeOrganizationMemberRole,
@@ -36,6 +44,7 @@ import {
 } from "../_components/doodles";
 import {
 	SettingsCard,
+	SettingsNotice,
 	SettingsSection,
 	StatusChip,
 } from "../_components/settings-ui";
@@ -54,6 +63,16 @@ const roleOptions = [
 
 const plural = (count: number, word: string) =>
 	`${count} ${word}${count === 1 ? "" : "s"}`;
+
+const BILLING_HREF = "/dashboard/settings/organization/billing";
+
+const memberDisplayName = (member: {
+	user: { name: string | null; lastName: string | null; email: string };
+}) =>
+	[member.user.name, member.user.lastName].filter(Boolean).join(" ") ||
+	member.user.email;
+
+const timeOf = (value: Date | string) => new Date(value).getTime();
 
 export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 	const router = useRouter();
@@ -85,14 +104,17 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 	const canManageProSeats = canManageOrganizationProSeats(currentRole);
 	const canManageBilling = canManageOrganizationBilling(currentRole);
 
-	const [confirmOpen, setConfirmOpen] = useState(false);
 	const [pendingMember, setPendingMember] = useState<{
 		id: string;
 		name: string;
 		email: string;
 	} | null>(null);
-	const [deletingInviteId, setDeletingInviteId] = useState<string | null>(null);
+	const [pendingInvite, setPendingInvite] = useState<{
+		id: string;
+		email: string;
+	} | null>(null);
 	const [search, setSearch] = useState("");
+	const organizationName = activeOrganization?.organization.name ?? "";
 	const showMemberManagerToast = () => {
 		toast.error("Only admins and owners can manage organization members");
 	};
@@ -102,20 +124,18 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 			if (!activeOrganization?.organization.id) {
 				throw new Error("Organization not found");
 			}
-			setDeletingInviteId(inviteId);
 			return removeOrganizationInvite(
 				inviteId,
 				activeOrganization.organization.id,
 			);
 		},
 		onSuccess: () => {
-			toast.success("Invite deleted successfully");
-			setDeletingInviteId(null);
+			toast.success("Invite revoked");
+			setPendingInvite(null);
 			router.refresh();
 		},
 		onError: () => {
-			toast.error("An error occurred while deleting invite");
-			setDeletingInviteId(null);
+			toast.error("Couldn't revoke the invite. Try again.");
 		},
 	});
 
@@ -130,8 +150,9 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 			);
 		},
 		onSuccess: () => {
-			toast.success("Member removed successfully");
-			setConfirmOpen(false);
+			toast.success(
+				pendingMember ? `${pendingMember.name} removed` : "Member removed",
+			);
 			setPendingMember(null);
 			router.refresh();
 		},
@@ -139,7 +160,7 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 			toast.error(
 				error instanceof Error
 					? error.message
-					: "An error occurred while removing member",
+					: "Couldn't remove this member. Try again.",
 			);
 		},
 	});
@@ -208,10 +229,35 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 		setIsInviteDialogOpen(true);
 	};
 
-	const members = activeOrganization?.members ?? [];
-	const invites = (activeOrganization?.invites ?? []).filter(
-		(invite) => !memberEmails.has(invite.invitedEmail.toLowerCase()),
+	const ownerId = activeOrganization?.organization.ownerId;
+	const unsortedMembers = activeOrganization?.members ?? [];
+	const roleRank = (member: (typeof unsortedMembers)[number]) => {
+		if (member.user.id === ownerId) return 0;
+		if (member.user.id === user.id) return 1;
+		return getEffectiveOrganizationRole({
+			userId: member.user.id,
+			ownerId,
+			memberRole: member.role,
+		}) === "admin"
+			? 2
+			: 3;
+	};
+	const members = [...unsortedMembers].sort(
+		(a, b) =>
+			roleRank(a) - roleRank(b) ||
+			memberDisplayName(a).localeCompare(memberDisplayName(b), undefined, {
+				sensitivity: "base",
+			}),
 	);
+	const invites = (activeOrganization?.invites ?? [])
+		.filter((invite) => !memberEmails.has(invite.invitedEmail.toLowerCase()))
+		.sort((a, b) => timeOf(b.createdAt) - timeOf(a.createdAt));
+	const hasActiveProvider = Boolean(
+		activeOrganization?.hasActiveProSeatProvider,
+	);
+	const anyMemberHasSeat = unsortedMembers.some((member) => member.hasProSeat);
+	const seatsPaused = !hasActiveProvider && anyMemberHasSeat;
+	const noSeats = proSeatsTotal === 0 && !anyMemberHasSeat;
 	const query = search.trim().toLowerCase();
 	const showSearch =
 		query.length > 0 || members.length + invites.length >= SEARCH_THRESHOLD;
@@ -228,19 +274,30 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 			)
 		: invites;
 	const isAlone = members.length <= 1 && invites.length === 0;
+	const noMatches =
+		query.length > 0 && !visibleMembers.length && !visibleInvites.length;
 
 	return (
 		<>
 			<ConfirmationDialog
-				open={confirmOpen}
-				icon={<FontAwesomeIcon icon={faUser} />}
-				title="Remove member"
-				description={
-					pendingMember
-						? `Are you sure you want to remove ${pendingMember.name} from your organization? This action cannot be undone.`
-						: ""
+				open={pendingMember !== null}
+				icon={<Icon icon={UserMinus} />}
+				title={
+					pendingMember && pendingMember.name !== pendingMember.email
+						? `Remove ${pendingMember.name}?`
+						: "Remove member?"
 				}
-				confirmLabel={removeMemberMutation.isPending ? "Removing..." : "Remove"}
+				description={
+					<>
+						<bdi className="block mb-2 font-medium text-fg-1">
+							{pendingMember?.email}
+						</bdi>
+						They’ll lose access to {organizationName}. You can invite them again
+						later.
+					</>
+				}
+				confirmLabel={removeMemberMutation.isPending ? "Removing…" : "Remove"}
+				confirmVariant="destructive"
 				cancelLabel="Cancel"
 				loading={removeMemberMutation.isPending}
 				onConfirm={() => {
@@ -249,55 +306,109 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 					}
 				}}
 				onCancel={() => {
-					setConfirmOpen(false);
+					if (removeMemberMutation.isPending) return;
 					setPendingMember(null);
+				}}
+			/>
+			<ConfirmationDialog
+				open={pendingInvite !== null}
+				icon={<Icon icon={MailX} />}
+				title="Revoke invite?"
+				description={
+					<>
+						<bdi className="block mb-2 font-medium text-fg-1">
+							{pendingInvite?.email}
+						</bdi>
+						The invite link will stop working. You can invite them again later.
+					</>
+				}
+				confirmLabel={deleteInviteMutation.isPending ? "Revoking…" : "Revoke"}
+				confirmVariant="destructive"
+				cancelLabel="Cancel"
+				loading={deleteInviteMutation.isPending}
+				onConfirm={() => {
+					if (pendingInvite) deleteInviteMutation.mutate(pendingInvite.id);
+				}}
+				onCancel={() => {
+					if (deleteInviteMutation.isPending) return;
+					setPendingInvite(null);
 				}}
 			/>
 			<SettingsSection
 				title="Members"
 				action={
 					<div className="flex gap-4 items-center">
-						<span className="text-[13px] text-gray-10">
+						<span className="whitespace-nowrap text-ui text-fg-2">
 							{plural(members.length, "member")}
-							{invites.length > 0 && ` · ${invites.length} invited`}
+							{invites.length > 0 && (
+								<span className="hidden xs:inline">
+									{` · ${invites.length} invited`}
+								</span>
+							)}
 						</span>
-						<Button
+						<AppButton
 							type="button"
-							size="xs"
-							variant="dark"
-							className="px-4"
+							variant="primary"
+							className="[@media(pointer:coarse)]:h-10"
 							onClick={openInvite}
 							disabled={!canManageMembers}
 						>
 							Invite people
-						</Button>
+						</AppButton>
 					</div>
 				}
 			>
 				<SettingsCard>
 					{!buildEnv.NEXT_PUBLIC_IS_CAP ? null : canManageBilling &&
-						activeOrganization?.hasActiveProSeatProvider ? (
+						hasActiveProvider ? (
 						<SeatManagementCard />
+					) : seatsPaused ? (
+						<div className="px-4 py-3.5 sm:px-5">
+							<SettingsNotice>
+								{canManageBilling ? (
+									<>
+										Pro seats are paused. Renew in{" "}
+										<Link
+											href={BILLING_HREF}
+											className="font-medium rounded-sm underline underline-offset-4 text-fg-1 focus-ring"
+										>
+											Billing
+										</Link>{" "}
+										to turn them back on.
+									</>
+								) : (
+									"Pro seats are paused until the organization owner renews them."
+								)}
+							</SettingsNotice>
+						</div>
 					) : (
 						<div className="flex flex-wrap gap-x-6 gap-y-3 justify-between items-center px-4 py-3.5 sm:px-5">
-							<div className="flex flex-wrap gap-x-4 gap-y-2 items-center">
-								<SeatMeter used={proSeatsUsed} total={proSeatsTotal} />
-								<p className="text-[13px] text-gray-11">
-									<span className="font-medium tabular-nums text-gray-12">
-										{proSeatsUsed} of {proSeatsTotal}
-									</span>{" "}
-									Pro seats in use
+							{noSeats ? (
+								<p className="text-ui text-fg-2">
+									Give your team Pro seats to unlock unlimited sharing.
 								</p>
-							</div>
+							) : (
+								<div className="flex flex-wrap gap-x-4 gap-y-2 items-center">
+									<SeatMeter used={proSeatsUsed} total={proSeatsTotal} />
+									<p className="text-ui text-fg-2">
+										<span className="font-medium tabular-nums text-fg-1">
+											{proSeatsUsed} of {proSeatsTotal}
+										</span>{" "}
+										Pro seats in use
+									</p>
+								</div>
+							)}
 							{canManageBilling ? (
 								<Link
-									href="/dashboard/settings/organization/billing"
-									className="text-[13px] font-medium underline-offset-4 text-gray-12 hover:underline"
+									href={BILLING_HREF}
+									className="font-medium rounded-sm text-ui underline-offset-4 text-fg-1 hover:underline focus-ring"
 								>
-									Upgrade to Pro
+									{activeOrganization?.ownerIsPro
+										? "Open Billing"
+										: "Upgrade to Pro"}
 								</Link>
 							) : (
-								<p className="text-[13px] text-gray-10">
+								<p className="text-ui text-fg-2">
 									The organization owner manages seats.
 								</p>
 							)}
@@ -305,17 +416,35 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 					)}
 
 					{showSearch && (
-						<label className="flex gap-2.5 items-center px-4 h-11 sm:px-5">
-							<Search className="size-4 shrink-0 text-gray-9" />
-							<span className="sr-only">Search members</span>
-							<input
-								type="search"
-								value={search}
-								onChange={(event) => setSearch(event.target.value)}
-								placeholder="Search by name or email"
-								className="flex-1 min-w-0 text-[16px] bg-transparent outline-none md:text-[13px] text-gray-12 placeholder:text-gray-9"
-							/>
-						</label>
+						<div className="flex gap-2 items-center pr-2 pl-4 h-11 transition-[background-color,box-shadow] duration-150 ease-snap focus-within:bg-app-hover focus-within:shadow-[inset_0_0_0_2px_var(--app-accent)] sm:pl-5">
+							<label className="flex flex-1 gap-2.5 items-center self-stretch min-w-0">
+								<Icon icon={Search} className="shrink-0 text-fg-3" />
+								<span className="sr-only">Search members</span>
+								<input
+									type="search"
+									value={search}
+									onChange={(event) => setSearch(event.target.value)}
+									onKeyDown={(event) => {
+										if (event.key === "Escape" && search) {
+											event.preventDefault();
+											setSearch("");
+										}
+									}}
+									placeholder="Search by name or email"
+									className="flex-1 self-stretch min-w-0 text-[16px] bg-transparent outline-none md:text-ui text-fg-1 placeholder:text-fg-3 [&::-webkit-search-cancel-button]:appearance-none"
+								/>
+							</label>
+							{search && (
+								<button
+									type="button"
+									aria-label="Clear search"
+									onClick={() => setSearch("")}
+									className="flex justify-center items-center rounded-md transition-colors duration-150 size-8 shrink-0 text-fg-3 hover:bg-app-press hover:text-fg-1 focus-ring [@media(pointer:coarse)]:size-10"
+								>
+									<Icon icon={X} size={14} />
+								</button>
+							)}
+						</div>
 					)}
 
 					{visibleMembers.map((member) => {
@@ -350,10 +479,7 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 							toggleProSeatMutation.isPending &&
 							toggleProSeatMutation.variables?.memberId === member.id;
 						const noSeatsLeft = !member.hasProSeat && proSeatsRemaining <= 0;
-						const displayName =
-							[member.user.name, member.user.lastName]
-								.filter(Boolean)
-								.join(" ") || member.user.email;
+						const displayName = memberDisplayName(member);
 						const isOwnerRole = memberIsOwner || memberRole === "owner";
 
 						return (
@@ -370,38 +496,33 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 									/>
 									<div className="flex flex-col min-w-0">
 										<div className="flex gap-2 items-center min-w-0">
-											<span className="text-sm font-medium truncate text-gray-12">
+											<span className="font-medium truncate text-body text-fg-1">
 												{displayName}
 											</span>
 											{member.user.id === user.id && (
-												<span className="text-xs text-gray-9">You</span>
+												<span className="text-caption text-fg-2">You</span>
 											)}
 											{pendingInviteEmails.has(
 												member.user.email.toLowerCase(),
 											) && <StatusChip>Pending</StatusChip>}
 										</div>
-										<span className="text-[13px] truncate text-gray-10">
+										<span className="truncate text-ui text-fg-2">
 											{member.user.email}
 										</span>
 									</div>
 								</div>
-								<span className="hidden w-32 text-[13px] text-gray-10 xl:block">
+								<span className="hidden w-32 text-ui text-fg-2 xl:block">
 									Joined {format(member.createdAt, "MMM d, yyyy")}
 								</span>
-								<div className="flex gap-3 items-center sm:gap-4">
-									<div className="sm:w-[112px]">
+								<div className="flex gap-2 items-center w-full min-[375px]:gap-3 min-[375px]:pl-12 sm:gap-4 sm:pl-0 sm:w-auto">
+									<div className="w-[112px] shrink-0">
 										{isOwnerRole ? (
-											<span className="px-3 text-[13px] font-medium text-gray-12">
+											<span className="flex items-center px-3 h-8 font-medium text-ui text-fg-1">
 												Owner
 											</span>
 										) : (
-											<Select
+											<SelectRoot
 												value={assignableRole ?? "member"}
-												placeholder="Role"
-												options={roleOptions}
-												size="sm"
-												variant="light"
-												className="rounded-full shadow-xs border-gray-4"
 												onValueChange={(value) => {
 													const nextRole =
 														normalizeAssignableOrganizationRole(value);
@@ -412,17 +533,30 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 													});
 												}}
 												disabled={!canUpdateRole || roleUpdating}
-											/>
+											>
+												<SelectTrigger aria-label={`Role for ${displayName}`}>
+													<SelectValue placeholder="Role" />
+												</SelectTrigger>
+												<SelectContent>
+													{roleOptions.map((option) => (
+														<SelectItem key={option.value} value={option.value}>
+															{option.label}
+														</SelectItem>
+													))}
+												</SelectContent>
+											</SelectRoot>
 										)}
 									</div>
 									{buildEnv.NEXT_PUBLIC_IS_CAP && (
 										<div className="flex gap-2 items-center sm:w-[124px]">
 											{memberIsOwner ? (
-												<span className="text-[13px] text-gray-10">
+												<span className="text-ui text-fg-2">
 													{activeOrganization?.ownerIsPro
 														? "Pro included"
 														: "Free"}
 												</span>
+											) : member.hasProSeat && !hasActiveProvider ? (
+												<StatusChip tone="warning">Paused</StatusChip>
 											) : (
 												<>
 													<Switch
@@ -445,31 +579,20 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 															!canManageProSeats || seatUpdating || noSeatsLeft
 														}
 													/>
-													<span
-														className={
-															member.hasProSeat &&
-															!activeOrganization?.hasActiveProSeatProvider
-																? "text-[13px] text-amber-600"
-																: "text-[13px] text-gray-10"
-														}
-													>
-														{member.hasProSeat
-															? activeOrganization?.hasActiveProSeatProvider
-																? "Pro"
-																: "Inactive"
-															: "Free"}
+													<span aria-hidden className="text-ui text-fg-2">
+														{member.hasProSeat ? "Pro" : "Free"}
 													</span>
 												</>
 											)}
 										</div>
 									)}
-									<div className="flex justify-end w-8">
+									<div className="flex justify-end ml-auto w-8 shrink-0 sm:ml-0 [@media(pointer:coarse)]:w-10">
 										{!memberIsOwner && (
 											<button
 												type="button"
 												aria-label={`Remove ${displayName}`}
 												title="Remove from organization"
-												className="flex justify-center items-center rounded-full transition-colors size-8 text-gray-9 hover:bg-red-50 hover:text-red-600 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-gray-9"
+												className="flex justify-center items-center rounded-md transition-colors duration-150 hit size-8 [@media(pointer:coarse)]:size-10 text-fg-3 hover:bg-app-danger-soft hover:text-app-danger-text focus-ring disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-fg-3"
 												onClick={() => {
 													if (!canRemoveMember) {
 														showMemberManagerToast();
@@ -477,14 +600,13 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 													}
 													setPendingMember({
 														id: member.id,
-														name: member.user.name ?? "(No Name)",
-														email: member.user.email ?? "(No Email)",
+														name: displayName,
+														email: member.user.email,
 													});
-													setConfirmOpen(true);
 												}}
 												disabled={!canRemoveMember}
 											>
-												<UserMinus className="size-4" />
+												<Icon icon={UserMinus} />
 											</button>
 										)}
 									</div>
@@ -499,14 +621,14 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 							className="flex flex-wrap gap-x-4 gap-y-2.5 items-center px-4 py-3 sm:px-5"
 						>
 							<div className="flex flex-1 gap-3 items-center min-w-0 basis-56">
-								<div className="flex justify-center items-center rounded-full border border-dashed size-9 shrink-0 border-gray-6 text-gray-9">
-									<Mail className="size-4" />
+								<div className="flex justify-center items-center rounded-full border border-dashed size-9 shrink-0 border-app-line-strong text-fg-3">
+									<Icon icon={Mail} />
 								</div>
 								<div className="flex flex-col min-w-0">
-									<span className="text-sm font-medium truncate text-gray-12">
+									<span className="font-medium text-body text-fg-1 [overflow-wrap:anywhere]">
 										{invite.invitedEmail}
 									</span>
-									<span className="text-[13px] text-gray-10">
+									<span className="text-ui text-fg-2">
 										Invited as{" "}
 										{organizationRoleLabel(
 											normalizeAssignableOrganizationRole(invite.role) ??
@@ -515,29 +637,32 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 									</span>
 								</div>
 							</div>
-							<Button
-								type="button"
-								size="xs"
-								variant="outline"
-								className="px-4"
-								onClick={() => {
-									if (canManageMembers) {
-										deleteInviteMutation.mutate(invite.id);
-									} else {
-										showMemberManagerToast();
-									}
-								}}
-								disabled={!canManageMembers || deletingInviteId === invite.id}
-							>
-								{deletingInviteId === invite.id
-									? "Revoking..."
-									: "Revoke invite"}
-							</Button>
+							<div className="pl-12 sm:pl-0">
+								<AppButton
+									type="button"
+									variant="secondary"
+									className="[@media(pointer:coarse)]:h-10"
+									aria-label={`Revoke invite for ${invite.invitedEmail}`}
+									onClick={() => {
+										if (canManageMembers) {
+											setPendingInvite({
+												id: invite.id,
+												email: invite.invitedEmail,
+											});
+										} else {
+											showMemberManagerToast();
+										}
+									}}
+									disabled={!canManageMembers}
+								>
+									Revoke invite
+								</AppButton>
+							</div>
 						</div>
 					))}
 
-					{query && !visibleMembers.length && !visibleInvites.length && (
-						<p className="px-4 py-8 text-[13px] text-center text-gray-10 sm:px-5">
+					{noMatches && (
+						<p className="px-4 py-8 text-center text-ui text-fg-2 sm:px-5">
 							No one matches "{search.trim()}".
 						</p>
 					)}
@@ -548,27 +673,29 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 						>
 							<PaperPlaneDoodle />
 							<div className="flex flex-col gap-1">
-								<p className="text-sm font-medium text-gray-12">
+								<p className="font-medium text-body text-fg-1">
 									It's just you in here
 								</p>
-								<p className="max-w-sm text-[13px] leading-5 text-gray-10">
+								<p className="max-w-sm text-ui text-fg-2">
 									Invite your team to share caps, comment and work in the same
 									spaces.
 								</p>
 							</div>
-							<Button
+							<AppButton
 								type="button"
-								size="xs"
-								variant="outline"
-								className="px-4"
+								variant="secondary"
+								className="[@media(pointer:coarse)]:h-10"
 								onClick={openInvite}
 								disabled={!canManageMembers}
 							>
 								Invite people
-							</Button>
+							</AppButton>
 						</div>
 					)}
 				</SettingsCard>
+				<p aria-live="polite" className="sr-only">
+					{noMatches ? `No one matches "${search.trim()}".` : ""}
+				</p>
 			</SettingsSection>
 		</>
 	);

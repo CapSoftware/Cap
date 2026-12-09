@@ -15,6 +15,8 @@ vi.mock("@cap/ui", () => ({
 		React.createElement("div", { role: "menu" }, children),
 	DropdownMenuItem: ({ children }: Children) =>
 		React.createElement("div", { role: "menuitem" }, children),
+	DropdownMenuSeparator: () =>
+		React.createElement("div", { role: "separator" }),
 }));
 vi.mock("@/components/FontAwesomeIcon", () => ({
 	FontAwesomeIcon: () => null,
@@ -40,7 +42,7 @@ const baseProps = {
 	id: "folder-1",
 	setIsRenaming: () => {},
 	setConfirmDeleteFolderOpen: () => {},
-	nameRef: createRef<HTMLTextAreaElement>(),
+	nameRef: createRef<HTMLInputElement>(),
 	onPublicToggle: () => {},
 	onCopyPublicLink: () => {},
 	onMove: () => {},
@@ -58,8 +60,12 @@ const renderMenu = async (props: {
 	);
 	return {
 		trigger: container.querySelector("button"),
-		items: [...container.querySelectorAll('[role="menuitem"]')].map((item) =>
-			item.textContent?.trim(),
+		items: [
+			...container.querySelectorAll('[role="menuitem"], [role="separator"]'),
+		].map((item) =>
+			item.getAttribute("role") === "separator"
+				? "---"
+				: item.textContent?.trim(),
 		),
 	};
 };
@@ -74,9 +80,10 @@ describe("folder card menu", () => {
 
 		expect(items).toEqual([
 			"Rename",
+			"Move",
 			"Make private",
 			"Copy public link",
-			"Move",
+			"---",
 			"Delete",
 		]);
 	});

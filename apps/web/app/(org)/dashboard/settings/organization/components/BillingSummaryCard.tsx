@@ -15,6 +15,7 @@ import {
 import { manageBilling } from "@/actions/organization/manage-billing";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
 import { trackEvent } from "@/app/utils/analytics";
+import { AppButton } from "@/components/app-ui/button";
 import { formatAmount } from "@/utils/currency";
 import { PlanDoodle } from "../_components/doodles";
 import { SettingsRow, StatusChip } from "../_components/settings-ui";
@@ -91,7 +92,7 @@ export function BillingSummaryCard({
 			<SettingsRow
 				icon={icon}
 				title="Cap Pro"
-				description="Loading your plan..."
+				description="Loading your plan…"
 			/>
 		);
 	}
@@ -106,6 +107,16 @@ export function BillingSummaryCard({
 		);
 	}
 
+	if (!subscription && activeOrganization?.ownerIsPro) {
+		return (
+			<SettingsRow
+				icon={icon}
+				title="Cap Pro"
+				description="Pro is active on your account."
+			/>
+		);
+	}
+
 	if (!subscription) {
 		return (
 			<SettingsRow
@@ -113,15 +124,13 @@ export function BillingSummaryCard({
 				title="Upgrade to Cap Pro"
 				description="Get unlimited sharing, custom domains, Cap AI, and more."
 				control={
-					<Button
-						type="button"
-						size="xs"
-						variant="dark"
-						className="px-4"
+					<AppButton
+						className="[@media(pointer:coarse)]:h-10"
+						variant="primary"
 						onClick={() => setUpgradeModalOpen(true)}
 					>
 						Upgrade to Pro
-					</Button>
+					</AppButton>
 				}
 			/>
 		);
@@ -145,14 +154,10 @@ export function BillingSummaryCard({
 		!subscription.cancelAtPeriodEnd &&
 		!subscription.collectionPaused &&
 		(subscription.status === "active" || subscription.status === "trialing");
-	const intervalLabel =
-		subscription.billingInterval === "year" ? "annually" : "monthly";
-	const totalAmount = subscription.pricePerSeat * subscription.currentQuantity;
-	const seatAmountLabel = formatAmount(
-		subscription.pricePerSeat,
-		subscription.currency,
-	);
-	const totalAmountLabel = formatAmount(totalAmount, subscription.currency);
+	const { billingInterval, currentQuantity, currency } = subscription;
+	const seatAmount =
+		subscription.pricePerSeat * (billingInterval === "year" ? 12 : 1);
+	const totalAmountLabel = formatAmount(seatAmount * currentQuantity, currency);
 	const nextBillingDate = format(
 		new Date(subscription.currentPeriodEnd * 1000),
 		"MMM d, yyyy",
@@ -177,22 +182,26 @@ export function BillingSummaryCard({
 			}
 			description={
 				<>
-					{seatAmountLabel}/seat/mo · {subscription.currentQuantity}{" "}
-					{subscription.currentQuantity === 1 ? "seat" : "seats"} ·{" "}
-					{totalAmountLabel}/mo, billed {intervalLabel}
+					<span className="font-medium tabular-nums text-fg-1">
+						{totalAmountLabel} per {billingInterval}
+					</span>{" "}
+					·{" "}
+					{currentQuantity === 1
+						? "1 seat"
+						: `${currentQuantity} seats at ${formatAmount(seatAmount, currency)} each`}
 					<br />
 					{pastDue ? (
-						<span className="text-red-700">
+						<span className="text-app-danger-text">
 							Your last payment failed. Update your payment method to keep Pro
 							active; we'll keep retrying in the meantime.
 						</span>
 					) : canceling ? (
-						<span className="text-amber-700">
+						<span className="text-amber-11">
 							Your subscription ends on {nextBillingDate}. You keep Pro until
 							then; add seats or use Manage billing to resume.
 						</span>
 					) : pause ? (
-						<span className="text-amber-700">
+						<span className="text-amber-11">
 							{pause.started
 								? "Paused"
 								: `Pausing from ${format(new Date(pause.startsAt * 1000), "MMM d, yyyy")}`}
@@ -210,7 +219,7 @@ export function BillingSummaryCard({
 							{" · "}
 							<Link
 								href="/checkout?plan=yearly"
-								className="font-medium underline underline-offset-4 text-gray-12 hover:text-gray-11"
+								className="font-medium underline rounded-sm transition-colors duration-150 underline-offset-4 text-fg-1 hover:text-fg-2 focus-ring"
 							>
 								Switch to yearly billing and save
 							</Link>
@@ -223,9 +232,8 @@ export function BillingSummaryCard({
 					{pause ? (
 						<Button
 							type="button"
-							size="xs"
-							variant="dark"
-							className="px-4"
+							size="sm"
+							variant="blue"
 							spinner={resuming}
 							onClick={handleResume}
 							disabled={resuming}
@@ -233,29 +241,26 @@ export function BillingSummaryCard({
 							{pause.started ? "Resume now" : "Don't pause"}
 						</Button>
 					) : canCancelInApp ? (
-						<Button
-							type="button"
-							size="xs"
-							variant="gray"
-							className="px-4"
+						<AppButton
+							className="[@media(pointer:coarse)]:h-10"
+							variant="secondary"
 							onClick={() => {
 								trackEvent("cancel_flow_opened");
 								setCancelOpen(true);
 							}}
 						>
 							Cancel plan
-						</Button>
+						</AppButton>
 					) : null}
 					<Button
 						type="button"
-						size="xs"
+						size="sm"
 						variant="outline"
-						className="px-4"
 						spinner={billingLoading}
 						onClick={handleManageBilling}
 						disabled={billingLoading}
 					>
-						{billingLoading ? "Loading..." : "Manage billing"}
+						{billingLoading ? "Loading…" : "Manage billing"}
 					</Button>
 					{cancelFlow ? (
 						<CancelPlanDialog

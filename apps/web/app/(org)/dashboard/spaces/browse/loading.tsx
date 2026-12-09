@@ -1,151 +1,34 @@
-"use client";
-
-import { SkeletonPage } from "@cap/ui";
+const block = "rounded-md bg-app-sunken motion-safe:animate-pulse";
 
 export default function Loading() {
 	return (
-		<SkeletonPage
-			customSkeleton={(Skeleton) => (
-				<div className="flex flex-col min-h-screen lg:gap-5">
-					{/* Content Area */}
-					<div className="flex overflow-auto flex-col flex-1 bg-gray-2 lg:rounded-tl-2xl">
-						{/* Header with Create Button and Search */}
-						<div className="flex flex-wrap gap-3 justify-between items-start mb-6 w-full">
-							<Skeleton
-								baseColor="var(--gray-4)"
-								highlightColor="var(--gray-5)"
-								className="!h-[40px] !w-[130px] !rounded-full"
-							/>
-							<div className="flex relative w-full max-w-md">
-								<Skeleton
-									baseColor="var(--gray-4)"
-									highlightColor="var(--gray-5)"
-									className="!h-[40px] !w-[280px] sm:!w-[448px] !rounded-xl pl-8"
-								/>
-							</div>
-						</div>
-
-						{/* Table Container */}
-						<div className="overflow-x-auto rounded-xl border border-gray-3">
-							<div className="min-w-full bg-gray-1">
-								{/* Table Header */}
-								<div className="border-b border-gray-3">
-									<div className="flex text-sm text-left text-gray-10">
-										<div className="flex-1 px-6 py-3 font-medium">
-											<Skeleton
-												baseColor="var(--gray-4)"
-												highlightColor="var(--gray-5)"
-												className="h-[16px] w-[60px]"
-											/>
-										</div>
-										<div className="flex-1 px-6 py-3 font-medium">
-											<Skeleton
-												baseColor="var(--gray-4)"
-												highlightColor="var(--gray-5)"
-												className="h-[16px] w-[70px]"
-											/>
-										</div>
-										<div className="flex-1 px-6 py-3 font-medium">
-											<Skeleton
-												baseColor="var(--gray-4)"
-												highlightColor="var(--gray-5)"
-												className="h-[16px] w-[60px]"
-											/>
-										</div>
-										<div className="flex-1 px-6 py-3 font-medium">
-											<Skeleton
-												baseColor="var(--gray-4)"
-												highlightColor="var(--gray-5)"
-												className="h-[16px] w-[50px]"
-											/>
-										</div>
-										<div className="flex-1 px-6 py-3 font-medium">
-											<Skeleton
-												baseColor="var(--gray-4)"
-												highlightColor="var(--gray-5)"
-												className="h-[16px] w-[60px]"
-											/>
-										</div>
-									</div>
-								</div>
-
-								{/* Table Rows */}
-								<div>
-									{Array(8)
-										.fill(0)
-										.map((_, index) => (
-											<div
-												key={index.toString()}
-												className="border-t border-gray-3 hover:bg-gray-2"
-											>
-												<div className="flex items-center">
-													{/* Name Column */}
-													<div className="flex flex-1 gap-3 items-center px-6 py-4">
-														<Skeleton
-															baseColor="var(--gray-4)"
-															highlightColor="var(--gray-5)"
-															circle
-															width={28}
-															height={28}
-														/>
-														<Skeleton
-															baseColor="var(--gray-4)"
-															highlightColor="var(--gray-5)"
-															className="h-[16px] w-[120px]"
-														/>
-													</div>
-
-													{/* Members Column */}
-													<div className="flex-1 px-6 py-4">
-														<Skeleton
-															baseColor="var(--gray-4)"
-															highlightColor="var(--gray-5)"
-															className="h-[16px] w-[80px]"
-														/>
-													</div>
-
-													{/* Videos Column */}
-													<div className="flex-1 px-6 py-4">
-														<Skeleton
-															baseColor="var(--gray-4)"
-															highlightColor="var(--gray-5)"
-															className="h-[16px] w-[70px]"
-														/>
-													</div>
-
-													{/* Role Column */}
-													<div className="flex-1 px-6 py-4">
-														<Skeleton
-															baseColor="var(--gray-4)"
-															highlightColor="var(--gray-5)"
-															className="h-[16px] w-[60px]"
-														/>
-													</div>
-
-													{/* Actions Column */}
-													<div className="flex-1 px-6 py-4">
-														<div className="flex gap-2">
-															<Skeleton
-																baseColor="var(--gray-4)"
-																highlightColor="var(--gray-5)"
-																className="!h-[32px] !w-[32px] !rounded-md"
-															/>
-															<Skeleton
-																baseColor="var(--gray-4)"
-																highlightColor="var(--gray-5)"
-																className="!h-[32px] !w-[32px] !rounded-md"
-															/>
-														</div>
-													</div>
-												</div>
-											</div>
-										))}
-								</div>
-							</div>
-						</div>
-					</div>
+		<output aria-label="Loading spaces" className="flex flex-col w-full h-full">
+			<div className="flex flex-wrap gap-x-6 gap-y-4 justify-between items-center mb-4 w-full">
+				<div className={`h-4 w-56 ${block}`} />
+				<div className="flex gap-2 items-center w-full sm:w-auto">
+					<div
+						className={`flex-1 h-8 rounded-lg sm:flex-none sm:w-64 ${block}`}
+					/>
+					<div className={`h-8 w-28 rounded-lg ${block}`} />
 				</div>
-			)}
-		/>
+			</div>
+
+			<div className="overflow-hidden rounded-xl border shadow-app-xs border-app-line bg-app-surface">
+				<div className="flex items-center px-3 h-[37px] bg-app-bg sm:px-5">
+					<div className={`h-3 w-16 ${block}`} />
+				</div>
+				{Array.from({ length: 7 }, (_, index) => (
+					<div
+						key={index.toString()}
+						className="flex gap-3 items-center px-3 h-[52px] border-t border-app-line sm:px-5"
+					>
+						<div className={`size-7 rounded-full ${block}`} />
+						<div className={`h-3.5 w-40 ${block}`} />
+						<div className={`hidden ml-auto h-3 w-16 sm:block ${block}`} />
+						<div className={`ml-auto h-6 w-16 rounded-full sm:ml-6 ${block}`} />
+					</div>
+				))}
+			</div>
+		</output>
 	);
 }

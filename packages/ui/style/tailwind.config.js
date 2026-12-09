@@ -1,10 +1,20 @@
 module.exports = (__app, _options) => {
-	// Function to generate color scales for Radix colors
+	// Radix scales are CSS variables, which Tailwind cannot split into
+	// channels, so an opacity modifier (bg-gray-12/15) used to compile to
+	// nothing. A function colour lets the modifier mix the variable with
+	// transparent instead. Plain utilities still get the bare variable:
+	// Tailwind passes its own --tw-*-opacity variable for those.
+	function withOpacity(variable) {
+		return ({ opacityValue } = {}) =>
+			opacityValue === undefined || String(opacityValue).startsWith("var(--tw-")
+				? `var(${variable})`
+				: `color-mix(in oklab, var(${variable}) calc(${opacityValue} * 100%), transparent)`;
+	}
+
 	function getColorScale(name, alpha = false) {
 		const scale = {};
 		for (let i = 1; i <= 12; i++) {
-			scale[i] = `var(--${name}-${i})`;
-			// next line only needed if using alpha values
+			scale[i] = withOpacity(`--${name}-${i}`);
 			if (alpha) scale[`a${i}`] = `var(--${name}-a${i})`;
 		}
 
@@ -12,6 +22,9 @@ module.exports = (__app, _options) => {
 	}
 
 	const config = {
+		// Cap's theme is a class on <body> set from the user's setting, not the
+		// OS preference, so dark: variants follow that class.
+		darkMode: "selector",
 		content: [
 			`../../apps/*/pages/**/*.{js,ts,jsx,tsx,mdx}`,
 			`../../apps/*/components/**/*.{js,ts,jsx,tsx,mdx}`,
@@ -71,8 +84,70 @@ module.exports = (__app, _options) => {
 						},
 					},
 				},
+				fontSize: {
+					micro: ["11px", { lineHeight: "14px", letterSpacing: "0.02em" }],
+					caption: ["12px", { lineHeight: "16px", letterSpacing: "0.01em" }],
+					ui: ["13px", { lineHeight: "18px", letterSpacing: "0" }],
+					body: ["14px", { lineHeight: "20px", letterSpacing: "0" }],
+					"body-lg": [
+						"16px",
+						{ lineHeight: "24px", letterSpacing: "-0.005em" },
+					],
+					"title-sm": [
+						"16px",
+						{ lineHeight: "22px", letterSpacing: "-0.01em" },
+					],
+					title: ["20px", { lineHeight: "26px", letterSpacing: "-0.015em" }],
+					"title-lg": [
+						"24px",
+						{ lineHeight: "30px", letterSpacing: "-0.02em" },
+					],
+					display: ["32px", { lineHeight: "36px", letterSpacing: "-0.025em" }],
+				},
+				// xs names that newer Tailwind ships by default; call sites use them.
+				borderRadius: {
+					xs: "0.125rem",
+				},
+				boxShadow: {
+					xs: "var(--app-shadow-xs)",
+					"app-xs": "var(--app-shadow-xs)",
+					"app-sm": "var(--app-shadow-sm)",
+					"app-md": "var(--app-shadow-md)",
+					"app-pop": "var(--app-shadow-pop)",
+					"app-ring": "var(--app-shadow-ring)",
+					"app-inset": "inset 0 0 0 1px var(--app-line)",
+				},
+				transitionTimingFunction: {
+					app: "var(--app-ease)",
+					snap: "cubic-bezier(0.23, 1, 0.32, 1)",
+					glide: "cubic-bezier(0.77, 0, 0.175, 1)",
+					drawer: "cubic-bezier(0.32, 0.72, 0, 1)",
+				},
 				colors: {
-					gray: getColorScale("gray"),
+					app: {
+						bg: "var(--app-bg)",
+						surface: "var(--app-surface)",
+						raised: "var(--app-raised)",
+						sunken: "var(--app-sunken)",
+						hover: "var(--app-hover)",
+						press: "var(--app-press)",
+						line: "var(--app-line)",
+						"line-strong": "var(--app-line-strong)",
+						fg: "var(--app-fg)",
+						"fg-muted": "var(--app-fg-muted)",
+						"fg-subtle": "var(--app-fg-subtle)",
+						accent: "var(--app-accent)",
+						"accent-hover": "var(--app-accent-hover)",
+						"accent-soft": "var(--app-accent-soft)",
+						"accent-text": "var(--app-accent-text)",
+						record: "var(--app-record)",
+					},
+					fg: {
+						1: "var(--app-fg)",
+						2: "var(--app-fg-muted)",
+						3: "var(--app-fg-subtle)",
+					},
+					gray: getColorScale("gray", true),
 					"gray-a": getColorScale("gray-a", true),
 					blue: getColorScale("blue"),
 					border: "hsl(var(--border))",
@@ -249,6 +324,19 @@ module.exports = (__app, _options) => {
 			require("tailwindcss-animate"),
 			require("@tailwindcss/typography"),
 			require("tailwind-scrollbar"),
+			// Newer Tailwind names used across the shared primitives. Without
+			// these they compile to nothing and rows fall back to the browser's
+			// focus outline and lose their disabled styling.
+			({ addUtilities, addVariant }) => {
+				addUtilities({
+					".outline-hidden": {
+						outline: "2px solid transparent",
+						"outline-offset": "2px",
+					},
+				});
+				addVariant("data-disabled", "&[data-disabled]");
+				addVariant("data-placeholder", "&[data-placeholder]");
+			},
 		],
 	};
 	return config;

@@ -7,9 +7,9 @@ import {
 	DialogTitle,
 } from "@cap/ui";
 import { Organisation } from "@cap/web-domain";
-import { faGlobe } from "@fortawesome/free-solid-svg-icons/faGlobe";
-import { faRefresh } from "@fortawesome/free-solid-svg-icons/faRefresh";
 import { useMutation } from "@tanstack/react-query";
+import clsx from "clsx";
+import { RefreshCw } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -18,7 +18,8 @@ import { removeOrganizationDomain } from "@/actions/organization/remove-domain";
 import { updateDomain } from "@/actions/organization/update-domain";
 import type { ConfettiRef } from "@/app/(org)/dashboard/_components/Confetti";
 import { Confetti } from "@/app/(org)/dashboard/_components/Confetti";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import { useDashboardContext } from "../../../../Contexts";
 import DomainStep from "./DomainStep";
 import { Stepper } from "./Stepper";
@@ -46,7 +47,7 @@ const STEP_CONFIGS: StepConfig[] = [
 	},
 	{
 		id: "success",
-		name: "Success",
+		name: "Done",
 		description: "Domain setup complete",
 	},
 ];
@@ -374,17 +375,9 @@ const CustomDomainDialog = ({
 				/>
 			)}
 			<Dialog open={open} onOpenChange={(open) => !open && handleClose()}>
-				<DialogContent
-					ref={dialogRef}
-					className="p-0 w-[calc(100%-20px)] focus:outline-none focus:ring-0 max-w-[600px] rounded-xl border bg-gray-2 border-gray-4"
-				>
-					<DialogHeader
-						icon={<FontAwesomeIcon icon={faGlobe} />}
-						description="Let's get you setup with your custom domain for your caps."
-					>
-						<DialogTitle className="text-lg text-gray-12">
-							Custom Domain
-						</DialogTitle>
+				<DialogContent ref={dialogRef}>
+					<DialogHeader description="Use your own domain for share links.">
+						<DialogTitle>Custom domain</DialogTitle>
 					</DialogHeader>
 
 					<Stepper steps={steps} onStepClick={handleStepClick} />
@@ -427,28 +420,32 @@ const CustomDomainDialog = ({
 
 					{currentStep.id !== "success" && (
 						<DialogFooter>
+							<AppButton
+								type="button"
+								variant="secondary"
+								className="[@media(pointer:coarse)]:h-10"
+								onClick={handleClose}
+							>
+								{currentStep.id === "verify" ? "Close" : "Cancel"}
+							</AppButton>
 							{currentStep.id === "verify" && (
-								<Button
+								<AppButton
 									type="button"
-									variant="gray"
-									size="sm"
+									variant="primary"
 									onClick={() => checkVerification(false)}
 									disabled={checkDomainMutation.isPending}
-									className="min-w-[100px]"
+									className="[@media(pointer:coarse)]:h-10"
 								>
-									{checkDomainMutation.isPending ? (
-										<FontAwesomeIcon
-											className="mr-1 opacity-70 animate-spin size-3.5"
-											icon={faRefresh}
-										/>
-									) : (
-										<FontAwesomeIcon
-											className="mr-1 opacity-70 size-3.5"
-											icon={faRefresh}
-										/>
-									)}
-									Check Status
-								</Button>
+									<Icon
+										className={clsx(
+											checkDomainMutation.isPending &&
+												"motion-safe:animate-spin",
+										)}
+										icon={RefreshCw}
+										size={14}
+									/>
+									Check status
+								</AppButton>
 							)}
 
 							{currentStep.id === "domain" &&
@@ -457,23 +454,24 @@ const CustomDomainDialog = ({
 										onClick={handleDomainSubmit}
 										size="sm"
 										spinner={updateDomainMutation.isPending}
+										spinnerColor="currentColor"
+										spinnerBorderColor="rgba(128,128,128,0.25)"
 										disabled={updateDomainMutation.isPending || !domain.trim()}
-										variant="dark"
-										className="min-w-[100px]"
+										variant="primary"
 									>
 										Next
 									</Button>
 								) : (
-									<Button
-										variant="blue"
-										size="sm"
+									<AppButton
+										variant="primary"
+										className="[@media(pointer:coarse)]:h-10"
 										onClick={() => {
 											setShowUpgradeModal(true);
 											handleClose();
 										}}
 									>
 										Upgrade to Cap Pro
-									</Button>
+									</AppButton>
 								))}
 						</DialogFooter>
 					)}

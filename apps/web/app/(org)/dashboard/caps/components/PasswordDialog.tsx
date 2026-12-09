@@ -10,7 +10,6 @@ import {
 	Input,
 } from "@cap/ui";
 import type { Video } from "@cap/web-domain";
-import { faLock } from "@fortawesome/free-solid-svg-icons/faLock";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -18,7 +17,6 @@ import {
 	removeVideoPassword,
 	setVideoPassword,
 } from "@/actions/videos/password";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 
 interface PasswordDialogProps {
 	isOpen: boolean;
@@ -70,49 +68,68 @@ export const PasswordDialog: React.FC<PasswordDialogProps> = ({
 	});
 
 	const pending = removePassword.isPending || updatePassword.isPending;
+	const canSave = password.trim() !== "" && !pending;
 
 	return (
 		<Dialog open={isOpen} onOpenChange={onClose}>
-			<DialogContent className="p-0 w-full max-w-sm rounded-xl border bg-gray-2 border-gray-4">
-				<DialogHeader
-					icon={<FontAwesomeIcon icon={faLock} className="size-3.5" />}
-					description={
-						hasPassword
-							? "Update or remove the password for this video"
-							: "Restrict access to this video with a password"
-					}
-				>
-					<DialogTitle>Password Protection</DialogTitle>
+			<DialogContent className="p-0 max-w-md">
+				<DialogHeader description="Viewers need this password to watch.">
+					<DialogTitle>
+						{hasPassword ? "Change password" : "Add a password"}
+					</DialogTitle>
 				</DialogHeader>
-				<div className="p-5 space-y-4">
-					<Input
-						type="password"
-						placeholder={hasPassword ? "Enter new password" : "Password"}
-						value={password}
-						onChange={(e) => setPassword(e.target.value)}
-					/>
-				</div>
-				<DialogFooter className="p-5 border-t border-gray-4">
-					{hasPassword && (
+				<form
+					onSubmit={(event) => {
+						event.preventDefault();
+						if (canSave) updatePassword.mutate();
+					}}
+				>
+					<div className="p-5">
+						<Input
+							type="password"
+							name="password"
+							aria-label="Password"
+							autoComplete="new-password"
+							autoFocus
+							placeholder={hasPassword ? "New password" : "Password"}
+							value={password}
+							onChange={(e) => setPassword(e.target.value)}
+						/>
+					</div>
+					<DialogFooter>
+						{hasPassword && (
+							<Button
+								type="button"
+								size="md"
+								variant="gray"
+								className="sm:mr-auto"
+								onClick={() => removePassword.mutate()}
+								spinner={removePassword.isPending}
+								disabled={pending}
+							>
+								<span className="text-app-danger-text">Remove password</span>
+							</Button>
+						)}
 						<Button
-							size="sm"
-							variant="destructive"
-							onClick={() => removePassword.mutate()}
+							type="button"
+							size="md"
+							variant="gray"
+							onClick={onClose}
 							disabled={pending}
 						>
-							Remove
+							Cancel
 						</Button>
-					)}
-					<Button
-						size="sm"
-						variant="dark"
-						onClick={() => updatePassword.mutate()}
-						spinner={pending}
-						disabled={pending}
-					>
-						Save
-					</Button>
-				</DialogFooter>
+						<Button
+							type="submit"
+							size="md"
+							variant="dark"
+							spinner={updatePassword.isPending}
+							disabled={!canSave}
+						>
+							Save
+						</Button>
+					</DialogFooter>
+				</form>
 			</DialogContent>
 		</Dialog>
 	);

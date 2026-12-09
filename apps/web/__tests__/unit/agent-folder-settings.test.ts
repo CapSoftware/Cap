@@ -256,6 +256,8 @@ describe("agent folder logo storage keys", () => {
 			CAP_AWS_ACCESS_KEY: "synthetic",
 			CAP_AWS_SECRET_KEY: "synthetic",
 			CAP_AWS_ENDPOINT: `http://127.0.0.1:${port}`,
+			S3_INTERNAL_ENDPOINT: `http://127.0.0.1:${port}`,
+			S3_PUBLIC_ENDPOINT: `http://127.0.0.1:${port}`,
 			S3_PATH_STYLE: "true",
 			NODE_ENV: "test",
 		});

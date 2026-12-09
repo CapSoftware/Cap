@@ -1,6 +1,5 @@
 "use client";
 
-import { Button } from "@cap/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -18,6 +17,7 @@ import {
 	reconcileLoomMigrationInventory,
 	updateLoomMigrationStatus,
 } from "@/actions/loom-concierge";
+import { AppButton } from "@/components/app-ui/button";
 import type { OperatorLoomMigrationView } from "@/lib/loom-concierge";
 import { parseConciergeLoomCsv } from "@/lib/loom-csv";
 import {
@@ -235,22 +235,22 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 	const filePending = fileMutation.isPending || resumeFileMutation.isPending;
 
 	return (
-		<div className="rounded-xl border border-gray-4 bg-gray-1 p-5">
+		<div className="rounded-xl border border-app-line bg-app-surface p-5">
 			<div className="flex flex-wrap items-start justify-between gap-3">
 				<div>
-					<h2 className="text-lg font-medium text-gray-12">
+					<h2 className="text-title-sm font-medium text-fg-1">
 						{request.organizationName}
 					</h2>
-					<p className="mt-1 text-xs text-gray-10">
+					<p className="mt-1 text-caption text-fg-2">
 						{request.requestedByEmail} · {request.organizationId} · Requested{" "}
 						{new Date(request.createdAt).toLocaleDateString()}
 					</p>
 				</div>
-				<span className="rounded-full bg-gray-3 px-3 py-1 text-xs text-gray-11">
+				<span className="shrink-0 rounded-full bg-app-sunken px-2 py-0.5 text-micro font-medium text-fg-2">
 					{LOOM_MIGRATION_STATUS_LABELS[request.status]}
 				</span>
 			</div>
-			<div className="mt-4 grid gap-2 text-sm text-gray-11 sm:grid-cols-2">
+			<div className="mt-4 grid gap-2 text-ui text-fg-2 sm:grid-cols-2">
 				<p>Loom workspace: {request.workspaceName || "Not provided"}</p>
 				<p>
 					Loom invite:{" "}
@@ -261,32 +261,34 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 				<p>Imports starting: {request.activeImportCount}</p>
 			</div>
 			{request.customerNote && (
-				<div className="mt-4 rounded-lg bg-gray-3 p-3 text-sm text-gray-11">
+				<div className="mt-4 rounded-lg bg-app-sunken p-3 text-ui text-fg-2">
 					Customer note: {request.customerNote}
 				</div>
 			)}
 			{request.customerReply && (
-				<div className="mt-3 rounded-lg bg-blue-3 p-3 text-sm text-gray-11">
+				<div className="mt-3 rounded-lg bg-app-accent-soft p-3 text-ui text-fg-2">
 					Latest customer answer: {request.customerReply}
 				</div>
 			)}
 
-			<div className="mt-5 border-t border-gray-4 pt-5">
-				<h3 className="font-medium text-gray-12">Import a mapped Loom CSV</h3>
-				<p className="mt-1 text-xs text-gray-10">
+			<div className="mt-5 border-t border-app-line pt-5">
+				<h3 className="text-ui font-medium text-fg-1">
+					Import a mapped Loom CSV
+				</h3>
+				<p className="mt-1 text-caption text-fg-2">
 					Use loom_video_url,user_email,space_name. The destination is this Cap
 					organization; imports run in batches of 10. Started jobs still need
 					terminal processing checks.
 				</p>
 				<label
-					className="mt-3 block text-sm text-gray-11"
+					className="mt-3 block text-ui text-fg-2"
 					htmlFor={`loom-csv-${request.id}`}
 				>
 					Loom CSV
 				</label>
 				<input
 					accept=".csv,text/csv"
-					className="mt-2 block w-full text-sm text-gray-11"
+					className="mt-2 block w-full text-ui text-fg-2"
 					disabled={importMutation.isPending || filePending}
 					id={`loom-csv-${request.id}`}
 					onChange={async (event) => {
@@ -309,26 +311,25 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 					type="file"
 				/>
 				{csvRows.length > 0 && (
-					<p className="mt-2 text-xs text-gray-10">
+					<p className="mt-2 text-caption text-fg-2">
 						{csvRows.length} rows ready. Review the source inventory and owner
 						mapping before import.
 					</p>
 				)}
-				<Button
+				<AppButton
 					className="mt-3"
 					disabled={
 						importMutation.isPending || filePending || csvRows.length === 0
 					}
 					onClick={() => importMutation.mutate()}
-					size="sm"
 					variant="dark"
 				>
 					{importMutation.isPending
 						? `Importing ${processedRows}/${csvRows.length}`
 						: "Start import"}
-				</Button>
+				</AppButton>
 				{processedRows > 0 && (
-					<p className="mt-2 text-xs text-gray-10">
+					<p className="mt-2 text-caption text-fg-2">
 						{startedRows} jobs started;{" "}
 						{failedRows.filter((row) => !row.success).length} rows failed to
 						start; {failedRows.filter((row) => row.success).length} started rows
@@ -336,7 +337,7 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 					</p>
 				)}
 				{failedRows.length > 0 && (
-					<ul className="mt-3 max-h-48 list-inside list-disc overflow-y-auto text-xs text-red-400">
+					<ul className="mt-3 max-h-48 list-inside list-disc overflow-y-auto text-caption text-app-danger-text">
 						{failedRows.map((row) => (
 							<li key={row.rowNumber}>
 								Row {row.rowNumber}
@@ -349,16 +350,16 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 			</div>
 
 			<form
-				className="mt-5 grid gap-3 border-t border-gray-4 pt-5"
+				className="mt-5 grid gap-3 border-t border-app-line pt-5"
 				onSubmit={(event) => {
 					event.preventDefault();
 					fileMutation.mutate();
 				}}
 			>
-				<h3 className="font-medium text-gray-12">
+				<h3 className="text-ui font-medium text-fg-1">
 					Upload a restricted Loom video
 				</h3>
-				<p className="text-xs text-gray-10">
+				<p className="text-caption text-fg-2">
 					Use this when the CSV import cannot download a video. Download an MP4
 					from Loom with an account that has permission, then map it to its Loom
 					link and Cap owner. Restricted Library videos may need explicit
@@ -366,12 +367,12 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 				</p>
 				<div className="grid gap-3 sm:grid-cols-2">
 					<label
-						className="text-sm text-gray-11"
+						className="text-ui text-fg-2"
 						htmlFor={`loom-file-url-${request.id}`}
 					>
 						Loom video URL
 						<input
-							className="mt-1 w-full rounded-lg border border-gray-6 bg-gray-1 px-3 py-2 text-gray-12"
+							className="mt-1 w-full rounded-lg border border-app-line-strong bg-app-surface px-3 py-2 text-ui text-fg-1 focus-ring"
 							id={`loom-file-url-${request.id}`}
 							onChange={(event) => {
 								setFileLoomUrl(event.target.value);
@@ -383,12 +384,12 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 						/>
 					</label>
 					<label
-						className="text-sm text-gray-11"
+						className="text-ui text-fg-2"
 						htmlFor={`loom-file-owner-${request.id}`}
 					>
 						Cap owner email
 						<input
-							className="mt-1 w-full rounded-lg border border-gray-6 bg-gray-1 px-3 py-2 text-gray-12"
+							className="mt-1 w-full rounded-lg border border-app-line-strong bg-app-surface px-3 py-2 text-ui text-fg-1 focus-ring"
 							id={`loom-file-owner-${request.id}`}
 							onChange={(event) => {
 								setFileOwnerEmail(event.target.value);
@@ -399,24 +400,24 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 						/>
 					</label>
 					<label
-						className="text-sm text-gray-11"
+						className="text-ui text-fg-2"
 						htmlFor={`loom-file-space-${request.id}`}
 					>
 						Cap space (optional)
 						<input
-							className="mt-1 w-full rounded-lg border border-gray-6 bg-gray-1 px-3 py-2 text-gray-12"
+							className="mt-1 w-full rounded-lg border border-app-line-strong bg-app-surface px-3 py-2 text-ui text-fg-1 focus-ring"
 							id={`loom-file-space-${request.id}`}
 							onChange={(event) => setFileSpaceName(event.target.value)}
 							value={fileSpaceName}
 						/>
 					</label>
 					<label
-						className="text-sm text-gray-11"
+						className="text-ui text-fg-2"
 						htmlFor={`loom-file-title-${request.id}`}
 					>
 						Video title (defaults to file name)
 						<input
-							className="mt-1 w-full rounded-lg border border-gray-6 bg-gray-1 px-3 py-2 text-gray-12"
+							className="mt-1 w-full rounded-lg border border-app-line-strong bg-app-surface px-3 py-2 text-ui text-fg-1 focus-ring"
 							id={`loom-file-title-${request.id}`}
 							onChange={(event) => setFileTitle(event.target.value)}
 							value={fileTitle}
@@ -424,29 +425,28 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 					</label>
 				</div>
 				<label
-					className="text-sm text-gray-11"
+					className="text-ui text-fg-2"
 					htmlFor={`loom-file-mp4-${request.id}`}
 				>
 					Downloaded Loom MP4
 					<input
 						accept=".mp4,video/mp4"
-						className="mt-1 block w-full text-gray-11"
+						className="mt-1 block w-full text-ui text-fg-2"
 						id={`loom-file-mp4-${request.id}`}
 						onChange={(event) => setFile(event.target.files?.[0] ?? null)}
 						type="file"
 					/>
 				</label>
-				<Button
+				<AppButton
 					disabled={filePending || importMutation.isPending || !file}
-					size="sm"
 					type="submit"
 					variant="dark"
 				>
 					{fileMutation.isPending
 						? `Uploading ${uploadPercent}%`
 						: "Upload and process"}
-				</Button>
-				<label className="flex items-start gap-2 text-xs text-gray-10">
+				</AppButton>
+				<label className="flex items-start gap-2 text-caption text-fg-2">
 					<input
 						checked={previousProcessingStopped}
 						disabled={filePending}
@@ -458,7 +458,7 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 					I verified the complete MP4 is uploaded and the previous processing
 					has stopped.
 				</label>
-				<Button
+				<AppButton
 					disabled={
 						filePending ||
 						importMutation.isPending ||
@@ -467,38 +467,39 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 						!fileOwnerEmail.trim()
 					}
 					onClick={() => resumeFileMutation.mutate()}
-					size="sm"
 					type="button"
-					variant="gray"
+					variant="secondary"
 				>
 					{resumeFileMutation.isPending
 						? "Starting processing..."
 						: "Process uploaded file"}
-				</Button>
-				<p className="text-xs text-gray-10">
+				</AppButton>
+				<p className="text-caption text-fg-2">
 					Process an existing recording after its MP4 has finished uploading to
 					Cap storage. Review its Loom URL and owner first.
 				</p>
 			</form>
 
 			<form
-				className="mt-5 grid gap-4 border-t border-gray-4 pt-5"
+				className="mt-5 grid gap-4 border-t border-app-line pt-5"
 				onSubmit={(event) => {
 					event.preventDefault();
 					statusMutation.mutate();
 				}}
 			>
-				<h3 className="font-medium text-gray-12">Update customer status</h3>
+				<h3 className="text-ui font-medium text-fg-1">
+					Update customer status
+				</h3>
 				<div className="grid gap-4 sm:grid-cols-3">
 					<div>
 						<label
-							className="block text-sm text-gray-11"
+							className="block text-ui text-fg-2"
 							htmlFor={`loom-status-${request.id}`}
 						>
 							Status
 						</label>
 						<select
-							className="mt-2 w-full rounded-lg border border-gray-6 bg-gray-1 px-3 py-2 text-sm text-gray-12"
+							className="mt-2 w-full rounded-lg border border-app-line-strong bg-app-surface px-3 py-2 text-ui text-fg-1 focus-ring"
 							id={`loom-status-${request.id}`}
 							onChange={(event) => {
 								const status = event.target.value as LoomMigrationStatus;
@@ -517,13 +518,13 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 					</div>
 					<div>
 						<label
-							className="block text-sm text-gray-11"
+							className="block text-ui text-fg-2"
 							htmlFor={`loom-expected-${request.id}`}
 						>
 							Expected videos
 						</label>
 						<input
-							className="mt-2 w-full rounded-lg border border-gray-6 bg-gray-1 px-3 py-2 text-sm text-gray-12"
+							className="mt-2 w-full rounded-lg border border-app-line-strong bg-app-surface px-3 py-2 text-ui text-fg-1 focus-ring"
 							id={`loom-expected-${request.id}`}
 							min={0}
 							onChange={(event) => setExpectedVideoCount(event.target.value)}
@@ -533,13 +534,13 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 					</div>
 					<div>
 						<label
-							className="block text-sm text-gray-11"
+							className="block text-ui text-fg-2"
 							htmlFor={`loom-imported-${request.id}`}
 						>
 							Verified imported videos
 						</label>
 						<input
-							className="mt-2 w-full rounded-lg border border-gray-6 bg-gray-1 px-3 py-2 text-sm text-gray-12"
+							className="mt-2 w-full rounded-lg border border-app-line-strong bg-app-surface px-3 py-2 text-ui text-fg-1 focus-ring"
 							id={`loom-imported-${request.id}`}
 							min={0}
 							onChange={(event) => setImportedVideoCount(event.target.value)}
@@ -550,14 +551,14 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 				</div>
 				<div>
 					<label
-						className="block text-sm text-gray-11"
+						className="block text-ui text-fg-2"
 						htmlFor={`loom-message-${request.id}`}
 					>
 						Message to customer{" "}
 						{nextStatus === "needs_information" ? "(required)" : "(optional)"}
 					</label>
 					<textarea
-						className="mt-2 min-h-24 w-full rounded-lg border border-gray-6 bg-gray-1 p-3 text-sm text-gray-12"
+						className="mt-2 min-h-24 w-full rounded-lg border border-app-line-strong bg-app-surface p-3 text-ui text-fg-1 focus-ring"
 						id={`loom-message-${request.id}`}
 						maxLength={2000}
 						onChange={(event) => setMessage(event.target.value)}
@@ -565,7 +566,7 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 					/>
 				</div>
 				{nextStatus === "completed" && (
-					<label className="flex items-start gap-2 text-sm text-gray-11">
+					<label className="flex items-start gap-2 text-ui text-fg-2">
 						<input
 							checked={verified}
 							className="mt-1"
@@ -576,7 +577,7 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 						counts, and a playback and ownership sample.
 					</label>
 				)}
-				<Button
+				<AppButton
 					disabled={
 						statusMutation.isPending ||
 						reconcileMutation.isPending ||
@@ -584,20 +585,19 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 						filePending ||
 						(nextStatus === "completed" && request.activeImportCount > 0)
 					}
-					size="sm"
 					type="submit"
 					variant="dark"
 				>
 					Save status
-				</Button>
+				</AppButton>
 			</form>
-			<div className="mt-4 space-y-3 border-t border-gray-6 pt-4">
-				<p className="text-sm text-gray-11">
+			<div className="mt-4 space-y-3 border-t border-app-line pt-4">
+				<p className="text-ui text-fg-2">
 					Remove inventory entries for recordings that no longer exist. Existing
 					recordings and source mappings are kept. This does not complete the
 					migration.
 				</p>
-				<label className="flex items-start gap-2 text-sm text-gray-11">
+				<label className="flex items-start gap-2 text-ui text-fg-2">
 					<input
 						checked={deletedRecordingsVerified}
 						className="mt-1"
@@ -609,10 +609,9 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 					I reconciled deleted recordings against the agreed source list and
 					re-imported any missing sources.
 				</label>
-				<Button
+				<AppButton
 					type="button"
-					size="sm"
-					variant="gray"
+					variant="secondary"
 					disabled={
 						!deletedRecordingsVerified ||
 						reconcileMutation.isPending ||
@@ -624,7 +623,7 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 					onClick={() => reconcileMutation.mutate()}
 				>
 					Reconcile deleted recordings
-				</Button>
+				</AppButton>
 			</div>
 		</div>
 	);
@@ -639,18 +638,18 @@ export function LoomMigrationQueue() {
 	return (
 		<div className="flex w-full max-w-5xl flex-col gap-5">
 			<div>
-				<p className="text-sm text-gray-10">
+				<p className="text-ui text-fg-2">
 					Process Cap Pro concierge requests, reconcile every import, and update
 					customers here.
 				</p>
 			</div>
 			{queueQuery.isPending && (
-				<p className="flex items-center gap-2 text-sm text-gray-10">
+				<p className="flex items-center gap-2 text-ui text-fg-2">
 					<LoaderCircle className="size-4 animate-spin" /> Loading requests…
 				</p>
 			)}
 			{queueQuery.isError && (
-				<div className="rounded-lg border border-red-400/30 bg-red-400/10 p-4 text-sm text-red-400">
+				<div className="rounded-lg border border-app-danger-line bg-app-danger-soft p-4 text-ui text-app-danger-text">
 					Could not load the queue. {queueQuery.error.message}
 					<button
 						className="ml-2 underline"
@@ -662,7 +661,7 @@ export function LoomMigrationQueue() {
 				</div>
 			)}
 			{queueQuery.data?.length === 0 && (
-				<p className="rounded-xl border border-gray-4 bg-gray-1 p-5 text-sm text-gray-10">
+				<p className="rounded-xl border border-app-line bg-app-surface p-5 text-ui text-fg-2">
 					No active Loom migration requests.
 				</p>
 			)}

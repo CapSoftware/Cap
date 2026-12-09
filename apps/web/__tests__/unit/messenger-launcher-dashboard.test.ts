@@ -52,16 +52,16 @@ const open = async (launcher: Element) => {
 	return container.querySelector(".cap-messenger-panel");
 };
 
-describe("messenger launcher above the dashboard's mobile tab bar", () => {
+describe("messenger launcher with the dashboard's mobile tab bar", () => {
 	it.each([
 		"/dashboard",
 		"/dashboard/caps",
 		"/dashboard/settings/organization",
 	])(
-		"lifts the launcher and the panel below the lg breakpoint on %s",
+		"hides the launcher and lifts the panel below the lg breakpoint on %s",
 		async (pathname) => {
 			const launcher = render(pathname);
-			expect(launcher.className).toContain("max-lg:bottom-[84px]");
+			expect(launcher.className).toContain("max-lg:hidden");
 			expect(launcher.className).toContain("bottom-5");
 
 			const panel = await open(launcher);
@@ -91,13 +91,13 @@ describe("messenger launcher above the dashboard's mobile tab bar", () => {
 				?.textContent ?? ""
 		).replace(/\s+/g, " ");
 
-	it("lifts the panel by the tab bar's 64 px below the lg breakpoint", () => {
+	it("lifts the panel above the tab bar's 64 px below the lg breakpoint", () => {
 		const css = widgetCss();
 		const block = css.match(
 			/@media \(max-width: 1023\.98px\) \{ \.cap-messenger-panel-dashboard \{ ([^}]*) \} \}/,
 		);
-		expect(block?.[1]).toContain("bottom: 152px;");
-		expect(block?.[1]).toContain("height: min(760px, calc(100dvh - 172px));");
+		expect(block?.[1]).toContain("bottom: 84px;");
+		expect(block?.[1]).toContain("height: min(760px, calc(100dvh - 104px));");
 		expect(css).toContain("bottom: 88px;");
 		expect(css).toContain("height: min(760px, calc(100dvh - 108px));");
 	});

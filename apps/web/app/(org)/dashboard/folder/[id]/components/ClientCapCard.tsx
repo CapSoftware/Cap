@@ -46,7 +46,7 @@ export function ClientCapCard(props: ClientCapCardProps) {
 		// Create the container element
 		const container = document.createElement("div");
 		container.className =
-			"flex gap-2 items-center px-3 py-2 rounded-lg border shadow-md bg-gray-1 border-gray-4";
+			"flex gap-2 items-center px-3 py-2 rounded-lg border shadow-app-md bg-app-surface border-app-line";
 		container.style.position = "absolute";
 		container.style.top = "-9999px";
 		container.style.left = "-9999px";
@@ -54,7 +54,7 @@ export function ClientCapCard(props: ClientCapCardProps) {
 		// Add the text
 		const textElement = document.createElement("span");
 		textElement.textContent = text;
-		textElement.className = "text-sm font-medium text-gray-12";
+		textElement.className = "text-ui font-medium text-fg-1";
 		container.appendChild(textElement);
 
 		return container;

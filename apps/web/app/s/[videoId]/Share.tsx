@@ -5,9 +5,9 @@ import type { ViewerSettingKey } from "@cap/web-backend";
 import type { ImageUpload, Video } from "@cap/web-domain";
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
+import { Film } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import dynamic from "next/dynamic";
-import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
 	Suspense,
@@ -16,12 +16,15 @@ import {
 	useCallback,
 	useEffect,
 	useId,
+	useLayoutEffect,
 	useMemo,
 	useOptimistic,
 	useRef,
 	useState,
 } from "react";
 import type { OrganizationSettings } from "@/app/(org)/dashboard/dashboard-data";
+import { AppSurface } from "@/components/app-ui/app-surface";
+import { AppButton } from "@/components/app-ui/button";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import type { ShareDashboardDestination } from "@/lib/share-dashboard-destination";
 import type { SpaceUpNext } from "@/lib/space-up-next";
@@ -30,14 +33,19 @@ import {
 	videoStatusQueryOptions,
 } from "@/lib/video-status-query";
 import { CaptionProvider } from "./_components/CaptionContext";
-import { DashboardBackLink } from "./_components/DashboardBackLink";
 import { seekLength } from "./_components/early-length";
 import { PlaybackProvider } from "./_components/playback/PlaybackContext";
 import { RelativeTime } from "./_components/RelativeTime";
+import {
+	ReactionLayer,
+	type ReplayReaction,
+} from "./_components/reactions/ReactionLayer";
+import { ScreenshotStage } from "./_components/ScreenshotStage";
 import { ShareVideo } from "./_components/ShareVideo";
 import { type ShareView, ShareViewToggle } from "./_components/ShareViewToggle";
 import { Sidebar } from "./_components/Sidebar";
 import { Toolbar } from "./_components/Toolbar";
+import { CommentDraftProvider } from "./_components/tabs/Activity/comment-drafts";
 import { formatTimeAgo } from "./_components/tabs/Activity/utils";
 import { TimelineSkeleton } from "./_components/timeline/TimelineSkeleton";
 import type { FilmstripSource } from "./_components/timeline/useFilmstripFrames";
@@ -57,6 +65,8 @@ const SummaryChapters = dynamic(() => import("./_components/SummaryChapters"));
  * copy of the post rather than back at cap.so.
  */
 const TIMELINE_GUIDE_URL = "/blog/timeline-view";
+
+const EMPTY_REPLAYS: ReplayReaction[] = [];
 
 type CommentWithAuthor = typeof commentsSchema.$inferSelect & {
 	authorName: string | null;
@@ -87,10 +97,12 @@ const ensureAnalyticsSessionId = () => {
 			const parsed = JSON.parse(raw) as { value: string; expiry: number };
 			if (parsed?.value && parsed.expiry > now) return parsed.value;
 		}
+		if (typeof crypto === "undefined") return "anonymous";
 		const newId =
-			typeof crypto !== "undefined" && "randomUUID" in crypto
-				? crypto.randomUUID()
-				: Math.random().toString(36).slice(2);
+			crypto.randomUUID?.() ??
+			Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+				byte.toString(16).padStart(2, "0"),
+			).join("");
 		window.localStorage.setItem(
 			SESSION_STORAGE_KEY,
 			JSON.stringify({ value: newId, expiry: now + SESSION_TTL_MS }),
@@ -192,7 +204,6 @@ interface ShareProps {
 	serverPlaybackUrl?: string | null;
 	posterUrl?: string | null;
 	comments: MaybePromise<CommentWithAuthor[]>;
-	views: MaybePromise<number>;
 	screenshotImageUrl?: string | null;
 	customDomain: string | null;
 	domainVerified: boolean;
@@ -222,6 +233,7 @@ interface ShareProps {
 	 * view is active.
 	 */
 	header?: React.ReactNode;
+	titleBlock?: React.ReactNode;
 	dashboardDestination?: ShareDashboardDestination | null;
 }
 
@@ -322,13 +334,18 @@ const useVideoStatus = (
 	});
 };
 
-export const Share = ({
+export const Share = (props: ShareProps) => (
+	<CommentDraftProvider key={props.data.id}>
+		<ShareContent {...props} />
+	</CommentDraftProvider>
+);
+
+const ShareContent = ({
 	data,
 	initialPlaybackUrl,
 	serverPlaybackUrl = null,
 	posterUrl = null,
 	comments,
-	views,
 	screenshotImageUrl,
 	initialAiData,
 	videoSettings,
@@ -344,10 +361,17 @@ export const Share = ({
 	canRecordMedia = false,
 	viewerSignedIn = false,
 	header,
-	dashboardDestination = null,
+	titleBlock,
 	upNext = null,
 }: ShareProps) => {
 	const isScreenshot = data.isScreenshot === true;
+
+	// The share page is always light. Arriving from a dark dashboard by client
+	// navigation, the dashboard drops its theme class only after this page has
+	// painted, so clear it first to avoid a frame of dark chrome.
+	useLayoutEffect(() => {
+		document.body.classList.remove("dark");
+	}, []);
 	// Memoized: a fresh Date each render would defeat the memoized `data`
 	// objects below and re-render Sidebar's whole tree on every poll tick.
 	const customCreatedAt = data.metadata?.customCreatedAt;
@@ -422,12 +446,6 @@ export const Share = ({
 	const areCaptionsDisabled = isScreenshot || isDisabled("disableCaptions");
 	const areCommentStampsDisabled = isDisabled("disableComments");
 	const areReactionStampsDisabled = isDisabled("disableReactions");
-	const allSettingsDisabled = isScreenshot
-		? isDisabled("disableComments")
-		: isDisabled("disableComments") &&
-			isDisabled("disableSummary") &&
-			isDisabled("disableTranscript");
-
 	const shouldShowLoading = () => {
 		const hasVisibleAiSection = !isSummaryDisabled || !areChaptersDisabled;
 		const hasAiData = Boolean(aiData.summary || aiData.chapters?.length);
@@ -586,9 +604,11 @@ export const Share = ({
 		startTransition(() => {
 			setCommentsData((prev) => [...prev, realComment]);
 		});
-		setTimeout(() => {
-			activityRef.current?.scrollToBottom();
-		}, 100);
+		if (!realComment.parentCommentId) {
+			setTimeout(() => {
+				activityRef.current?.scrollToBottom();
+			}, 100);
+		}
 	}, []);
 
 	// If the settle ever commits the saved comment while its optimistic twin is
@@ -605,6 +625,33 @@ export const Share = ({
 		);
 	}, [optimisticComments]);
 
+	const reactionCounts = useMemo(() => {
+		const counts = new Map<string, { count: number; mine: boolean }>();
+		for (const comment of visibleComments) {
+			if (comment.type !== "emoji") continue;
+			const entry = counts.get(comment.content) ?? { count: 0, mine: false };
+			entry.count += 1;
+			if (viewerId && comment.authorId === viewerId) entry.mine = true;
+			counts.set(comment.content, entry);
+		}
+		return counts;
+	}, [visibleComments, viewerId]);
+
+	const replayReactions = useMemo(() => {
+		const list: ReplayReaction[] = [];
+		for (const comment of visibleComments) {
+			if (comment.type !== "emoji" || comment.timestamp === null) continue;
+			list.push({
+				id: comment.id,
+				emoji: comment.content,
+				timestamp: Number(comment.timestamp),
+				name: comment.authorName ?? "Someone",
+				createdAt: new Date(comment.createdAt),
+			});
+		}
+		return list;
+	}, [visibleComments]);
+
 	// Stable identities for the spreads handed to ShareVideo and Sidebar —
 	// without these, every Share render (each 2s status poll while a video is
 	// processing) re-rendered both subtrees with brand-new `data` objects.
@@ -619,15 +666,30 @@ export const Share = ({
 
 	const reduceMotion = useReducedMotion() ?? false;
 	const [selectedView, setSelectedView] = useState<ShareView>(initialView);
+	const [playbackUnavailable, setPlaybackUnavailable] = useState(false);
 	// Screenshots have no timeline to show, and a comments-disabled video has
 	// nothing to branch — both stay on the classic layout even if someone
 	// hand-writes `?view=timeline`. Over-quota videos stay classic too: the
-	// timeline deck's filmstrip would leak frames below the upgrade gate.
+	// timeline deck's filmstrip would leak frames below the upgrade gate. So do
+	// uploads and videos that can't play yet: there is nothing to scrub.
 	const timelineAvailable =
 		!isScreenshot &&
 		!areCommentStampsDisabled &&
 		data.ownerIsOverShareLimit !== true &&
-		data.ownerIsOverDurationLimit !== true;
+		data.ownerIsOverDurationLimit !== true &&
+		data.hasActiveUpload !== true &&
+		!playbackUnavailable;
+	// The toolbar has no moment to react or comment at while the stage shows a
+	// recording, processing or failed state instead of a player.
+	const mediaUnavailable =
+		!isScreenshot &&
+		(playbackUnavailable ||
+			(data.hasActiveUpload === true && !earlySegmentPlayback));
+
+	useEffect(() => {
+		if (playbackUnavailable && selectedView === "timeline")
+			setSelectedView("classic");
+	}, [playbackUnavailable, selectedView]);
 
 	// Where the timeline's filmstrip frames come from. Mirrors the source split
 	// in `ShareVideo`: instant recordings have a result.mp4 a bare <video> can
@@ -715,12 +777,39 @@ export const Share = ({
 
 		const handleKeyDown = (event: KeyboardEvent) => {
 			if (event.key !== "t" && event.key !== "T") return;
-			if (event.metaKey || event.ctrlKey || event.altKey) return;
-			const target = event.target as HTMLElement | null;
+			if (event.repeat || event.defaultPrevented) return;
+			if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)
+				return;
+			const target = event.target;
 			if (
 				target instanceof HTMLInputElement ||
 				target instanceof HTMLTextAreaElement ||
-				target?.isContentEditable
+				target instanceof HTMLSelectElement ||
+				(target instanceof HTMLElement &&
+					(target.isContentEditable ||
+						target.closest(
+							'[role="combobox"],[role="listbox"],[role="menu"],[contenteditable]',
+						)))
+			) {
+				return;
+			}
+			// Open dialogs and menus keep their own keys, and the shortcut only
+			// fires while watching: nothing focused, or focus on the player,
+			// stage or toolbar.
+			if (
+				document.querySelector(
+					'[role="dialog"][data-state="open"],[role="alertdialog"],[role="menu"]',
+				)
+			) {
+				return;
+			}
+			const active = document.activeElement;
+			if (
+				active &&
+				active !== document.body &&
+				!active.closest(
+					'[data-slot="media-player"],[data-share-stage],[data-share-toolbar]',
+				)
 			) {
 				return;
 			}
@@ -739,13 +828,67 @@ export const Share = ({
 		setViewAndUrl,
 	]);
 
-	const showRail = view === "classic" && !allSettingsDisabled;
-	const sidebarId = useId();
+	const isOwner = viewerId === data.owner.id;
+	const hasSummaryContent =
+		Boolean(aiData.summary?.trim()) ||
+		(!areChaptersDisabled && Boolean(aiData.chapters?.length));
+	const summaryInProgress =
+		aiData.aiGenerationStatus === "QUEUED" ||
+		aiData.aiGenerationStatus === "PROCESSING";
+	const showSummaryTab =
+		!isSummaryDisabled &&
+		(isOwner || (data.owner.isPro && (hasSummaryContent || summaryInProgress)));
+	const visibleTabs = [
+		...(view === "classic" && !areCommentStampsDisabled
+			? [{ id: "activity", label: "Comments" } as const]
+			: []),
+		...(showSummaryTab ? [{ id: "summary", label: "Summary" } as const] : []),
+		...(!isScreenshot && !isDisabled("disableTranscript")
+			? [{ id: "transcript", label: "Transcript" } as const]
+			: []),
+	];
+	const showRail = visibleTabs.length > 0;
 	const [railCollapsed, setRailCollapsed] = useState(false);
+	const [requestedCommentId, setRequestedCommentId] = useState<string | null>(
+		null,
+	);
+	const clearRequestedComment = useCallback(
+		() => setRequestedCommentId(null),
+		[],
+	);
+	useEffect(() => {
+		if (!requestedCommentId || stageFullscreen || timelineRecording) return;
+		if (view === "timeline") setViewAndUrl("classic");
+		setRailCollapsed(false);
+	}, [
+		requestedCommentId,
+		stageFullscreen,
+		timelineRecording,
+		view,
+		setViewAndUrl,
+	]);
+
+	const sidebarId = useId();
+	const showDetailsBelowPlayer =
+		(showSummaryTab && railCollapsed) ||
+		(isSummaryDisabled && !areChaptersDisabled);
 
 	const toggleRail = useCallback(() => {
 		setRailCollapsed((collapsed) => !collapsed);
 	}, []);
+
+	const showSidebarButton = showRail && railCollapsed && (
+		<AppButton
+			variant="secondary"
+			onClick={toggleRail}
+			aria-controls={sidebarId}
+			aria-expanded={false}
+			className="hidden lg:inline-flex"
+		>
+			<ChevronGlyph direction="left" />
+			Show sidebar
+		</AppButton>
+	);
 
 	return (
 		<CaptionProvider
@@ -757,21 +900,15 @@ export const Share = ({
 				stageRef={stageRef}
 				fallbackDuration={data.duration}
 			>
+				<AppSurface />
 				{/*
 				 * The page bar. It spans the video column AND the comments rail, so
-				 * the rail hangs beneath it the way Loom's panel hangs beneath its
-				 * top bar. Hidden (never unmounted) in timeline view, which carries
-				 * its own slim title row: the header owns dialogs and the inline
-				 * title editor, and toggling views must not discard them.
+				 * the rail hangs beneath it. It stays in both views: it carries the
+				 * way back, Share, Copy link and Manage, and owns their dialogs.
 				 */}
-				<div
-					className={clsx(
-						"shrink-0 border-b border-gray-5 bg-white px-4 lg:px-8",
-						view === "timeline" && "hidden",
-					)}
-				>
+				<header className="shrink-0 border-b border-app-line bg-app-surface px-4 [color-scheme:light] lg:px-6">
 					{header}
-				</div>
+				</header>
 
 				{/*
 				 * The two-pane shell. On desktop the page itself no longer scrolls
@@ -779,12 +916,21 @@ export const Share = ({
 				 * the comments rail runs the full height beside it.
 				 * Phones stack the two and scroll the document as normal.
 				 */}
-				<div className="flex flex-col flex-1 min-h-0 lg:flex-row">
+				<div className="flex flex-col flex-1 min-h-0 [color-scheme:light] lg:flex-row">
 					<div className="flex flex-col flex-1 min-w-0 lg:overflow-y-auto">
 						{/* Gutters live here rather than on the page, so the rail can sit
 						    flush against the viewport edge while the video stays centred
-						    inside what's left. */}
-						<div className="flex flex-col flex-1 px-4 mx-auto w-full max-w-[80rem] lg:px-8">
+						    inside what's left. On a phone held sideways the column is
+						    narrowed until the whole frame fits the screen's height. */}
+						<div
+							className={clsx(
+								"flex flex-col flex-1 px-4 mx-auto w-full max-w-[80rem] lg:px-8 min-[1800px]:max-w-[96rem] min-[2300px]:max-w-[112rem]",
+								// Classic frames the video at 16:9, so that is the ratio to fit.
+								view === "classic" &&
+									!isScreenshot &&
+									"[@media(orientation:landscape)_and_(max-height:500px)]:max-w-[calc((100svh-5.5rem)*16/9+2rem)]",
+							)}
+						>
 							{/*
 							 * Classic: a normal page section with bottom padding. Timeline: the
 							 * card sizes itself to the video's aspect ratio (viewport-capped)
@@ -797,7 +943,7 @@ export const Share = ({
 								className={clsx(
 									view === "timeline"
 										? "mt-2 pb-6 lg:mt-0 lg:pb-0 lg:flex lg:flex-1 lg:flex-col lg:justify-center"
-										: "mt-4 pb-8",
+										: "mt-4 pb-4 lg:pb-8",
 								)}
 							>
 								{timelineAvailable && view === "timeline" && (
@@ -805,26 +951,21 @@ export const Share = ({
 									// below (which carries the bottom corners and the rest of the
 									// border), so the two read as one contained, rounded unit,
 									// centred at the same width. Classic view's toggle lives under
-									// the player instead.
-									<div className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between gap-3 rounded-t-xl border border-b-0 border-gray-5 bg-white px-5">
-										<div className="flex min-w-0 items-center gap-3">
-											{dashboardDestination && (
-												<DashboardBackLink
-													destination={dashboardDestination}
-													compact
-												/>
-											)}
+									// the player instead. On narrow phones the row wraps, so the
+									// toggle drops under the title instead of squeezing it.
+									<div className="mx-auto flex min-h-14 w-full max-w-6xl flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-t-xl border border-b-0 border-app-line bg-app-surface px-5 py-2">
+										<div className="flex min-w-0 flex-1 basis-[12rem] items-center gap-3">
 											<SignedImageUrl
 												image={data.owner.image}
 												name={data.owner.name ?? "Someone"}
-												className="size-8 shrink-0 rounded-full"
+												className="size-8 shrink-0 rounded-full max-sm:hidden"
 												letterClass="text-xs font-medium"
 											/>
 											<div className="min-w-0">
-												<p className="truncate text-sm font-medium leading-tight text-gray-12">
+												<h1 className="line-clamp-2 font-medium text-ui text-fg-1 sm:line-clamp-1">
 													{videoStatus?.name ?? data.name}
-												</p>
-												<p className="truncate text-xs leading-tight text-gray-10">
+												</h1>
+												<p className="truncate text-caption text-fg-2">
 													{data.owner.name ?? "Someone"}
 													{" · "}
 													<RelativeTime
@@ -835,18 +976,18 @@ export const Share = ({
 											</div>
 										</div>
 										<div className="flex shrink-0 items-center gap-2">
+											{showSidebarButton}
 											{/* New surface, so it carries its own explainer. Opens in a
-								    tab of its own: leaving the page would drop playback and
-								    anything half-typed in the composer. */}
-											{/* Same shell as the Player/Timeline toggle beside it —
-											    p-0.5 track, px-3 py-1 segment — so the header reads
-											    as one family of controls, not two pill dialects. */}
+											    tab of its own: leaving the page would drop playback and
+											    anything half-typed in the composer. Same shell as the
+											    Player/Timeline toggle beside it, so the row reads as one
+											    family of controls. */}
 											<a
 												href={TIMELINE_GUIDE_URL}
 												target="_blank"
 												rel="noreferrer"
 												title="How does the timeline work?"
-												className="inline-flex shrink-0 items-center rounded-full border border-gray-5 bg-gray-3 p-0.5 text-xs font-medium text-gray-11 transition-colors hover:text-gray-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9"
+												className="inline-flex shrink-0 items-center rounded-full border border-app-line bg-app-sunken p-0.5 text-xs font-medium text-fg-2 transition-colors duration-150 hover:text-fg-1 focus-ring hit max-sm:hidden"
 											>
 												<span className="flex items-center gap-1.5 rounded-full px-3 py-1">
 													<svg
@@ -890,8 +1031,8 @@ export const Share = ({
 										// on its own, so no overflow-clip — the shelf's cards must
 										// escape.
 										view === "timeline"
-											? "mx-auto w-full max-w-6xl gap-0 rounded-b-xl border border-t-0 border-gray-5 bg-white"
-											: "gap-4",
+											? "mx-auto w-full max-w-6xl gap-0 rounded-b-xl border border-t-0 border-app-line bg-app-surface"
+											: "gap-3 lg:gap-4",
 										// One column in both views: the comments rail left the grid to
 										// become a full-height pane beside it.
 										"lg:grid-cols-1",
@@ -899,6 +1040,7 @@ export const Share = ({
 								>
 									<motion.div
 										ref={stageRef}
+										data-share-stage=""
 										layout
 										data-morphing={morphing ? "" : undefined}
 										onLayoutAnimationStart={() => setMorphing(true)}
@@ -938,8 +1080,8 @@ export const Share = ({
 												// colour is the player's dark `--background` token spelled
 												// out (a `dark` class here would restyle every overlay
 												// inside the stage).
-												// The 340px budget covers the card's own chrome (title row,
-												// strip, shelf, bar) plus page margins, so the centred card
+												// The 404px budget covers the page bar, the card's own chrome
+												// (title row, strip, shelf, bar) and page margins, so the centred card
 												// always fits the viewport — justify-center clips at the
 												// top if its content overflows.
 												// The 280px floor is desktop-only: on a phone it would beat
@@ -947,8 +1089,10 @@ export const Share = ({
 												// strip. The 65svh cap keeps a portrait video from pushing
 												// the deck below the fold; the video pillarboxes inside.
 												view === "timeline"
-													? "rounded-none bg-[hsl(224,71.4%,4.1%)] w-full max-h-[65svh] lg:min-h-[280px] lg:max-h-[calc(100vh-340px)]"
-													: "rounded-2xl border border-gray-5 bg-white aspect-video",
+													? "rounded-none bg-[hsl(224,71.4%,4.1%)] w-full max-h-[65svh] lg:min-h-[280px] lg:max-h-[calc(100vh-404px)]"
+													: isScreenshot
+														? undefined
+														: "rounded-xl bg-black aspect-video shadow-app-md [@media(orientation:landscape)_and_(max-height:500px)]:mx-auto [@media(orientation:landscape)_and_(max-height:500px)]:w-[min(100%,calc((100svh-5.5rem)*16/9))]",
 											)}
 											style={
 												view === "timeline"
@@ -958,18 +1102,30 @@ export const Share = ({
 										>
 											<div
 												className={
+													// A screenshot sizes its own frame from the capture, so it
+													// sits in flow instead of inside a fixed 16:9 box.
 													isScreenshot
-														? "absolute inset-3 w-[calc(100%-1.5rem)] h-[calc(100%-1.5rem)] overflow-visible rounded-xl"
+														? undefined
 														: view === "timeline"
 															? "absolute inset-0 overflow-visible"
-															: "absolute inset-x-3 top-1/2 aspect-video -translate-y-1/2 overflow-visible rounded-xl"
+															: "absolute inset-0 overflow-visible rounded-xl"
 												}
 											>
 												{isScreenshot ? (
-													<ScreenshotImage
-														src={screenshotImageUrl}
-														alt={data.name}
-													/>
+													<>
+														<ScreenshotStage
+															src={screenshotImageUrl}
+															alt={data.name}
+															width={data.width}
+															height={data.height}
+														/>
+														{!areReactionStampsDisabled && (
+															<ReactionLayer
+																reactions={EMPTY_REPLAYS}
+																replay={false}
+															/>
+														)}
+													</>
 												) : (
 													<ShareVideo
 														initialPlaybackUrl={initialPlaybackUrl}
@@ -1014,6 +1170,17 @@ export const Share = ({
 														viewerIsOwner={viewerId === data.owner.id}
 														callToAction={data.callToAction}
 														upNext={upNext}
+														// Inside the player root so floats stay up in
+														// fullscreen. The timeline deck draws reactions on its
+														// own strip, so they only float over the video there
+														// when fullscreen hides the deck.
+														overlay={
+															!areReactionStampsDisabled &&
+															(view === "classic" || stageFullscreen) ? (
+																<ReactionLayer reactions={replayReactions} />
+															) : null
+														}
+														onPlaybackUnavailableChange={setPlaybackUnavailable}
 														ref={playerRef}
 													/>
 												)}
@@ -1031,46 +1198,58 @@ export const Share = ({
 												exit={{ opacity: 0 }}
 												transition={{ duration: reduceMotion ? 0 : 0.14 }}
 											>
-												{/*
-												 * The view toggle sits to the left under the player; the
-												 * absolute placement (desktop) keeps the toolbar pill
-												 * centred rather than pushed aside.
-												 */}
-												<div
-													className={clsx(
-														"relative",
-														showRail && railCollapsed && "lg:min-h-10 lg:px-40",
-													)}
-												>
-													{timelineAvailable && (
-														<div className="mb-3 flex justify-start lg:absolute lg:left-0 lg:top-1/2 lg:mb-0 lg:-translate-y-1/2">
-															<ShareViewToggle
-																view={view}
-																onChange={setViewAndUrl}
-																disabled={stageFullscreen || timelineRecording}
-																prefetch={prefetchTimeline}
+												<div className="flex flex-col gap-3">
+													<div className="group/playback flex items-center justify-center gap-2 sm:justify-between sm:gap-3">
+														<div className="min-w-0 max-w-full max-sm:flex-1">
+															<Toolbar
+																onViewComment={setRequestedCommentId}
+																onOptimisticComment={handleOptimisticComment}
+																onCommentSuccess={handleCommentSuccess}
+																disableComments={areCommentStampsDisabled}
+																disableReactions={areReactionStampsDisabled}
+																canRecordMedia={canRecordMedia && !isScreenshot}
+																data={data}
+																reactionCounts={reactionCounts}
+																mediaUnavailable={mediaUnavailable}
 															/>
 														</div>
-													)}
-													<Toolbar
-														onOptimisticComment={handleOptimisticComment}
-														onCommentSuccess={handleCommentSuccess}
-														disableComments={areCommentStampsDisabled}
-														disableReactions={areReactionStampsDisabled}
-														canRecordMedia={canRecordMedia && !isScreenshot}
-														data={data}
-													/>
-													{showRail && railCollapsed && (
-														<button
-															type="button"
-															onClick={toggleRail}
-															aria-controls={sidebarId}
-															aria-expanded={false}
-															className="hidden absolute right-0 top-1/2 items-center justify-center gap-2 -translate-y-1/2 rounded-lg border border-gray-5 bg-white h-10 px-3 text-sm font-medium text-gray-10 shadow-sm transition-colors hover:text-gray-12 lg:flex"
-														>
-															<ChevronGlyph direction="left" />
-															Show sidebar
-														</button>
+														{(timelineAvailable || showSidebarButton) && (
+															<div className="flex shrink-0 items-center gap-2 max-sm:group-has-[textarea]/playback:hidden">
+																{timelineAvailable && (
+																	<>
+																		<div className="hidden sm:flex">
+																			<ShareViewToggle
+																				view={view}
+																				onChange={setViewAndUrl}
+																				disabled={
+																					stageFullscreen || timelineRecording
+																				}
+																				prefetch={prefetchTimeline}
+																			/>
+																		</div>
+																		<button
+																			type="button"
+																			aria-label="Switch to Timeline"
+																			title="Switch to Timeline"
+																			aria-keyshortcuts="t"
+																			onClick={() => setViewAndUrl("timeline")}
+																			disabled={
+																				stageFullscreen || timelineRecording
+																			}
+																			onPointerEnter={prefetchTimeline}
+																			onFocus={prefetchTimeline}
+																			className="inline-flex size-10 items-center justify-center rounded-full border border-app-line bg-app-surface text-fg-2 shadow-app-xs hover:bg-app-hover hover:text-fg-1 focus-ring sm:hidden"
+																		>
+																			<Film className="size-4" aria-hidden />
+																		</button>
+																	</>
+																)}
+																{showSidebarButton}
+															</div>
+														)}
+													</div>
+													{titleBlock && (
+														<div className="min-w-0">{titleBlock}</div>
 													)}
 												</div>
 											</motion.div>
@@ -1102,7 +1281,7 @@ export const Share = ({
 									</AnimatePresence>
 
 									<AnimatePresence mode="popLayout" initial={false}>
-										{view === "classic" && (
+										{view === "classic" && showDetailsBelowPlayer && (
 											<motion.div
 												key="summary"
 												className="hidden lg:block lg:col-span-full lg:row-start-3"
@@ -1115,27 +1294,27 @@ export const Share = ({
 													<div className="p-4 animate-pulse new-card-style">
 														<div className="space-y-6">
 															<div>
-																<div className="mb-3 w-24 h-6 bg-gray-200 rounded"></div>
-																<div className="mb-4 w-32 h-3 bg-gray-100 rounded"></div>
+																<div className="mb-3 w-24 h-6 bg-app-sunken rounded"></div>
+																<div className="mb-4 w-32 h-3 bg-app-hover rounded"></div>
 																<div className="space-y-3">
-																	<div className="w-full h-4 bg-gray-200 rounded"></div>
-																	<div className="w-5/6 h-4 bg-gray-200 rounded"></div>
-																	<div className="w-4/5 h-4 bg-gray-200 rounded"></div>
-																	<div className="w-full h-4 bg-gray-200 rounded"></div>
-																	<div className="w-3/4 h-4 bg-gray-200 rounded"></div>
+																	<div className="w-full h-4 bg-app-sunken rounded"></div>
+																	<div className="w-5/6 h-4 bg-app-sunken rounded"></div>
+																	<div className="w-4/5 h-4 bg-app-sunken rounded"></div>
+																	<div className="w-full h-4 bg-app-sunken rounded"></div>
+																	<div className="w-3/4 h-4 bg-app-sunken rounded"></div>
 																</div>
 															</div>
 
 															<div>
-																<div className="mb-4 w-24 h-6 bg-gray-200 rounded"></div>
+																<div className="mb-4 w-24 h-6 bg-app-sunken rounded"></div>
 																<div className="space-y-2">
 																	{[1, 2, 3, 4].map((i) => (
 																		<div
 																			key={i}
 																			className="flex items-center p-2"
 																		>
-																			<div className="mr-3 w-12 h-4 bg-gray-200 rounded"></div>
-																			<div className="flex-1 h-4 bg-gray-200 rounded"></div>
+																			<div className="mr-3 w-12 h-4 bg-app-sunken rounded"></div>
+																			<div className="flex-1 h-4 bg-app-sunken rounded"></div>
 																		</div>
 																	))}
 																</div>
@@ -1172,35 +1351,40 @@ export const Share = ({
 					 * scrolling independently of the video column — the panel is the
 					 * one part of this page whose usefulness is measured in vertical
 					 * space. Collapsing animates the width away; the pane stays mounted
-					 * so the open tab and scroll position survive the round trip.
+					 * so the open tab and scroll position survive the round trip. In
+					 * timeline view it holds Summary and Transcript only.
 					 */}
 					{showRail && (
 						<aside
 							id={sidebarId}
 							className={clsx(
-								"shrink-0 px-4 pb-8 lg:p-0 lg:h-full lg:border-l lg:border-gray-5 lg:bg-white lg:overflow-hidden",
+								"shrink-0 px-4 pb-8 lg:p-0 lg:h-full lg:overflow-hidden",
 								reduceMotion
 									? undefined
 									: "lg:transition-[width] lg:duration-300 lg:ease-out",
-								railCollapsed ? "lg:w-0" : "lg:w-[22rem] xl:w-[24rem]",
+								railCollapsed
+									? "lg:w-0"
+									: "lg:w-[23rem] xl:w-[25rem] min-[1800px]:w-[27rem]",
 							)}
 						>
 							<div
 								className={clsx(
-									"lg:h-full lg:w-[22rem] xl:w-[24rem]",
+									"lg:h-full lg:py-4 lg:pr-4 lg:w-[23rem] xl:w-[25rem] min-[1800px]:w-[27rem]",
 									railCollapsed && "lg:invisible",
 								)}
 							>
 								<Sidebar
 									sidebarId={sidebarId}
 									data={sidebarData}
+									visibleTabs={visibleTabs}
+									isOwner={isOwner}
 									videoSettings={videoSettings}
-									commentsData={commentsData}
+									requestedCommentId={requestedCommentId}
+									clearRequestedComment={clearRequestedComment}
 									setCommentsData={setCommentsData}
 									optimisticComments={visibleComments}
 									setOptimisticComments={setOptimisticComments}
 									handleCommentSuccess={handleCommentSuccess}
-									views={views}
 									onSeek={isScreenshot ? undefined : handleSeek}
 									isScreenshot={isScreenshot}
 									videoId={data.id}
@@ -1233,29 +1417,5 @@ function ChevronGlyph({ direction }: { direction: "left" | "right" }) {
 			<title>{direction === "left" ? "Expand" : "Collapse"}</title>
 			<path d="M10.3 3.3a.6.6 0 0 1 0 .85L6.45 8l3.85 3.85a.6.6 0 1 1-.85.85l-4.27-4.27a.6.6 0 0 1 0-.86L9.45 3.3a.6.6 0 0 1 .85 0Z" />
 		</svg>
-	);
-}
-
-function ScreenshotImage({ src, alt }: { src?: string | null; alt: string }) {
-	if (!src) {
-		return (
-			<div className="flex size-full items-center justify-center rounded-xl bg-gray-2 text-sm text-gray-10">
-				Screenshot unavailable
-			</div>
-		);
-	}
-
-	return (
-		<div className="relative size-full rounded-xl">
-			<Image
-				src={src}
-				alt={alt}
-				fill
-				priority
-				unoptimized
-				sizes="100vw"
-				className="rounded-xl object-contain"
-			/>
-		</div>
 	);
 }

@@ -34,9 +34,9 @@ export function DashboardBackLink({
 
 	const classes = clsx(
 		compact
-			? "flex size-8 shrink-0 items-center justify-center rounded-full border border-gray-5 bg-gray-2 text-gray-11 hover:bg-gray-4"
-			: "group inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 rounded-full py-1 pl-1.5 pr-3 text-[13px] text-gray-11 hover:bg-gray-3",
-		"transition-colors hover:text-gray-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9 disabled:cursor-wait disabled:opacity-70",
+			? "flex size-8 shrink-0 items-center justify-center rounded-full border border-app-line bg-app-surface text-fg-2 hover:bg-app-hover max-sm:size-10"
+			: "group inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 rounded-full py-1 pl-1.5 pr-3 text-caption text-fg-2 hover:bg-app-hover max-sm:h-10",
+		"transition-colors duration-150 ease-snap hover:text-fg-1 focus-ring disabled:cursor-wait disabled:opacity-70",
 		className,
 	);
 
@@ -45,10 +45,10 @@ export function DashboardBackLink({
 	) : (
 		<>
 			<ChevronLeft
-				className="size-4 shrink-0 transition-transform duration-200 group-hover:-translate-x-0.5"
+				className="size-4 shrink-0 transition-transform duration-150 ease-snap motion-safe:group-hover:-translate-x-0.5"
 				aria-hidden
 			/>
-			<Icon className="size-3.5 shrink-0 text-gray-10" aria-hidden />
+			<Icon className="size-3.5 shrink-0 text-fg-3" aria-hidden />
 			<span className="truncate">{destination.label}</span>
 		</>
 	);

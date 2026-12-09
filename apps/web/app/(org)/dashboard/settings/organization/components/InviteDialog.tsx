@@ -8,16 +8,21 @@ import {
 	DialogHeader,
 	DialogTitle,
 	Input,
-	Select,
+	SelectContent,
+	SelectItem,
+	SelectRoot,
+	SelectTrigger,
+	SelectValue,
 	Switch,
 } from "@cap/ui";
-import { faUserGroup } from "@fortawesome/free-solid-svg-icons/faUserGroup";
 import { useMutation } from "@tanstack/react-query";
+import { X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import { sendOrganizationInvites } from "@/actions/organization/send-invites";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import { useDashboardContext } from "../../../Contexts";
 
 interface InviteDialogProps {
@@ -42,7 +47,13 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 	const [inviteEmails, setInviteEmails] = useState<InviteEmail[]>([]);
 	const [emailInput, setEmailInput] = useState("");
 	const [sendEmailNotifications, setSendEmailNotifications] = useState(true);
+	const [invalidEmails, setInvalidEmails] = useState<string[]>([]);
 	const emailInputId = useId();
+	const emailHintId = useId();
+	const emailErrorId = useId();
+	const sendEmailLabelId = useId();
+	const sendEmailHintId = useId();
+	const sendEmailSwitchId = useId();
 	const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 	useEffect(() => {
@@ -50,6 +61,7 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 			setInviteEmails([]);
 			setEmailInput("");
 			setSendEmailNotifications(true);
+			setInvalidEmails([]);
 		}
 	}, [isOpen]);
 
@@ -59,13 +71,9 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 			.map((email) => email.trim().toLowerCase())
 			.filter((email) => email !== "");
 
-		const invalidEmails = newEmails.filter((email) => !emailRegex.test(email));
-		if (invalidEmails.length > 0) {
-			toast.error(
-				`Invalid email${invalidEmails.length > 1 ? "s" : ""}: ${invalidEmails.join(", ")}`,
-			);
-			return null;
-		}
+		const invalid = newEmails.filter((email) => !emailRegex.test(email));
+		setInvalidEmails(invalid);
+		if (invalid.length > 0) return null;
 
 		const validEmails = newEmails.filter((email) => emailRegex.test(email));
 		const inviteMap = new Map(
@@ -171,109 +179,158 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 
 	return (
 		<Dialog open={isOpen} onOpenChange={setIsOpen}>
-			<DialogContent className="p-0 w-full max-w-md rounded-xl border bg-gray-2 border-gray-4">
-				<DialogHeader
-					icon={<FontAwesomeIcon icon={faUserGroup} className="size-3.5" />}
-					description="Invite your teammates to join the organization"
-				>
-					<DialogTitle>
-						Invite to{" "}
-						<span className="font-medium text-gray-12">
-							{activeOrganization?.organization.name}
-						</span>
+			<DialogContent
+				aria-describedby={undefined}
+				className="flex flex-col max-w-md"
+			>
+				<DialogHeader className="shrink-0">
+					<DialogTitle className="[overflow-wrap:anywhere]">
+						Invite to {activeOrganization?.organization.name}
 					</DialogTitle>
 				</DialogHeader>
-				<div className="p-5">
-					<Input
-						id={emailInputId}
-						value={emailInput}
-						onChange={(e) => setEmailInput(e.target.value)}
-						placeholder="name@company.com"
-						onBlur={(e) => {
-							const relatedTarget = e.relatedTarget;
-							if (
-								relatedTarget instanceof HTMLElement &&
-								relatedTarget.dataset.inviteSubmit === "true"
-							) {
-								return;
+				<div className="flex overflow-y-auto flex-col p-5 min-h-0">
+					<section className="shrink-0">
+						<label
+							htmlFor={emailInputId}
+							className="block mb-1.5 font-medium text-ui text-fg-1"
+						>
+							Email addresses
+						</label>
+						<Input
+							id={emailInputId}
+							value={emailInput}
+							aria-invalid={invalidEmails.length > 0 || undefined}
+							aria-describedby={
+								invalidEmails.length > 0
+									? `${emailErrorId} ${emailHintId}`
+									: emailHintId
 							}
-							handleAddEmails();
-						}}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" || e.key === ",") {
-								e.preventDefault();
+							onChange={(e) => {
+								setEmailInput(e.target.value);
+								if (invalidEmails.length > 0) setInvalidEmails([]);
+							}}
+							placeholder="name@company.com"
+							onBlur={(e) => {
+								const relatedTarget = e.relatedTarget;
+								if (
+									relatedTarget instanceof HTMLElement &&
+									relatedTarget.dataset.inviteSubmit === "true"
+								) {
+									return;
+								}
 								handleAddEmails();
-							}
-						}}
-					/>
-					<div className="flex overflow-y-auto flex-col gap-2.5 mt-4 max-h-60">
-						{inviteEmails.map((invite) => (
-							<div
-								key={invite.email}
-								className="flex gap-3 justify-between items-center p-3 rounded-xl border transition-colors duration-200 border-gray-4 hover:bg-gray-3"
-							>
-								<span className="min-w-0 text-sm truncate text-gray-12">
-									{invite.email}
-								</span>
-								<Select
-									value={invite.role}
-									placeholder="Role"
-									options={roleOptions}
-									size="sm"
-									variant="gray"
-									onValueChange={(value) =>
-										handleUpdateEmailRole(
-											invite.email,
-											value === "admin" ? "admin" : "member",
-										)
-									}
-								/>
-								<Button
-									style={
-										{
-											"--gradient-border-radius": "8px",
-										} as React.CSSProperties
-									}
-									type="button"
-									variant="destructive"
-									size="xs"
-									onClick={() => handleRemoveEmail(invite.email)}
-								>
-									Remove
-								</Button>
-							</div>
-						))}
-					</div>
-					<div className="flex gap-3 justify-between items-center p-3 mt-4 rounded-lg border border-gray-4 bg-gray-1">
-						<div>
-							<p className="text-sm font-medium text-gray-12">
-								Send invite email
-							</p>
-							<p className="mt-1 text-xs text-gray-10">
-								Turn off to add users on your email domain without emailing
-								them. Anyone else gets an invite to accept when they sign in.
-							</p>
-						</div>
-						<Switch
-							checked={sendEmailNotifications}
-							onCheckedChange={setSendEmailNotifications}
+							}}
+							onKeyDown={(e) => {
+								if (e.key === "Enter" || e.key === ",") {
+									e.preventDefault();
+									handleAddEmails();
+								}
+							}}
 						/>
-					</div>
+						{invalidEmails.length > 0 && (
+							<p
+								id={emailErrorId}
+								role="alert"
+								className="mt-1.5 text-caption text-app-danger-text [overflow-wrap:anywhere]"
+							>
+								Check {invalidEmails.join(", ")}
+							</p>
+						)}
+						<p id={emailHintId} className="mt-1.5 text-caption text-fg-2">
+							Separate with commas or press Enter.
+						</p>
+					</section>
+					{inviteEmails.length > 0 && (
+						<ul
+							aria-label="People to invite"
+							className="overflow-y-auto mt-3 -mx-2.5 min-h-12 max-h-60 [@media(max-height:32rem)]:max-h-none [@media(max-height:32rem)]:shrink-0"
+						>
+							{inviteEmails.map((invite) => (
+								<li
+									key={invite.email}
+									className="grid grid-cols-[minmax(0,1fr)_112px_32px] gap-2 items-center py-1 pr-1 pl-2.5 min-h-11 rounded-lg transition-colors duration-150 hover:bg-app-hover"
+								>
+									<span className="text-ui text-fg-1 [overflow-wrap:anywhere]">
+										{invite.email}
+									</span>
+									<SelectRoot
+										value={invite.role}
+										onValueChange={(value) =>
+											handleUpdateEmailRole(
+												invite.email,
+												value === "admin" ? "admin" : "member",
+											)
+										}
+									>
+										<SelectTrigger
+											aria-label={`Role for ${invite.email}`}
+											className="w-[112px]"
+										>
+											<SelectValue placeholder="Role" />
+										</SelectTrigger>
+										<SelectContent>
+											{roleOptions.map((option) => (
+												<SelectItem key={option.value} value={option.value}>
+													{option.label}
+												</SelectItem>
+											))}
+										</SelectContent>
+									</SelectRoot>
+									<button
+										type="button"
+										aria-label={`Remove ${invite.email}`}
+										onClick={() => handleRemoveEmail(invite.email)}
+										className="flex justify-center items-center rounded-md transition-colors duration-150 ease-snap size-8 text-fg-3 hover:bg-app-hover hover:text-fg-1 focus-ring hit"
+									>
+										<Icon icon={X} size={14} />
+									</button>
+								</li>
+							))}
+						</ul>
+					)}
+					<section className="pt-5 mt-5 border-t border-app-line shrink-0">
+						<label
+							htmlFor={sendEmailSwitchId}
+							className="flex gap-3 justify-between items-center cursor-pointer"
+						>
+							<span className="flex flex-col min-w-0">
+								<span
+									id={sendEmailLabelId}
+									className="font-medium text-ui text-fg-1"
+								>
+									Send invite email
+								</span>
+								<span id={sendEmailHintId} className="text-caption text-fg-2">
+									Turn off to add people on your domain without emailing them
+								</span>
+							</span>
+							<Switch
+								id={sendEmailSwitchId}
+								aria-label="Send invite email"
+								aria-labelledby={sendEmailLabelId}
+								aria-describedby={sendEmailHintId}
+								checked={sendEmailNotifications}
+								onCheckedChange={setSendEmailNotifications}
+							/>
+						</label>
+					</section>
 				</div>
-				<DialogFooter className="p-5 border-t border-gray-4">
-					<Button
+				<DialogFooter className="shrink-0">
+					<AppButton
 						type="button"
-						size="sm"
-						variant="gray"
+						variant="secondary"
+						className="[@media(pointer:coarse)]:h-10"
 						onClick={() => setIsOpen(false)}
 					>
 						Cancel
-					</Button>
+					</AppButton>
 					<Button
 						type="button"
 						size="sm"
-						variant="dark"
+						variant="primary"
 						spinner={sendInvites.isPending}
+						spinnerColor="currentColor"
+						spinnerBorderColor="rgba(128,128,128,0.25)"
 						disabled={
 							sendInvites.isPending ||
 							(inviteEmails.length === 0 && !hasPendingEmailInput)
@@ -281,7 +338,7 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 						data-invite-submit="true"
 						onClick={handleSendInvites}
 					>
-						{sendEmailNotifications ? "Send Invites" : "Add Users"}
+						{sendEmailNotifications ? "Send invites" : "Add people"}
 					</Button>
 				</DialogFooter>
 			</DialogContent>

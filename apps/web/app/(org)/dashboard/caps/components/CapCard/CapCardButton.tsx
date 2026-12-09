@@ -1,12 +1,15 @@
 "use client";
 
-import { Button } from "@cap/ui";
 import clsx from "clsx";
 import type { MouseEvent } from "react";
 import React from "react";
 import { Tooltip } from "@/components/Tooltip";
 
-interface CapCardButtonProps {
+interface CapCardButtonProps
+	extends Omit<
+		React.ButtonHTMLAttributes<HTMLButtonElement>,
+		"onClick" | "className"
+	> {
 	tooltipContent: string;
 	onClick?: (e: MouseEvent) => void;
 	disabled?: boolean;
@@ -15,32 +18,40 @@ interface CapCardButtonProps {
 	asChild?: boolean;
 }
 
-export const CapCardButton = ({
-	tooltipContent,
-	onClick = () => {},
-	disabled,
-	className,
-	icon,
-	asChild,
-}: CapCardButtonProps) => {
-	return (
-		<Tooltip key={tooltipContent} content={tooltipContent}>
-			<Button
-				onClick={onClick}
-				disabled={disabled}
-				asChild={asChild}
-				className={clsx(
-					"!size-7 !p-0 min-w-fit rounded-lg bg-gray-1 border-gray-4 text-gray-12 shadow-[0_1px_3px_rgba(0,0,0,0.12)] hover:bg-gray-2 hover:border-gray-6",
-					className,
-				)}
-				variant="white"
-				size="sm"
-				aria-label={tooltipContent}
-			>
-				{React.cloneElement(icon, {
-					className: clsx(icon.props.className, "size-3.5"),
-				})}
-			</Button>
-		</Tooltip>
-	);
-};
+export const CapCardButton = React.forwardRef<
+	HTMLButtonElement,
+	CapCardButtonProps
+>(
+	(
+		{
+			tooltipContent,
+			onClick = () => {},
+			disabled,
+			className,
+			icon,
+			asChild: _asChild,
+			...rest
+		},
+		ref,
+	) => {
+		return (
+			<Tooltip key={tooltipContent} content={tooltipContent} position="bottom">
+				<button
+					ref={ref}
+					type="button"
+					onClick={onClick}
+					disabled={disabled}
+					aria-label={tooltipContent}
+					className={clsx(
+						"inline-flex justify-center items-center rounded-lg transition-[box-shadow,color] duration-150 ease-snap size-8 bg-app-raised text-fg-2 shadow-app-sm hover:text-fg-1 hover:shadow-app-md focus-ring disabled:opacity-50",
+						className,
+					)}
+					{...rest}
+				>
+					{icon}
+				</button>
+			</Tooltip>
+		);
+	},
+);
+CapCardButton.displayName = "CapCardButton";

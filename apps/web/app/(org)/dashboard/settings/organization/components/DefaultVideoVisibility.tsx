@@ -52,9 +52,10 @@ export const DefaultVideoVisibility = () => {
 			<SettingsCard>
 				<SettingsRow
 					title="Start new recordings private"
-					description="Only people given access can view them. When off, recordings follow the current server default. Existing recordings keep their current sharing setting."
+					description="Only people you share with can watch. Existing caps keep their setting."
 					control={
 						<Switch
+							aria-label="Start new recordings private"
 							checked={privateByDefault}
 							disabled={saving}
 							onCheckedChange={handleChange}

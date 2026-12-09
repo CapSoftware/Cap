@@ -20,23 +20,25 @@ export function TimelineZoomControls() {
 	// This cluster lives at the end of the docked control bar's row, so it
 	// dresses like the player controls beside it.
 	return (
-		<div className="flex shrink-0 items-center gap-1 pr-4">
+		<div
+			className={`flex shrink-0 items-center gap-1 pr-4 max-sm:ml-auto max-sm:pr-0 ${zoomed ? "" : "max-sm:hidden"}`}
+		>
 			{zoomed && (
 				<button
 					type="button"
 					onClick={resetZoom}
-					className="rounded-md px-2 py-1 text-xs font-medium text-gray-10 transition-colors hover:text-gray-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9"
+					className="inline-flex h-8 items-center rounded-full px-3 text-ui font-medium text-fg-2 transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus-ring max-sm:h-10"
 				>
 					Fit
 				</button>
 			)}
 			{/* Hidden on phones: the strip pinch-zooms there, and the docked bar
-			    needs every pixel. Fit stays — it is the escape hatch after a pinch. */}
+			    needs every pixel. Fit stays: it is the escape hatch after a pinch. */}
 			<button
 				type="button"
 				aria-label="Zoom out"
 				onClick={() => zoom(1 / ZOOM_STEP)}
-				className="max-sm:hidden flex size-8 items-center justify-center rounded-full text-gray-10 transition-colors hover:bg-gray-3 hover:text-gray-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9"
+				className="max-sm:hidden flex size-8 items-center justify-center rounded-full text-fg-2 transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus-ring"
 			>
 				<MinusIcon />
 			</button>
@@ -44,7 +46,7 @@ export function TimelineZoomControls() {
 				type="button"
 				aria-label="Zoom in"
 				onClick={() => zoom(ZOOM_STEP)}
-				className="max-sm:hidden flex size-8 items-center justify-center rounded-full text-gray-10 transition-colors hover:bg-gray-3 hover:text-gray-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9"
+				className="max-sm:hidden flex size-8 items-center justify-center rounded-full text-fg-2 transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus-ring"
 			>
 				<PlusIcon />
 			</button>

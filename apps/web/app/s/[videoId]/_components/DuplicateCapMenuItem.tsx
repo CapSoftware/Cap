@@ -2,15 +2,17 @@
 
 import { DropdownMenuItem } from "@cap/ui";
 import type { Video } from "@cap/web-domain";
-import { faCopy } from "@fortawesome/free-solid-svg-icons/faCopy";
 import { useIsMutating } from "@tanstack/react-query";
+import { Copy } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
+import { rejectOnFailure } from "@/lib/effect-react-query";
 
 /**
  * The "Duplicate Cap" row of the owner menu, self-contained so its RPC
- * mutation — and the Effect runtime it drags along — loads only when the menu
+ * mutation, and the Effect runtime it drags along, loads only when the menu
  * is actually opened, not on every share-page view.
  */
 export default function DuplicateCapMenuItem({
@@ -21,16 +23,11 @@ export default function DuplicateCapMenuItem({
 	disabled?: boolean;
 }) {
 	const rpc = useRpcClient();
+	const router = useRouter();
 
 	const duplicateMutation = useEffectMutation({
 		mutationKey: ["videoDuplicate", videoId],
 		mutationFn: () => rpc.VideoDuplicate(videoId),
-		onSuccess: () => {
-			toast.success("Cap duplicated successfully");
-		},
-		onError: () => {
-			toast.error("Failed to duplicate Cap");
-		},
 	});
 	// Read pending state through the cache, not the hook instance: the menu
 	// content remounts every time it opens, and a fresh instance would forget
@@ -40,14 +37,30 @@ export default function DuplicateCapMenuItem({
 
 	return (
 		<DropdownMenuItem
-			onClick={() => duplicateMutation.mutate()}
+			// The menu closes on click, so progress lives in a toast that
+			// outlasts it.
+			onClick={() => {
+				const toastId = toast.loading("Duplicating…");
+				duplicateMutation
+					.mutateAsync()
+					.then(rejectOnFailure)
+					.then(
+						(newId) =>
+							toast.success("Cap duplicated", {
+								id: toastId,
+								action: {
+									label: "Open",
+									onClick: () => router.push(`/s/${newId}`),
+								},
+							}),
+						() => toast.error("Couldn't duplicate this Cap", { id: toastId }),
+					);
+			}}
 			disabled={isDuplicating || disabled}
 			className="flex items-center gap-2 rounded-lg"
 		>
-			<FontAwesomeIcon className="size-3" icon={faCopy} />
-			<p className="text-sm text-gray-12">
-				{isDuplicating ? "Duplicating..." : "Duplicate Cap"}
-			</p>
+			<Icon icon={Copy} size={14} />
+			<span>Duplicate Cap</span>
 		</DropdownMenuItem>
 	);
 }

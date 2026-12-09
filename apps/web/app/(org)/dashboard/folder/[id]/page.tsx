@@ -65,11 +65,11 @@ const FolderPage = async (props: PageProps<"/dashboard/folder/[id]">) => {
 		return (
 			<div>
 				<FolderTopBarPath breadcrumb={breadcrumb} />
-				<div className="mb-10 w-full">
-					<div className="flex flex-wrap gap-2 items-center">
-						<NewSubfolderButton parentFolderId={folderId} />
-						<UploadCapButton size="sm" />
-						<WebRecorderDialog />
+				<div className="flex flex-wrap gap-2 items-center mb-5 sm:mb-6 [&>*]:shrink-0">
+					<WebRecorderDialog folderId={folderId} />
+					<UploadCapButton size="sm" />
+					<NewSubfolderButton parentFolderId={folderId} />
+					<div className="flex gap-2 items-center ml-auto">
 						<CollectionShareControl
 							kind="folder"
 							collectionId={folderId}
@@ -88,7 +88,6 @@ const FolderPage = async (props: PageProps<"/dashboard/folder/[id]">) => {
 				<FoldersSection
 					title="Subfolders"
 					scope="personal"
-					headingSize="md"
 					folders={childFolders.map((folder) => ({
 						id: folder.id,
 						name: folder.name,
@@ -102,7 +101,6 @@ const FolderPage = async (props: PageProps<"/dashboard/folder/[id]">) => {
 					moveRootLabel="My Caps"
 				/>
 
-				{/* Display Videos */}
 				<FolderVideosSection
 					initialVideos={videosData}
 					location={{ type: "personal" }}

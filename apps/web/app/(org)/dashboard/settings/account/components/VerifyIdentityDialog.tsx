@@ -10,7 +10,6 @@ import {
 	Input,
 } from "@cap/ui";
 import { startAuthentication } from "@simplewebauthn/browser";
-import { ShieldCheck } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -19,6 +18,7 @@ import {
 	verifyPasskeyForStepUp,
 	verifySecurityCode,
 } from "@/actions/auth/passkeys";
+import { AppButton } from "@/components/app-ui/button";
 import { isPasskeyCancellation } from "@/lib/passkey-errors";
 
 type Step = "choose" | "code";
@@ -135,38 +135,35 @@ export function VerifyIdentityDialog({
 	return (
 		<Dialog open={open} onOpenChange={(next) => !pending && onOpenChange(next)}>
 			<DialogContent>
-				<DialogHeader
-					icon={<ShieldCheck className="size-4" />}
-					description={description}
-				>
+				<DialogHeader description={description}>
 					<DialogTitle>Confirm it's you</DialogTitle>
 				</DialogHeader>
 				{step === "choose" ? (
 					<>
-						<div className="p-5 text-sm text-gray-11">
+						<p className="p-5 text-body text-fg-2">
 							{canUsePasskey
-								? "Use one of your passkeys, or we can email a code to "
+								? "Use a passkey, or we'll email a code to "
 								: "We'll email a code to "}
-							<span className="font-medium text-gray-12">{email}</span>.
-						</div>
+							<span className="font-medium text-fg-1">{email}</span>.
+						</p>
 						<DialogFooter>
-							{canUsePasskey && (
-								<Button
-									type="button"
-									size="sm"
-									variant="gray"
-									disabled={pending}
-									onClick={sendCode}
-								>
-									Email me a code
-								</Button>
-							)}
+							<AppButton
+								type="button"
+								variant="secondary"
+								className="[@media(pointer:coarse)]:h-10"
+								disabled={pending}
+								onClick={canUsePasskey ? sendCode : () => onOpenChange(false)}
+							>
+								{canUsePasskey ? "Email me a code" : "Cancel"}
+							</AppButton>
 							<Button
 								type="button"
 								size="sm"
-								variant="dark"
+								variant="primary"
 								disabled={pending}
 								spinner={pending}
+								spinnerColor="currentColor"
+								spinnerBorderColor="rgba(128,128,128,0.25)"
 								onClick={canUsePasskey ? verifyWithPasskey : sendCode}
 							>
 								{canUsePasskey ? "Use a passkey" : "Send code"}
@@ -182,7 +179,10 @@ export function VerifyIdentityDialog({
 						}}
 					>
 						<div className="p-5 space-y-1.5">
-							<label className="text-sm text-gray-11" htmlFor={codeId}>
+							<label
+								className="block font-medium text-ui text-fg-1"
+								htmlFor={codeId}
+							>
 								Code sent to {email}
 							</label>
 							<Input
@@ -199,21 +199,23 @@ export function VerifyIdentityDialog({
 							/>
 						</div>
 						<DialogFooter>
-							<Button
+							<AppButton
 								type="button"
-								size="sm"
-								variant="gray"
+								variant="secondary"
+								className="[@media(pointer:coarse)]:h-10"
 								disabled={pending}
 								onClick={sendCode}
 							>
 								Send a new code
-							</Button>
+							</AppButton>
 							<Button
 								type="submit"
 								size="sm"
-								variant="dark"
+								variant="primary"
 								disabled={pending || code.length !== 6}
 								spinner={pending}
+								spinnerColor="currentColor"
+								spinnerBorderColor="rgba(128,128,128,0.25)"
 							>
 								Confirm
 							</Button>

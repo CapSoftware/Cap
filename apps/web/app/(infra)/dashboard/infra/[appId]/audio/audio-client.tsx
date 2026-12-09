@@ -710,7 +710,7 @@ export function AudioClient({
 													aria-label={`${unfinished ? "Remove" : "Delete"} ${row.name}`}
 													title={unfinished ? "Remove" : "Delete"}
 													className={clsx(
-														"inline-flex size-7 items-center justify-center rounded-[6px] text-[rgba(232,236,244,0.4)] transition-colors duration-200 hover:bg-[rgba(242,161,153,0.1)] hover:text-[#F2A199] disabled:pointer-events-none disabled:opacity-40",
+														"inline-flex size-8 items-center justify-center rounded-[8px] [@media(pointer:coarse)]:size-10 text-[rgba(232,236,244,0.4)] transition-colors duration-150 hover:bg-[rgba(242,161,153,0.1)] hover:text-[#F2A199] disabled:pointer-events-none disabled:opacity-40",
 														FOCUS,
 													)}
 												>

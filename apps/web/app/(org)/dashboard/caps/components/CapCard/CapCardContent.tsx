@@ -1,13 +1,13 @@
-import { faChevronDown } from "@fortawesome/free-solid-svg-icons/faChevronDown";
-import clsx from "clsx";
+import { ChevronDown } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { toast } from "sonner";
 import { editDate } from "@/actions/videos/edit-date";
 import { editTitle } from "@/actions/videos/edit-title";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
 import { Tooltip } from "@/components/Tooltip";
-import { formatDateTime, formatFromNow } from "@/lib/date-format";
+import { formatDateTime } from "@/lib/date-format";
+import { formatShortAgo } from "../format-short-ago";
 import type { CapCardProps } from "./CapCard";
 
 // Only typed dates need moment's parser, so it loads when the date editor opens
@@ -21,6 +21,8 @@ interface CapContentProps {
 	hideSharedStatus?: boolean;
 	isOwner: boolean;
 	setIsSharingDialogOpen: (isSharingDialogOpen: boolean) => void;
+	metaEnd?: ReactNode;
+	archivedAt?: Date | null;
 }
 
 export const CapCardContent: React.FC<CapContentProps> = ({
@@ -30,6 +32,8 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 	hideSharedStatus,
 	isOwner,
 	setIsSharingDialogOpen,
+	metaEnd,
+	archivedAt,
 }) => {
 	const router = useRouter();
 	const effectiveDate = cap.metadata?.customCreatedAt
@@ -47,6 +51,7 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 	// after the blur.
 	const draftRef = useRef(cap.name);
 	const editingRef = useRef(false);
+	const dateCancelledRef = useRef(false);
 
 	const setEditing = (value: boolean) => {
 		editingRef.current = value;
@@ -59,6 +64,8 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 	};
 
 	const handleTitleBlur = async () => {
+		// Escape already closed the editor; ignore the blur its unmount fires.
+		if (!editingRef.current) return;
 		const next = title.trim();
 		if (!next || next === savedTitle) {
 			setDraft(savedTitle);
@@ -69,7 +76,7 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 		try {
 			await editTitle(cap.id, next);
 			setSavedTitle(next);
-			toast.success("Video title updated");
+			toast.success("Title updated");
 			if (!editingRef.current || draftRef.current.trim() === next) {
 				setDraft(next);
 				setEditing(false);
@@ -79,14 +86,17 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 			if (error instanceof Error) {
 				toast.error(error.message);
 			} else {
-				toast.error("Failed to update title - please try again.");
+				toast.error("Couldn't update the title. Try again.");
 			}
 		}
 	};
 
+	const canEditDate = !sharedCapCard && userId === cap.ownerId;
+
 	const handleDateClick = () => {
-		if (userId === cap.ownerId) {
+		if (canEditDate) {
 			if (!isDateEditing) {
+				dateCancelledRef.current = false;
 				loadMoment().catch(() => {});
 				setIsDateEditing(true);
 			}
@@ -98,6 +108,12 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 	const handleTitleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
 		if (e.key === "Enter") {
 			e.preventDefault();
+			e.currentTarget.blur();
+		} else if (e.key === "Escape") {
+			e.preventDefault();
+			e.stopPropagation();
+			setDraft(savedTitle);
+			setEditing(false);
 		}
 	};
 
@@ -106,11 +122,12 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 	};
 
 	const handleDateBlur = async () => {
+		if (dateCancelledRef.current) return;
 		let moment: Awaited<ReturnType<typeof loadMoment>>;
 		try {
 			moment = await loadMoment();
 		} catch {
-			toast.error("Failed to update date - please try again.");
+			toast.error("Couldn't update the date. Try again.");
 			return;
 		}
 		const isValidDate = moment(dateValue).isValid();
@@ -139,14 +156,14 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 
 		try {
 			await editDate(cap.id, selectedDate.toISOString());
-			toast.success("Video date updated");
+			toast.success("Date updated");
 			setIsDateEditing(false);
 			router.refresh();
 		} catch (error) {
 			if (error instanceof Error) {
 				toast.error(error.message);
 			} else {
-				toast.error("Failed to update date - please try again.");
+				toast.error("Couldn't update the date. Try again.");
 			}
 		}
 	};
@@ -154,57 +171,82 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 	const handleDateKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
 		if (e.key === "Enter") {
 			e.preventDefault();
-			handleDateBlur();
+			e.currentTarget.blur();
 		} else if (e.key === "Escape") {
+			e.preventDefault();
+			e.stopPropagation();
+			dateCancelledRef.current = true;
 			setDateValue(formatDateTime(effectiveDate));
 			setIsDateEditing(false);
 		}
 	};
 
+	const canEditTitle = canEditDate;
+	const archivedDate = archivedAt ? new Date(archivedAt) : null;
+	const fullDate = formatDateTime(effectiveDate);
+
 	const renderSharedStatus = () => {
-		const baseClassName = clsx(
-			"flex shrink-0 gap-1 items-center text-[13px] text-gray-10 transition-colors duration-200",
-			"hover:text-gray-12",
-			hideSharedStatus ? "pointer-events-none" : "cursor-pointer",
-		);
 		if (isOwner && !hideSharedStatus) {
 			const hasSpaceSharing =
 				(cap.sharedOrganizations?.length ?? 0) > 0 ||
 				(cap.sharedSpaces?.length ?? 0) > 0;
-			const isPublic = cap.public;
-
-			if (!hasSpaceSharing && !isPublic) {
-				return (
-					<p
-						className={baseClassName}
-						onClick={() => setIsSharingDialogOpen(true)}
-					>
-						Not shared
-						<FontAwesomeIcon
-							className="size-2 text-gray-9"
-							icon={faChevronDown}
-						/>
-					</p>
-				);
-			} else {
-				return (
-					<p
-						className={baseClassName}
-						onClick={() => setIsSharingDialogOpen(true)}
-					>
-						Shared
-						<FontAwesomeIcon
-							className="size-2 text-gray-9"
-							icon={faChevronDown}
-						/>
-					</p>
-				);
-			}
+			return (
+				<button
+					type="button"
+					aria-haspopup="dialog"
+					onClick={() => setIsSharingDialogOpen(true)}
+					className="flex shrink-0 gap-1 items-center h-5 rounded text-caption text-fg-2 transition-colors duration-150 ease-snap hover:text-fg-1 focus-ring"
+				>
+					{hasSpaceSharing || cap.public ? "Shared" : "Not shared"}
+					<Icon icon={ChevronDown} size={12} className="text-fg-3" />
+				</button>
+			);
 		}
 		if (isOwner) return null;
-		return <p className={baseClassName}>Shared with you</p>;
+		return <p className="shrink-0 text-caption text-fg-2">Shared with you</p>;
 	};
 	const sharedStatus = renderSharedStatus();
+
+	const renderDate = () => {
+		if (archivedDate) {
+			return (
+				<Tooltip content={`Recorded ${fullDate}`}>
+					<p className="shrink-0 whitespace-nowrap text-caption text-fg-2">
+						Archived {formatShortAgo(archivedDate)}
+					</p>
+				</Tooltip>
+			);
+		}
+		if (isDateEditing && canEditDate) {
+			return (
+				<input
+					type="text"
+					value={dateValue}
+					onChange={handleDateChange}
+					onBlur={handleDateBlur}
+					onKeyDown={handleDateKeyDown}
+					aria-label="Recorded date"
+					// biome-ignore lint/a11y/noAutofocus: opened by an explicit click
+					autoFocus
+					className="flex-[1_1_19ch] px-1 -mx-1 min-w-0 h-5 rounded-md ring-1 outline-none text-caption text-fg-1 bg-app-sunken ring-app-line-strong focus:ring-2 focus:ring-app-accent"
+					placeholder="YYYY-MM-DD HH:mm:ss"
+				/>
+			);
+		}
+		return (
+			<Tooltip content={`Recorded ${fullDate}`}>
+				<button
+					type="button"
+					onClick={handleDateClick}
+					aria-label={canEditDate ? `Edit date, ${fullDate}` : undefined}
+					aria-expanded={canEditDate ? undefined : showFullDate}
+					className="inline-flex items-center shrink-0 h-5 whitespace-nowrap rounded transition-colors duration-150 ease-snap text-caption text-fg-2 hover:text-fg-1 focus-ring"
+				>
+					{formatShortAgo(effectiveDate)}
+				</button>
+			</Tooltip>
+		);
+	};
 
 	return (
 		<div className="flex flex-col gap-1 min-w-0">
@@ -213,58 +255,51 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 					<textarea
 						rows={1}
 						value={title}
+						aria-label="Title"
+						// biome-ignore lint/a11y/noAutofocus: opened by an explicit click
+						autoFocus
 						onChange={(e) => setDraft(e.target.value)}
 						onBlur={handleTitleBlur}
 						onKeyDown={(e) => handleTitleKeyDown(e)}
-						className="overflow-hidden p-0 m-0 w-full text-sm font-medium tracking-normal leading-5 bg-transparent border-0 resize-none outline-0 text-gray-12 font-[inherit] [field-sizing:content] max-h-10"
+						className="overflow-hidden block px-1 -mx-1 m-0 w-[calc(100%+8px)] text-ui font-medium tracking-normal rounded-md ring-1 resize-none outline-none bg-app-sunken ring-app-line-strong focus:ring-2 focus:ring-app-accent text-fg-1 font-[inherit] [field-sizing:content] max-h-9"
 					/>
+				) : canEditTitle ? (
+					<button
+						type="button"
+						title={title}
+						aria-label={`Rename ${title}`}
+						onClick={() => setEditing(true)}
+						className="block p-0 m-0 w-full text-left rounded focus-ring"
+					>
+						<span className="text-ui font-medium line-clamp-2 text-fg-1 [overflow-wrap:anywhere]">
+							{title}
+						</span>
+					</button>
 				) : (
 					<p
 						title={title}
-						className="p-0 m-0 text-sm font-medium tracking-normal leading-5 line-clamp-2 text-gray-12 [overflow-wrap:anywhere]"
-						onClick={() => {
-							if (!sharedCapCard) {
-								if (userId === cap.ownerId) {
-									setEditing(true);
-								}
-							}
-						}}
+						className="p-0 m-0 text-ui font-medium line-clamp-2 text-fg-1 [overflow-wrap:anywhere]"
 					>
 						{title}
 					</p>
 				)}
 			</div>
 
-			<div className="flex gap-1.5 items-center min-w-0 h-5">
-				{sharedStatus}
-				{sharedStatus && (
-					<span aria-hidden className="text-[13px] text-gray-7">
-						·
-					</span>
-				)}
-				{isDateEditing && !sharedCapCard ? (
-					<input
-						type="text"
-						value={dateValue}
-						onChange={handleDateChange}
-						onBlur={handleDateBlur}
-						onKeyDown={handleDateKeyDown}
-						className="flex-1 min-w-0 h-5 text-[13px] leading-5 truncate bg-transparent text-gray-10 focus:outline-none"
-						placeholder="YYYY-MM-DD HH:mm:ss"
-					/>
-				) : (
-					<Tooltip content={`Cap created at ${effectiveDate}`}>
-						<p
-							className="min-w-0 text-[13px] leading-5 truncate transition-colors cursor-pointer text-gray-10 hover:text-gray-12"
-							onClick={handleDateClick}
-						>
-							{showFullDate
-								? formatDateTime(effectiveDate)
-								: formatFromNow(effectiveDate)}
-						</p>
-					</Tooltip>
-				)}
+			<div className="flex flex-wrap gap-x-3 gap-y-1 items-center min-w-0">
+				<div className="flex flex-wrap grow gap-x-1.5 items-center min-w-0 min-h-5">
+					{sharedStatus}
+					{sharedStatus && !isDateEditing && (
+						<span aria-hidden className="text-caption text-fg-3">
+							·
+						</span>
+					)}
+					{renderDate()}
+				</div>
+				{metaEnd}
 			</div>
+			{showFullDate && !canEditDate && !archivedDate && (
+				<p className="text-caption text-fg-2">Recorded {fullDate}</p>
+			)}
 		</div>
 	);
 };

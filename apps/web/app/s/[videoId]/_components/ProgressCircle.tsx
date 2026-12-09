@@ -187,7 +187,7 @@ const ProgressCircle = ({
 			<div className="flex absolute inset-0 flex-col justify-center items-center p-2">
 				<p
 					className={clsx(
-						"text-sm font-semibold tabular-nums md:leading-tight leading-tight text-white xs:text-sm md:text-lg",
+						"text-ui font-medium tabular-nums text-white md:text-title-sm",
 						progressTextClassName,
 					)}
 				>
@@ -195,7 +195,7 @@ const ProgressCircle = ({
 				</p>
 				<p
 					className={clsx(
-						"mt-0.5 leading-tight text-[10px] text-white/80 text-center",
+						"mt-0.5 text-micro text-white/80 text-center",
 						subTextClassName,
 					)}
 				>

@@ -128,9 +128,10 @@ function button(label: string) {
 	if (!element) throw new Error(`Button not found: ${label}`);
 	return element;
 }
+const placeSelector = '[role="radiogroup"][aria-labelledby] [role="radio"]';
 function destination(name: string) {
 	const element = [
-		...document.querySelectorAll<HTMLButtonElement>("button[aria-pressed]"),
+		...document.querySelectorAll<HTMLButtonElement>(placeSelector),
 	].find((candidate) => candidate.textContent?.startsWith(name));
 	if (!element) throw new Error(`Destination not found: ${name}`);
 	return element;
@@ -154,8 +155,8 @@ describe("moving Caps from My Caps to a team location", () => {
 		await render();
 		expect(button("Move").disabled).toBe(true);
 		await chooseTeam();
-		expect(destination("Acme").getAttribute("aria-pressed")).toBe("true");
-		expect(destination("My Caps").getAttribute("aria-pressed")).toBe("false");
+		expect(destination("Acme").getAttribute("aria-checked")).toBe("true");
+		expect(destination("My Caps").getAttribute("aria-checked")).toBe("false");
 		expect(document.body.textContent).toContain(
 			"People in Acme will be able to watch it",
 		);
@@ -197,7 +198,7 @@ describe("moving Caps from My Caps to a team location", () => {
 
 	it("keeps folder moves within their original location", async () => {
 		await render({ type: "folder", folderId, currentParentId: null });
-		expect(document.querySelector("[aria-pressed]")).toBeNull();
+		expect(document.querySelector(placeSelector)).toBeNull();
 		expect(mocks.destinations).not.toHaveBeenCalled();
 		expect(mocks.folders).toHaveBeenCalledWith({ type: "personal" });
 	});
@@ -319,7 +320,7 @@ describe("choosing between many places", () => {
 		if (!input) throw new Error("Place search missing");
 		expect(document.activeElement).not.toBe(input);
 		await type(input, "support");
-		const visible = [...document.querySelectorAll("button[aria-pressed]")].map(
+		const visible = [...document.querySelectorAll(placeSelector)].map(
 			(element) => element.getAttribute("title"),
 		);
 		expect(visible).toEqual(["Customer support"]);

@@ -1,18 +1,16 @@
 "use client";
 
-import { Button } from "@cap/ui";
 import { type Folder, PublicCollection } from "@cap/web-domain";
-import { faCheck } from "@fortawesome/free-solid-svg-icons/faCheck";
-import { faCopy } from "@fortawesome/free-solid-svg-icons/faCopy";
-import { faGlobe } from "@fortawesome/free-solid-svg-icons/faGlobe";
-import { faSliders } from "@fortawesome/free-solid-svg-icons/faSliders";
 import { useMutation } from "@tanstack/react-query";
+import clsx from "clsx";
+import { Check, Copy, Globe, SlidersHorizontal } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { setCollectionLogo } from "@/actions/collections/logo";
 import { setSpaceCollectionVisibility } from "@/actions/collections/visibility";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import { Tooltip } from "@/components/Tooltip";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import { useCopyCollectionLink } from "@/lib/public-collection-client";
@@ -50,6 +48,7 @@ export const CollectionShareControl = ({
 		PublicCollection.resolvePublicPageSettings(settings),
 	);
 	const [open, setOpen] = useState(false);
+	const [savedAt, setSavedAt] = useState(0);
 
 	useEffect(() => setPub(isPublic), [isPublic]);
 	useEffect(
@@ -64,7 +63,10 @@ export const CollectionShareControl = ({
 			error instanceof Error ? error.message : "Something went wrong",
 		);
 	};
-	const onSuccess = () => router.refresh();
+	const onSuccess = () => {
+		setSavedAt(Date.now());
+		router.refresh();
+	};
 
 	const folderMutation = useEffectMutation({
 		mutationFn: (data: {
@@ -145,9 +147,9 @@ export const CollectionShareControl = ({
 		persist({ public: false });
 	};
 
-	// Optimistically merge into the local draft but persist only the patch —
-	// the server merges it into the stored settings, so a concurrent logo
-	// upload (or another in-flight patch) is never overwritten.
+	// Merge into the local draft optimistically, but persist only the patch.
+	// The server merges it into the stored settings, so a concurrent logo
+	// upload is never overwritten.
 	const updateSettings = (patch: PublicPageSettingsUpdate) => {
 		setDraft((prev) => ({ ...prev, ...patch }));
 		persist({ settings: patch });
@@ -164,6 +166,7 @@ export const CollectionShareControl = ({
 			isPublic={pub}
 			isPro={isPro}
 			isPending={isPending}
+			savedAt={savedAt}
 			settings={draft}
 			onTogglePublic={handleTogglePublic}
 			onUpdateSettings={updateSettings}
@@ -173,39 +176,56 @@ export const CollectionShareControl = ({
 		/>
 	) : null;
 
+	// The space header's controls are 36px and folder headers' are 32px. Phones
+	// get 40px squares, since the row scrolls sideways there.
+	const height =
+		kind === "space"
+			? "sm:h-9 sm:[@media(pointer:coarse)]:h-10"
+			: "sm:h-8 sm:[@media(pointer:coarse)]:h-10";
+	const iconButton = clsx("px-0 w-10 h-10 sm:px-3 sm:w-auto", height);
+
 	if (pub) {
 		return (
-			<div className="flex gap-2 items-center">
-				<Tooltip content="Copy public link">
+			<div className="flex gap-2 items-center shrink-0">
+				<Tooltip content={copied ? "Copied" : "Copy public link"}>
 					<button
 						type="button"
 						onClick={copy}
-						className="group flex gap-2 items-center pr-1.5 pl-3.5 h-9 text-sm rounded-full border shadow-[0_1px_2px_rgba(0,0,0,0.05)] transition-colors border-gray-4 bg-gray-1 hover:bg-gray-2 hover:border-gray-5"
+						aria-label={copied ? "Public link copied" : "Copy public link"}
+						className={clsx(
+							"inline-flex gap-2 items-center px-3 h-10 rounded-lg border transition-colors duration-150 focus-ring border-app-line bg-app-surface text-ui text-fg-2 hover:bg-app-hover hover:text-fg-1",
+							height,
+						)}
 					>
-						<FontAwesomeIcon icon={faGlobe} className="text-blue-9 size-3" />
-						<span className="max-w-[140px] truncate text-gray-11 sm:max-w-[220px]">
+						<Icon icon={Globe} size={14} className="shrink-0 text-fg-3" />
+						<span
+							aria-hidden
+							className="hidden truncate sm:inline max-w-[220px]"
+						>
 							{displayUrl}
 						</span>
-						<span className="flex justify-center items-center rounded-md transition-colors size-6 text-gray-10 group-hover:text-gray-12">
-							<FontAwesomeIcon
-								icon={copied ? faCheck : faCopy}
-								className={copied ? "size-3 text-blue-11" : "size-3"}
-							/>
+						<span aria-hidden className="sm:hidden">
+							Copy link
 						</span>
+						<Icon
+							icon={copied ? Check : Copy}
+							size={14}
+							className={
+								copied ? "shrink-0 text-app-accent-text" : "shrink-0 text-fg-3"
+							}
+						/>
 					</button>
 				</Tooltip>
 				{canManage && (
-					<Button
-						type="button"
+					<AppButton
 						variant="secondary"
-						size="sm"
-						className="gap-2 px-4 h-9"
+						className={iconButton}
 						disabled={isPending}
 						onClick={() => setOpen(true)}
 					>
-						<FontAwesomeIcon icon={faSliders} className="size-3 text-gray-10" />
-						Customize
-					</Button>
+						<Icon icon={SlidersHorizontal} size={16} className="text-fg-3" />
+						<span className="max-sm:sr-only">Customize</span>
+					</AppButton>
 				)}
 				{dialog}
 			</div>
@@ -214,17 +234,15 @@ export const CollectionShareControl = ({
 
 	return (
 		<>
-			<Button
-				type="button"
+			<AppButton
 				variant="secondary"
-				size="sm"
-				className="gap-2 px-4 h-9"
+				className={clsx("shrink-0", iconButton)}
 				disabled={isPending}
 				onClick={() => setOpen(true)}
 			>
-				<FontAwesomeIcon icon={faGlobe} className="size-3 text-gray-10" />
-				Share
-			</Button>
+				<Icon icon={Globe} size={16} className="text-fg-3" />
+				<span className="max-sm:sr-only">Share</span>
+			</AppButton>
 			{dialog}
 		</>
 	);

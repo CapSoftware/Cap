@@ -12,6 +12,7 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { useCommentEditor } from "../tabs/Activity/comment-drafts";
 import {
 	clampWindow,
 	fullWindow,
@@ -88,8 +89,9 @@ export function TimelineProvider({
 }: TimelineProviderProps) {
 	const [hoveredId, setHoveredId] = useState<string | null>(null);
 	const [expandedId, setExpandedId] = useState<string | null>(null);
+	const timelineDraft = useCommentEditor()?.timelineDraft;
 	const [composerAnchor, setComposerAnchor] = useState<ComposerAnchor | null>(
-		null,
+		() => (timelineDraft?.current ? { t: timelineDraft.current.t } : null),
 	);
 
 	// null means "the whole video", which is not the same as [0, duration]

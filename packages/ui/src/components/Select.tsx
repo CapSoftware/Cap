@@ -12,11 +12,11 @@ const SelectVariantContext = React.createContext<SelectVariant>("default");
 
 const selectTriggerVariants = cva(
 	cx(
-		"font-medium flex transition-all duration-200 text-[13px] outline-0",
+		"font-medium flex transition-colors duration-150 text-ui outline-none focus-ring",
 		"border items-center justify-between gap-2 whitespace-nowrap",
 		"disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-gray-3 disabled:text-gray-9",
 		"ring-0 ring-gray-6 ring-offset-gray-6 data-[state=open]:border-gray-7 data-[state=open]:ring-gray-7 data-[state=open]:ring-1 data-[state=open]:ring-offset-0",
-		"data-placeholder:text-gray-12",
+		"data-[placeholder]:text-fg-2",
 		"data-[slot=select-value]:*:line-clamp-1 data-[slot=select-value]:*:flex data-[slot=select-value]:*:items-center data-[slot=select-value]:*:gap-2",
 		"[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg]:transition-transform [&_svg]:duration-200",
 		"[&[data-state=open]_svg.caret-icon]:rotate-180",
@@ -29,7 +29,7 @@ const selectTriggerVariants = cva(
 		variants: {
 			variant: {
 				default:
-					"bg-gray-2 border-gray-5 text-gray-12 hover:bg-gray-3 hover:border-gray-6",
+					"bg-app-surface border-app-line-strong text-fg-1 hover:border-gray-a8",
 				dark: "bg-gray-12 transition-all duration-200 data-[state=open]:ring-offset-2 data-[state=open]:ring-gray-10 ring-transparent ring-offset-gray-3 text-gray-1 border-gray-5 hover:bg-gray-11 hover:border-gray-6",
 				light:
 					"bg-gray-1 transition-all duration-200 data-[state=open]:ring-offset-2 data-[state=open]:ring-gray-10 ring-transparent ring-offset-gray-3 text-gray-12 border-gray-5 hover:bg-gray-3 hover:border-gray-6",
@@ -38,9 +38,9 @@ const selectTriggerVariants = cva(
 					"bg-transparent text-gray-12 border-transparent hover:bg-gray-3 hover:border-gray-6",
 			},
 			size: {
-				default: "w-full h-[44px] px-4 rounded-xl",
-				fit: "w-fit h-[32px] px-3 rounded-[10px]",
-				sm: "w-fit h-[32px] px-3 rounded-[10px]",
+				default: "w-full h-8 px-3 rounded-lg [@media(pointer:coarse)]:h-10",
+				fit: "w-fit h-8 px-3 rounded-lg",
+				sm: "w-fit h-8 px-3 rounded-lg",
 				md: "w-fit h-[40px] px-3 rounded-xl",
 				lg: "w-fit h-[48px] px-4 rounded-xl",
 			},
@@ -57,6 +57,7 @@ const selectContentVariants = cva(
 		"data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95",
 		"data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2",
 		"data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2",
+		"motion-reduce:animate-none",
 	),
 	{
 		defaultVariants: {
@@ -64,7 +65,7 @@ const selectContentVariants = cva(
 		},
 		variants: {
 			variant: {
-				default: "bg-gray-2 border-gray-5 text-gray-12",
+				default: "bg-app-raised border-transparent text-fg-1 shadow-app-pop",
 				dark: "hover:bg-gray-11-50 bg-gray-12 dark-button-border dark-button-shadow text-gray-1 border-gray-5",
 				light:
 					"bg-gray-1 transition-all duration-200 data-[state=open]:ring-offset-2 data-[state=open]:ring-gray-10 ring-transparent ring-offset-gray-3 text-gray-12 border-gray-5",
@@ -78,9 +79,9 @@ const selectContentVariants = cva(
 
 const selectItemVariants = cva(
 	cx(
-		"relative flex w-full cursor-default items-center gap-2 py-2 pr-8 pl-3 text-[13px]",
-		"rounded-lg outline-hidden select-none transition-colors duration-200",
-		"data-disabled:pointer-events-none data-disabled:opacity-50 data-disabled:text-gray-9",
+		"relative flex w-full cursor-default items-center gap-2 min-h-8 py-1.5 pr-8 pl-2 text-ui",
+		"rounded-lg outline-none select-none transition-colors duration-100",
+		"data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
 		"[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
 	),
 	{
@@ -89,7 +90,8 @@ const selectItemVariants = cva(
 		},
 		variants: {
 			variant: {
-				default: "text-gray-12 hover:bg-gray-3 focus:bg-gray-3",
+				default:
+					"text-fg-2 hover:bg-app-hover hover:text-fg-1 focus:bg-app-hover focus:text-fg-1",
 				dark: "text-gray-1 hover:text-gray-12 focus:text-gray-12 hover:bg-gray-1 focus:bg-gray-1",
 				light:
 					"text-gray-12 hover:text-gray-12 hover:bg-gray-3 focus:bg-gray-3",
@@ -110,9 +112,15 @@ function Select({
 	placeholder,
 	onValueChange,
 	value,
+	id,
+	"aria-label": ariaLabel,
+	"aria-labelledby": ariaLabelledBy,
 	...props
 }: React.ComponentProps<typeof SelectPrimitive.Root> & {
 	className?: string;
+	id?: string;
+	"aria-label"?: string;
+	"aria-labelledby"?: string;
 	variant?: SelectVariant;
 	options: {
 		value: string;
@@ -137,8 +145,11 @@ function Select({
 				size={size}
 				className={className}
 				icon={icon}
+				id={id}
+				aria-label={ariaLabel}
+				aria-labelledby={ariaLabelledBy}
 			>
-				<SelectValue className="text-sm" placeholder={placeholder} />
+				<SelectValue placeholder={placeholder} />
 			</SelectTrigger>
 			<SelectContent variant={variant}>
 				{options.map((option) => (
@@ -240,7 +251,7 @@ function SelectContent({
 					className={cx(
 						"p-1",
 						position === "popper" &&
-							"h-(--radix-select-trigger-height) w-full min-w-(--radix-select-trigger-width) scroll-my-1",
+							"h-[var(--radix-select-trigger-height)] w-full min-w-[var(--radix-select-trigger-width)] scroll-my-1",
 					)}
 				>
 					<SelectVariantContext.Provider value={variant}>
@@ -260,7 +271,7 @@ function SelectLabel({
 	return (
 		<SelectPrimitive.Label
 			data-slot="select-label"
-			className={cx("text-gray-10 px-3 py-1.5 text-sm", className)}
+			className={cx("text-fg-3 px-2 py-1.5 text-caption", className)}
 			{...props}
 		/>
 	);
@@ -306,7 +317,10 @@ function SelectSeparator({
 	return (
 		<SelectPrimitive.Separator
 			data-slot="select-separator"
-			className={cx("-mx-1 my-1 h-px pointer-events-none bg-gray-5", className)}
+			className={cx(
+				"-mx-1 my-1 h-px pointer-events-none bg-app-line",
+				className,
+			)}
 			{...props}
 		/>
 	);

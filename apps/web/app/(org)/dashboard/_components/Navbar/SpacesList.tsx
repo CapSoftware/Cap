@@ -1,21 +1,16 @@
 "use client";
 
-import { Button } from "@cap/ui";
 import type { Space } from "@cap/web-domain";
-import { faLayerGroup } from "@fortawesome/free-solid-svg-icons/faLayerGroup";
-import { faLock } from "@fortawesome/free-solid-svg-icons/faLock";
-import { faPlus } from "@fortawesome/free-solid-svg-icons/faPlus";
-import { faXmark } from "@fortawesome/free-solid-svg-icons/faXmark";
 import clsx from "clsx";
-import { AnimatePresence, motion } from "framer-motion";
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { ChevronDown, ChevronUp, Lock, Plus } from "lucide-react";
 import Link from "next/link";
 import { useParams, usePathname, useRouter } from "next/navigation";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { shareCap } from "@/actions/caps/share";
-import { deleteSpace } from "@/actions/organization/delete-space";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import { Tooltip } from "@/components/Tooltip";
 import {
@@ -27,13 +22,16 @@ import { useDashboardContext } from "../../Contexts";
 import type { Spaces } from "../../dashboard-data";
 import { LayersIcon } from "../AnimatedIcons";
 import type { LayersIconHandle } from "../AnimatedIcons/Layers";
-import { ConfirmationDialog } from "../ConfirmationDialog";
+import { sidebarRowFocus } from "./Items";
+import { NavPendingMark } from "./NavPendingMark";
 import SpaceDialog from "./SpaceDialog";
 
 const SPACE_DROP_CONCURRENCY = 4;
+const SPACE_LIMIT = 5;
 
 const SpacesList = ({ toggleMobileNav }: { toggleMobileNav?: () => void }) => {
 	const { spacesData, sidebarCollapsed } = useDashboardContext();
+	const labelId = useId();
 	const [showSpaceDialog, setShowSpaceDialog] = useState(false);
 	const [showAllSpaces, setShowAllSpaces] = useState(false);
 	const [activeDropTarget, setActiveDropTarget] = useState<string | null>(null);
@@ -41,52 +39,30 @@ const SpacesList = ({ toggleMobileNav }: { toggleMobileNav?: () => void }) => {
 	const params = useParams();
 	const pathname = usePathname();
 	const layersIconRef = useRef<LayersIconHandle>(null);
+	const activeSpaceRef = useRef<HTMLLIElement>(null);
+	const reduceMotion = useReducedMotion();
+	const activeSpaceId =
+		typeof params.spaceId === "string" ? params.spaceId : undefined;
 
-	const [confirmOpen, setConfirmOpen] = useState(false);
-	const [pendingDeleteSpace, setPendingDeleteSpace] = useState<Spaces | null>(
-		null,
-	);
-	const [removing, setRemoving] = useState(false);
-
-	const handleDeleteSpace = (e: React.MouseEvent, space: Spaces) => {
-		e.preventDefault();
-		e.stopPropagation();
-		setPendingDeleteSpace(space);
-		setConfirmOpen(true);
-	};
-
-	const confirmRemoveSpace = async () => {
-		if (!pendingDeleteSpace) return;
-		setRemoving(true);
-		try {
-			const result = await deleteSpace(pendingDeleteSpace.id);
-			if (result.success) {
-				toast.success("Space deleted successfully");
-				router.refresh();
-				if (params.spaceId === pendingDeleteSpace.id) {
-					router.push("/dashboard");
-				}
-			} else {
-				toast.error(result.error || "Failed to delete space");
-			}
-		} catch (error) {
-			console.error("Error deleting space:", error);
-			toast.error("Failed to delete space");
-		} finally {
-			setRemoving(false);
-			setConfirmOpen(false);
-			setPendingDeleteSpace(null);
-		}
-	};
-
-	const { displayedSpaces, hasMoreSpaces, hiddenSpacesCount } = useMemo(() => {
+	const { displayedSpaces, hiddenSpacesCount } = useMemo(() => {
 		const spaces = spacesData ?? [];
+		if (showAllSpaces) {
+			return { displayedSpaces: spaces, hiddenSpacesCount: 0 };
+		}
+		const base = spaces.slice(0, SPACE_LIMIT);
+		const active = spaces.find((space) => space.id === activeSpaceId);
+		const displayed =
+			active && !base.includes(active) ? [...base, active] : base;
 		return {
-			displayedSpaces: showAllSpaces ? spaces : spaces.slice(0, 3),
-			hasMoreSpaces: spaces.length > 3,
-			hiddenSpacesCount: Math.max(0, spaces.length - 3),
+			displayedSpaces: displayed,
+			hiddenSpacesCount: spaces.length - displayed.length,
 		};
-	}, [spacesData, showAllSpaces]);
+	}, [spacesData, showAllSpaces, activeSpaceId]);
+
+	useEffect(() => {
+		if (!displayedSpaces.some((space) => space.id === activeSpaceId)) return;
+		activeSpaceRef.current?.scrollIntoView({ block: "nearest" });
+	}, [activeSpaceId, displayedSpaces]);
 
 	if (!spacesData) return null;
 
@@ -166,41 +142,38 @@ const SpacesList = ({ toggleMobileNav }: { toggleMobileNav?: () => void }) => {
 	const activeSpaceParams = (spaceId: Space.SpaceIdOrOrganisationId) =>
 		params.spaceId === spaceId;
 
+	const browseActive = pathname.includes("/dashboard/spaces/browse");
+
 	return (
 		<div className="flex flex-col mt-5">
 			<div
 				className={clsx(
-					"flex items-center mb-1 h-7",
+					"flex items-center mb-1 h-8",
 					sidebarCollapsed ? "justify-center" : "justify-between",
 				)}
 			>
-				<h2
+				<p
+					id={labelId}
 					className={clsx(
-						"pl-3 text-xs font-medium truncate text-gray-10",
-						sidebarCollapsed ? "hidden" : "flex",
+						"pl-2 font-medium truncate text-caption text-fg-3",
+						sidebarCollapsed ? "sr-only" : "flex",
 					)}
 				>
 					Spaces
-				</h2>
+				</p>
 				<Tooltip position="right" content="Create space">
-					<Button
-						className={clsx(
-							"p-0 min-w-[unset] rounded-lg bg-transparent border-transparent hover:bg-gray-3 hover:border-transparent",
-							sidebarCollapsed ? "size-8" : "size-6",
-						)}
-						variant="white"
+					<AppButton
+						variant="ghost"
+						square
+						size="md"
+						aria-label="Create space"
+						className="hit"
 						onClick={() => {
 							setShowSpaceDialog(true);
 						}}
 					>
-						<FontAwesomeIcon
-							className={clsx(
-								"text-gray-10",
-								sidebarCollapsed ? "size-3.5" : "size-3",
-							)}
-							icon={faPlus}
-						/>
-					</Button>
+						<Icon icon={Plus} size={14} />
+					</AppButton>
 				</Tooltip>
 			</div>
 
@@ -216,42 +189,42 @@ const SpacesList = ({ toggleMobileNav }: { toggleMobileNav?: () => void }) => {
 					onMouseEnter={() => layersIconRef.current?.startAnimation()}
 					onMouseLeave={() => layersIconRef.current?.stopAnimation()}
 					href="/dashboard/spaces/browse"
+					aria-current={browseActive ? "page" : undefined}
 					className={clsx(
-						"relative border border-transparent transition z-3",
+						"flex relative isolate items-center mb-px rounded-lg transition-colors duration-150 ease-snap text-ui",
+						sidebarRowFocus,
 						sidebarCollapsed
-							? "flex justify-center px-0 mb-0.5 items-center w-full size-9"
-							: "h-9 w-full px-3 mb-0.5",
-						pathname.includes("/dashboard/spaces/browse")
-							? "dashboard-nav-active pointer-events-none"
-							: "dashboard-nav-hover",
-						"flex items-center justify-start rounded-lg outline-none overflow-hidden",
+							? "justify-center mx-auto size-8"
+							: "gap-2.5 px-2 w-full h-8",
+						browseActive
+							? "font-medium dashboard-nav-active text-fg-1"
+							: "text-fg-2 hover:text-fg-1 dashboard-nav-hover",
 					)}
 				>
-					<LayersIcon
-						ref={layersIconRef}
-						className={clsx(
-							pathname.includes("/dashboard/spaces/browse")
-								? "text-gray-12"
-								: "text-gray-10",
-						)}
-						size={sidebarCollapsed ? 18 : 16}
-					/>
-					<p
-						className={clsx(
-							"text-sm truncate",
-							pathname.includes("/dashboard/spaces/browse")
-								? "font-medium text-gray-12"
-								: "text-gray-11",
-							sidebarCollapsed ? "hidden" : "ml-2.5",
-						)}
-					>
+					<span className="flex justify-center items-center size-5 shrink-0">
+						<LayersIcon
+							ref={layersIconRef}
+							className={browseActive ? "text-fg-1" : "text-fg-3"}
+							size={sidebarCollapsed ? 17 : 15}
+						/>
+					</span>
+					<span className={sidebarCollapsed ? "sr-only" : "truncate"}>
 						Browse spaces
-					</p>
+					</span>
+					<NavPendingMark spinner={!sidebarCollapsed} />
 				</Link>
 			</Tooltip>
 
-			<div>
+			{/* biome-ignore lint/a11y/useSemanticElements: Safari VoiceOver drops list semantics from unstyled lists. */}
+			<ul
+				// biome-ignore lint/a11y/noRedundantRoles: Safari VoiceOver drops list semantics from unstyled lists.
+				role="list"
+				aria-labelledby={labelId}
+				className={clsx("flex flex-col", sidebarCollapsed && "items-center")}
+			>
 				{displayedSpaces.map((space: Spaces) => {
+					const isActive = activeSpaceParams(space.id);
+					const isDropTarget = activeDropTarget === space.id;
 					return (
 						<Tooltip
 							position="right"
@@ -260,134 +233,111 @@ const SpacesList = ({ toggleMobileNav }: { toggleMobileNav?: () => void }) => {
 							key={space.id}
 						>
 							<li
+								ref={isActive ? activeSpaceRef : undefined}
 								className={clsx(
-									"relative list-none transition-colors overflow-visible duration-150 rounded-lg mb-0.5",
-									activeSpaceParams(space.id)
-										? "cursor-default"
-										: "cursor-pointer",
+									"relative mb-px rounded-lg",
+									sidebarCollapsed ? "size-8" : "w-full",
 								)}
 								onDragOver={(e) => handleDragOver(e, space.id)}
 								onDragLeave={handleDragLeave}
 								onDrop={(e) => handleDrop(e, space.id)}
 							>
-								{activeSpaceParams(space.id) && (
+								{isActive && (
 									<motion.div
 										layoutId="navlinks"
-										className={clsx(
-											"absolute rounded-lg dashboard-nav-active",
-											sidebarCollapsed
-												? "inset-0 right-0 left-0 mx-auto"
-												: "inset-0",
-										)}
+										className="absolute inset-0 rounded-lg pointer-events-none dashboard-nav-active"
 										style={{ willChange: "transform" }}
 										transition={{
 											layout: {
 												type: "tween",
-												duration: 0.1,
+												duration: reduceMotion ? 0 : 0.1,
 											},
 										}}
 									/>
 								)}
 								<AnimatePresence>
-									{activeDropTarget === space.id && (
+									{isDropTarget && (
 										<motion.div
-											className="absolute inset-0 z-10 rounded-lg border transition-all duration-200 pointer-events-none border-blue-9 bg-blue-3"
-											initial={{ opacity: 0 }}
+											className="absolute inset-0 z-10 rounded-lg ring-1 pointer-events-none ring-app-accent bg-app-accent-soft"
+											initial={{ opacity: reduceMotion ? 1 : 0 }}
 											animate={{ opacity: 1 }}
-											exit={{ opacity: 0 }}
-											transition={{ duration: 0.2 }}
+											exit={{ opacity: reduceMotion ? 1 : 0 }}
+											transition={{
+												duration: reduceMotion ? 0 : 0.15,
+												ease: [0.23, 1, 0.32, 1],
+											}}
 										/>
 									)}
 								</AnimatePresence>
 								<Link
 									href={`/dashboard/spaces/${space.id}`}
+									onClick={() => toggleMobileNav?.()}
+									aria-current={isActive ? "page" : undefined}
 									className={clsx(
-										"flex relative z-10 px-3 rounded-lg transition-colors group/space",
+										"flex relative isolate z-10 items-center rounded-lg transition-colors duration-150 ease-snap text-ui",
+										sidebarRowFocus,
 										sidebarCollapsed
-											? "justify-center items-center px-0 h-9"
-											: "items-start py-2 min-h-9",
-										!activeSpaceParams(space.id) && "dashboard-nav-hover",
+											? "justify-center mx-auto size-8"
+											: "gap-2.5 px-2 w-full h-8",
+										isActive || isDropTarget
+											? "font-medium text-fg-1"
+											: "text-fg-2 hover:text-fg-1 dashboard-nav-hover",
+										isActive && "cursor-default",
 									)}
 								>
-									<SignedImageUrl
-										image={space.iconUrl}
-										name={space.name}
-										letterClass={clsx(
-											sidebarCollapsed ? "text-sm" : "text-[11px]",
-										)}
+									<span
 										className={clsx(
-											"relative flex-shrink-0",
-											sidebarCollapsed ? "size-6" : "mt-px size-[18px]",
+											"flex justify-center items-center shrink-0",
+											sidebarCollapsed ? "size-6" : "size-5",
 										)}
-									/>
-									{!sidebarCollapsed && (
+									>
+										<SignedImageUrl
+											image={space.iconUrl}
+											name={space.name}
+											letterClass={
+												sidebarCollapsed ? "text-caption" : "text-micro"
+											}
+											className={clsx(
+												"relative flex-shrink-0",
+												sidebarCollapsed ? "size-6" : "size-[18px]",
+											)}
+										/>
+									</span>
+									<span
+										className={
+											sidebarCollapsed ? "sr-only" : "min-w-0 truncate"
+										}
+									>
+										{space.name}
+									</span>
+									{space.hasPassword && (
 										<>
-											<span
-												className={clsx(
-													"ml-2.5 min-w-0 text-sm leading-5 line-clamp-2 transition-colors [overflow-wrap:anywhere] group-hover/space:text-gray-12",
-													activeSpaceParams(space.id)
-														? "font-medium text-gray-12"
-														: "text-gray-11",
-												)}
-											>
-												{space.name}
-											</span>
-											{space.hasPassword && (
-												<FontAwesomeIcon
-													icon={faLock}
-													className="mt-[5px] ml-1.5 size-2.5 shrink-0 text-amber-600"
+											{!sidebarCollapsed && (
+												<Icon
+													icon={Lock}
+													size={12}
+													className="shrink-0 text-fg-3"
 												/>
 											)}
-											{!space.primary && space.currentUserCanManage && (
-												<button
-													type="button"
-													onClick={(e) => handleDeleteSpace(e, space)}
-													className={
-														"flex justify-center items-center -my-0.5 -mr-1.5 ml-auto rounded-md opacity-0 transition-all size-6 shrink-0 group-hover/space:opacity-100 focus-visible:opacity-100 hover:bg-gray-4"
-													}
-													aria-label={`Delete ${space.name} space`}
-												>
-													<FontAwesomeIcon
-														icon={faXmark}
-														className="size-3 text-gray-10"
-													/>
-												</button>
-											)}
+											<span className="sr-only">, password protected</span>
 										</>
 									)}
+									<NavPendingMark spinner={!sidebarCollapsed} />
 								</Link>
 							</li>
 						</Tooltip>
 					);
 				})}
-			</div>
+			</ul>
 
 			<SpaceToggleControl
 				showAllSpaces={showAllSpaces}
-				hasMoreSpaces={hasMoreSpaces}
 				sidebarCollapsed={sidebarCollapsed}
 				hiddenSpacesCount={hiddenSpacesCount}
 				setShowAllSpaces={setShowAllSpaces}
+				onNavigate={toggleMobileNav}
 			/>
 
-			<ConfirmationDialog
-				open={confirmOpen}
-				icon={<FontAwesomeIcon icon={faLayerGroup} />}
-				title="Delete space"
-				description={
-					pendingDeleteSpace
-						? `Are you sure you want to delete the space "${pendingDeleteSpace.name}"? This action cannot be undone.`
-						: ""
-				}
-				confirmLabel={removing ? "Deleting..." : "Delete"}
-				cancelLabel="Cancel"
-				loading={removing}
-				onConfirm={confirmRemoveSpace}
-				onCancel={() => {
-					setConfirmOpen(false);
-					setPendingDeleteSpace(null);
-				}}
-			/>
 			<SpaceDialog
 				open={showSpaceDialog}
 				onClose={() => setShowSpaceDialog(false)}
@@ -402,43 +352,59 @@ const SpacesList = ({ toggleMobileNav }: { toggleMobileNav?: () => void }) => {
 
 const SpaceToggleControl = ({
 	showAllSpaces,
-	hasMoreSpaces,
 	sidebarCollapsed,
 	hiddenSpacesCount,
 	setShowAllSpaces,
+	onNavigate,
 }: {
 	showAllSpaces: boolean;
-	hasMoreSpaces: boolean;
 	sidebarCollapsed: boolean;
 	hiddenSpacesCount: number;
 	setShowAllSpaces: (show: boolean) => void;
+	onNavigate?: () => void;
 }) => {
-	if (sidebarCollapsed) return null;
-	if (!showAllSpaces && hasMoreSpaces) {
+	if (sidebarCollapsed) {
+		if (hiddenSpacesCount === 0) return null;
 		return (
-			<button
-				type="button"
-				onClick={() => setShowAllSpaces(true)}
-				className="flex justify-between items-center px-3 w-full h-9 truncate rounded-lg transition-colors cursor-pointer text-gray-10 hover:text-gray-12 dashboard-nav-hover"
-			>
-				<span className="text-sm text-gray-10">+ {hiddenSpacesCount} more</span>
-				<ChevronDown size={16} className="ml-2" />
-			</button>
+			<Tooltip position="right" content="Browse all spaces">
+				<Link
+					href="/dashboard/spaces/browse"
+					onClick={() => onNavigate?.()}
+					aria-label={`${hiddenSpacesCount} more ${hiddenSpacesCount === 1 ? "space" : "spaces"}`}
+					className={clsx(
+						"flex justify-center items-center mx-auto font-medium tabular-nums rounded-lg transition-colors duration-150 ease-snap size-8 text-caption text-fg-2 bg-app-sunken hover:text-fg-1 hover:bg-app-press",
+						sidebarRowFocus,
+					)}
+				>
+					+{hiddenSpacesCount}
+				</Link>
+			</Tooltip>
 		);
 	}
-	if (showAllSpaces) {
-		return (
-			<button
-				type="button"
-				onClick={() => setShowAllSpaces(false)}
-				className="flex justify-between items-center px-3 w-full h-9 truncate rounded-lg transition-colors cursor-pointer text-gray-10 hover:text-gray-12 dashboard-nav-hover"
-			>
-				<span className="text-sm text-gray-10">Show less</span>
-				<ChevronUp size={16} className="ml-2" />
-			</button>
-		);
-	}
-	return null;
+	if (!showAllSpaces && hiddenSpacesCount === 0) return null;
+	const expanded = showAllSpaces;
+	return (
+		<button
+			type="button"
+			onClick={() => setShowAllSpaces(!expanded)}
+			aria-expanded={expanded}
+			className={clsx(
+				"flex gap-2.5 items-center px-2 w-full h-8 rounded-lg transition-colors duration-150 ease-snap cursor-pointer text-ui text-fg-2 hover:text-fg-1 dashboard-nav-hover",
+				sidebarRowFocus,
+			)}
+		>
+			<span className="flex justify-center items-center size-5 shrink-0">
+				<Icon
+					icon={expanded ? ChevronUp : ChevronDown}
+					size={16}
+					className="text-fg-3"
+				/>
+			</span>
+			<span className="truncate">
+				{expanded ? "Show less" : `${hiddenSpacesCount} more`}
+			</span>
+		</button>
+	);
 };
 
 export default SpacesList;

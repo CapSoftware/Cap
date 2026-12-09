@@ -7,9 +7,14 @@ import { useCurrentUser } from "@/app/Layout/AuthContext";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import type { CommentType } from "../../../Share";
 import { RecordActionButtons } from "../../media-comment/record-actions";
-import { useOptionalPlayback } from "../../playback/PlaybackContext";
+import {
+	useCoarseTime,
+	useOptionalPlayback,
+} from "../../playback/PlaybackContext";
 import type { RecordIntentKind } from "../../timeline/TimelineComposer";
+import { firstName, useActivityContext } from "./activity-context";
 import CommentInput from "./CommentInput";
+import { useCommentDraft } from "./comment-drafts";
 
 // Same deal as the timeline: capture and upload code only loads once someone
 // presses record.
@@ -31,11 +36,6 @@ interface ActivityComposerProps {
 	onCommentSuccess?: (comment: CommentType) => void;
 }
 
-/**
- * The panel's composer, pinned above the comment list. Leading with it (rather
- * than parking it under the scroll) means the primary action is the first thing
- * in the sidebar and an empty panel reads as an invitation.
- */
 export function ActivityComposer({
 	videoId,
 	ownerName,
@@ -47,7 +47,13 @@ export function ActivityComposer({
 	onCommentSuccess,
 }: ActivityComposerProps) {
 	const user = useCurrentUser();
+	const draft = useCommentDraft();
+	const { isOwner } = useActivityContext();
 	const playback = useOptionalPlayback();
+	const ownerFirstName = isOwner ? null : firstName(ownerName);
+	const placeholder = ownerFirstName
+		? `Reply to ${ownerFirstName}…`
+		: "Add a comment";
 	const [recordIntent, setRecordIntent] = useState<{
 		kind: RecordIntentKind;
 		t: number;
@@ -71,18 +77,18 @@ export function ActivityComposer({
 			<button
 				type="button"
 				onClick={() => setShowAuthOverlay(true)}
-				className="flex w-full items-center gap-2 p-2 text-left rounded-lg border transition-colors bg-gray-1 border-gray-5 hover:border-gray-6"
+				className="flex gap-2 items-center p-2 w-full text-left rounded-xl border shadow-app-xs transition-colors duration-150 bg-app-surface border-app-line hover:border-app-line-strong focus-ring"
 			>
-				<span className="flex justify-center items-center rounded-full size-7 shrink-0 bg-gray-4 text-gray-10">
+				<span className="flex justify-center items-center rounded-full size-7 shrink-0 bg-app-sunken text-fg-3">
 					<svg viewBox="0 0 16 16" className="size-4 fill-current" aria-hidden>
 						<title>Viewer</title>
 						<path d="M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0 1.2c-2.6 0-4.8 1.5-4.8 3.3 0 .6.5 1 1.1 1h7.4c.6 0 1.1-.4 1.1-1 0-1.8-2.2-3.3-4.8-3.3Z" />
 					</svg>
 				</span>
-				<span className="flex-1 text-sm truncate text-gray-8">
-					{ownerName ? `Respond to ${ownerName}...` : "Leave a comment"}
+				<span className="flex-1 truncate text-base sm:text-body text-fg-3">
+					{placeholder}
 				</span>
-				<span className="text-xs font-medium shrink-0 text-blue-9">
+				<span className="inline-flex items-center px-2 h-6 font-medium rounded-md text-caption shrink-0 text-app-accent-text bg-app-accent-soft">
 					Sign in
 				</span>
 			</button>
@@ -92,25 +98,29 @@ export function ActivityComposer({
 	return (
 		<>
 			<CommentInput
+				draft={draft}
 				collapsible
 				onSubmit={onSubmit}
-				disabled={disabled}
-				placeholder={
-					ownerName ? `Respond to ${ownerName}...` : "Leave a comment"
+				disabled={disabled || draft.posting}
+				placeholder={placeholder}
+				buttonLabel={
+					<>
+						Comment
+						<ComposerTime />
+					</>
 				}
-				buttonLabel="Comment"
 				avatar={
 					<SignedImageUrl
 						image={user.imageUrl}
 						name={user.name ?? "You"}
 						className="size-7 rounded-full"
-						letterClass="text-[11px] font-medium"
+						letterClass="text-micro font-medium"
 					/>
 				}
 				actions={
 					canRecordMedia ? (
 						<RecordActionButtons
-							disabled={disabled}
+							disabled={disabled || draft.posting}
 							onSelect={startRecording}
 						/>
 					) : null
@@ -133,3 +143,36 @@ export function ActivityComposer({
 		</>
 	);
 }
+
+/** The moment a new comment will pin to. Reads as "at 0:12" to a screen reader. */
+export function ComposerTime() {
+	const playback = useOptionalPlayback();
+	if (!playback || !(playback.getDuration() > 0)) return null;
+	return <ComposerTimeLabel />;
+}
+
+function ComposerTimeLabel() {
+	const time = useCoarseTime(1000);
+	const label = formatComposerTime(time);
+	return (
+		<>
+			<span
+				aria-hidden
+				className="px-1 font-medium tabular-nums rounded-md bg-white/15 text-micro"
+			>
+				{label}
+			</span>
+			<span className="sr-only"> at {label}</span>
+		</>
+	);
+}
+
+const formatComposerTime = (seconds: number) => {
+	const total = Math.max(0, Math.floor(seconds));
+	const hours = Math.floor(total / 3600);
+	const minutes = Math.floor((total % 3600) / 60);
+	const secs = String(total % 60).padStart(2, "0");
+	return hours > 0
+		? `${hours}:${String(minutes).padStart(2, "0")}:${secs}`
+		: `${minutes}:${secs}`;
+};

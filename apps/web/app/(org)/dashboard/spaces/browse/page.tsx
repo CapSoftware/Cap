@@ -1,17 +1,30 @@
 "use client";
 
-import { Button, Input } from "@cap/ui";
-import { faEdit } from "@fortawesome/free-solid-svg-icons/faEdit";
-import { faLayerGroup } from "@fortawesome/free-solid-svg-icons/faLayerGroup";
-import { faPlus } from "@fortawesome/free-solid-svg-icons/faPlus";
-import { faTrash } from "@fortawesome/free-solid-svg-icons/faTrash";
-import { Search } from "lucide-react";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuItem,
+	DropdownMenuTrigger,
+	Input,
+} from "@cap/ui";
+import {
+	Ellipsis,
+	Globe,
+	Layers,
+	Lock,
+	Pencil,
+	Plus,
+	Search,
+	Trash2,
+} from "lucide-react";
+import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { deleteSpace } from "@/actions/organization/delete-space";
 import { getSpaceMemberIds } from "@/actions/organization/get-space-member-ids";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import {
 	normalizeOrganizationRole,
@@ -25,6 +38,9 @@ import SpaceDialog, {
 } from "../../_components/Navbar/SpaceDialog";
 import { useDashboardContext } from "../../Contexts";
 import type { Spaces } from "../../dashboard-data";
+
+const plural = (count: number, word: string) =>
+	`${count} ${word}${count === 1 ? "" : "s"}`;
 
 export default function BrowseSpacesPage() {
 	const { spacesData } = useDashboardContext();
@@ -48,12 +64,32 @@ export default function BrowseSpacesPage() {
 	);
 	const [removing, setRemoving] = useState(false);
 
-	const handleDeleteSpace = (e: React.MouseEvent, space: Spaces) => {
-		e.preventDefault();
-		e.stopPropagation();
+	const handleDeleteSpace = (space: Spaces) => {
 		dialogRequest.current += 1;
 		setPendingDeleteSpace(space);
 		setConfirmOpen(true);
+	};
+
+	const handleEditSpace = async (space: Spaces) => {
+		const request = ++dialogRequest.current;
+		// Saving replaces the space's members with this list, so it must
+		// start from the real ones.
+		const members = await getSpaceMemberIds(space.id).catch(() => null);
+		if (request !== dialogRequest.current) return;
+		if (!members) {
+			toast.error("Couldn't load this space's members");
+			return;
+		}
+		setEditSpace({
+			id: space.id,
+			name: space.name,
+			members,
+			iconUrl: space.iconUrl ?? undefined,
+			settings: space.settings,
+			hasPassword: space.hasPassword,
+			public: space.public,
+		});
+		setShowSpaceDialog(true);
 	};
 
 	const getRoleLabel = (role: Spaces["currentUserRole"]) => {
@@ -69,17 +105,17 @@ export default function BrowseSpacesPage() {
 		try {
 			const result = await deleteSpace(pendingDeleteSpace.id);
 			if (result.success) {
-				toast.success("Space deleted successfully");
+				toast.success("Space deleted");
 				router.refresh();
 				if (params.spaceId === pendingDeleteSpace.id) {
 					router.push("/dashboard");
 				}
 			} else {
-				toast.error(result.error || "Failed to delete space");
+				toast.error(result.error || "Couldn't delete the space");
 			}
 		} catch (error) {
 			console.error("Error deleting space:", error);
-			toast.error("Failed to delete space");
+			toast.error("Couldn't delete the space");
 		} finally {
 			setRemoving(false);
 			setConfirmOpen(false);
@@ -87,54 +123,64 @@ export default function BrowseSpacesPage() {
 		}
 	};
 
+	const trimmedQuery = searchQuery.trim();
+
 	return (
 		<>
 			<div className="flex flex-wrap gap-x-6 gap-y-4 justify-between items-center mb-4 w-full">
-				<div className="min-w-0">
-					<p className="text-sm text-gray-10">
-						Shared libraries for your teams and projects
-					</p>
-				</div>
-				<div className="flex flex-wrap gap-2 items-center w-full sm:w-auto">
+				<p className="min-w-0 text-ui text-fg-2">
+					Shared libraries for your teams and projects
+				</p>
+				<div className="flex gap-2 items-center w-full sm:w-auto">
 					<div className="flex relative flex-1 sm:flex-none sm:w-64">
-						<div className="flex absolute inset-y-0 left-3 items-center pointer-events-none">
-							<Search className="size-3.5 text-gray-9" />
+						<div className="flex absolute inset-y-0 left-3 z-10 items-center pointer-events-none">
+							<Icon icon={Search} size={14} className="text-fg-3" />
 						</div>
 						<Input
 							type="text"
+							aria-label="Search spaces"
 							placeholder="Search spaces"
-							className="flex-1 pr-3 pl-8 w-full h-9 text-sm rounded-full placeholder:text-gray-9"
+							className="flex-1 pr-3 pl-8 w-full"
 							value={searchQuery}
 							onChange={(e) => setSearchQuery(e.target.value)}
 						/>
 					</div>
-					<Button
+					<AppButton
+						variant="primary"
+						className="[@media(pointer:coarse)]:h-10"
 						onClick={() => {
 							dialogRequest.current += 1;
 							setShowSpaceDialog(true);
 						}}
-						size="sm"
-						variant="dark"
-						className="gap-2 px-4 h-9"
 					>
-						<FontAwesomeIcon className="size-3" icon={faPlus} />
+						<Icon icon={Plus} size={14} />
 						Create space
-					</Button>
+					</AppButton>
 				</div>
 			</div>
-			<div className="overflow-x-auto rounded-xl border shadow-[0_1px_2px_rgba(0,0,0,0.04)] border-gray-3 bg-gray-1">
-				<table className="min-w-full">
-					<thead className="bg-gray-2">
-						<tr className="text-xs text-left text-gray-10">
-							<th className="px-3 py-2.5 sm:px-5 font-medium">Name</th>
-							<th className="hidden px-3 py-2.5 sm:px-5 font-medium sm:table-cell">
+			<div className="overflow-x-auto rounded-xl border shadow-app-xs border-app-line bg-app-surface">
+				<table className="w-full table-fixed">
+					<thead className="bg-app-bg">
+						<tr className="text-left text-caption text-fg-2">
+							<th scope="col" className="px-3 py-2.5 font-medium sm:px-5">
+								Name
+							</th>
+							<th
+								scope="col"
+								className="hidden px-3 py-2.5 w-36 font-medium sm:px-5 sm:table-cell"
+							>
 								Members
 							</th>
-							<th className="hidden px-3 py-2.5 sm:px-5 font-medium sm:table-cell">
+							<th
+								scope="col"
+								className="hidden px-3 py-2.5 w-28 font-medium sm:px-5 sm:table-cell"
+							>
 								Videos
 							</th>
-							<th className="px-3 py-2.5 sm:px-5 font-medium">Role</th>
-							<th className="px-3 py-2.5 sm:px-5 font-medium">
+							<th scope="col" className="px-3 py-2.5 w-28 font-medium sm:px-5">
+								Role
+							</th>
+							<th scope="col" className="px-2 py-2.5 w-14 sm:px-3">
 								<span className="sr-only">Actions</span>
 							</th>
 						</tr>
@@ -144,102 +190,121 @@ export default function BrowseSpacesPage() {
 							<tr>
 								<td
 									colSpan={5}
-									className="px-5 py-10 text-sm text-center border-t border-gray-3 text-gray-10"
+									className="px-5 py-10 text-center border-t text-ui border-app-line text-fg-2"
 								>
-									Loading Spaces…
+									<output>Loading spaces…</output>
 								</td>
 							</tr>
 						)}
 						{spacesData && filteredSpaces && filteredSpaces.length === 0 && (
 							<tr>
-								<td
-									colSpan={5}
-									className="px-5 py-10 text-sm text-center border-t border-gray-3 text-gray-10"
-								>
-									No spaces found.
+								<td colSpan={5} className="px-5 py-10 border-t border-app-line">
+									<div className="flex flex-col gap-2 items-center text-center">
+										<p className="text-ui text-fg-2 [overflow-wrap:anywhere]">
+											{trimmedQuery
+												? `No spaces match “${trimmedQuery}”`
+												: "No spaces yet"}
+										</p>
+										{searchQuery && (
+											<AppButton
+												variant="ghost"
+												size="sm"
+												onClick={() => setSearchQuery("")}
+											>
+												Clear search
+											</AppButton>
+										)}
+									</div>
 								</td>
 							</tr>
 						)}
 						{filteredSpaces?.map((space: Spaces) => {
+							const canManage = space.currentUserCanManage && !space.primary;
 							return (
 								<tr
 									key={space.id}
-									onClick={() => router.push(`/dashboard/spaces/${space.id}`)}
-									className="border-t transition-colors cursor-pointer group hover:bg-gray-2 border-gray-3"
+									className="relative border-t transition-colors duration-150 cursor-pointer group border-app-line hover:bg-app-hover"
 								>
-									<td className="flex gap-3 items-center px-3 py-3 sm:px-5 min-w-0">
-										<SignedImageUrl
-											image={space.iconUrl}
-											name={space.name}
-											className="relative flex-shrink-0 size-7"
-											letterClass="text-sm"
-										/>
-										<span
-											title={space.name}
-											className="text-sm font-medium leading-5 line-clamp-2 text-gray-12 [overflow-wrap:anywhere] max-w-[140px] sm:max-w-[260px] xl:max-w-[min(34vw,480px)]"
-										>
-											{space.name}
-										</span>
+									<td className="px-3 py-3 min-w-0 sm:px-5">
+										<div className="flex gap-3 items-center min-w-0">
+											<SignedImageUrl
+												image={space.iconUrl}
+												name={space.name}
+												className="relative flex-shrink-0 size-7"
+												letterClass="text-sm"
+											/>
+											<div className="flex flex-col gap-0.5 min-w-0">
+												<div className="flex gap-1.5 items-center min-w-0">
+													<Link
+														href={`/dashboard/spaces/${space.id}`}
+														title={space.name}
+														className="text-body font-medium text-fg-1 line-clamp-2 [overflow-wrap:anywhere] rounded-sm focus-ring after:absolute after:inset-0 after:content-['']"
+													>
+														{space.name}
+													</Link>
+													{space.hasPassword && (
+														<span className="inline-flex shrink-0 text-fg-3">
+															<Icon icon={Lock} size={14} />
+															<span className="sr-only">
+																Password protected
+															</span>
+														</span>
+													)}
+													{space.public && (
+														<span className="inline-flex shrink-0 text-fg-3">
+															<Icon icon={Globe} size={14} />
+															<span className="sr-only">Public</span>
+														</span>
+													)}
+												</div>
+												<span className="tabular-nums text-caption text-fg-2 sm:hidden">
+													{plural(space.memberCount, "member")} ·{" "}
+													{plural(space.videoCount, "video")}
+												</span>
+											</div>
+										</div>
 									</td>
-									<td className="hidden px-3 py-3 sm:px-5 text-sm whitespace-nowrap tabular-nums sm:table-cell text-gray-11">
-										{space.memberCount} member
-										{space.memberCount === 1 ? "" : "s"}
+									<td className="hidden px-3 py-3 whitespace-nowrap tabular-nums text-ui text-fg-2 sm:px-5 sm:table-cell">
+										{plural(space.memberCount, "member")}
 									</td>
-									<td className="hidden px-3 py-3 sm:px-5 text-sm whitespace-nowrap tabular-nums sm:table-cell text-gray-11">
-										{space.videoCount} video
-										{space.videoCount === 1 ? "" : "s"}
+									<td className="hidden px-3 py-3 whitespace-nowrap tabular-nums text-ui text-fg-2 sm:px-5 sm:table-cell">
+										{plural(space.videoCount, "video")}
 									</td>
-									<td className="px-3 py-3 sm:px-5 text-sm">
-										<span className="inline-flex items-center px-2 h-6 text-xs font-medium rounded-full bg-gray-3 text-gray-11">
+									<td className="px-3 py-3 sm:px-5">
+										<span className="inline-flex items-center px-2 h-6 font-medium whitespace-nowrap rounded-full text-caption bg-app-sunken text-fg-2">
 											{getRoleLabel(space.currentUserRole)}
 										</span>
 									</td>
-									<td className="px-3 w-px sm:px-5">
-										{space.currentUserCanManage && !space.primary ? (
-											<div className="flex gap-1 justify-end opacity-60 transition-opacity group-hover:opacity-100">
-												<Button
-													variant="outline"
-													aria-label={`Edit ${space.name}`}
-													className="size-8 p-0 min-w-[unset] rounded-lg border-transparent hover:border-gray-4 hover:bg-gray-1"
-													size="sm"
-													onClick={async (e) => {
-														e.stopPropagation();
-														const request = ++dialogRequest.current;
-														// Saving replaces the space's members with this
-														// list, so it must start from the real ones.
-														const members = await getSpaceMemberIds(
-															space.id,
-														).catch(() => null);
-														if (request !== dialogRequest.current) return;
-														if (!members) {
-															toast.error(
-																"Could not load this space's members",
-															);
-															return;
-														}
-														setEditSpace({
-															id: space.id,
-															name: space.name,
-															members,
-															iconUrl: space.iconUrl ?? undefined,
-															settings: space.settings,
-															hasPassword: space.hasPassword,
-															public: space.public,
-														});
-														setShowSpaceDialog(true);
-													}}
-												>
-													<FontAwesomeIcon icon={faEdit} className="size-3" />
-												</Button>
-												<Button
-													variant="outline"
-													aria-label={`Delete ${space.name}`}
-													onClick={(e) => handleDeleteSpace(e, space)}
-													className="size-8 p-0 min-w-[unset] rounded-lg border-transparent hover:border-gray-4 hover:bg-gray-1"
-													size="sm"
-												>
-													<FontAwesomeIcon icon={faTrash} className="size-3" />
-												</Button>
+									<td className="px-2 sm:px-3">
+										{canManage ? (
+											<div className="flex relative z-10 justify-end">
+												<DropdownMenu modal={false}>
+													<DropdownMenuTrigger asChild>
+														<AppButton
+															variant="ghost"
+															square
+															aria-label={`Options for ${space.name}`}
+															className="opacity-0 transition-[opacity,background-color,color,transform] group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 data-[state=open]:bg-app-hover [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:size-10"
+														>
+															<Icon icon={Ellipsis} size={16} />
+														</AppButton>
+													</DropdownMenuTrigger>
+													<DropdownMenuContent align="end" className="min-w-40">
+														<DropdownMenuItem
+															onSelect={() => void handleEditSpace(space)}
+														>
+															<Icon icon={Pencil} size={14} />
+															Edit
+														</DropdownMenuItem>
+														<DropdownMenuItem
+															variant="danger"
+															onSelect={() => handleDeleteSpace(space)}
+														>
+															<Icon icon={Trash2} size={14} />
+															Delete
+														</DropdownMenuItem>
+													</DropdownMenuContent>
+												</DropdownMenu>
 											</div>
 										) : (
 											<div className="h-8" />
@@ -267,14 +332,11 @@ export default function BrowseSpacesPage() {
 			/>
 			<ConfirmationDialog
 				open={confirmOpen}
-				icon={<FontAwesomeIcon icon={faLayerGroup} />}
+				icon={<Icon icon={Layers} size={16} />}
 				title="Delete space"
-				description={
-					pendingDeleteSpace
-						? `Are you sure you want to delete the space "${pendingDeleteSpace?.name || "selected"}"? This action cannot be undone.`
-						: "Are you sure you want to delete this space? This action cannot be undone."
-				}
-				confirmLabel={removing ? "Deleting..." : "Delete"}
+				description={`${pendingDeleteSpace?.name ?? "This space"} and its folders will be removed. The videos stay in their owners' libraries.`}
+				confirmLabel={removing ? "Deleting…" : "Delete space"}
+				confirmVariant="destructive"
 				cancelLabel="Cancel"
 				loading={removing}
 				onConfirm={confirmRemoveSpace}

@@ -55,12 +55,12 @@ export function BranchAnchor({
 	);
 }
 
-// The pseudo-element grows the hit area to ~46px on touch screens (the visual
-// node is 30px, under the 44px guideline) without touching the layout; hit
+// The pseudo-element grows the hit area to ~48px on touch screens (the visual
+// node is 32px, under the 44px guideline) without touching the layout; hit
 // tests on a pseudo-element resolve to the button itself, so node-targeted
 // delegation (`closest("[data-comment-id]")`) still works.
 export const NODE_BASE_CLASS =
-	"pointer-events-auto absolute left-0 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full transition-shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9 data-[active]:ring-2 data-[active]:ring-blue-9 [@media(pointer:coarse)]:before:content-[''] [@media(pointer:coarse)]:before:absolute [@media(pointer:coarse)]:before:-inset-2 [@media(pointer:coarse)]:before:rounded-full";
+	"pointer-events-auto absolute left-0 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full transition-shadow duration-150 focus-ring data-[active]:ring-2 data-[active]:ring-app-accent [@media(pointer:coarse)]:before:content-[''] [@media(pointer:coarse)]:before:absolute [@media(pointer:coarse)]:before:-inset-2 [@media(pointer:coarse)]:before:rounded-full";
 
 interface TimelineBranchProps {
 	id: string;
@@ -118,12 +118,10 @@ export const TimelineBranch = memo(function TimelineBranch({
 				title={label}
 				className={clsx(
 					NODE_BASE_CLASS,
-					glyph === "emoji"
-						? "text-[22px] leading-none"
-						: "shadow-[0_1px_3px_rgba(18,22,31,0.10)]",
-					glyph === "audio" ? "bg-blue-9 text-white" : null,
+					glyph === "emoji" ? "text-[22px] leading-none" : "shadow-app-xs",
+					glyph === "audio" ? "bg-app-accent-fill text-white" : null,
 					glyph === "text" || glyph === "video"
-						? "bg-white text-gray-12 ring-1 ring-gray-5"
+						? "bg-app-surface text-fg-1 ring-1 ring-app-line-strong"
 						: null,
 					sending && "opacity-50",
 				)}
@@ -175,13 +173,13 @@ function BranchGlyphContent({
 	return (
 		<motion.span
 			layoutId={morphId}
-			className="block overflow-hidden rounded-full size-[26px]"
+			className="block overflow-hidden rounded-full size-[28px]"
 		>
 			<SignedImageUrl
 				image={avatarUrl}
 				name={authorName}
 				className="size-full"
-				letterClass="text-[11px] font-medium"
+				letterClass="text-micro font-medium"
 			/>
 		</motion.span>
 	);

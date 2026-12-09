@@ -113,16 +113,18 @@ export function getUploadFailureMessage(
 				: "This recording exceeds the free plan duration limit.";
 		}
 		if (canRetryFailedProcessing(uploadProgress, canRetryProcessing)) {
-			return uploadProgress.errorMessage || "Processing failed.";
+			return (
+				uploadProgress.errorMessage || "This video didn't finish processing."
+			);
 		}
 
 		return (
 			uploadProgress.errorMessage ||
-			"Processing failed. Ask the owner to retry processing or re-upload the recording."
+			"This video isn't ready yet. Check back soon."
 		);
 	}
 
-	return "Upload stalled before processing finished. Re-upload the recording to continue.";
+	return "The upload stopped before it finished. Upload it again from Cap.";
 }
 
 export const SECOND = 1000;

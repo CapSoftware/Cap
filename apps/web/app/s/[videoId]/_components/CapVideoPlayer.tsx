@@ -1,22 +1,28 @@
 "use client";
 
 import { LogoSpinner } from "@cap/ui";
-import { calculateStrokeDashoffset, getProgressCircleConfig } from "@cap/utils";
-import type { Video } from "@cap/web-domain";
-import { faPlay } from "@fortawesome/free-solid-svg-icons/faPlay";
+import type { ImageUpload, Video } from "@cap/web-domain";
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { AlertTriangleIcon, InfoIcon } from "lucide-react";
+import { InfoIcon } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import {
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import { retryVideoProcessing } from "@/actions/video/retry-processing";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { AppButton } from "@/components/app-ui/button";
 import type { ShareCallToAction } from "@/lib/share-call-to-action";
-import CommentStamp from "./CommentStamp";
 import { CallToActionOverlay } from "./call-to-action/CallToActionOverlay";
+import { CAPTION_CUE_CLASS, CAPTION_CUE_LIFT_CLASS } from "./caption-cue";
 import { bindCaptionTrackCueText } from "./caption-tracks";
 import { resolveInitialPlaybackUrl } from "./initial-playback-url";
 import {
@@ -37,6 +43,13 @@ import {
 	probeAvcFromUrl,
 	shouldPatchAvcLevelForIos,
 } from "./mp4-level-patch";
+import { PlayerCommentMarkers } from "./PlayerCommentMarkers";
+import {
+	NOTICE_BUTTON_CLASS,
+	PendingLabel,
+	PlayerNotice,
+	UploadStatusOverlay,
+} from "./PlayerStatusOverlays";
 import {
 	type ResolvedPlaybackSource,
 	resolvePlaybackSource,
@@ -51,6 +64,7 @@ import {
 	type UploadProgress,
 } from "./upload-progress";
 import { VideoPoster, VideoPreviewGif } from "./VideoPreviewGif";
+import { BigPlayButton } from "./video/big-play-button";
 import {
 	MediaPlayer,
 	MediaPlayerCaptions,
@@ -69,7 +83,6 @@ import {
 	MediaPlayerTime,
 	MediaPlayerVideo,
 	MediaPlayerVolume,
-	MediaPlayerVolumeIndicator,
 } from "./video/media-player";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./video/tooltip";
 import { captureVideoFrameDataUrl } from "./video-frame-thumbnail";
@@ -80,25 +93,10 @@ const UploadProgressTracker = dynamic(() => import("./UploadProgressTracker"), {
 	ssr: false,
 });
 
-const { circumference } = getProgressCircleConfig();
-
 // Stable defaults: a `= []` in the destructuring mints a new array identity
 // every render, which re-runs every hook/memo that lists the prop as a dep.
 const NO_COMMENTS: NonNullable<Props["comments"]> = [];
 const NO_CAPTIONS: CaptionOption[] = [];
-
-function getProgressStatusText(
-	status: "uploading" | "processing" | "generating_thumbnail",
-) {
-	switch (status) {
-		case "processing":
-			return "Processing";
-		case "generating_thumbnail":
-			return "Finishing up";
-		default:
-			return "Uploading";
-	}
-}
 
 type EnhancedAudioStatus = "PROCESSING" | "COMPLETE" | "ERROR" | "SKIPPED";
 
@@ -144,6 +142,7 @@ interface Props {
 		type: "text" | "emoji";
 		content: string;
 		authorName?: string | null;
+		authorImage?: ImageUpload.ImageUrl | null;
 	}>;
 	onSeek?: (time: number) => void;
 	enhancedAudioUrl?: string | null;
@@ -161,6 +160,9 @@ interface Props {
 	onUploadComplete?: () => void;
 	callToAction?: ShareCallToAction | null;
 	posterUrl?: string | null;
+	/** Rendered inside the player root, under the controls, so it follows fullscreen. */
+	overlay?: ReactNode;
+	onPlaybackUnavailableChange?: (unavailable: boolean) => void;
 }
 
 const FRAME_COVER_LEAD_MS = 100;
@@ -223,9 +225,11 @@ export function CapVideoPlayer({
 	onUploadComplete,
 	callToAction = null,
 	posterUrl = null,
+	overlay = null,
+	onPlaybackUnavailableChange,
 }: Props) {
 	const [currentCue, setCurrentCue] = useState<string>("");
-	const [controlsVisible, setControlsVisible] = useState(false);
+	const [previewArmed, setPreviewArmed] = useState(false);
 	const [mainControlsVisible, setMainControlsVisible] = useState(false);
 	const [toggleCaptions, setToggleCaptions] = useState(!captionsInitiallyOff);
 	const [showPlayButton, setShowPlayButton] = useState(false);
@@ -527,16 +531,29 @@ export function CapVideoPlayer({
 
 	// Track when all data is ready for comment markers
 	const [markersReady, setMarkersReady] = useState(false);
-	const [hoveredComment, setHoveredComment] = useState<string | null>(null);
-
-	// Memoize hover handlers to prevent render loops
-	const handleMouseEnter = useCallback((commentId: string) => {
-		setHoveredComment(commentId);
-	}, []);
-
-	const handleMouseLeave = useCallback(() => {
-		setHoveredComment(null);
-	}, []);
+	const markerComments = useMemo(
+		() =>
+			comments.filter(
+				(comment) =>
+					comment &&
+					comment.timestamp !== null &&
+					comment.id &&
+					!(disableCommentStamps && comment.type === "text") &&
+					!(disableReactionStamps && comment.type === "emoji"),
+			),
+		[comments, disableCommentStamps, disableReactionStamps],
+	);
+	const seekToMarker = useCallback(
+		(time: number) => {
+			if (onSeek) {
+				onSeek(time);
+				return;
+			}
+			const video = videoRef.current;
+			if (video) video.currentTime = time;
+		},
+		[onSeek, videoRef],
+	);
 
 	useEffect(() => {
 		// Only show markers when we have duration, comments, and video element
@@ -968,18 +985,34 @@ export function CapVideoPlayer({
 			: "Optimizing video";
 	const rawPlaybackBadgeDescription =
 		uploadProgressRaw?.status === "error"
-			? "The processed version is unavailable right now, so this page is playing the original uploaded file instead."
-			: "This page is temporarily playing the original uploaded file while Cap finishes processing the optimized version for smoother playback and broader compatibility.";
+			? "Playing the original upload."
+			: "Playing the original while Cap optimizes this video.";
+	const showUploadStatus =
+		(blockPlaybackDuringProcessing || !videoLoaded) &&
+		hasActiveProgress &&
+		!showUploadFailureOverlay;
 	const blockPlaybackControls =
 		((blockPlaybackDuringProcessing || !videoLoaded) && hasActiveProgress) ||
-		showUploadFailureOverlay;
+		showUploadFailureOverlay ||
+		showPlaybackResolutionError;
+	// Docked: the control bar renders into the timeline deck, off the video.
+	const docked = externalTimeline && controlsPortalEl !== null;
+
+	const playbackUnavailable =
+		showUploadFailureOverlay || showPlaybackResolutionError;
+	useEffect(() => {
+		onPlaybackUnavailableChange?.(playbackUnavailable);
+	}, [playbackUnavailable, onPlaybackUnavailableChange]);
+	useEffect(
+		() => () => onPlaybackUnavailableChange?.(false),
+		[onPlaybackUnavailableChange],
+	);
 
 	return (
 		<MediaPlayer
-			onMouseEnter={() => setControlsVisible(true)}
-			onMouseLeave={() => setControlsVisible(false)}
-			onTouchStart={() => setControlsVisible(true)}
-			onTouchEnd={() => setControlsVisible(false)}
+			onPointerEnter={(event) => {
+				if (event.pointerType === "mouse") setPreviewArmed(true);
+			}}
 			className={clsx(
 				mediaPlayerClassName,
 				"[&::-webkit-media-text-track-display]:!hidden",
@@ -993,30 +1026,36 @@ export function CapVideoPlayer({
 				/>
 			)}
 			{showUploadFailureOverlay && (
-				<div className="flex absolute inset-0 flex-col px-3 gap-3 z-[20] justify-center items-center bg-black transition-opacity duration-300">
-					<AlertTriangleIcon className="text-red-500 size-12" />
-					<p className="text-gray-11 text-sm leading-relaxed text-center text-balance w-full max-w-[340px] mx-auto">
-						{uploadFailureMessage}
-					</p>
+				<PlayerNotice message={uploadFailureMessage}>
 					{canRetryUploadProcessing && (
-						<button
-							type="button"
+						<AppButton
 							onClick={retryProcessing}
 							disabled={isRetryingProcessing}
-							className="px-4 py-2 text-sm font-medium text-white bg-blue-500 rounded-full transition-colors disabled:opacity-60 disabled:cursor-not-allowed hover:bg-blue-600"
+							className={NOTICE_BUTTON_CLASS}
 						>
-							{isRetryingProcessing ? "Retrying..." : "Retry Processing"}
-						</button>
+							<PendingLabel
+								pending={isRetryingProcessing}
+								idle="Try again"
+								busy="Trying again"
+							/>
+						</AppButton>
 					)}
-				</div>
+					{isUploadFailed && canRetryProcessing && (
+						<AppButton asChild className={NOTICE_BUTTON_CLASS}>
+							<Link href="/dashboard/caps">Go to my Caps</Link>
+						</AppButton>
+					)}
+				</PlayerNotice>
 			)}
 			{showPlaybackResolutionError && (
-				<div className="flex absolute inset-0 flex-col px-3 gap-3 z-[20] justify-center items-center bg-black transition-opacity duration-300">
-					<AlertTriangleIcon className="text-red-500 size-12" />
-					<p className="text-gray-11 text-sm leading-relaxed text-center text-balance w-full max-w-[340px] mx-auto">
-						Could not load a playable video source. Reload to try again.
-					</p>
-				</div>
+				<PlayerNotice message="This video didn't load.">
+					<AppButton
+						onClick={() => window.location.reload()}
+						className={NOTICE_BUTTON_CLASS}
+					>
+						Reload
+					</AppButton>
+				</PlayerNotice>
 			)}
 			<div
 				className={clsx(
@@ -1035,17 +1074,16 @@ export function CapVideoPlayer({
 					<TooltipTrigger asChild>
 						<button
 							type="button"
-							className="absolute top-3 left-3 z-10 inline-flex items-center gap-1 rounded-full border border-white/10 bg-black/55 px-2 py-0.5 text-[11px] font-medium text-white/90 backdrop-blur-sm transition-colors hover:bg-black/70"
-							aria-label={rawPlaybackBadgeDescription}
+							className="hit focus-ring absolute top-3 left-3 z-10 inline-flex items-center gap-1 rounded-full border border-white/10 bg-black/55 px-2 py-0.5 text-micro font-medium text-white/90 backdrop-blur-sm transition-colors duration-150 hover:bg-black/70"
 						>
-							<InfoIcon className="size-3" />
+							<InfoIcon aria-hidden className="size-3" />
 							<span>{rawPlaybackBadgeLabel}</span>
 						</button>
 					</TooltipTrigger>
 					<TooltipContent
 						side="bottom"
 						align="start"
-						className="max-w-[260px] border border-white/10 bg-black/90 px-3 py-2 text-xs leading-relaxed text-white shadow-xl"
+						className="max-w-[260px] border border-white/10 bg-black/90 px-3 py-2 text-caption text-white shadow-xl"
 					>
 						{rawPlaybackBadgeDescription}
 					</TooltipContent>
@@ -1063,8 +1101,10 @@ export function CapVideoPlayer({
 			) : (
 				<VideoPreviewGif
 					videoId={videoId}
+					hoverOnly
 					preload={
 						!disablePreviewGif &&
+						previewArmed &&
 						!hasActiveUpload &&
 						!hasPlayedOnce &&
 						!showUploadFailureOverlay &&
@@ -1072,6 +1112,7 @@ export function CapVideoPlayer({
 					}
 					visible={
 						!disablePreviewGif &&
+						previewArmed &&
 						videoLoaded &&
 						!hasPlayedOnce &&
 						!showUploadFailureOverlay &&
@@ -1121,110 +1162,66 @@ export function CapVideoPlayer({
 				</MediaPlayerVideo>
 			)}
 			<AnimatePresence>
-				{(blockPlaybackDuringProcessing || !videoLoaded) &&
-					hasActiveProgress &&
-					!showUploadFailureOverlay && (
-						<>
-							<motion.div
-								initial={{ opacity: 0 }}
-								animate={{ opacity: 1 }}
-								exit={{ opacity: 0 }}
-								transition={{ duration: 0.2 }}
-								className="absolute inset-0 z-10 transition-all duration-300 bg-black/60 rounded-xl"
-							/>
-							<motion.div
-								initial={{ opacity: 0, y: 10 }}
-								animate={{ opacity: 1, y: 0 }}
-								exit={{ opacity: 0, y: 10 }}
-								transition={{ duration: 0.2 }}
-								className="flex absolute bottom-3 left-3 gap-2 items-center z-20"
-							>
-								<span className="text-sm font-semibold text-white">
-									{getProgressStatusText(
-										isProcessing
-											? "processing"
-											: isGeneratingThumbnail
-												? "generating_thumbnail"
-												: "uploading",
-									)}
-									{uploadProgress?.progress != null &&
-										uploadProgress.progress > 0 &&
-										` ${Math.round(uploadProgress.progress)}%`}
-								</span>
-								<svg
-									className="w-4 h-4 transform -rotate-90"
-									viewBox="0 0 20 20"
-								>
-									<title>Progress</title>
-									<circle
-										cx="10"
-										cy="10"
-										r="8"
-										stroke="currentColor"
-										strokeWidth="3"
-										fill="none"
-										className="text-white/30"
-									/>
-									<circle
-										cx="10"
-										cy="10"
-										r="8"
-										stroke="currentColor"
-										strokeWidth="3"
-										fill="none"
-										strokeLinecap="round"
-										className="text-white transition-all duration-200 ease-out"
-										style={{
-											strokeDasharray: `${circumference} ${circumference}`,
-											strokeDashoffset: `${calculateStrokeDashoffset(uploadProgress?.progress ?? 0, circumference)}`,
-										}}
-									/>
-								</svg>
-							</motion.div>
-						</>
-					)}
-				{showPlayButton &&
-					videoLoaded &&
-					!hasPlayedOnce &&
-					!showUploadFailureOverlay &&
-					!showPlaybackResolutionError && (
-						<motion.div
-							whileHover={{ scale: 1.1 }}
-							whileTap={{ scale: 0.9 }}
-							initial={{ opacity: 0, y: 10 }}
-							animate={{ opacity: 1, y: 0 }}
-							exit={{ opacity: 0, y: 10 }}
-							transition={{ duration: 0.2 }}
-							onClick={() => videoRef.current?.play()}
-							className="player-brand-play flex absolute inset-0 z-10 justify-center items-center m-auto bg-blue-500 rounded-full transition-colors transform cursor-pointer hover:bg-blue-600 size-12 xs:size-20 md:size-32"
-						>
-							<FontAwesomeIcon
-								icon={faPlay}
-								className="text-white size-4 xs:size-8 md:size-12"
-							/>
-						</motion.div>
-					)}
-			</AnimatePresence>
-			{resolvedSrc.data &&
-				videoLoaded &&
-				!hasActiveProgress &&
-				!showUploadFailureOverlay &&
-				!showPlaybackResolutionError &&
-				!disablePlaybackSpeedDial && (
-					<MediaPlayerPlaybackSpeedDial
-						defaultSpeed={defaultPlaybackSpeed}
-						fallbackDuration={playerDuration}
-						show={showPlayButton && !hasPlayedOnce}
+				{showUploadStatus && (
+					<UploadStatusOverlay
+						key="upload-status"
+						phase={
+							isProcessing
+								? "processing"
+								: isGeneratingThumbnail
+									? "generating_thumbnail"
+									: "uploading"
+						}
+						progress={
+							uploadProgress && "progress" in uploadProgress
+								? uploadProgress.progress
+								: null
+						}
 					/>
 				)}
+			</AnimatePresence>
+			<div className="flex absolute inset-0 z-20 flex-col gap-2 justify-center items-center pointer-events-none">
+				<AnimatePresence>
+					{showPlayButton &&
+						videoLoaded &&
+						!hasPlayedOnce &&
+						!showUploadFailureOverlay &&
+						!showPlaybackResolutionError && (
+							// The ring positions itself absolutely; this box gives it a
+							// footprint in the column so the dial stacks beneath it.
+							<motion.div
+								key="play"
+								exit={{ opacity: 0 }}
+								transition={{ duration: 0.15, ease: "easeOut" }}
+								className="relative size-14 pointer-events-auto xs:size-16 md:size-20"
+							>
+								<BigPlayButton
+									onPlay={() => {
+										void videoRef.current?.play().catch(() => undefined);
+									}}
+								/>
+							</motion.div>
+						)}
+				</AnimatePresence>
+				{resolvedSrc.data &&
+					videoLoaded &&
+					!hasActiveProgress &&
+					!showUploadFailureOverlay &&
+					!showPlaybackResolutionError &&
+					!disablePlaybackSpeedDial && (
+						<MediaPlayerPlaybackSpeedDial
+							layout="inline"
+							defaultSpeed={defaultPlaybackSpeed}
+							fallbackDuration={playerDuration}
+							show={showPlayButton && !hasPlayedOnce}
+						/>
+					)}
+			</div>
 			{currentCue && toggleCaptions && (
 				<div
 					className={clsx(
-						"absolute left-1/2 transform -translate-x-1/2 text-sm sm:text-xl z-40 pointer-events-none bg-black/80 text-white px-3 sm:px-4 py-1.5 sm:py-2 rounded-md text-center transition-all duration-300 ease-in-out",
-						"max-w-[90%] sm:max-w-[480px] md:max-w-[600px]",
-						controlsVisible || videoRef.current?.paused
-							? "bottom-16 sm:bottom-24"
-							: "bottom-3 sm:bottom-12",
+						CAPTION_CUE_CLASS,
+						docked ? "bottom-3 sm:bottom-6" : CAPTION_CUE_LIFT_CLASS,
 					)}
 				>
 					{currentCue}
@@ -1235,7 +1232,6 @@ export function CapVideoPlayer({
 				!isRefreshingInitialPlaybackSource &&
 				!showUploadFailureOverlay &&
 				!showPlaybackResolutionError && <MediaPlayerError />}
-			<MediaPlayerVolumeIndicator />
 			{callToAction &&
 				videoLoaded &&
 				!hasActiveProgress &&
@@ -1255,45 +1251,12 @@ export function CapVideoPlayer({
 						<MediaPlayerVolume expandable />
 					</div>
 				)}
-
-			{mainControlsVisible &&
-				markersReady &&
-				(() => {
-					const filteredComments = comments.filter(
-						(comment) =>
-							comment &&
-							comment.timestamp !== null &&
-							comment.id &&
-							!(disableCommentStamps && comment.type === "text") &&
-							!(disableReactionStamps && comment.type === "emoji"),
-					);
-
-					return filteredComments.map((comment) => {
-						const position = (Number(comment.timestamp) / playerDuration) * 100;
-						const containerPadding = 20;
-						const availableWidth = `calc(100% - ${containerPadding * 2}px)`;
-						const adjustedPosition = `calc(${containerPadding}px + (${position}% * ${availableWidth} / 100%))`;
-
-						return (
-							<CommentStamp
-								key={comment.id}
-								comment={comment}
-								adjustedPosition={adjustedPosition}
-								handleMouseEnter={handleMouseEnter}
-								handleMouseLeave={handleMouseLeave}
-								onSeek={onSeek}
-								hoveredComment={hoveredComment}
-							/>
-						);
-					});
-				})()}
-
+			{overlay}
 			{(() => {
 				// Docked: the bar renders into the timeline deck's slot through a
 				// portal. Same tree, same store; only where it paints changes. The
 				// overrides pin it visible and static (twMerge drops the base
 				// absolute/opacity-0/auto-hide classes).
-				const docked = externalTimeline && controlsPortalEl !== null;
 				const controls = (
 					<MediaPlayerControls
 						// Docked, the bar sits on the timeline card's white row instead
@@ -1321,7 +1284,7 @@ export function CapVideoPlayer({
 							/>
 						)}
 						<div className="flex gap-2 items-center w-full">
-							<div className="flex flex-1 gap-2 items-center">
+							<div className="flex flex-1 gap-2 items-center min-w-0">
 								<MediaPlayerPlay />
 								<MediaPlayerSeekBackward className="hidden sm:inline-flex" />
 								<MediaPlayerSeekForward className="hidden sm:inline-flex" />
@@ -1337,7 +1300,10 @@ export function CapVideoPlayer({
 									// setEnhancedAudioMuted={setEnhancedAudioMuted}
 								/>
 								{(!externalTimeline || docked) && (
-									<MediaPlayerTime fallbackDuration={playerDuration} />
+									<MediaPlayerTime
+										fallbackDuration={playerDuration}
+										className="min-w-0"
+									/>
 								)}
 							</div>
 							<div className="flex gap-2 items-center">
@@ -1362,9 +1328,7 @@ export function CapVideoPlayer({
 									isCaptionLoading={isCaptionLoading}
 									hasCaptions={hasCaptions}
 								/>
-								<MediaPlayerPiP
-									className={docked ? "max-sm:hidden" : undefined}
-								/>
+								<MediaPlayerPiP className="max-sm:hidden" />
 								<MediaPlayerFullscreen />
 							</div>
 						</div>
@@ -1374,6 +1338,17 @@ export function CapVideoPlayer({
 					? createPortal(controls, controlsPortalEl)
 					: controls;
 			})()}
+			{markersReady &&
+				!docked &&
+				!blockPlaybackControls &&
+				markerComments.length > 0 && (
+					<PlayerCommentMarkers
+						comments={markerComments}
+						duration={playerDuration}
+						visible={mainControlsVisible}
+						onSeek={seekToMarker}
+					/>
+				)}
 			{/* {enhancedAudioUrl && (
 				<>
 					<audio

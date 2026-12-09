@@ -54,9 +54,7 @@ export function PasskeyPrompt() {
 			if (options.status !== "ok") {
 				setOpen(false);
 				if (options.status === "verify") {
-					toast.message(
-						"You can add a passkey any time from Settings, Account.",
-					);
+					toast.message("Add a passkey any time in Account settings.");
 				} else if (options.status === "rate_limited") {
 					toast.error("Too many attempts. Try again in a minute.");
 				}
@@ -83,7 +81,7 @@ export function PasskeyPrompt() {
 			toast.error(
 				result.status === "duplicate"
 					? "That passkey is already on your account."
-					: "Your passkey couldn't be added. Try again from Settings, Account.",
+					: "Your passkey couldn't be added. Try again in Account settings.",
 			);
 		} catch {
 			toast.error("Your passkey couldn't be added. Try again.");
@@ -100,16 +98,13 @@ export function PasskeyPrompt() {
 			}}
 		>
 			<DialogContent>
-				<DialogHeader
-					icon={<Fingerprint className="size-4" />}
-					description="Next time, sign in with Face ID, Touch ID, Windows Hello or your password manager instead of waiting for an email code."
-				>
+				<DialogHeader description="Next time, sign in with Face ID, Touch ID, Windows Hello or your password manager instead of waiting for an email code.">
 					<DialogTitle>Sign in faster with a passkey</DialogTitle>
 				</DialogHeader>
 				<DialogFooter>
 					<Button
 						type="button"
-						size="sm"
+						size="md"
 						variant="gray"
 						disabled={pending}
 						onClick={notNow}
@@ -118,7 +113,7 @@ export function PasskeyPrompt() {
 					</Button>
 					<Button
 						type="button"
-						size="sm"
+						size="md"
 						variant="dark"
 						icon={<Fingerprint className="size-3.5" />}
 						disabled={pending}

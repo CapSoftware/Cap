@@ -1,32 +1,11 @@
 "use client";
 import { buildEnv } from "@cap/env";
-import {
-	Button,
-	Command,
-	CommandEmpty,
-	CommandGroup,
-	CommandInput,
-	CommandItem,
-	commandScore,
-	Dialog,
-	DialogContent,
-	DialogFooter,
-	DialogHeader,
-	DialogTitle,
-	DialogTrigger,
-	Popover,
-	PopoverContent,
-	PopoverTrigger,
-} from "@cap/ui";
-import { classNames } from "@cap/utils";
-import { faBuilding } from "@fortawesome/free-solid-svg-icons/faBuilding";
-import { faCircleInfo } from "@fortawesome/free-solid-svg-icons/faCircleInfo";
-import { faLink } from "@fortawesome/free-solid-svg-icons/faLink";
+import { Popover, PopoverContent, PopoverTrigger } from "@cap/ui";
 import clsx from "clsx";
 import { motion } from "framer-motion";
-import { Check, ChevronsUpDown, Gift, Plus } from "lucide-react";
+import { ArrowUpRight, ChevronsUpDown } from "lucide-react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import {
 	cloneElement,
 	type RefObject,
@@ -36,8 +15,7 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
-import { NewOrganization } from "@/components/forms/NewOrganization";
+import { Icon } from "@/components/app-ui/icon";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import { Tooltip } from "@/components/Tooltip";
 import { UsageButton } from "@/components/UsageButton";
@@ -59,16 +37,25 @@ import {
 	CodeIcon,
 	CogIcon,
 	ImportIcon,
-	RecordIcon,
 } from "../AnimatedIcons";
 import type { CogIconHandle } from "../AnimatedIcons/Cog";
-import { MemberAvatars } from "./MemberAvatars";
+import { InviteCard } from "./InviteCard";
+import { NavPendingMark } from "./NavPendingMark";
+import { NewCapMenu } from "./NewCapMenu";
+import {
+	NewOrganizationDialog,
+	OrganizationSwitcherList,
+} from "./OrganizationSwitcher";
 import SpacesList from "./SpacesList";
-import { updateActiveOrganization } from "./server";
 
 interface Props {
 	toggleMobileNav?: () => void;
 }
+
+// The sidebar column clips its overflow, so keyboard focus is drawn inside the
+// row rather than as an offset outline.
+export const sidebarRowFocus =
+	"outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)]";
 
 const AdminNavItems = ({ toggleMobileNav }: Props) => {
 	const pathname = usePathname();
@@ -97,20 +84,7 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 			subNav: [],
 		},
 		{
-			name: "Record a Cap",
-			href: `/dashboard/caps/record`,
-			icon: <RecordIcon />,
-			subNav: [],
-		},
-		{
-			name: "Import Media",
-			href: loomImportPageHref(loomImportDestinationFromPathname(pathname)),
-			matchChildren: true,
-			icon: <ImportIcon />,
-			subNav: [],
-		},
-		{
-			name: "Organization Settings",
+			name: "Organization settings",
 			href: `/dashboard/settings/organization`,
 			adminOnly: true,
 			matchChildren: true,
@@ -124,6 +98,7 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 						href: "/dashboard/infra",
 						ownerOnly: true,
 						matchChildren: true,
+						opensConsole: true,
 						icon: <CodeIcon />,
 						subNav: [] as { name: string; href: string }[],
 					},
@@ -142,21 +117,7 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 	];
 
 	const [dialogOpen, setDialogOpen] = useState(false);
-	const { organizationData: orgData, activeOrganization: activeOrg } =
-		useDashboardContext();
-	const formRef = useRef<HTMLFormElement | null>(null);
-	const [createLoading, setCreateLoading] = useState(false);
-	const [organizationName, setOrganizationName] = useState("");
-	const organizationSearchText = useMemo(
-		() =>
-			new Map(
-				(orgData ?? []).map(({ organization }) => [
-					organization.id.toLowerCase(),
-					organization.name.trim().toLowerCase(),
-				]),
-			),
-		[orgData],
-	);
+	const { activeOrganization: activeOrg } = useDashboardContext();
 	const isOwner = activeOrg?.organization.ownerId === user.id;
 	const currentMember = activeOrg?.members.find(
 		(member) => member.userId === user.id,
@@ -167,8 +128,8 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 		memberRole: currentMember?.role,
 	});
 	const canViewSettings = canViewOrganizationSettings(currentRole);
-	const [_openAIDialog, _setOpenAIDialog] = useState(false);
-	const router = useRouter();
+	const organizationName =
+		activeOrg?.organization.name ?? "No organization found";
 
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const contentRef = useRef<HTMLDivElement>(null);
@@ -208,212 +169,98 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 		return pathname === basePath;
 	};
 
-	const isDomainSetupVerified =
-		activeOrg?.organization.customDomain &&
-		activeOrg?.organization.domainVerified;
-
 	return (
-		<Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+		<>
 			<div className="flex flex-col flex-1 w-full min-h-0">
 				<div className="shrink-0">
 					<Popover open={open} onOpenChange={setOpen}>
 						<Tooltip
-							disable={open || sidebarCollapsed === false}
+							disable={open || !sidebarCollapsed}
 							position="right"
-							content={activeOrg?.organization.name ?? "No organization found"}
+							content={organizationName}
 						>
-							<PopoverTrigger suppressHydrationWarning asChild>
-								<motion.div
-									transition={{
-										ease: "easeInOut",
-										duration: 0.2,
-									}}
+							<PopoverTrigger asChild>
+								<button
+									type="button"
+									suppressHydrationWarning
+									aria-label={`Switch organization, current: ${organizationName}`}
 									className={clsx(
-										"mx-auto rounded-xl transition-colors cursor-pointer dashboard-nav-hover data-[state=open]:bg-gray-3",
-										sidebarCollapsed ? "w-fit p-1.5" : "w-full px-2 py-1.5",
+										"flex items-center rounded-lg transition-colors duration-150 ease-snap dashboard-nav-hover data-[state=open]:bg-app-press",
+										sidebarRowFocus,
+										sidebarCollapsed
+											? "justify-center mx-auto size-8"
+											: "gap-2.5 px-2 w-full h-8",
 									)}
 								>
-									<div
+									<span
 										className={clsx(
-											"flex flex-col items-center cursor-pointer",
-											sidebarCollapsed ? "justify-center" : "justify-between",
-										)}
-										role="combobox"
-										aria-expanded={open}
-										tabIndex={0}
-									>
-										<div
-											className={clsx(
-												"flex items-center",
-												sidebarCollapsed
-													? "justify-center w-fit"
-													: "justify-between gap-2.5 w-full",
-											)}
-										>
-											<div className="flex items-center">
-												<SignedImageUrl
-													image={activeOrg?.organization.iconUrl}
-													name={
-														activeOrg?.organization.name ??
-														"No organization found"
-													}
-													letterClass={clsx(
-														sidebarCollapsed ? "text-sm" : "text-[13px]",
-													)}
-													className={clsx(
-														"relative flex-shrink-0 mx-auto",
-														sidebarCollapsed ? "size-7" : "size-8",
-													)}
-												/>
-											</div>
-											<div
-												className={clsx(
-													"flex flex-col flex-1 gap-0.5 justify-center min-w-0",
-													sidebarCollapsed && "hidden",
-												)}
-											>
-												<div className="flex gap-1 justify-between items-center w-full">
-													{!sidebarCollapsed && (
-														<p
-															title={activeOrg?.organization.name}
-															className="text-sm font-medium leading-tight truncate text-gray-12"
-														>
-															{activeOrg?.organization.name ??
-																"No organization found"}
-														</p>
-													)}
-													{!sidebarCollapsed && (
-														<ChevronsUpDown className="size-3.5 shrink-0 text-gray-9" />
-													)}
-												</div>
-												{!sidebarCollapsed && (
-													<Link
-														href={
-															isDomainSetupVerified
-																? `https://${activeOrg.organization.customDomain}`
-																: "/dashboard/settings/organization"
-														}
-														rel={
-															isDomainSetupVerified
-																? "noopener noreferrer"
-																: undefined
-														}
-														target={isDomainSetupVerified ? "_blank" : "_self"}
-														className="flex overflow-hidden gap-1 items-center self-start w-full truncate group/domain"
-													>
-														<FontAwesomeIcon
-															icon={
-																isDomainSetupVerified ? faLink : faCircleInfo
-															}
-															className="size-2.5 shrink-0 text-gray-9"
-														/>
-														<p className="flex-1 w-full text-xs leading-tight truncate transition-colors text-gray-10 group-hover/domain:text-gray-12">
-															{isDomainSetupVerified
-																? activeOrg?.organization.customDomain
-																: "No custom domain set"}
-														</p>
-													</Link>
-												)}
-											</div>
-										</div>
-									</div>
-									<PopoverContent
-										className={clsx(
-											"p-0 w-[300px] z-[120]",
-											sidebarCollapsed ? "ml-3" : "mx-auto",
+											"flex justify-center items-center shrink-0",
+											sidebarCollapsed ? "size-6" : "size-5",
 										)}
 									>
-										<Command
-											filter={(value, search) =>
-												commandScore(
-													organizationSearchText.get(value) ?? value,
-													search,
-												)
+										<SignedImageUrl
+											image={activeOrg?.organization.iconUrl}
+											name={organizationName}
+											letterClass={
+												sidebarCollapsed ? "text-caption" : "text-micro"
 											}
-										>
-											<CommandInput placeholder="Search organizations..." />
-											<CommandEmpty>No organizations found</CommandEmpty>
-											<CommandGroup className="overflow-y-auto max-h-[min(60vh,440px)]">
-												{orgData?.map((organization) => {
-													const isSelected =
-														activeOrg?.organization.id ===
-														organization.organization.id;
-													return (
-														<CommandItem
-															className={clsx(
-																"rounded-lg transition-colors duration-300 group",
-																isSelected
-																	? "pointer-events-none"
-																	: "text-gray-10 hover:text-gray-12 hover:bg-gray-3",
-															)}
-															key={`${organization.organization.name}-organization-${organization.organization.id}`}
-															value={organization.organization.id}
-															onSelect={async () => {
-																await updateActiveOrganization(
-																	organization.organization.id,
-																);
-																setOpen(false);
-																router.push("/dashboard/caps");
-															}}
-														>
-															<div className="flex gap-2 items-center w-full min-w-0">
-																<SignedImageUrl
-																	image={organization.organization.iconUrl}
-																	name={organization.organization.name}
-																	letterClass="text-xs"
-																	className="relative flex-shrink-0 size-5"
-																/>
-																<p
-																	title={organization.organization.name}
-																	className={clsx(
-																		"flex-1 min-w-0 text-sm truncate transition-colors duration-200 group-hover:text-gray-12",
-																		isSelected
-																			? "text-gray-12"
-																			: "text-gray-10",
-																	)}
-																>
-																	{organization.organization.name}
-																</p>
-															</div>
-															{isSelected && (
-																<Check
-																	size={16}
-																	className="ml-auto shrink-0 text-gray-12"
-																/>
-															)}
-														</CommandItem>
-													);
-												})}
-											</CommandGroup>
-											<div className="p-1 border-t border-gray-3">
-												<DialogTrigger asChild>
-													<button
-														type="button"
-														className="flex gap-2 items-center px-2 w-full h-9 text-sm rounded-lg transition-colors text-gray-11 hover:bg-gray-3 hover:text-gray-12"
-													>
-														<span className="flex justify-center items-center rounded-md border border-dashed size-5 border-gray-7">
-															<Plus className="size-3" />
-														</span>
-														New organization
-													</button>
-												</DialogTrigger>
-											</div>
-										</Command>
-									</PopoverContent>
-								</motion.div>
+											className={clsx(
+												"relative flex-shrink-0",
+												sidebarCollapsed ? "size-6" : "size-5",
+											)}
+										/>
+									</span>
+									{!sidebarCollapsed && (
+										// pr-7 keeps the chevron clear of the collapse toggle that
+										// sits over this row's right edge.
+										<span className="flex flex-1 gap-1 items-center pr-7 min-w-0">
+											<span
+												title={activeOrg?.organization.name}
+												className="min-w-0 font-medium text-left truncate text-ui text-fg-1"
+											>
+												{organizationName}
+											</span>
+											<Icon
+												icon={ChevronsUpDown}
+												size={14}
+												className="shrink-0 text-fg-3"
+											/>
+										</span>
+									)}
+								</button>
 							</PopoverTrigger>
 						</Tooltip>
+						<PopoverContent
+							align="start"
+							side={sidebarCollapsed ? "right" : "bottom"}
+							collisionPadding={16}
+							className="p-0 w-[min(300px,calc(100vw-2rem))] z-[120]"
+						>
+							<OrganizationSwitcherList
+								onDone={() => setOpen(false)}
+								onCreate={() => {
+									setOpen(false);
+									setDialogOpen(true);
+								}}
+							/>
+						</PopoverContent>
 					</Popover>
-					<MemberAvatars />
+					<NewCapMenu
+						collapsed={sidebarCollapsed}
+						importHref={loomImportPageHref(
+							loomImportDestinationFromPathname(pathname),
+						)}
+						onNavigate={toggleMobileNav}
+					/>
 				</div>
 				<nav
-					className="flex flex-col flex-1 w-full min-h-0"
+					className="flex flex-col flex-1 w-full min-h-0 [@media(max-height:560px)]:overflow-y-auto"
 					aria-label="Sidebar"
 				>
 					<div
 						ref={scrollRef}
 						onScroll={updateScrollFades}
-						className="overflow-y-auto flex-1 min-h-0"
+						className="overflow-y-auto flex-1 min-h-0 [@media(max-height:560px)]:flex-none"
 						style={{
 							scrollbarWidth: "none",
 							msOverflowStyle: "none",
@@ -421,124 +268,73 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 							WebkitMaskImage: scrollFadeMask,
 						}}
 					>
-						<div
-							ref={contentRef}
-							className={clsx(
-								"pt-4",
-								sidebarCollapsed ? "flex flex-col items-center" : "",
-							)}
-						>
-							{manageNavigation
-								.filter((item) => !item.ownerOnly || isOwner)
-								.filter((item) => !item.adminOnly || canViewSettings)
-								.map((item) => (
-									<div
-										key={item.name}
-										className="flex relative justify-center items-center mb-0.5 w-full"
-									>
-										{isPathActive(item.href, item.matchChildren ?? false) && (
-											<motion.div
-												animate={{
-													width: sidebarCollapsed ? 36 : "100%",
-												}}
-												transition={{
-													layout: {
-														type: "tween",
-														duration: 0.15,
-													},
-													width: {
-														type: "tween",
-														duration: 0.05,
-													},
-												}}
-												layoutId="navlinks"
-												className="absolute w-full h-9 rounded-lg pointer-events-none dashboard-nav-active"
-											/>
-										)}
+						<div ref={contentRef} className="pt-3">
+							{/* biome-ignore lint/a11y/useSemanticElements: Safari VoiceOver drops list semantics from unstyled lists. */}
+							<ul
+								// biome-ignore lint/a11y/noRedundantRoles: Safari VoiceOver drops list semantics from unstyled lists.
+								role="list"
+								className={clsx(
+									"flex flex-col",
+									sidebarCollapsed && "items-center",
+								)}
+							>
+								{manageNavigation
+									.filter((item) => !item.ownerOnly || isOwner)
+									.filter((item) => !item.adminOnly || canViewSettings)
+									.map((item) => (
+										<li
+											key={item.name}
+											className="flex relative justify-center items-center mb-px w-full"
+										>
+											{isPathActive(item.href, item.matchChildren ?? false) && (
+												<motion.div
+													animate={{
+														width: sidebarCollapsed ? 32 : "100%",
+													}}
+													transition={{
+														layout: {
+															type: "tween",
+															duration: 0.15,
+														},
+														width: {
+															type: "tween",
+															duration: 0.05,
+														},
+													}}
+													layoutId="navlinks"
+													className="absolute w-full h-8 rounded-lg pointer-events-none dashboard-nav-active"
+												/>
+											)}
 
-										<NavItem
-											name={item.name}
-											href={item.href}
-											icon={item.icon}
-											sidebarCollapsed={sidebarCollapsed}
-											toggleMobileNav={toggleMobileNav}
-											isPathActive={isPathActive}
-											extraText={item.extraText}
-											matchChildren={item.matchChildren ?? false}
-										/>
-									</div>
-								))}
+											<NavItem
+												name={item.name}
+												href={item.href}
+												icon={item.icon}
+												sidebarCollapsed={sidebarCollapsed}
+												toggleMobileNav={toggleMobileNav}
+												isPathActive={isPathActive}
+												extraText={item.extraText}
+												matchChildren={item.matchChildren ?? false}
+												opensConsole={item.opensConsole ?? false}
+											/>
+										</li>
+									))}
+							</ul>
 
 							<SpacesList toggleMobileNav={() => toggleMobileNav?.()} />
 						</div>
 					</div>
 					<div className="pt-2 pb-3 w-full shrink-0">
+						<InviteCard />
 						<UsageButton
 							toggleMobileNav={() => toggleMobileNav?.()}
 							subscribed={user.isPro}
 						/>
-						{buildEnv.NEXT_PUBLIC_IS_CAP && (
-							<Tooltip
-								disable={!sidebarCollapsed}
-								position="right"
-								content="Earn 40% referral"
-							>
-								<Link
-									href="/dashboard/refer"
-									className={clsx(
-										"flex gap-2.5 items-center mt-1.5 h-9 text-sm rounded-lg transition-colors text-gray-11 hover:text-gray-12 dashboard-nav-hover",
-										sidebarCollapsed ? "justify-center mx-auto size-9" : "px-3",
-									)}
-								>
-									<Gift className="size-4 shrink-0 text-gray-10" />
-									{!sidebarCollapsed && (
-										<span className="truncate">Earn 40% referral</span>
-									)}
-								</Link>
-							</Tooltip>
-						)}
-						{!sidebarCollapsed && (
-							<p className="px-3 mt-1 text-[11px] truncate text-gray-9">
-								Cap Software, Inc. {new Date().getFullYear()}
-							</p>
-						)}
 					</div>
 				</nav>
 			</div>
-			<DialogContent className="p-0 w-full max-w-md rounded-xl bg-gray-2">
-				<DialogHeader
-					icon={<FontAwesomeIcon icon={faBuilding} />}
-					description="A new organization to share caps with your team"
-				>
-					<DialogTitle className="text-lg text-gray-12">
-						Create New Organization
-					</DialogTitle>
-				</DialogHeader>
-				<div className="p-5">
-					<NewOrganization
-						setCreateLoading={setCreateLoading}
-						onOrganizationCreated={() => setDialogOpen(false)}
-						formRef={formRef}
-						onNameChange={setOrganizationName}
-					/>
-				</div>
-				<DialogFooter>
-					<Button variant="gray" size="sm" onClick={() => setDialogOpen(false)}>
-						Cancel
-					</Button>
-					<Button
-						variant="dark"
-						size="sm"
-						disabled={createLoading || !organizationName.trim().length}
-						spinner={createLoading}
-						onClick={() => formRef.current?.requestSubmit()}
-						type="submit"
-					>
-						{createLoading ? "Creating..." : "Create"}
-					</Button>
-				</DialogFooter>
-			</DialogContent>
-		</Dialog>
+			<NewOrganizationDialog open={dialogOpen} onOpenChange={setDialogOpen} />
+		</>
 	);
 };
 
@@ -551,6 +347,7 @@ const NavItem = ({
 	isPathActive,
 	matchChildren,
 	extraText,
+	opensConsole = false,
 }: {
 	name: string;
 	href: string;
@@ -564,8 +361,13 @@ const NavItem = ({
 	isPathActive: (path: string, matchChildren: boolean) => boolean;
 	extraText: number | null | undefined;
 	matchChildren: boolean;
+	/** Marks a link that leaves for the separate console. */
+	opensConsole?: boolean;
 }) => {
 	const iconRef = useRef<CogIconHandle>(null);
+	const active = isPathActive(href, matchChildren);
+	const showCount =
+		extraText !== null && extraText !== undefined && !sidebarCollapsed;
 	return (
 		<Tooltip disable={!sidebarCollapsed} content={name} position="right">
 			<Link
@@ -578,42 +380,40 @@ const NavItem = ({
 					iconRef.current?.stopAnimation();
 				}}
 				prefetch={href !== INFRA_BASE_PATH}
-				passHref
-				className={classNames(
-					"relative border border-transparent transition z-3",
+				aria-current={active ? "page" : undefined}
+				className={clsx(
+					"flex relative isolate items-center rounded-lg transition-colors duration-150 text-ui",
+					sidebarRowFocus,
 					sidebarCollapsed
-						? "flex justify-center items-center px-0 w-full size-9"
-						: "px-3 w-full h-9",
-					isPathActive(href, matchChildren)
-						? "bg-transparent pointer-events-none"
-						: "dashboard-nav-hover",
-					"flex overflow-hidden justify-start items-center rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-gray-6",
+						? "justify-center size-8"
+						: "gap-2.5 px-2 w-full h-8",
+					active
+						? "font-medium text-fg-1"
+						: "text-fg-2 hover:text-fg-1 dashboard-nav-hover",
 				)}
 			>
-				{cloneElement(icon, {
-					ref: iconRef,
-					className: clsx(
-						sidebarCollapsed && "mx-auto",
-						isPathActive(href, matchChildren) ? "text-gray-12" : "text-gray-10",
-					),
-					size: sidebarCollapsed ? 18 : 16,
-				})}
-				<p
-					className={clsx(
-						"text-sm truncate",
-						isPathActive(href, matchChildren)
-							? "font-medium text-gray-12"
-							: "text-gray-11",
-						sidebarCollapsed ? "hidden" : "ml-2.5",
-					)}
-				>
+				<span className="flex justify-center items-center size-5 shrink-0">
+					{cloneElement(icon, {
+						ref: iconRef,
+						className: active ? "text-fg-1" : "text-fg-3",
+						size: sidebarCollapsed ? 17 : 15,
+					})}
+				</span>
+				<span className={sidebarCollapsed ? "sr-only" : "truncate"}>
 					{name}
-				</p>
-				{extraText !== null && !sidebarCollapsed && (
-					<p className="ml-auto text-xs tabular-nums text-gray-10">
-						{extraText}
-					</p>
-				)}
+				</span>
+				<NavPendingMark
+					spinner={!sidebarCollapsed}
+					trailing={
+						showCount ? (
+							<span className="font-normal tabular-nums text-caption text-fg-3">
+								{extraText.toLocaleString("en-US")}
+							</span>
+						) : opensConsole && !sidebarCollapsed ? (
+							<Icon icon={ArrowUpRight} size={12} className="text-fg-3" />
+						) : undefined
+					}
+				/>
 			</Link>
 		</Tooltip>
 	);

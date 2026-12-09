@@ -53,11 +53,11 @@ export const TimelineRuler = memo(function TimelineRuler({
 			aria-hidden
 			className="pointer-events-none absolute inset-x-0 top-0 h-2"
 		>
-			<span className="absolute inset-x-0 top-0 h-px bg-gray-5" />
+			<span className="absolute inset-x-0 top-0 h-px bg-app-line" />
 			{ticks.map((tick) => (
 				<span
 					key={tick.t}
-					className="absolute top-0 h-1.5 w-px -translate-x-1/2 bg-gray-6"
+					className="absolute top-0 h-1.5 w-px -translate-x-1/2 bg-app-line-strong"
 					style={{ left: tick.left }}
 				/>
 			))}

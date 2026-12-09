@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 type Row = Record<string, unknown>;
 
 const COMMENT_LIMIT = 3;
+const RATE_LIMITED = { ok: false, reason: "rate_limited" };
 
 const mocks = vi.hoisted(() => ({
 	notify: vi.fn(async () => undefined),
@@ -98,9 +99,9 @@ describe("comment creation limits", () => {
 		for (let index = 0; index < COMMENT_LIMIT; index += 1) {
 			await post(index % 2 === 0 ? "text" : "emoji");
 		}
-		await expect(post()).rejects.toThrow("Too many comments");
-		await expect(post("emoji")).rejects.toThrow("Too many comments");
-		await expect(post("text", "parent")).rejects.toThrow("Too many comments");
+		await expect(post()).resolves.toEqual(RATE_LIMITED);
+		await expect(post("emoji")).resolves.toEqual(RATE_LIMITED);
+		await expect(post("text", "parent")).resolves.toEqual(RATE_LIMITED);
 
 		expect(mocks.inserted).toHaveLength(COMMENT_LIMIT);
 		expect(mocks.notify).toHaveBeenCalledTimes(COMMENT_LIMIT);
@@ -118,7 +119,7 @@ describe("comment creation limits", () => {
 			COMMENT_LIMIT,
 		);
 
-		await expect(post()).rejects.toThrow("Too many comments");
+		await expect(post()).resolves.toEqual(RATE_LIMITED);
 
 		expect(mocks.selects).toBe(0);
 		expect(mocks.inserted).toEqual([]);

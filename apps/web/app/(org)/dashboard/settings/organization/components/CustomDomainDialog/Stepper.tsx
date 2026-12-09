@@ -1,8 +1,8 @@
-import { faCheck } from "@fortawesome/free-solid-svg-icons/faCheck";
 import clsx from "clsx";
+import { Check } from "lucide-react";
 import { motion } from "motion/react";
 import { Fragment } from "react";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
 import { StepStatus } from "./types";
 
 interface StepperProps {
@@ -17,7 +17,7 @@ interface StepperProps {
 
 export const Stepper = ({ steps, onStepClick }: StepperProps) => {
 	return (
-		<div className="flex justify-center items-center px-7 py-3 w-full border-b bg-gray-1 border-gray-4">
+		<div className="flex items-center px-5 pt-5 w-full">
 			{steps.map((step, index) => (
 				<Fragment key={step.id}>
 					<div
@@ -35,30 +35,25 @@ export const Stepper = ({ steps, onStepClick }: StepperProps) => {
 					>
 						<div
 							className={clsx(
-								"flex justify-center items-center rounded-full border size-5 transition-colors duration-200",
-								step.status === StepStatus.COMPLETED &&
-									"bg-green-500 border-green-500",
+								"flex justify-center items-center rounded-full border size-5 shrink-0 transition-colors duration-200",
 								step.hasError
-									? "border-red-500 bg-red-500"
+									? "border-transparent bg-app-danger"
 									: step.status !== StepStatus.PENDING
-										? "border-transparent bg-blue-9"
-										: "bg-transparent border-gray-5",
+										? "border-transparent bg-app-accent-fill"
+										: "bg-transparent border-app-line-strong",
 							)}
 						>
 							{step.hasError ? (
-								<span className="text-white text-[10px]">!</span>
+								<span className="font-medium text-white text-micro">!</span>
 							) : step.status === StepStatus.COMPLETED ? (
-								<FontAwesomeIcon
-									icon={faCheck}
-									className="text-white text-[8px]"
-								/>
+								<Icon icon={Check} size={12} className="text-white" />
 							) : (
 								<p
 									className={clsx(
-										"text-[11px]",
+										"font-medium text-micro tabular-nums",
 										step.status !== StepStatus.PENDING
 											? "text-white"
-											: "text-gray-10",
+											: "text-fg-3",
 									)}
 								>
 									{index + 1}
@@ -67,19 +62,19 @@ export const Stepper = ({ steps, onStepClick }: StepperProps) => {
 						</div>
 						<p
 							className={clsx(
-								"whitespace-nowrap transition-colors duration-200 text-[13px]",
+								"whitespace-nowrap transition-colors duration-200 text-ui",
 								step.hasError
-									? "text-red-600"
+									? "text-app-danger-text"
 									: step.status !== StepStatus.PENDING
-										? "text-gray-12"
-										: "text-gray-10",
+										? "text-fg-1"
+										: "text-fg-3",
 							)}
 						>
 							{step.name}
 						</p>
 					</div>
 					{index !== steps.length - 1 && (
-						<div className="relative flex-1 mx-5 h-[2px] border-t border-dashed border-gray-5">
+						<div className="overflow-hidden relative flex-1 mx-3 h-px bg-app-line">
 							<motion.div
 								initial={{
 									width: step.status === StepStatus.COMPLETED ? "100%" : 0,
@@ -88,7 +83,7 @@ export const Stepper = ({ steps, onStepClick }: StepperProps) => {
 									width: step.status === StepStatus.COMPLETED ? "100%" : 0,
 								}}
 								transition={{ duration: 0.3 }}
-								className="absolute left-0 -top-px z-10 h-full bg-gray-12"
+								className="absolute inset-y-0 left-0 bg-app-accent-fill"
 							/>
 						</div>
 					)}

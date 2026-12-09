@@ -5,7 +5,16 @@ import clsx from "clsx";
 import { memo } from "react";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import { BranchAnchor, NODE_BASE_CLASS } from "./TimelineBranch";
-import { NODE_SIZE } from "./timeline-constants";
+import {
+	CLUSTER_BADGE_W,
+	CLUSTER_FACE,
+	CLUSTER_FACE_OVERLAP,
+	CLUSTER_MAX_FACES,
+	CLUSTER_PAD_X,
+} from "./timeline-constants";
+
+// The badge's share of CLUSTER_BADGE_W that is margin rather than pill.
+const BADGE_GAP = 4;
 
 export interface ClusterFace {
 	id: string;
@@ -17,7 +26,7 @@ interface TimelineBranchClusterProps {
 	id: string;
 	left: string;
 	stem: number;
-	/** Pre-sliced to three by the layout pass; stable across hover renders. */
+	/** Pre-sliced by the layout pass; stable across hover renders. */
 	faces: readonly ClusterFace[];
 	total: number;
 	timeLabel: string;
@@ -40,7 +49,13 @@ export const TimelineBranchCluster = memo(function TimelineBranchCluster({
 	delay,
 	reduceMotion,
 }: TimelineBranchClusterProps) {
-	const overflow = total - faces.length;
+	// Two faces at most: a third, overlapped at 22px, only shows a sliver of
+	// its letter and reads as a rendering glitch.
+	const shown =
+		faces.length > CLUSTER_MAX_FACES
+			? faces.slice(0, CLUSTER_MAX_FACES)
+			: faces;
+	const overflow = total - shown.length;
 	const label = `${total} comments at ${timeLabel}`;
 
 	return (
@@ -58,32 +73,38 @@ export const TimelineBranchCluster = memo(function TimelineBranchCluster({
 				title={label}
 				className={clsx(
 					NODE_BASE_CLASS,
-					"h-[30px] gap-0 rounded-full bg-white px-1.5 ring-1 ring-gray-5",
-					"shadow-[0_1px_3px_rgba(18,22,31,0.10)]",
+					"h-8 gap-0 rounded-full bg-app-surface ring-1 ring-app-line",
+					"shadow-app-xs",
 				)}
-				style={{ top: stem }}
+				// Sized from the same numbers the layout measures the pill with.
+				style={{ top: stem, paddingInline: CLUSTER_PAD_X }}
 			>
-				{faces.map((face, index) => (
+				{shown.map((face, index) => (
 					<span
 						key={face.id}
-						className={clsx(
-							"block overflow-hidden rounded-full ring-1 ring-white size-[22px]",
-							index > 0 && "-ml-2.5",
-						)}
-						style={{ zIndex: faces.length - index }}
+						className="block shrink-0 overflow-hidden rounded-full ring-2 ring-app-surface"
+						style={{
+							width: CLUSTER_FACE,
+							height: CLUSTER_FACE,
+							marginLeft: index > 0 ? -CLUSTER_FACE_OVERLAP : 0,
+							zIndex: shown.length - index,
+						}}
 					>
 						<SignedImageUrl
 							image={face.image}
 							name={face.name}
 							className="size-full"
-							letterClass="text-[10px] font-medium"
+							letterClass="text-micro font-medium"
 						/>
 					</span>
 				))}
 				{overflow > 0 && (
 					<span
-						className="ml-1 rounded-full bg-gray-3 px-1 text-[11px] font-medium leading-5 tabular-nums text-gray-11"
-						style={{ minWidth: NODE_SIZE / 2 }}
+						className="flex h-5 shrink-0 items-center justify-center rounded-full bg-app-sunken text-micro font-medium tabular-nums text-fg-2"
+						style={{
+							marginLeft: BADGE_GAP,
+							width: CLUSTER_BADGE_W - BADGE_GAP,
+						}}
 					>
 						+{overflow}
 					</span>

@@ -4,7 +4,13 @@
  * tested without a renderer.
  */
 
-import { CLUSTER_MAX, MIN_NODE_GAP, usableWidth } from "./timeline-constants";
+import {
+	CLUSTER_MAX,
+	MIN_NODE_GAP,
+	NODE_SIZE,
+	nodeWidth,
+	usableWidth,
+} from "./timeline-constants";
 import type { TimelineWindow } from "./timeline-window";
 
 /** Slack outside the window, as a share of its span, before a branch is culled. */
@@ -53,6 +59,10 @@ const hasTime = <C extends LayoutComment>(
  * takes over, so a hundred comments on the same second render as a handful of
  * stacks rather than one unbounded pile.
  *
+ * Clearance is edge to edge: a cluster pill is wider than a single node, so
+ * the next node in its lane has to clear the whole pill. A pill that grows
+ * into its left-hand neighbour absorbs it in a second pass.
+ *
  * Collision distances are measured against the window, not the video, so
  * zooming in genuinely separates comments that were stacked when zoomed out.
  */
@@ -82,13 +92,20 @@ export function layoutBranches<C extends LayoutComment>(
 	const usable = usableWidth(trackWidth);
 	// Before the band has been measured there is no collision to resolve, so
 	// everything lands on lane 0 and re-lays out once the observer fires.
-	const minGapT = usable > 0 ? (minNodeGap / usable) * span : 0;
+	const pxToT = usable > 0 ? span / usable : 0;
+	// Air between two nodes' edges; two singles end up `minNodeGap` apart.
+	const spacingT = Math.max(0, minNodeGap - NODE_SIZE) * pxToT;
+	const halfT = (count: number) => (nodeWidth(count) / 2) * pxToT;
+	const singleHalfT = halfT(1);
 
 	const nodes: BranchNode<C>[] = [];
-	const lastInLane: [number, number] = [
+	/** Right edge of the last node in each lane, in seconds. */
+	const laneEnd: [number, number] = [
 		Number.NEGATIVE_INFINITY,
 		Number.NEGATIVE_INFINITY,
 	];
+	const fits = (t: number, lane: BranchLane) =>
+		t - singleHalfT - spacingT >= laneEnd[lane];
 
 	const push = (comment: C & { timestamp: number }, lane: BranchLane) => {
 		nodes.push({
@@ -98,17 +115,17 @@ export function layoutBranches<C extends LayoutComment>(
 			lane,
 			comment,
 		});
-		lastInLane[lane] = comment.timestamp;
+		laneEnd[lane] = comment.timestamp + singleHalfT;
 	};
 
 	for (const comment of placed) {
 		const t = comment.timestamp;
 
-		if (t - lastInLane[0] >= minGapT) {
+		if (pxToT === 0 || fits(t, 0)) {
 			push(comment, 0);
 			continue;
 		}
-		if (t - lastInLane[1] >= minGapT) {
+		if (fits(t, 1)) {
 			push(comment, 1);
 			continue;
 		}
@@ -129,11 +146,16 @@ export function layoutBranches<C extends LayoutComment>(
 				lane: last.lane,
 				comments: [last.comment, comment],
 			};
+			laneEnd[last.lane] = Math.max(laneEnd[last.lane], last.t + halfT(2));
 			continue;
 		}
 
 		if (last.comments.length < CLUSTER_MAX) {
 			last.comments.push(comment);
+			laneEnd[last.lane] = Math.max(
+				laneEnd[last.lane],
+				last.t + halfT(last.comments.length),
+			);
 			continue;
 		}
 
@@ -145,10 +167,59 @@ export function layoutBranches<C extends LayoutComment>(
 			lane: last.lane,
 			comments: [comment],
 		});
-		lastInLane[last.lane] = t;
+		laneEnd[last.lane] = t + singleHalfT;
 	}
 
-	return nodes;
+	return pxToT > 0 ? absorbOverlaps(nodes, halfT, spacingT) : nodes;
+}
+
+/**
+ * A cluster widens both ways as it grows, so it can reach back over the node
+ * before it in its lane. Fold such neighbours together while the result stays
+ * within `CLUSTER_MAX`; anything still overlapping after that is a full stack
+ * and keeps its place.
+ */
+function absorbOverlaps<C extends LayoutComment>(
+	nodes: BranchNode<C>[],
+	halfT: (count: number) => number,
+	spacingT: number,
+): BranchNode<C>[] {
+	const count = (node: BranchNode<C>) =>
+		node.kind === "single" ? 1 : node.comments.length;
+	const overlaps = (left: BranchNode<C>, right: BranchNode<C>) =>
+		right.t - halfT(count(right)) - spacingT < left.t + halfT(count(left));
+
+	const lanes: [BranchNode<C>[], BranchNode<C>[]] = [[], []];
+	let changed = false;
+
+	for (const node of nodes) {
+		const stack = lanes[node.lane];
+		let current = node;
+		for (;;) {
+			const previous = stack[stack.length - 1];
+			if (
+				!previous ||
+				!overlaps(previous, current) ||
+				count(previous) + count(current) > CLUSTER_MAX
+			) {
+				break;
+			}
+			stack.pop();
+			changed = true;
+			current = {
+				kind: "cluster",
+				id: previous.id,
+				t: previous.t,
+				lane: previous.lane,
+				comments: [...branchComments(previous), ...branchComments(current)],
+			};
+		}
+		stack.push(current);
+	}
+
+	if (!changed) return nodes;
+	// Stable sort: on a tie, lane 0 still comes first, as in the first pass.
+	return [...lanes[0], ...lanes[1]].sort((a, b) => a.t - b.t);
 }
 
 /** Every comment a node stands for, single or cluster. */

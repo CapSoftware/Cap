@@ -1,15 +1,15 @@
 "use client";
 
-import { Button } from "@cap/ui";
 import type { Folder, Space } from "@cap/web-domain";
-import { faPlus } from "@fortawesome/free-solid-svg-icons/faPlus";
+import { Plus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { addVideosToFolder } from "@/actions/folders/add-videos";
 import { getFolderVideoIds } from "@/actions/folders/get-folder-videos";
 import { removeVideosFromFolder } from "@/actions/folders/remove-videos";
 import { getUserVideos } from "@/actions/spaces/get-user-videos";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import AddVideosDialogBase from "../../components/AddVideosDialogBase";
 
 export default function AddVideosButton({
@@ -26,15 +26,14 @@ export default function AddVideosButton({
 
 	return (
 		<>
-			<Button
-				variant="blue"
-				size="sm"
-				className="gap-2 px-4 h-9"
+			<AppButton
+				variant="primary"
+				className="h-10 sm:h-9 sm:[@media(pointer:coarse)]:h-10"
 				onClick={() => setOpen(true)}
 			>
-				<FontAwesomeIcon className="size-3" icon={faPlus} />
+				<Icon icon={Plus} size={16} />
 				Add videos
-			</Button>
+			</AppButton>
 			<AddVideosDialogBase
 				open={open}
 				onClose={() => setOpen(false)}

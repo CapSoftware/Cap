@@ -1,5 +1,7 @@
 "use client";
 
+import { Mic, Monitor, Video } from "lucide-react";
+import { Icon } from "@/components/app-ui/icon";
 import type { RecordIntentKind } from "../timeline/TimelineComposer";
 
 /**
@@ -13,27 +15,11 @@ export const RECORD_OPTIONS: { kind: RecordIntentKind; label: string }[] = [
 ];
 
 export function RecordIcon({ kind }: { kind: RecordIntentKind }) {
-	if (kind === "voice") {
-		return (
-			<svg viewBox="0 0 16 16" className="size-4 fill-current" aria-hidden>
-				<title>Voice</title>
-				<path d="M8 2a2 2 0 0 0-2 2v4a2 2 0 1 0 4 0V4a2 2 0 0 0-2-2ZM4.4 7.4a.6.6 0 0 0-1.2 0 4.8 4.8 0 0 0 4.2 4.76V13.4H5.8a.6.6 0 1 0 0 1.2h4.4a.6.6 0 1 0 0-1.2H8.6v-1.24a4.8 4.8 0 0 0 4.2-4.76.6.6 0 1 0-1.2 0 3.6 3.6 0 1 1-7.2 0Z" />
-			</svg>
-		);
-	}
-	if (kind === "camera") {
-		return (
-			<svg viewBox="0 0 16 16" className="size-4 fill-current" aria-hidden>
-				<title>Camera</title>
-				<path d="M2.5 4A1.5 1.5 0 0 0 1 5.5v5A1.5 1.5 0 0 0 2.5 12h6A1.5 1.5 0 0 0 10 10.5v-5A1.5 1.5 0 0 0 8.5 4h-6Zm9.2 2.4 2.6-1.5c.3-.2.7 0 .7.4v5.4c0 .4-.4.6-.7.4l-2.6-1.5V6.4Z" />
-			</svg>
-		);
-	}
 	return (
-		<svg viewBox="0 0 16 16" className="size-4 fill-current" aria-hidden>
-			<title>Screen</title>
-			<path d="M2 4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4Zm3.2 9.4h5.6a.6.6 0 1 1 0 1.2H5.2a.6.6 0 1 1 0-1.2Z" />
-		</svg>
+		<Icon
+			icon={kind === "voice" ? Mic : kind === "camera" ? Video : Monitor}
+			size={16}
+		/>
 	);
 }
 
@@ -59,7 +45,7 @@ export function RecordActionButtons({
 					title={option.label}
 					disabled={disabled}
 					onClick={() => onSelect(option.kind)}
-					className="flex size-8 items-center justify-center rounded-lg text-gray-10 transition-colors hover:bg-gray-3 hover:text-gray-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9 disabled:opacity-50"
+					className="flex size-8 shrink-0 items-center justify-center rounded-lg text-fg-3 transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 active:bg-app-press focus-ring disabled:pointer-events-none disabled:opacity-50 [@media(pointer:coarse)]:size-10"
 				>
 					<RecordIcon kind={option.kind} />
 				</button>

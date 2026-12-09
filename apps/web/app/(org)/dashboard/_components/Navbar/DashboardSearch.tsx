@@ -2,6 +2,7 @@
 
 import {
 	Command,
+	CommandGroup,
 	CommandInput,
 	CommandItem,
 	CommandList,
@@ -25,13 +26,15 @@ import {
 	Radio,
 	Search,
 	Settings,
-	Sparkles,
+	SlidersHorizontal,
 	Upload,
 	UserRound,
 	UsersRound,
 } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Icon as AppIcon } from "@/components/app-ui/icon";
+import { Kbd } from "@/components/app-ui/kbd";
 import {
 	loomImportDestinationFromPathname,
 	loomImportPageHref,
@@ -63,7 +66,7 @@ const videoDateFormatter = new Intl.DateTimeFormat("en", {
 type SearchItem = {
 	id: string;
 	title: string;
-	subtitle: string;
+	subtitle?: string;
 	href: string;
 	value: string;
 	icon: LucideIcon;
@@ -159,7 +162,6 @@ export function DashboardSearch({
 			{
 				id: "my-caps",
 				title: "My Caps",
-				subtitle: "Open your video library",
 				href: "/dashboard/caps",
 				value: "my caps videos recordings library",
 				icon: FileVideo,
@@ -167,15 +169,13 @@ export function DashboardSearch({
 			{
 				id: "record-cap",
 				title: "Record a Cap",
-				subtitle: "Start a new browser recording",
 				href: "/dashboard/caps/record",
 				value: "record cap screen video browser recorder",
 				icon: Radio,
 			},
 			{
 				id: "import-video",
-				title: "Import Media",
-				subtitle: "Bring an existing video or image into Cap",
+				title: "Upload or import",
 				href: loomImportPageHref(loomImportDestinationFromPathname(pathname)),
 				value: "import upload loom video image media file",
 				icon: Upload,
@@ -183,15 +183,13 @@ export function DashboardSearch({
 			{
 				id: "analytics",
 				title: "Analytics",
-				subtitle: "Review views and engagement",
 				href: "/dashboard/analytics",
 				value: "analytics stats views engagement",
 				icon: BarChart3,
 			},
 			{
 				id: "browse-spaces",
-				title: "Browse Spaces",
-				subtitle: "Find shared organization spaces",
+				title: "Browse spaces",
 				href: "/dashboard/spaces/browse",
 				value: "browse spaces shared organization",
 				icon: FolderSearch,
@@ -204,16 +202,14 @@ export function DashboardSearch({
 		() => [
 			{
 				id: "account-settings",
-				title: "Account Settings",
-				subtitle: "Profile, avatar, and personal details",
+				title: "Account settings",
 				href: "/dashboard/settings/account",
 				value: "account settings profile avatar name personal",
 				icon: UserRound,
 			},
 			{
 				id: "notification-settings",
-				title: "Notification Settings",
-				subtitle: "Comments, views, replies, and reactions",
+				title: "Notification settings",
 				href: "/dashboard/settings/notifications",
 				value: "notification settings comments views replies reactions",
 				icon: Bell,
@@ -222,16 +218,14 @@ export function DashboardSearch({
 				? [
 						{
 							id: "organization-settings",
-							title: "Organization Settings",
-							subtitle: "General organization configuration",
+							title: "Organization settings",
 							href: "/dashboard/settings/organization",
 							value: "organization settings general workspace",
 							icon: Settings,
 						},
 						{
 							id: "organization-members",
-							title: "Organization Members",
-							subtitle: "Invite and manage teammates",
+							title: "Organization members",
 							href: "/dashboard/settings/organization/members",
 							value: "organization members invites teammates seats",
 							icon: UsersRound,
@@ -239,19 +233,17 @@ export function DashboardSearch({
 						{
 							id: "organization-billing",
 							title: "Billing",
-							subtitle: "Subscription, seats, and invoices",
 							href: "/dashboard/settings/organization/billing",
 							value: "billing subscription seats invoices organization",
 							icon: CreditCard,
 						},
 						{
 							id: "organization-preferences",
-							title: "Cap Settings",
-							subtitle: "Default summaries, captions, and viewer options",
+							title: "Organization preferences",
 							href: "/dashboard/settings/organization/preferences",
 							value:
-								"cap settings preferences summaries captions chapters comments reactions transcript",
-							icon: Sparkles,
+								"cap defaults settings preferences summaries captions chapters comments reactions transcript viewer options",
+							icon: SlidersHorizontal,
 						},
 					]
 				: []),
@@ -361,6 +353,19 @@ export function DashboardSearch({
 		spaceResults.length > 0 ||
 		settingsResults.length > 0;
 	const hasVideoResults = videoResults.length > 0;
+	const trimmedQuery = query.trim();
+	const nothingFound =
+		normalizedQuery.length > 0 &&
+		!hasLocalResults &&
+		!hasVideoResults &&
+		(!canSearchVideos || !videoLoading);
+	const statusText = videoLoading
+		? "Searching videos"
+		: nothingFound
+			? canSearchVideos
+				? `No results for “${trimmedQuery}”`
+				: "Keep typing to search videos"
+			: "";
 
 	return (
 		<>
@@ -368,88 +373,106 @@ export function DashboardSearch({
 				type="button"
 				onClick={() => setOpen(true)}
 				className={clsx(
-					"flex group gap-2 items-center px-3 max-w-[480px] h-9 lg:h-8 rounded-lg border transition-colors duration-200 bg-gray-2 border-gray-3 hover:bg-gray-3 hover:border-gray-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-6",
+					"flex group gap-2 items-center px-2.5 max-w-[480px] h-10 lg:h-8 rounded-lg border transition-colors duration-150 bg-app-sunken border-app-line hover:border-app-line-strong focus-ring",
+					// Below lg the trigger is icon-only in CSS, so server HTML already
+					// matches before the width hook runs.
+					"max-lg:justify-center max-lg:px-0 max-lg:size-10 max-lg:bg-transparent max-lg:border-transparent max-lg:hover:border-transparent max-lg:hover:bg-app-hover",
 					compact ? "w-auto" : "w-full",
 				)}
 				aria-label="Search dashboard"
 			>
-				<Search className="flex-shrink-0 size-3.5 transition-colors text-gray-9 group-hover:text-gray-11" />
+				<AppIcon
+					icon={Search}
+					size={14}
+					className="flex-shrink-0 transition-colors duration-150 text-fg-3 group-hover:text-fg-2"
+				/>
 				<span
 					className={clsx(
-						"flex-1 text-[13px] text-left truncate text-gray-10",
+						"flex-1 text-left truncate text-ui text-fg-2 max-lg:hidden",
 						compact && "hidden",
 					)}
 				>
 					Search caps, spaces, settings…
 				</span>
-				<kbd className="hidden items-center px-1.5 h-[18px] text-[11px] font-medium rounded-[5px] border select-none sm:inline-flex text-gray-10 border-gray-4 bg-gray-1">
-					{shortcutKey}
-				</kbd>
+				<span className="hidden lg:inline-flex">
+					<Kbd className="px-1.5 select-none [@media(hover:none)_and_(pointer:coarse)]:hidden">
+						{shortcutKey}
+					</Kbd>
+				</span>
 			</button>
 			<Dialog open={open} onOpenChange={setOpen}>
 				<DialogContent
 					aria-describedby={undefined}
-					className="overflow-hidden p-0 w-[calc(100vw-2rem)] !max-w-2xl shadow-2xl outline-none"
+					className="overflow-hidden p-0 max-w-2xl shadow-app-pop outline-none max-sm:top-2 max-sm:h-[calc(100dvh-1rem)] max-sm:max-h-none sm:[&>[data-cap-dialog-close]]:hidden"
 				>
 					<DialogTitle className="sr-only">Search the dashboard</DialogTitle>
-					<Command shouldFilter={false}>
+					<Command
+						label="Search caps, spaces and settings"
+						shouldFilter={false}
+						className="[&_[cmdk-input-wrapper]]:border-app-line"
+					>
 						<CommandInput
 							ref={inputRef}
 							value={query}
 							onValueChange={updateQuery}
 							placeholder="Search caps, spaces, settings…"
-							className="h-[52px] text-[15px] pr-12 outline-none"
+							className="h-[52px] text-body max-lg:text-body-lg text-fg-1 placeholder:text-fg-3 pr-12 sm:pr-0 outline-none"
 						/>
-						<CommandList className="overflow-y-auto px-2 pt-1 pb-2 h-[min(60vh,440px)] max-h-[min(60vh,440px)]">
-							{canSearchVideos && (
-								<>
-									<SectionHeader>Videos and screenshots</SectionHeader>
-									{videoLoading ? (
-										<div className="flex gap-3 items-center px-2.5 py-2 text-[13px] text-gray-10">
-											<Loader2 className="flex-shrink-0 animate-spin size-4" />
-											Searching videos…
-										</div>
-									) : hasVideoResults ? (
-										videoResults.map((video) => (
-											<ResultRow
-												key={video.id}
-												icon={video.isScreenshot ? Image : FileVideo}
-												title={video.name}
-												subtitle={formatVideoSubtitle(video)}
-												value={`video-${video.id}`}
-												onSelect={() => navigateTo(`/s/${video.id}`)}
-											/>
-										))
-									) : (
-										<p className="px-3 py-6 text-[13px] text-center text-gray-10">
-											No videos or screenshots match{" "}
-											<span className="font-medium text-gray-12">
-												“{query.trim()}”
-											</span>
-										</p>
-									)}
-								</>
+						<CommandList className="overflow-y-auto overscroll-contain px-2 pt-1 pb-2 max-h-[min(60vh,440px)] max-sm:flex-1 max-sm:max-h-none">
+							{hasVideoResults && (
+								<CommandGroup
+									className="p-0"
+									heading={
+										<SectionHeader>
+											Videos and screenshots
+											{videoLoading && (
+												<AppIcon
+													icon={Loader2}
+													size={12}
+													className="text-fg-3 motion-safe:animate-spin"
+												/>
+											)}
+										</SectionHeader>
+									}
+								>
+									{videoResults.map((video) => (
+										<ResultRow
+											key={video.id}
+											icon={video.isScreenshot ? Image : FileVideo}
+											title={video.name}
+											subtitle={formatVideoSubtitle(video)}
+											value={`video-${video.id}`}
+											dimmed={videoLoading}
+											onSelect={() => navigateTo(`/s/${video.id}`)}
+										/>
+									))}
+								</CommandGroup>
 							)}
 							{actionResults.length > 0 && (
-								<>
-									<SectionHeader>
-										{normalizedQuery ? "Navigation" : "Jump to"}
-									</SectionHeader>
+								<CommandGroup
+									className="p-0"
+									heading={
+										<SectionHeader>
+											{normalizedQuery ? "Navigation" : "Jump to"}
+										</SectionHeader>
+									}
+								>
 									{actionResults.map((item) => (
 										<ResultRow
 											key={item.id}
 											icon={item.icon}
 											title={item.title}
-											subtitle={item.subtitle}
 											value={item.id}
 											onSelect={() => navigateTo(item.href)}
 										/>
 									))}
-								</>
+								</CommandGroup>
 							)}
 							{spaceResults.length > 0 && (
-								<>
-									<SectionHeader>Spaces</SectionHeader>
+								<CommandGroup
+									className="p-0"
+									heading={<SectionHeader>Spaces</SectionHeader>}
+								>
 									{spaceResults.map((item) => (
 										<ResultRow
 											key={item.id}
@@ -461,30 +484,57 @@ export function DashboardSearch({
 											onSelect={() => navigateTo(item.href)}
 										/>
 									))}
-								</>
+								</CommandGroup>
 							)}
 							{settingsResults.length > 0 && (
-								<>
-									<SectionHeader>Settings</SectionHeader>
+								<CommandGroup
+									className="p-0"
+									heading={<SectionHeader>Settings</SectionHeader>}
+								>
 									{settingsResults.map((item) => (
 										<ResultRow
 											key={item.id}
 											icon={item.icon}
 											title={item.title}
-											subtitle={item.subtitle}
 											value={item.id}
 											onSelect={() => navigateTo(item.href)}
 										/>
 									))}
-								</>
+								</CommandGroup>
 							)}
-							{normalizedQuery && !canSearchVideos && !hasLocalResults && (
-								<p className="px-3 py-6 text-[13px] text-center text-gray-10">
-									Keep typing to search videos…
+							{!hasLocalResults && !hasVideoResults && videoLoading && (
+								<div
+									aria-hidden
+									className="flex gap-2 justify-center items-center px-3 py-8 text-ui text-fg-2"
+								>
+									<AppIcon
+										icon={Loader2}
+										size={12}
+										className="text-fg-3 motion-safe:animate-spin"
+									/>
+									Searching
+								</div>
+							)}
+							{nothingFound && (
+								<p
+									aria-hidden
+									className="px-3 py-8 text-center text-ui text-fg-2"
+								>
+									{canSearchVideos ? (
+										<>
+											No results for{" "}
+											<span className="font-medium text-fg-1">
+												“{trimmedQuery}”
+											</span>
+										</>
+									) : (
+										"Keep typing to search videos"
+									)}
 								</p>
 							)}
 						</CommandList>
-						<div className="hidden gap-4 justify-end items-center px-3 h-10 border-t sm:flex border-gray-4 bg-gray-2">
+						<output className="sr-only">{statusText}</output>
+						<div className="hidden gap-4 justify-end items-center px-3 h-10 border-t sm:flex border-app-line bg-[color-mix(in_oklab,var(--app-sunken)_50%,transparent)]">
 							<FooterHint keys={["↑", "↓"]} label="Navigate" />
 							<FooterHint keys={["↵"]} label="Open" />
 							<FooterHint keys={["esc"]} label="Close" />
@@ -498,18 +548,19 @@ export function DashboardSearch({
 
 function SectionHeader({ children }: { children: ReactNode }) {
 	return (
-		<div className="px-2.5 pt-3 pb-1 text-[11px] font-medium text-gray-9">
+		<span className="flex gap-1.5 items-center px-2.5 pt-3 pb-1 text-caption text-fg-3">
 			{children}
-		</div>
+		</span>
 	);
 }
 
 function ResultRow({
-	icon: Icon,
+	icon,
 	title,
 	subtitle,
 	badge,
 	value,
+	dimmed = false,
 	onSelect,
 }: {
 	icon: LucideIcon;
@@ -517,25 +568,34 @@ function ResultRow({
 	subtitle?: string;
 	badge?: string;
 	value: string;
+	dimmed?: boolean;
 	onSelect: () => void;
 }) {
 	return (
 		<CommandItem
 			value={value}
 			onSelect={onSelect}
-			className="flex gap-3 items-center px-2.5 py-2 rounded-lg transition-colors cursor-pointer text-gray-12 aria-selected:bg-gray-3 data-[selected=true]:bg-gray-3"
+			className={clsx(
+				"flex group gap-2.5 items-center px-2.5 rounded-lg transition-[background-color,opacity] duration-100 cursor-pointer text-fg-1 data-[selected=true]:bg-app-press",
+				subtitle ? "py-1.5 min-h-11" : "h-9 py-0 [@media(pointer:coarse)]:h-10",
+				dimmed && "opacity-60",
+			)}
 		>
-			<Icon className="flex-shrink-0 size-[18px] text-gray-10" />
-			<div className="flex flex-col flex-1 min-w-0">
-				<span className="text-[13px] font-medium truncate text-gray-12">
-					{title}
-				</span>
+			<AppIcon
+				icon={icon}
+				size={16}
+				className="flex-shrink-0 transition-colors duration-100 text-fg-3 group-data-[selected=true]:text-fg-1"
+			/>
+			<span className="flex flex-col flex-1 min-w-0">
+				<span className="truncate text-ui text-fg-1">{title}</span>
 				{subtitle && (
-					<span className="text-[11px] truncate text-gray-10">{subtitle}</span>
+					<span className="tabular-nums truncate transition-colors duration-100 text-caption text-fg-3 group-data-[selected=true]:text-fg-2">
+						{subtitle}
+					</span>
 				)}
-			</div>
+			</span>
 			{badge && (
-				<span className="flex-shrink-0 text-[10px] font-medium tracking-wide uppercase text-gray-9">
+				<span className="flex-shrink-0 text-caption text-fg-3 group-data-[selected=true]:text-fg-2">
 					{badge}
 				</span>
 			)}
@@ -545,15 +605,10 @@ function ResultRow({
 
 function FooterHint({ keys, label }: { keys: string[]; label: string }) {
 	return (
-		<span className="flex gap-1.5 items-center text-[11px] text-gray-10">
+		<span className="flex gap-1.5 items-center text-caption text-fg-2">
 			<span className="flex gap-1 items-center">
 				{keys.map((key) => (
-					<kbd
-						key={key}
-						className="inline-flex justify-center items-center px-1 h-5 text-[10px] font-medium rounded-[5px] border min-w-[20px] border-gray-4 bg-gray-1 text-gray-10"
-					>
-						{key}
-					</kbd>
+					<Kbd key={key}>{key}</Kbd>
 				))}
 			</span>
 			{label}

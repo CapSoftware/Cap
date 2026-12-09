@@ -3,6 +3,7 @@
 import {
 	type KeyboardEvent,
 	type PointerEvent,
+	useEffect,
 	useId,
 	useLayoutEffect,
 	useMemo,
@@ -35,7 +36,7 @@ export const METRIC_META: Record<
 	{ label: string; color: string; kind: "line" | "bar" }
 > = {
 	views: { label: "Views", color: "#4785ff", kind: "line" },
-	caps: { label: "Caps created", color: "var(--gray-11)", kind: "line" },
+	caps: { label: "New Caps", color: "var(--app-accent-text)", kind: "line" },
 	comments: { label: "Comments", color: "#f0805f", kind: "bar" },
 	reactions: { label: "Reactions", color: "#f5b546", kind: "bar" },
 };
@@ -45,9 +46,8 @@ const MARGIN = { top: 30, bottom: 34, left: 44 };
 
 type Point = { x: number; y: number };
 
-const niceTicks = (max: number, count = 4) => {
-	if (max <= 0) return [0, 1, 2, 3, 4];
-	const raw = max / count;
+const niceStep = (raw: number) => {
+	if (raw <= 0) return 1;
 	const magnitude = 10 ** Math.floor(Math.log10(raw));
 	const normalized = raw / magnitude;
 	let nice: number;
@@ -56,7 +56,12 @@ const niceTicks = (max: number, count = 4) => {
 	else if (normalized <= 2.5 && magnitude >= 10) nice = 2.5;
 	else if (normalized <= 5) nice = 5;
 	else nice = 10;
-	const step = Math.max(1, nice * magnitude);
+	return Math.max(1, nice * magnitude);
+};
+
+const niceTicks = (max: number, count = 4) => {
+	if (max <= 0) return [0, 1, 2, 3, 4];
+	const step = niceStep(max / count);
 	const top = Math.ceil(max / step) * step;
 	const ticks: number[] = [];
 	for (let v = 0; v <= top + step / 2; v += step) ticks.push(v);
@@ -149,17 +154,29 @@ interface TrafficChartProps {
 	metrics: Metric[];
 	granularity: Granularity;
 	animationKey: string;
+	rangeLabel?: string;
 }
+
+const seriesLabel = (metrics: Metric[]) =>
+	metrics
+		.map((m, i) =>
+			i === 0 ? METRIC_META[m].label : METRIC_META[m].label.toLowerCase(),
+		)
+		.join(", ");
 
 export default function TrafficChart({
 	data,
 	metrics,
 	granularity,
 	animationKey,
+	rangeLabel,
 }: TrafficChartProps) {
 	const [containerRef, width] = useWidth<HTMLDivElement>();
 	const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+	const tooltipRef = useRef<HTMLDivElement | null>(null);
+	const [tooltipHeight, setTooltipHeight] = useState(0);
 	const baseId = useId().replace(/[^a-zA-Z0-9]/g, "");
+	const summaryId = `${baseId}-summary`;
 	const areaGradientId = `${baseId}-area`;
 	const activeClipId = `${baseId}-active`;
 	const restClipId = `${baseId}-rest`;
@@ -185,6 +202,8 @@ export default function TrafficChart({
 		return niceTicks(max);
 	}, [data, lineMetrics]);
 
+	// Bars on the right axis share the left axis's gridlines, so each right
+	// tick sits on a line. Doubling keeps the bars in the lower half.
 	const barTicks = useMemo(() => {
 		let max = 0;
 		for (const point of data) {
@@ -192,8 +211,11 @@ export default function TrafficChart({
 			for (const m of barMetrics) total += point[m];
 			max = Math.max(max, total);
 		}
-		return niceTicks(lineMetrics.length > 0 ? max * 2 : max);
-	}, [data, barMetrics, lineMetrics.length]);
+		if (lineMetrics.length === 0) return niceTicks(max);
+		const intervals = Math.max(1, lineTicks.length - 1);
+		const barStep = niceStep((max * 2) / intervals);
+		return lineTicks.map((_, i) => i * barStep);
+	}, [data, barMetrics, lineMetrics.length, lineTicks]);
 
 	const lineMax = lineTicks[lineTicks.length - 1] || 1;
 	const barMax = barTicks[barTicks.length - 1] || 1;
@@ -233,11 +255,31 @@ export default function TrafficChart({
 	const tickIndices = useMemo(() => {
 		if (n === 0 || plotW <= 0) return [] as number[];
 		const maxLabels = Math.max(2, Math.floor(plotW / 78));
+		// Weekly buckets start on any weekday, so ticks mark the first week of
+		// each month rather than a fixed stride.
+		if (granularity === "week") {
+			const candidates: number[] = [];
+			let previousMonth: number | null = null;
+			for (let i = 0; i < n; i++) {
+				const date = new Date(data[i]?.bucket ?? "");
+				const month = date.getUTCMonth();
+				const startsMonth =
+					previousMonth === null
+						? date.getUTCDate() <= 7
+						: month !== previousMonth;
+				if (startsMonth) candidates.push(i);
+				previousMonth = month;
+			}
+			if (candidates.length >= 2) {
+				const k = Math.max(1, Math.ceil(candidates.length / maxLabels));
+				return candidates.filter((_, j) => j % k === 0);
+			}
+		}
 		const stride = Math.max(1, Math.ceil(n / maxLabels));
 		const indices: number[] = [];
 		for (let i = n - 1; i >= 0; i -= stride) indices.unshift(i);
 		return indices;
-	}, [n, plotW]);
+	}, [n, plotW, granularity, data]);
 
 	const spanDays = useMemo(() => {
 		const first = data[0];
@@ -280,6 +322,21 @@ export default function TrafficChart({
 		return Math.max(0, Math.min(n - 1, Math.floor(x / step)));
 	};
 
+	// A tap has no hover to leave, so touch keeps the selection until the
+	// next tap outside the chart.
+	const hasHover = hoverIndex !== null;
+	useEffect(() => {
+		if (!hasHover) return;
+		const onDocumentPointerDown = (event: globalThis.PointerEvent) => {
+			if (!containerRef.current?.contains(event.target as Node)) {
+				setHoverIndex(null);
+			}
+		};
+		document.addEventListener("pointerdown", onDocumentPointerDown);
+		return () =>
+			document.removeEventListener("pointerdown", onDocumentPointerDown);
+	}, [hasHover, containerRef]);
+
 	const onPointerMove = (event: PointerEvent<SVGRectElement>) => {
 		const svg = event.currentTarget.ownerSVGElement;
 		if (!svg) return;
@@ -306,7 +363,10 @@ export default function TrafficChart({
 	const barWidth = Math.max(2, Math.min(22, step * 0.56));
 	const ready = width > 0 && n > 0;
 
-	const tooltipWidth = Math.max(0, Math.min(236, width - 16));
+	const tooltipWidth = Math.max(
+		0,
+		width < 400 ? Math.min(200, width - 16) : Math.min(236, width - 16),
+	);
 	const tooltipPreferred =
 		hoverX === null
 			? 0
@@ -321,30 +381,102 @@ export default function TrafficChart({
 	const ratio =
 		hovered && average > 0 && !isLastBucket ? hovered.views / average : 0;
 
+	const anchorY = hovered
+		? lineMetrics.length > 0
+			? Math.min(...lineMetrics.map((m) => yLine(hovered[m])))
+			: yBar(barMetrics.reduce((sum, m) => sum + hovered[m], 0))
+		: 0;
+	const tooltipAbove = anchorY - tooltipHeight - 16;
+	const tooltipTop =
+		tooltipAbove >= 4
+			? tooltipAbove
+			: Math.max(4, Math.min(HEIGHT - tooltipHeight - 4, anchorY + 16));
+
+	useLayoutEffect(() => {
+		const el = tooltipRef.current;
+		if (!el) return;
+		const next = el.offsetHeight;
+		setTooltipHeight((current) => (current === next ? current : next));
+	});
+
+	const pillX =
+		hoverX === null
+			? null
+			: Math.max(MARGIN.left + 36, Math.min(width - marginRight - 36, hoverX));
+
+	const summary = useMemo(() => {
+		const totals = metrics
+			.map((m) => {
+				const total = data.reduce((sum, point) => sum + point[m], 0);
+				return `${total.toLocaleString()} ${METRIC_META[m].label.toLowerCase()}`;
+			})
+			.join(", ");
+		const best =
+			peak && data[peak.index]
+				? ` Best ${granularity === "hour" ? "hour" : granularity === "week" ? "week" : "day"} ${formatBucketTitle(
+						data[peak.index]?.bucket ?? "",
+						granularity,
+						data[peak.index]?.bucketEnd,
+					)} with ${peak.value.toLocaleString()}.`
+				: "";
+		return `${totals}.${best} Use the left and right arrow keys to move between points.`;
+	}, [data, metrics, peak, granularity]);
+
+	const hoveredText = hovered
+		? `${formatBucketTitle(hovered.bucket, granularity, hovered.bucketEnd)}: ${metrics
+				.map((m) => `${hovered[m]} ${METRIC_META[m].label.toLowerCase()}`)
+				.join(", ")}`
+		: "";
+
 	const peakPoint =
 		peak && series.find((s) => s.metric === peak.metric)?.points[peak.index];
 
 	return (
+		// biome-ignore lint/a11y/useSemanticElements: a keyboard-navigable chart, not a form group.
 		<div
 			ref={containerRef}
-			className="relative w-full rounded-lg outline-none select-none focus-visible:ring-2 focus-visible:ring-blue-9/40"
+			className="relative w-full rounded-lg select-none focus-ring"
 			style={{ height: HEIGHT }}
+			// biome-ignore lint/a11y/noNoninteractiveTabindex: arrow keys move between points, so the chart takes focus.
 			tabIndex={0}
-			role="slider"
-			aria-label="Activity over time"
-			aria-valuemin={0}
-			aria-valuemax={Math.max(0, n - 1)}
-			aria-valuenow={hoverIndex ?? Math.max(0, n - 1)}
-			aria-valuetext={
-				hovered
-					? `${formatBucketTitle(hovered.bucket, granularity, hovered.bucketEnd)}: ${metrics
-							.map((m) => `${hovered[m]} ${METRIC_META[m].label.toLowerCase()}`)
-							.join(", ")}`
-					: "Use the left and right arrow keys to move between points"
-			}
+			role="group"
+			aria-roledescription="chart"
+			aria-label={rangeLabel ? `Activity, ${rangeLabel}` : "Activity over time"}
+			aria-describedby={summaryId}
 			onKeyDown={onKeyDown}
 			onBlur={() => setHoverIndex(null)}
 		>
+			<p id={summaryId} className="sr-only">
+				{summary}
+			</p>
+			<span className="sr-only" aria-live="polite">
+				{hoveredText}
+			</span>
+			<table className="sr-only">
+				<caption>Activity by {granularity}</caption>
+				<thead>
+					<tr>
+						<th scope="col">Period</th>
+						{metrics.map((m) => (
+							<th key={m} scope="col">
+								{METRIC_META[m].label}
+							</th>
+						))}
+					</tr>
+				</thead>
+				<tbody>
+					{data.map((point) => (
+						<tr key={point.bucket}>
+							<th scope="row">
+								{formatBucketTitle(point.bucket, granularity, point.bucketEnd)}
+							</th>
+							{metrics.map((m) => (
+								<td key={m}>{point[m]}</td>
+							))}
+						</tr>
+					))}
+				</tbody>
+			</table>
 			{ready && (
 				<svg
 					width={width}
@@ -382,7 +514,7 @@ export default function TrafficChart({
 								x2={MARGIN.left + plotW}
 								y1={yLeft(tick)}
 								y2={yLeft(tick)}
-								stroke="var(--gray-5)"
+								stroke="var(--app-line)"
 								strokeDasharray={tick === 0 ? undefined : "3 5"}
 								strokeWidth={1}
 							/>
@@ -391,7 +523,7 @@ export default function TrafficChart({
 								y={yLeft(tick)}
 								dy="0.32em"
 								textAnchor="end"
-								className="fill-gray-9 text-[11px] tabular-nums"
+								className="fill-fg-2 text-micro tabular-nums"
 							>
 								{formatCompact(tick)}
 							</text>
@@ -405,11 +537,26 @@ export default function TrafficChart({
 								x={MARGIN.left + plotW + 12}
 								y={yBar(tick)}
 								dy="0.32em"
-								className="fill-gray-9 text-[11px] tabular-nums"
+								className="fill-fg-2 text-micro tabular-nums"
 							>
 								{formatCompact(tick)}
 							</text>
 						))}
+
+					{barsOnRightAxis && (
+						<g className="fill-fg-2 text-micro">
+							<text x={0} y={MARGIN.top - 14}>
+								{seriesLabel(lineMetrics)}
+							</text>
+							<text
+								x={MARGIN.left + plotW + marginRight}
+								y={MARGIN.top - 14}
+								textAnchor="end"
+							>
+								{seriesLabel(barMetrics)}
+							</text>
+						</g>
+					)}
 
 					<g key={`bars-${animationKey}`}>
 						{data.map((point, i) => {
@@ -430,14 +577,14 @@ export default function TrafficChart({
 										className={styles.bar}
 										style={{
 											...timing(0.25 + (i / Math.max(1, n)) * 0.6),
-											opacity: dimmed ? 0.45 : 1,
+											transition: "fill 150ms var(--app-ease)",
 										}}
 										d={
 											isTop
 												? roundedTopRect(x, y0 - h, barWidth, h, 4)
 												: `M ${x} ${y0} L ${x} ${y0 - h} L ${x + barWidth} ${y0 - h} L ${x + barWidth} ${y0} Z`
 										}
-										fill={METRIC_META[metric].color}
+										fill={dimmed ? "var(--gray-6)" : METRIC_META[metric].color}
 									/>
 								);
 							});
@@ -481,7 +628,7 @@ export default function TrafficChart({
 								{s.partial && (
 									<path
 										className={styles.fade}
-										style={timing(1)}
+										style={timing(0.5)}
 										d={s.partial}
 										fill="none"
 										stroke={
@@ -553,7 +700,7 @@ export default function TrafficChart({
 									cx={hoverX}
 									cy={yLine(hovered[s.metric])}
 									r={4.5}
-									fill="var(--gray-1)"
+									fill="var(--app-surface)"
 									stroke={METRIC_META[s.metric].color}
 									strokeWidth={2.5}
 								/>
@@ -569,7 +716,11 @@ export default function TrafficChart({
 								x={xAt(i)}
 								y={baseline + 22}
 								textAnchor="middle"
-								className="fill-gray-9 text-[11px]"
+								className="fill-fg-2 text-micro tabular-nums"
+								opacity={
+									pillX !== null && Math.abs(xAt(i) - pillX) < 52 ? 0 : 1
+								}
+								style={{ transition: "opacity 150ms var(--app-ease)" }}
 							>
 								{formatBucketTick(point.bucket, granularity, spanDays)}
 							</text>
@@ -582,9 +733,12 @@ export default function TrafficChart({
 						width={plotW}
 						height={HEIGHT}
 						fill="transparent"
+						style={{ touchAction: "pan-y" }}
 						onPointerMove={onPointerMove}
 						onPointerDown={onPointerMove}
-						onPointerLeave={() => setHoverIndex(null)}
+						onPointerLeave={(event) => {
+							if (event.pointerType === "mouse") setHoverIndex(null);
+						}}
 					/>
 				</svg>
 			)}
@@ -592,40 +746,37 @@ export default function TrafficChart({
 			{hovered && hoverX !== null && (
 				<>
 					<div
-						className="absolute pointer-events-none -translate-x-1/2 rounded-full border border-gray-5 bg-gray-1 px-2.5 py-0.5 text-[11px] font-medium text-gray-12 shadow-sm whitespace-nowrap"
+						aria-hidden="true"
+						className="absolute pointer-events-none -translate-x-1/2 rounded-full border border-app-line-strong bg-app-raised px-2.5 py-0.5 text-micro font-medium text-fg-1 shadow-app-xs whitespace-nowrap"
 						style={{
-							left: Math.max(
-								MARGIN.left + 36,
-								Math.min(width - marginRight - 36, hoverX),
-							),
+							left: pillX ?? hoverX,
 							top: baseline + 11,
 						}}
 					>
 						{formatRelative(hovered.bucket, granularity)}
 					</div>
 					<div
-						className="absolute top-2 z-10 pointer-events-none rounded-xl bg-gray-12 p-3.5 text-gray-1 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.35)] transition-[left] duration-75"
-						style={{ left: tooltipLeft, width: tooltipWidth }}
+						ref={tooltipRef}
+						aria-hidden="true"
+						className="absolute z-10 p-3 rounded-xl border pointer-events-none border-app-line-strong bg-app-raised text-fg-1 shadow-app-pop transition-[left,top] duration-75 motion-reduce:transition-none"
+						style={{ left: tooltipLeft, top: tooltipTop, width: tooltipWidth }}
 					>
-						<p className="text-[13px] font-medium leading-tight">
+						<p className="font-medium text-ui">
 							{formatBucketTitle(
 								hovered.bucket,
 								granularity,
 								hovered.bucketEnd,
 							)}
 						</p>
-						<div className="my-2.5 h-px bg-gray-1/15" />
+						<div className="my-2.5 h-px bg-app-line" />
 						<div className="space-y-1.5">
 							{metrics.map((metric) => (
-								<div
-									key={metric}
-									className="flex items-center gap-2 text-[13px]"
-								>
+								<div key={metric} className="flex gap-2 items-center text-ui">
 									<span
 										className="size-2.5 rounded-[3px]"
 										style={{ background: METRIC_META[metric].color }}
 									/>
-									<span className="flex-1 text-gray-1/75">
+									<span className="flex-1 text-fg-2">
 										{METRIC_META[metric].label}
 									</span>
 									<span className="font-medium tabular-nums">
@@ -636,8 +787,8 @@ export default function TrafficChart({
 						</div>
 						{(isLastBucket || ratio >= 1.5) && (
 							<>
-								<div className="my-2.5 h-px bg-gray-1/15" />
-								<p className="text-[12px] leading-snug text-gray-1/75">
+								<div className="my-2.5 h-px bg-app-line" />
+								<p className="text-caption text-fg-2">
 									{isLastBucket
 										? `This ${granularity === "hour" ? "hour" : granularity === "week" ? "week" : "day"} is still going, so the count will keep growing.`
 										: `${ratio.toFixed(1)}x your ${granularity === "hour" ? "hourly" : granularity === "week" ? "weekly" : "daily"} average`}
@@ -672,9 +823,25 @@ function PeakNote({
 }) {
 	const rx = 19;
 	const ry = 15;
-	const onRight = point.x < (plotLeft + plotRight) / 2;
+	const unit = metric === "views" ? (value === 1 ? "view" : "views") : "caps";
+	const valueText = `${value.toLocaleString()} ${unit}`;
+	// On narrow plots the loop alone marks the peak; the tooltip has the number.
+	const showLabel = plotRight - plotLeft >= 320;
+	const labelW = 7 * (label.length + valueText.length + 1);
+	let onRight = point.x < (plotLeft + plotRight) / 2;
+	if (onRight && point.x + rx + 40 + labelW > plotRight - 48) onRight = false;
+	else if (!onRight && point.x - rx - 40 - labelW < plotLeft + 4)
+		onRight = true;
 	const above = point.y - plotTop > 46;
-	const textX = onRight ? point.x + rx + 40 : point.x - rx - 40;
+	const textX = onRight
+		? Math.max(
+				plotLeft + 4,
+				Math.min(plotRight - 4 - labelW, point.x + rx + 40),
+			)
+		: Math.min(
+				plotRight - 4,
+				Math.max(plotLeft + 4 + labelW, point.x - rx - 40),
+			);
 	const textY = above ? point.y - 30 : point.y + 40;
 	const arrowStart = {
 		x: onRight ? textX - 4 : textX + 4,
@@ -691,48 +858,56 @@ function PeakNote({
 	const angle = Math.atan2(arrowEnd.y - control.y, arrowEnd.x - control.x);
 	const head = (offset: number) =>
 		`${arrowEnd.x - 7 * Math.cos(angle + offset)} ${arrowEnd.y - 7 * Math.sin(angle + offset)}`;
-	const unit = metric === "views" ? (value === 1 ? "view" : "views") : "caps";
 
 	return (
 		<g
-			style={{ opacity: dimmed ? 0.25 : 1, transition: "opacity 0.2s ease" }}
+			style={{
+				opacity: dimmed ? 0.25 : 1,
+				transition: "opacity 150ms var(--app-ease)",
+			}}
 			pointerEvents="none"
 		>
 			<g className={doodleStyles.boil} filter={`url(#${BOIL_FILTER_LARGE_ID})`}>
 				<path
 					className={cx(doodleStyles.ink, doodleStyles.draw)}
-					style={timing(1.15, 0.7)}
+					style={timing(0.5, 0.35)}
 					pathLength={1}
 					strokeWidth={2}
 					d={sketchLoop(point.x, point.y, rx, ry)}
 				/>
-				<path
-					className={cx(doodleStyles.ink, doodleStyles.draw)}
-					style={timing(1.7, 0.35)}
-					pathLength={1}
-					strokeWidth={1.75}
-					d={`M ${arrowStart.x} ${arrowStart.y} Q ${control.x} ${control.y} ${arrowEnd.x} ${arrowEnd.y}`}
-				/>
-				<path
-					className={cx(doodleStyles.ink, doodleStyles.draw)}
-					style={timing(2, 0.2)}
-					pathLength={1}
-					strokeWidth={1.75}
-					d={`M ${head(0.5)} L ${arrowEnd.x} ${arrowEnd.y} L ${head(-0.5)}`}
-				/>
+				{showLabel && (
+					<>
+						<path
+							className={cx(doodleStyles.ink, doodleStyles.draw)}
+							style={timing(0.8, 0.2)}
+							pathLength={1}
+							strokeWidth={1.75}
+							d={`M ${arrowStart.x} ${arrowStart.y} Q ${control.x} ${control.y} ${arrowEnd.x} ${arrowEnd.y}`}
+						/>
+						<path
+							className={cx(doodleStyles.ink, doodleStyles.draw)}
+							style={timing(0.95, 0.15)}
+							pathLength={1}
+							strokeWidth={1.75}
+							d={`M ${head(0.5)} L ${arrowEnd.x} ${arrowEnd.y} L ${head(-0.5)}`}
+						/>
+					</>
+				)}
 			</g>
-			<text
-				className={doodleStyles.appear}
-				style={timing(1.9)}
-				x={textX}
-				y={textY}
-				textAnchor={onRight ? "start" : "end"}
-			>
-				<tspan className="fill-gray-12 text-[12px] font-medium">{label}</tspan>
-				<tspan className="fill-gray-10 text-[12px]" dx={6}>
-					{value.toLocaleString()} {unit}
-				</tspan>
-			</text>
+			{showLabel && (
+				<text
+					className={doodleStyles.appear}
+					style={timing(0.9)}
+					x={textX}
+					y={textY}
+					textAnchor={onRight ? "start" : "end"}
+				>
+					<tspan className="font-medium fill-fg-1 text-caption">{label}</tspan>
+					<tspan className="fill-fg-2 text-caption" dx={6}>
+						{valueText}
+					</tspan>
+				</text>
+			)}
 		</g>
 	);
 }

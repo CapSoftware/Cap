@@ -131,10 +131,10 @@ export function ClientMyCapsLink({
 			ref={linkRef}
 			href={spaceId ? `/dashboard/spaces/${spaceId}` : "/dashboard/caps"}
 			className={classNames(
-				"flex shrink-0 gap-2 items-center px-1 -mx-1 tracking-tight leading-6 whitespace-nowrap rounded-md transition-colors duration-200 hover:text-gray-12",
+				"flex shrink-0 gap-2 items-center px-1 -mx-1 whitespace-nowrap rounded-md transition-colors duration-150 hover:text-fg-1 focus-ring",
 				compact &&
-					"gap-0 min-w-0 max-w-full leading-4 whitespace-normal shrink",
-				isDragOver ? "text-gray-12 bg-gray-4" : "text-gray-10",
+					"hit gap-0 min-w-0 max-w-full leading-4 whitespace-normal shrink",
+				isDragOver ? "text-fg-1 bg-app-hover" : "text-fg-2",
 				isMovingVideo && "opacity-70",
 				"drag-target", // Add a class for styling when used as a drop target
 				className,

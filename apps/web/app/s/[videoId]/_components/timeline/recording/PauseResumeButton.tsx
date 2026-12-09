@@ -16,9 +16,9 @@ export function PauseResumeButton({
 			onClick={onToggle}
 			aria-label={paused ? "Resume recording" : "Pause recording"}
 			aria-pressed={paused}
-			className={`flex items-center justify-center ring-1 ring-gray-4 transition-colors ${
+			className={`flex items-center justify-center ring-1 ring-app-line-strong transition-colors duration-150 focus-ring ${
 				shape === "round" ? "size-8 rounded-full" : "size-7 rounded-lg"
-			} ${paused ? "bg-gray-3 text-gray-9" : "bg-gray-2 text-gray-12"}`}
+			} ${paused ? "bg-app-sunken text-fg-2 hover:text-fg-1" : "bg-app-surface text-fg-1 hover:bg-app-hover"}`}
 		>
 			{paused ? (
 				<svg

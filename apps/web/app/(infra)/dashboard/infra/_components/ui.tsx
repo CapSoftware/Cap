@@ -7,8 +7,15 @@ export const MONO =
 	"[font-family:var(--font-infra-mono),ui-monospace,SFMono-Regular,monospace]";
 
 export const TEXT = "text-[#E8ECF4]";
-export const MUTED = "text-[rgba(232,236,244,0.62)]";
-export const FAINT = "text-[rgba(232,236,244,0.44)]";
+// Three text inks on the dark panels. Lower alphas are for rules, rings and
+// decorative icons only; below 0.58 small text drops under AA.
+export const INK = {
+	1: "text-[#E8ECF4]",
+	2: "text-[rgba(232,236,244,0.72)]",
+	3: "text-[rgba(232,236,244,0.58)]",
+} as const;
+export const MUTED = INK[2];
+export const FAINT = INK[3];
 export const RULE = "border-[rgba(222,230,246,0.08)]";
 
 export const BG = "#0A0B0D";
@@ -109,7 +116,7 @@ export function ButtonLink({
 
 export const inputClass = (className?: string) =>
 	clsx(
-		"h-9 w-full min-w-0 rounded-[8px] border-0 bg-[rgba(5,6,8,0.5)] px-3 text-[14px] text-[#E8ECF4] shadow-[inset_0_0_0_1px_rgba(222,230,246,0.12)] outline-none transition-shadow duration-200 placeholder:text-[rgba(232,236,244,0.32)] hover:shadow-[inset_0_0_0_1px_rgba(222,230,246,0.22)] focus:shadow-[inset_0_0_0_1px_rgba(232,236,244,0.7)] focus:ring-0",
+		"h-9 w-full min-w-0 rounded-[8px] border-0 bg-[rgba(5,6,8,0.5)] px-3 text-[14px] text-[#E8ECF4] shadow-[inset_0_0_0_1px_rgba(222,230,246,0.12)] outline-none transition-shadow duration-200 placeholder:text-[rgba(232,236,244,0.58)] hover:shadow-[inset_0_0_0_1px_rgba(222,230,246,0.22)] focus:shadow-[inset_0_0_0_1px_rgba(232,236,244,0.7)] focus:ring-0",
 		className,
 	);
 
@@ -267,7 +274,7 @@ export function Disclosure({
 					{summary}
 				</span>
 				{note && (
-					<span className="text-[13px] text-[rgba(232,236,244,0.46)]">
+					<span className="text-[13px] text-[rgba(232,236,244,0.58)]">
 						{note}
 					</span>
 				)}
@@ -309,10 +316,10 @@ export function Figure({
 					className="pointer-events-none absolute inset-x-0 top-0 h-full bg-[radial-gradient(120%_90%_at_0%_0%,rgba(214,228,255,0.09),transparent_60%)]"
 				/>
 			)}
-			<dt className="relative min-w-0 text-[13px] leading-[1.35] text-[rgba(232,236,244,0.56)]">
+			<dt className="relative min-w-0 text-[13px] leading-[1.35] text-[rgba(232,236,244,0.72)]">
 				{label}
 				{hint && (
-					<span className="block text-[12px] text-[rgba(232,236,244,0.34)]">
+					<span className="block text-[12px] text-[rgba(232,236,244,0.58)]">
 						{hint}
 					</span>
 				)}
@@ -322,7 +329,7 @@ export function Figure({
 					MONO,
 					"relative m-0 text-[19px] leading-[1.1] tracking-[-0.04em] tabular-nums [overflow-wrap:anywhere]",
 					"sm:text-[22px] xl:text-[26px]",
-					lead ? "text-white" : "text-[rgba(232,236,244,0.82)]",
+					lead ? "text-white" : "text-[#E8ECF4]",
 				)}
 			>
 				{value}
@@ -345,7 +352,7 @@ export function EnvTag({
 				"inline-flex h-[20px] w-fit items-center gap-1.5 whitespace-nowrap rounded-full px-2 text-[11.5px] leading-none",
 				live
 					? "bg-[rgba(214,228,255,0.08)] text-[#E8ECF4] shadow-[inset_0_0_0_1px_rgba(214,228,255,0.16)]"
-					: "bg-[rgba(222,230,246,0.05)] text-[rgba(232,236,244,0.6)] shadow-[inset_0_0_0_1px_rgba(222,230,246,0.08)]",
+					: "bg-[rgba(222,230,246,0.05)] text-[rgba(232,236,244,0.58)] shadow-[inset_0_0_0_1px_rgba(222,230,246,0.08)]",
 				className,
 			)}
 		>
@@ -377,9 +384,9 @@ export function TestTag({ className }: { className?: string }) {
 }
 
 export const TH =
-	"whitespace-nowrap py-3 pr-6 text-left text-[12.5px] font-normal text-[rgba(232,236,244,0.48)] last:pr-0";
+	"whitespace-nowrap py-3 pr-6 text-left text-[12.5px] font-normal text-[rgba(232,236,244,0.58)] last:pr-0";
 export const TD =
-	"whitespace-nowrap py-3 pr-6 text-[13.5px] text-[rgba(232,236,244,0.78)] last:pr-0";
+	"whitespace-nowrap py-3 pr-6 text-[13.5px] text-[rgba(232,236,244,0.72)] last:pr-0";
 export const TR = "border-b border-[rgba(222,230,246,0.07)]";
 
 export function Empty({ children }: { children: ReactNode }) {

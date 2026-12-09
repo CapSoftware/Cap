@@ -1,9 +1,13 @@
 "use client";
 
 import { useStore } from "@tanstack/react-store";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef } from "react";
 import { toast } from "sonner";
+import {
+	loomImportDestinationFromPathname,
+	loomImportDestinationHref,
+} from "@/lib/loom-import-destination";
 import { useDashboardContext } from "../Contexts";
 import { useUploadingContext } from "../caps/UploadingContext";
 import { importMediaFile, isSupportedMediaFile } from "../import/import-media";
@@ -39,6 +43,7 @@ function shouldIgnorePasteTarget(target: EventTarget | null) {
 
 export function DashboardPasteImport() {
 	const router = useRouter();
+	const pathname = usePathname() ?? "";
 	const { activeOrganization, setUpgradeModalOpen, user } =
 		useDashboardContext();
 	const { uploadingStore, setUploadStatus } = useUploadingContext();
@@ -74,14 +79,20 @@ export function DashboardPasteImport() {
 				return;
 			}
 
+			// Imports can't target a space yet, so a paste there lands in My Caps.
+			const destination = loomImportDestinationFromPathname(pathname);
+			const folderId = destination.spaceId ? undefined : destination.folderId;
+			const landing = loomImportDestinationHref({ folderId });
+
 			handlingPasteRef.current = true;
 			void importMediaFile({
 				file,
+				folderId,
 				orgId: activeOrganization.organization.id,
 				setUploadStatus,
 			})
 				.then((ok) => {
-					if (ok) router.push("/dashboard/caps");
+					if (ok && pathname !== landing) router.push(landing);
 					else router.refresh();
 				})
 				.finally(() => {
@@ -91,6 +102,7 @@ export function DashboardPasteImport() {
 		[
 			activeOrganization,
 			isUploading,
+			pathname,
 			router,
 			setUploadStatus,
 			setUpgradeModalOpen,

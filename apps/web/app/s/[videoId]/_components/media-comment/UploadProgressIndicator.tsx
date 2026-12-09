@@ -66,7 +66,7 @@ export function UploadProgressIndicator({
 		return (
 			<span
 				data-upload-progress
-				className="pointer-events-none absolute bottom-1.5 left-1.5 flex items-center gap-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] tabular-nums text-white"
+				className="pointer-events-none absolute bottom-1.5 left-1.5 flex items-center gap-1 rounded-md bg-black/60 px-1.5 py-0.5 text-micro tabular-nums text-white"
 			>
 				<Ring fraction={fraction} className="size-3 shrink-0" />
 				{label}
@@ -77,7 +77,7 @@ export function UploadProgressIndicator({
 	return (
 		<span
 			data-upload-progress
-			className="flex shrink-0 items-center gap-1 text-[11px] tabular-nums text-gray-10"
+			className="flex shrink-0 items-center gap-1 text-micro tabular-nums text-fg-3"
 		>
 			<Ring fraction={fraction} className="size-3 shrink-0" />
 			{label}

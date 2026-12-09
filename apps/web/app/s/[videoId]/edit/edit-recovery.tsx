@@ -4,6 +4,7 @@ import type { Video } from "@cap/web-domain";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { restoreVideoToOriginal } from "@/actions/videos/save-edits";
+import { AppButton } from "@/components/app-ui/button";
 
 export function EditRecovery({
 	videoId,
@@ -16,26 +17,25 @@ export function EditRecovery({
 	const [pending, startTransition] = useTransition();
 	const [error, setError] = useState<string>();
 	return (
-		<main className="flex min-h-screen items-center justify-center bg-gray-2 p-6">
-			<div className="w-full max-w-md space-y-4 rounded-xl border border-gray-5 bg-gray-1 p-6">
-				<h1 className="text-xl font-medium text-gray-12">
+		<main className="flex min-h-screen items-center justify-center bg-app-bg p-6">
+			<div className="w-full max-w-md space-y-4 rounded-xl border border-app-line bg-app-surface p-6 shadow-app-sm">
+				<h1 className="text-title font-medium text-fg-1">
 					Your edit is still processing
 				</h1>
-				<p className="text-sm text-gray-11">
+				<p className="text-body text-fg-2">
 					{canRestore
 						? "If this edit could not finish, you can restore the original recording. Your original source is preserved."
 						: "You can view the recording while your edit finishes. If processing does not finish, contact support for help."}
 				</p>
 				{error ? (
-					<p role="alert" className="text-sm text-red-11">
+					<p role="alert" className="text-body text-app-danger-text">
 						{error}
 					</p>
 				) : null}
 				{canRestore ? (
-					<button
-						type="button"
+					<AppButton
+						variant="primary"
 						disabled={pending}
-						className="rounded-lg bg-blue-9 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
 						onClick={() => {
 							setError(undefined);
 							startTransition(async () => {
@@ -54,11 +54,11 @@ export function EditRecovery({
 						}}
 					>
 						{pending ? "Preparing recovery..." : "Restore original"}
-					</button>
+					</AppButton>
 				) : null}
 				<a
 					href={`/s/${videoId}`}
-					className="block text-sm text-blue-11 underline"
+					className="block text-ui text-app-accent-text underline"
 				>
 					View recording
 				</a>

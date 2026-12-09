@@ -3,11 +3,12 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { getOrganizationSlackSettings } from "@/actions/organization/slack";
 import { getOrganizationStorageSettings } from "@/actions/organization/storage";
+import { SettingsSection } from "../_components/settings-ui";
 import { SlackIntegration } from "./slack-integration";
 import { OrganizationStorageIntegrations } from "./storage-integrations";
 
 export const metadata: Metadata = {
-	title: "Organization Integrations — Cap",
+	title: "Integrations | Cap",
 };
 
 export default async function OrganizationIntegrationsPage({
@@ -45,14 +46,16 @@ export default async function OrganizationIntegrationsPage({
 	const { slack } = await searchParams;
 
 	return (
-		<div className="flex flex-col gap-4">
+		<div className="flex flex-col gap-10">
 			<SlackIntegration
 				organizationId={user.activeOrganizationId}
 				configured={slackSettings.configured}
 				installations={slackSettings.installations}
 				result={slack}
 			/>
-			<OrganizationStorageIntegrations initialSettings={settings} />
+			<SettingsSection title="Storage">
+				<OrganizationStorageIntegrations initialSettings={settings} />
+			</SettingsSection>
 		</div>
 	);
 }

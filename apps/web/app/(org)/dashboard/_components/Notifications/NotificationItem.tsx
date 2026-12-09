@@ -1,38 +1,45 @@
 import type { Notification as APINotification } from "@cap/web-api-contract";
 import type { ImageUpload } from "@cap/web-domain";
-import { faComment } from "@fortawesome/free-solid-svg-icons/faComment";
-import { faEye } from "@fortawesome/free-solid-svg-icons/faEye";
-import { faReply } from "@fortawesome/free-solid-svg-icons/faReply";
 import clsx from "clsx";
+import { Eye, MessageCircle, Reply } from "lucide-react";
 import Link from "next/link";
 import { markAsRead } from "@/actions/notifications/mark-as-read";
 import { AnimalAvatar } from "@/components/AnimalAvatar";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import { formatFromNow } from "@/lib/date-format";
 
+// The API adds the Cap's title after contract parsing; null once the Cap is
+// deleted.
+export type NotificationWithVideo = APINotification & {
+	videoName: string | null;
+};
+
 type NotificationItemProps = {
-	notification: APINotification;
+	notification: NotificationWithVideo;
+	isUnread: boolean;
 	className?: string;
 };
 
 type NotificationType = APINotification["type"];
 
-const descriptionMap: Record<NotificationType, string> = {
-	comment: `commented on your video`,
-	reply: `replied to your comment`,
-	view: `viewed your video`,
-	reaction: `reacted to your video`,
-	anon_view: `viewed your video`,
+const verbMap: Record<NotificationType, string> = {
+	comment: "commented on",
+	reply: "replied to your comment on",
+	view: "viewed",
+	reaction: "reacted to",
+	anon_view: "viewed",
 };
 
 export const NotificationItem = ({
 	notification,
+	isUnread,
 	className,
 }: NotificationItemProps) => {
 	const link = getLink(notification);
 
 	const markAsReadHandler = async () => {
+		if (!isUnread) return;
 		try {
 			await markAsRead(notification.id);
 		} catch (error) {
@@ -45,73 +52,86 @@ export const NotificationItem = ({
 		notification.type === "anon_view"
 			? notification.anonName
 			: notification.author.name;
+	const location =
+		notification.type === "anon_view" ? notification.location : null;
+	const createdAt = new Date(notification.createdAt);
 
 	return (
 		<Link
 			href={link}
+			prefetch={false}
 			onClick={markAsReadHandler}
 			className={clsx(
-				"flex gap-3 p-4 transition-colors cursor-pointer min-h-fit border-gray-3 hover:bg-gray-2",
+				"flex shrink-0 gap-3 px-4 py-3 min-h-fit [@media(pointer:coarse)]:min-h-11 transition-colors duration-150 cursor-pointer hover:bg-app-hover focus-visible:outline-none focus-visible:bg-app-hover focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)]",
+				isUnread &&
+					"bg-[color-mix(in_oklab,var(--app-accent-soft)_40%,transparent)]",
 				className,
 			)}
 		>
-			<div className="relative flex-shrink-0">
+			{isUnread && <span className="sr-only">Unread. </span>}
+			<div className="relative flex-shrink-0" aria-hidden>
 				{isAnonView ? (
 					<AnimalAvatar
 						name={displayName}
-						className="relative flex-shrink-0 size-7"
+						className="relative flex-shrink-0 size-8"
 					/>
 				) : (
 					<SignedImageUrl
 						image={notification.author.avatar as ImageUpload.ImageUrl | null}
 						name={displayName}
-						className="relative flex-shrink-0 size-7"
-						letterClass="text-sm"
+						className="relative flex-shrink-0 size-8"
+						letterClass="text-caption"
 					/>
 				)}
-				{notification.readAt === null && (
-					<div className="absolute top-0 right-0 size-2.5 rounded-full bg-red-500 border-2 border-gray-1"></div>
+				{isUnread && (
+					<div className="absolute -top-0.5 -right-0.5 rounded-full size-2 bg-app-accent ring-2 ring-app-raised" />
 				)}
 			</div>
 
-			<div className="flex flex-col flex-1 justify-center">
-				<div className="flex gap-1 items-center">
-					<span className="font-medium text-gray-12 text-[13px]">
+			<div className="flex flex-col flex-1 gap-0.5 justify-center min-w-0">
+				<p className="min-w-0 break-words text-ui text-fg-2 line-clamp-2">
+					<span className="inline-block max-w-[180px] truncate align-bottom font-medium text-fg-1">
 						{displayName}
+					</span>{" "}
+					{verbMap[notification.type]}{" "}
+					<span className="text-fg-1">
+						{notification.videoName || "your Cap"}
 					</span>
-					<span className="text-gray-10 text-[13px]">
-						{descriptionMap[notification.type]}
-					</span>
-				</div>
+					{notification.type === "reaction" && (
+						<span className="sr-only">, {notification.comment.content}</span>
+					)}
+				</p>
 
-				{isAnonView && notification.location && (
-					<p className="text-[13px] leading-4 text-gray-11">
-						{notification.location}
-					</p>
-				)}
 				{(notification.type === "comment" || notification.type === "reply") && (
-					<p className="mb-2 text-[13px] h-fit italic leading-4 text-gray-11 line-clamp-2">
+					<p className="mt-1 pl-2 border-l-2 border-app-line text-ui text-fg-2 line-clamp-2 break-words [overflow-wrap:anywhere]">
 						{notification.comment.content}
 					</p>
 				)}
-				<p className="text-xs text-gray-10">
-					{formatFromNow(new Date(notification.createdAt))}
+				<p className="truncate text-caption text-fg-2">
+					{location && <>{location} · </>}
+					<time
+						dateTime={createdAt.toISOString()}
+						title={createdAt.toLocaleString()}
+					>
+						{formatFromNow(createdAt)}
+					</time>
 				</p>
 			</div>
 
-			<div className="flex flex-shrink-0 items-center mt-1">
+			<div
+				className="flex flex-shrink-0 items-start pt-0.5 text-fg-3"
+				aria-hidden
+			>
 				{notification.type === "comment" && (
-					<FontAwesomeIcon icon={faComment} className="text-gray-10 size-4" />
+					<Icon icon={MessageCircle} size={14} />
 				)}
-				{notification.type === "reply" && (
-					<FontAwesomeIcon icon={faReply} className="text-gray-10 size-4" />
-				)}
+				{notification.type === "reply" && <Icon icon={Reply} size={14} />}
 				{(notification.type === "view" ||
-					notification.type === "anon_view") && (
-					<FontAwesomeIcon icon={faEye} className="text-gray-10 size-4" />
-				)}
+					notification.type === "anon_view") && <Icon icon={Eye} size={14} />}
 				{notification.type === "reaction" && (
-					<span className="text-xl">{notification.comment.content}</span>
+					<span className="text-lg leading-none font-emoji">
+						{notification.comment.content}
+					</span>
 				)}
 			</div>
 		</Link>

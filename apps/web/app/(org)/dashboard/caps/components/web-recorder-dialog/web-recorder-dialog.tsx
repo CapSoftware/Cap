@@ -7,7 +7,7 @@ import {
 	DialogTitle,
 	DialogTrigger,
 } from "@cap/ui";
-import { AnimatePresence, motion } from "framer-motion";
+import type { Folder } from "@cap/web-domain";
 import { MonitorIcon } from "lucide-react";
 import dynamic from "next/dynamic";
 import {
@@ -19,6 +19,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { trackEvent } from "@/app/utils/analytics";
+import { AppButton } from "@/components/app-ui/button";
 import { useDashboardContext } from "../../../Contexts";
 import {
 	CameraPreviewWindow,
@@ -54,10 +55,7 @@ import { useDialogInteractions } from "./useDialogInteractions";
 import { useMediaPermission } from "./useMediaPermission";
 import { useMicrophoneDevices } from "./useMicrophoneDevices";
 import { useWebRecorder } from "./useWebRecorder";
-import {
-	dialogVariants,
-	FREE_PLAN_MAX_RECORDING_MS,
-} from "./web-recorder-constants";
+import { FREE_PLAN_MAX_RECORDING_MS } from "./web-recorder-constants";
 import { WebRecorderDialogHeader } from "./web-recorder-dialog-header";
 
 const importUpgradeModal = () =>
@@ -68,6 +66,9 @@ const recoveredRecordingTimeFormatter = new Intl.DateTimeFormat(undefined, {
 	dateStyle: "medium",
 	timeStyle: "short",
 });
+
+const UNSUPPORTED_BROWSER_MESSAGE =
+	"This browser isn't compatible with Cap's web recorder. We recommend Google Chrome or other Chromium-based browsers.";
 
 const waitForNextFrame = () =>
 	new Promise<void>((resolve) => {
@@ -81,10 +82,21 @@ const waitForNextFrame = () =>
 
 export const WebRecorderDialog = ({
 	trigger,
+	folderId,
+	open: controlledOpen,
+	onOpenChange,
 }: {
-	trigger?: ReactElement;
+	trigger?: ReactElement | null;
+	folderId?: Folder.FolderId;
+	open?: boolean;
+	onOpenChange?: (open: boolean) => void;
 } = {}) => {
-	const [open, setOpen] = useState(false);
+	const [internalOpen, setInternalOpen] = useState(false);
+	const open = controlledOpen ?? internalOpen;
+	const setOpen = (next: boolean) => {
+		if (onOpenChange) onOpenChange(next);
+		else setInternalOpen(next);
+	};
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [howItWorksOpen, setHowItWorksOpen] = useState(false);
 	const [recordingMode, setRecordingMode] =
@@ -222,6 +234,7 @@ export const WebRecorderDialog = ({
 		noteLimitUpgradeOpened,
 	} = useWebRecorder({
 		organisationId,
+		folderId,
 		selectedMicId,
 		micEnabled,
 		systemAudioEnabled,
@@ -268,9 +281,7 @@ export const WebRecorderDialog = ({
 
 	const handleOpenChange = (next: boolean) => {
 		if (next && supportCheckCompleted && !isBrowserSupported) {
-			toast.error(
-				"This browser isn't compatible with Cap's web recorder. We recommend Google Chrome or other Chromium-based browsers.",
-			);
+			toast.error(UNSUPPORTED_BROWSER_MESSAGE);
 			return;
 		}
 
@@ -289,6 +300,15 @@ export const WebRecorderDialog = ({
 		}
 		setOpen(next);
 	};
+
+	// A controlled open never passes through handleOpenChange, so the support
+	// check runs here as well.
+	useEffect(() => {
+		if (controlledOpen && supportCheckCompleted && !isBrowserSupported) {
+			toast.error(UNSUPPORTED_BROWSER_MESSAGE);
+			onOpenChange?.(false);
+		}
+	}, [controlledOpen, supportCheckCompleted, isBrowserSupported, onOpenChange]);
 
 	const handleStopClick = () => {
 		stopRecording().catch((err: unknown) => {
@@ -380,212 +400,215 @@ export const WebRecorderDialog = ({
 	return (
 		<>
 			<Dialog open={open} onOpenChange={handleOpenChange}>
-				<DialogTrigger asChild>
-					{trigger ?? (
-						<Button
-							variant="blue"
-							size="sm"
-							className="flex gap-2 items-center px-4 h-9"
-						>
-							<MonitorIcon className="size-3.5" />
-							Record in browser
-						</Button>
-					)}
-				</DialogTrigger>
+				{trigger !== null && (
+					<DialogTrigger asChild>
+						{trigger ?? (
+							<Button variant="blue" size="sm" className="px-3 h-8">
+								<MonitorIcon className="size-3.5" />
+								Record in browser
+							</Button>
+						)}
+					</DialogTrigger>
+				)}
 				<DialogContent
 					ref={dialogContentRef}
-					className="w-[300px] border-none bg-transparent p-0 [&>button]:hidden"
+					hideCloseButton
+					className="w-[300px] max-w-[calc(100%-32px)]"
 					onPointerDownOutside={handlePointerDownOutside}
 					onFocusOutside={handleFocusOutside}
 					onInteractOutside={handleInteractOutside}
 				>
-					<DialogTitle className="sr-only">Instant Mode Recorder</DialogTitle>
-					<AnimatePresence mode="wait">
-						{open && (
-							<motion.div
-								variants={dialogVariants}
-								initial="hidden"
-								animate="visible"
-								exit="exit"
-								className="relative flex justify-center flex-col p-[1rem] pt-[2rem] gap-[0.75rem] text-[0.875rem] font-[400] text-[--text-primary] bg-gray-2 rounded-lg min-h-[350px]"
-							>
-								<SettingsButton
-									visible={!settingsOpen}
-									onClick={handleSettingsOpen}
-								/>
-								<SettingsPanel
-									open={settingsOpen}
-									rememberDevices={rememberDevices}
-									onClose={() => setSettingsOpen(false)}
-									onRememberDevicesChange={handleRememberDevicesChange}
-								/>
-								<HowItWorksPanel
-									open={howItWorksOpen}
-									onClose={() => setHowItWorksOpen(false)}
-								/>
-								<WebRecorderDialogHeader
-									isBusy={isBusy}
-									onClose={handleClose}
-								/>
-								<RecordingModeSelector
-									mode={recordingMode}
-									disabled={isBusy}
-									onModeChange={setRecordingMode}
-								/>
-								{screenCaptureWarning && (
-									<div className="rounded-md border border-amber-6 bg-amber-3/60 px-3 py-2 text-xs leading-snug text-amber-12">
-										{screenCaptureWarning}
-									</div>
-								)}
-								<CameraSelector
-									selectedCameraId={selectedCameraId}
-									availableCameras={availableCameras}
-									dialogOpen={open}
-									disabled={isBusy}
-									open={cameraSelectOpen}
-									onOpenChange={(isOpen) => {
-										setCameraSelectOpen(isOpen);
-										if (isOpen) {
-											setMicSelectOpen(false);
-										}
-									}}
-									onCameraChange={handleCameraChange}
-									onRefreshDevices={refreshCameras}
-								/>
-								<MicrophoneSelector
-									selectedMicId={selectedMicId}
-									availableMics={availableMics}
-									dialogOpen={open}
-									disabled={isBusy}
-									open={micSelectOpen}
-									onOpenChange={(isOpen) => {
-										setMicSelectOpen(isOpen);
-										if (isOpen) {
-											setCameraSelectOpen(false);
-										}
-									}}
-									onMicChange={handleMicChange}
-									onRefreshDevices={refreshMics}
-								/>
-								{recordingMode !== "camera" && (
-									<SystemAudioToggle
-										enabled={systemAudioEnabled}
-										disabled={isBusy}
-										recordingMode={recordingMode}
-										onToggle={handleSystemAudioChange}
-									/>
-								)}
-								{isMicrophoneUnavailable ? (
-									<MicrophoneUnavailablePrompt
-										onRespond={respondToMicrophoneFailure}
-									/>
-								) : noMicPromptOpen ? (
-									<NoMicrophonePrompt
-										isRequesting={requestingMic}
-										onTurnOnMicrophone={handleTurnOnMicrophone}
-										onRecordWithout={handleRecordWithoutMicrophone}
-									/>
-								) : (
-									<RecordingButton
-										isRecording={isRecording}
-										disabled={
-											isRecording ? isRestarting : !canStartRecording || isBusy
-										}
-										onStart={handleStartClick}
-										onStop={handleStopClick}
-									/>
-								)}
-								{!isBrowserSupported && unsupportedReason && (
-									<div className="rounded-md border border-red-6 bg-red-3/70 px-3 py-2 text-xs leading-snug text-red-12">
-										{unsupportedReason}
-									</div>
-								)}
-								{phase === "completed" && completedShareUrl && (
-									<div className="rounded-md border border-green-6 bg-green-3/70 px-3 py-3 text-xs text-green-12">
-										<div className="font-medium">Share link ready</div>
-										<div className="mt-1 leading-snug">
-											If it did not open automatically, open it here.
-										</div>
-										<Button
-											variant="blue"
-											size="sm"
-											className="mt-3 w-full"
-											onClick={openCompletedShareUrl}
-										>
-											Open Share Link
-										</Button>
-									</div>
-								)}
-								{showLimitUpgradePrompt && (
-									<div className="rounded-md border border-gray-4 bg-gray-3 px-3 py-3 text-xs text-gray-12">
-										<div className="font-medium">
-											Free recordings stop at{" "}
-											{FREE_PLAN_MAX_RECORDING_MS / 60_000} minutes
-										</div>
-										<div className="mt-1 leading-snug text-gray-11">
-											Cap Pro has no recording limit.
-										</div>
-										<Button
-											variant="dark"
-											size="sm"
-											className="mt-3 w-full"
-											onClick={() => openLimitUpgrade("auto_stop")}
-											onPointerEnter={() => {
-												void importUpgradeModal();
-											}}
-										>
-											Upgrade to Cap Pro
-										</Button>
-									</div>
-								)}
-								{phase === "idle" && recoveredDownloads.length > 0 && (
-									<div className="rounded-md border border-blue-6 bg-blue-3/60 px-3 py-2">
-										<div className="text-xs font-medium text-blue-12">
-											Recovered recordings
-										</div>
-										<div className="mt-2 flex flex-col gap-2">
-											{recoveredDownloads.map((download) => (
-												<div
-													key={download.id}
-													className="flex items-center justify-between gap-3 rounded-md bg-white/70 px-2.5 py-2 text-xs text-gray-12"
-												>
-													<div className="min-w-0">
-														<div className="truncate font-medium">
-															{download.fileName}
-														</div>
-														<div className="text-gray-10">
-															{recoveredRecordingTimeFormatter.format(
-																new Date(download.createdAt),
-															)}
-														</div>
-													</div>
-													<div className="flex shrink-0 items-center gap-3">
-														<a
-															href={download.url}
-															download={download.fileName}
-															className="font-medium text-blue-11 hover:text-blue-12"
-														>
-															Download
-														</a>
-														<button
-															type="button"
-															className="text-gray-10 hover:text-gray-12"
-															onClick={() =>
-																dismissRecoveredDownload(download.id)
-															}
-														>
-															Dismiss
-														</button>
-													</div>
-												</div>
-											))}
-										</div>
-									</div>
-								)}
-								<HowItWorksButton onClick={handleHowItWorksOpen} />
-							</motion.div>
+					<DialogTitle className="sr-only">Record in browser</DialogTitle>
+					<div className="relative flex flex-col gap-3 p-4 pt-12 text-ui text-fg-1">
+						<SettingsButton
+							visible={!settingsOpen}
+							onClick={handleSettingsOpen}
+						/>
+						<SettingsPanel
+							open={settingsOpen}
+							rememberDevices={rememberDevices}
+							onClose={() => {
+								setSettingsOpen(false);
+								dialogContentRef.current?.focus();
+							}}
+							onRememberDevicesChange={handleRememberDevicesChange}
+						/>
+						<HowItWorksPanel
+							open={howItWorksOpen}
+							onClose={() => {
+								setHowItWorksOpen(false);
+								dialogContentRef.current?.focus();
+							}}
+						/>
+						<WebRecorderDialogHeader isBusy={isBusy} onClose={handleClose} />
+						<RecordingModeSelector
+							mode={recordingMode}
+							disabled={isBusy}
+							onModeChange={setRecordingMode}
+						/>
+						{screenCaptureWarning && (
+							<output className="block rounded-lg border border-amber-6 bg-amber-3 px-3 py-2 text-caption text-amber-12">
+								{screenCaptureWarning}
+							</output>
 						)}
-					</AnimatePresence>
+						<CameraSelector
+							selectedCameraId={selectedCameraId}
+							availableCameras={availableCameras}
+							dialogOpen={open}
+							disabled={isBusy}
+							open={cameraSelectOpen}
+							onOpenChange={(isOpen) => {
+								setCameraSelectOpen(isOpen);
+								if (isOpen) {
+									setMicSelectOpen(false);
+								}
+							}}
+							onCameraChange={handleCameraChange}
+							onRefreshDevices={refreshCameras}
+						/>
+						<MicrophoneSelector
+							selectedMicId={selectedMicId}
+							availableMics={availableMics}
+							dialogOpen={open}
+							disabled={isBusy}
+							open={micSelectOpen}
+							onOpenChange={(isOpen) => {
+								setMicSelectOpen(isOpen);
+								if (isOpen) {
+									setCameraSelectOpen(false);
+								}
+							}}
+							onMicChange={handleMicChange}
+							onRefreshDevices={refreshMics}
+						/>
+						{recordingMode !== "camera" && (
+							<SystemAudioToggle
+								enabled={systemAudioEnabled}
+								disabled={isBusy}
+								recordingMode={recordingMode}
+								onToggle={handleSystemAudioChange}
+							/>
+						)}
+						{isMicrophoneUnavailable ? (
+							<MicrophoneUnavailablePrompt
+								onRespond={respondToMicrophoneFailure}
+							/>
+						) : noMicPromptOpen ? (
+							<NoMicrophonePrompt
+								isRequesting={requestingMic}
+								onTurnOnMicrophone={handleTurnOnMicrophone}
+								onRecordWithout={handleRecordWithoutMicrophone}
+							/>
+						) : (
+							<>
+								<RecordingButton
+									isRecording={isRecording}
+									disabled={
+										isRecording ? isRestarting : !canStartRecording || isBusy
+									}
+									onStart={handleStartClick}
+									onStop={handleStopClick}
+								/>
+								{!user.isPro && !isRecording && !isBusy && (
+									<p className="text-caption text-fg-2 text-center">
+										Up to {Math.floor(FREE_PLAN_MAX_RECORDING_MS / 60000)}{" "}
+										minutes on Free.
+									</p>
+								)}
+							</>
+						)}
+						{!isBrowserSupported && unsupportedReason && (
+							<p
+								role="alert"
+								className="rounded-lg border border-app-danger-line bg-app-danger-soft px-3 py-2 text-caption text-app-danger-text"
+							>
+								{unsupportedReason}
+							</p>
+						)}
+						{phase === "completed" && completedShareUrl && (
+							<output className="block rounded-lg border border-green-6 bg-green-3 p-3 text-caption text-green-12">
+								<p className="font-medium">Share link ready</p>
+								<p className="mt-0.5">If it didn't open, open it here.</p>
+								<AppButton
+									variant="secondary"
+									className="mt-3 w-full"
+									onClick={openCompletedShareUrl}
+								>
+									Open link
+								</AppButton>
+							</output>
+						)}
+						{showLimitUpgradePrompt && (
+							<section
+								aria-label="Record longer with Cap Pro"
+								className="rounded-lg border border-app-line bg-app-sunken p-3"
+							>
+								<p className="text-ui font-medium text-fg-1">
+									Free recordings stop at {FREE_PLAN_MAX_RECORDING_MS / 60_000}{" "}
+									minutes
+								</p>
+								<p className="mt-0.5 text-caption text-fg-2">
+									Cap Pro has no recording limit.
+								</p>
+								<AppButton
+									variant="primary"
+									className="mt-3 w-full"
+									onClick={() => openLimitUpgrade("auto_stop")}
+									onPointerEnter={() => {
+										void importUpgradeModal();
+									}}
+								>
+									Upgrade to Cap Pro
+								</AppButton>
+							</section>
+						)}
+						{phase === "idle" && recoveredDownloads.length > 0 && (
+							<section
+								aria-label="Recovered recordings"
+								className="rounded-lg border border-app-line p-1"
+							>
+								<p className="px-2 pt-1.5 pb-1 text-caption font-medium text-fg-1">
+									Recovered recordings
+								</p>
+								<ul className="flex flex-col">
+									{recoveredDownloads.map((download) => (
+										<li
+											key={download.id}
+											className="flex items-center justify-between gap-3 rounded-md px-2 py-1.5 text-caption"
+										>
+											<div className="min-w-0">
+												<p className="truncate font-medium text-fg-1">
+													{download.fileName}
+												</p>
+												<p className="text-fg-2 tabular-nums">
+													{recoveredRecordingTimeFormatter.format(
+														new Date(download.createdAt),
+													)}
+												</p>
+											</div>
+											<div className="flex shrink-0 items-center gap-3">
+												<a
+													href={download.url}
+													download={download.fileName}
+													className="hit rounded-sm font-medium text-app-accent-text transition-colors duration-150 hover:text-fg-1 focus-ring"
+												>
+													Download
+												</a>
+												<button
+													type="button"
+													className="hit rounded-sm text-fg-2 transition-colors duration-150 hover:text-fg-1 focus-ring"
+													onClick={() => dismissRecoveredDownload(download.id)}
+												>
+													Dismiss
+												</button>
+											</div>
+										</li>
+									))}
+								</ul>
+							</section>
+						)}
+						<HowItWorksButton onClick={handleHowItWorksOpen} />
+					</div>
 				</DialogContent>
 			</Dialog>
 			{showInProgressBar && (

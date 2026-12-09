@@ -1,9 +1,9 @@
 "use client";
 
-import { MousePointer2 } from "lucide-react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { AppButton } from "@/components/app-ui/button";
 import { playerColorFromOrganizationMetadata } from "@/lib/player-brand";
 import {
 	callToActionDestinationLabel,
@@ -25,9 +25,6 @@ const CallToActionDialog = dynamic(
 		).then((m) => m.CallToActionDialog),
 	{ ssr: false },
 );
-
-const pillButtonClass =
-	"flex gap-1.5 items-center px-3 h-8 text-[13px] font-medium rounded-full border shadow-xs transition-colors border-gray-4 bg-gray-1 text-gray-12 hover:bg-gray-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9";
 
 export function DefaultCallToAction() {
 	const router = useRouter();
@@ -77,9 +74,8 @@ export function DefaultCallToAction() {
 		<SettingsSection title="Call to action">
 			<SettingsCard>
 				<SettingsRow
-					icon={<MousePointer2 className="size-[18px] text-gray-10" />}
 					title="Default call to action"
-					meta={<ProChip />}
+					meta={user.isPro ? null : <ProChip />}
 					description={
 						callToAction ? (
 							<>
@@ -87,14 +83,14 @@ export function DefaultCallToAction() {
 								{coverage}
 							</>
 						) : (
-							"Add a button to new videos in this workspace. Owners can change it or turn it off on any video."
+							"Adds a button to new caps in this organization. Owners can change it per cap."
 						)
 					}
 					control={
 						callToAction ? (
 							<>
 								<span
-									className="inline-flex items-center px-3 h-8 max-w-48 text-[13px] font-semibold rounded-full truncate"
+									className="inline-flex items-center px-3 h-8 max-w-48 font-semibold rounded-full truncate text-ui"
 									style={{
 										background: callToAction.color,
 										color: readableTextColor(callToAction.color),
@@ -102,22 +98,10 @@ export function DefaultCallToAction() {
 								>
 									<span className="truncate">{callToAction.label}</span>
 								</span>
-								<button
-									type="button"
-									onClick={openEditor}
-									className={pillButtonClass}
-								>
-									Edit
-								</button>
+								<AppButton onClick={openEditor}>Edit</AppButton>
 							</>
 						) : (
-							<button
-								type="button"
-								onClick={openEditor}
-								className={pillButtonClass}
-							>
-								Set up
-							</button>
+							<AppButton onClick={openEditor}>Set up</AppButton>
 						)
 					}
 				/>

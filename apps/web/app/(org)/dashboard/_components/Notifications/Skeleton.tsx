@@ -1,6 +1,11 @@
 import { SkeletonPage } from "@cap/ui";
 import clsx from "clsx";
 
+const BASE = "var(--app-sunken)";
+const HIGHLIGHT = "var(--app-hover)";
+
+// Mirrors NotificationItem's box (px-4 py-3, 32px avatar, 13px headline,
+// 12px meta) so nothing shifts when the rows arrive.
 export const NotificationItemSkeleton = ({
 	className,
 }: {
@@ -9,43 +14,23 @@ export const NotificationItemSkeleton = ({
 	return (
 		<SkeletonPage
 			customSkeleton={(Skeleton) => (
-				<div className={clsx("flex gap-3 p-4", className)}>
-					{/* Avatar Skeleton */}
-					<div className="flex-shrink-0">
+				<div className={clsx("flex gap-3 px-4 py-3", className)}>
+					<Skeleton
+						baseColor={BASE}
+						highlightColor={HIGHLIGHT}
+						containerClassName="flex shrink-0"
+						className="!size-8 !rounded-full"
+					/>
+					<div className="flex flex-col flex-1 gap-1.5 justify-center min-w-0">
 						<Skeleton
-							baseColor="var(--gray-4)"
-							highlightColor="var(--gray-5)"
-							className="!size-10 !rounded-full"
+							baseColor={BASE}
+							highlightColor={HIGHLIGHT}
+							className="!h-3.5 !w-40 max-w-full"
 						/>
-					</div>
-
-					{/* Content Skeleton */}
-					<div className="flex-1 space-y-2">
-						<div className="flex gap-2 items-center">
-							<Skeleton
-								baseColor="var(--gray-4)"
-								highlightColor="var(--gray-5)"
-								className="!h-4 !w-24"
-							/>
-							<Skeleton
-								baseColor="var(--gray-4)"
-								highlightColor="var(--gray-5)"
-								className="!h-3 !w-32"
-							/>
-						</div>
 						<Skeleton
-							baseColor="var(--gray-4)"
-							highlightColor="var(--gray-5)"
-							className="!h-3 !w-48"
-						/>
-					</div>
-
-					{/* Icon Skeleton */}
-					<div className="flex-shrink-0 self-start">
-						<Skeleton
-							baseColor="var(--gray-4)"
-							highlightColor="var(--gray-5)"
-							className="!size-4 !rounded"
+							baseColor={BASE}
+							highlightColor={HIGHLIGHT}
+							className="!h-3 !w-16"
 						/>
 					</div>
 				</div>
@@ -54,14 +39,11 @@ export const NotificationItemSkeleton = ({
 	);
 };
 
-export const NotificationsSkeleton = ({ count = 5 }: { count?: number }) => {
+export const NotificationsSkeleton = ({ count = 4 }: { count?: number }) => {
 	return (
-		<div>
+		<div aria-hidden>
 			{Array.from({ length: count }).map((_, i) => (
-				<NotificationItemSkeleton
-					key={i.toString()}
-					className={clsx(i !== count - 1 && "border-b border-gray-3")}
-				/>
+				<NotificationItemSkeleton key={i.toString()} />
 			))}
 		</div>
 	);

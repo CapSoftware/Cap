@@ -1,36 +1,43 @@
-import type { FontAwesomeIconProps } from "@fortawesome/react-fontawesome";
-import type { ReactElement } from "react";
-import React from "react";
+import { MessageSquareOff } from "lucide-react";
+import type { ReactNode } from "react";
+import { Icon } from "@/components/app-ui/icon";
 
 const EmptyState = ({
 	commentsDisabled,
 	icon,
 }: {
 	commentsDisabled?: boolean;
-	icon?: ReactElement<FontAwesomeIconProps>;
+	/** Overrides the default glyph; rendered as given. */
+	icon?: ReactNode;
 }) => (
-	<div className="flex flex-col justify-center items-center p-8 h-full text-center animate-in fade-in">
-		<div className="mb-4">
-			{icon ? (
-				React.cloneElement(icon, { className: "text-gray-12 size-8" })
-			) : (
-				<CommentGlyph />
-			)}
+	<div className="flex flex-col justify-center items-center p-8 h-full text-center animate-in fade-in motion-reduce:animate-none">
+		<div className="mb-4 text-fg-3 [&>svg]:size-8">
+			{icon ??
+				(commentsDisabled ? (
+					<Icon icon={MessageSquareOff} size={24} className="size-8" />
+				) : (
+					<CommentGlyph />
+				))}
 		</div>
 		<div className="space-y-1">
-			<h3 className="text-base font-medium text-gray-12">
-				{commentsDisabled ? "Disabled" : "Be the first to comment"}
+			<h3 className="font-medium text-title-sm text-fg-1">
+				{commentsDisabled ? "Comments are off" : "Be the first to comment"}
 			</h3>
-			<p className="text-sm text-gray-10">
+			<p className="text-ui text-fg-2">
 				{commentsDisabled ? (
-					"Comments are disabled for this video"
+					"The owner turned off comments for this Cap."
 				) : (
 					<>
-						Hit{" "}
-						<kbd className="rounded border border-gray-5 bg-gray-2 px-1 font-sans text-[11px] text-gray-11">
-							C
-						</kbd>{" "}
-						or use the box below.
+						<span className="[@media(hover:none)]:hidden">
+							Press{" "}
+							<kbd className="rounded border border-app-line bg-app-sunken px-1 font-sans text-micro text-fg-2">
+								C
+							</kbd>{" "}
+							or use the box below.
+						</span>
+						<span className="hidden [@media(hover:none)]:inline">
+							Add the first one below.
+						</span>
 					</>
 				)}
 			</p>
@@ -43,7 +50,7 @@ const EmptyState = ({
 const CommentGlyph = () => (
 	<svg
 		viewBox="0 0 32 32"
-		className="size-8 text-gray-8"
+		className="size-8"
 		fill="none"
 		stroke="currentColor"
 		strokeWidth="1.6"

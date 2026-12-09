@@ -8,7 +8,6 @@ import {
 	DialogTitle,
 	Input,
 } from "@cap/ui";
-import { faFileSignature } from "@fortawesome/free-solid-svg-icons/faFileSignature";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -31,7 +30,7 @@ import {
 	signPaidBaa,
 } from "@/actions/organization/signed-baa";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { AppButton } from "@/components/app-ui/button";
 import {
 	canManageOrganizationBilling,
 	getEffectiveOrganizationRole,
@@ -92,7 +91,7 @@ export function SignedBaaCard() {
 	if (!canManageOrganizationBilling(role)) {
 		return (
 			<SignedBaaRow meta={<StatusChip>Add-on</StatusChip>}>
-				<p className="mt-4 text-[13px] leading-5 text-gray-11 sm:pl-[58px]">
+				<p className="mt-4 text-ui text-fg-2 sm:pl-[58px]">
 					Ask your organization owner to add and sign the BAA.
 				</p>
 			</SignedBaaRow>
@@ -332,39 +331,39 @@ function SignedBaaCardContent() {
 	];
 
 	const actionButton = isActive ? (
-		<Button
+		<AppButton
 			type="button"
-			size="xs"
-			variant="outline"
-			className="px-4"
+			size="sm"
+			variant="secondary"
+			className="px-4 [@media(pointer:coarse)]:h-10"
 			onClick={() => {
 				window.location.href = downloadUrl;
 			}}
 		>
 			Download signed copy
-		</Button>
+		</AppButton>
 	) : isPaid ? (
-		<Button
+		<AppButton
 			type="button"
-			size="xs"
+			size="sm"
 			variant="dark"
-			className="px-4"
+			className="px-4 [@media(pointer:coarse)]:h-10"
 			disabled={actionsBlocked || signatureMutation.isPending}
 			onClick={openDialog}
 		>
 			Complete and sign BAA
-		</Button>
+		</AppButton>
 	) : isProcessing ? null : (
-		<Button
+		<AppButton
 			type="button"
-			size="xs"
-			variant="dark"
-			className="px-4"
+			size="sm"
+			variant="primary"
+			className="px-4 [@media(pointer:coarse)]:h-10"
 			disabled={actionsBlocked || signatureMutation.isPending}
 			onClick={openDialog}
 		>
 			Get Signed BAA
-		</Button>
+		</AppButton>
 	);
 	const settled =
 		!verificationPending && !verificationError && !statusFailed && !isLoading;
@@ -386,7 +385,7 @@ function SignedBaaCardContent() {
 			}
 			control={settled ? actionButton : null}
 		>
-			<div className="flex flex-col gap-3 mt-4 text-[13px] leading-5 text-gray-11 sm:pl-[58px]">
+			<div className="flex flex-col gap-3 mt-4 text-ui text-fg-2 sm:pl-[58px]">
 				{verificationPending ? (
 					<output>Confirming your BAA payment...</output>
 				) : verificationError ? (
@@ -394,15 +393,15 @@ function SignedBaaCardContent() {
 						<p role="alert">{verificationError}</p>
 						<p>Do not pay again. We need to verify your existing payment.</p>
 						{sessionId && (
-							<Button
+							<AppButton
 								type="button"
-								size="xs"
-								variant="outline"
-								className="px-4 w-fit"
+								size="sm"
+								variant="secondary"
+								className="px-4 w-fit [@media(pointer:coarse)]:h-10"
 								onClick={() => paymentConfirmation.refetch()}
 							>
 								Retry payment confirmation
-							</Button>
+							</AppButton>
 						)}
 					</>
 				) : statusFailed ? (
@@ -410,15 +409,15 @@ function SignedBaaCardContent() {
 						<p role="alert">
 							Unable to load your BAA status. Please try again.
 						</p>
-						<Button
+						<AppButton
 							type="button"
-							size="xs"
-							variant="outline"
-							className="px-4 w-fit"
+							size="sm"
+							variant="secondary"
+							className="px-4 w-fit [@media(pointer:coarse)]:h-10"
 							onClick={() => refetchStatus()}
 						>
 							Retry
-						</Button>
+						</AppButton>
 					</>
 				) : isLoading ? null : isActive ? (
 					baa?.signedAt && (
@@ -438,11 +437,11 @@ function SignedBaaCardContent() {
 				) : (
 					<>
 						<p>
-							<span className="font-medium text-gray-12">$99/mo</span>. Sign,
-							pay, and receive your countersigned agreement instantly.
+							<span className="font-medium text-fg-1">$99/mo</span>. Sign, pay,
+							and receive your countersigned agreement instantly.
 						</p>
 						{!canPurchase && (
-							<p className="text-xs text-gray-10">
+							<p className="text-caption text-fg-2">
 								Requires an active Cap Pro subscription with a card on file.
 							</p>
 						)}
@@ -456,17 +455,12 @@ function SignedBaaCardContent() {
 					if (!signatureMutation.isPending) setDialogOpen(open);
 				}}
 			>
-				<DialogContent className="p-0 w-[calc(100%-20px)] max-w-lg rounded-xl border bg-gray-2 border-gray-4">
-					<DialogHeader
-						icon={
-							<FontAwesomeIcon icon={faFileSignature} className="size-3.5" />
-						}
-						description="Execute a HIPAA Business Associate Agreement with Cap Software, Inc."
-					>
-						<DialogTitle>Signed BAA</DialogTitle>
+				<DialogContent className="max-w-lg">
+					<DialogHeader description="A HIPAA Business Associate Agreement with Cap Software, Inc.">
+						<DialogTitle>Sign your BAA</DialogTitle>
 					</DialogHeader>
-					<div className="flex overflow-y-auto flex-col gap-4 p-5 max-h-[55vh]">
-						<div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+					<div className="flex overflow-y-auto flex-col gap-5 p-5 max-h-[55vh]">
+						<div className="grid grid-cols-1 gap-4 shrink-0 sm:grid-cols-2">
 							{fields.map((field) => (
 								<div
 									key={field.key}
@@ -476,7 +470,7 @@ function SignedBaaCardContent() {
 								>
 									<label
 										htmlFor={`${fieldIdPrefix}-${field.key}`}
-										className="text-sm font-medium text-gray-12"
+										className="font-medium text-ui text-fg-1"
 									>
 										{field.label}
 									</label>
@@ -492,9 +486,7 @@ function SignedBaaCardContent() {
 							))}
 						</div>
 						<div className="flex flex-col gap-1.5 shrink-0">
-							<span className="text-sm font-medium text-gray-12">
-								Signature
-							</span>
+							<span className="font-medium text-ui text-fg-1">Signature</span>
 							<SignaturePad
 								key={isPaid ? "paid" : "purchase"}
 								onChange={(dataUrl) =>
@@ -504,15 +496,15 @@ function SignedBaaCardContent() {
 							/>
 						</div>
 					</div>
-					<div className="flex flex-col gap-4 p-5 border-t border-gray-4">
-						<p className="text-xs leading-5 text-gray-11">
+					<div className="flex flex-col gap-3 px-5 pt-4 pb-3 border-t border-app-line">
+						<p className="text-caption text-fg-2">
 							{isPaid ? (
 								"Payment has already been received. Signing completes your Business Associate Agreement with no additional charge. Your existing $99/month BAA subscription continues on its current billing schedule, separately from Cap Pro."
 							) : (
 								<>
 									By signing, you execute the Business Associate Agreement and
 									authorize Cap to charge the card on file{" "}
-									<span className="font-medium text-gray-12">$99/month</span>{" "}
+									<span className="font-medium text-fg-1">$99/month</span>{" "}
 									starting today. This is a separate subscription from Cap Pro
 									and is not prorated. Once purchased, the Signed BAA can't be
 									disabled; it ends automatically if your Cap Pro subscription
@@ -522,15 +514,15 @@ function SignedBaaCardContent() {
 							A countersigned PDF will be emailed to you and hello@cap.so.
 						</p>
 						<div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-							<Button
+							<AppButton
 								type="button"
-								size="sm"
-								variant="gray"
+								variant="secondary"
+								className="[@media(pointer:coarse)]:h-10"
 								onClick={() => setDialogOpen(false)}
 								disabled={signatureMutation.isPending}
 							>
 								Cancel
-							</Button>
+							</AppButton>
 							<Button
 								type="button"
 								size="sm"

@@ -304,13 +304,29 @@ describe("createAudioMixer", () => {
 });
 
 describe("getCaptureErrorMessage", () => {
-	it("distinguishes camera and display permission errors", () => {
+	it.each([
+		["camera", "Camera access"],
+		["microphone", "Microphone access"],
+		["camera-with-microphone", "Camera or microphone access"],
+		["display", "Screen sharing"],
+	] as const)(
+		"names the requested source for %s permission failures",
+		(source, label) => {
+			for (const error of ["NotAllowedError", "SecurityError", "AbortError"]) {
+				const message = getCaptureErrorMessage(domError(error), source);
+				expect(message).toContain(label);
+				expect(message).toContain("browser");
+			}
+		},
+	);
+
+	it("distinguishes a missing microphone from blocked access", () => {
 		expect(
-			getCaptureErrorMessage(domError("NotAllowedError"), "camera"),
-		).toContain("Camera access");
+			getCaptureErrorMessage(domError("NotFoundError"), "microphone"),
+		).toContain("Reconnect");
 		expect(
-			getCaptureErrorMessage(domError("NotAllowedError"), "display"),
-		).toContain("Screen sharing");
+			getCaptureErrorMessage(domError("NotReadableError"), "microphone"),
+		).toContain("selected microphone");
 	});
 
 	it("maps busy devices to the NotReadable guidance", () => {

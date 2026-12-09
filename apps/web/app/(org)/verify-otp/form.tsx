@@ -1,16 +1,29 @@
 "use client";
 
 import { Button, LogoBadge } from "@cap/ui";
-import { faArrowLeft } from "@fortawesome/free-solid-svg-icons/faArrowLeft";
 import { useMutation } from "@tanstack/react-query";
 import { motion } from "framer-motion";
+import { AlertCircle, ArrowLeft } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { signIn } from "next-auth/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
+import {
+	EntryHeading,
+	EntryLegal,
+	entryBackClass,
+	entryCardClass,
+	entryFade,
+	nextQuery,
+} from "../entry-ui";
 import { getSafeNextPath } from "../safe-next";
+
+const RESEND_COOLDOWN_MS = 30000;
+const EMPTY_CODE = ["", "", "", "", "", ""];
+const INVALID_CODE =
+	"That code didn't work. Check the latest email and try again.";
 
 export function VerifyOTPForm({
 	email,
@@ -23,18 +36,83 @@ export function VerifyOTPForm({
 	lastSent?: string;
 	emailDeliveryConfigured?: boolean;
 }) {
-	const [code, setCode] = useState(["", "", "", "", "", ""]);
-	const [lastResendTime, setLastResendTime] = useState<number | null>(
-		lastSent ? parseInt(lastSent, 10) : null,
-	);
+	const [code, setCode] = useState(EMPTY_CODE);
+	const [error, setError] = useState<string | null>(null);
+	const [lastResendTime, setLastResendTime] = useState<number | null>(() => {
+		const sent = lastSent ? Number(lastSent) : Number.NaN;
+		return Number.isFinite(sent) ? sent : null;
+	});
+	// Null until mount, so the server and the first client render agree.
+	const [now, setNow] = useState<number | null>(null);
+	const [resendReady, setResendReady] = useState(false);
 	const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
 	const router = useRouter();
+	const errorId = useId();
 
 	useEffect(() => {
 		inputRefs.current[0]?.focus();
 	}, []);
 
+	const cooldownSeconds =
+		lastResendTime === null
+			? 0
+			: now === null
+				? Math.ceil(RESEND_COOLDOWN_MS / 1000)
+				: Math.max(
+						0,
+						Math.ceil((lastResendTime + RESEND_COOLDOWN_MS - now) / 1000),
+					);
+	const coolingDown = cooldownSeconds > 0;
+
+	useEffect(() => {
+		setNow(Date.now());
+		if (lastResendTime === null) return;
+		if (Date.now() - lastResendTime >= RESEND_COOLDOWN_MS) return;
+		const timer = window.setInterval(() => {
+			const current = Date.now();
+			setNow(current);
+			if (current - lastResendTime >= RESEND_COOLDOWN_MS) {
+				window.clearInterval(timer);
+				setResendReady(true);
+			}
+		}, 1000);
+		return () => window.clearInterval(timer);
+	}, [lastResendTime]);
+
+	const normalizedEmail = email.toLowerCase();
+	const getNextPath = () =>
+		next ? getSafeNextPath(next, window.location.origin) : "/dashboard";
+
+	const handleVerify = useMutation({
+		mutationFn: async (pastedCode?: string) => {
+			const otpCode = pastedCode ?? code.join("");
+			if (otpCode.length !== 6) throw "Enter all 6 digits.";
+			const nextPath = getNextPath();
+
+			await fetch(
+				`/api/auth/callback/email?email=${encodeURIComponent(normalizedEmail)}&token=${encodeURIComponent(otpCode)}&callbackUrl=${encodeURIComponent(nextPath)}`,
+			);
+
+			const sessionRes = await fetch("/api/auth/session");
+			const session = await sessionRes.json();
+			if (!session?.user) {
+				setCode(EMPTY_CODE);
+				inputRefs.current[0]?.focus();
+				throw INVALID_CODE;
+			}
+		},
+		onSuccess: async () => {
+			const nextPath = getNextPath();
+			router.refresh();
+			router.replace(nextPath);
+		},
+		onError: (e) => {
+			setError(typeof e === "string" ? e : "Something went wrong. Try again.");
+		},
+	});
+
 	const handleChange = (index: number, value: string) => {
+		if (error) setError(null);
 		if (value.length > 1) {
 			const pastedCode = value.slice(0, 6).split("");
 			const newCode = [...code];
@@ -61,6 +139,10 @@ export function VerifyOTPForm({
 			if (value && index < 5) {
 				inputRefs.current[index + 1]?.focus();
 			}
+
+			if (value && newCode.every((d) => d)) {
+				handleVerify.mutate(newCode.join(""));
+			}
 		}
 	};
 
@@ -73,65 +155,15 @@ export function VerifyOTPForm({
 		}
 	};
 
-	const normalizedEmail = email.toLowerCase();
-	const getNextPath = () =>
-		next ? getSafeNextPath(next, window.location.origin) : "/dashboard";
-
-	const handleVerify = useMutation({
-		mutationFn: async (pastedCode?: string) => {
-			const otpCode = pastedCode ?? code.join("");
-			if (otpCode.length !== 6) throw "Please enter a complete 6-digit code";
-			const nextPath = getNextPath();
-
-			await fetch(
-				`/api/auth/callback/email?email=${encodeURIComponent(normalizedEmail)}&token=${encodeURIComponent(otpCode)}&callbackUrl=${encodeURIComponent(nextPath)}`,
-			);
-
-			const sessionRes = await fetch("/api/auth/session");
-			const session = await sessionRes.json();
-			if (!session?.user) {
-				setCode(["", "", "", "", "", ""]);
-				inputRefs.current[0]?.focus();
-				throw "Invalid code. Please try again.";
-			}
-		},
-		onSuccess: async () => {
-			const nextPath = getNextPath();
-			router.refresh();
-			router.replace(nextPath);
-		},
-		onError: (e) => {
-			if (typeof e === "string") {
-				toast.error(e);
-			} else {
-				toast.error("An error occurred. Please try again.");
-			}
-		},
-	});
-
 	const handleResend = useMutation({
 		mutationFn: async () => {
-			// Check client-side rate limiting
-			if (lastResendTime) {
-				const timeSinceLastRequest = Date.now() - lastResendTime;
-				const waitTime = 30000; // 30 seconds
-				if (timeSinceLastRequest < waitTime) {
-					const remainingSeconds = Math.ceil(
-						(waitTime - timeSinceLastRequest) / 1000,
-					);
-
-					throw `Please wait ${remainingSeconds} seconds before requesting a new code`;
-				}
-			}
-
 			const result = await signIn("email", {
 				email: normalizedEmail,
 				redirect: false,
 			});
 
 			if (result?.error) {
-				// NextAuth returns generic "EmailSignin" error for all email errors
-				throw "Please wait 30 seconds before requesting a new code";
+				throw "Couldn't send a new code. Wait a moment and try again.";
 			}
 		},
 		onSuccess: () => {
@@ -140,16 +172,16 @@ export function VerifyOTPForm({
 					? "A new code has been sent to your email!"
 					: "A new code was printed to the server logs",
 			);
-			setCode(["", "", "", "", "", ""]);
+			setError(null);
+			setCode(EMPTY_CODE);
 			inputRefs.current[0]?.focus();
+			setResendReady(false);
 			setLastResendTime(Date.now());
 		},
 		onError: (e) => {
-			if (typeof e === "string") {
-				toast.error(e);
-			} else {
-				toast.error("An error occurred. Please try again.");
-			}
+			toast.error(
+				typeof e === "string" ? e : "Something went wrong. Try again.",
+			);
 		},
 	});
 
@@ -157,111 +189,124 @@ export function VerifyOTPForm({
 
 	return (
 		<motion.div
-			initial={{ opacity: 0, y: 20 }}
-			animate={{ opacity: 1, y: 0 }}
-			className="relative w-[calc(100%-5%)] p-[28px] max-w-[432px] bg-gray-3 border border-gray-5 rounded-2xl"
+			initial={{ opacity: 0 }}
+			animate={{ opacity: 1 }}
+			transition={entryFade}
+			className={entryCardClass}
 		>
 			<Link
-				href="/login"
-				className="absolute top-5 left-5 z-20 flex gap-2 items-center py-1.5 px-3 text-gray-12 bg-transparent border border-gray-4 rounded-full hover:bg-gray-1 transition-colors duration-300"
+				href={`/login${nextQuery(next)}`}
+				className={`hit ${entryBackClass}`}
 			>
-				<FontAwesomeIcon className="w-2" icon={faArrowLeft} />
-				<p className="text-xs">Back</p>
+				<Icon icon={ArrowLeft} />
+				Back
 			</Link>
 
-			<Link className="flex mx-auto size-fit" href="/">
-				<LogoBadge className="size-12" />
+			<Link className="flex mx-auto rounded-lg size-fit focus-ring" href="/">
+				<LogoBadge className="size-10" />
 			</Link>
 
-			<div className="flex flex-col justify-center items-center my-7 text-center">
-				<h1 className="text-xl font-semibold text-gray-12">
-					Enter verification code
-				</h1>
-				{emailDeliveryConfigured ? (
-					<p className="text-sm text-gray-10">
-						We sent a 6-digit code to {normalizedEmail}
-					</p>
-				) : (
-					<p className="text-sm text-gray-10">
-						Email (Resend) is not configured on this server. The 6-digit code
-						for {normalizedEmail} was printed to the server logs. Ask your
-						administrator, or set RESEND_API_KEY and RESEND_FROM_DOMAIN.
+			{emailDeliveryConfigured ? (
+				<EntryHeading title="Enter verification code">
+					We sent a 6-digit code to{" "}
+					<span className="font-medium break-all text-fg-1">
+						{normalizedEmail}
+					</span>
+				</EntryHeading>
+			) : (
+				<EntryHeading title="Enter verification code">
+					Email (Resend) is not configured on this server. The 6-digit code for{" "}
+					{normalizedEmail} was printed to the server logs. Ask your
+					administrator, or set RESEND_API_KEY and RESEND_FROM_DOMAIN.
+				</EntryHeading>
+			)}
+
+			<div className="mt-7">
+				<fieldset
+					aria-label="Verification code"
+					className="min-w-0 flex gap-2 justify-between"
+				>
+					{code.map((digit, index) => (
+						<input
+							key={index.toString()}
+							ref={(el) => {
+								inputRefs.current[index] = el;
+							}}
+							type="text"
+							inputMode="numeric"
+							pattern="[0-9]*"
+							// The first box takes a whole code so OS one-time-code
+							// autofill is not truncated; handleChange spreads it.
+							autoComplete={index === 0 ? "one-time-code" : "off"}
+							maxLength={index === 0 ? 6 : 1}
+							aria-label={`Digit ${index + 1} of 6`}
+							aria-invalid={error ? true : undefined}
+							aria-describedby={error ? errorId : undefined}
+							value={digit}
+							onChange={(e) =>
+								handleChange(index, e.target.value.replace(/\D/g, ""))
+							}
+							onKeyDown={(e) => handleKeyDown(index, e)}
+							onPaste={(e) => {
+								e.preventDefault();
+								const pastedData = e.clipboardData
+									.getData("text")
+									.replace(/\D/g, "");
+								handleChange(0, pastedData);
+							}}
+							className={`h-12 w-0 min-w-0 flex-1 rounded-lg border bg-app-surface text-center text-title font-medium tabular-nums text-fg-1 outline-none transition-[border-color,box-shadow] duration-150 ease-snap focus:border-app-accent focus:shadow-[0_0_0_3px_var(--app-accent-soft)] disabled:bg-app-sunken disabled:text-fg-3 ${
+								error ? "border-app-danger-line" : "border-app-line-strong"
+							}`}
+							disabled={isVerifying}
+						/>
+					))}
+				</fieldset>
+				{error && (
+					<p
+						id={errorId}
+						role="alert"
+						className="flex gap-1.5 items-center mt-2 text-caption text-app-danger-text"
+					>
+						<Icon icon={AlertCircle} size={14} className="shrink-0" />
+						{error}
 					</p>
 				)}
 			</div>
 
-			<div className="flex flex-1 gap-2 justify-between mb-5">
-				{code.map((digit, index) => (
-					<input
-						key={index.toString()}
-						ref={(el) => {
-							inputRefs.current[index] = el;
-						}}
-						type="text"
-						inputMode="numeric"
-						pattern="[0-9]*"
-						maxLength={1}
-						value={digit}
-						onChange={(e) =>
-							handleChange(index, e.target.value.replace(/\D/g, ""))
-						}
-						onKeyDown={(e) => handleKeyDown(index, e)}
-						onPaste={(e) => {
-							e.preventDefault();
-							const pastedData = e.clipboardData
-								.getData("text")
-								.replace(/\D/g, "");
-							handleChange(0, pastedData);
-						}}
-						className="flex-1 h-[52px] text-xl font-semibold text-center rounded-lg border transition-all bg-gray-1 border-gray-5 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-						disabled={handleVerify.isPending || handleVerify.isSuccess}
-					/>
-				))}
-			</div>
-
 			<Button
 				variant="primary"
-				className="w-full"
+				size="lg"
+				className="mt-5 w-full"
 				spinner={isVerifying}
 				onClick={() => handleVerify.mutate(code.join(""))}
 				disabled={code.some((digit) => !digit) || isVerifying}
 			>
-				{isVerifying ? "Verifying..." : "Verify Code"}
+				{isVerifying ? "Verifying…" : "Verify"}
 			</Button>
 
-			<div className="mt-4 text-center">
+			<div className="flex justify-center mt-4">
 				<button
 					type="button"
 					onClick={() => handleResend.mutate()}
-					disabled={handleResend.isPending}
-					className="text-sm underline transition-colors text-gray-10 hover:text-gray-12"
+					disabled={handleResend.isPending || coolingDown}
+					className={`hit rounded-sm text-ui focus-ring transition-colors duration-150 ease-snap ${
+						coolingDown
+							? "text-fg-3 tabular-nums"
+							: "text-fg-2 underline-offset-2 hover:text-fg-1 hover:underline"
+					}`}
 				>
 					{handleResend.isPending
-						? "Sending..."
-						: "Didn't receive the code? Resend"}
+						? "Sending…"
+						: coolingDown
+							? `Resend code in ${cooldownSeconds}s`
+							: "Resend code"}
 				</button>
+				<span className="sr-only" aria-live="polite">
+					{resendReady ? "You can resend the code now." : ""}
+				</span>
 			</div>
 
-			<p className="mt-6 text-xs text-center text-gray-9">
-				By entering your email, you acknowledge that you have both read and
-				agree to Cap's{" "}
-				<Link
-					href="/terms"
-					target="_blank"
-					className="text-xs font-semibold text-gray-12 hover:text-blue-300"
-				>
-					Terms of Service
-				</Link>{" "}
-				and{" "}
-				<Link
-					href="/privacy"
-					target="_blank"
-					className="text-xs font-semibold text-gray-12 hover:text-blue-300"
-				>
-					Privacy Policy
-				</Link>
-				.
-			</p>
+			<EntryLegal className="mt-6" />
 		</motion.div>
 	);
 }

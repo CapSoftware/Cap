@@ -101,7 +101,7 @@ async function mount(kind: "page" | "widget") {
 	);
 	if (kind === "widget") {
 		const open = container.querySelector<HTMLButtonElement>(
-			"[aria-label='Open messenger']",
+			"[aria-label='Open support chat']",
 		);
 		if (!open) throw new Error("Missing messenger button");
 		await act(async () => open.click());
@@ -218,7 +218,7 @@ it("shows the wait message on the widget home view when a new chat is turned awa
 	actions.createMessengerConversation.mockResolvedValue({ error: notice });
 	await act(async () => root?.render(createElement(MessengerWidget)));
 	const open = container.querySelector<HTMLButtonElement>(
-		"[aria-label='Open messenger']",
+		"[aria-label='Open support chat']",
 	);
 	if (!open) throw new Error("Missing messenger button");
 	await act(async () => open.click());

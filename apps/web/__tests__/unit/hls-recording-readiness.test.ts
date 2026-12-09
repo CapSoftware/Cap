@@ -36,7 +36,8 @@ vi.mock("@/app/s/[videoId]/_components/VideoPreviewGif", () => ({
 	VideoPreviewGif: () => null,
 }));
 vi.mock("@cap/ui", () => ({ LogoSpinner: () => null }));
-vi.mock("@cap/utils", () => ({
+vi.mock("@cap/utils", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@cap/utils")>()),
 	getProgressCircleConfig: () => ({ circumference: 50 }),
 	calculateStrokeDashoffset: () => 0,
 }));

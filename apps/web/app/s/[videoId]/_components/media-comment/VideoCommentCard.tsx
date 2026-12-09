@@ -15,7 +15,7 @@ import {
 import { UploadProgressIndicator } from "./UploadProgressIndicator";
 
 // Only mounts once a viewer expands a video comment, and it carries the
-// shared media-player primitives (media-chrome and friends) — lazy so the
+// shared media-player primitives (media-chrome and friends), lazy so the
 // comment list itself doesn't put them in the entry chunk.
 const CommentMiniPlayer = dynamic(
 	() => import("./CommentMiniPlayer").then((m) => m.CommentMiniPlayer),
@@ -37,6 +37,11 @@ const FilmGlyph = () => (
 	</svg>
 );
 
+// Sits on the video, inside the card's clipped frame: an inset ring stays
+// visible where an offset outline would be cut off.
+const overlayButtonClass =
+	"grid size-8 place-items-center rounded-full bg-black/45 text-white backdrop-blur-md transition-colors duration-150 hover:bg-black/65 focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_white]";
+
 interface VideoCommentCardProps {
 	comment: MediaComment;
 	localUrl?: string;
@@ -45,7 +50,7 @@ interface VideoCommentCardProps {
 
 /**
  * Video comment: poster with a play circle, swapping to an inline `<video>` on
- * first play. The element is never rendered until then — a sidebar can hold
+ * first play. The element is never rendered until then, a sidebar can hold
  * dozens of these. Progress paints via a rAF `scaleX` write, zero renders.
  */
 export const VideoCommentCard = ({
@@ -111,7 +116,7 @@ export const VideoCommentCard = ({
 	}, [collapse]);
 
 	// Hand off to the dialog: fold the inline element away but leave its claim
-	// in place — releasing here would clear the registry's owed-resume flag.
+	// in place, releasing here would clear the registry's owed-resume flag.
 	// The mini player's own claim takes the slot over when its video mounts,
 	// and its close is what hands the main video back.
 	const expand = useCallback(() => {
@@ -162,7 +167,7 @@ export const VideoCommentCard = ({
 
 	return (
 		<div
-			className={`relative w-44 max-w-full overflow-hidden rounded-xl bg-gray-3 ring-1 ring-gray-5 aspect-video ${className ?? ""}`}
+			className={`relative w-44 max-w-full overflow-hidden rounded-xl bg-app-sunken ring-1 ring-app-line aspect-video ${className ?? ""}`}
 		>
 			{playing ? (
 				<>
@@ -181,7 +186,7 @@ export const VideoCommentCard = ({
 							onClick={expand}
 							aria-label="Open in mini player"
 							title="Open in mini player"
-							className="grid size-6 place-items-center rounded-full bg-black/45 text-white backdrop-blur-md transition-colors hover:bg-black/65"
+							className={overlayButtonClass}
 						>
 							<svg
 								width="10"
@@ -201,7 +206,8 @@ export const VideoCommentCard = ({
 							type="button"
 							onClick={close}
 							aria-label="Close video comment"
-							className="grid size-6 place-items-center rounded-full bg-black/45 text-white backdrop-blur-md transition-colors hover:bg-black/65"
+							title="Close video comment"
+							className={overlayButtonClass}
 						>
 							<svg
 								width="10"
@@ -218,7 +224,7 @@ export const VideoCommentCard = ({
 					</div>
 					<span
 						ref={labelRef}
-						className="absolute bottom-1.5 right-1.5 rounded bg-black/60 px-1.5 py-0.5 text-[10px] tabular-nums text-white"
+						className="absolute bottom-1.5 right-1.5 rounded-md bg-black/60 px-1.5 py-0.5 text-micro tabular-nums text-white"
 					/>
 					<div className="absolute inset-x-0 bottom-0 h-0.5 bg-white/40">
 						<div
@@ -235,7 +241,9 @@ export const VideoCommentCard = ({
 					aria-label={`Play video comment (${formatMediaDuration(comment.mediaDuration)})`}
 					whileHover={{ scale: 1.02 }}
 					whileTap={{ scale: 0.985 }}
-					className="relative block size-full"
+					// The card clips overflow, so an offset outline would be cut off; the
+					// ring sits inside the edge instead.
+					className="relative block rounded-xl size-full focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)]"
 				>
 					{localUrl ? (
 						// The author's own blob wins while it's registered (through the
@@ -258,7 +266,7 @@ export const VideoCommentCard = ({
 							loading="lazy"
 						/>
 					) : (
-						<div className="grid size-full place-items-center bg-gradient-to-br from-gray-3 to-gray-5 text-gray-8">
+						<div className="grid size-full place-items-center bg-app-sunken text-fg-3">
 							<FilmGlyph />
 						</div>
 					)}
@@ -276,7 +284,7 @@ export const VideoCommentCard = ({
 							</svg>
 						</span>
 					</span>
-					<span className="absolute bottom-1.5 right-1.5 rounded bg-black/60 px-1.5 py-0.5 text-[10px] tabular-nums text-white">
+					<span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/60 px-1.5 py-0.5 text-micro tabular-nums text-white">
 						{formatMediaDuration(comment.mediaDuration)}
 					</span>
 				</motion.button>

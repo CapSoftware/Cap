@@ -51,9 +51,10 @@ const ReferIcon = forwardRef<ReferIconHandle, ReferIconProps>(
 				variants={referVariants}
 				animate={isAnimating ? "animate" : "normal"}
 				onAnimationComplete={() => setIsAnimating(false)}
+				aria-hidden="true"
+				focusable="false"
 				{...props}
 			>
-				<title>Box</title>
 				<path
 					strokeLinecap="round"
 					strokeLinejoin="round"

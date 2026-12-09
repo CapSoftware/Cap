@@ -21,6 +21,8 @@ import {
 	openOrganizationSsoPortal,
 	startOrganizationSsoCheckout,
 } from "@/actions/organization/sso";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import {
 	formatAmount,
 	isSupportedCurrency,
@@ -268,7 +270,7 @@ export function SsoCard({
 										}
 									}}
 									disabled={busy || !settings.ssoAvailable}
-									className="px-3 h-8 text-xs font-medium rounded-full border shadow-xs border-gray-4 bg-gray-1 text-gray-12"
+									className="px-3 h-8 font-medium rounded-lg border transition-colors duration-150 text-ui shadow-app-xs border-app-line-strong bg-app-surface text-fg-1 focus-ring"
 								>
 									{settings.prices.map((candidate) => (
 										<option key={candidate.currency} value={candidate.currency}>
@@ -312,10 +314,10 @@ export function SsoCard({
 				)
 			}
 		>
-			<div className="flex flex-col gap-3 mt-4 sm:pl-[58px]">
-				<p className="text-[13px] leading-5 text-gray-10">
+			<div className="flex flex-col gap-3 mt-4 min-w-0 break-words sm:pl-[58px]">
+				<p className="text-ui text-fg-2">
 					People who sign in with your SSO connection are automatically added to{" "}
-					<span className="font-medium text-gray-12">
+					<span className="font-medium text-fg-1">
 						{settings.organizationName}
 					</span>{" "}
 					as members. Cap Pro seats are billed separately from this add-on.
@@ -338,9 +340,9 @@ export function SsoCard({
 								{settings.domains.map((entry) => (
 									<span
 										key={entry.domain}
-										className="px-3 py-1.5 text-xs rounded-full border border-gray-4 text-gray-11"
+										className="px-3 py-1.5 rounded-full border text-caption border-app-line-strong text-fg-2"
 									>
-										<span className="font-medium text-gray-12">
+										<span className="font-medium text-fg-1">
 											{entry.domain}
 										</span>
 										{" · "}
@@ -354,7 +356,7 @@ export function SsoCard({
 							<div className="flex flex-col gap-2">
 								<label
 									htmlFor={domainInputId}
-									className="text-[13px] font-medium text-gray-12"
+									className="font-medium text-ui text-fg-1"
 								>
 									Organization domain
 								</label>
@@ -373,32 +375,32 @@ export function SsoCard({
 								</div>
 							</div>
 						)}
-						<p className="text-xs leading-5 text-gray-10">
+						<p className="text-caption text-fg-2">
 							{hasVerifiedDomain
 								? "Your IT administrator completes SAML configuration in WorkOS. Return here to check the connection status."
 								: "First, verify your organization's domain in WorkOS. Then return here to set up the SAML connection."}
 						</p>
 						{settings.connection && (
-							<p className="text-[13px] text-gray-11">
+							<p className="text-ui text-fg-2">
 								{settings.connection.name}
 								{" · "}
 								{isActive ? "Ready for sign-in" : "Setup not complete"}
 							</p>
 						)}
 						{settings.connectionIssue && (
-							<output className="text-[13px] text-gray-11">
+							<output className="text-ui text-fg-2">
 								{settings.connectionIssue}
 							</output>
 						)}
 						{settings.cancelAtPeriodEnd && (
-							<p className="text-[13px] text-gray-11">
+							<p className="text-ui text-fg-2">
 								Your SSO add-on is scheduled to end {periodEndLabel}.
 							</p>
 						)}
 					</>
 				) : settings.canManageBilling ? (
 					hasExistingSubscription && (
-						<p className="text-[13px] leading-5 text-gray-11">
+						<p className="text-ui text-fg-2">
 							Your SSO subscription needs attention before setup is available.
 							Contact{" "}
 							<a className="underline" href="mailto:hello@cap.so">
@@ -409,7 +411,7 @@ export function SsoCard({
 						</p>
 					)
 				) : (
-					<p className="text-[13px] leading-5 text-gray-11">
+					<p className="text-ui text-fg-2">
 						Ask your organization owner to add SAML SSO. Once subscribed, owners
 						and admins can configure it here.
 					</p>
@@ -419,7 +421,7 @@ export function SsoCard({
 					<div className="flex flex-col gap-2">
 						<label
 							htmlFor={signInLinkInputId}
-							className="text-[13px] font-medium text-gray-12"
+							className="font-medium text-ui text-fg-1"
 						>
 							Share your SSO sign-in link
 						</label>
@@ -430,11 +432,11 @@ export function SsoCard({
 								readOnly
 								className="flex-1 h-9 min-w-40"
 							/>
-							<Button
+							<AppButton
 								type="button"
-								size="xs"
-								variant="outline"
-								className="px-4"
+								size="sm"
+								variant="secondary"
+								className="px-4 [@media(pointer:coarse)]:h-10"
 								onClick={async () => {
 									try {
 										await navigator.clipboard.writeText(
@@ -448,15 +450,15 @@ export function SsoCard({
 									}
 								}}
 							>
-								<Copy className="mr-1 size-3.5" aria-hidden="true" />
+								<Icon icon={Copy} size={14} />
 								Copy link
-							</Button>
+							</AppButton>
 						</div>
 					</div>
 				)}
 
 				{pendingAction === "confirm" && (
-					<output className="text-[13px] text-gray-11">
+					<output className="text-ui text-fg-2">
 						Confirming your SSO subscription…
 					</output>
 				)}
@@ -470,16 +472,16 @@ export function SsoCard({
 					{settings.entitled &&
 						hasVerifiedDomain &&
 						settings.domains.some((entry) => entry.state !== "verified") && (
-							<Button
+							<AppButton
 								type="button"
-								size="xs"
-								variant="outline"
-								className="px-4"
+								size="sm"
+								variant="secondary"
+								className="px-4 [@media(pointer:coarse)]:h-10"
 								onClick={() => openPortal("domain_verification")}
 								disabled={busy || !settings.ssoAvailable}
 							>
 								Verify domains
-							</Button>
+							</AppButton>
 						)}
 					{settings.canManageBilling && settings.hasSubscription && (
 						<Button
@@ -518,18 +520,16 @@ export function SsoCard({
 				</div>
 
 				{invoiceHistory && (
-					<div className="p-4 rounded-xl border border-gray-3 bg-gray-2">
-						<h3 className="text-[13px] font-medium text-gray-12">
-							SSO invoices
-						</h3>
+					<div className="p-4 rounded-lg border border-app-line bg-app-sunken">
+						<h3 className="font-medium text-ui text-fg-1">SSO invoices</h3>
 						{invoiceHistory.invoices.length ? (
 							<ul className="flex flex-col gap-3 mt-3">
 								{invoiceHistory.invoices.map((invoice) => (
 									<li
 										key={invoice.id}
-										className="flex flex-wrap gap-2 justify-between items-center text-[13px]"
+										className="flex flex-wrap gap-2 justify-between items-center text-ui"
 									>
-										<span className="text-gray-11">
+										<span className="text-fg-2">
 											{invoice.number ?? invoice.id}
 											{" · "}
 											{new Date(invoice.created * 1000).toLocaleDateString(
@@ -542,7 +542,7 @@ export function SsoCard({
 												href={invoice.pdfUrl}
 												target="_blank"
 												rel="noopener noreferrer"
-												className="font-medium underline text-gray-12"
+												className="font-medium underline rounded-sm text-fg-1 focus-ring"
 											>
 												Download PDF
 												<span className="sr-only">
@@ -551,20 +551,16 @@ export function SsoCard({
 												</span>
 											</a>
 										) : (
-											<span className="text-gray-10">
-												PDF not available yet
-											</span>
+											<span className="text-fg-2">PDF not available yet</span>
 										)}
 									</li>
 								))}
 							</ul>
 						) : (
-							<p className="mt-2 text-[13px] text-gray-11">
-								No SSO invoices found.
-							</p>
+							<p className="mt-2 text-ui text-fg-2">No SSO invoices found.</p>
 						)}
 						{invoiceHistory.hasMore && (
-							<p className="mt-3 text-[13px] text-gray-11">
+							<p className="mt-3 text-ui text-fg-2">
 								Showing the latest 100 invoices. Contact{" "}
 								<a href="mailto:hello@cap.so" className="underline">
 									hello@cap.so

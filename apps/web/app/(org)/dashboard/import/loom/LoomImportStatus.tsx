@@ -21,10 +21,10 @@ const STATE_LABELS: Record<LoomImportState, string> = {
 };
 
 const STATE_TONES: Record<LoomImportState, string> = {
-	queued: "bg-gray-3 text-gray-11",
-	importing: "bg-blue-3 text-blue-11",
-	done: "bg-gray-3 text-gray-11",
-	failed: "bg-red-transparent-20 text-red-400",
+	queued: "bg-app-sunken text-fg-2",
+	importing: "bg-app-accent-soft text-app-accent-text",
+	done: "bg-app-sunken text-fg-2",
+	failed: "bg-app-danger-soft text-app-danger-text",
 };
 
 const FAILURE_REASONS: Record<LoomImportFailureReason, string> = {
@@ -47,7 +47,7 @@ function StatePill({ state }: { state: LoomImportState }) {
 	return (
 		<span
 			className={clsx(
-				"inline-flex items-center px-2 h-6 text-xs font-medium rounded-full whitespace-nowrap",
+				"inline-flex items-center px-2 h-5 font-medium rounded-full whitespace-nowrap text-micro",
 				STATE_TONES[state],
 			)}
 		>
@@ -68,10 +68,10 @@ function CountCell({
 			className={clsx(
 				"px-3 py-2.5 text-right tabular-nums",
 				value === 0
-					? "text-gray-8"
+					? "text-fg-3"
 					: state === "failed"
-						? "font-medium text-red-400"
-						: "text-gray-12",
+						? "font-medium text-app-danger-text"
+						: "text-fg-1",
 			)}
 		>
 			{formatCount(value)}
@@ -102,14 +102,14 @@ export function LoomImportStatus({
 	const header = (
 		<div className="flex gap-4 justify-between items-start px-6 py-5">
 			<div className="flex gap-3 items-start">
-				<div className="flex justify-center items-center rounded-full size-8 bg-gray-3 shrink-0">
-					<FontAwesomeIcon icon={faUsers} className="size-3.5 text-gray-11" />
+				<div className="flex justify-center items-center rounded-lg size-8 bg-app-sunken shrink-0">
+					<FontAwesomeIcon icon={faUsers} className="size-3.5 text-fg-2" />
 				</div>
 				<div className="flex flex-col gap-1">
-					<h2 id={titleId} className="text-sm font-medium text-gray-12">
+					<h2 id={titleId} className="font-medium text-ui text-fg-1">
 						Imports across your team
 					</h2>
-					<p className="text-xs text-gray-10">
+					<p className="text-caption text-fg-2">
 						Every Loom video imported into this organization, by owner.
 					</p>
 				</div>
@@ -119,7 +119,7 @@ export function LoomImportStatus({
 				onClick={() => void query.refetch()}
 				disabled={query.isFetching}
 				aria-label="Refresh import status"
-				className="flex justify-center items-center rounded-lg transition-colors size-8 text-gray-10 hover:bg-gray-3 hover:text-gray-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9 disabled:opacity-60"
+				className="flex justify-center items-center rounded-lg transition-colors duration-150 ease-snap size-8 text-fg-3 hover:bg-app-hover hover:text-fg-1 focus-ring disabled:opacity-60"
 			>
 				<FontAwesomeIcon
 					icon={faArrowsRotate}
@@ -132,7 +132,7 @@ export function LoomImportStatus({
 		<section
 			aria-labelledby={titleId}
 			aria-busy={query.isPending || undefined}
-			className="flex overflow-hidden flex-col rounded-xl border bg-gray-1 border-gray-3"
+			className="flex overflow-hidden flex-col rounded-xl border bg-app-surface border-app-line"
 		>
 			{header}
 			{children}
@@ -141,21 +141,21 @@ export function LoomImportStatus({
 
 	if (query.isPending) {
 		return shell(
-			<p className="px-6 pt-1 pb-5 text-sm text-gray-10">
+			<p className="px-6 pt-1 pb-5 text-ui text-fg-2">
 				Loading your team's imports...
 			</p>,
 		);
 	}
 	if (query.isError) {
 		return (
-			<section className="flex justify-between items-center px-6 py-5 rounded-xl border bg-gray-1 border-gray-3">
-				<p className="text-sm text-gray-11">
+			<section className="flex gap-4 justify-between items-center px-6 py-5 rounded-xl border bg-app-surface border-app-line">
+				<p className="text-ui text-fg-2">
 					Couldn't load your team's Loom imports.
 				</p>
 				<button
 					type="button"
 					onClick={() => void query.refetch()}
-					className="text-sm font-medium rounded-md text-gray-12 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9"
+					className="font-medium rounded-md shrink-0 text-ui text-fg-1 hover:underline focus-ring"
 				>
 					Try again
 				</button>
@@ -164,7 +164,7 @@ export function LoomImportStatus({
 	}
 	if (!data || data.totals.total === 0) {
 		return shell(
-			<p className="px-6 pt-1 pb-5 text-sm text-gray-10">
+			<p className="px-6 pt-1 pb-5 text-ui text-fg-2">
 				No Loom imports yet. Anything your team imports shows up here.
 			</p>,
 		);
@@ -172,16 +172,19 @@ export function LoomImportStatus({
 
 	return shell(
 		<>
-			<dl className="grid grid-cols-2 gap-px border-y sm:grid-cols-4 bg-gray-3 border-gray-3">
+			<dl className="grid grid-cols-2 gap-px border-y sm:grid-cols-4 bg-app-line border-app-line">
 				{(["done", "importing", "queued", "failed"] as const).map((state) => (
-					<div key={state} className="flex flex-col gap-1 px-6 py-4 bg-gray-1">
-						<dt className="text-xs text-gray-10">{STATE_LABELS[state]}</dt>
+					<div
+						key={state}
+						className="flex flex-col gap-1 px-6 py-4 bg-app-surface"
+					>
+						<dt className="text-caption text-fg-2">{STATE_LABELS[state]}</dt>
 						<dd
 							className={clsx(
-								"text-xl font-medium tabular-nums",
+								"font-medium tabular-nums text-title",
 								state === "failed" && data.totals.failed > 0
-									? "text-red-400"
-									: "text-gray-12",
+									? "text-app-danger-text"
+									: "text-fg-1",
 							)}
 						>
 							{formatCount(data.totals[state])}
@@ -191,10 +194,10 @@ export function LoomImportStatus({
 			</dl>
 
 			<div className="overflow-x-auto">
-				<table className="w-full text-sm min-w-[560px]">
+				<table className="w-full text-ui min-w-[560px]">
 					<caption className="sr-only">Loom imports by member</caption>
 					<thead>
-						<tr className="text-xs text-left text-gray-10">
+						<tr className="text-left text-caption text-fg-3">
 							<th scope="col" className="px-6 py-2.5 font-normal">
 								Member
 							</th>
@@ -220,13 +223,13 @@ export function LoomImportStatus({
 					</thead>
 					<tbody>
 						{data.members.map((member) => (
-							<tr key={member.userId} className="border-t border-gray-3">
+							<tr key={member.userId} className="border-t border-app-line">
 								<td className="px-6 py-2.5 max-w-0">
-									<p className="truncate text-gray-12">
+									<p className="truncate text-fg-1">
 										{member.name || member.email}
 									</p>
 									{member.name && (
-										<p className="text-xs truncate text-gray-10">
+										<p className="truncate text-caption text-fg-2">
 											{member.email}
 										</p>
 									)}
@@ -235,7 +238,7 @@ export function LoomImportStatus({
 								<CountCell value={member.importing} state="importing" />
 								<CountCell value={member.queued} state="queued" />
 								<CountCell value={member.failed} state="failed" />
-								<td className="py-2.5 pr-6 pl-3 text-right whitespace-nowrap text-gray-10">
+								<td className="py-2.5 pr-6 pl-3 text-right whitespace-nowrap text-fg-2">
 									{member.lastImportedAt
 										? dateFormatter.format(new Date(member.lastImportedAt))
 										: ""}
@@ -247,8 +250,8 @@ export function LoomImportStatus({
 			</div>
 
 			{data.attention.length > 0 && (
-				<div className="flex flex-col border-t border-gray-3">
-					<p className="px-6 pt-4 pb-2 text-xs text-gray-10">
+				<div className="flex flex-col border-t border-app-line">
+					<p className="px-6 pt-4 pb-2 text-caption text-fg-3">
 						Still in progress or failed
 					</p>
 					<ul className="flex flex-col pb-2">
@@ -261,10 +264,8 @@ export function LoomImportStatus({
 								className="flex gap-3 justify-between items-center px-6 py-2"
 							>
 								<span className="flex flex-col min-w-0">
-									<span className="text-sm truncate text-gray-12">
-										{row.name}
-									</span>
-									<span className="text-xs truncate text-gray-10">
+									<span className="truncate text-ui text-fg-1">{row.name}</span>
+									<span className="truncate text-caption text-fg-2">
 										{[
 											row.ownedByViewer ? "You" : row.ownerName,
 											row.failureReason
@@ -282,7 +283,7 @@ export function LoomImportStatus({
 											<Link
 												href={`/s/${row.videoId}`}
 												aria-label={`Open ${row.name}`}
-												className="px-2.5 h-6 text-xs font-medium leading-6 rounded-full border transition-colors border-gray-4 text-gray-12 hover:bg-gray-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9"
+												className="inline-flex items-center px-2.5 h-7 font-medium rounded-lg border transition-colors duration-150 ease-snap text-ui border-app-line-strong bg-app-surface text-fg-1 hover:bg-app-hover focus-ring"
 											>
 												Open
 											</Link>
@@ -296,7 +297,7 @@ export function LoomImportStatus({
 						<button
 							type="button"
 							onClick={() => setShowAllAttention((current) => !current)}
-							className="self-start px-6 pb-4 text-xs font-medium rounded-md text-gray-11 hover:text-gray-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9"
+							className="self-start px-6 pb-4 font-medium rounded-md text-caption text-fg-2 hover:text-fg-1 focus-ring"
 						>
 							{showAllAttention
 								? "Show fewer"

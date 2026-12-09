@@ -50,7 +50,7 @@ const flatRates = [
 
 const RATE_NAME =
 	"py-3 pr-6 text-left text-[13.5px] font-normal leading-[1.45] text-[#E8ECF4]";
-const RATE_UNIT = "block text-[12.5px] text-[rgba(232,236,244,0.46)]";
+const RATE_UNIT = "block text-[12.5px] text-[rgba(232,236,244,0.58)]";
 const RATE_PRICE = clsx(
 	TD,
 	MONO,
@@ -109,7 +109,7 @@ export function BillingView({
 
 			<div className="grid gap-x-16 gap-y-12 border-t border-[rgba(222,230,246,0.08)] pt-9 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
 				<section className="min-w-0">
-					<p className="m-0 text-[13px] text-[rgba(232,236,244,0.5)]">
+					<p className="m-0 text-[13px] text-[rgba(232,236,244,0.58)]">
 						Credit balance
 					</p>
 					<p
@@ -189,7 +189,7 @@ export function BillingView({
 							</tbody>
 						</table>
 					</div>
-					<p className="m-0 mt-4 max-w-[520px] text-pretty text-[13px] leading-[1.55] text-[rgba(232,236,244,0.46)]">
+					<p className="m-0 mt-4 max-w-[520px] text-pretty text-[13px] leading-[1.55] text-[rgba(232,236,244,0.58)]">
 						Each video is charged one month of storage when it becomes ready,
 						then once a day at its resolution. Uploading needs a balance that
 						covers that first month. Delivered video is charged once a day, when

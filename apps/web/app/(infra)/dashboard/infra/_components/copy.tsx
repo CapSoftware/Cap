@@ -33,7 +33,7 @@ function useCopy(value: string) {
 }
 
 const ICON_BUTTON = clsx(
-	"inline-flex size-7 shrink-0 items-center justify-center rounded-[6px] text-[rgba(232,236,244,0.46)] transition-colors duration-200 hover:bg-[rgba(222,230,246,0.07)] hover:text-[#E8ECF4]",
+	"inline-flex size-8 shrink-0 items-center justify-center rounded-[8px] [@media(pointer:coarse)]:size-10 text-[rgba(232,236,244,0.46)] transition-colors duration-150 hover:bg-[rgba(222,230,246,0.07)] hover:text-[#E8ECF4]",
 	FOCUS,
 );
 

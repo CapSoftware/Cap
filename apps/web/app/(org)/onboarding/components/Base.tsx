@@ -1,10 +1,12 @@
 "use client";
 
 import { LogoBadge } from "@cap/ui";
-import { faArrowLeft } from "@fortawesome/free-solid-svg-icons/faArrowLeft";
 import clsx from "clsx";
+import { ArrowLeft } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
+import { entryBackClass, entryCardClass } from "../../entry-ui";
 
 export const Base = ({
 	children,
@@ -21,25 +23,28 @@ export const Base = ({
 }) => {
 	const router = useRouter();
 	return (
-		<div className="relative w-[calc(100%-2%)] z-10 space-y-7 p-7 max-w-[472px] bg-gray-2 border border-gray-4 rounded-2xl">
+		<div className={entryCardClass}>
 			{!hideBackButton && (
-				<div
+				<button
+					type="button"
 					onClick={() => router.back()}
-					className="absolute overflow-hidden flex top-5 rounded-full left-5 z-20 hover:bg-gray-1 gap-2 items-center py-1.5 px-3 text-gray-12 bg-transparent border border-gray-4 transition-colors duration-300 cursor-pointer"
+					className={`hit ${entryBackClass}`}
 				>
-					<FontAwesomeIcon className="w-2" icon={faArrowLeft} />
-					<p className="text-xs text-inherit">Back</p>
-				</div>
+					<Icon icon={ArrowLeft} />
+					Back
+				</button>
 			)}
-			<a href="/">
-				<LogoBadge className="mx-auto w-auto h-12" />
-			</a>
-			<div className="flex flex-col justify-center items-center space-y-1 text-center">
-				<h2 className="text-2xl font-semibold text-gray-12">{title}</h2>
+			<Link href="/" className="flex mx-auto rounded-lg size-fit focus-ring">
+				<LogoBadge className="size-10" />
+			</Link>
+			<div className="mt-6 text-center">
+				<h1 className="font-medium text-title text-fg-1 text-balance">
+					{title}
+				</h1>
 				{typeof description === "string" ? (
 					<p
 						className={clsx(
-							"w-full text-base max-w-[260px] text-gray-10",
+							"mx-auto mt-1 text-body text-fg-2 text-pretty",
 							descriptionClassName,
 						)}
 					>
@@ -49,7 +54,7 @@ export const Base = ({
 					description
 				)}
 			</div>
-			{children}
+			<div className="mt-7">{children}</div>
 		</div>
 	);
 };

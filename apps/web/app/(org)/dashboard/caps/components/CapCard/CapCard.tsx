@@ -6,46 +6,64 @@ import {
 	DropdownMenu,
 	DropdownMenuContent,
 	DropdownMenuItem,
+	DropdownMenuSeparator,
+	DropdownMenuShortcut,
 	DropdownMenuTrigger,
 } from "@cap/ui";
 import { calculateStrokeDashoffset, getProgressCircleConfig } from "@cap/utils";
 import type { SpaceRuleSource, ViewerSettingKey } from "@cap/web-backend";
 import { getCustomThumbnailMetadata } from "@cap/web-backend/src/Storage/custom-thumbnail";
 import type { Folder, ImageUpload, Video } from "@cap/web-domain";
-import { faArrowLeft } from "@fortawesome/free-solid-svg-icons/faArrowLeft";
-import { faArrowRight } from "@fortawesome/free-solid-svg-icons/faArrowRight";
-import { faBackwardStep } from "@fortawesome/free-solid-svg-icons/faBackwardStep";
-import { faBoxArchive } from "@fortawesome/free-solid-svg-icons/faBoxArchive";
-import { faBoxOpen } from "@fortawesome/free-solid-svg-icons/faBoxOpen";
-import { faChartSimple } from "@fortawesome/free-solid-svg-icons/faChartSimple";
-import { faCheck } from "@fortawesome/free-solid-svg-icons/faCheck";
-import { faCopy } from "@fortawesome/free-solid-svg-icons/faCopy";
-import { faDownload } from "@fortawesome/free-solid-svg-icons/faDownload";
-import { faEllipsis } from "@fortawesome/free-solid-svg-icons/faEllipsis";
-import { faGear } from "@fortawesome/free-solid-svg-icons/faGear";
-import { faImage } from "@fortawesome/free-solid-svg-icons/faImage";
-import { faLink } from "@fortawesome/free-solid-svg-icons/faLink";
-import { faLock } from "@fortawesome/free-solid-svg-icons/faLock";
-import { faScissors } from "@fortawesome/free-solid-svg-icons/faScissors";
-import { faShare } from "@fortawesome/free-solid-svg-icons/faShare";
-import { faTrash } from "@fortawesome/free-solid-svg-icons/faTrash";
-import { faUnlock } from "@fortawesome/free-solid-svg-icons/faUnlock";
-import { faVideo } from "@fortawesome/free-solid-svg-icons/faVideo";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Effect, Option } from "effect";
-import { FolderInput } from "lucide-react";
+import {
+	Archive,
+	ArchiveRestore,
+	ArrowLeft,
+	ArrowRight,
+	ChartColumn,
+	Check,
+	ChevronFirst,
+	Copy,
+	Download,
+	Ellipsis,
+	FolderInput,
+	ImageIcon,
+	LinkIcon,
+	Lock,
+	LockOpen,
+	Scissors,
+	Settings,
+	Share,
+	SquareCheck,
+	Trash2,
+} from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { type PropsWithChildren, useEffect, useRef, useState } from "react";
+import {
+	Fragment,
+	type PropsWithChildren,
+	type ReactNode,
+	useEffect,
+	useId,
+	useRef,
+	useState,
+} from "react";
 import { toast } from "sonner";
-import { ConfirmationDialog } from "@/app/(org)/dashboard/_components/ConfirmationDialog";
+import { DeleteCapsDialog } from "@/app/(org)/dashboard/_components/DeleteCapsDialog";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
 import { useUploadProgress } from "@/app/s/[videoId]/_components/ProgressCircle";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import {
+	canRetryFailedProcessing,
+	getUploadFailureMessage,
+} from "@/app/s/[videoId]/_components/upload-progress";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import { UpgradeModal } from "@/components/UpgradeModal";
 import {
+	formatDuration,
 	type ImageLoadingStatus,
 	VideoThumbnail,
 } from "@/components/VideoThumbnail";
@@ -125,6 +143,7 @@ export interface CapCardProps extends PropsWithChildren {
 		metadata?: VideoMetadata;
 		source?: typeof videosSchema.$inferSelect.source;
 		isScreenshot?: boolean;
+		archivedAt?: Date | null;
 		hasPassword?: boolean;
 		hasInheritedPassword?: boolean;
 		inheritedPasswordSources?: SpaceRuleSource[];
@@ -145,7 +164,7 @@ export interface CapCardProps extends PropsWithChildren {
 	};
 	analytics: number;
 	isLoadingAnalytics: boolean;
-	onDelete?: () => void;
+	onDelete?: () => Promise<unknown> | void;
 	userId?: string;
 	sharedCapCard?: boolean;
 	isSelected?: boolean;
@@ -217,6 +236,8 @@ export const CapCard = ({
 	const [editUpgradeModalOpen, setEditUpgradeModalOpen] = useState(false);
 
 	const [confirmOpen, setConfirmOpen] = useState(false);
+	const cardId = useId();
+	const linkDescriptionId = `${cardId}-meta`;
 
 	const router = useRouter();
 	const rpc = useRpcClient();
@@ -228,7 +249,7 @@ export const CapCard = ({
 				if (Option.isSome(result)) {
 					startBrowserDownload(result.value.downloadUrl);
 				} else {
-					throw new Error("Failed to get download URL");
+					throw new Error("Couldn't start the download. Try again.");
 				}
 			}),
 	});
@@ -285,6 +306,14 @@ export const CapCard = ({
 		uploadProgress !== null &&
 		uploadProgress.status !== "fetching" &&
 		!hasRawFallback;
+	const uploadFailed =
+		hasVisibleUploadProgress &&
+		(uploadProgress.status === "failed" || uploadProgress.status === "error");
+	const failureMessage = uploadFailed
+		? getUploadFailureMessage(uploadProgress, isOwner)
+		: null;
+	const canRetry =
+		uploadFailed && canRetryFailedProcessing(uploadProgress, isOwner);
 	const [imageStatus, setImageStatus] = useState<ImageLoadingStatus>("loading");
 	const prevUploadProgressRef = useRef(uploadProgress);
 
@@ -319,7 +348,7 @@ export const CapCard = ({
 			dragPreview.textContent =
 				draggedIds.length > 1 ? `${draggedIds.length} Caps` : cap.name;
 			dragPreview.className =
-				"px-2 py-1.5 text-sm font-medium rounded-lg shadow-md text-gray-1 bg-gray-12";
+				"px-2 py-1.5 text-ui font-medium rounded-lg shadow-app-md text-gray-1 bg-gray-12";
 			dragPreview.style.position = "absolute";
 			dragPreview.style.top = "-9999px";
 			dragPreview.style.left = "-9999px";
@@ -360,14 +389,9 @@ export const CapCard = ({
 		if (downloadMutation.isPending) return;
 
 		toast.promise(downloadMutation.mutateAsync().then(rejectOnFailure), {
-			loading: "Preparing download...",
-			success: "Download started successfully",
-			error: (error) => {
-				if (error instanceof Error) {
-					return error.message;
-				}
-				return "Failed to download video - please try again.";
-			},
+			loading: "Preparing download",
+			success: "Download started",
+			error: "Couldn't start the download. Try again.",
 		});
 	};
 
@@ -399,6 +423,270 @@ export const CapCard = ({
 		}
 		router.push(`/s/${cap.id}/edit`);
 	};
+
+	const menuGroups: { id: string; items: ReactNode[] }[] = [];
+	const addGroup = (
+		id: string,
+		items: (ReactNode | false | null | undefined)[],
+	) => {
+		const present = items.filter(Boolean) as ReactNode[];
+		if (present.length > 0) menuGroups.push({ id, items: present });
+	};
+	const iconClass = "text-fg-3";
+
+	if (isOwner && onArchiveToggle && isArchived) {
+		addGroup("unarchive", [
+			<DropdownMenuItem
+				key="unarchive"
+				onClick={(e) => {
+					e.stopPropagation();
+					onArchiveToggle();
+				}}
+			>
+				<Icon icon={ArchiveRestore} size={14} className={iconClass} />
+				Unarchive
+			</DropdownMenuItem>,
+		]);
+	}
+	addGroup("select", [
+		!sharedCapCard && onSelectToggle && (
+			<DropdownMenuItem
+				key="select"
+				onClick={(e) => {
+					e.stopPropagation();
+					onSelectToggle();
+				}}
+			>
+				<Icon icon={SquareCheck} size={14} className={iconClass} />
+				Select
+			</DropdownMenuItem>
+		),
+	]);
+	addGroup("share", [
+		<DropdownMenuItem
+			key="copy-link"
+			onClick={(e) => {
+				e.stopPropagation();
+				copyLinkHandler();
+			}}
+		>
+			<Icon icon={LinkIcon} size={14} className={iconClass} />
+			Copy link
+		</DropdownMenuItem>,
+		<DropdownMenuItem
+			key="download"
+			onClick={(e) => {
+				e.stopPropagation();
+				handleDownload();
+			}}
+		>
+			<Icon icon={Download} size={14} className={iconClass} />
+			Download
+		</DropdownMenuItem>,
+		isOwner && (
+			<DropdownMenuItem
+				key="duplicate"
+				onClick={() => {
+					toast.promise(duplicateMutation.mutateAsync().then(rejectOnFailure), {
+						loading: "Duplicating",
+						success: "Duplicated",
+						error: "Couldn't duplicate. Try again.",
+					});
+				}}
+				disabled={duplicateMutation.isPending || cap.hasActiveUpload}
+			>
+				<Icon icon={Copy} size={14} className={iconClass} />
+				Duplicate
+			</DropdownMenuItem>
+		),
+	]);
+	if (isOwner) {
+		addGroup("edit", [
+			canEditVideo && (
+				<DropdownMenuItem
+					key="edit"
+					onClick={(e) => {
+						e.stopPropagation();
+						handleEditVideo();
+					}}
+				>
+					<Icon icon={Scissors} size={14} className={iconClass} />
+					Edit video
+				</DropdownMenuItem>
+			),
+			cap.isScreenshot !== true && (
+				<DropdownMenuItem
+					key="thumbnail"
+					onClick={(e) => {
+						e.stopPropagation();
+						setThumbnailDialogMounted(true);
+						setIsThumbnailDialogOpen(true);
+					}}
+				>
+					<Icon icon={ImageIcon} size={14} className={iconClass} />
+					Thumbnail
+				</DropdownMenuItem>
+			),
+			<DropdownMenuItem
+				key="settings"
+				onClick={(e) => {
+					e.stopPropagation();
+					setIsSettingsDialogOpen(true);
+				}}
+			>
+				<Icon icon={Settings} size={14} className={iconClass} />
+				Settings
+			</DropdownMenuItem>,
+			<DropdownMenuItem
+				key="password"
+				onClick={() => {
+					if (!user.isPro) setUpgradeModalOpen(true);
+					else setIsPasswordDialogOpen(true);
+				}}
+			>
+				<Icon
+					icon={effectivePasswordProtected ? Lock : LockOpen}
+					size={14}
+					className={iconClass}
+				/>
+				{passwordProtected ? "Edit password" : "Add password"}
+			</DropdownMenuItem>,
+			<DropdownMenuItem
+				key="analytics"
+				onClick={(e) => {
+					e.stopPropagation();
+					router.push(capAnalyticsHref(cap.id));
+				}}
+			>
+				<Icon icon={ChartColumn} size={14} className={iconClass} />
+				View analytics
+			</DropdownMenuItem>,
+		]);
+	}
+	addGroup("organise", [
+		moveEnabled && (
+			<DropdownMenuItem
+				key="move"
+				onClick={(event) => {
+					event.stopPropagation();
+					setIsMoveDialogOpen(true);
+				}}
+			>
+				<Icon icon={FolderInput} size={14} className={iconClass} />
+				Move
+			</DropdownMenuItem>
+		),
+		reorder?.onMoveToStart && (
+			<DropdownMenuItem
+				key="move-start"
+				onClick={(event) => {
+					event.stopPropagation();
+					reorder.onMoveToStart?.();
+				}}
+			>
+				<Icon icon={ChevronFirst} size={14} className={iconClass} />
+				Move to start
+			</DropdownMenuItem>
+		),
+		reorder?.onMoveEarlier && (
+			<DropdownMenuItem
+				key="move-earlier"
+				onClick={(event) => {
+					event.stopPropagation();
+					reorder.onMoveEarlier?.();
+				}}
+			>
+				<Icon icon={ArrowLeft} size={14} className={iconClass} />
+				Move earlier
+				<DropdownMenuShortcut>{altKeyLabel()}←</DropdownMenuShortcut>
+			</DropdownMenuItem>
+		),
+		reorder?.onMoveLater && (
+			<DropdownMenuItem
+				key="move-later"
+				onClick={(event) => {
+					event.stopPropagation();
+					reorder.onMoveLater?.();
+				}}
+			>
+				<Icon icon={ArrowRight} size={14} className={iconClass} />
+				Move later
+				<DropdownMenuShortcut>{altKeyLabel()}→</DropdownMenuShortcut>
+			</DropdownMenuItem>
+		),
+		isOwner && onArchiveToggle && !isArchived && (
+			<DropdownMenuItem
+				key="archive"
+				onClick={(e) => {
+					e.stopPropagation();
+					onArchiveToggle();
+				}}
+			>
+				<Icon icon={Archive} size={14} className={iconClass} />
+				Archive
+			</DropdownMenuItem>
+		),
+	]);
+	addGroup("delete", [
+		isOwner && onDelete && (
+			<DropdownMenuItem
+				key="delete"
+				variant="danger"
+				onClick={(e) => {
+					e.stopPropagation();
+					setConfirmOpen(true);
+				}}
+			>
+				<Icon icon={Trash2} size={14} />
+				Delete
+			</DropdownMenuItem>
+		),
+	]);
+
+	const progressLabel =
+		hasVisibleUploadProgress && !uploadFailed
+			? `${getProgressStatusText(
+					uploadProgress.status === "processing"
+						? "processing"
+						: uploadProgress.status === "generating_thumbnail"
+							? "generating_thumbnail"
+							: "uploading",
+				)}${
+					uploadProgress.status === "uploading" && uploadProgress.progress > 0
+						? ` ${Math.round(uploadProgress.progress)}%`
+						: ""
+				}`
+			: null;
+	const failureLabel = uploadFailed
+		? uploadProgress.status === "error"
+			? "Processing failed"
+			: "Upload failed"
+		: null;
+	const failureDetail =
+		failureMessage && failureMessage !== "Processing failed."
+			? failureMessage
+			: null;
+	const linkDescription = [
+		failureLabel,
+		failureDetail,
+		progressLabel,
+		!hasVisibleUploadProgress &&
+			(cap.isScreenshot === true
+				? "Screenshot"
+				: cap.duration
+					? formatDuration(cap.duration)
+					: null),
+		effectivePasswordProtected && "Password protected",
+	]
+		.filter(Boolean)
+		.join(", ");
+	const failureAction = !uploadFailed
+		? null
+		: canRetry
+			? "retry"
+			: uploadProgress.status === "failed" && isOwner && onDelete
+				? "delete"
+				: null;
 
 	return (
 		<>
@@ -447,18 +735,33 @@ export const CapCard = ({
 					}}
 				/>
 			)}
+			{thumbnailDialogMounted && (
+				<CustomThumbnailDialog
+					open={isThumbnailDialogOpen}
+					onOpenChange={setIsThumbnailDialogOpen}
+					videoId={cap.id}
+					hasCustomThumbnail={customThumbnail !== null}
+					canPickFrame={
+						!cap.hasActiveUpload &&
+						(cap.source?.type === "desktopMP4" || cap.source?.type === "webMP4")
+					}
+					initialFrameTime={customThumbnail?.time ?? null}
+				/>
+			)}
+			<DeleteCapsDialog
+				open={confirmOpen}
+				count={1}
+				loading={deleteMutation.isPending}
+				onConfirm={() => deleteMutation.mutate()}
+				onCancel={() => setConfirmOpen(false)}
+			/>
 			<fieldset
 				aria-label={cap.name}
 				draggable={dragEnabled}
 				onDragStart={handleDragStart}
 				onDragEnd={handleDragEnd}
 				className={clsx(
-					"flex relative overflow-hidden flex-col w-full h-full rounded-xl cursor-default bg-gray-1 border border-gray-3 group z-10 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-[border-color,box-shadow] duration-200",
-					isSelected
-						? "!border-blue-9 ring-1 ring-blue-9"
-						: anyCapSelected
-							? "hover:border-blue-9"
-							: "hover:border-gray-5 hover:shadow-[0_6px_20px_-8px_rgba(0,0,0,0.12)]",
+					"flex relative flex-col w-full h-full min-w-0 rounded-xl cursor-default group z-10",
 					isDragging && "opacity-50",
 					dragEnabled && "cursor-grab active:cursor-grabbing",
 				)}
@@ -475,433 +778,130 @@ export const CapCard = ({
 
 				<div
 					className={clsx(
-						"flex absolute duration-200",
-						anyCapSelected
-							? "opacity-0"
-							: isDropdownOpen
-								? "opacity-100"
-								: "opacity-0 group-hover:opacity-100",
-						"top-2.5 right-2.5 flex-row gap-1.5 z-[51]",
+						"overflow-hidden relative w-full rounded-xl aspect-video bg-app-sunken transition-[box-shadow] duration-200 ease-app",
+						"has-[>a:focus-visible]:ring-2 has-[>a:focus-visible]:ring-app-accent has-[>a:focus-visible]:ring-offset-2 has-[>a:focus-visible]:ring-offset-app-surface",
+						isSelected
+							? "ring-2 ring-app-accent ring-offset-2 ring-offset-app-surface"
+							: anyCapSelected
+								? "ring-1 ring-app-line group-hover:ring-2 group-hover:ring-blue-8"
+								: "ring-1 ring-app-line group-hover:shadow-app-md",
 					)}
 				>
-					<CapCardButton
-						tooltipContent="Copy link"
-						onClick={(e) => {
-							e.stopPropagation();
-							copyLinkHandler();
-						}}
-						className="delay-0"
-						icon={
-							!copyPressed ? (
-								<FontAwesomeIcon
-									className="text-gray-12 size-4"
-									icon={faLink}
-								/>
-							) : (
-								<svg
-									xmlns="http://www.w3.org/2000/svg"
-									width="24"
-									height="24"
-									viewBox="0 0 24 24"
-									fill="none"
-									stroke="currentColor"
-									strokeWidth="2"
-									strokeLinecap="round"
-									strokeLinejoin="round"
-									aria-hidden="true"
-									className="text-gray-12 size-5 svgpathanimation"
-								>
-									<path d="M20 6 9 17l-5-5" />
-								</svg>
-							)
-						}
-					/>
-					{isOwner && (
-						<CapCardButton
-							tooltipContent="Share"
-							onClick={(e) => {
-								e.stopPropagation();
-								setIsSharingDialogOpen(true);
-							}}
-							className="delay-0"
-							icon={<FontAwesomeIcon icon={faShare} />}
-						/>
-					)}
-
-					<DropdownMenu modal={false} onOpenChange={setIsDropdownOpen}>
-						<DropdownMenuTrigger asChild suppressHydrationWarning>
-							<div>
-								<CapCardButton
-									tooltipContent="More options"
-									className="delay-75"
-									icon={<FontAwesomeIcon icon={faEllipsis} />}
-								/>
-							</div>
-						</DropdownMenuTrigger>
-						<DropdownMenuContent
-							align="end"
-							sideOffset={5}
-							suppressHydrationWarning
-						>
-							{isOwner && (
-								<>
-									<DropdownMenuItem
-										onClick={(e) => {
-											e.stopPropagation();
-											setIsSettingsDialogOpen(true);
-										}}
-										className="flex gap-2 items-center rounded-lg"
-									>
-										<FontAwesomeIcon className="size-3" icon={faGear} />
-										<p className="text-sm text-gray-12">Settings</p>
-									</DropdownMenuItem>
-									<DropdownMenuItem
-										onClick={(e) => {
-											e.stopPropagation();
-											router.push(capAnalyticsHref(cap.id));
-										}}
-										className="flex gap-2 items-center rounded-lg"
-									>
-										<FontAwesomeIcon className="size-3" icon={faChartSimple} />
-										<p className="text-sm text-gray-12">View analytics</p>
-									</DropdownMenuItem>
-								</>
-							)}
-							<DropdownMenuItem
-								onClick={(e) => {
-									e.stopPropagation();
-									handleDownload();
-								}}
-								className="flex gap-2 items-center rounded-lg"
-							>
-								<FontAwesomeIcon icon={faDownload} />
-								<p className="text-sm text-gray-12">Download</p>
-							</DropdownMenuItem>
-							<DropdownMenuItem
-								onClick={(e) => {
-									e.stopPropagation();
-									copyLinkHandler();
-								}}
-								className="flex gap-2 items-center rounded-lg"
-							>
-								<FontAwesomeIcon className="size-3" icon={faLink} />
-								<p className="text-sm text-gray-12">Copy link</p>
-							</DropdownMenuItem>
-							{moveEnabled && (
-								<DropdownMenuItem
-									onClick={(event) => {
-										event.stopPropagation();
-										setIsMoveDialogOpen(true);
-									}}
-									className="flex gap-2 items-center rounded-lg"
-								>
-									<FolderInput className="size-3" />
-									<p className="text-sm text-gray-12">Move</p>
-								</DropdownMenuItem>
-							)}
-							{reorder?.onMoveToStart && (
-								<DropdownMenuItem
-									onClick={(event) => {
-										event.stopPropagation();
-										reorder.onMoveToStart?.();
-									}}
-									className="flex gap-2 items-center rounded-lg"
-								>
-									<FontAwesomeIcon className="size-3" icon={faBackwardStep} />
-									<p className="text-sm text-gray-12">Move to start</p>
-								</DropdownMenuItem>
-							)}
-							{reorder?.onMoveEarlier && (
-								<DropdownMenuItem
-									onClick={(event) => {
-										event.stopPropagation();
-										reorder.onMoveEarlier?.();
-									}}
-									className="flex gap-2 items-center rounded-lg"
-								>
-									<FontAwesomeIcon className="size-3" icon={faArrowLeft} />
-									<p className="flex-1 text-sm text-gray-12">Move earlier</p>
-									<kbd className="font-sans text-xs text-gray-9">
-										{altKeyLabel()}←
-									</kbd>
-								</DropdownMenuItem>
-							)}
-							{reorder?.onMoveLater && (
-								<DropdownMenuItem
-									onClick={(event) => {
-										event.stopPropagation();
-										reorder.onMoveLater?.();
-									}}
-									className="flex gap-2 items-center rounded-lg"
-								>
-									<FontAwesomeIcon className="size-3" icon={faArrowRight} />
-									<p className="flex-1 text-sm text-gray-12">Move later</p>
-									<kbd className="font-sans text-xs text-gray-9">
-										{altKeyLabel()}→
-									</kbd>
-								</DropdownMenuItem>
-							)}
-							{isOwner && (
-								<>
-									<DropdownMenuItem
-										onClick={() => {
-											toast.promise(
-												duplicateMutation.mutateAsync().then(rejectOnFailure),
-												{
-													loading: "Duplicating cap...",
-													success: "Cap duplicated successfully",
-													error: "Failed to duplicate cap",
-												},
-											);
-										}}
-										disabled={
-											duplicateMutation.isPending || cap.hasActiveUpload
-										}
-										className="flex gap-2 items-center rounded-lg"
-									>
-										<FontAwesomeIcon className="size-3" icon={faCopy} />
-										<p className="text-sm text-gray-12">Duplicate</p>
-									</DropdownMenuItem>
-									{canEditVideo && (
-										<DropdownMenuItem
-											onClick={(e) => {
-												e.stopPropagation();
-												handleEditVideo();
-											}}
-											className="flex gap-2 items-center rounded-lg"
-										>
-											<FontAwesomeIcon className="size-3" icon={faScissors} />
-											<p className="text-sm text-gray-12">Edit video</p>
-										</DropdownMenuItem>
-									)}
-									{cap.isScreenshot !== true && (
-										<DropdownMenuItem
-											onClick={(e) => {
-												e.stopPropagation();
-												setThumbnailDialogMounted(true);
-												setIsThumbnailDialogOpen(true);
-											}}
-											className="flex gap-2 items-center rounded-lg"
-										>
-											<FontAwesomeIcon className="size-3" icon={faImage} />
-											<p className="text-sm text-gray-12">Thumbnail</p>
-										</DropdownMenuItem>
-									)}
-									<DropdownMenuItem
-										onClick={() => {
-											if (!user.isPro) setUpgradeModalOpen(true);
-											else setIsPasswordDialogOpen(true);
-										}}
-										className="flex gap-2 items-center rounded-lg"
-									>
-										<FontAwesomeIcon
-											className="size-3"
-											icon={effectivePasswordProtected ? faLock : faUnlock}
-										/>
-										<p className="text-sm text-gray-12">
-											{passwordProtected ? "Edit password" : "Add password"}
-										</p>
-									</DropdownMenuItem>
-									{onArchiveToggle && (
-										<DropdownMenuItem
-											onClick={(e) => {
-												e.stopPropagation();
-												onArchiveToggle();
-											}}
-											className="flex gap-2 items-center rounded-lg"
-										>
-											<FontAwesomeIcon
-												className="size-3"
-												icon={isArchived ? faBoxOpen : faBoxArchive}
-											/>
-											<p className="text-sm text-gray-12">
-												{isArchived ? "Unarchive" : "Archive"}
-											</p>
-										</DropdownMenuItem>
-									)}
-									{onDelete && (
-										<DropdownMenuItem
-											onClick={(e) => {
-												e.stopPropagation();
-												setConfirmOpen(true);
-											}}
-											className="flex gap-2 items-center rounded-lg"
-										>
-											<FontAwesomeIcon className="size-3" icon={faTrash} />
-											<p className="text-sm text-gray-12">Delete Cap</p>
-										</DropdownMenuItem>
-									)}
-								</>
-							)}
-						</DropdownMenuContent>
-					</DropdownMenu>
-
-					{thumbnailDialogMounted && (
-						<CustomThumbnailDialog
-							open={isThumbnailDialogOpen}
-							onOpenChange={setIsThumbnailDialogOpen}
-							videoId={cap.id}
-							hasCustomThumbnail={customThumbnail !== null}
-							canPickFrame={
-								!cap.hasActiveUpload &&
-								(cap.source?.type === "desktopMP4" ||
-									cap.source?.type === "webMP4")
-							}
-							initialFrameTime={customThumbnail?.time ?? null}
-						/>
-					)}
-					<ConfirmationDialog
-						open={confirmOpen}
-						icon={<FontAwesomeIcon icon={faVideo} />}
-						title="Delete Cap"
-						description={`Are you sure you want to delete the cap "${cap.name}"? This action cannot be undone.`}
-						confirmLabel={deleteMutation.isPending ? "Deleting..." : "Delete"}
-						cancelLabel="Cancel"
-						loading={deleteMutation.isPending}
-						onConfirm={() => deleteMutation.mutate()}
-						onCancel={() => setConfirmOpen(false)}
-					/>
-				</div>
-
-				{!sharedCapCard && onSelectToggle && (
-					<button
-						type="button"
-						aria-pressed={isSelected}
-						aria-label={`Select ${cap.name}`}
-						title="Shift-click to select a range"
-						className={clsx(
-							"absolute top-2.5 left-2.5 z-[49] duration-200 rounded-md focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9",
-							isSelected || anyCapSelected || isDropdownOpen
-								? "opacity-100"
-								: "group-hover:opacity-100 opacity-0",
-						)}
-						onClick={(e) => {
-							e.stopPropagation();
-							handleSelectClick(e);
-						}}
-					>
-						<div
-							className={clsx(
-								"flex justify-center items-center w-[22px] h-[22px] rounded-md border shadow-sm transition-[background-color,border-color,transform] duration-150 cursor-pointer active:scale-90",
-								isSelected
-									? "bg-blue-9 border-blue-9"
-									: "border-gray-5 bg-gray-1 hover:border-gray-7",
-							)}
-						>
-							<FontAwesomeIcon
-								icon={faCheck}
-								className={clsx(
-									"text-white size-3 transition-[opacity,transform] duration-150 ease-out",
-									isSelected ? "opacity-100 scale-100" : "opacity-0 scale-50",
-								)}
-							/>
-						</div>
-					</button>
-				)}
-
-				<div className="overflow-hidden relative w-full aspect-video">
 					<Link
+						aria-label={cap.name}
+						aria-describedby={linkDescription ? linkDescriptionId : undefined}
 						className={clsx(
-							"relative block w-full h-full",
-							// "block group",
+							"relative block w-full h-full outline-none",
 							anyCapSelected && "cursor-pointer pointer-events-none",
 						)}
 						onClick={(e) => {
 							if (isDeleting) e.preventDefault();
 						}}
 						href={href ?? `/s/${cap.id}`}
+						prefetch={false}
+						onPointerEnter={() => router.prefetch(href ?? `/s/${cap.id}`)}
+						onFocus={() => router.prefetch(href ?? `/s/${cap.id}`)}
 					>
+						{linkDescription && (
+							<span id={linkDescriptionId} className="sr-only">
+								{linkDescription}
+							</span>
+						)}
 						{hasVisibleUploadProgress && (
 							<>
-								<div className="absolute inset-0 z-20 transition-all duration-300 bg-black/60" />
-								<div className="flex absolute bottom-3 left-3 gap-2 items-center z-30">
-									{uploadProgress.status === "failed" ||
-									uploadProgress.status === "error" ? (
-										<span className="text-sm font-semibold text-red-400">
-											{uploadProgress.status === "error"
-												? "Processing failed"
-												: "Upload failed"}
+								<div className="absolute inset-0 z-20 transition-colors duration-300 bg-black/60" />
+								{uploadFailed ? (
+									<div
+										aria-hidden
+										className={clsx(
+											"flex absolute inset-x-3 z-30 flex-col gap-0.5 min-w-0",
+											failureAction ? "bottom-[52px]" : "bottom-3",
+										)}
+									>
+										<span className="font-medium text-white text-ui">
+											{failureLabel}
 										</span>
-									) : (
-										<>
-											<span className="text-sm font-semibold text-white">
-												{getProgressStatusText(
-													uploadProgress.status === "processing"
-														? "processing"
-														: uploadProgress.status === "generating_thumbnail"
-															? "generating_thumbnail"
-															: "uploading",
-												)}
-												{uploadProgress.status === "uploading" &&
-													uploadProgress.progress > 0 &&
-													` ${Math.round(uploadProgress.progress)}%`}
+										{failureDetail && (
+											<span className="text-caption text-white/70 line-clamp-2">
+												{failureDetail}
 											</span>
-											{(uploadProgress.status === "processing" ||
-												uploadProgress.status === "generating_thumbnail") &&
-											uploadProgress.progress === 0 ? (
-												<svg
-													className="w-4 h-4 animate-spin"
-													viewBox="0 0 20 20"
-													aria-hidden="true"
-												>
-													<circle
-														cx="10"
-														cy="10"
-														r="8"
-														stroke="currentColor"
-														strokeWidth="3"
-														fill="none"
-														className="text-white/30"
-													/>
-													<circle
-														cx="10"
-														cy="10"
-														r="8"
-														stroke="currentColor"
-														strokeWidth="3"
-														fill="none"
-														strokeLinecap="round"
-														className="text-white"
-														strokeDasharray="12.5 37.5"
-													/>
-												</svg>
-											) : (
-												<svg
-													className="w-4 h-4 transform -rotate-90"
-													viewBox="0 0 20 20"
-													aria-hidden="true"
-												>
-													<circle
-														cx="10"
-														cy="10"
-														r="8"
-														stroke="currentColor"
-														strokeWidth="3"
-														fill="none"
-														className="text-white/30"
-													/>
-													<circle
-														cx="10"
-														cy="10"
-														r="8"
-														stroke="currentColor"
-														strokeWidth="3"
-														fill="none"
-														strokeLinecap="round"
-														className="text-white transition-all duration-200 ease-out"
-														style={{
-															strokeDasharray: `${circumference} ${circumference}`,
-															strokeDashoffset: `${calculateStrokeDashoffset(
-																uploadProgress.progress,
-																circumference,
-															)}`,
-														}}
-													/>
-												</svg>
-											)}
-										</>
-									)}
-								</div>
+										)}
+									</div>
+								) : (
+									<div
+										aria-hidden
+										className="flex absolute bottom-3 left-3 z-30 gap-2 items-center"
+									>
+										<span className="font-medium text-white text-ui tabular-nums">
+											{progressLabel}
+										</span>
+										{(uploadProgress.status === "processing" ||
+											uploadProgress.status === "generating_thumbnail") &&
+										uploadProgress.progress === 0 ? (
+											<svg
+												className="w-4 h-4 animate-spin motion-reduce:animate-none"
+												viewBox="0 0 20 20"
+												aria-hidden="true"
+											>
+												<circle
+													cx="10"
+													cy="10"
+													r="8"
+													stroke="currentColor"
+													strokeWidth="3"
+													fill="none"
+													className="text-white/30"
+												/>
+												<circle
+													cx="10"
+													cy="10"
+													r="8"
+													stroke="currentColor"
+													strokeWidth="3"
+													fill="none"
+													strokeLinecap="round"
+													className="text-white"
+													strokeDasharray="12.5 37.5"
+												/>
+											</svg>
+										) : (
+											<svg
+												className="w-4 h-4 transform -rotate-90"
+												viewBox="0 0 20 20"
+												aria-hidden="true"
+											>
+												<circle
+													cx="10"
+													cy="10"
+													r="8"
+													stroke="currentColor"
+													strokeWidth="3"
+													fill="none"
+													className="text-white/30"
+												/>
+												<circle
+													cx="10"
+													cy="10"
+													r="8"
+													stroke="currentColor"
+													strokeWidth="3"
+													fill="none"
+													strokeLinecap="round"
+													className="text-white transition-all duration-200 ease-out motion-reduce:transition-none"
+													style={{
+														strokeDasharray: `${circumference} ${circumference}`,
+														strokeDashoffset: `${calculateStrokeDashoffset(
+															"progress" in uploadProgress
+																? uploadProgress.progress
+																: 0,
+															circumference,
+														)}`,
+													}}
+												/>
+											</svg>
+										)}
+									</div>
+								)}
 							</>
 						)}
 
@@ -913,40 +913,46 @@ export const CapCard = ({
 							}
 							imageClass={clsx(
 								anyCapSelected && !isSelected && "opacity-60",
-								"transition-[opacity,transform] duration-300 ease-out group-hover:scale-[1.015]",
+								"transition-[opacity,transform] duration-300 ease-out group-hover:scale-[1.015] motion-reduce:transition-none motion-reduce:group-hover:scale-100",
 							)}
 							containerClass="absolute inset-0"
 							videoId={cap.id}
-							alt={`${cap.name} Thumbnail`}
+							alt=""
 							imageStatus={imageStatus}
 							setImageStatus={setImageStatus}
 							showPreview={cap.isScreenshot !== true}
-							hasActiveUpload={
-								uploadProgress !== null &&
-								uploadProgress.status !== "fetching" &&
-								uploadProgress.status !== "failed" &&
-								uploadProgress.status !== "error"
+							isScreenshot={cap.isScreenshot === true}
+							hasActiveUpload={hasVisibleUploadProgress && !uploadFailed}
+							showUploadSpinner={false}
+							uploadProgress={
+								uploadProgress?.status === "uploading"
+									? uploadProgress.progress
+									: undefined
 							}
 						/>
 						<div
 							aria-hidden
 							className={clsx(
 								"absolute inset-x-0 top-0 z-[11] h-16 bg-gradient-to-b to-transparent transition-opacity duration-200 pointer-events-none from-black/30",
-								isDropdownOpen && !anyCapSelected ? "opacity-100" : "opacity-0",
-								!anyCapSelected && "group-hover:opacity-100",
+								anyCapSelected
+									? "opacity-0"
+									: isDropdownOpen
+										? "opacity-100"
+										: "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100",
 							)}
 						/>
 						{cap.isScreenshot === true && !hasVisibleUploadProgress && (
 							<span
+								aria-hidden
 								title="Screenshot"
-								className="absolute bottom-3 left-3 z-30 flex size-6 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur-sm"
+								className="flex absolute bottom-3 left-3 z-30 justify-center items-center text-white rounded-full backdrop-blur-sm size-6 bg-black/60"
 							>
-								<FontAwesomeIcon icon={faImage} className="size-3" />
-								<span className="sr-only">Screenshot</span>
+								<Icon icon={ImageIcon} size={14} />
 							</span>
 						)}
 						{effectivePasswordProtected && (
 							<div
+								aria-hidden
 								className="flex absolute right-2.5 bottom-2.5 z-10 justify-center items-center text-white rounded-full backdrop-blur-sm size-6 bg-black/60"
 								title={
 									cap.hasInheritedPassword
@@ -954,14 +960,149 @@ export const CapCard = ({
 										: "Password protected"
 								}
 							>
-								<FontAwesomeIcon icon={faLock} className="size-3" />
+								<Icon icon={Lock} size={14} />
 							</div>
 						)}
 					</Link>
+					{failureAction && (
+						<div
+							className={clsx(
+								"flex absolute bottom-3 left-3 z-30",
+								anyCapSelected && "invisible",
+							)}
+						>
+							{failureAction === "retry" ? (
+								<AppButton
+									asChild
+									size="md"
+									variant="secondary"
+									className="[@media(pointer:coarse)]:h-10"
+								>
+									<Link href={`/s/${cap.id}`} prefetch={false}>
+										Retry
+									</Link>
+								</AppButton>
+							) : (
+								<AppButton
+									size="md"
+									variant="secondary"
+									className="[@media(pointer:coarse)]:h-10"
+									onClick={(e) => {
+										e.stopPropagation();
+										setConfirmOpen(true);
+									}}
+								>
+									Delete
+								</AppButton>
+							)}
+						</div>
+					)}
 				</div>
+
+				{!sharedCapCard && onSelectToggle && (
+					<button
+						type="button"
+						aria-pressed={isSelected}
+						aria-label={`Select ${cap.name}`}
+						data-cap-select={cap.id}
+						title="Shift-click to select a range"
+						className={clsx(
+							"group/select flex absolute top-[5px] left-[5px] z-[49] justify-center items-center rounded-lg transition-opacity duration-150 size-8 focus-visible:outline-none [&:focus-visible>span]:outline [&:focus-visible>span]:outline-2 [&:focus-visible>span]:outline-offset-2 [&:focus-visible>span]:outline-app-accent [@media(pointer:coarse)]:size-10 [@media(pointer:coarse)]:top-px [@media(pointer:coarse)]:left-px",
+							isSelected || anyCapSelected || isDropdownOpen
+								? "opacity-100"
+								: "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:pointer-events-none",
+						)}
+						onClick={(e) => {
+							e.stopPropagation();
+							handleSelectClick(e);
+						}}
+					>
+						<span
+							className={clsx(
+								"flex justify-center items-center rounded-md border transition-[background-color,border-color] duration-150 size-[22px]",
+								isSelected
+									? "bg-app-accent-fill border-app-accent-fill"
+									: "backdrop-blur-sm bg-black/30 border-white/70 group-hover/select:border-white",
+							)}
+						>
+							<Icon
+								icon={Check}
+								size={14}
+								className={clsx(
+									"text-white transition-opacity duration-150",
+									isSelected ? "opacity-100" : "opacity-0",
+								)}
+							/>
+						</span>
+					</button>
+				)}
+
+				<div
+					inert={anyCapSelected || undefined}
+					className={clsx(
+						"flex absolute top-2.5 right-2.5 z-[51] flex-row gap-1.5 transition-[opacity,visibility] duration-150 ease-out motion-reduce:transition-none",
+						anyCapSelected
+							? "invisible opacity-0 pointer-events-none"
+							: isDropdownOpen
+								? "opacity-100"
+								: "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100",
+					)}
+				>
+					<button
+						type="button"
+						onClick={(e) => {
+							e.stopPropagation();
+							copyLinkHandler();
+						}}
+						className="hit inline-flex gap-1.5 justify-center items-center px-2.5 h-8 font-medium rounded-lg transition-shadow duration-150 min-w-[96px] text-ui bg-app-raised text-fg-1 shadow-app-sm hover:shadow-app-md focus-ring [@media(hover:none)]:hidden"
+					>
+						{copyPressed ? (
+							<Icon icon={Check} size={14} className="text-green-11" />
+						) : (
+							<Icon icon={LinkIcon} size={14} className="text-fg-3" />
+						)}
+						{copyPressed ? "Copied" : "Copy link"}
+					</button>
+					{isOwner && (
+						<CapCardButton
+							tooltipContent="Share"
+							onClick={(e) => {
+								e.stopPropagation();
+								setIsSharingDialogOpen(true);
+							}}
+							className="hit [@media(hover:none)]:hidden"
+							icon={<Icon icon={Share} size={16} />}
+						/>
+					)}
+
+					<DropdownMenu modal={false} onOpenChange={setIsDropdownOpen}>
+						<DropdownMenuTrigger asChild suppressHydrationWarning>
+							<CapCardButton
+								tooltipContent="More options"
+								className="hit"
+								icon={<Icon icon={Ellipsis} size={16} />}
+							/>
+						</DropdownMenuTrigger>
+						<DropdownMenuContent
+							align="end"
+							sideOffset={5}
+							collisionPadding={{ top: 72, bottom: 88, left: 16, right: 16 }}
+							className="min-w-48 max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto custom-scroll"
+							suppressHydrationWarning
+						>
+							{menuGroups.map((group, index) => (
+								<Fragment key={group.id}>
+									{index > 0 && <DropdownMenuSeparator />}
+									{group.items}
+								</Fragment>
+							))}
+						</DropdownMenuContent>
+					</DropdownMenu>
+				</div>
+
 				<div
 					className={clsx(
-						"flex flex-col flex-grow gap-3 px-3.5 pt-3 pb-3.5 w-full",
+						"flex flex-col flex-grow gap-2 px-0.5 pt-3 pb-1 w-full",
 						!sharedCapCard ? "cursor-pointer" : "cursor-default",
 					)}
 				>
@@ -969,18 +1110,23 @@ export const CapCard = ({
 						cap={cap}
 						userId={userId}
 						sharedCapCard={sharedCapCard}
-						hideSharedStatus={hideSharedStatus}
+						hideSharedStatus={hideSharedStatus || uploadFailed}
 						isOwner={isOwner}
 						setIsSharingDialogOpen={setIsSharingDialogOpen}
+						archivedAt={isArchived ? (cap.archivedAt ?? null) : undefined}
+						metaEnd={
+							uploadFailed ? undefined : (
+								<CapCardAnalytics
+									capId={cap.id}
+									displayCount={analytics}
+									isLoadingAnalytics={isLoadingAnalytics}
+									totalComments={cap.totalComments}
+									totalReactions={cap.totalReactions}
+								/>
+							)
+						}
 					/>
 					{children}
-					<CapCardAnalytics
-						capId={cap.id}
-						displayCount={analytics}
-						isLoadingAnalytics={isLoadingAnalytics}
-						totalComments={cap.totalComments}
-						totalReactions={cap.totalReactions}
-					/>
 				</div>
 			</fieldset>
 		</>

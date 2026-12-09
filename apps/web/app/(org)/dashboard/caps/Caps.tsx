@@ -4,15 +4,16 @@ import type { videos as videosSchema } from "@cap/database/schema";
 import type { VideoMetadata } from "@cap/database/types";
 import type { SpaceRuleSource, ViewerSettingKey } from "@cap/web-backend";
 import type { ImageUpload, Video } from "@cap/web-domain";
-import { faBoxArchive } from "@fortawesome/free-solid-svg-icons/faBoxArchive";
 import clsx from "clsx";
 import { Effect, Exit } from "effect";
 import { AnimatePresence } from "framer-motion";
+import { Archive, FolderPlus } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import {
 	type SeededThumbnails,
 	SeededThumbnailsProvider,
@@ -21,6 +22,7 @@ import { DEFAULT_DASHBOARD_PAGE_SIZE } from "@/lib/dashboard-page-size";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import { parsePageParam } from "@/lib/page-param";
 import { useVideosAnalyticsQuery } from "@/lib/Queries/Analytics";
+import { DeleteCapsDialog } from "../_components/DeleteCapsDialog";
 import {
 	ArchiveDoodle,
 	libraryDoodleHost,
@@ -43,7 +45,6 @@ import { DragHint } from "./components/DragHint";
 import { EmptyCapState } from "./components/EmptyCapState";
 import type { FolderDataType } from "./components/Folder";
 import { FoldersSection } from "./components/FoldersSection";
-import { QuickActions } from "./components/QuickActions";
 import { useArchiveCaps, useLeavingCaps } from "./components/useArchiveCaps";
 import { useCapSelection } from "./components/useCapSelection";
 import { useCapsMoved } from "./components/useCapsMoved";
@@ -85,6 +86,8 @@ export type VideoData = {
 	archivedAt?: Date | null;
 }[];
 
+const capCount = (n: number) => `${n} Cap${n === 1 ? "" : "s"}`;
+
 export const Caps = ({
 	data,
 	count,
@@ -95,6 +98,7 @@ export const Caps = ({
 	archivedCount = 0,
 	view = "library",
 	teamPath,
+	inbox,
 }: {
 	data: VideoData;
 	count: number;
@@ -105,6 +109,7 @@ export const Caps = ({
 	archivedCount?: number;
 	view?: "library" | "archived";
 	teamPath?: ReactNode;
+	inbox?: ReactNode;
 }) => {
 	const router = useRouter();
 	const params = useSearchParams();
@@ -112,6 +117,7 @@ export const Caps = ({
 	const { user } = useDashboardContext();
 	const isArchivedView = view === "archived";
 	const [openNewFolderDialog, setOpenNewFolderDialog] = useState(false);
+	const [keyDeleteOpen, setKeyDeleteOpen] = useState(false);
 	const totalPages = Math.ceil(count / pageSize);
 	const moveLocation = { type: "personal" } as const;
 
@@ -191,16 +197,12 @@ export const Caps = ({
 				return { success: successCount };
 			} else {
 				return yield* Effect.fail(
-					new Error(
-						`Failed to delete ${errorCount} cap${errorCount === 1 ? "" : "s"}`,
-					),
+					new Error(`Couldn't delete ${capCount(errorCount)}. Try again.`),
 				);
 			}
 		}),
 		onMutate: (ids: Video.VideoId[]) =>
-			toast.loading(
-				`Deleting ${ids.length} cap${ids.length === 1 ? "" : "s"}...`,
-			),
+			toast.loading(`Deleting ${capCount(ids.length)}`),
 		onSuccess: (
 			data: { success: number; error?: number },
 			_ids: Video.VideoId[],
@@ -209,21 +211,12 @@ export const Caps = ({
 			setSelectedCaps([]);
 			router.refresh();
 			if (data.error) {
-				toast.success(
-					`Successfully deleted ${data.success} cap${
-						data.success === 1 ? "" : "s"
-					}, but failed to delete ${data.error} cap${
-						data.error === 1 ? "" : "s"
-					}`,
+				toast.warning(
+					`${data.success} deleted, ${data.error} couldn't be deleted`,
 					{ id: toastId },
 				);
 			} else {
-				toast.success(
-					`Successfully deleted ${data.success} cap${
-						data.success === 1 ? "" : "s"
-					}`,
-					{ id: toastId },
-				);
+				toast.success(`Deleted ${capCount(data.success)}`, { id: toastId });
 			}
 		},
 		onError: (
@@ -234,51 +227,42 @@ export const Caps = ({
 			const message =
 				error instanceof Error
 					? error.message
-					: "An error occurred while deleting caps";
+					: "Couldn't delete these Caps. Try again.";
 			toast.error(message, { id: toastId });
 		},
 	});
 
-	const { mutate: deleteCap, isPending: isDeletingCap } = useEffectMutation({
-		mutationFn: Effect.fn(function* (id: Video.VideoId) {
-			yield* rpc.VideoDelete(id);
-		}),
-		onSuccess: () => {
-			toast.success("Cap deleted successfully");
-			router.refresh();
-		},
-		onError: (_error: unknown) => toast.error("Failed to delete cap"),
-	});
+	const { mutateAsync: deleteCapAsync, isPending: isDeletingCap } =
+		useEffectMutation({
+			mutationFn: Effect.fn(function* (id: Video.VideoId) {
+				yield* rpc.VideoDelete(id);
+			}),
+			onSuccess: () => {
+				toast.success("Cap deleted");
+				router.refresh();
+			},
+			onError: (_error: unknown) => toast.error("Couldn't delete this Cap"),
+		});
 
 	useEffect(() => {
 		const handleKeyDown = (e: KeyboardEvent) => {
+			const isDeleteKey =
+				e.key === "Delete" || (e.key === "Backspace" && e.metaKey);
+			if (!isDeleteKey || selectedCaps.length === 0) return;
+			const active = document.activeElement;
+			// The key only asks: it opens the same confirmation as the bar's
+			// delete button, and never from text fields, dialogs, menus or a held
+			// key.
 			if (
-				(e.key === "Delete" || e.key === "Backspace") &&
-				selectedCaps.length > 0
-			) {
-				const active = document.activeElement;
-				// Deleting is immediate and permanent, so the key only counts on the
-				// page itself: not inside an open dialog (Move, Share), not while a
-				// held key repeats, and not while the previous delete is running.
-				// The shortcut skips the confirmation dialog, so it only acts on
-				// Caps the viewer can see; "Select all" can reach thousands of
-				// Caps across pages, which must go through the confirmed button.
-				const pageIdSet = new Set<string>(pageIds);
-				if (
-					!e.repeat &&
-					!isDeletingCaps &&
-					selectedCaps.every((id) => pageIdSet.has(id)) &&
-					!["INPUT", "TEXTAREA", "SELECT"].includes(active?.tagName || "") &&
-					!(active instanceof HTMLElement && active.isContentEditable) &&
-					!active?.closest('[role="dialog"], [role="alertdialog"]')
-				) {
-					if (e.key === "Backspace") {
-						e.preventDefault();
-					}
-
-					deleteCaps(selectedCaps);
-				}
-			}
+				e.repeat ||
+				isDeletingCaps ||
+				["INPUT", "TEXTAREA", "SELECT"].includes(active?.tagName || "") ||
+				(active instanceof HTMLElement && active.isContentEditable) ||
+				active?.closest('[role="dialog"], [role="alertdialog"], [role="menu"]')
+			)
+				return;
+			e.preventDefault();
+			setKeyDeleteOpen(true);
 		};
 
 		window.addEventListener("keydown", handleKeyDown);
@@ -286,7 +270,7 @@ export const Caps = ({
 		return () => {
 			window.removeEventListener("keydown", handleKeyDown);
 		};
-	}, [selectedCaps, deleteCaps, isDeletingCaps, pageIds]);
+	}, [selectedCaps.length, isDeletingCaps]);
 
 	if (
 		!isArchivedView &&
@@ -294,9 +278,10 @@ export const Caps = ({
 		folders.length === 0 &&
 		shownArchivedCount === 0
 	)
-		return teamPath ? (
+		return teamPath || inbox ? (
 			<div className="flex flex-col w-full h-full">
 				{teamPath}
+				{inbox}
 				<EmptyCapState />
 			</div>
 		) : (
@@ -309,23 +294,36 @@ export const Caps = ({
 				href="/dashboard/caps/archived"
 				className={clsx(listControlClass, "gap-2 px-3")}
 			>
-				<FontAwesomeIcon icon={faBoxArchive} className="size-3 text-gray-10" />
+				<Icon icon={Archive} size={14} className="text-fg-3" />
 				<span>Archived</span>
-				<span className="tabular-nums text-gray-10">
+				<span className="tabular-nums text-fg-2">
 					{shownArchivedCount.toLocaleString("en-US")}
 				</span>
 			</Link>
 		) : null;
 
+	const newFolderButton =
+		!isArchivedView && folders.length === 0 ? (
+			<AppButton
+				variant="ghost"
+				onClick={() => setOpenNewFolderDialog(true)}
+				aria-label="New folder"
+				className="max-sm:w-10 max-sm:h-10 max-sm:px-0"
+			>
+				<Icon icon={FolderPlus} size={16} className="text-fg-3" />
+				<span className="max-sm:hidden">New folder</span>
+			</AppButton>
+		) : null;
+
 	return (
 		<div className="flex relative flex-col w-full h-full">
 			{isArchivedView ? (
-				<div className="mb-8">
-					<p className="max-w-xl text-sm text-gray-10 text-pretty">
+				visibleVideos.length > 0 && (
+					<p className="mb-8 max-w-xl text-body text-fg-2 text-pretty">
 						Archived Caps are hidden from My Caps and your folders. Their links,
 						comments and any spaces they are shared with keep working.
 					</p>
-				</div>
+				)
 			) : (
 				<>
 					<NewFolderDialog
@@ -333,13 +331,14 @@ export const Caps = ({
 						onOpenChange={setOpenNewFolderDialog}
 					/>
 					{teamPath}
-					<QuickActions onNewFolder={() => setOpenNewFolderDialog(true)} />
+					{inbox}
 					<FoldersSection
 						title="Folders"
 						scope="personal"
 						folders={folders}
 						canMove
 						moveRootLabel="My Caps"
+						onNewFolder={() => setOpenNewFolderDialog(true)}
 					/>
 				</>
 			)}
@@ -347,17 +346,15 @@ export const Caps = ({
 				<div
 					className={clsx(
 						libraryDoodleHost,
-						"flex flex-col gap-3 items-center px-6 py-12 text-center rounded-2xl border border-dashed animate-in fade-in border-gray-5 bg-gray-1",
+						"flex flex-col gap-3 items-center px-6 py-16 mx-auto w-full max-w-2xl text-center rounded-2xl border border-dashed animate-in fade-in motion-reduce:animate-none border-app-line-strong bg-app-surface",
 					)}
 				>
 					<ArchiveDoodle />
 					<div className="flex flex-col gap-1 items-center">
-						<p className="text-base font-medium text-gray-12">
-							Nothing archived
-						</p>
-						<p className="max-w-sm text-sm text-gray-10 text-pretty">
-							Archive a Cap from its menu to tidy up My Caps without deleting
-							anything.
+						<h2 className="text-title-sm text-fg-1">Nothing archived</h2>
+						<p className="max-w-sm text-body text-fg-2 text-pretty">
+							Archived Caps leave My Caps and folders. Links, comments and
+							spaces keep working.
 						</p>
 					</div>
 					<Link
@@ -368,18 +365,22 @@ export const Caps = ({
 					</Link>
 				</div>
 			)}
-			{visibleVideos.length === 0 && archivedLink && (
-				<div className="flex justify-end mb-5">{archivedLink}</div>
+			{visibleVideos.length === 0 && (archivedLink || newFolderButton) && (
+				<div className="flex gap-2 justify-end items-center mb-5">
+					{newFolderButton}
+					{archivedLink}
+				</div>
 			)}
 			{visibleVideos.length > 0 && (
 				<>
 					<CapListHeader
-						title={isArchivedView ? "Archived" : "Videos and screenshots"}
+						title="Videos and screenshots"
 						count={shownCount}
 						selectionState={selection.pageState}
 						onToggleSelectAll={selection.togglePage}
 						actions={
 							<>
+								{newFolderButton}
 								{archivedLink}
 								<PageSizeSelect pageSize={pageSize} />
 							</>
@@ -409,13 +410,7 @@ export const Caps = ({
 												key={video.id}
 												cap={video}
 												analytics={videoAnalytics ?? 0}
-												onDelete={() => {
-													if (selectedCaps.length > 0) {
-														deleteCaps(selectedCaps);
-													} else {
-														deleteCap(video.id);
-													}
-												}}
+												onDelete={() => deleteCapAsync(video.id)}
 												userId={user?.id}
 												isLoadingAnalytics={isLoadingAnalytics}
 												isSelected={selectedCaps.includes(video.id)}
@@ -456,6 +451,11 @@ export const Caps = ({
 					/>
 				</div>
 			)}
+			{/* Room to scroll the last row and the pager clear of the fixed
+			    selection bar. */}
+			{anyCapSelected && (
+				<div aria-hidden className="h-28 shrink-0 max-sm:h-[232px]" />
+			)}
 			<SelectedCapsBar
 				selectedCaps={selectedCaps}
 				setSelectedCaps={setSelectedCaps}
@@ -473,6 +473,16 @@ export const Caps = ({
 							archived: !isArchivedView,
 						}),
 				}}
+			/>
+			<DeleteCapsDialog
+				open={keyDeleteOpen && anyCapSelected}
+				count={selectedCaps.length}
+				loading={isDeletingCaps}
+				onConfirm={() => {
+					deleteCaps(selectedCaps);
+					setKeyDeleteOpen(false);
+				}}
+				onCancel={() => setKeyDeleteOpen(false)}
 			/>
 			{!isArchivedView && (
 				<DragHint caps="Drop on a folder to move, or on a space to share" />

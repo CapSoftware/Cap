@@ -1,20 +1,29 @@
 "use client";
 
-import { faArrowLeft } from "@fortawesome/free-solid-svg-icons/faArrowLeft";
-import { faUpload } from "@fortawesome/free-solid-svg-icons/faUpload";
 import { useStore } from "@tanstack/react-store";
-import Link from "next/link";
+import clsx from "clsx";
+import { Upload } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useId, useRef, useState } from "react";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
 import { useUploadingContext } from "@/app/(org)/dashboard/caps/UploadingContext";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
 import { UpgradeModal } from "@/components/UpgradeModal";
+import {
+	type LoomImportDestination,
+	loomImportDestinationHref,
+} from "@/lib/loom-import-destination";
 import { importMediaFile } from "../import-media";
+import styles from "./import-progress.module.css";
 
-export const ImportFilePage = () => {
+export const ImportFilePage = ({
+	destination = {},
+}: {
+	destination?: LoomImportDestination;
+}) => {
 	const { user, activeOrganization } = useDashboardContext();
 	const router = useRouter();
+	const formatsId = useId();
 	const inputRef = useRef<HTMLInputElement>(null);
 	const { uploadingStore, setUploadStatus } = useUploadingContext();
 	const isUploading = useStore(uploadingStore, (s) => !!s.uploadStatus);
@@ -30,15 +39,19 @@ export const ImportFilePage = () => {
 				return;
 			}
 
+			// Uploads go to the personal library; a space folder id is not one of
+			// its folders.
+			const folderId = destination.spaceId ? undefined : destination.folderId;
 			const ok = await importMediaFile({
 				file,
+				folderId,
 				orgId: activeOrganization.organization.id,
 				setUploadStatus,
 			});
 
-			if (ok) router.push("/dashboard/caps");
+			if (ok) router.push(loomImportDestinationHref({ folderId }));
 		},
-		[user, activeOrganization, setUploadStatus, router],
+		[user, activeOrganization, setUploadStatus, router, destination],
 	);
 
 	const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -48,19 +61,38 @@ export const ImportFilePage = () => {
 		if (inputRef.current) inputRef.current.value = "";
 	};
 
+	const handleDragOver = (e: React.DragEvent) => {
+		if (!e.dataTransfer.types.includes("Files")) return;
+		e.preventDefault();
+		if (isUploading) {
+			e.dataTransfer.dropEffect = "none";
+			return;
+		}
+		e.dataTransfer.dropEffect = "copy";
+		setIsDragOver(true);
+	};
+
+	const handleDragLeave = (e: React.DragEvent) => {
+		const next = e.relatedTarget;
+		if (next instanceof Node && e.currentTarget.contains(next)) return;
+		setIsDragOver(false);
+	};
+
 	const handleDrop = useCallback(
 		async (e: React.DragEvent) => {
 			e.preventDefault();
 			setIsDragOver(false);
+			if (isUploading) return;
 			const file = e.dataTransfer.files[0];
 			if (!file) return;
 			await processFile(file);
 		},
-		[processFile],
+		[processFile, isUploading],
 	);
 
 	const handleBrowseClick = () => {
-		if (!user) return;
+		// aria-disabled keeps focus on the zone while an upload runs.
+		if (!user || isUploading) return;
 
 		if (!user.isPro) {
 			setUpgradeModalOpen(true);
@@ -77,91 +109,107 @@ export const ImportFilePage = () => {
 			: null;
 	const statusLabel = uploadStatus
 		? uploadStatus.status === "parsing"
-			? "Analyzing video..."
+			? "Reading video"
 			: uploadStatus.status === "creating"
-				? "Preparing upload..."
+				? "Preparing"
 				: uploadStatus.status === "uploadingVideo"
-					? `Uploading... ${progressPercent ?? 0}%`
-					: uploadStatus.status === "serverProcessing"
-						? "Processing on server..."
-						: "Working..."
+					? `Uploading ${progressPercent ?? 0}%`
+					: "Processing"
 		: null;
+	const announcement =
+		uploadStatus?.status === "uploadingVideo"
+			? "Uploading"
+			: (statusLabel ?? "");
+	const showDeterminate =
+		uploadStatus?.status === "uploadingVideo" && progressPercent !== null;
 
 	return (
-		<div className="flex flex-col w-full h-full">
-			<div className="mb-8">
-				<Link
-					href="/dashboard/import"
-					className="inline-flex gap-2 items-center text-sm text-gray-10 hover:text-gray-12 transition-colors mb-4"
-				>
-					<FontAwesomeIcon className="size-3" icon={faArrowLeft} />
-					Back to Import
-				</Link>
-				<p className="text-sm text-gray-10">
-					Upload a video or image file from your device.
-				</p>
-			</div>
+		<section
+			aria-label="Upload a file"
+			className="flex flex-col flex-1 mx-auto w-full max-w-4xl"
+			onDragOver={handleDragOver}
+			onDragLeave={handleDragLeave}
+			onDrop={handleDrop}
+		>
+			<p className="mb-6 text-ui text-fg-2">
+				{user.isPro
+					? "Upload a video or image from your device."
+					: "Uploading a video or image requires Cap Pro."}
+			</p>
 
 			<button
 				type="button"
-				disabled={isUploading}
+				aria-disabled={isUploading || undefined}
+				aria-describedby={formatsId}
 				onClick={handleBrowseClick}
-				onDragOver={(e) => {
-					e.preventDefault();
-					if (!isUploading) setIsDragOver(true);
-				}}
-				onDragLeave={() => setIsDragOver(false)}
-				onDrop={handleDrop}
-				className={`relative flex flex-col items-center justify-center w-full max-w-2xl rounded-xl border-2 border-dashed transition-all duration-200 py-16 px-8 ${
+				className={clsx(
+					"flex relative flex-col justify-center items-center px-6 py-14 w-full rounded-xl border-2 border-dashed transition-colors duration-150 ease-snap focus-ring sm:px-8 sm:py-16",
 					isUploading
-						? "border-gray-4 bg-gray-2 cursor-not-allowed"
+						? "cursor-default border-app-line bg-app-sunken"
 						: isDragOver
-							? "border-blue-10 bg-blue-3"
-							: "border-gray-4 bg-gray-1 hover:border-gray-6 hover:bg-gray-2"
-				}`}
+							? "border-app-accent bg-app-accent-soft"
+							: "border-app-line-strong bg-app-surface hover:border-[var(--gray-a8)] hover:bg-app-hover",
+				)}
 			>
 				{isUploading ? (
-					<span className="flex flex-col items-center gap-4">
-						<span className="flex items-center justify-center size-16 rounded-full bg-gray-3">
-							<span className="size-6 border-2 border-gray-8 border-t-blue-10 rounded-full animate-spin" />
+					<span className="flex flex-col gap-3 items-center w-full">
+						<span className="font-medium tabular-nums text-body text-fg-1">
+							{statusLabel}
 						</span>
-						<span className="flex flex-col items-center gap-1">
-							<span className="text-sm font-medium text-gray-12">
-								{statusLabel}
-							</span>
-							{progressPercent !== null && (
-								<span className="w-48 h-1.5 rounded-full bg-gray-4 mt-2 overflow-hidden">
-									<span
-										className="h-full rounded-full bg-blue-10 transition-all duration-300"
-										style={{ width: `${progressPercent}%` }}
-									/>
-								</span>
-							)}
+						<span className="block overflow-hidden relative w-48 h-0.5 rounded-full bg-app-line">
+							<span
+								className={clsx(
+									"block h-full rounded-full bg-app-accent",
+									showDeterminate
+										? "transition-[width] duration-300 ease-snap motion-reduce:transition-none"
+										: styles.indeterminate,
+								)}
+								style={
+									showDeterminate ? { width: `${progressPercent}%` } : undefined
+								}
+							/>
 						</span>
 					</span>
 				) : (
-					<span className="flex flex-col items-center gap-4">
-						<span className="flex items-center justify-center size-16 rounded-full bg-gray-3 text-gray-10">
-							<FontAwesomeIcon className="size-6" icon={faUpload} />
+					<span className="flex flex-col gap-4 items-center">
+						<span
+							className={clsx(
+								"flex justify-center items-center rounded-full transition-colors duration-150 size-14 bg-app-sunken",
+								isDragOver ? "text-app-accent-text" : "text-fg-3",
+							)}
+						>
+							<Icon icon={Upload} size={24} />
 						</span>
-						<span className="flex flex-col items-center gap-1">
-							<span className="text-sm font-medium text-gray-12">
-								Drag and drop your video or image here
+						<span className="flex flex-col gap-1 items-center">
+							<span className="font-medium text-body text-fg-1">
+								<span className="[@media(pointer:coarse)]:hidden">
+									Drag and drop your video or image here
+								</span>
+								<span className="hidden [@media(pointer:coarse)]:inline">
+									Choose a video or image
+								</span>
 							</span>
-							<span className="text-xs text-gray-10">
-								MP4, MOV, AVI, MKV, WebM, JPG, or PNG
+							<span id={formatsId} className="text-caption text-fg-2">
+								MP4, MOV, AVI, MKV, WebM, JPG or PNG
 							</span>
 						</span>
-						<span className="inline-flex items-center justify-center mt-2 h-8 px-3 rounded-full bg-gray-12 text-sm font-medium text-gray-1">
-							Browse Files
+						<span className="inline-flex justify-center items-center px-3 mt-1 h-8 font-medium rounded-lg border shadow-app-xs border-app-line-strong bg-app-surface text-ui text-fg-1 [@media(pointer:coarse)]:h-10">
+							{user.isPro ? "Browse files" : "Upgrade to Pro"}
 						</span>
 					</span>
 				)}
 			</button>
 
+			{/* Announces each stage once, not every percent. */}
+			<output aria-live="polite" className="sr-only">
+				{announcement}
+			</output>
+
 			<input
 				ref={inputRef}
 				type="file"
+				tabIndex={-1}
+				aria-hidden
 				accept="video/*,image/jpeg,image/png,.mov,.MOV,.mp4,.MP4,.avi,.AVI,.mkv,.MKV,.webm,.WEBM,.m4v,.M4V,.jpg,.JPG,.jpeg,.JPEG,.png,.PNG"
 				onChange={handleFileChange}
 				className="hidden"
@@ -171,6 +219,6 @@ export const ImportFilePage = () => {
 				open={upgradeModalOpen}
 				onOpenChange={setUpgradeModalOpen}
 			/>
-		</div>
+		</section>
 	);
 };

@@ -97,7 +97,7 @@ describe("add-on discovery on Billing", () => {
 			mocks.memberRole = role;
 			const markup = render();
 			expect(markup).not.toContain("organization/security");
-			expect(markup).toContain("Billing is managed by the organization owner.");
+			expect(markup).toContain("The organization owner manages billing");
 		},
 	);
 });

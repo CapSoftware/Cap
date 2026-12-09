@@ -1,14 +1,12 @@
-import { Button } from "@cap/ui";
 import { Organisation } from "@cap/web-domain";
-import { faGlobe } from "@fortawesome/free-solid-svg-icons/faGlobe";
-import { faX } from "@fortawesome/free-solid-svg-icons/faX";
 import { useMutation } from "@tanstack/react-query";
-import clsx from "clsx";
+import { Globe, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 import { removeOrganizationDomain } from "@/actions/organization/remove-domain";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import { Tooltip } from "@/components/Tooltip";
 import { UpgradeModal } from "@/components/UpgradeModal";
 import { ConfirmationDialog } from "../../../_components/ConfirmationDialog";
@@ -70,10 +68,10 @@ export function CustomDomain() {
 			<ConfirmationDialog
 				open={confirmOpen}
 				title="Remove custom domain"
-				icon={<FontAwesomeIcon icon={faGlobe} />}
-				description={`Are you sure you want to remove this custom domain: ${orgCustomDomain}?`}
+				icon={<Icon icon={Globe} />}
+				description={`Share links will stop using ${orgCustomDomain}.`}
 				onConfirm={handleRemoveDomain}
-				confirmLabel={removeDomainMutation.isPending ? "Removing..." : "Remove"}
+				confirmLabel={removeDomainMutation.isPending ? "Removing…" : "Remove"}
 				cancelLabel="Cancel"
 				loading={removeDomainMutation.isPending}
 				onCancel={() => setConfirmOpen(false)}
@@ -89,19 +87,12 @@ export function CustomDomain() {
 						)
 					) : null
 				}
-				description="Set up a custom domain for your organization's shared caps."
+				description="Use your own domain for share links."
 				control={
-					<div className="flex gap-2 items-center w-full sm:w-auto">
-						<div className="flex flex-1 gap-2 justify-between items-center pr-1.5 pl-3 h-9 rounded-lg border sm:flex-none sm:w-60 bg-gray-2 border-gray-3">
-							<p
-								className={clsx(
-									"text-[13px] truncate",
-									orgCustomDomain ? "text-gray-12" : "text-gray-9",
-								)}
-							>
-								{orgCustomDomain || "No custom domain"}
-							</p>
-							{orgCustomDomain && (
+					<div className="flex gap-3 items-center w-full sm:w-auto">
+						{orgCustomDomain ? (
+							<div className="flex flex-1 gap-2 justify-between items-center pr-0.5 pl-3 min-w-0 h-9 rounded-lg border sm:flex-none sm:w-60 bg-app-sunken border-app-line [@media(pointer:coarse)]:h-10">
+								<p className="truncate text-ui text-fg-1">{orgCustomDomain}</p>
 								<Tooltip content="Remove custom domain">
 									<button
 										type="button"
@@ -110,26 +101,27 @@ export function CustomDomain() {
 											e.preventDefault();
 											setConfirmOpen(true);
 										}}
-										className="flex justify-center items-center rounded-md transition-colors shrink-0 size-6 text-gray-10 hover:bg-gray-4 hover:text-gray-12"
+										className="flex justify-center items-center rounded-md transition-colors duration-150 hit shrink-0 size-8 text-fg-3 hover:bg-app-hover hover:text-fg-1 focus-ring"
 									>
-										<FontAwesomeIcon icon={faX} className="size-2.5" />
+										<Icon icon={X} size={14} />
 									</button>
 								</Tooltip>
-							)}
-						</div>
+							</div>
+						) : (
+							<span className="text-ui text-fg-3">Not set up</span>
+						)}
 						{!isVerified && (
-							<Button
+							<AppButton
 								type="submit"
-								size="sm"
-								className="px-4 h-9 min-w-fit"
-								variant="dark"
+								className="min-w-fit [@media(pointer:coarse)]:h-10"
+								variant="primary"
 								onClick={(e) => {
 									e.preventDefault();
 									setShowCustomDomainDialog(true);
 								}}
 							>
 								Set up
-							</Button>
+							</AppButton>
 						)}
 					</div>
 				}

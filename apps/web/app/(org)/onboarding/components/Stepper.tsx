@@ -1,149 +1,109 @@
 "use client";
 
-import { faCheck } from "@fortawesome/free-solid-svg-icons/faCheck";
 import clsx from "clsx";
+import { Check } from "lucide-react";
 import { usePathname } from "next/navigation";
-import { Fragment, useMemo } from "react";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
+
+type CompletedSteps = {
+	welcome?: boolean;
+	organizationSetup?: boolean;
+	customDomain?: boolean;
+	inviteTeam?: boolean;
+	download?: boolean;
+};
+
+const steps = [
+	{ path: "/onboarding/welcome", key: "welcome", name: "Welcome" },
+	{
+		path: "/onboarding/organization-setup",
+		key: "organizationSetup",
+		name: "Workspace",
+	},
+	{
+		path: "/onboarding/custom-domain",
+		key: "customDomain",
+		name: "Custom domain",
+	},
+	{
+		path: "/onboarding/invite-team",
+		key: "inviteTeam",
+		name: "Choose your plan",
+	},
+	{ path: "/onboarding/download", key: "download", name: "Download" },
+] as const;
 
 export default function Stepper({
 	completedSteps,
 }: {
-	completedSteps: {
-		welcome?: boolean;
-		organizationSetup?: boolean;
-		customDomain?: boolean;
-		inviteTeam?: boolean;
-		download?: boolean;
-	};
+	completedSteps: CompletedSteps;
 }) {
 	const currentPath = usePathname();
-	const currentStep = useMemo(() => {
-		if (currentPath === "/onboarding/welcome") return "Welcome";
-		if (currentPath === "/onboarding/organization-setup")
-			return "Organization Setup";
-		if (currentPath === "/onboarding/custom-domain") return "Custom Domain";
-		if (currentPath === "/onboarding/invite-team") return "Invite your team";
-		if (currentPath === "/onboarding/download") return "Download";
-	}, [currentPath]);
-
-	const steps = [
-		{
-			id: "1",
-			name: "Welcome",
-			completed: completedSteps.welcome || false,
-		},
-		{
-			id: "2",
-			name: "Organization Setup",
-			completed: completedSteps.organizationSetup || false,
-		},
-		{
-			id: "3",
-			name: "Custom Domain",
-			completed: completedSteps.customDomain || false,
-		},
-		{
-			id: "4",
-			name: "Invite your team",
-			completed: completedSteps.inviteTeam || false,
-		},
-		{
-			id: "5",
-			name: "Download",
-			completed: completedSteps.download || false,
-		},
-	];
+	const currentIndex = steps.findIndex((step) => step.path === currentPath);
+	const current = currentIndex === -1 ? undefined : steps[currentIndex];
 
 	return (
 		<>
-			{/* Mobile Stepper - shows on devices up to 1024px */}
-			<div className="justify-center mx-auto mb-10 max-w-fit lg:hidden">
-				<MobileStepper currentStep={currentStep} steps={steps} />
-			</div>
+			{current && (
+				<p className="flex gap-2 items-center px-3 mb-8 h-9 rounded-lg border xl:hidden border-app-line bg-app-surface">
+					<span className="flex justify-center items-center rounded-full size-5 bg-app-accent-fill text-micro text-white tabular-nums">
+						{currentIndex + 1}
+					</span>
+					<span className="font-medium text-ui text-fg-1">{current.name}</span>
+					<span className="text-ui text-fg-2 tabular-nums">
+						{currentIndex + 1} of {steps.length}
+					</span>
+				</p>
+			)}
 
-			{/* Desktop Stepper - shows on devices 1024px and up */}
-			<div className="hidden absolute right-0 left-0 top-6 justify-center items-center p-4 mx-auto rounded-xl border lg:flex max-w-fit bg-gray-2 border-gray-4">
-				{steps.map((step, idx) => {
+			<ol
+				aria-label="Setup progress"
+				className="hidden absolute inset-x-0 top-6 items-center px-4 py-3 mx-auto rounded-xl border xl:flex w-fit border-app-line bg-app-surface"
+			>
+				{steps.map((step, index) => {
+					const completed = Boolean(completedSteps[step.key]);
+					const isCurrent = step.path === currentPath;
 					return (
-						<Fragment key={step.id}>
-							<div className="flex justify-center items-center">
-								{idx !== 0 && (
-									<div className="flex-1 mx-5 border-t border-dashed min-w-[72px] h-[2px] border-gray-8" />
+						<li
+							key={step.key}
+							aria-current={isCurrent ? "step" : undefined}
+							className="flex items-center"
+						>
+							{index !== 0 && (
+								<span
+									aria-hidden
+									className="mx-3 w-8 h-px bg-app-line-strong"
+								/>
+							)}
+							<span
+								className={clsx(
+									"flex justify-center items-center rounded-full size-5 shrink-0 text-micro tabular-nums",
+									completed
+										? "bg-app-accent-soft text-app-accent-text"
+										: isCurrent
+											? "bg-app-accent-fill text-white"
+											: "bg-app-sunken text-fg-2 ring-1 ring-inset ring-app-line",
 								)}
-								<div className="flex flex-1 gap-2 justify-center items-center min-w-fit">
-									<div
-										className={clsx(
-											"flex justify-center items-center text-xs text-white rounded-full size-5 min-size-5",
-											currentStep === step.name && !step.completed
-												? "bg-blue-500"
-												: step.completed
-													? "bg-green-500"
-													: "bg-gray-7",
-										)}
-									>
-										{step.completed ? (
-											<FontAwesomeIcon
-												icon={faCheck}
-												className="text-white size-2"
-											/>
-										) : (
-											<p>{step.id}</p>
-										)}
-									</div>
-									<p
-										className={clsx(
-											"text-[13px] text-nowrap",
-											step.completed || currentStep === step.name
-												? "text-gray-12"
-												: "text-gray-9",
-										)}
-									>
-										{step.name}
-									</p>
-								</div>
-							</div>
-						</Fragment>
+							>
+								{completed ? (
+									<Icon icon={Check} size={12} />
+								) : (
+									<span aria-hidden>{index + 1}</span>
+								)}
+							</span>
+							<span
+								className={clsx(
+									"ml-2 whitespace-nowrap text-ui",
+									isCurrent ? "font-medium text-fg-1" : "text-fg-2",
+								)}
+							>
+								{step.name}
+								{completed && <span className="sr-only">, completed</span>}
+							</span>
+						</li>
 					);
 				})}
-			</div>
+			</ol>
 		</>
 	);
 }
-
-const MobileStepper = ({
-	currentStep,
-	steps,
-}: {
-	currentStep: string | undefined;
-	steps: Array<{
-		id: string;
-		name: string;
-		completed: boolean;
-	}>;
-}) => {
-	const activeStep = steps.find((step) => step.name === currentStep);
-
-	if (!activeStep) return null;
-
-	return (
-		<div className="flex gap-x-4 items-center p-3 rounded-xl border bg-gray-2 border-gray-4">
-			<div className="flex gap-2 items-center">
-				<div
-					className={clsx(
-						"flex justify-center items-center text-xs text-white rounded-full size-5 min-size-5",
-						"bg-blue-500",
-					)}
-				>
-					<p>{activeStep.id}</p>
-				</div>
-				<p className="text-sm font-medium text-gray-12">{activeStep.name}</p>
-			</div>
-			<div>
-				<p className="text-[13px] text-gray-10">
-					Step <span className="text-gray-11">{activeStep.id}/5</span>
-				</p>
-			</div>
-		</div>
-	);
-};

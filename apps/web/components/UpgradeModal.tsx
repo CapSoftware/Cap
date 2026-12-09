@@ -7,6 +7,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useCurrency } from "hooks/useCurrency";
 import {
 	BarChart3,
+	Captions,
 	Check,
 	Clock,
 	Cloud,
@@ -21,7 +22,6 @@ import {
 	Plus,
 	Shield,
 	ShieldCheck,
-	Sparkles,
 	Video,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
@@ -34,6 +34,7 @@ import {
 } from "@/actions/organization/seat-requests";
 import { DashboardContext } from "@/app/(org)/dashboard/DashboardContext";
 import { useStripeContext } from "@/app/Layout/StripeContext";
+import { AppButton } from "@/components/app-ui/button";
 import { PRICING } from "@/data/pricing";
 import { CHECKOUT_RATE_LIMITED_MESSAGE } from "@/lib/checkout/messages";
 import type { CheckoutSource } from "@/lib/checkout/plans";
@@ -45,6 +46,7 @@ export interface UpgradeModalProps {
 	onOpenChange: (open: boolean) => void;
 	onCheckout?: () => Promise<void>;
 	dismissible?: boolean;
+	reason?: "upload";
 	organizationId?: string;
 	source?: CheckoutSource;
 	checkoutInNewTab?: boolean;
@@ -81,7 +83,7 @@ const ANNUAL_SAVINGS_PERCENT = Math.round(
 	(1 - PRICING.pro.annualPerMonth / PRICING.pro.monthly) * 100,
 );
 
-const iconStyling = "text-blue-500 size-4";
+const iconStyling = "text-app-accent-text size-4";
 
 const PRO_FEATURES = [
 	{
@@ -100,7 +102,7 @@ const PRO_FEATURES = [
 		description: "Keep every recording, forever",
 	},
 	{
-		icon: <Sparkles className={iconStyling} />,
+		icon: <Captions className={iconStyling} />,
 		title: "Cap AI",
 		description: "Automatic titles, summaries, chapters & more",
 	},
@@ -156,12 +158,19 @@ const PRO_FEATURES = [
 	},
 ];
 
+const UPLOAD_FEATURE_TITLE = "Upload & import videos";
+const UPLOAD_FIRST_FEATURES = [
+	...PRO_FEATURES.filter((feature) => feature.title === UPLOAD_FEATURE_TITLE),
+	...PRO_FEATURES.filter((feature) => feature.title !== UPLOAD_FEATURE_TITLE),
+];
+
 const UpgradeModalImpl = ({
 	open,
 	onOpenChange,
 	onCheckout,
 	onboarding,
 	dismissible = true,
+	reason,
 	organizationId,
 	source,
 	checkoutInNewTab = false,
@@ -331,7 +340,10 @@ const UpgradeModalImpl = ({
 					startCheckout();
 				}}
 				className={[
-					"sm:max-w-[1100px] w-[calc(100%-20px)] custom-scroll bg-gray-2 border border-gray-4 overflow-y-auto max-h-[90vh] p-0",
+					"sm:max-w-[1100px] w-[calc(100%-20px)] custom-scroll bg-app-surface border border-app-line overflow-y-auto max-h-[90vh] p-0",
+					// Below md the close button sits on the sky artwork, so it gets a
+					// dark glass chip to stay visible.
+					"max-md:[&_[data-cap-dialog-close]]:!size-8 max-md:[&_[data-cap-dialog-close]]:!rounded-full max-md:[&_[data-cap-dialog-close]]:!bg-black/30 max-md:[&_[data-cap-dialog-close]]:!text-white max-md:[&_[data-cap-dialog-close]]:backdrop-blur-sm max-md:[&_[data-cap-dialog-close]:hover]:!bg-black/45",
 					dismissible ? "" : "[&>button:last-child]:hidden",
 				].join(" ")}
 			>
@@ -344,8 +356,8 @@ const UpgradeModalImpl = ({
 							animate="visible"
 							exit="exit"
 						>
-							<div className="flex relative flex-col flex-1 justify-between items-end self-stretch border-r-0 border-b md:border-b-0 md:border-r border-gray-4">
-								<div className="h-36 md:h-[275px] border-b border-gray-4 w-full overflow-hidden">
+							<div className="flex relative flex-col flex-1 justify-between items-end self-stretch border-r-0 border-b md:border-b-0 md:border-r border-app-line">
+								<div className="h-36 md:h-[275px] border-b border-app-line w-full overflow-hidden">
 									<ProRiveArt />
 								</div>
 								{seatOffer ? (
@@ -361,25 +373,27 @@ const UpgradeModalImpl = ({
 								) : (
 									<div className="flex relative flex-col flex-1 justify-center items-center px-4 py-6 w-full">
 										<div className="flex flex-col items-center">
-											<h1 className="text-2xl font-medium sm:text-3xl text-gray-12">
-												Upgrade to Cap Pro
+											<h1 className="font-medium text-center text-title-lg text-fg-1">
+												{reason === "upload"
+													? "Upload and import with Cap Pro"
+													: "Upgrade to Cap Pro"}
 											</h1>
 										</div>
-										<p className="mt-1 text-base text-center sm:text-lg text-gray-11">
+										<p className="mt-1 text-center text-body text-fg-2">
 											You can cancel anytime.
 										</p>
 
-										<div className="flex flex-col items-center mt-3 mb-4 w-full">
-											<div className="flex flex-col items-center mb-1 sm:items-end sm:flex-row">
+										<div className="flex flex-col items-center mt-5 mb-4 w-full">
+											<div className="flex flex-col gap-x-2 items-center sm:flex-row sm:items-baseline">
 												<NumberFlow
 													value={totalPrice}
-													className="text-3xl font-medium tabular-nums text-gray-12"
+													className="font-medium tabular-nums text-title-lg text-fg-1"
 													format={{
 														style: "currency",
 														currency: currency.toUpperCase(),
 													}}
 												/>
-												<span className="mb-2 ml-2 text-gray-11">
+												<span className="text-body text-fg-2">
 													{proQuantity === 1 ? (
 														`per user, ${billingText}`
 													) : (
@@ -387,7 +401,7 @@ const UpgradeModalImpl = ({
 															for{" "}
 															<NumberFlow
 																value={proQuantity}
-																className="tabular-nums text-gray-12"
+																className="tabular-nums text-fg-1"
 															/>{" "}
 															users, {billingText}
 														</>
@@ -395,117 +409,123 @@ const UpgradeModalImpl = ({
 												</span>
 											</div>
 
-											<div className="flex flex-col gap-6 justify-evenly items-center mt-6 w-full max-w-md sm:gap-8 sm:flex-row">
+											<div className="flex flex-col gap-4 justify-evenly items-center mt-6 w-full max-w-md sm:gap-8 sm:flex-row">
 												<div className="flex gap-3 items-center">
-													<span className="text-gray-12">Annual billing</span>
+													<span className="text-ui text-fg-1">
+														Annual billing
+													</span>
 													<Switch
 														checked={isAnnual}
 														onCheckedChange={() => setIsAnnual(!isAnnual)}
 													/>
 													<span
 														className={[
-															"rounded-full px-2 py-0.5 text-[11px] font-semibold transition-colors",
+															"rounded-full px-2 py-0.5 text-micro font-medium transition-colors",
 															isAnnual
-																? "bg-blue-500/10 text-blue-500"
-																: "bg-gray-4 text-gray-10",
+																? "bg-app-accent-soft text-app-accent-text"
+																: "bg-app-sunken text-fg-3",
 														].join(" ")}
 													>
 														Save {ANNUAL_SAVINGS_PERCENT}%
 													</span>
 												</div>
 
-												<div className="flex items-center">
-													<span className="mr-3 text-gray-12">Users:</span>
-													<div className="flex items-center">
+												<div className="flex gap-3 items-center">
+													<span className="text-ui text-fg-1">Users:</span>
+													<div className="flex gap-0.5 items-center p-0.5 rounded-full border shadow-app-xs border-app-line-strong bg-app-surface">
 														<button
 															type="button"
 															onClick={() =>
 																proQuantity > 1 &&
 																setProQuantity(proQuantity - 1)
 															}
-															className="flex justify-center items-center w-8 h-8 rounded-l-md bg-gray-4 hover:bg-gray-5"
+															className="flex justify-center items-center rounded-full transition-colors duration-150 size-7 text-fg-1 hover:bg-app-hover focus-ring disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"
 															disabled={proQuantity <= 1}
 														>
-															<Minus className="w-4 h-4 text-gray-12" />
+															<Minus className="size-3.5" />
 														</button>
 														<NumberFlow
 															value={proQuantity}
-															className="mx-auto w-6 text-sm tabular-nums text-center text-gray-12"
+															className="mx-auto w-7 font-medium tabular-nums text-center text-ui text-fg-1"
 														/>
 														<button
 															type="button"
 															onClick={() => setProQuantity(proQuantity + 1)}
-															className="flex justify-center items-center w-8 h-8 rounded-r-md bg-gray-4 hover:bg-gray-5"
+															className="flex justify-center items-center rounded-full transition-colors duration-150 size-7 text-fg-1 hover:bg-app-hover focus-ring"
 														>
-															<Plus className="w-4 h-4 text-gray-12" />
+															<Plus className="size-3.5" />
 														</button>
 													</div>
 												</div>
 											</div>
 										</div>
 
-										<Button
+										<AppButton
 											ref={upgradeButtonRef}
-											variant="blue"
+											variant="primary"
+											size="lg"
 											type="button"
 											aria-keyshortcuts="Space"
 											onClick={(e) => {
 												e.preventDefault();
 												startCheckout();
 											}}
-											className="flex-col gap-1.5 mt-5 w-full max-w-sm h-16 text-base"
+											className="flex-col gap-1 mt-5 w-full max-w-sm h-16"
 											disabled={proCheckoutMutation.isPending}
 										>
 											{proCheckoutMutation.isPending ? (
 												"Loading..."
 											) : (
 												<>
-													<span className="leading-none">
-														Upgrade to Cap Pro
-													</span>
-													<span className="hidden gap-1 items-center sm:flex text-[10px] font-normal text-white/70">
+													<span>Upgrade to Cap Pro</span>
+													<span className="hidden gap-1 items-center font-normal sm:flex text-micro text-white/70">
 														or,
-														<kbd className="flex justify-center items-center px-1 rounded border bg-white/15 border-white/25 h-[14px] text-[9px] font-medium text-white/80">
+														<kbd className="flex justify-center items-center px-1 h-3.5 font-sans font-medium rounded border bg-white/15 border-white/25 text-micro text-white/80">
 															spacebar
 														</kbd>
 													</span>
 												</>
 											)}
-										</Button>
+										</AppButton>
 										{offer && (
-											<button
-												type="button"
-												className="mt-2 w-full max-w-sm h-10 text-sm rounded-xl hover:underline text-gray-11 hover:text-gray-12"
+											<AppButton
+												variant="ghost"
+												size="lg"
+												className="mt-2 w-full max-w-sm"
 												onClick={() => setUpgradeOnOwn(false)}
 											>
 												Ask {offer.organizationName} for a seat instead
-											</button>
+											</AppButton>
 										)}
 										{dismissible && (
-											<button
-												type="button"
-												className="mt-2 w-full max-w-sm h-10 text-base rounded-xl hover:underline text-gray-11 hover:text-gray-12"
+											<AppButton
+												variant="ghost"
+												size="lg"
+												className="mt-1 w-full max-w-sm"
 												onClick={() => onOpenChange(false)}
 											>
 												Skip
-											</button>
+											</AppButton>
 										)}
 									</div>
 								)}
 							</div>
 
-							<div className="flex flex-1 justify-center items-center self-stretch p-5 bg-transparent sm:p-6 md:p-8 md:bg-gray-3">
+							<div className="flex flex-1 justify-center items-center self-stretch p-5 bg-transparent sm:p-6 md:p-8 md:bg-app-sunken">
 								<div className="grid grid-cols-1 gap-x-8 gap-y-4 w-full sm:grid-cols-2 md:gap-y-5">
-									{PRO_FEATURES.map((feature) => (
+									{(reason === "upload"
+										? UPLOAD_FIRST_FEATURES
+										: PRO_FEATURES
+									).map((feature) => (
 										<div key={feature.title} className="flex gap-3 items-start">
-											<div className="flex justify-center items-center rounded-lg bg-gray-5 shrink-0 size-8">
+											<div className="flex justify-center items-center rounded-lg border shrink-0 size-8 border-app-line bg-app-surface">
 												{feature.icon}
 											</div>
 											<div className="min-w-0">
-												<h3 className="text-sm font-medium text-gray-12">
+												<h3 className="font-medium text-ui text-fg-1">
 													{feature.title}
 												</h3>
-												<p className="mt-0.5 text-xs leading-relaxed text-gray-11">
+												<p className="mt-0.5 text-caption text-fg-2">
 													{feature.description}
 												</p>
 											</div>
@@ -543,17 +563,17 @@ function SeatRequestPanel({
 }) {
 	return (
 		<div className="flex relative flex-col flex-1 justify-center items-center px-4 py-6 w-full text-center">
-			<h1 className="text-2xl font-medium sm:text-3xl text-gray-12 break-words max-w-md">
+			<h1 className="max-w-md font-medium break-words text-title-lg text-fg-1">
 				Get Cap Pro from {organizationName}
 			</h1>
-			<p className="mt-2 max-w-sm text-base text-gray-11">
+			<p className="mt-2 max-w-sm text-body text-fg-2">
 				{requested
 					? `We let the admins of ${organizationName} know. Pro turns on as soon as one of them approves.`
 					: `${organizationName} already pays for Cap Pro. Ask for a seat and you get every Pro feature once an admin approves.`}
 			</p>
 			{requested ? (
-				<output className="flex gap-2 justify-center items-center mt-8 w-full max-w-sm h-12 text-base font-medium rounded-xl border border-gray-4 bg-gray-3 text-gray-12">
-					<Check className="text-blue-500 size-4" />
+				<output className="flex gap-2 justify-center items-center mt-8 w-full max-w-sm h-12 font-medium rounded-lg border text-body border-app-line bg-app-sunken text-fg-1">
+					<Check className="text-app-accent-text size-4" />
 					Requested
 				</output>
 			) : (
@@ -564,26 +584,30 @@ function SeatRequestPanel({
 					onClick={onRequest}
 					disabled={pending}
 					spinner={pending}
-					className="mt-8 w-full max-w-sm h-12 text-base"
+					className="mt-8 w-full max-w-sm h-12"
 				>
-					<span className="truncate">Ask {organizationName} for a seat</span>
+					<span className="truncate text-body">
+						Ask {organizationName} for a seat
+					</span>
 				</Button>
 			)}
-			<button
-				type="button"
-				className="mt-3 w-full max-w-sm h-10 text-sm rounded-xl hover:underline text-gray-11 hover:text-gray-12"
+			<AppButton
+				variant="ghost"
+				size="lg"
+				className="mt-3 w-full max-w-sm"
 				onClick={onUpgradeOnOwn}
 			>
 				Or upgrade on your own
-			</button>
+			</AppButton>
 			{onSkip && (
-				<button
-					type="button"
-					className="w-full max-w-sm h-10 text-base rounded-xl hover:underline text-gray-11 hover:text-gray-12"
+				<AppButton
+					variant="ghost"
+					size="lg"
+					className="mt-1 w-full max-w-sm"
 					onClick={onSkip}
 				>
 					Skip
-				</button>
+				</AppButton>
 			)}
 		</div>
 	);

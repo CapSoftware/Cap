@@ -150,9 +150,7 @@ describe("shouldDeferPlaybackSource", () => {
 				},
 				false,
 			),
-		).toBe(
-			"Processing failed. Ask the owner to retry processing or re-upload the recording.",
-		);
+		).toBe("This video isn't ready yet. Check back soon.");
 		expect(
 			getUploadFailureMessage(
 				{
@@ -161,9 +159,7 @@ describe("shouldDeferPlaybackSource", () => {
 				} as never,
 				false,
 			),
-		).toBe(
-			"Upload stalled before processing finished. Re-upload the recording to continue.",
-		);
+		).toBe("The upload stopped before it finished. Upload it again from Cap.");
 	});
 
 	it("reloads playback when upload progress clears", () => {

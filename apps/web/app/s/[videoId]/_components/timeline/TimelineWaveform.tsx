@@ -9,17 +9,20 @@ interface TimelineWaveformProps {
 	duration: number;
 }
 
-/** Peak height as a share of half the strip. */
-const AMPLITUDE = 0.86;
+/** The envelope rises from the strip's foot and fills at most this share of it. */
+const BAND = 0.4;
 
-// Light enough that a wall-to-wall envelope (any video with continuous speech)
-// reads as texture over the film rather than a solid block covering it.
-const FILL = "rgba(18,22,31,0.4)";
+/** Leaves room for the progress underline along the bottom edge. */
+const FOOT = 3;
+
+/** Primary ink at a quarter: a landmark for where people talk, not a cover. */
+const OPACITY = 0.25;
+const FALLBACK_INK = "#202020";
 
 /**
- * The readable layer over the washed-out film: a symmetric envelope of the audio,
- * drawn once per (envelope, window, size) and never again. Playback does not
- * touch it — progress is the wash and the underline above.
+ * A speech landmark along the foot of the film: the audio envelope, drawn once
+ * per (envelope, window, size) and never again. Playback does not touch it;
+ * progress is the underline above.
  */
 export const TimelineWaveform = memo(function TimelineWaveform({
 	envelope,
@@ -70,8 +73,8 @@ export const TimelineWaveform = memo(function TimelineWaveform({
 		if (!buckets || span <= 0 || !Number.isFinite(duration) || duration <= 0)
 			return;
 
-		const centre = height / 2;
-		const scale = centre * AMPLITUDE;
+		const base = height - FOOT;
+		const scale = Math.max(0, height * BAND - FOOT);
 
 		// One averaged sample per pixel column, so zooming out never aliases the
 		// envelope into noise and zooming in never draws a staircase.
@@ -92,16 +95,19 @@ export const TimelineWaveform = memo(function TimelineWaveform({
 		}
 
 		ctx.beginPath();
-		ctx.moveTo(0, centre - (tops[0] ?? 0) * scale);
-		for (let x = 1; x <= width; x += 1) {
-			ctx.lineTo(x, centre - (tops[x] ?? 0) * scale);
+		ctx.moveTo(0, base);
+		for (let x = 0; x <= width; x += 1) {
+			ctx.lineTo(x, base - Math.min(1, tops[x] ?? 0) * scale);
 		}
-		for (let x = width; x >= 0; x -= 1) {
-			ctx.lineTo(x, centre + (tops[x] ?? 0) * scale);
-		}
+		ctx.lineTo(width, base);
 		ctx.closePath();
-		ctx.fillStyle = FILL;
+		const ink =
+			getComputedStyle(canvas).getPropertyValue("--app-fg").trim() ||
+			FALLBACK_INK;
+		ctx.globalAlpha = OPACITY;
+		ctx.fillStyle = ink;
 		ctx.fill();
+		ctx.globalAlpha = 1;
 	}, [envelope, start, end, duration, size]);
 
 	return (

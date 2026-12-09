@@ -12,6 +12,7 @@ import {
 	type OrganizationDirectorySync,
 	openOrganizationDirectorySyncPortal,
 } from "@/actions/organization/directory-sync";
+import { AppButton } from "@/components/app-ui/button";
 import { formatAmount } from "@/utils/currency";
 import { DirectoryDoodle } from "../_components/doodles";
 import {
@@ -139,28 +140,27 @@ export function DirectorySyncCard({
 						<ExternalLink className="ml-1 size-3.5" aria-hidden="true" />
 					</Button>
 				) : status.entitled || requiresSso ? null : (
-					<a
-						href="mailto:hello@cap.so?subject=Add%20directory%20sync"
-						className="inline-flex justify-center items-center px-4 h-8 text-xs font-medium rounded-full border transition-colors border-gray-4 text-gray-12 hover:border-gray-5 hover:bg-gray-3"
-					>
-						Email us to add it
-					</a>
+					<AppButton asChild variant="secondary" size="sm" className="px-4">
+						<a href="mailto:hello@cap.so?subject=Add%20directory%20sync">
+							Email us to add it
+						</a>
+					</AppButton>
 				)
 			}
 		>
 			<div className="flex flex-col gap-3 mt-4 sm:pl-[58px]">
 				{status.entitled && (
-					<p className="text-[13px] leading-5 text-gray-10">
+					<p className="text-ui text-fg-2">
 						People assigned in your directory join{" "}
-						<span className="font-medium text-gray-12">{organizationName}</span>{" "}
-						as members. When someone is removed or deactivated there, they leave{" "}
+						<span className="font-medium text-fg-1">{organizationName}</span> as
+						members. When someone is removed or deactivated there, they leave{" "}
 						{organizationName} and are signed out of Cap. Members who aren't in
 						your directory aren't affected.
 					</p>
 				)}
 
 				{!status.entitled ? (
-					<p className="text-[13px] leading-5 text-gray-11">
+					<p className="text-ui text-fg-2">
 						Directory sync is a {price}
 						/month add-on
 						{requiresSso
@@ -172,20 +172,20 @@ export function DirectorySyncCard({
 						to add it to {organizationName}.
 					</p>
 				) : !status.available ? (
-					<p className="text-[13px] leading-5 text-gray-11">
+					<p className="text-ui text-fg-2">
 						Verify your organization's domain above to set up directory sync.
 					</p>
 				) : (
 					<>
 						{status.directories.map((directory) => (
-							<p key={directory.id} className="text-[13px] text-gray-11">
+							<p key={directory.id} className="text-ui text-fg-2">
 								{directory.name}
 								{" · "}
 								{directoryStates[directory.state] ?? "Setup not complete"}
 							</p>
 						))}
 						{connected && (
-							<p className="text-[13px] text-gray-11">
+							<p className="text-ui text-fg-2">
 								{status.syncedMembers === 1
 									? "1 member synced"
 									: `${status.syncedMembers} members synced`}
@@ -193,14 +193,14 @@ export function DirectorySyncCard({
 							</p>
 						)}
 						{status.syncFailed && (
-							<output className="text-[13px] text-gray-11">
+							<output className="text-ui text-fg-2">
 								The last sync didn't finish. Cap retries automatically.
 							</output>
 						)}
 						{status.heldRemovals > 0 && (
 							<SettingsNotice role="alert">
 								<div className="flex flex-col gap-3">
-									<p className="text-gray-12">
+									<p className="text-fg-1">
 										Sync paused before removing {status.heldRemovals} members.
 										This usually means the directory's scope changed. Check your
 										directory first, then confirm if these people should leave{" "}

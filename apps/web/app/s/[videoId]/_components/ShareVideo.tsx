@@ -11,6 +11,7 @@ import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import {
 	forwardRef,
+	type ReactNode,
 	type RefObject,
 	Suspense,
 	use,
@@ -141,6 +142,11 @@ export const ShareVideo = forwardRef<
 		viewerIsOwner?: boolean;
 		callToAction?: ShareCallToAction | null;
 		upNext?: Promise<SpaceUpNext | null> | null;
+		/** Rendered inside the player root, so it stays visible in fullscreen. */
+		overlay?: ReactNode;
+		/** Fires when the video can no longer be played here (failed upload,
+		 * unresolvable source, still processing) and when that clears. */
+		onPlaybackUnavailableChange?: (unavailable: boolean) => void;
 	}
 >(
 	(
@@ -168,6 +174,8 @@ export const ShareVideo = forwardRef<
 			viewerIsOwner = false,
 			callToAction = null,
 			upNext = null,
+			overlay = null,
+			onPlaybackUnavailableChange,
 		},
 		ref,
 	) => {
@@ -402,6 +410,20 @@ export const ShareVideo = forwardRef<
 			!userConfirmedStopped &&
 			!isActivelyRecording &&
 			shouldDeferPlaybackSource(segmentUploadProgress);
+		const [playerUnavailable, setPlayerUnavailable] = useState(false);
+		const playerMounted =
+			!isActivelyRecording &&
+			!isProcessingInProgress &&
+			!isPlaybackPending &&
+			!isOverShareLimit &&
+			!isOverDurationLimit;
+		const playbackUnavailable =
+			isProcessingInProgress ||
+			isPlaybackPending ||
+			(playerMounted && playerUnavailable);
+		useEffect(() => {
+			onPlaybackUnavailableChange?.(playbackUnavailable);
+		}, [playbackUnavailable, onPlaybackUnavailableChange]);
 		const handleConfirmStopped = useCallback(async () => {
 			if (
 				!canFinalizeDesktopSegments ||
@@ -580,8 +602,9 @@ export const ShareVideo = forwardRef<
 									onConfirmStopped={handleConfirmStopped}
 									isConfirmingStopped={isConfirmingStopped}
 									confirmStoppedError={confirmStoppedError}
+									canConfirmStopped={canFinalizeDesktopSegments}
 									className="h-full"
-									variant="overlay"
+									variant="solid"
 								/>
 							</div>
 						</div>
@@ -650,6 +673,8 @@ export const ShareVideo = forwardRef<
 							canRetryProcessing={canRetryProcessing}
 							callToAction={callToAction}
 							posterUrl={posterUrl}
+							overlay={overlay}
+							onPlaybackUnavailableChange={setPlayerUnavailable}
 						/>
 					) : (
 						<HLSVideoPlayer
@@ -688,6 +713,8 @@ export const ShareVideo = forwardRef<
 							canRetryProcessing={canRetryProcessing}
 							callToAction={callToAction}
 							posterUrl={posterUrl}
+							overlay={overlay}
+							onPlaybackUnavailableChange={setPlayerUnavailable}
 						/>
 					)}
 					{upNext && !isActivelyRecording && (
@@ -706,7 +733,7 @@ export const ShareVideo = forwardRef<
 									type="button"
 									onClick={handleConfirmStopped}
 									disabled={isConfirmingStopped}
-									className="inline-flex h-7 items-center gap-1.5 rounded-md border border-white/15 bg-black/65 px-2.5 text-[11px] font-medium text-white shadow-sm backdrop-blur-sm transition-colors hover:bg-black/80 disabled:cursor-not-allowed disabled:opacity-70"
+									className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-white/15 bg-black/65 px-2.5 text-caption font-medium text-white shadow-sm backdrop-blur-sm transition-colors hover:bg-black/80 disabled:cursor-not-allowed disabled:opacity-70"
 								>
 									{isConfirmingStopped ? (
 										<Loader2Icon className="size-3 animate-spin" />
@@ -720,13 +747,13 @@ export const ShareVideo = forwardRef<
 								<TooltipPrimitive.Provider delayDuration={150}>
 									<Tooltip
 										position="top"
-										className="max-w-[260px] items-start text-left leading-relaxed"
+										className="max-w-[260px] items-start text-left"
 										content="We didn't receive confirmation that this recording finished uploading. Mark it as completed to publish what's been uploaded. Next time, keep the desktop app open after you stop recording until the video loads here, so all files finish uploading."
 									>
 										<button
 											type="button"
 											aria-label="Why this recording needs to be marked as completed"
-											className="inline-flex size-7 items-center justify-center rounded-md border border-white/15 bg-black/65 text-white/80 shadow-sm backdrop-blur-sm transition-colors hover:bg-black/80 hover:text-white"
+											className="inline-flex size-7 items-center justify-center rounded-lg border border-white/15 bg-black/65 text-white/80 shadow-sm backdrop-blur-sm transition-colors hover:bg-black/80 hover:text-white"
 										>
 											<Info className="size-3.5" />
 										</button>
@@ -734,7 +761,7 @@ export const ShareVideo = forwardRef<
 								</TooltipPrimitive.Provider>
 							</div>
 							{confirmStoppedError && (
-								<p className="max-w-56 rounded-md bg-black/70 px-2 py-1 text-[11px] text-red-100">
+								<p className="max-w-56 rounded-lg bg-black/70 px-2 py-1 text-caption text-red-100">
 									{confirmStoppedError}
 								</p>
 							)}
@@ -761,7 +788,7 @@ export const ShareVideo = forwardRef<
 								</div>
 
 								<div className="absolute left-0 top-8 transition-transform duration-300 ease-in-out origin-top scale-y-0 peer-hover:scale-y-100">
-									<p className="text-white text-xs font-medium whitespace-nowrap bg-black bg-opacity-50 px-2 py-0.5 rounded">
+									<p className="text-white text-caption font-medium whitespace-nowrap bg-black/50 px-2 py-0.5 rounded-md">
 										Remove watermark
 									</p>
 								</div>

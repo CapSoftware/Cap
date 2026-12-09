@@ -2,8 +2,8 @@
 	stroke-dasharray: 1;
 	stroke-dashoffset: 1;
 	animation-name: draw;
-	animation-duration: 1.1s;
-	animation-timing-function: cubic-bezier(0.45, 0, 0.2, 1);
+	animation-duration: 0.6s;
+	animation-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
 	animation-fill-mode: forwards;
 }
 
@@ -21,8 +21,8 @@
 	transform-origin: center bottom;
 	transform: scaleY(0);
 	animation-name: grow;
-	animation-duration: 0.55s;
-	animation-timing-function: cubic-bezier(0.3, 1.3, 0.5, 1);
+	animation-duration: 0.3s;
+	animation-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
 	animation-delay: var(--d, 0s);
 	animation-fill-mode: forwards;
 	transition: opacity 0.15s ease;

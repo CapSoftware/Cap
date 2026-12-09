@@ -52,7 +52,7 @@ export function EnvironmentChoice({
 								"h-7 rounded-[6px] px-3 text-[13px] transition-colors duration-200",
 								active
 									? "bg-[rgba(222,230,246,0.12)] text-white"
-									: "text-[rgba(232,236,244,0.5)] hover:text-[#E8ECF4]",
+									: "text-[rgba(232,236,244,0.58)] hover:text-[#E8ECF4]",
 								FOCUS,
 							)}
 						>
@@ -61,7 +61,7 @@ export function EnvironmentChoice({
 					);
 				})}
 			</fieldset>
-			<p className="m-0 mt-2.5 text-[13px] leading-[1.5] text-[rgba(232,236,244,0.46)]">
+			<p className="m-0 mt-2.5 text-[13px] leading-[1.5] text-[rgba(232,236,244,0.58)]">
 				Use a development app for testing and a production app for live traffic.
 				Both work the same way.
 				{switchable && " You can switch at any time in Settings."}
@@ -106,7 +106,7 @@ export function KeysReveal({
 					value={`CAP_SECRET_KEY=${secretKey}\n`}
 					label="Copy as .env"
 				/>
-				<p className="m-0 text-[13px] leading-[1.5] text-[rgba(232,236,244,0.46)]">
+				<p className="m-0 text-[13px] leading-[1.5] text-[rgba(232,236,244,0.58)]">
 					Shown once. It belongs on your server, never in a browser.
 				</p>
 			</div>
@@ -152,7 +152,7 @@ export function AppNameForm({
 					autoFocus={autoFocus}
 					autoComplete="off"
 					onChange={(e) => setName(e.target.value)}
-					placeholder="App name, for example Acme Player"
+					placeholder="Acme Player"
 					className="h-10 max-w-[420px]"
 				/>
 			</div>

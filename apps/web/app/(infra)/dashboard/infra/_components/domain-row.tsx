@@ -46,7 +46,7 @@ export function DomainRow({
 				disabled={removeMutation.isPending}
 				aria-label={`Remove ${domain}`}
 				className={clsx(
-					"inline-flex size-7 shrink-0 items-center justify-center rounded-[6px] text-[rgba(232,236,244,0.4)] transition-colors duration-200 hover:bg-[rgba(242,161,153,0.1)] hover:text-[#F2A199] disabled:opacity-50",
+					"inline-flex size-8 shrink-0 items-center justify-center rounded-[8px] [@media(pointer:coarse)]:size-10 text-[rgba(232,236,244,0.4)] transition-colors duration-150 hover:bg-[rgba(242,161,153,0.1)] hover:text-[#F2A199] disabled:opacity-50",
 					FOCUS,
 				)}
 			>

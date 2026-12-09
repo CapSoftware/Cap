@@ -6,20 +6,18 @@ import {
 	DropdownMenuItem,
 	DropdownMenuTrigger,
 } from "@cap/ui";
-import { faCheck } from "@fortawesome/free-solid-svg-icons/faCheck";
-import { faChevronDown } from "@fortawesome/free-solid-svg-icons/faChevronDown";
-import { faMinus } from "@fortawesome/free-solid-svg-icons/faMinus";
 import clsx from "clsx";
+import { Check, ChevronDown, Minus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useTransition } from "react";
 import { toast } from "sonner";
 import { setDashboardPageSize } from "@/actions/caps/page-size";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
 import type { PageSelectionState } from "@/lib/cap-selection";
 import { DASHBOARD_PAGE_SIZES } from "@/lib/dashboard-page-size";
 
 export const listControlClass =
-	"flex items-center justify-center h-8 text-[13px] font-medium rounded-lg border transition-colors duration-200 text-gray-11 bg-gray-1 border-gray-4 shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:bg-gray-2 hover:border-gray-5 hover:text-gray-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9 disabled:opacity-60";
+	"flex items-center justify-center h-8 [@media(pointer:coarse)]:h-10 text-ui font-medium rounded-lg border transition-colors duration-150 ease-snap text-fg-2 bg-app-surface border-app-line shadow-app-xs hover:bg-app-hover hover:border-app-line-strong hover:text-fg-1 focus-ring disabled:opacity-60";
 
 export function SelectAllCheckbox({
 	state,
@@ -40,16 +38,18 @@ export function SelectAllCheckbox({
 			onClick={onToggle}
 			className={clsx(
 				"flex justify-center items-center w-[22px] h-[22px] rounded-md border shadow-sm transition-[background-color,border-color,transform] duration-150 shrink-0 active:scale-90",
-				"focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9 focus-visible:ring-offset-2 focus-visible:ring-offset-gray-2 disabled:opacity-50",
+				"hit focus-ring disabled:opacity-50 motion-reduce:transition-none motion-reduce:active:scale-100",
 				state === "none"
-					? "border-gray-5 bg-gray-1 hover:border-gray-7"
+					? "border-app-line-strong bg-app-surface hover:border-gray-8"
 					: "bg-blue-9 border-blue-9",
 			)}
 		>
-			<FontAwesomeIcon
-				icon={state === "some" ? faMinus : faCheck}
+			<Icon
+				icon={state === "some" ? Minus : Check}
+				size={14}
+				strokeWidth={2}
 				className={clsx(
-					"text-white size-3 transition-[opacity,transform] duration-150 ease-out",
+					"text-white transition-[opacity,transform] duration-150 ease-out",
 					state === "none" ? "opacity-0 scale-50" : "opacity-100 scale-100",
 				)}
 			/>
@@ -90,10 +90,7 @@ export function PageSizeSelect({ pageSize }: { pageSize: number }) {
 					className={clsx(listControlClass, "gap-2 px-3 tabular-nums")}
 				>
 					<span>{pageSize} per page</span>
-					<FontAwesomeIcon
-						icon={faChevronDown}
-						className="size-2.5 text-gray-9"
-					/>
+					<Icon icon={ChevronDown} size={14} className="text-fg-3" />
 				</button>
 			</DropdownMenuTrigger>
 			<DropdownMenuContent align="end" className="min-w-36">
@@ -101,14 +98,13 @@ export function PageSizeSelect({ pageSize }: { pageSize: number }) {
 					<DropdownMenuItem
 						key={size}
 						onClick={() => choose(size)}
-						className={clsx(
-							"gap-2 rounded-lg tabular-nums",
-							size === pageSize && "text-gray-12",
-						)}
+						role="menuitemradio"
+						aria-checked={size === pageSize}
+						className={clsx("tabular-nums", size === pageSize && "text-fg-1")}
 					>
 						<span className="flex-1">{size} per page</span>
 						{size === pageSize && (
-							<FontAwesomeIcon icon={faCheck} className="size-3 text-gray-12" />
+							<Icon icon={Check} size={14} className="text-fg-1" />
 						)}
 					</DropdownMenuItem>
 				))}
@@ -139,16 +135,16 @@ export function CapListHeader({
 						onToggle={onToggleSelectAll}
 					/>
 				)}
-				<h2 className="text-lg font-semibold tracking-tight truncate text-gray-12">
-					{title}
-				</h2>
+				<h2 className="truncate text-title-sm text-fg-1">{title}</h2>
 				{typeof count === "number" && (
-					<span className="text-sm tabular-nums text-gray-10">
+					<span className="tabular-nums text-body text-fg-2">
 						{count.toLocaleString("en-US")}
 					</span>
 				)}
 			</div>
-			{actions && <div className="flex gap-2 items-center">{actions}</div>}
+			{actions && (
+				<div className="flex flex-wrap gap-2 items-center">{actions}</div>
+			)}
 		</div>
 	);
 }
