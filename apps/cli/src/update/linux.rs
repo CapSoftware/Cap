@@ -232,9 +232,6 @@ fn staged_path(image: &Path) -> Result<PathBuf, String> {
     )))
 }
 
-/// Downloads next to the AppImage, checks the signature against the
-/// compiled-in key, then renames over the AppImage. Until that rename the
-/// AppImage is never written, so any failure leaves it as it was.
 async fn install_appimage(
     release: &Release,
     encoded_key: &str,
@@ -249,8 +246,6 @@ async fn install_appimage(
     replaced
 }
 
-/// Downloads the signed .deb into a new private folder, checks it, then has
-/// dpkg install that exact file.
 async fn install_deb(release: &Release, encoded_key: &str) -> Result<(), String> {
     let folder = std::env::temp_dir().join(format!("cap-update-{}", uuid::Uuid::new_v4().simple()));
     {
@@ -270,17 +265,24 @@ async fn install_deb(release: &Release, encoded_key: &str) -> Result<(), String>
 }
 
 fn run_dpkg(package: &Path) -> Result<(), String> {
-    let status = std::process::Command::new("/usr/bin/pkexec")
+    let output = std::process::Command::new("/usr/bin/pkexec")
         .arg("/usr/bin/dpkg")
         .arg("-i")
         .arg(package)
-        .status()
+        .stdin(std::process::Stdio::inherit())
+        .output()
         .map_err(|error| format!("Could not ask for permission to install: {error}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err("The package wasn't installed. Approve the system prompt, or install it from Cap.so/download.".to_string())
+    if output.status.success() {
+        return Ok(());
     }
+    let detail = String::from_utf8_lossy(&output.stderr);
+    let detail = detail.trim();
+    let message = "The package wasn't installed. Approve the system prompt, or install it from Cap.so/download.";
+    Err(if detail.is_empty() {
+        message.to_string()
+    } else {
+        format!("{message}\n{detail}")
+    })
 }
 
 async fn download_verified(

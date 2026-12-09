@@ -188,26 +188,29 @@ pub(crate) async fn fetch_release(
         Ok(platform) => fetch_release_for(&platform, channel, current).await,
         Err(error) => Err(error),
     };
-    Ok(Some(choose_linux_release(newest, own, reason)))
+    Ok(choose_linux_release(newest, own, reason, channel))
 }
 
-/// The feed answers 400 for an update platform it has no package for.
+/// The feed answers 400 for an update platform it has no package for. The
+/// download page offers stable releases only, so a nightly this install has
+/// no package for is not offered.
 #[cfg(any(target_os = "linux", test))]
 fn choose_linux_release(
     newest: Release,
     own: Result<Option<Release>, String>,
     reason: String,
-) -> Release {
+    channel: UpdateChannel,
+) -> Option<Release> {
     match own {
-        Ok(Some(own)) if own.version >= newest.version => own,
+        Ok(Some(own)) if own.version >= newest.version => Some(own),
         own => {
             if let Err(error) = own {
                 tracing::info!("this install has no package in the update feed: {error}");
             }
-            Release {
+            (channel == UpdateChannel::Stable).then(|| Release {
                 manual_reason: Some(reason),
                 ..newest
-            }
+            })
         }
     }
 }
@@ -871,19 +874,74 @@ mod tests {
 
         // The feed has no rpm or pacman entry yet: 400 "Unknown update platform".
         let unknown = Err("HTTP status client error (400 Bad Request) for url (https://cdn.crabnebula.app/update/cap/cap/linux-x86_64-rpm/0.7.0)".to_string());
-        let notice = choose_linux_release(at("0.7.1"), unknown, reason());
+        let notice =
+            choose_linux_release(at("0.7.1"), unknown, reason(), UpdateChannel::Stable).unwrap();
         assert_eq!(notice.version, Version::new(0, 7, 1));
         assert_eq!(notice.manual_reason.as_deref(), Some(reason().as_str()));
 
         for own in [Ok(None), Ok(Some(at("0.7.0")))] {
-            let notice = choose_linux_release(at("0.7.1"), own, reason());
+            let notice =
+                choose_linux_release(at("0.7.1"), own, reason(), UpdateChannel::Stable).unwrap();
             assert_eq!(notice.manual_reason.as_deref(), Some(reason().as_str()));
             assert_eq!(notice.url, "https://example.com/0.7.1");
         }
 
-        let own = choose_linux_release(at("0.7.1"), Ok(Some(at("0.7.1"))), reason());
+        let own = choose_linux_release(
+            at("0.7.1"),
+            Ok(Some(at("0.7.1"))),
+            reason(),
+            UpdateChannel::Stable,
+        )
+        .unwrap();
         assert_eq!(own.manual_reason, None);
         assert_eq!(own.version, Version::new(0, 7, 1));
+    }
+
+    #[test]
+    fn a_nightly_without_a_package_for_this_install_is_not_offered() {
+        let at = |version: &str| Release {
+            version: Version::parse(version).unwrap(),
+            url: format!("https://example.com/{version}"),
+            signature: "c2ln".into(),
+            notes: None,
+            manual_reason: None,
+        };
+        let reason = || "Update Cap through your RPM package manager.".to_string();
+        let nightly = || at("0.7.2-nightly.3");
+
+        for own in [
+            Err("HTTP status client error (400 Bad Request)".to_string()),
+            Ok(None),
+            Ok(Some(at("0.7.1"))),
+        ] {
+            assert_eq!(
+                choose_linux_release(nightly(), own, reason(), UpdateChannel::Nightly),
+                None
+            );
+        }
+        let own = choose_linux_release(
+            nightly(),
+            Ok(Some(nightly())),
+            reason(),
+            UpdateChannel::Nightly,
+        )
+        .unwrap();
+        assert_eq!(own.manual_reason, None);
+
+        // The stable check still installs the rpm, and the updater keeps the
+        // newer of the two channel results.
+        let stable = choose_linux_release(
+            at("0.7.1"),
+            Ok(Some(at("0.7.1"))),
+            reason(),
+            UpdateChannel::Stable,
+        );
+        let nightly = choose_linux_release(nightly(), Ok(None), reason(), UpdateChannel::Nightly);
+        assert_eq!(
+            stable.as_ref().map(|r| r.manual_reason.is_none()),
+            Some(true)
+        );
+        assert_eq!(nightly, None);
     }
 
     #[test]
