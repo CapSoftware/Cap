@@ -61,10 +61,33 @@ pub(super) fn frame(display: Frame, area: Option<Frame>) -> Frame {
     }
 }
 
+/// X11 capture bounds are physical pixels (see
+/// `target_overlay::capture_scale_factor`); gpui places windows in points.
+fn to_points(frame: Frame, scale: f32) -> Frame {
+    let scale = if scale.is_finite() && scale > 0. {
+        f64::from(scale)
+    } else {
+        1.
+    };
+    Frame {
+        x: frame.x / scale,
+        y: frame.y / scale,
+        width: frame.width / scale,
+        height: frame.height / scale,
+    }
+}
+
 /// Drawing on: opens the surface if the strokes are not already up, takes
 /// the pointer and starts reading Escape. False when the surface could not
 /// open or take the pointer, and nothing changed.
 pub(super) fn start(frame: Frame, cx: &mut App) -> bool {
+    let main = cx.global::<crate::app_windows::AppWindows>().main;
+    let scale = main
+        .update(cx, |_, window, _| {
+            crate::target_overlay::capture_scale_factor(window)
+        })
+        .unwrap_or(1.);
+    let frame = to_points(frame, scale);
     if global(cx).surface.is_some_and(|(_, open)| open != frame) {
         super::close_canvas(cx);
     }
@@ -87,11 +110,16 @@ pub(super) fn start(frame: Frame, cx: &mut App) -> bool {
     true
 }
 
-/// Drawing off: every click goes through the surface again.
+/// Drawing off: every click goes through the surface again. If the surface
+/// cannot let clicks through, it closes, strokes and all, so it never keeps
+/// the pointer once drawing is off.
 pub(super) fn stop(cx: &mut App) {
     ESCAPE_WATCH.fetch_add(1, Ordering::SeqCst);
-    if let Some((surface, _)) = global(cx).surface {
-        set_input(surface, false, cx);
+    if let Some((surface, _)) = global(cx).surface
+        && !set_input(surface, false, cx)
+    {
+        tracing::warn!("drawing surface could not let clicks through; closing it");
+        super::close_canvas(cx);
     }
 }
 
@@ -198,6 +226,29 @@ mod tests {
         for bar in [Some(Desktop::LayerShell), Some(Desktop::Placed), None] {
             assert_eq!(ready(true, bar, || true), Err(Unavailable::Desktop));
         }
+    }
+
+    #[test]
+    fn capture_pixels_become_points_on_a_scaled_desktop() {
+        let second = Frame {
+            x: 3840.,
+            y: 0.,
+            width: 3840.,
+            height: 2160.,
+        };
+        assert_eq!(
+            to_points(second, 2.),
+            Frame {
+                x: 1920.,
+                y: 0.,
+                width: 1920.,
+                height: 1080.,
+            }
+        );
+        assert_eq!(to_points(second, 1.), second);
+        // A scale the window could not report leaves the frame as it is.
+        assert_eq!(to_points(second, 0.), second);
+        assert_eq!(to_points(second, f32::NAN), second);
     }
 
     #[test]
