@@ -416,12 +416,28 @@ async fn create_wayland_source_config(
         open_wayland_portal(&config.config.linux_source, config.config.show_cursor).await?;
     if matches!(config.config.linux_source, LinuxCaptureSource::Area) {
         let displays = Display::list();
-        let selected = displays
+        let display = displays
             .iter()
             .find(|display| display.id() == config.config.display)
-            .and_then(|display| display.raw_handle().logical_bounds())
+            .map(Display::raw_handle);
+        let selected = display
+            .and_then(|display| display.logical_bounds())
             .ok_or_else(|| anyhow!("Selected Wayland display is no longer available"))?;
+        let same_output = display.is_some_and(|display| {
+            portal
+                .stream
+                .mapping_id()
+                .is_some_and(|name| display.is_wayland_output(name))
+        });
+        tracing::info!(
+            position = ?portal.stream.position(),
+            size = ?portal.stream.size(),
+            mapping_id = ?portal.stream.mapping_id(),
+            same_output,
+            "Wayland area stream"
+        );
         if !wayland_area_matches_display(
+            same_output,
             portal.stream.position(),
             portal.stream.size(),
             selected,
@@ -569,12 +585,19 @@ fn wayland_source_type(source: &LinuxCaptureSource) -> ashpd::enumflags2::BitFla
     }
 }
 
+/// `same_output`: the stream's `mapping_id` names the selected output. Some
+/// portals (xdg-desktop-portal-hyprland 1.5) report position (0, 0) and the
+/// buffer size for every monitor, so only the name tells them apart.
 fn wayland_area_matches_display(
+    same_output: bool,
     stream_position: Option<(i32, i32)>,
     stream_size: Option<(i32, i32)>,
     selected: LogicalBounds,
     only_display: bool,
 ) -> bool {
+    if same_output {
+        return true;
+    }
     stream_position.map_or(only_display, |(x, y)| {
         f64::from(x) == selected.position().x() && f64::from(y) == selected.position().y()
     }) && stream_size.map_or(only_display, |(width, height)| {
@@ -5707,30 +5730,81 @@ mod pipewire_frame_tests {
             LogicalSize::new(960.0, 540.0),
         );
         assert!(wayland_area_matches_display(
+            false,
             Some((960, 0)),
             Some((960, 540)),
             selected,
             false,
         ));
         assert!(!wayland_area_matches_display(
+            false,
             Some((0, 0)),
             Some((960, 540)),
             selected,
             false,
         ));
         assert!(!wayland_area_matches_display(
+            false,
             None,
             Some((960, 540)),
             selected,
             false,
         ));
         assert!(!wayland_area_matches_display(
+            false,
             Some((960, 0)),
             Some((1920, 1080)),
             selected,
             false,
         ));
-        assert!(wayland_area_matches_display(None, None, selected, true));
+        assert!(wayland_area_matches_display(
+            false, None, None, selected, true
+        ));
+    }
+
+    #[test]
+    fn wayland_area_accepts_the_monitor_the_portal_names() {
+        use scap_targets::bounds::{LogicalBounds, LogicalPosition, LogicalSize};
+
+        // xdg-desktop-portal-hyprland 1.5: (0, 0) and the buffer size for
+        // every monitor, with the monitor's name in mapping_id.
+        let right = LogicalBounds::new(
+            LogicalPosition::new(1920.0, 0.0),
+            LogicalSize::new(1920.0, 1080.0),
+        );
+        assert!(!wayland_area_matches_display(
+            false,
+            Some((0, 0)),
+            Some((1920, 1080)),
+            right,
+            false,
+        ));
+        assert!(wayland_area_matches_display(
+            true,
+            Some((0, 0)),
+            Some((1920, 1080)),
+            right,
+            false,
+        ));
+
+        let scaled = LogicalBounds::new(
+            LogicalPosition::new(0.0, 0.0),
+            LogicalSize::new(960.0, 540.0),
+        );
+        assert!(!wayland_area_matches_display(
+            false,
+            Some((0, 0)),
+            Some((1920, 1080)),
+            scaled,
+            true,
+        ));
+        assert!(wayland_area_matches_display(
+            true,
+            Some((0, 0)),
+            Some((1920, 1080)),
+            scaled,
+            true,
+        ));
     }
 
     #[test]

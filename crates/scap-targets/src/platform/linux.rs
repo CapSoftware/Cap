@@ -63,6 +63,13 @@ impl DisplayImpl {
         self.wayland_uuid
     }
 
+    /// Whether this is the Wayland output with this name, for example a
+    /// ScreenCast portal stream's `mapping_id`.
+    pub fn is_wayland_output(&self, name: &str) -> bool {
+        self.wayland_uuid
+            .is_some_and(|uuid| wayland::output_uuid(name) == Some(uuid))
+    }
+
     pub fn raw_id(&self) -> DisplayIdImpl {
         DisplayIdImpl(self.id)
     }

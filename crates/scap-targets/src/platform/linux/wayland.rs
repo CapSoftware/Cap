@@ -113,7 +113,7 @@ pub(super) fn displays() -> Option<Vec<DisplayImpl>> {
     query(&connection, QUERY_TIMEOUT)
 }
 
-fn output_uuid(name: &str) -> Option<uuid::Uuid> {
+pub(super) fn output_uuid(name: &str) -> Option<uuid::Uuid> {
     (!name.is_empty()).then(|| uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_DNS, name.as_bytes()))
 }
 
@@ -392,6 +392,18 @@ mod tests {
             output.display(0).unwrap().wayland_uuid(),
             output_uuid("HEADLESS-1")
         );
+    }
+
+    #[test]
+    fn output_matches_only_its_own_name() {
+        let mut output = scaled_output();
+        output.pending.uuid = output_uuid("EXT-1");
+        output.commit_output();
+        let display = output.display(0).unwrap();
+        assert!(display.is_wayland_output("EXT-1"));
+        assert!(!display.is_wayland_output("Virtual-1"));
+        assert!(!display.is_wayland_output(""));
+        assert!(!scaled_output().display(0).unwrap().is_wayland_output(""));
     }
 
     #[test]
