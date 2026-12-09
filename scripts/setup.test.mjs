@@ -89,6 +89,7 @@ test(
 		const nativeUrl = `/spacedriveapp/native-deps/releases/download/v0.26/${nativeName}`;
 		const onnxUrl = `/v3-flatcontainer/microsoft.ml.onnxruntime/${onnxVersion}/${onnxId}.nupkg`;
 		const nativeLibrary = "synthetic native library\n";
+		const nativeLicense = "synthetic native licence\n";
 		const onnxLibrary = "synthetic ONNX library\n";
 		const archives = new Map();
 		{
@@ -98,6 +99,11 @@ test(
 			writeFileSync(
 				path.join(directory, "lib/libavcodec.so.61"),
 				nativeLibrary,
+			);
+			mkdirSync(path.join(directory, "licenses"), { recursive: true });
+			writeFileSync(
+				path.join(directory, "licenses/ffmpeg.COPYING.GPLv3"),
+				nativeLicense,
 			);
 			await execFile("tar", ["-cJf", archive, "-C", directory, "."], {
 				signal: t.signal,
@@ -230,6 +236,16 @@ globalThis.fetch = (input, options) => {
 					readFileSync(path.resolve(gpui, source), "utf8"),
 					contents,
 				);
+				for (const format of ["deb", "rpm", "appimage"]) {
+					const licence =
+						config.bundle.linux[format].files[
+							"/usr/lib/cap/licenses/native-deps/ffmpeg.COPYING.GPLv3"
+						];
+					assert.equal(
+						readFileSync(path.resolve(gpui, licence), "utf8"),
+						nativeLicense,
+					);
+				}
 			}
 			const cargo = readFileSync(
 				path.join(fixture, ".cargo/config.toml"),
