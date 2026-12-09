@@ -92,7 +92,13 @@ pub fn display_image(bundle: &Path) -> Option<PathBuf> {
         super::stale_edit::request(bundle);
         return None;
     }
-    edited_image(bundle).or_else(|| crate::screenshot_editor::bundle_image_path(bundle))
+    edited_image(bundle).or_else(|| {
+        let saved = super::stale_edit::saved_canvas(bundle)?;
+        if !super::stale_edit::canvas_baseline(&saved) {
+            return None;
+        }
+        crate::screenshot_editor::bundle_image_path(bundle)
+    })
 }
 
 pub(crate) fn pin_hook(cx: &App) -> Option<PinHook> {
@@ -2259,6 +2265,45 @@ mod tests {
         assert!(!edited_path(&fixture.bundle).exists());
         assert!(display_image(&fixture.bundle).is_none());
         crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[tokio::test]
+    async fn canvas_output_requires_a_file_for_transformed_images() {
+        use super::super::model::CanvasEdit;
+        use crate::screenshot_output::{bundle_pixels, capture_config};
+
+        let original = RgbaImage::from_fn(40, 20, |x, y| image::Rgba([x as u8, y as u8, 0, 255]));
+        for canvas in [
+            CanvasEdit {
+                quarter_turns: 1,
+                ..Default::default()
+            },
+            CanvasEdit {
+                flip_horizontal: true,
+                ..Default::default()
+            },
+            CanvasEdit {
+                flip_vertical: true,
+                ..Default::default()
+            },
+            CanvasEdit {
+                resize: Some((20, 10)),
+                ..Default::default()
+            },
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let bundle = dir.path().to_path_buf();
+            original.save(bundle.join("original.png")).unwrap();
+            capture_config().write(&bundle).unwrap();
+            canvas.save(&bundle).unwrap();
+            let pixels = bundle_pixels(bundle.clone()).await.unwrap();
+            assert_ne!(pixels, original);
+            let path = write_edit(&pixels, &bundle).unwrap();
+            assert_eq!(display_image(&bundle).as_ref(), Some(&path));
+            std::fs::remove_file(path).unwrap();
+            assert!(display_image(&bundle).is_none());
+            assert_eq!(bundle_pixels(bundle).await.unwrap(), pixels);
+        }
     }
 
     #[gpui::test]
