@@ -16,9 +16,9 @@ fn project() -> ProjectConfiguration {
             ],
             "zoomSegments": [
                 {"start": 0.0, "end": 6.0, "amount": 2.0, "mode": "auto", "transitionSpeed": 0.25},
-                {"start": 6.0, "end": 9.0, "amount": 3.0, "mode": {"manual": {"x": 0.2, "y": 0.8}}, "transitionSpeed": 3.0},
-                {"start": 11.0, "end": 14.0, "amount": 1.6, "mode": "auto", "instantAnimation": true},
-                {"start": 18.0, "end": 25.0, "amount": 2.2, "mode": {"manual": {"x": 0.9, "y": 0.1}}}
+                {"start": 6.0, "end": 9.0, "amount": 3.0, "mode": {"manual": {"x": 0.2, "y": 0.8}}, "transitionSpeed": 3.0, "endTransition": {"speed": 0.5}},
+                {"start": 11.0, "end": 14.0, "amount": 1.6, "mode": "auto", "instantAnimation": true, "endTransition": {"speed": 1.5}},
+                {"start": 18.0, "end": 25.0, "amount": 2.2, "mode": {"manual": {"x": 0.9, "y": 0.1}}, "endTransition": {"instant": true}}
             ]
         }))
         .unwrap(),
