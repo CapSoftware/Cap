@@ -1,8 +1,8 @@
-Third-party software in the Cap RPM package
+Third-party libraries and data in the Cap RPM package
 
-Each entry names a component this package ships, the exact version, its
-licence and where its source code is published. Paths are inside
-/usr/lib/cap/licenses unless they start with /.
+Each entry names a native library, data set or model this package ships, the
+exact version, its licence and where its source code is published. Paths are
+inside /usr/lib/cap/licenses unless they start with /.
 
 FFmpeg 7.1
   Files: /usr/lib/cap/libavcodec.so.61 (61.19.100), libavdevice.so.61
@@ -50,8 +50,9 @@ Unicode CLDR 48
   Source: https://cldr.unicode.org/ (https://github.com/unicode-org/cldr)
 
 alsa-plugins 1.2.6, PulseAudio plugin
-  Files: /usr/lib/cap/alsa-lib/libasound_module_pcm_pulse.so, copied from the build image's
-  Ubuntu package libasound2-plugins 1.2.6-1 (source package alsa-plugins).
+  Files: /usr/lib/cap/alsa-lib/libasound_module_pcm_pulse.so,
+  copied from the build image's Ubuntu package libasound2-plugins 1.2.6-1
+  (source package alsa-plugins).
   Licence: GNU Lesser General Public License, version 2.1 or later, in
   alsa-plugins/LGPL-2.1.txt.
   Source: https://github.com/alsa-project/alsa-plugins

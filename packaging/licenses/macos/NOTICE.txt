@@ -1,7 +1,7 @@
-Third-party software in Cap for macOS
+Third-party libraries and data in Cap for macOS
 
-Each entry names a component Cap for macOS ships, the exact version, its
-licence and where its source code is published.
+Each entry names a native library, data set or model Cap for macOS ships, the
+exact version, its licence and where its source code is published.
 
 FFmpeg 7.1
   Files: Contents/Frameworks/Spacedrive.framework/Libraries: libavcodec

@@ -1,8 +1,9 @@
-Third-party software in Cap for Windows
+Third-party libraries and data in Cap for Windows
 
-Each entry names a component Cap for Windows ships, the exact version, its
-licence and where its source code is published. Paths are inside the
-licenses folder of the Cap install unless they name a file next to Cap.exe.
+Each entry names a native library, data set or model Cap for Windows ships,
+the exact version, its licence and where its source code is published. Paths
+are inside the licenses folder of the Cap install unless they name a file next
+to Cap.exe.
 
 FFmpeg 7.1
   Files next to Cap.exe: avcodec-61.dll (61.19.100), avdevice-61.dll
@@ -36,10 +37,11 @@ whisper.cpp 1.5.4
   Licence: MIT, in whisper.cpp/LICENSE.txt.
   Source: https://github.com/ggerganov/whisper.cpp
 
-Microsoft Visual C++ runtime 14.44.35211.0
+Microsoft Visual C++ runtime
   Files next to Cap.exe: msvcp140.dll, msvcp140_1.dll, vcruntime140.dll and
-  vcruntime140_1.dll, redistributed with Cap under the Visual Studio
-  redistribution terms.
+  vcruntime140_1.dll, from the Visual Studio that built Cap. Each file's
+  version is in its file properties. Redistributed with Cap under the Visual
+  Studio redistribution terms.
 
 Speaker models
   The notices for nemotron-3-diarization and wespeaker-campplus are in the

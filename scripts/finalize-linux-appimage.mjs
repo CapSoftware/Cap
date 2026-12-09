@@ -687,6 +687,11 @@ function dpkgQuery(args, env, run) {
 	});
 }
 
+// Where the dynamic loader and the system install programs, libraries and
+// their plugins; copies elsewhere (under /opt, for example) are not the ones
+// linuxdeploy bundled.
+const systemFile = /^\/(?:usr\/)?(?:bin|lib(?:64)?)(?:\/[^/]+)*$/;
+
 async function owningPackage(name, env, run) {
 	const pattern = name.startsWith("/") ? name : `*/${name}`;
 	let result;
@@ -696,11 +701,23 @@ async function owningPackage(name, env, run) {
 		return null;
 	}
 	const base = path.basename(name);
+	const owners = new Set();
 	for (const line of String(result.stdout ?? "").split("\n")) {
 		const match = /^([^:,\s]+(?::[a-z0-9]+)?): (\/\S+)$/.exec(line.trim());
-		if (match && path.basename(match[2]) === base) return match[1];
+		if (
+			match &&
+			path.basename(match[2]) === base &&
+			systemFile.test(path.dirname(match[2]))
+		) {
+			owners.add(match[1]);
+		}
 	}
-	return null;
+	if (owners.size > 1) {
+		throw new Error(
+			`${name} belongs to more than one package: ${[...owners].join(", ")}`,
+		);
+	}
+	return owners.size === 1 ? [...owners][0] : null;
 }
 
 /**

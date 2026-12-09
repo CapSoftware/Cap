@@ -1116,6 +1116,36 @@ test("every library from the build image ships with its package, versions and co
 		}),
 		/need dpkg-query/,
 	);
+
+	await rm(path.join(appDir, "usr/lib/libunknown.so.1"));
+	const searches = {
+		"libsndfile.so.1": [
+			"vendor-app: /opt/vendor/lib/libsndfile.so.1",
+			"libsndfile1:amd64: /usr/lib/x86_64-linux-gnu/libsndfile.so.1",
+		],
+	};
+	const withSearches = async (command, args, options) => {
+		const lines = searches[args[1]?.replace(/^\*\//, "")];
+		if (args[0] === "--search" && lines) {
+			return { stdout: `${lines.join("\n")}\n` };
+		}
+		return run(command, args, options);
+	};
+	assert.deepEqual(
+		await writeBundledPackageNotices(appDir, {
+			env: {},
+			run: withSearches,
+			docRoot,
+		}),
+		rows,
+	);
+	searches["libsndfile.so.1"].push(
+		"libsndfile-other:amd64: /lib/x86_64-linux-gnu/libsndfile.so.1",
+	);
+	await assert.rejects(
+		writeBundledPackageNotices(appDir, { env: {}, run: withSearches, docRoot }),
+		/libsndfile\.so\.1 belongs to more than one package/,
+	);
 });
 
 async function directAppDir(root) {
