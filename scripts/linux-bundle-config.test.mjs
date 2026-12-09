@@ -152,19 +152,21 @@ test("every Linux format ships the third-party licences and its own notice", () 
 				`../../packaging/licenses/${name}`,
 			);
 		}
-		assert.equal(
-			files["/usr/lib/cap/licenses/freetype/FTL.TXT"],
-			"../../packaging/linux/licenses/freetype/FTL.TXT",
-		);
+		for (const name of ["freetype/FTL.TXT", "cldr/LICENSE.txt"]) {
+			assert.equal(
+				files[`/usr/lib/cap/licenses/${name}`],
+				`../../packaging/linux/licenses/${name}`,
+			);
+		}
 		assert.deepEqual(
-			Object.keys(files).filter((file) => file.includes("/ffmpeg/")),
+			Object.keys(files).filter((file) => file.includes("/native-deps/")),
 			[
-				"/usr/lib/cap/licenses/ffmpeg/ffmpeg.LICENSE.md",
-				"/usr/lib/cap/licenses/ffmpeg/x264.COPYING",
+				"/usr/lib/cap/licenses/native-deps/ffmpeg.LICENSE.md",
+				"/usr/lib/cap/licenses/native-deps/x264.COPYING",
 			],
 		);
 		assert.equal(
-			files["/usr/lib/cap/licenses/ffmpeg/x264.COPYING"],
+			files["/usr/lib/cap/licenses/native-deps/x264.COPYING"],
 			"../../target/native-deps/licenses/x264.COPYING",
 		);
 	}

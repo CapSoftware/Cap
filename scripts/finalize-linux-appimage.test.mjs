@@ -32,6 +32,7 @@ import {
 	relativizeDirIcon,
 	removeWebviewRuntime,
 	selectAppImageGtkBackend,
+	writeBundledPackageNotices,
 } from "./finalize-linux-appimage.mjs";
 
 const runtimeSize = 64;
@@ -985,10 +986,16 @@ test("webview-free finalization hands the pruned AppDir to the output plugin", a
 	);
 	await symlink("libva.so.2.2300.0", path.join(newLibva, "libva.so.2"));
 	await symlink("libva-drm.so.2.2300.0", path.join(newLibva, "libva-drm.so.2"));
+	let noticesFor;
 	const excluded = await finalizeLinuxAppImage(image, {
 		outputPlugin: plugin,
 		unsigned: true,
 		webview: false,
+		packageNotices: async (appDir, options) => {
+			assert.equal(options.env.PATH, "/usr/bin");
+			assert.equal(options.env.TAURI_SIGNING_PRIVATE_KEY, undefined);
+			noticesFor = path.basename(appDir);
+		},
 		env: {
 			CAP_APPIMAGE_LIBVA_DIR: newLibva,
 			PATH: "/usr/bin",
@@ -1001,7 +1008,114 @@ test("webview-free finalization hands the pruned AppDir to the output plugin", a
 	});
 	assert.ok(excluded.includes("usr/lib/libwebkit2gtk-4.1.so.0"));
 	assert.ok(excluded.includes("usr/share/glib-2.0"));
+	assert.equal(noticesFor, "squashfs-root");
 	assert.deepEqual(await readFile(image), finalImage());
+});
+
+test("every library from the build image ships with its package, versions and copyright", async (t) => {
+	const { root } = await fixture(t);
+	const appDir = path.join(root, "AppDir");
+	const docRoot = path.join(root, "share");
+	for (const file of [
+		"usr/bin/Cap",
+		"usr/bin/parec",
+		"usr/lib/libpulse.so.0",
+		"usr/lib/libsndfile.so.1",
+		"usr/lib/libavcodec.so.61",
+		"usr/lib/cap/libavcodec.so.61",
+		"usr/lib/alsa-lib/libasound_module_pcm_pulse.so",
+	]) {
+		await mkdir(path.dirname(path.join(appDir, file)), { recursive: true });
+		await writeFile(path.join(appDir, file), elf(file), { mode: 0o755 });
+	}
+	await writeFile(path.join(appDir, "usr/bin/xdg-mime"), "#!/bin/sh\n");
+	const packages = {
+		"/usr/bin/parec": ["pulseaudio-utils", "1:15.99.1", "pulseaudio"],
+		"libpulse.so.0": ["libpulse0:amd64", "1:15.99.1", "pulseaudio"],
+		"libsndfile.so.1": ["libsndfile1:amd64", "1.0.31", "libsndfile"],
+		"libasound_module_pcm_pulse.so": [
+			"libasound2-plugins:amd64",
+			"1.2.6-1",
+			"alsa-plugins",
+		],
+	};
+	for (const [owner, licence] of [
+		["pulseaudio-utils", "LGPL-2.1"],
+		["libpulse0", "LGPL-2.1"],
+		["libsndfile1", "LGPL-2.1"],
+		["libasound2-plugins", "GPL-2"],
+	]) {
+		await mkdir(path.join(docRoot, "doc", owner), { recursive: true });
+		await writeFile(
+			path.join(docRoot, "doc", owner, "copyright"),
+			`${owner} copyright\nSee /usr/share/common-licenses/${licence}.\n`,
+		);
+	}
+	await mkdir(path.join(docRoot, "common-licenses"), { recursive: true });
+	await writeFile(path.join(docRoot, "common-licenses/LGPL-2.1"), "LGPL text");
+	await writeFile(path.join(docRoot, "common-licenses/GPL-2"), "GPL text");
+	const run = async (command, args, options) => {
+		assert.equal(command, "dpkg-query");
+		assert.equal(options.env.LC_ALL, "C");
+		if (args[0] === "--version") return { stdout: "1.21" };
+		if (args[0] === "--search") {
+			const key = args[1].replace(/^\*\//, "");
+			const entry = packages[key];
+			if (!entry) throw new Error("dpkg-query failed with 1");
+			return {
+				stdout: `${entry[0]}: /usr/lib/x86_64-linux-gnu/${path.basename(key)}\n`,
+			};
+		}
+		assert.equal(args[0], "--show");
+		const entry = Object.values(packages).find(([owner]) => owner === args[2]);
+		const binary = entry[0].replace(/:.*/, "");
+		return { stdout: `${binary}\t${entry[1]}\t${entry[2]}\t${entry[1]}` };
+	};
+	const rows = await writeBundledPackageNotices(appDir, {
+		env: { PATH: "/usr/bin" },
+		run,
+		docRoot,
+	});
+	assert.deepEqual(rows, [
+		"usr/bin/parec\tpulseaudio-utils\t1:15.99.1\tpulseaudio\t1:15.99.1",
+		"usr/lib/alsa-lib/libasound_module_pcm_pulse.so\tlibasound2-plugins\t1.2.6-1\talsa-plugins\t1.2.6-1",
+		"usr/lib/libpulse.so.0\tlibpulse0\t1:15.99.1\tpulseaudio\t1:15.99.1",
+		"usr/lib/libsndfile.so.1\tlibsndfile1\t1.0.31\tlibsndfile\t1.0.31",
+	]);
+	const notices = path.join(appDir, "usr/lib/cap/licenses/packages");
+	const listing = await readFile(path.join(notices, "PACKAGES.txt"), "utf8");
+	for (const row of rows) assert.ok(listing.includes(`${row}\n`), row);
+	assert.equal(
+		await readFile(path.join(notices, "libsndfile1/copyright"), "utf8"),
+		"libsndfile1 copyright\nSee /usr/share/common-licenses/LGPL-2.1.\n",
+	);
+	assert.equal(
+		await readFile(path.join(notices, "common-licenses/LGPL-2.1"), "utf8"),
+		"LGPL text",
+	);
+	assert.equal(
+		await readFile(path.join(notices, "common-licenses/GPL-2"), "utf8"),
+		"GPL text",
+	);
+
+	await writeFile(
+		path.join(appDir, "usr/lib/libunknown.so.1"),
+		elf("libunknown"),
+	);
+	await assert.rejects(
+		writeBundledPackageNotices(appDir, { env: {}, run, docRoot }),
+		/No Debian package owns usr\/lib\/libunknown\.so\.1/,
+	);
+	await assert.rejects(
+		writeBundledPackageNotices(appDir, {
+			env: {},
+			run: async () => {
+				throw new Error("spawnSync dpkg-query ENOENT");
+			},
+			docRoot,
+		}),
+		/need dpkg-query/,
+	);
 });
 
 async function directAppDir(root) {

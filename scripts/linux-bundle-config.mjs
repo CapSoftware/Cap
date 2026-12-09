@@ -45,9 +45,10 @@ function licenseFiles(format, nativeDepsLicenses) {
 		[`${licenses}/onnxruntime/LICENSE.txt`]: `${root}/packaging/licenses/onnxruntime/LICENSE.txt`,
 		[`${licenses}/whisper.cpp/LICENSE.txt`]: `${root}/packaging/licenses/whisper.cpp/LICENSE.txt`,
 		[`${licenses}/freetype/FTL.TXT`]: `${root}/packaging/linux/licenses/freetype/FTL.TXT`,
+		[`${licenses}/cldr/LICENSE.txt`]: `${root}/packaging/linux/licenses/cldr/LICENSE.txt`,
 	};
 	for (const name of [...new Set(nativeDepsLicenses)].toSorted()) {
-		files[`${licenses}/ffmpeg/${name}`] =
+		files[`${licenses}/native-deps/${name}`] =
 			`${root}/target/native-deps/licenses/${name}`;
 	}
 	if (format !== "deb") {

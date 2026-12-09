@@ -669,6 +669,137 @@ export async function signUpdaterArtifact(
 	}
 }
 
+// Cap's own executables; everything else under usr/bin and usr/lib came from
+// the build image or from native-deps.
+const capExecutables = new Set(["Cap", "cap-muxer", "cap-cli"]);
+
+const exists = (filename) =>
+	stat(filename).then(
+		() => true,
+		() => false,
+	);
+
+function dpkgQuery(args, env, run) {
+	return run("dpkg-query", args, {
+		env: { ...env, LC_ALL: "C" },
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "ignore"],
+	});
+}
+
+async function owningPackage(name, env, run) {
+	const pattern = name.startsWith("/") ? name : `*/${name}`;
+	let result;
+	try {
+		result = await dpkgQuery(["--search", pattern], env, run);
+	} catch {
+		return null;
+	}
+	const base = path.basename(name);
+	for (const line of String(result.stdout ?? "").split("\n")) {
+		const match = /^([^:,\s]+(?::[a-z0-9]+)?): (\/\S+)$/.exec(line.trim());
+		if (match && path.basename(match[2]) === base) return match[1];
+	}
+	return null;
+}
+
+/**
+ * Writes usr/lib/cap/licenses/packages: for every program and library the
+ * AppImage carries from the build image, its Debian package and source
+ * package with their exact versions (PACKAGES.txt), the package's copyright
+ * file, and the common licence texts those files refer to. A file no package
+ * owns stops the build, unless it is a native-deps copy also in usr/lib/cap.
+ */
+export async function writeBundledPackageNotices(
+	appDir,
+	{ env = process.env, run = runCommand, docRoot = "/usr/share" } = {},
+) {
+	const files = [];
+	for (const directory of ["usr/bin", "usr/lib", "usr/lib/alsa-lib"]) {
+		const entries = await readdir(path.join(appDir, directory), {
+			withFileTypes: true,
+		}).catch(() => []);
+		for (const entry of entries) {
+			if (!entry.isFile() || capExecutables.has(entry.name)) continue;
+			const filename = path.join(appDir, directory, entry.name);
+			if (await isElf(filename)) files.push(`${directory}/${entry.name}`);
+		}
+	}
+	try {
+		await dpkgQuery(["--version"], env, run);
+	} catch (error) {
+		throw new Error(
+			"The AppImage's licence notices need dpkg-query: build it on Debian or Ubuntu",
+			{ cause: error },
+		);
+	}
+	const output = path.join(appDir, "usr/lib/cap/licenses/packages");
+	await rm(output, { recursive: true, force: true });
+	await mkdir(path.join(output, "common-licenses"), { recursive: true });
+	const rows = [];
+	const copied = new Set();
+	for (const file of files.toSorted()) {
+		const name = path.basename(file);
+		const owner = await owningPackage(
+			file.startsWith("usr/bin/") ? `/${file}` : name,
+			env,
+			run,
+		);
+		if (!owner) {
+			const nativeDeps = path.join(appDir, "usr/lib/cap", name);
+			if (await exists(nativeDeps)) continue;
+			throw new Error(`No Debian package owns ${file}; its licence is unknown`);
+		}
+		const fields = String(
+			(
+				await dpkgQuery(
+					[
+						"--show",
+						`--showformat=\${Package}\t\${Version}\t\${source:Package}\t\${source:Version}`,
+						owner,
+					],
+					env,
+					run,
+				)
+			).stdout ?? "",
+		).trim();
+		const [binary, version, source, sourceVersion] = fields.split("\t");
+		if (!binary || !version || !source || !sourceVersion) {
+			throw new Error(`dpkg-query gave no versions for ${owner}`);
+		}
+		rows.push([file, binary, version, source, sourceVersion].join("\t"));
+		if (copied.has(binary)) continue;
+		copied.add(binary);
+		const copyright = await readFile(
+			path.join(docRoot, "doc", binary, "copyright"),
+			"utf8",
+		);
+		await mkdir(path.join(output, binary), { recursive: true });
+		await writeFile(path.join(output, binary, "copyright"), copyright);
+		for (const [, licence] of copyright.matchAll(
+			/\/usr\/share\/common-licenses\/([A-Za-z0-9.+_-]*[A-Za-z0-9+_-])/g,
+		)) {
+			const target = path.join(output, "common-licenses", licence);
+			if (await exists(target)) continue;
+			const text = await readFile(
+				path.join(docRoot, "common-licenses", licence),
+				"utf8",
+			).catch(() => null);
+			if (text !== null) await writeFile(target, text);
+		}
+	}
+	await writeFile(
+		path.join(output, "PACKAGES.txt"),
+		`${[
+			"Programs and libraries in this AppImage that come from the Ubuntu build image, with the Debian package and source package each one is built from and their exact versions. Each package's copyright file is in the folder of the same name; the licence texts they refer to are in common-licenses.",
+			"",
+			"File\tPackage\tVersion\tSource package\tSource version",
+			...rows,
+		].join("\n")}\n`,
+	);
+	return rows;
+}
+
 export async function finalizeLinuxAppImage(
 	filename,
 	{
@@ -677,6 +808,7 @@ export async function finalizeLinuxAppImage(
 		env = process.env,
 		run = runCommand,
 		replace = rename,
+		packageNotices = writeBundledPackageNotices,
 		outputPlugin = path.join(
 			env.XDG_CACHE_HOME || path.join(homedir(), ".cache"),
 			"tauri/linuxdeploy-plugin-appimage.AppImage",
@@ -724,6 +856,7 @@ export async function finalizeLinuxAppImage(
 			await isolateBundledLibva(appDir, {
 				replacement: await fallbackLibvaDirectory(work, { env: tools, run }),
 			});
+			await packageNotices(appDir, { env: tools, run });
 			await notifyStartupInDesktopEntries(appDir, [
 				"Cap.desktop",
 				"usr/share/applications/Cap.desktop",

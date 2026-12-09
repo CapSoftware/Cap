@@ -659,7 +659,7 @@ jobs:
           echo "Inspecting $DEB"
           WORK="$(mktemp -d)"
           dpkg-deb -x "$DEB" "$WORK"
-          for licence in NOTICE.txt onnxruntime/LICENSE.txt whisper.cpp/LICENSE.txt freetype/FTL.TXT ffmpeg/ffmpeg.COPYING.GPLv3; do
+          for licence in NOTICE.txt onnxruntime/LICENSE.txt whisper.cpp/LICENSE.txt freetype/FTL.TXT cldr/LICENSE.txt native-deps/ffmpeg.COPYING.GPLv3; do
             test -s "$WORK/usr/lib/cap/licenses/$licence"
           done
           head -n1 "$WORK/usr/lib/cap/licenses/NOTICE.txt" | grep -q 'deb'
@@ -774,7 +774,7 @@ jobs:
           verify_licenses() {
             local root="$1" format="$2"
             shift 2
-            for licence in NOTICE.txt onnxruntime/LICENSE.txt whisper.cpp/LICENSE.txt freetype/FTL.TXT ffmpeg/ffmpeg.COPYING.GPLv3 alsa-plugins/LGPL-2.1.txt "$@"; do
+            for licence in NOTICE.txt onnxruntime/LICENSE.txt whisper.cpp/LICENSE.txt freetype/FTL.TXT cldr/LICENSE.txt native-deps/ffmpeg.COPYING.GPLv3 alsa-plugins/LGPL-2.1.txt "$@"; do
               test -s "$root/usr/lib/cap/licenses/$licence"
             done
             head -n1 "$root/usr/lib/cap/licenses/NOTICE.txt" | grep -q "$format"
@@ -823,7 +823,9 @@ jobs:
           fi
           test "$(cat "$APPROOT/usr/lib/cap/package-format")" = appimage
           test -x "$APPROOT/usr/bin/pactl"
-          verify_licenses "$APPROOT" AppImage pulseaudio/LGPL-2.1.txt pulseaudio/NOTICE.txt
+          verify_licenses "$APPROOT" AppImage pulseaudio/LGPL-2.1.txt pulseaudio/NOTICE.txt packages/pulseaudio-utils/copyright packages/libpulse0/copyright
+          grep -qP '^usr/bin/parec\tpulseaudio-utils\t[^\t]+\tpulseaudio\t' "$APPROOT/usr/lib/cap/licenses/packages/PACKAGES.txt"
+          grep -qP '^usr/lib/libpulse\.so\.0\tlibpulse0\t' "$APPROOT/usr/lib/cap/licenses/packages/PACKAGES.txt"
           test -s "$APPROOT/usr/lib/alsa-lib/libasound_module_pcm_pulse.so"
           test -s "$APPROOT/usr/lib/cap/alsa-pulse.conf"
           grep -qx "<confdir:alsa.conf>" "$APPROOT/usr/lib/cap/alsa-pulse-appimage.conf"
@@ -866,7 +868,7 @@ jobs:
           test -s "${PACKAGES[0]}"
           test "$(bsdtar -xOf "${PACKAGES[0]}" usr/lib/cap/package-format)" = arch
           bsdtar -xOf "${PACKAGES[0]}" usr/lib/cap/licenses/NOTICE.txt | head -n1 | grep -q 'Arch'
-          test -n "$(bsdtar -xOf "${PACKAGES[0]}" usr/lib/cap/licenses/ffmpeg/ffmpeg.COPYING.GPLv3)"
+          test -n "$(bsdtar -xOf "${PACKAGES[0]}" usr/lib/cap/licenses/native-deps/ffmpeg.COPYING.GPLv3)"
 
       - name: Verify Windows installer contents
         if: ${{ runner.os == 'Windows' }}
