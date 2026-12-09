@@ -1699,6 +1699,164 @@ fn a_launch_keeps_scratch_audio_a_finished_note_could_not_take_in() {
     assert!(!scratch.exists());
 }
 
+fn old_scratch(root: &std::path::Path, id: &str) -> std::path::PathBuf {
+    aged_scratch(root, id, 600)
+}
+
+fn aged_scratch(root: &std::path::Path, id: &str, secs: u64) -> std::path::PathBuf {
+    let dir = persist::scratch_dir_in(root, id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("you.ogg"), b"x").unwrap();
+    // Every file: one fresh file keeps a folder as if it were in use.
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(secs);
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(entry.unwrap().path())
+            .unwrap();
+        file.set_modified(old).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn a_launch_keeps_the_scratch_audio_of_a_note_whose_record_cannot_be_read() {
+    let (_dir, library, meta, root) = note_recorded_both_ways(true);
+    let unread = old_scratch(&root, &meta.id);
+    let forgotten = old_scratch(&root, "forgotten");
+    let record = library
+        .doc_dir(&meta.id)
+        .unwrap()
+        .join(cap_meetings::library::DOC_FILE);
+    std::fs::write(&record, b"{ not a record").unwrap();
+    assert!(library.load(&meta.id).is_err(), "the record is unreadable");
+
+    let opened = persist::OpenedHere::default();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+
+    assert!(
+        unread.join("you.ogg").exists(),
+        "what an unreadable note needs is unknown"
+    );
+    assert!(!forgotten.exists(), "scratch no note has still goes");
+
+    // Kept only for as long as that note is there.
+    library.delete_permanently(&meta.id).unwrap();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+    assert!(!unread.exists(), "the next launch sweeps it");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_launch_keeps_the_scratch_audio_of_a_note_the_list_passes_over() {
+    use cap_meetings::library::{ListFilter, TrashFilter};
+    let (dir, library, meta, root) = note_recorded_both_ways(true);
+    let unlisted = old_scratch(&root, &meta.id);
+    // The list passes over an entry that is not a plain folder; the note
+    // is still there behind it.
+    let place = library.doc_dir(&meta.id).unwrap();
+    let moved = dir.path().join("elsewhere");
+    std::fs::rename(&place, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &place).unwrap();
+    let listing = library
+        .list(&ListFilter {
+            kind: None,
+            trash: TrashFilter::Include,
+            folder_id: None,
+        })
+        .unwrap();
+    assert!(listing.docs.is_empty() && listing.broken.is_empty());
+
+    let opened = persist::OpenedHere::default();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+    assert!(
+        unlisted.join("you.ogg").exists(),
+        "what a note the list does not show needs is unknown"
+    );
+
+    // Gone for sure: the next launch sweeps it.
+    std::fs::remove_file(&place).unwrap();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+    assert!(!unlisted.exists());
+}
+
+#[test]
+fn a_launch_stops_keeping_scratch_audio_it_learnt_nothing_about_for_a_month() {
+    let (_dir, library, meta, root) = note_recorded_both_ways(true);
+    let unread = aged_scratch(&root, &meta.id, 31 * 24 * 60 * 60);
+    let record = library
+        .doc_dir(&meta.id)
+        .unwrap()
+        .join(cap_meetings::library::DOC_FILE);
+    std::fs::write(&record, b"{ not a record").unwrap();
+
+    let opened = persist::OpenedHere::default();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+
+    assert!(record.exists(), "the note is still there, unread");
+    assert!(!unread.exists(), "kept for a month, not for good");
+}
+
+#[test]
+fn a_launch_keeps_scratch_audio_a_note_still_lists_however_old() {
+    let (_dir, library, meta, root) = note_recorded_both_ways(true);
+    let listed = aged_scratch(&root, &meta.id, 90 * 24 * 60 * 60);
+    let forgotten = aged_scratch(&root, "forgotten", 90 * 24 * 60 * 60);
+
+    let opened = persist::OpenedHere::default();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+
+    assert!(!forgotten.exists(), "scratch as old that no note has goes");
+    assert!(persist::flag(
+        &library.load(&meta.id).unwrap(),
+        persist::SCRATCH_KEY
+    ));
+    assert!(
+        listed.join("others-2.ogg").exists(),
+        "a month is the limit for a note nothing was learnt about, not for this one"
+    );
+}
+
+#[test]
+fn a_launch_sweeps_the_scratch_audio_of_a_note_folder_with_no_record() {
+    let (_dir, library, meta, root) = note_recorded_both_ways(true);
+    let left = old_scratch(&root, &meta.id);
+    // What a delete that did not finish leaves: the folder, no record.
+    let place = library.doc_dir(&meta.id).unwrap();
+    std::fs::remove_file(place.join(cap_meetings::library::DOC_FILE)).unwrap();
+    assert!(place.exists());
+
+    let opened = persist::OpenedHere::default();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+
+    assert!(!left.exists(), "no note stands there any more");
+}
+
+#[test]
+fn a_launch_deletes_no_scratch_audio_when_the_notes_cannot_be_listed() {
+    let (dir, library, meta, root) = note_recorded_both_ways(true);
+    let kept = old_scratch(&root, &meta.id);
+    let forgotten = old_scratch(&root, "forgotten");
+    let notes = dir.path().join("documents");
+    let moved = dir.path().join("moved-away");
+    std::fs::rename(&notes, &moved).unwrap();
+
+    let opened = persist::OpenedHere::default();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+
+    assert!(kept.join("you.ogg").exists());
+    assert!(
+        forgotten.join("you.ogg").exists(),
+        "nothing is deleted on an unread list"
+    );
+
+    // The next launch that can list the notes sweeps as before.
+    std::fs::rename(&moved, &notes).unwrap();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+    assert!(!forgotten.exists(), "scratch no note has goes");
+    assert!(kept.join("you.ogg").exists(), "a note still lists this one");
+}
+
 #[test]
 fn saved_audio_keeps_every_sample_up_to_a_partial_last_frame() {
     // Opus frames are 20 ms (320 samples here); a meeting stops anywhere.
