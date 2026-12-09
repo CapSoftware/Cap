@@ -60,8 +60,14 @@ pub fn enabled() -> bool {
 /// Linux draws the glass only on a GPU: on a software renderer (llvmpipe,
 /// lavapipe) the blur cost more than opening the picker. Unknown counts as
 /// software.
+#[cfg(target_os = "linux")]
 pub fn glass_drawn(specs: Option<&gpui::GpuSpecs>) -> bool {
-    !STILL_ONLY || specs.is_some_and(|specs| !crate::onboarding_window::draws_on_cpu(specs))
+    specs.is_some_and(|specs| !crate::onboarding_window::draws_on_cpu(specs))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub const fn glass_drawn(_specs: Option<&gpui::GpuSpecs>) -> bool {
+    true
 }
 
 /// Whether a picker may grab a still for its glass alone. Only where the
