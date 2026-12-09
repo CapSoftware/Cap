@@ -30,6 +30,7 @@ const root = "../..";
 export function createLinuxBundleConfig(libraryNames, debDependencies = []) {
 	const files = {};
 	for (const name of [...new Set(libraryNames)].toSorted()) {
+		if (name === "libheif.so.1") continue;
 		files[`/usr/lib/cap/${name}`] =
 			`${root}/target/native-deps/cap-deb-libs/${name}`;
 	}

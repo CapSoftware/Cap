@@ -678,22 +678,21 @@ jobs:
             exit 1
           fi
 
-          # (1) every FFmpeg soname the binaries NEED is bundled
-          NEEDED="$(for executable in "${EXECUTABLES[@]}"; do objdump -p "$executable"; done | awk '/NEEDED/{print $2}' | grep -E '^lib(av|sw|postproc)' | sort -u || true)"
-          echo "Binaries NEED FFmpeg sonames:"; echo "${NEEDED:-(none)}"
+          NEEDED="$(objdump -p "${EXECUTABLES[@]}" "$WORK"/usr/lib/cap/*.so* | awk '$1 == "NEEDED" && $2 ~ /^lib(avcodec|avdevice|avfilter|avformat|avutil|swresample|swscale|postproc|heif)\.so/ {print $2}' | sort -u)"
+          echo "Required media libraries:"; echo "${NEEDED:-(none)}"
           echo "Bundled FFmpeg libs:"; ls -1 "$WORK/usr/lib/cap" 2>/dev/null || true
           MISSING=0
           for so in $NEEDED; do
             if [[ ! -f "$WORK/usr/lib/cap/$so" ]]; then
-              echo "::error::A binary NEEDs $so but it is not bundled under /usr/lib/cap/"
+              echo "::error::An executable or shared library needs $so but it is not bundled under /usr/lib/cap/"
               MISSING=1
             fi
           done
           if [[ "$MISSING" -ne 0 ]]; then
-            echo "::error::FFmpeg soname mismatch between binaries and bundled libs."
+            echo "::error::Media library dependency missing from the bundle."
             exit 1
           fi
-          echo "FFmpeg soname bundle OK"
+          echo "Media library dependencies OK"
 
           # (2) runtime libs that are NOT bundled must be declared in the .deb
           # Depends, or the dynamic loader aborts at launch.
@@ -823,7 +822,7 @@ jobs:
           fi
           test -e "$APPROOT/usr/lib/cap/libva/libva.so.2"
           test -e "$APPROOT/usr/lib/cap/libva/libva-drm.so.2"
-          grep -qx 'exec "$cap_appdir/usr/bin/Cap" "$@"' "$APPROOT/AppRun"
+          grep -Fqx "exec \"\$cap_appdir/usr/bin/Cap\" \"\$@\"" "$APPROOT/AppRun"
           if grep -q 'AppRun.cap-original' "$APPROOT/AppRun"; then
             echo "::error::The Cap AppImage still starts through the generic AppImage launcher"
             exit 1
