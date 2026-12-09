@@ -157,7 +157,13 @@ pub fn frame_layout(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reload {
-    Edit { clear_project_crop: bool, before: u64 },
+    /// `flatten`: this reload puts a flattened image in, so it takes the
+    /// annotations with it.
+    Edit {
+        clear_project_crop: bool,
+        before: u64,
+        flatten: bool,
+    },
     Restore,
 }
 
@@ -180,7 +186,17 @@ impl ScreenshotEditorWindow {
             return;
         }
         let before = state_key(&self.project);
-        self.reload_canvas(next, info.inset, Reload::Edit { clear_project_crop, before }, window, cx);
+        self.reload_canvas(
+            next,
+            info.inset,
+            Reload::Edit {
+                clear_project_crop,
+                before,
+                flatten: false,
+            },
+            window,
+            cx,
+        );
     }
 
     /// Flatten Annotations: the image and its annotations (no background)
@@ -232,6 +248,7 @@ impl ScreenshotEditorWindow {
             remap_annotations(&mut config.annotations, &map);
         }
         let started = state_key(&self.project);
+        let renderer = export_tx.clone();
         let bundle = self.bundle.clone();
         self.canvas.output.busy = true;
         cx.notify();
@@ -256,11 +273,32 @@ impl ScreenshotEditorWindow {
             this.update_in(cx, |this, window, cx| {
                 this.canvas.output.busy = false;
                 // Edits made while it rendered are not in the image: keep them
-                // and drop this result rather than clearing them.
+                // and drop this result rather than clearing them. A canvas
+                // edit made meanwhile (an inset, an added image, an expand)
+                // changes the source this image was drawn from, even when the
+                // project reads the same: flatten again on the new source,
+                // once its renderer runs.
+                let edited = state_key(&this.project) != started;
+                let source_changed = this
+                    .canvas
+                    .info
+                    .as_ref()
+                    .is_none_or(|now| now.edit != info.edit || now.inset != info.inset);
+                let restarted = !this
+                    .export_tx
+                    .as_ref()
+                    .is_some_and(|tx| tx.same_channel(&renderer));
                 if let Ok(name) = &written
-                    && state_key(&this.project) != started
+                    && (edited || this.canvas.reloading || source_changed || restarted)
                 {
                     let _ = std::fs::remove_file(this.bundle.join(name));
+                    if !edited {
+                        if this.canvas.reloading || !restarted {
+                            this.canvas.flatten_after_restart = true;
+                        } else {
+                            this.flatten_annotations(window, cx);
+                        }
+                    }
                     this.drain_queued_writes(window, cx);
                     cx.notify();
                     return;
@@ -272,10 +310,19 @@ impl ScreenshotEditorWindow {
                             fill: info.edit.fill,
                             ..CanvasEdit::default()
                         };
-                        this.canvas.pending_flatten = true;
                         let clear_project_crop = this.project.background.crop.is_some();
                         let before = state_key(&this.project);
-                        this.reload_canvas(next, 0, Reload::Edit { clear_project_crop, before }, window, cx);
+                        this.reload_canvas(
+                            next,
+                            0,
+                            Reload::Edit {
+                                clear_project_crop,
+                                before,
+                                flatten: true,
+                            },
+                            window,
+                            cx,
+                        );
                     }
                     Err(error) => this.toast_error(error, window, cx),
                 }
@@ -302,7 +349,17 @@ impl ScreenshotEditorWindow {
         let mut next = info.edit.clone();
         self.fold_legacy_crop(&mut next, &info);
         let before = state_key(&self.project);
-        self.reload_canvas(next, inset, Reload::Edit { clear_project_crop, before }, window, cx);
+        self.reload_canvas(
+            next,
+            inset,
+            Reload::Edit {
+                clear_project_crop,
+                before,
+                flatten: false,
+            },
+            window,
+            cx,
+        );
     }
 
     /// A crop saved by the older crop dialog lives on the project; carry it
@@ -401,6 +458,8 @@ impl ScreenshotEditorWindow {
                     }
                     Err(error) => {
                         this.canvas.pending_preset = None;
+                        // No renderer restart follows a failed reload.
+                        this.canvas.flatten_after_restart = false;
                         tracing::error!("applying the canvas edit failed: {error}");
                         let _ = info.edit.save(&this.bundle);
                         this.toast_error(error, window, cx);
@@ -427,7 +486,12 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
     ) {
         let image_size = (source.width, source.height);
-        if let Reload::Edit { clear_project_crop, before } = mode {
+        if let Reload::Edit {
+            clear_project_crop,
+            before,
+            flatten,
+        } = mode
+        {
             self.canvas.edit_states.push((before, old.edit.clone()));
             drop_display_position(&mut self.project, self.frame_size);
             let old_frame_to_original = self
@@ -439,7 +503,7 @@ impl ScreenshotEditorWindow {
             if let Some(preset) = self.canvas.pending_preset.take() {
                 preset.apply(&mut self.project);
             }
-            if std::mem::take(&mut self.canvas.pending_flatten) {
+            if flatten {
                 self.project.annotations.clear();
             }
             self.project.background.inset = new.inset;
