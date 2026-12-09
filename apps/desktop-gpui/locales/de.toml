@@ -1564,7 +1564,7 @@ no_microphone_body = "Diese Aufnahme enthält Ihre Stimme nicht."
 open_recording_failed = "Diese Aufnahme konnte nicht geöffnet werden: {error}"
 
 [dialog.capture]
-approve_shortcut = "Bestätigen Sie ein Aufnahmekürzel oder aktivieren Sie das Cap-Stopp-Symbol in der Taskleiste, sobald es erscheint. Die Aufnahme hat noch nicht begonnen."
+approve_shortcut = "Bestätigen Sie ein Aufnahmekürzel oder aktivieren Sie das Cap-Aufnahmesymbol in der Taskleiste, sobald es erscheint. Die Aufnahme hat noch nicht begonnen."
 area_unavailable = "Der ausgewählte Bereich hat sich geändert oder ist nicht mehr verfügbar. Wählen Sie ihn erneut aus."
 camera_needs_x11 = "Instant-Kameraeinblendungen benötigen unter Linux einen X11-Desktop"
 camera_notice = "Cap blendet die Kameravorschau und die Aufnahmesteuerung aus. Eine ausgewählte Kamera wird weiterhin als separate, bearbeitbare Spur aufgenommen."
@@ -1581,7 +1581,11 @@ source_lost = "Cap hat die Aufnahme beendet, weil das Aufnahmeziel nicht mehr ve
 source_lost_title = "Aufnahme beendet"
 stopped_updating = "Ihr Grafiktreiber wurde während dieser Aufnahme beendet oder neu gestartet, daher ändert sich das Bild ab {time} nicht mehr. Der Ton wurde bis zum Ende aufgenommen."
 stopped_updating_title = "Bildschirm wurde nicht mehr aktualisiert"
-tray_stop_hint = "Aktivieren Sie das Cap-Stopp-Symbol in der Taskleiste, um zu starten. Aktivieren Sie es erneut, um zu beenden. Die Aufnahme beginnt erst, wenn Sie dieses Steuerelement verwenden."
+tray_start_entry = "Aufnahme starten"
+tray_start_title = "Cap-Aufnahme starten"
+tray_stop_entry = "Aufnahme beenden"
+tray_stop_hint = "Aktivieren Sie das Cap-Aufnahmesymbol in der Taskleiste, um zu starten. Während der Aufnahme wird es zu einem Stopp-Symbol. Aktivieren Sie es erneut, um zu beenden."
+tray_stop_title = "Cap-Aufnahme beenden"
 window_unavailable = "Das ausgewählte Fenster ist nicht mehr verfügbar. Wählen Sie es erneut aus."
 
 [dialog.clipboard]

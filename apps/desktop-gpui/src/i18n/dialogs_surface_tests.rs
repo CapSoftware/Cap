@@ -206,7 +206,7 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::dialog::capture::approve_shortcut(),
-            "Approve a recording shortcut, or activate the Cap Stop tray icon when it appears. Recording has not started.",
+            "Approve a recording shortcut, or activate the Cap record tray icon when it appears. Recording has not started.",
         ),
         (
             tr::dialog::capture::area_unavailable(),
@@ -248,10 +248,17 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::dialog::capture::shortcut_description(),
             "Start or stop this Cap recording",
         ),
+        (tr::dialog::capture::tray_start_entry(), "Start recording"),
+        (
+            tr::dialog::capture::tray_start_title(),
+            "Start Cap recording",
+        ),
+        (tr::dialog::capture::tray_stop_entry(), "Stop recording"),
         (
             tr::dialog::capture::tray_stop_hint(),
-            "Activate the Cap Stop tray icon to start. Activate the same icon again to stop. Recording will not start until you use that control.",
+            "Activate the Cap record tray icon to start. It turns into a stop icon while recording. Activate it again to stop.",
         ),
+        (tr::dialog::capture::tray_stop_title(), "Stop Cap recording"),
         (
             tr::dialog::capture::window_unavailable(),
             "The selected window is no longer available. Select it again.",

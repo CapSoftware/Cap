@@ -545,6 +545,7 @@ struct WaylandStop {
     label: String,
     ready: bool,
     cancel: flume::Sender<()>,
+    ended: flume::Sender<()>,
     worker: Option<tokio::task::JoinHandle<Result<(), String>>>,
     cleanup: Option<futures_util::future::Shared<gpui::Task<Result<(), String>>>>,
 }
@@ -676,14 +677,21 @@ fn reserve_wayland_stop(generation: u64, cx: &mut App) -> anyhow::Result<()> {
     );
     let hold = crate::wayland_shortcuts::hold_for_recording(cx);
     let (cancel, cancelled) = flume::bounded(1);
+    let (ended, capture_ended) = flume::bounded(1);
     let (events, received) = flume::unbounded();
-    let worker =
-        gpui_tokio::Tokio::handle(cx).spawn(run_wayland_stop(generation, hold, cancelled, events));
+    let worker = gpui_tokio::Tokio::handle(cx).spawn(run_wayland_stop(
+        generation,
+        hold,
+        cancelled,
+        capture_ended,
+        events,
+    ));
     cx.set_global(WaylandStop {
         generation,
         label: tr::dialog::capture::approve_shortcut().into(),
         ready: false,
         cancel,
+        ended,
         worker: Some(worker),
         cleanup: None,
     });
@@ -769,6 +777,7 @@ async fn run_wayland_stop(
     generation: u64,
     hold: crate::wayland_shortcuts::RecordingHold,
     cancel: flume::Receiver<()>,
+    capture_ended: flume::Receiver<()>,
     events: flume::Sender<WaylandStopEvent>,
 ) -> Result<(), String> {
     let mut ready = false;
@@ -839,7 +848,7 @@ async fn run_wayland_stop(
         tracing::info!(%error, "Using the recording Stop tray instead of GlobalShortcuts");
     }
     let _ = events.send(WaylandStopEvent::PortalReleased);
-    match run_tray_stop(generation, &cancel, &events).await {
+    match run_tray_stop(generation, &cancel, &capture_ended, &events).await {
         Ok(()) => Ok(()),
         Err(error) => {
             let _ = events.send(WaylandStopEvent::Unavailable(error.to_string()));
@@ -871,8 +880,8 @@ impl std::fmt::Display for StopTrayNeverRegistered {
 impl std::error::Error for StopTrayNeverRegistered {}
 
 #[cfg(target_os = "linux")]
-fn wayland_stop_icon() -> anyhow::Result<cap_utils::linux_recording_stop::StopTrayIcon> {
-    let image = image::load_from_memory(include_bytes!("../assets/tray/tray-stop-icon.png"))?
+fn wayland_tray_icon(png: &[u8]) -> anyhow::Result<cap_utils::linux_recording_stop::StopTrayIcon> {
+    let image = image::load_from_memory(png)?
         .resize_exact(32, 32, image::imageops::FilterType::Triangle)
         .into_rgba8();
     cap_utils::linux_recording_stop::StopTrayIcon::from_rgba(
@@ -881,6 +890,27 @@ fn wayland_stop_icon() -> anyhow::Result<cap_utils::linux_recording_stop::StopTr
         image.as_raw(),
     )
     .map_err(anyhow::Error::msg)
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_stop_icons() -> anyhow::Result<(
+    cap_utils::linux_recording_stop::StopTrayIcon,
+    cap_utils::linux_recording_stop::StopTrayIcon,
+)> {
+    Ok((
+        wayland_tray_icon(include_bytes!("../assets/tray/tray-start-icon.png"))?,
+        wayland_tray_icon(include_bytes!("../assets/tray/tray-stop-icon.png"))?,
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_stop_labels() -> cap_utils::linux_recording_stop::StopTrayLabels {
+    cap_utils::linux_recording_stop::StopTrayLabels {
+        start_title: tr::dialog::capture::tray_start_title().into(),
+        stop_title: tr::dialog::capture::tray_stop_title().into(),
+        start_entry: tr::dialog::capture::tray_start_entry().into(),
+        stop_entry: tr::dialog::capture::tray_stop_entry().into(),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -897,25 +927,35 @@ async fn join_wayland_stop_worker(
 async fn run_tray_stop(
     generation: u64,
     cancel: &flume::Receiver<()>,
+    capture_ended: &flume::Receiver<()>,
     events: &flume::Sender<WaylandStopEvent>,
 ) -> anyhow::Result<()> {
     use cap_utils::linux_recording_stop::{StopTray, StopTrayEvent};
-    let icon = wayland_stop_icon()
+    let (start_icon, stop_icon) = wayland_stop_icons()
         .map_err(|error| anyhow::Error::new(StopTrayNeverRegistered(error.to_string())))?;
-    let tray = StopTray::open(generation, icon).await.map_err(|error| {
-        if error.can_fallback() {
-            anyhow::Error::new(StopTrayNeverRegistered(error.to_string()))
-        } else {
-            anyhow::anyhow!("Recording Stop tray registration cleanup is unconfirmed: {error}")
-        }
-    })?;
+    let tray = StopTray::open(generation, start_icon, stop_icon, wayland_stop_labels())
+        .await
+        .map_err(|error| {
+            if error.can_fallback() {
+                anyhow::Error::new(StopTrayNeverRegistered(error.to_string()))
+            } else {
+                anyhow::anyhow!("Recording Stop tray registration cleanup is unconfirmed: {error}")
+            }
+        })?;
     let received = tray.events();
     let outcome = async {
         events.send(WaylandStopEvent::Ready(tr::dialog::capture::tray_stop_hint().into()))?;
+        let mut ended = false;
         loop {
             tokio::select! {
                 biased;
                 _ = cancel.recv_async() => return Ok(()),
+                signal = capture_ended.recv_async(), if !ended => {
+                    ended = true;
+                    if signal.is_ok() {
+                        tray.show_ended().await;
+                    }
+                }
                 event = received.recv_async() => match event? {
                     StopTrayEvent::Activated { generation: owner } if owner == generation => events.send(WaylandStopEvent::Activate)?,
                     StopTrayEvent::Unavailable { generation: owner } if owner == generation => anyhow::bail!("The recording Stop tray is no longer available"),
@@ -1070,6 +1110,18 @@ pub fn begin_wayland_stop_cleanup(cx: &mut App) -> CleanStopCleanup {
         });
     }
     Box::pin(async { Ok(()) })
+}
+
+/// The tray control stops showing a recording at once; its removal still waits
+/// for Cap's windows to come back.
+#[cfg(target_os = "linux")]
+pub fn clean_capture_stop_ended(generation: u64, cx: &mut App) {
+    if let Some(stop) = cx
+        .try_global::<WaylandStop>()
+        .filter(|stop| stop.generation == generation)
+    {
+        let _ = stop.ended.try_send(());
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1804,7 +1856,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn actual_stop_asset_is_resized_for_shared_tray_contract() {
-        assert!(super::wayland_stop_icon().is_ok());
+        assert!(super::wayland_stop_icons().is_ok());
     }
 
     /// A recording start cancelled while the screenshot session is still
@@ -1815,6 +1867,7 @@ mod tests {
     async fn a_start_cancelled_during_the_handoff_ends_cleanly() {
         let idle_session = tokio::spawn(std::future::pending::<bool>());
         let (cancel, cancelled) = flume::bounded(1);
+        let (_ended, capture_ended) = flume::bounded(1);
         let (events, _received) = flume::unbounded();
         cancel.send(()).unwrap();
         let hold = crate::wayland_shortcuts::RecordingHold {
@@ -1823,7 +1876,7 @@ mod tests {
         };
         let ended = tokio::time::timeout(
             std::time::Duration::from_secs(20),
-            super::run_wayland_stop(1, hold, cancelled, events),
+            super::run_wayland_stop(1, hold, cancelled, capture_ended, events),
         )
         .await;
         assert_eq!(ended, Ok(Ok(())));

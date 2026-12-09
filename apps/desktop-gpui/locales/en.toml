@@ -1566,7 +1566,7 @@ no_microphone_body = "This recording will not include your voice."
 open_recording_failed = { text = "Opening this recording failed: {error}", context = "{error} is a technical error message, usually in English." }
 
 [dialog.capture]
-approve_shortcut = "Approve a recording shortcut, or activate the Cap Stop tray icon when it appears. Recording has not started."
+approve_shortcut = "Approve a recording shortcut, or activate the Cap record tray icon when it appears. Recording has not started."
 area_unavailable = "The selected area changed or is no longer available. Select it again."
 camera_needs_x11 = "Instant camera overlays require an X11 desktop on Linux"
 camera_notice = "Cap will hide its camera preview and recording controls. Any selected camera will keep recording as a separate editable track."
@@ -1583,7 +1583,11 @@ source_lost = "Cap stopped recording because what it was capturing went away, fo
 source_lost_title = "Recording stopped"
 stopped_updating = { text = "Your graphics driver stopped or restarted during this recording, so the picture stops changing at {time}. Sound was recorded to the end.", context = "{time} is a position in the recording such as 0:20." }
 stopped_updating_title = "Screen stopped updating"
-tray_stop_hint = "Activate the Cap Stop tray icon to start. Activate the same icon again to stop. Recording will not start until you use that control."
+tray_start_entry = { text = "Start recording", context = "The one entry of the Linux tray item menu before the recording starts." }
+tray_start_title = { text = "Start Cap recording", context = "Linux tray item title before the recording starts; tray hosts show it on hover." }
+tray_stop_entry = { text = "Stop recording", context = "The one entry of the Linux tray item menu once the recording has started." }
+tray_stop_hint = "Activate the Cap record tray icon to start. It turns into a stop icon while recording. Activate it again to stop."
+tray_stop_title = { text = "Stop Cap recording", context = "Linux tray item title once the recording has started." }
 window_unavailable = "The selected window is no longer available. Select it again."
 
 [dialog.clipboard]
