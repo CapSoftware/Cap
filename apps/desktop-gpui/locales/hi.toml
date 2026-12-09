@@ -4795,6 +4795,7 @@ title = "स्क्रीनशॉट के लिए Cap इस्तेम�
 
 [url_api.notice]
 first_images = "Cap ने पहली {number} इमेज खोलीं"
+heic_needs_plugin = "HEIC के लिए {package} पैकेज चाहिए। इसे इंस्टॉल करें, फिर Cap को रीस्टार्ट करें।"
 image = "किसी दूसरे ऐप ने Cap में एक इमेज खोली"
 open_failed = "यह इमेज नहीं खुल सकी: {error}"
 opening = "किसी दूसरे ऐप ने Cap से “{name}” खोलने को कहा"

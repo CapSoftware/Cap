@@ -1622,6 +1622,7 @@ dependencies = [
  "jxl-oxide",
  "kameo",
  "libc",
+ "libloading 0.8.9",
  "lyon_tessellation",
  "memmap2",
  "minisign-verify",

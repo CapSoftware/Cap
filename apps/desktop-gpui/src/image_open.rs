@@ -5,7 +5,9 @@ use gpui::App;
 
 #[cfg(target_os = "macos")]
 pub const EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "heic", "heif", "webp", "tif", "tiff"];
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+pub const EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "heic", "heif", "webp", "tif", "tiff"];
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub const EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "tif", "tiff"];
 
 pub const MAX_FILE_BYTES: u64 = 100 * 1024 * 1024;
@@ -44,17 +46,22 @@ pub enum OpenError {
     NotAnImage,
     Unreadable(String),
     Undecodable(String),
+    /// A HEIC, and no libheif Cap can load has an HEVC decoder.
+    #[cfg(target_os = "linux")]
+    NeedsHeifDecoder,
 }
 
 impl std::fmt::Display for OpenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::BadPath => write!(f, "The path must be a full path to a file on this computer"),
-            Self::NotAnImageName => f.write_str(if cfg!(target_os = "macos") {
-                "Choose a PNG, JPEG, HEIC, WebP or TIFF image"
-            } else {
-                "Choose a PNG, JPEG, WebP or TIFF image"
-            }),
+            Self::NotAnImageName => {
+                f.write_str(if cfg!(any(target_os = "macos", target_os = "linux")) {
+                    "Choose a PNG, JPEG, HEIC, WebP or TIFF image"
+                } else {
+                    "Choose a PNG, JPEG, WebP or TIFF image"
+                })
+            }
             Self::Missing => write!(f, "The file does not exist"),
             Self::NotAFile => write!(f, "That is not a regular file"),
             Self::TooLarge => write!(
@@ -70,6 +77,12 @@ impl std::fmt::Display for OpenError {
             Self::NotAnImage => write!(f, "The file is not an image Cap can open"),
             Self::Unreadable(error) => write!(f, "Could not read the file: {error}"),
             Self::Undecodable(error) => write!(f, "Could not decode the image: {error}"),
+            #[cfg(target_os = "linux")]
+            Self::NeedsHeifDecoder => {
+                f.write_str(&crate::i18n::tr::url_api::notice::heic_needs_plugin(
+                    crate::linux_heif::DECODER_PACKAGE,
+                ))
+            }
         }
     }
 }
@@ -219,6 +232,15 @@ pub fn decode(bytes: &[u8]) -> Result<image::RgbaImage, OpenError> {
             #[cfg(target_os = "macos")]
             if is_heif(bytes) {
                 return heif::decode(bytes);
+            }
+            #[cfg(target_os = "linux")]
+            if is_heif(bytes) {
+                use crate::linux_heif::DecodeError;
+                return crate::linux_heif::decode(bytes, fits).map_err(|error| match error {
+                    DecodeError::NoDecoder => OpenError::NeedsHeifDecoder,
+                    DecodeError::TooLarge => OpenError::TooManyPixels,
+                    DecodeError::Failed(error) => OpenError::Undecodable(error),
+                });
             }
             return Err(OpenError::NotAnImage);
         }
@@ -738,6 +760,27 @@ mod tests {
         assert!(OpenError::TooLarge.to_string().contains("100 MB"));
         let name = OpenError::NotAnImageName.to_string();
         assert!(name.contains("PNG") && name.contains("JPEG"), "{name}");
-        assert_eq!(name.contains("HEIC"), cfg!(target_os = "macos"), "{name}");
+        assert_eq!(
+            name.contains("HEIC"),
+            cfg!(any(target_os = "macos", target_os = "linux")),
+            "{name}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn heic_opens_on_linux_or_names_the_package() {
+        assert_eq!(check_path(Path::new("/shots/a.HEIC")), Ok(()));
+        assert_eq!(check_path(Path::new("/shots/a.heif")), Ok(()));
+        let mut bytes = vec![0, 0, 0, 24];
+        bytes.extend_from_slice(b"ftypheic");
+        bytes.extend_from_slice(&[0; 12]);
+        match decode(&bytes) {
+            Err(OpenError::NeedsHeifDecoder) => {
+                let hint = OpenError::NeedsHeifDecoder.to_string();
+                assert!(hint.contains(crate::linux_heif::DECODER_PACKAGE), "{hint}");
+            }
+            other => assert!(matches!(other, Err(OpenError::Undecodable(_))), "{other:?}"),
+        }
     }
 }
