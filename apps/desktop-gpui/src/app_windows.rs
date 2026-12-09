@@ -3833,6 +3833,12 @@ fn close_overlay(id: &DisplayId, cx: &mut App) {
 /// displays that are gone and keeps working on the rest. A countdown whose
 /// display is gone, or a picker with no display left, is cancelled.
 pub fn close_unplugged_overlays(cx: &mut App) {
+    // Wayland: `watch_wayland_unplugs` reads the outputs off the UI thread
+    // and closes the picker itself.
+    #[cfg(target_os = "linux")]
+    if uses_wayland() {
+        return;
+    }
     if RecordingSession::global(cx).read(cx).phase != Phase::Idle {
         return;
     }
@@ -3850,18 +3856,6 @@ pub fn close_unplugged_overlays(cx: &mut App) {
         .map(|display| display.id())
         .collect();
     let unplugged = crate::capture_overlay::unplugged_displays(&open, &connected);
-    // Wayland display ids are places in the output list: unplugging one can
-    // hand its id to another display. The output's name stays with it.
-    #[cfg(target_os = "linux")]
-    let unplugged = if uses_wayland() {
-        wayland_gone_overlays(
-            &open,
-            &remembered_overlay_outputs(cx),
-            &wayland_output_names(),
-        )
-    } else {
-        unplugged
-    };
     if unplugged.is_empty() {
         return;
     }
@@ -3957,15 +3951,35 @@ fn wayland_gone_overlays(
         .collect()
 }
 
+/// Wayland: one of the picker's outputs is gone. The overlays left keep
+/// display ids that are places in the old output list, so a pick on one of
+/// them could capture another display: the whole picker closes, as it does
+/// when its last display goes, and opens again on the displays left.
+#[cfg(target_os = "linux")]
+fn close_picker_for_gone_output(cx: &mut App) {
+    if RecordingSession::global(cx).read(cx).phase != Phase::Idle
+        || cx.global::<AppWindows>().overlays.is_empty()
+    {
+        return;
+    }
+    let screenshot = TargetSelect::global(cx).read(cx).recording_mode == Mode::Screenshot
+        || crate::capture_overlay::countdown_screen(cx).is_some();
+    tracing::info!("a picker display was unplugged; the picker closes");
+    dismiss_target_overlays(cx);
+    if screenshot {
+        crate::text_capture::show_display_disconnected(cx);
+    }
+}
+
 /// How often an open Wayland picker reads the outputs again.
 #[cfg(target_os = "linux")]
 const WAYLAND_UNPLUG_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Wayland tells an app nothing when an output goes, and the compositor moves
 /// that output's overlay onto another one. While picker overlays are open
-/// the outputs are read once a second, and an overlay whose output is gone
-/// closes, as AppKit's move off an unplugged display closes it on macOS.
-/// The watch ends at the first check that finds no overlay open.
+/// the outputs are read once a second, off the UI thread, and a gone output
+/// closes the picker. The watch ends at the first check that finds no
+/// overlay open.
 #[cfg(target_os = "linux")]
 fn watch_wayland_unplugs(cx: &mut App) {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -3994,7 +4008,7 @@ fn watch_wayland_unplugs(cx: &mut App) {
                 let gone = wayland_gone_overlays(&open, &remembered_overlay_outputs(cx), &live);
                 if !gone.is_empty() {
                     tracing::info!(?gone, "picker overlays' Wayland outputs are gone");
-                    close_unplugged_overlays(cx);
+                    close_picker_for_gone_output(cx);
                 }
             });
         }
