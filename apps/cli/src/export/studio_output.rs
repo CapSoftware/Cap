@@ -6,12 +6,73 @@ use std::{
 
 use cap_project::{BackgroundSource, ProjectConfiguration, RecordingMeta, StudioRecordingMeta};
 
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+#[cfg(unix)]
+use unix::Stage;
+#[cfg(windows)]
+use windows::Stage;
+
+const WORKER_FILE: &str = "CAP_STUDIO_EXPORT_FILE_ID";
+
+pub(crate) struct ExportStage(Stage);
+
+impl ExportStage {
+    pub(crate) fn reserve(parent: &Path, extension: &str) -> io::Result<Self> {
+        Stage::create(parent, extension).map(Self)
+    }
+
+    pub(crate) fn configure(&self, command: &mut tokio::process::Command) -> io::Result<()> {
+        command
+            .arg(self.0.path())
+            .env(WORKER_FILE, self.0.identity()?);
+        Ok(())
+    }
+
+    pub(crate) fn publish(self, output: &Path) -> io::Result<u64> {
+        let bytes = self.0.validate()?;
+        if bytes == 0 {
+            return Err(io::Error::other("Export produced an empty file"));
+        }
+        self.0.publish(output, false)?;
+        Ok(bytes)
+    }
+
+    fn worker(path: &Path) -> io::Result<Option<Stage>> {
+        std::env::var_os(WORKER_FILE)
+            .map(|expected| {
+                Stage::reopen(
+                    path,
+                    expected
+                        .to_str()
+                        .ok_or_else(|| io::Error::other("Invalid export file ID"))?,
+                )
+            })
+            .transpose()
+    }
+
+    pub(super) fn copy_from_worker(source: &Path, output: &Path) -> io::Result<bool> {
+        let Some(stage) = Self::worker(output)? else {
+            return Ok(false);
+        };
+        let mut from = File::open(source)?;
+        let mut to = File::options().write(true).open(stage.encoder_path()?)?;
+        let bytes = io::copy(&mut from, &mut to)?;
+        if stage.validate()? != bytes || bytes == 0 {
+            return Err(io::Error::other("Incomplete Instant export"));
+        }
+        Ok(true)
+    }
+}
+
 pub(super) struct StudioOutput {
     destination: PathBuf,
-    directory: tempfile::TempDir,
-    staged: PathBuf,
+    stage: Stage,
     existing: Option<Existing>,
-    eager_mp4: bool,
+    allow_streaming: bool,
+    worker: bool,
 }
 
 impl StudioOutput {
@@ -31,43 +92,42 @@ impl StudioOutput {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         let error = |e| format!("Cannot prepare export to {}: {e}", destination.display());
+        if let Some(stage) = ExportStage::worker(&destination).map_err(error)? {
+            return Ok(Self {
+                destination,
+                stage,
+                existing: None,
+                allow_streaming: mp4_path,
+                worker: true,
+            });
+        }
         fs::create_dir_all(parent).map_err(error)?;
         let existing = Existing::open(&destination).map_err(error)?;
         if existing.is_some() {
             protect_sources(meta, config, &destination)?;
         }
-
-        let mut builder = tempfile::Builder::new();
-        builder.prefix(".cap-export-");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(fs::Permissions::from_mode(0o700));
-        }
-        let directory = builder.tempdir_in(parent).map_err(error)?;
-        #[cfg(target_os = "macos")]
-        if existing.is_some() {
-            set_mac_access(&File::open(directory.path()).map_err(error)?, None).map_err(error)?;
-        }
-        let staged = directory.path().join("render").with_extension(extension);
-        let eager_mp4 = extension == "mp4" && (!mp4_path || existing.is_some());
+        let stage = Stage::create(parent, extension).map_err(error)?;
         Ok(Self {
+            allow_streaming: mp4_path && existing.is_none(),
             destination,
-            directory,
-            staged,
+            stage,
             existing,
-            eager_mp4,
+            worker: false,
         })
     }
 
-    pub(super) fn render_path(&self) -> PathBuf {
-        // Only an absent .mp4 enables streaming audio. The encoder adds the extension
-        // after preparation, so keep the eager path for existing or renamed outputs.
-        if self.eager_mp4 {
-            self.directory.path().join("render")
-        } else {
-            self.staged.clone()
-        }
+    pub(super) fn builder(&self, project: PathBuf) -> Result<cap_export::ExporterBuilder, String> {
+        let encoder_path = self
+            .stage
+            .encoder_path()
+            .map_err(|e| format!("Cannot open reserved export file: {e}"))?;
+        Ok(
+            cap_export::ExporterBase::builder(project).with_reserved_output(
+                self.stage.path().to_owned(),
+                encoder_path,
+                self.allow_streaming,
+            ),
+        )
     }
 
     pub(super) fn publish(
@@ -81,16 +141,17 @@ impl StudioOutput {
                 "Export rendered 0 of {total} frames; the recording may be unplayable. No output written."
             ));
         }
-        if rendered_path != self.staged
-            || !self
-                .staged
-                .symlink_metadata()
-                .is_ok_and(|m| m.is_file() && m.len() > 0)
+        if rendered_path != self.stage.path()
+            || self.stage.validate().map_err(|e| e.to_string())? == 0
         {
             return Err("Export did not produce a non-empty video file".into());
         }
+        if self.worker {
+            return Ok(self.destination);
+        }
         let destination = self.destination;
         let error = |e| format!("Could not publish export to {}: {e}", destination.display());
+        let replace = self.existing.is_some();
         if let Some(existing) = self.existing {
             let current = Existing::open(&destination).map_err(error)?;
             if !current
@@ -104,22 +165,11 @@ impl StudioOutput {
             }
             drop(current);
             #[cfg(unix)]
-            {
-                existing.copy_permissions(&self.staged).map_err(error)?;
-                fs::rename(&self.staged, &destination).map_err(error)?;
-            }
-            #[cfg(windows)]
-            {
-                drop(existing);
-                replace_windows(&destination, &self.staged, self.directory)?;
-            }
-        } else {
-            cap_export::mp4::persist_without_replacing(
-                tempfile::TempPath::from_path(self.staged),
-                &destination,
-            )
-            .map_err(|e| error(e.error))?;
+            existing
+                .copy_permissions(self.stage.file())
+                .map_err(error)?;
         }
+        self.stage.publish(&destination, replace).map_err(error)?;
         Ok(destination)
     }
 }
@@ -212,6 +262,9 @@ fn protect_sources(
         Ok::<_, String>(())
     };
     background(&config.background.source)?;
+    if let Some(path) = &config.camera_picture {
+        check(&meta.project_path.join(path))?;
+    }
     if let Some(timeline) = &config.timeline {
         for image in &timeline.image_segments {
             check(&meta.project_path.join(&image.path))?;
@@ -279,11 +332,10 @@ impl Existing {
     }
 
     #[cfg(unix)]
-    fn copy_permissions(&self, staged: &Path) -> io::Result<()> {
+    fn copy_permissions(&self, replacement: &File) -> io::Result<()> {
         #[cfg(target_os = "linux")]
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::MetadataExt;
-        let replacement = File::options().write(true).open(staged)?;
         let metadata = replacement.metadata()?;
         if self.metadata.uid() != metadata.uid()
             || self.metadata.gid() != metadata.gid()
@@ -295,9 +347,9 @@ impl Existing {
         }
         replacement.set_permissions(self.metadata.permissions())?;
         #[cfg(target_os = "macos")]
-        set_mac_access(&replacement, Some(&self.file))?;
+        set_mac_access(replacement, Some(&self.file))?;
         #[cfg(target_os = "linux")]
-        for file in [&self.file, &replacement] {
+        for file in [&self.file, replacement] {
             let size = unsafe {
                 libc::fgetxattr(
                     file.as_raw_fd(),
@@ -318,45 +370,6 @@ impl Existing {
         }
         Ok(())
     }
-}
-
-#[cfg(windows)]
-fn replace_windows(
-    destination: &Path,
-    staged: &Path,
-    directory: tempfile::TempDir,
-) -> Result<(), String> {
-    use windows::{
-        Win32::Storage::FileSystem::{REPLACE_FILE_FLAGS, ReplaceFileW},
-        core::HSTRING,
-    };
-    let backup = directory.path().join("previous");
-    // ReplaceFileW carries over the destination DACL. A late failure can leave
-    // the original under the backup name, which must survive directory cleanup.
-    if let Err(error) = unsafe {
-        ReplaceFileW(
-            &HSTRING::from(destination),
-            &HSTRING::from(staged),
-            &HSTRING::from(backup.as_path()),
-            REPLACE_FILE_FLAGS(0),
-            None,
-            None,
-        )
-    } {
-        if !matches!(backup.try_exists(), Ok(false)) {
-            let _ = directory.keep();
-            return Err(format!(
-                "Could not replace {}: {error}. Original retained at {}",
-                destination.display(),
-                backup.display()
-            ));
-        }
-        return Err(format!(
-            "Could not replace {}: {error}",
-            destination.display()
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -380,6 +393,95 @@ mod tests {
     }
 
     #[test]
+    fn worker_must_render_into_the_reserved_empty_file() {
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("approved.mov");
+        let stage = ExportStage::reserve(root.path(), "mov").unwrap();
+        let path = stage.0.path();
+        let id = stage.0.identity().unwrap();
+        assert!(Stage::reopen(path, "different-file").is_err());
+        let worker = Stage::reopen(path, &id).unwrap();
+        fs::write(worker.encoder_path().unwrap(), b"from worker").unwrap();
+        drop(worker);
+        assert!(Stage::reopen(path, &id).is_err());
+        assert_eq!(stage.publish(&output).unwrap(), 11);
+        assert_eq!(fs::read(output).unwrap(), b"from worker");
+    }
+
+    #[test]
+    fn worker_failure_leaves_unowned_files_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = ExportStage::reserve(root.path(), "gif").unwrap();
+        let rendered = stage.0.path().to_owned();
+        let keep = rendered.with_file_name("keep");
+        fs::write(&keep, b"unrelated").unwrap();
+        drop(stage);
+        assert!(!rendered.exists());
+        assert_eq!(fs::read(keep).unwrap(), b"unrelated");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn swapped_files_and_directories_cannot_redirect_the_encoder_or_cleanup() {
+        use std::os::unix::fs::symlink;
+        for directory in [true, false] {
+            for link in [true, false] {
+                for publish in [true, false] {
+                    let root = tempfile::tempdir().unwrap();
+                    let stage = ExportStage::reserve(root.path(), "mp4").unwrap();
+                    let path = stage.0.path().to_owned();
+                    let encoder = stage.0.encoder_path().unwrap();
+                    let target = if directory {
+                        path.parent().unwrap()
+                    } else {
+                        &path
+                    };
+                    let moved = root.path().join("moved");
+                    fs::rename(target, &moved).unwrap();
+                    let foreign = root.path().join("foreign");
+                    let replacement = if link { &foreign } else { target };
+                    let fake = if directory {
+                        fs::create_dir(replacement).unwrap();
+                        replacement.join("render.mp4")
+                    } else {
+                        replacement.to_owned()
+                    };
+                    fs::write(&fake, b"unrelated").unwrap();
+                    let keep = fake.with_file_name("keep");
+                    fs::write(&keep, b"stay").unwrap();
+                    if link {
+                        symlink(replacement, target).unwrap();
+                    }
+                    fs::write(encoder, b"real render").unwrap();
+                    assert!(stage.0.validate().is_err());
+                    let output = root.path().join("final.mp4");
+                    if publish {
+                        assert!(stage.publish(&output).is_err());
+                    } else {
+                        drop(stage);
+                    }
+                    assert!(!output.exists());
+                    assert_eq!(fs::read(&fake).unwrap(), b"unrelated");
+                    assert_eq!(fs::read(&keep).unwrap(), b"stay");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn camera_picture_cannot_be_an_export_destination() {
+        let (root, meta) = project();
+        let config = ProjectConfiguration {
+            camera_picture: Some("camera.gif".into()),
+            ..Default::default()
+        };
+        let asset = root.path().join("camera.gif");
+        fs::write(&asset, b"private").unwrap();
+        assert!(StudioOutput::new(&meta, &config, Some(asset.clone()), "gif").is_err());
+        assert_eq!(fs::read(asset).unwrap(), b"private");
+    }
+
+    #[test]
     fn failed_studio_exports_discard_only_their_private_render() {
         let (root, meta) = project();
         for extension in ["mp4", "mov", "gif"] {
@@ -399,8 +501,8 @@ mod tests {
                         extension,
                     )
                     .unwrap();
-                    let directory = output.directory.path().to_owned();
-                    let staged = output.render_path().with_extension(extension);
+                    let directory = output.stage.path().parent().unwrap().to_owned();
+                    let staged = output.stage.path().to_owned().with_extension(extension);
                     fs::write(&staged, b"partial").unwrap();
                     assert_eq!(fs::read(&destination).ok().as_deref(), previous);
                     drop(output);
@@ -414,7 +516,7 @@ mod tests {
                         extension,
                     )
                     .unwrap();
-                    let staged = output.render_path().with_extension(extension);
+                    let staged = output.stage.path().to_owned().with_extension(extension);
                     fs::write(&staged, b"header").unwrap();
                     assert!(output.publish(staged.clone(), 0, 30).is_err());
                     assert!(!staged.exists());
@@ -441,11 +543,11 @@ mod tests {
                         extension,
                     )
                     .unwrap();
-                    let directory = output.directory.path().to_owned();
-                    let render = output.render_path();
+                    let directory = output.stage.path().parent().unwrap().to_owned();
+                    let render = output.stage.path().to_owned();
                     if extension == "mp4" {
                         assert_eq!(
-                            render.extension().is_some(),
+                            output.allow_streaming,
                             requested.is_none() && !destination.exists()
                         );
                     }
@@ -479,7 +581,7 @@ mod tests {
         for bytes in [b"appeared".as_slice(), b"edited while rendering".as_slice()] {
             let output =
                 StudioOutput::new(&meta, &ProjectConfiguration::default(), None, "mp4").unwrap();
-            let staged = output.render_path().with_extension("mp4");
+            let staged = output.stage.path().to_owned().with_extension("mp4");
             fs::write(&staged, b"rendered").unwrap();
             fs::write(&destination, bytes).unwrap();
             assert!(output.publish(staged, 30, 30).is_err());
@@ -509,7 +611,7 @@ mod tests {
             "mp4",
         )
         .unwrap();
-        let staged = output.render_path().with_extension("mp4");
+        let staged = output.stage.path().to_owned().with_extension("mp4");
         fs::write(&staged, b"rendered").unwrap();
         let check = |path: &Path| {
             let info = Command::new("/bin/ls")

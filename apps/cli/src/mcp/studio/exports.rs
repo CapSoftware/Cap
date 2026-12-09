@@ -15,6 +15,7 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{Export, Quality, check_project, io_error, render_options, worker};
+use crate::export::ExportStage;
 
 #[derive(Clone, Default)]
 pub(in crate::mcp) struct Exports(Arc<Mutex<VecDeque<Job>>>);
@@ -107,8 +108,7 @@ async fn report(id: String, mut state: watch::Receiver<Value>, wait: u64) -> Val
 struct Render {
     command: Command,
     output: PathBuf,
-    staged: PathBuf,
-    directory: tempfile::TempDir,
+    stage: ExportStage,
     project: PathBuf,
     revision: String,
 }
@@ -125,14 +125,13 @@ impl Render {
             return Err("Use an absolute path for a new output file".to_string());
         }
         let revision = project_revision(&input.project, input.if_revision.as_deref())?;
-        let directory = tempfile::tempdir_in(path.parent().ok_or("Invalid output directory")?)
+        let stage = ExportStage::reserve(path.parent().ok_or("Invalid output directory")?, format)
             .map_err(io_error)?;
-        let staged = directory.path().join(format!("export.{format}"));
         let mut command = worker(&["export", "--no-recovery"])?;
         command
             .arg(&input.project)
-            .args(["--format", format, "--output"])
-            .arg(&staged);
+            .args(["--format", format, "--output"]);
+        stage.configure(&mut command).map_err(io_error)?;
         render_options(
             &mut command,
             input.fps,
@@ -156,8 +155,7 @@ impl Render {
         Ok(Self {
             command,
             output: path,
-            staged,
-            directory,
+            stage,
             project: input.project,
             revision,
         })
@@ -196,14 +194,10 @@ impl Render {
             return Err(format!("Export failed with {status}"));
         }
         project_revision(&self.project, Some(&self.revision))?;
-        let bytes = self.staged.metadata().map_err(io_error)?.len();
-        if bytes == 0 {
-            return Err("Export produced an empty file".to_string());
-        }
-        tempfile::TempPath::from_path(self.staged)
-            .persist_noclobber(&self.output)
+        let bytes = self
+            .stage
+            .publish(&self.output)
             .map_err(|error| format!("Could not save export without overwriting: {error}"))?;
-        drop(self.directory);
         Ok(json!({"type":"Completed","path":self.output,"bytes":bytes,"revision":self.revision}))
     }
 }

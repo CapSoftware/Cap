@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use tracing::info;
 
 mod studio_output;
+pub(crate) use studio_output::ExportStage;
 use studio_output::StudioOutput;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -746,8 +747,8 @@ impl Export {
         } else {
             config
         };
-        let builder = ExporterBase::builder(project_path.to_path_buf())
-            .with_output_path(output.render_path())
+        let builder = output
+            .builder(project_path.to_path_buf())?
             .with_config(config)
             .with_screen_enhancement(input.enhance_screen)
             .with_force_ffmpeg_decoder(force_ffmpeg_decoder);
@@ -1263,6 +1264,9 @@ fn validate_instant_output_path(path: &Path) -> Result<(), String> {
 
 fn copy_instant_output(source_path: &Path, output_path: PathBuf) -> Result<PathBuf, String> {
     validate_instant_output_path(&output_path)?;
+    if ExportStage::copy_from_worker(source_path, &output_path).map_err(|e| e.to_string())? {
+        return Ok(output_path);
+    }
 
     if source_path == output_path.as_path() {
         return Ok(output_path);
@@ -1390,8 +1394,8 @@ pub async fn export_project_default(project_path: PathBuf) -> Result<PathBuf, St
     let output = StudioOutput::new(&meta, &config, None, settings.extension())?;
     let exporter = settings
         .prepare(
-            ExporterBase::builder(project_path)
-                .with_output_path(output.render_path())
+            output
+                .builder(project_path)?
                 .with_config(config)
                 .with_force_ffmpeg_decoder(settings.force_ffmpeg_decoder()),
         )
