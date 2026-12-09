@@ -1352,6 +1352,92 @@ fn a_crashed_file_reads_back_up_to_its_last_page() {
 }
 
 #[test]
+fn a_stopped_note_interrupted_before_drain_recovers_its_audio_once() {
+    for keep in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path().join("documents")).unwrap();
+        let mut meta = library.create(DocKind::Meeting, Utc::now(), 19).unwrap();
+        let mut meeting = MeetingDetails {
+            started_at: Some(Utc::now() - chrono::Duration::seconds(4)),
+            ended_at: Some(Utc::now()),
+            stop_reason: Some(cap_meetings::session::StopReason::User),
+            ..MeetingDetails::default()
+        };
+        let root = dir.path().join("scratch");
+        let (key, file, path) = if keep {
+            meeting
+                .extra
+                .insert(persist::KEPT_FROM_KEY.into(), 0.into());
+            (
+                persist::AUDIO_PARTS_KEY,
+                "audio/you.ogg",
+                library.audio_dir(&meta.id).unwrap().join("you.ogg"),
+            )
+        } else {
+            meeting
+                .extra
+                .insert(persist::SCRATCH_KEY.into(), true.into());
+            (
+                persist::SCRATCH_PARTS_KEY,
+                "you.ogg",
+                persist::scratch_dir_in(&root, &meta.id).join("you.ogg"),
+            )
+        };
+        meeting.extra.insert(
+            key.into(),
+            serde_json::json!([{"file":file,"source":"mic","offsetMs":0}]),
+        );
+        meta.meeting = Some(meeting);
+        persist::mark_finishing(&mut meta);
+        library.save(&meta).unwrap();
+        let mut writer = OpusOggWriter::create(&path).unwrap();
+        for chunk in tone(4.0).chunks(320) {
+            writer.write(chunk).unwrap();
+        }
+        writer.finish().unwrap();
+        drop(writer);
+        let opened = persist::OpenedHere::default();
+        for _ in 0..2 {
+            persist::recover_unfinished_in(&library, &opened, &root);
+            let (settled, pending) =
+                persist::settle_and_sweep_at_launch(&library, &root, keep, &opened);
+            assert!(settled.is_empty());
+            assert_eq!(pending, vec![meta.id.clone()]);
+            assert!(path.is_file());
+            let (transcript, _) =
+                Transcript::load_jsonl(&library.transcript_path(&meta.id).unwrap()).unwrap();
+            assert_eq!(transcript.gaps().len(), 1);
+            let saved = library.load(&meta.id).unwrap();
+            assert_eq!(
+                saved.meeting.as_ref().unwrap().ended_at,
+                meta.meeting.as_ref().unwrap().ended_at
+            );
+            assert_eq!(
+                saved.meeting.unwrap().stop_reason,
+                Some(cap_meetings::session::StopReason::User)
+            );
+        }
+        let mut saved = library.load(&meta.id).unwrap();
+        assert_eq!(persist::after_drain(&mut saved, false, true), (true, false));
+        library.save(&saved).unwrap();
+        assert!(persist::pending_repairs(&library).is_empty());
+        assert!(persist::settle_finished(&library, &root, keep, &opened).is_empty());
+        assert!(path.is_file());
+        assert_eq!(
+            persist::after_drain(&mut saved, false, false),
+            (false, false)
+        );
+        library.save(&saved).unwrap();
+        assert!(persist::recover_unfinished_in(&library, &opened, &root).is_empty());
+        assert_eq!(
+            persist::settle_finished(&library, &root, keep, &opened),
+            vec![meta.id]
+        );
+        assert_eq!(path.is_file(), keep);
+    }
+}
+
+#[test]
 fn recovery_puts_the_untranscribed_end_in_the_ledger() {
     let dir = tempfile::tempdir().unwrap();
     let library = Library::open(dir.path().join("documents")).unwrap();

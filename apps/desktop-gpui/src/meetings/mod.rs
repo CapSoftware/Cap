@@ -739,6 +739,7 @@ struct Finishing {
     /// them have no saved audio to fill them from.
     open_gaps: u32,
     unrepairable: u32,
+    disk_failed: bool,
     /// Finishing a meeting from an earlier run, not one just stopped.
     repair: bool,
     /// The transcript's size before the repair, to tell if it grew.
@@ -4604,6 +4605,7 @@ impl Meetings {
                     "the meeting missed audio while it recorded"
                 );
             }
+            persist::mark_finishing(&mut meta);
             meta.updated_at = Utc::now();
             if let Err(error) = library.save(&meta) {
                 tracing::warn!(%error, "could not save the stopped meeting");
@@ -4628,6 +4630,7 @@ impl Meetings {
             voices,
             open_gaps: 0,
             unrepairable: 0,
+            disk_failed: false,
             repair: false,
             chars_before: 0,
         });
@@ -5009,6 +5012,7 @@ impl Meetings {
                 if let Some(finishing) = self.finishing.iter_mut().find(|f| f.doc_id == doc_id) {
                     finishing.open_gaps = status.gaps;
                     finishing.unrepairable = status.unrepairable;
+                    finishing.disk_failed = status.disk_failed;
                 }
                 if let Some(active) = self.active.as_mut().filter(|a| a.doc_id == doc_id) {
                     active.engine = status;
@@ -5059,7 +5063,7 @@ impl Meetings {
                 tracing::info!(doc_id, added = chars - finishing.chars_before, "a repair added words after the notes were written");
                 persist::set_flag(&mut meta, persist::NOTES_STALE_KEY, true);
             }
-            match persist::after_repair(&mut meta, open) {
+            match persist::after_drain(&mut meta, open, finishing.disk_failed) {
                 (true, _) => {
                     tracing::warn!(doc_id, gaps = finishing.open_gaps, "meeting audio left to repair at the next launch");
                 }
@@ -5071,7 +5075,8 @@ impl Meetings {
                 ),
                 (false, false) => {}
             }
-            if let Err(error) = library.save(&meta) {
+            let saved = library.save(&meta);
+            if let Err(error) = &saved {
                 tracing::warn!(%error, "could not save the meeting transcript size");
             }
             drop(lock);
@@ -5080,9 +5085,13 @@ impl Meetings {
             // through resumes into it even if nobody had spoken yet.
             let resumable = self.session.last_stop_reason() == Some(StopReason::Sleep)
                 && self.session.resume_may_follow();
-            if resumable && !again && false_start(&library, &meta, chars) {
+            let empty = saved.is_ok()
+                && !again
+                && !finishing.disk_failed
+                && false_start(&library, &meta, chars);
+            if resumable && empty {
                 self.sleep_kept = Some(doc_id.clone());
-            } else if !again && false_start(&library, &meta, chars) {
+            } else if empty {
                 // A false start: nothing heard, nothing typed. Trash keeps it
                 // restorable while home stays clean.
                 heard_nothing = true;
@@ -5142,7 +5151,9 @@ impl Meetings {
         let Ok(path) = library.transcript_path(doc_id) else {
             return false;
         };
-        let transcript = Transcript::load_jsonl(&path).map(|(t, _)| t).unwrap_or_default();
+        let Ok((transcript, _)) = Transcript::load_jsonl(&path) else {
+            return false;
+        };
         let language = meta
             .meeting
             .as_ref()
@@ -5212,6 +5223,7 @@ impl Meetings {
             voices: LiveVoices::default(),
             open_gaps,
             unrepairable: 0,
+            disk_failed: false,
             repair: true,
             chars_before,
         });
@@ -5270,6 +5282,7 @@ impl Meetings {
             return;
         };
         if persist::flag(&meta, persist::REPAIR_KEY)
+            || meta.meeting.as_ref().is_some_and(|m| m.ended_at.is_none())
             || !persist::settle_audio_in(&library, &persist::scratch_root(), &mut meta, keep)
         {
             return;
@@ -6349,6 +6362,7 @@ impl Meetings {
                 if open {
                     tracing::warn!(doc_id = finishing.doc_id, finished, "quitting before a meeting's transcript was finished");
                 }
+                persist::set_flag(&mut meta, persist::FINISH_KEY, !finished);
                 persist::set_flag(&mut meta, persist::REPAIR_KEY, open);
                 if !open {
                     drained.push(finishing.doc_id.clone());

@@ -25,6 +25,7 @@ pub const TEMPLATES_FILE: &str = "templates.json";
 pub const AUDIO_PARTS_KEY: &str = "audioParts";
 /// Set while a meeting's ledger still holds audio to transcribe again.
 pub const REPAIR_KEY: &str = "repairPending";
+pub const FINISH_KEY: &str = "finishPending";
 /// Set on a meeting closed after Cap quit unexpectedly, until shown.
 pub const RECOVERED_KEY: &str = "recovered";
 /// The meeting does not keep its audio, so a scratch copy outside the note
@@ -642,8 +643,7 @@ fn parts_under(meta: &DocMeta, key: &str, base: &Path) -> Vec<AudioPart> {
 
 /// What each track recorded after its last written line: the part a crash
 /// cut off before it was transcribed.
-fn tail_gaps(library: &Library, meta: &DocMeta, transcript: &Transcript) -> Vec<Gap> {
-    let parts = audio_parts(library, meta);
+fn tail_gaps(parts: &[AudioPart], transcript: &Transcript) -> Vec<Gap> {
     let mut gaps = Vec::new();
     for source in [Source::Mic, Source::System] {
         let Some(last) = parts
@@ -663,13 +663,18 @@ fn tail_gaps(library: &Library, meta: &DocMeta, transcript: &Transcript) -> Vec<
             .map(|u| u.end_ms)
             .max()
             .map_or(0, |end| end + TAIL_MARGIN_MS);
-        let start = timeline::ms_to_samples(written_ms).max(last.offset_samples);
-        let end = last.offset_samples + timeline::ms_to_samples(duration_ms);
-        let covered = transcript
+        let ledger_end = transcript
             .gaps()
             .iter()
-            .any(|g| g.source == source && g.start_sample <= start && g.end_sample >= end);
-        if covered || end <= start || timeline::samples_to_ms(end - start) < TAIL_MIN_MS {
+            .filter(|g| g.source == source)
+            .map(|g| g.end_sample)
+            .max()
+            .unwrap_or(0);
+        let start = timeline::ms_to_samples(written_ms)
+            .max(last.offset_samples)
+            .max(ledger_end);
+        let end = last.offset_samples + timeline::ms_to_samples(duration_ms);
+        if end <= start || timeline::samples_to_ms(end - start) < TAIL_MIN_MS {
             continue;
         }
         gaps.push(Gap {
@@ -742,13 +747,7 @@ pub fn pending_repairs(library: &Library) -> Vec<String> {
     listing
         .docs
         .into_iter()
-        .filter(|meta| {
-            meta.meeting
-                .as_ref()
-                .and_then(|m| m.extra.get(REPAIR_KEY))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-        })
+        .filter(|meta| flag(meta, REPAIR_KEY) && !flag(meta, FINISH_KEY))
         .map(|meta| meta.id)
         .collect()
 }
@@ -866,6 +865,20 @@ pub const REPAIR_TRIES_KEY: &str = "repairTries";
 /// itself, and every launch would try again for nothing.
 pub const REPAIR_TRIES_MAX: u64 = 3;
 
+pub fn mark_finishing(meta: &mut DocMeta) {
+    set_flag(meta, FINISH_KEY, true);
+    set_flag(meta, REPAIR_KEY, true);
+}
+
+pub fn after_drain(meta: &mut DocMeta, open: bool, disk_failed: bool) -> (bool, bool) {
+    if disk_failed {
+        mark_finishing(meta);
+        return (true, false);
+    }
+    set_flag(meta, FINISH_KEY, false);
+    after_repair(meta, open)
+}
+
 /// Records how a finish left the meeting's repair: (tried again at the next
 /// launch, given up now).
 pub fn after_repair(meta: &mut DocMeta, open: bool) -> (bool, bool) {
@@ -957,6 +970,10 @@ impl OpenedHere {
 }
 
 pub fn recover_unfinished(library: &Library, opened: &OpenedHere) -> Vec<String> {
+    recover_unfinished_in(library, opened, &scratch_root())
+}
+
+pub fn recover_unfinished_in(library: &Library, opened: &OpenedHere, root: &Path) -> Vec<String> {
     let Ok(listing) = library.list(&ListFilter {
         kind: Some(DocKind::Meeting),
         trash: TrashFilter::Include,
@@ -972,15 +989,15 @@ pub fn recover_unfinished(library: &Library, opened: &OpenedHere) -> Vec<String>
         let Some(started_at) = meeting.started_at else {
             continue;
         };
-        if meeting.ended_at.is_some() {
+        if meeting.ended_at.is_some() && !flag(&listed, FINISH_KEY) {
             continue;
         }
-        let transcript = library
-            .transcript_path(&listed.id)
-            .ok()
-            .and_then(|p| Transcript::load_jsonl(&p).ok())
-            .map(|(t, _)| t)
-            .unwrap_or_default();
+        let Ok(path) = library.transcript_path(&listed.id) else {
+            continue;
+        };
+        let Ok((transcript, _)) = Transcript::load_jsonl(&path) else {
+            continue;
+        };
         let stats = transcript.stats();
         let tracks = audio_tracks(library, &listed.id);
         let audio_ms = tracks.iter().map(|t| t.duration_ms).max().unwrap_or(0);
@@ -988,7 +1005,7 @@ pub fn recover_unfinished(library: &Library, opened: &OpenedHere) -> Vec<String>
             .duration_ms
             .max(stats.last_speech_end_ms.unwrap_or(0))
             .max(audio_ms);
-        let tail = tail_gaps(library, &listed, &transcript);
+        let tail = tail_gaps(&audio_parts_with(library, &listed, root), &transcript);
 
         let opened = opened.lock();
         let _meta = cap_meetings::library::lock_meta();
@@ -998,12 +1015,20 @@ pub fn recover_unfinished(library: &Library, opened: &OpenedHere) -> Vec<String>
         let Ok(mut meta) = library.load(&listed.id) else {
             continue;
         };
-        let Some(meeting) = meta.meeting.as_mut().filter(|m| m.ended_at.is_none()) else {
+        let finishing = flag(&meta, FINISH_KEY);
+        let Some(meeting) = meta
+            .meeting
+            .as_mut()
+            .filter(|m| m.ended_at.is_none() || finishing)
+        else {
             continue;
         };
         meeting.duration_ms = meeting.duration_ms.max(duration_ms);
-        meeting.ended_at = Some(started_at + Duration::milliseconds(meeting.duration_ms as i64));
-        meeting.stop_reason = Some(StopReason::Error);
+        if meeting.ended_at.is_none() {
+            meeting.ended_at =
+                Some(started_at + Duration::milliseconds(meeting.duration_ms as i64));
+            meeting.stop_reason = Some(StopReason::Error);
+        }
         meeting.transcript_chars = stats.total_chars as u64;
         meeting.set_speaker_count(transcript.speaker_count());
         if !tracks.is_empty() {
@@ -1014,14 +1039,12 @@ pub fn recover_unfinished(library: &Library, opened: &OpenedHere) -> Vec<String>
         // The repair after launch also writes the notes the meeting missed.
         if !tail.is_empty() {
             let lines: Vec<LogLine> = tail.into_iter().map(|gap| LogLine::Gap { gap }).collect();
-            let written = library
-                .transcript_path(&meta.id)
-                .map_err(|e| e.to_string())
-                .and_then(|path| append_jsonl(&path, &lines).map_err(|e| e.to_string()));
-            if let Err(error) = written {
+            if let Err(error) = append_jsonl(&path, &lines) {
                 tracing::warn!(%error, "could not note the untranscribed end of a recovered meeting");
+                continue;
             }
         }
+        set_flag(&mut meta, FINISH_KEY, false);
         set_flag(&mut meta, REPAIR_KEY, true);
         set_flag(&mut meta, RECOVERED_KEY, true);
         meta.updated_at = Utc::now();

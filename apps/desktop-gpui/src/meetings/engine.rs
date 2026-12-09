@@ -225,7 +225,7 @@ pub struct EngineHandle {
     pub busy: Arc<AtomicBool>,
     commands: Option<flume::Sender<EngineCommand>>,
     thread: Option<JoinHandle<()>>,
-    done: flume::Receiver<()>,
+    done: flume::Receiver<bool>,
 }
 
 /// Debug builds: when the first meeting of this run started, for the fault
@@ -261,7 +261,7 @@ impl EngineHandle {
         let (missed_tx, missed) = flume::unbounded();
         let (commands_tx, commands) = flume::unbounded();
         let busy = Arc::new(AtomicBool::new(false));
-        let (done_tx, done) = flume::bounded::<()>(1);
+        let (done_tx, done) = flume::bounded(1);
         let thread = std::thread::Builder::new()
             .name("cap-meeting-transcribe".into())
             .stack_size(crate::MEDIA_THREAD_STACK_SIZE)
@@ -269,8 +269,10 @@ impl EngineHandle {
                 let busy = busy.clone();
                 move || {
                     crate::transcription::lower_thread_priority();
-                    Worker::new(config, segments, partials, missed, commands, busy).run();
-                    let _ = done_tx.send(());
+                    let mut worker =
+                        Worker::new(config, segments, partials, missed, commands, busy);
+                    worker.run();
+                    let _ = done_tx.send(!worker.status.disk_failed);
                 }
             })
             .ok();
@@ -287,11 +289,13 @@ impl EngineHandle {
 
     pub fn join_timeout(mut self, timeout: Duration) -> bool {
         self.close();
-        let finished = self.thread.is_none() || self.done.recv_timeout(timeout).is_ok();
-        if finished && let Some(thread) = self.thread.take() {
+        let Ok(written) = self.done.recv_timeout(timeout) else {
+            return false;
+        };
+        if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-        finished
+        written
     }
 
     pub fn send(&self, command: EngineCommand) -> Result<(), EngineCommand> {
@@ -932,6 +936,7 @@ impl Worker {
         }
         self.finish_voices();
         self.flush_unwritten();
+        self.publish_status();
         self.drained = true;
         let _ = self.config.events.send(EngineEvent::Drained {
             doc_id: self.config.doc_id.clone(),

@@ -1326,6 +1326,52 @@ fn tail_gap(start: u64, len: u64) -> Gap {
 }
 
 #[test]
+fn drain_reports_speech_still_waiting_after_silence() {
+    let mut b = bench(tail_gap(START, 32_000), Vec::new());
+    b.worker
+        .set_mode(EngineMode::Unavailable("offline".into()), None);
+    b.worker.config.audio.push(AudioPart {
+        source: Source::System,
+        path: b._dir.path().join("others.ogg"),
+        offset_samples: 0,
+    });
+    b.worker.publish_status();
+    let _ = b._events.try_iter().count();
+    b.worker.drain();
+    let events: Vec<_> = b._events.try_iter().collect();
+    assert!(matches!(events.as_slice(), [
+        ..,
+        EngineEvent::Status { status, .. },
+        EngineEvent::Drained { .. }
+    ] if status.gaps == 1 && status.unrepairable == 0 && !status.disk_failed));
+}
+
+#[test]
+fn drain_reports_a_failed_final_append_and_a_successful_retry() {
+    for recovers in [false, true] {
+        let mut b = bench(tail_gap(START, 32_000), Vec::new());
+        let full = Arc::new(AtomicBool::new(true));
+        b.worker.hooks.disk_full = Some(full.clone());
+        b.worker.hooks.audio = Some(Arc::new(|_, _, len| Some(vec![0.1; len as usize])));
+        b.worker.finishing = true;
+        b.worker.repair_after_stop();
+        assert!(b.worker.status.disk_failed);
+        full.store(!recovers, Ordering::Release);
+        let _ = b._events.try_iter().count();
+        b.worker.drain();
+        let events: Vec<_> = b._events.try_iter().collect();
+        assert!(matches!(events.as_slice(), [
+            ..,
+            EngineEvent::Status { status, .. },
+            EngineEvent::Drained { .. }
+        ] if status.gaps == 0 && status.disk_failed != recovers));
+        let (saved, _) = Transcript::load_jsonl(&b.path).unwrap();
+        assert_eq!(saved.gaps().is_empty(), recovers);
+        assert_eq!(saved.stats().total_chars > 0, recovers);
+    }
+}
+
+#[test]
 fn after_stop_a_track_that_ends_early_is_repaired_with_what_it_holds() {
     // The ledger asks for 90 samples more than the saved file holds.
     let gap = tail_gap(START, 19_360);
