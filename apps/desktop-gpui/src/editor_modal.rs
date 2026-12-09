@@ -11,8 +11,31 @@ use crate::{i18n::tr, theme::Theme, ui};
 
 #[derive(Clone, Copy)]
 enum MessageKind {
+    Choice,
     Retained,
     Confirmation,
+}
+
+pub(crate) fn choose_action(
+    title: &str,
+    message: &str,
+    primary: &str,
+    secondary: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl Future<Output = Option<usize>> + use<> {
+    request(
+        MessageKind::Choice,
+        title,
+        message,
+        vec![
+            PromptButton::ok(primary.to_string()),
+            PromptButton::new(secondary.to_string()),
+            PromptButton::cancel(tr::common::go_back()),
+        ],
+        window,
+        cx,
+    )
 }
 
 pub(crate) fn retained_alert(
@@ -143,6 +166,14 @@ struct Interaction {
 
 impl Interaction {
     fn new(kind: MessageKind) -> Self {
+        if matches!(kind, MessageKind::Choice) {
+            return Self {
+                selected: 0,
+                cancel: 2,
+                count: 3,
+                completed: false,
+            };
+        }
         let cancel = usize::from(matches!(kind, MessageKind::Confirmation));
         Self {
             selected: cancel,
@@ -218,6 +249,7 @@ impl Render for EditorModal {
         let width = (f32::from(viewport.width) - 24.).clamp(0., 440.);
         let height = (f32::from(viewport.height) - 24.).max(0.);
         let padding = (width / 10.).min(if height < 200. { 8. } else { 16. });
+        let stacked = self.actions.len() > 2;
 
         div()
             .id("editor-modal-backdrop")
@@ -295,12 +327,13 @@ impl Render for EditorModal {
                         div()
                             .id("editor-modal-actions")
                             .flex()
+                            .when(stacked, |this| this.flex_col())
                             .flex_shrink_0()
                             .gap(px(8.))
                             .children(self.actions.iter().enumerate().map(|(index, action)| {
                                 div()
                                     .id(("editor-modal-action", index))
-                                    .flex_1()
+                                    .when(!stacked, |this| this.flex_1())
                                     .min_w(px(0.))
                                     .rounded(px(10.))
                                     .p(px(2.))
@@ -315,12 +348,15 @@ impl Render for EditorModal {
                                             ("editor-modal-button", index),
                                             if action.is_cancel() {
                                                 ui::ButtonVariant::Gray
+                                            } else if stacked && index == 1 {
+                                                ui::ButtonVariant::Outline
                                             } else {
                                                 ui::ButtonVariant::Primary
                                             },
                                             ui::ButtonSize::Md,
                                         )
                                         .label(action.label().clone())
+                                        .when(stacked, |this| this.exposed())
                                         .radius(px(8.))
                                         .full_width()
                                         .on_click(
@@ -340,6 +376,22 @@ impl Render for EditorModal {
 }
 
 impl EventEmitter<PromptResponse> for EditorModal {}
+
+#[cfg(test)]
+#[test]
+fn choice_prompt_handles_both_actions_and_a_distinct_cancel() {
+    let mut choice = Interaction::new(MessageKind::Choice);
+    assert_eq!(choice.key("enter", false), Some(0));
+    assert_eq!(choice.key("escape", false), None);
+    let mut choice = Interaction::new(MessageKind::Choice);
+    assert_eq!(choice.key("tab", false), None);
+    assert_eq!(choice.key("space", false), Some(1));
+    let mut choice = Interaction::new(MessageKind::Choice);
+    assert_eq!(choice.key("tab", true), None);
+    assert_eq!(choice.key("enter", false), Some(2));
+    let mut choice = Interaction::new(MessageKind::Choice);
+    assert_eq!(choice.key("escape", false), Some(2));
+}
 
 impl Focusable for EditorModal {
     fn focus_handle(&self, _: &App) -> FocusHandle {

@@ -3160,26 +3160,19 @@ impl MainWindow {
                 app_windows::show_main_window(cx);
                 cx.activate(true);
                 main.update(cx, |_, window, cx| {
-                    window.prompt(
-                        gpui::PromptLevel::Info,
+                    crate::editor_modal::choose_action(
                         tr::main::slow_upload::title(),
-                        Some(tr::main::slow_upload::body()),
-                        &[
-                            gpui::PromptButton::ok(tr::main::slow_upload::use_resolution(
-                                suggested,
-                            )),
-                            gpui::PromptButton::new(tr::main::slow_upload::keep_resolution(
-                                current,
-                            )),
-                            gpui::PromptButton::cancel(tr::common::go_back()),
-                        ],
+                        tr::main::slow_upload::body(),
+                        &tr::main::slow_upload::use_resolution(suggested),
+                        &tr::main::slow_upload::keep_resolution(current),
+                        window,
                         cx,
                     )
                 })
                 .ok()
             });
             let choice = match receiver {
-                Some(receiver) => receiver.await.ok(),
+                Some(receiver) => receiver.await,
                 None => None,
             };
             this.update(cx, |this, cx| {
