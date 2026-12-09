@@ -318,10 +318,18 @@ impl RecordingMeta {
     }
 
     pub fn project_config(&self) -> ProjectConfiguration {
+        self.read_project_config(true)
+    }
+
+    pub fn project_config_read_only(&self) -> ProjectConfiguration {
+        self.read_project_config(false)
+    }
+
+    fn read_project_config(&self, allow_writes: bool) -> ProjectConfiguration {
         // Imports have no config until their first edit, so a missing file is
         // a new project. One that exists but fails to parse keeps reading as
         // the plain default.
-        let mut config = match ProjectConfiguration::load(&self.project_path) {
+        let mut config = match ProjectConfiguration::read_file(&self.project_path, allow_writes) {
             Ok(config) => config,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 ProjectConfiguration::for_new_project()
@@ -1118,6 +1126,23 @@ mod metadata_save_tests {
                 .to_string_lossy()
                 .starts_with(".recording-meta-")
         }));
+    }
+
+    #[test]
+    fn reading_an_import_source_never_rewrites_or_backs_up_its_config() {
+        let directory = tempfile::tempdir().unwrap();
+        let meta = recording(directory.path());
+        let path = directory.path().join("project-config.json");
+        let legacy = br#"{"cursor":{"motionBlur":0.25}}"#;
+        std::fs::write(&path, legacy).unwrap();
+        assert_eq!(meta.project_config_read_only().screen_motion_blur, 0.25);
+        assert_eq!(std::fs::read(&path).unwrap(), legacy);
+        for contents in [b"{", &[0xff]] {
+            std::fs::write(&path, contents).unwrap();
+            meta.project_config_read_only();
+            assert_eq!(std::fs::read(&path).unwrap(), contents);
+            assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+        }
     }
 
     #[test]
