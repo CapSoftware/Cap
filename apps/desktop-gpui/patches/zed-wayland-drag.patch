@@ -1,5 +1,5 @@
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index 8332356..9622778 100644
+index 8fc16bf..1943ccd 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -806,6 +806,34 @@ pub enum FrameRequests {
@@ -37,10 +37,10 @@ index 8332356..9622778 100644
  #[expect(missing_docs)]
  pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
      #[cfg(all(target_os = "linux", feature = "wayland"))]
-@@ -859,6 +887,22 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
-         false
+@@ -852,6 +880,22 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+         let _ = token;
+         self.activate();
      }
- 
 +    /// Starts dragging files out of this window, from the mouse press being
 +    /// held now. `uri_list` is a `text/uri-list` body. `icon` makes the
 +    /// picture under the pointer; it runs off the main thread once the drag
@@ -57,15 +57,15 @@ index 8332356..9622778 100644
 +        false
 +    }
 +
-     /// Asks again for a fullscreen window to fill the output it was opened
-     /// for. False where there is no such window or request.
-     fn fullscreen_on_preferred_output(&self) -> bool {
+     /// Moves a layer-shell window by its margins from the edges it is
+     /// anchored to, in logical pixels. False for any other window.
+     fn set_layer_shell_margin(&self, top: i32, right: i32, bottom: i32, left: i32) -> bool {
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index a8f4f07..2a1465f 100644
+index 645b5e7..24f3680 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
-@@ -5964,6 +5964,18 @@ impl Window {
-             .set_layer_shell_margin(top, right, bottom, left)
+@@ -5957,6 +5957,18 @@ impl Window {
+         self.platform_window.activate_with_token(token);
      }
  
 +    /// Starts dragging files out of this window. See
@@ -80,11 +80,11 @@ index a8f4f07..2a1465f 100644
 +            .start_file_drag(uri_list, icon, Box::new(done))
 +    }
 +
-     /// See [`PlatformWindow::fullscreen_on_preferred_output`].
-     pub fn fullscreen_on_preferred_output(&self) -> bool {
-         self.platform_window.fullscreen_on_preferred_output()
+     /// Moves a layer-shell window by its margins. See
+     /// [`PlatformWindow::set_layer_shell_margin`].
+     pub fn set_layer_shell_margin(&self, top: i32, right: i32, bottom: i32, left: i32) -> bool {
 diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
-index c52fd34..b59ba26 100644
+index d614443..8ee45d0 100644
 --- a/crates/gpui_linux/src/linux/wayland/client.rs
 +++ b/crates/gpui_linux/src/linux/wayland/client.rs
 @@ -331,6 +331,7 @@ pub(crate) struct WaylandClientState {
@@ -283,7 +283,7 @@ index c52fd34..b59ba26 100644
              click: ClickState {
                  last_click: Instant::now(),
                  last_mouse_button: None,
-@@ -2493,6 +2661,13 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+@@ -2507,6 +2675,13 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
              } => {
                  state.serial_tracker.update(SerialKind::DataDevice, serial);
                  if let Some(data_offer) = data_offer {
@@ -297,7 +297,7 @@ index c52fd34..b59ba26 100644
                      let Some(drag_window) = get_window(&mut state, &surface.id()) else {
                          return;
                      };
-@@ -2627,7 +2802,7 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for WaylandClientStatePtr {
+@@ -2641,7 +2816,7 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for WaylandClientStatePtr {
  
          if let wl_data_offer::Event::Offer { mime_type } = event {
              // Drag and drop
@@ -306,7 +306,7 @@ index c52fd34..b59ba26 100644
                  let serial = state.serial_tracker.get(SerialKind::DataDevice);
                  let mime_type = mime_type.clone();
                  data_offer.accept(serial, Some(mime_type));
-@@ -2669,6 +2844,63 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for WaylandClientStatePtr {
+@@ -2683,6 +2858,63 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for WaylandClientStatePtr {
      }
  }
  
@@ -371,11 +371,11 @@ index c52fd34..b59ba26 100644
      for WaylandClientStatePtr
  {
 diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
-index 17ccb77..39371ac 100644
+index c96a1d3..f0f0069 100644
 --- a/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/crates/gpui_linux/src/linux/wayland/window.rs
-@@ -2173,6 +2173,19 @@ impl PlatformWindow for WaylandWindow {
-         true
+@@ -2163,6 +2163,19 @@ impl PlatformWindow for WaylandWindow {
+         self.activate();
      }
  
 +    fn start_file_drag(
@@ -391,6 +391,6 @@ index 17ccb77..39371ac 100644
 +        client.start_file_drag(&surface, uri_list, icon, done)
 +    }
 +
-     fn fullscreen_on_preferred_output(&self) -> bool {
+     fn set_layer_shell_margin(&self, top: i32, right: i32, bottom: i32, left: i32) -> bool {
          let state = self.borrow();
-         if !state.fullscreen {
+         let Some(layer_surface) = state.surface_state.layer_surface() else {
