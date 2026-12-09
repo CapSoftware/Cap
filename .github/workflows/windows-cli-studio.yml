@@ -1,0 +1,62 @@
+name: Windows CLI Studio
+
+on:
+  pull_request:
+    paths:
+      - "apps/cli/**"
+      - "crates/camera/**"
+      - "crates/camera-windows/**"
+      - "crates/recording/**"
+      - "crates/scap-direct3d/**"
+      - "crates/scap-targets/**"
+      - "crates/project/**"
+      - "crates/editor/**"
+      - "crates/rendering/**"
+      - "crates/export/**"
+      - "scripts/setup.js"
+      - "scripts/verify/windows-cli-studio.py"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/windows-cli-studio.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-cli-studio-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  studio:
+    name: Windows CLI and covered-window capture
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+      CARGO_PROFILE_CI_VERIFY_DEBUG_ASSERTIONS: "false"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-windows-cli-studio
+      - name: Prepare native libraries
+        shell: pwsh
+        run: |
+          node scripts/setup.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force target/ci-verify | Out-Null
+          Copy-Item target/native-deps/dxc/dxcompiler.dll,target/native-deps/dxc/dxil.dll target/ci-verify/
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:GITHUB_WORKSPACE\target\ffmpeg\bin"
+      - name: Test CLI and MCP
+        run: cargo test --locked --profile ci-verify -p cap
+      - name: Build CLI
+        run: cargo build --locked --profile ci-verify -p cap
+      - name: Record an occluded window, edit, preview and export
+        timeout-minutes: 6
+        run: python -u scripts/verify/windows-cli-studio.py target/ci-verify/cap.exe
