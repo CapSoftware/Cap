@@ -534,8 +534,10 @@ fn resize_needs_app_choice(arrangement: &Arrangement) -> bool {
         && crate::foreign_window::can_arrange()
 }
 
-/// Focus records a window by itself, which only macOS and Windows capture.
-const FOCUS_SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
+/// Focus records a window by itself, which macOS, Windows and X11 capture.
+/// On Wayland the switch stays hidden: no app may move another app's window
+/// (`foreign_window::can_arrange`).
+const FOCUS_SUPPORTED: bool = cfg!(any(target_os = "macos", windows, target_os = "linux"));
 
 fn saved_focus() -> bool {
     FOCUS_SUPPORTED
@@ -7142,6 +7144,13 @@ fn request_media_access(permission: crate::permissions::OSPermission, cx: &mut A
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn focus_is_offered_on_x11() {
+        assert!(FOCUS_SUPPORTED);
+        assert!(crate::focus_border::SUPPORTED);
+    }
 
     /// OCR-006: Capture Text's drag shows "OCR" where the size would be;
     /// any other drag shows the size.
