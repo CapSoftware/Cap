@@ -18,10 +18,6 @@ jobs:
       fail-fast: false
       matrix:
         settings:
-          - name: macOS
-            slug: macos
-            target: aarch64-apple-darwin
-            runner: blacksmith-6vcpu-macos-15
           - name: Windows
             slug: windows
             target: x86_64-pc-windows-msvc

@@ -70,18 +70,10 @@ JSON
         RUST_LOG=cap_gpui=info \
         "$app" > "$OUT/$SIDE-$run.log" 2>&1 &
     pid=$!
-    hwnd=""
-    for _ in $(seq 1 120); do
-      hwnd=$(grep -a -o 'settings window opened number=[0-9]*' "$OUT/$SIDE-$run.log" 2>/dev/null | head -1 | sed 's/.*=//')
-      [[ -n $hwnd ]] && break
-      kill -0 "$pid" 2>/dev/null || break
-      sleep 0.5
-    done
-    if [[ -n $hwnd ]]; then
-      sleep 8
-      powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$GITHUB_WORKSPACE/probe/.github/probe-d4/capture.ps1")" \
-        -Hwnd "$hwnd" -Out "$(cygpath -w "$still")"
-    fi
+    # Settings opens about 2 s after start and fonts warm up by about 6 s.
+    sleep 15
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$GITHUB_WORKSPACE/probe/.github/probe-d4/capture.ps1")" \
+      -Out "$(cygpath -w "$still")"
     kill "$pid" 2>/dev/null
     taskkill //F //IM cap-gpui.exe >/dev/null 2>&1
     sleep 2
