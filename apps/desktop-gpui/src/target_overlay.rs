@@ -1673,6 +1673,10 @@ pub struct OverlayWindow {
     hints: crate::ui::Hints,
     /// The desktop under this overlay, for its glass panes to read.
     backdrop: crate::ui::glass::Backdrop,
+    /// Whether this window's renderer draws the glass at all (Linux on a
+    /// software renderer does not).
+    #[cfg(target_os = "linux")]
+    draws_glass: bool,
     /// When the backdrop was captured, and whether a capture is running.
     backdrop_at: Option<Instant>,
     backdrop_capturing: bool,
@@ -1767,16 +1771,19 @@ impl OverlayWindow {
     ) -> Self {
         crate::theme::bind_window(window, cx);
         let theme = Theme::for_window(window, cx, false);
+        // Read once: on Windows the renderer's specs query the driver.
         #[cfg(target_os = "linux")]
-        {
+        let draws_glass = {
             let specs = window.gpu_specs();
+            let glass = crate::overlay_backdrop::glass_drawn(specs.as_ref());
             tracing::info!(
                 device = specs.as_ref().map(|specs| specs.device_name.as_str()),
                 software = specs.as_ref().map(|specs| specs.is_software_emulated),
-                glass = crate::overlay_backdrop::glass_drawn(specs.as_ref()),
+                glass,
                 "picker overlay renderer"
             );
-        }
+            glass
+        };
         cx.observe_in(&select, window, |_, _, window, cx| repaint(window, cx))
             .detach();
         // Activating an overlay (a click, or the focus hand-off when it opens)
@@ -1930,6 +1937,8 @@ impl OverlayWindow {
             window_drawn: Cell::new(None),
             hints: crate::ui::Hints::default(),
             backdrop: crate::ui::glass::Backdrop::new(fallback_fill(&theme)),
+            #[cfg(target_os = "linux")]
+            draws_glass,
             backdrop_at: None,
             backdrop_capturing: false,
             backdrop_crop: None,
@@ -2154,6 +2163,16 @@ impl OverlayWindow {
         self.backdrop.set_fallback(fallback_fill(&self.theme));
     }
 
+    #[cfg(target_os = "linux")]
+    fn renderer_draws_glass(&self) -> bool {
+        self.draws_glass
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn renderer_draws_glass(&self) -> bool {
+        true
+    }
+
     /// Keep the capture under this overlay's glass current while the overlay
     /// shows controls, and let it go when it does not. A capture is taken
     /// only when the overlay draws, so a picker left alone takes none.
@@ -2165,7 +2184,7 @@ impl OverlayWindow {
         let screenshot_window =
             select.recording_mode == Mode::Screenshot && select.mode == Some(TargetType::Window);
         let showing = crate::overlay_backdrop::enabled()
-            && crate::overlay_backdrop::glass_drawn(window.gpu_specs().as_ref())
+            && self.renderer_draws_glass()
             && !crate::scrolling_capture::picker_armed()
             && !self.recording_area
             && !screenshot_window
