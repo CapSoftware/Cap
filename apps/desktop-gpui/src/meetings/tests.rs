@@ -3220,3 +3220,145 @@ fn deleting_a_voices_lines_updates_the_notes_lists_count(cx: &mut gpui::TestAppC
     assert_eq!(count, Some(1));
     assert!(told.get(), "the notes list hears the count changed");
 }
+
+#[gpui::test]
+async fn generate_notes_returns_busy_when_already_running(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(
+            cap_meetings::settings::MeetingSettings::default(),
+            dir.path().join("calendar"),
+            cx,
+        )
+    });
+    meetings.update(cx, |m, _| {
+        m.notes.insert(
+            "doc-busy".into(),
+            super::NotesState {
+                running: true,
+                markdown: "partial".into(),
+                ..super::NotesState::default()
+            },
+        );
+    });
+    let task = meetings.update(cx, |m, cx| {
+        m.generate_notes("doc-busy", super::GenerateOptions::default(), cx)
+    });
+    assert_eq!(task.await, Err(NotesError::Busy));
+    meetings.read_with(cx, |m, _| {
+        let state = m.notes_state("doc-busy").expect("running state kept");
+        assert!(state.running);
+        assert_eq!(state.markdown, "partial");
+        assert_eq!(state.error, None);
+    });
+}
+
+static DEBUG_ACCESS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct DebugAccessGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    previous: Option<(super::access::AiAccess, bool)>,
+}
+
+impl DebugAccessGuard {
+    fn ready() -> Self {
+        let lock = DEBUG_ACCESS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = super::access::debug_access();
+        super::access::set_debug_access(Some((super::access::AiAccess::Ready, false)));
+        Self {
+            _lock: lock,
+            previous,
+        }
+    }
+}
+
+impl Drop for DebugAccessGuard {
+    fn drop(&mut self) {
+        super::access::set_debug_access(self.previous);
+    }
+}
+
+#[gpui::test]
+fn auto_notes_for_while_running_does_not_block_cancel_notes(cx: &mut gpui::TestAppContext) {
+    let _access = DebugAccessGuard::ready();
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(
+            cap_meetings::settings::MeetingSettings::default(),
+            dir.path().join("calendar"),
+            cx,
+        )
+    });
+    meetings.update(cx, |m, cx| {
+        m.library = Some(library);
+        m.notes.insert(
+            "doc-pane".into(),
+            super::NotesState {
+                running: true,
+                ..super::NotesState::default()
+            },
+        );
+        m.auto_notes_for("doc-pane".into(), cx);
+        assert!(
+            !m.auto_notes.contains_key("doc-pane"),
+            "auto_notes_for must not insert a zombie task while pane generation is running"
+        );
+        m.cancel_notes("doc-pane", false, cx);
+        assert!(
+            !m.notes_state("doc-pane").is_some_and(|s| s.running),
+            "cancel_notes must clear running after auto_notes_for ran during pane generation"
+        );
+    });
+}
+
+#[gpui::test]
+fn failed_auto_notes_prepare_does_not_block_later_cancel_notes(cx: &mut gpui::TestAppContext) {
+    let _access = DebugAccessGuard::ready();
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(
+            cap_meetings::settings::MeetingSettings::default(),
+            dir.path().join("calendar"),
+            cx,
+        )
+    });
+    meetings.update(cx, |m, cx| {
+        m.library = Some(library);
+        m.auto_notes_for("doc-missing".into(), cx);
+        assert!(
+            !m.auto_notes.contains_key("doc-missing"),
+            "failed prepare_notes in auto_notes_for must not leave a zombie auto_notes entry"
+        );
+        assert!(
+            m.notes_state("doc-missing")
+                .is_some_and(|s| !s.running && s.error.is_some()),
+            "failed prepare_notes records an error without running"
+        );
+        m.write_notes_now("doc-missing", cx);
+        assert!(
+            !m.auto_notes.contains_key("doc-missing"),
+            "failed prepare_notes in write_notes_now must not leave a zombie auto_notes entry"
+        );
+        m.update_notes("doc-missing", cx);
+        assert!(
+            !m.auto_notes.contains_key("doc-missing"),
+            "failed prepare_notes in update_notes must not leave a zombie auto_notes entry"
+        );
+        m.notes.insert(
+            "doc-missing".into(),
+            super::NotesState {
+                running: true,
+                ..super::NotesState::default()
+            },
+        );
+        m.cancel_notes("doc-missing", false, cx);
+        assert!(
+            !m.notes_state("doc-missing").is_some_and(|s| s.running),
+            "cancel_notes must clear running for a later manual generation"
+        );
+    });
+}

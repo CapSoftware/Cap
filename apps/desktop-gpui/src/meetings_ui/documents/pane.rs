@@ -267,7 +267,9 @@ pub struct Pane {
     pub doc: Option<DocMeta>,
     pub view: View,
     pub panel_open: bool,
-    load: Option<Task<()>>,
+    notes_load: Option<Task<()>>,
+    enhanced_load: Option<Task<()>>,
+    enhanced_epoch: u64,
     pub switch_started: Option<Instant>,
     pub last_switch_ms: Option<f64>,
     auto_title: Option<String>,
@@ -566,6 +568,9 @@ impl Pane {
                 AskEvent::CloseSheet => this.set_ask_sheet(false, cx),
                 AskEvent::Room => cx.notify(),
             }),
+            cx.on_release(|this: &mut Self, cx| {
+                this.drop_generation(false, cx);
+            }),
         ];
         if let Some(meetings) = Meetings::try_global(cx) {
             subscriptions.push(cx.subscribe_in(&meetings, window, Self::on_meeting_event));
@@ -588,7 +593,9 @@ impl Pane {
             doc: None,
             view: View::Mine,
             panel_open: false,
-            load: None,
+            notes_load: None,
+            enhanced_load: None,
+            enhanced_epoch: 0,
             switch_started: None,
             last_switch_ms: None,
             auto_title: None,
@@ -813,6 +820,9 @@ impl Pane {
     fn open(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.switch_started = Some(Instant::now());
         self.loaded_id = None;
+        self.notes_load = None;
+        self.enhanced_load = None;
+        self.enhanced_epoch = self.enhanced_epoch.wrapping_add(1);
         self.flush_saves(cx);
         self.commit_title(cx);
         if self.doc.as_ref().map(|d| &d.id) != id.as_ref() {
@@ -821,7 +831,7 @@ impl Pane {
         self.menu = None;
         self.popover = None;
         self.mention = None;
-        self.generation = None;
+        self.drop_generation(false, cx);
         self.gen_error = None;
         self.streaming = false;
         self.settle_after_drain = false;
@@ -932,8 +942,9 @@ impl Pane {
         let started = self.switch_started;
         // The saves just flushed may be this note's own edits (left and
         // opened again): read it back only once they have landed.
+        let enhanced_epoch = self.enhanced_epoch;
         let saved = writer::run(|| ());
-        self.load = Some(cx.spawn(async move |this, cx| {
+        self.notes_load = Some(cx.spawn(async move |this, cx| {
             saved.await;
             let doc_id = id.clone();
             let (notes, enhanced) = cx
@@ -964,7 +975,7 @@ impl Pane {
                         });
                     }
                 }
-                if want_enhanced {
+                if want_enhanced && !this.streaming && this.enhanced_epoch == enhanced_epoch {
                     match enhanced {
                         Ok(document) => {
                             if let Some(document) = document {
@@ -1021,10 +1032,11 @@ impl Pane {
         let (Some(id), Some(library)) = (self.doc_id(), self.library(cx)) else {
             return;
         };
+        self.enhanced_epoch = self.enhanced_epoch.wrapping_add(1);
         // Read-only and never saved until the saved summary is back.
         self.enhanced_save.loaded = false;
         self.enhanced.update(cx, |e, cx| e.set_read_only(true, cx));
-        self.load = Some(cx.spawn(async move |this, cx| {
+        self.enhanced_load = Some(cx.spawn(async move |this, cx| {
             let doc_id = id.clone();
             let document = cx
                 .background_executor()
@@ -1096,8 +1108,9 @@ impl Pane {
         let (Some(id), Some(library)) = (self.doc_id(), self.library(cx)) else {
             return;
         };
+        self.enhanced_epoch = self.enhanced_epoch.wrapping_add(1);
         let edits = self.enhanced_save.edits;
-        self.load = Some(cx.spawn(async move |this, cx| {
+        self.enhanced_load = Some(cx.spawn(async move |this, cx| {
             let doc_id = id.clone();
             let document = cx
                 .background_executor()
@@ -1116,6 +1129,7 @@ impl Pane {
                 let Some(document) = document else {
                     return;
                 };
+                let trashed = this.is_trashed();
                 if this.enhanced_save.edits != edits {
                     // Edited since: what is on screen is the page now.
                     this.enhanced_loaded = true;
@@ -1125,6 +1139,9 @@ impl Pane {
                 } else {
                     this.set_enhanced(document, cx);
                 }
+                this.enhanced_save.loaded = true;
+                this.enhanced
+                    .update(cx, |e, cx| e.set_read_only(trashed, cx));
                 this.sync_preview(cx);
                 this.sync_bar(cx);
                 cx.notify();
@@ -2397,6 +2414,7 @@ impl Pane {
     pub fn closing(&mut self, cx: &mut Context<Self>) {
         self.commit_title(cx);
         self.flush_saves(cx);
+        self.drop_generation(false, cx);
         self.tidy_left_note(cx);
         self.transcript.update(cx, |t, cx| t.set_doc(None, cx));
     }
@@ -2464,6 +2482,10 @@ impl Pane {
                         self.streaming = true;
                         self.stream_offset = 0;
                         self.gen_error = None;
+                        self.enhanced_load = None;
+                        self.enhanced_epoch = self.enhanced_epoch.wrapping_add(1);
+                        self.enhanced_save.task = None;
+                        self.enhanced_save.dirty_since = None;
                         self.enhanced_loaded = true;
                         self.enhanced_save.suppress += 1;
                         self.enhanced
@@ -2717,10 +2739,13 @@ impl Pane {
     }
 
     pub fn write_notes(&mut self, options: Option<GenerateOptions>, cx: &mut Context<Self>) {
-        if !self.is_meeting() || self.streaming || self.is_trashed() {
+        if !self.is_meeting() || self.streaming || self.generation.is_some() || self.is_trashed() {
             return;
         }
         if self.has_enhanced() && self.enhanced_edited {
+            let Some(doc_id) = self.doc_id() else {
+                return;
+            };
             // Deferred: a click or menu action in the documents window is
             // still dispatching there, and the window can't be updated from
             // inside its own event.
@@ -2747,7 +2772,16 @@ impl Pane {
                         );
                         cx.spawn(async move |cx| {
                             if answer.await.ok() == Some(0) {
-                                pane.update(cx, |pane, cx| pane.generate(options, cx)).ok();
+                                pane.update(cx, |pane, cx| {
+                                    if pane.doc_id().as_deref() == Some(doc_id.as_str())
+                                        && !pane.streaming
+                                        && pane.generation.is_none()
+                                        && !pane.is_trashed()
+                                    {
+                                        pane.generate(options, cx);
+                                    }
+                                })
+                                .ok();
                             }
                         })
                         .detach();
@@ -2760,6 +2794,9 @@ impl Pane {
     }
 
     fn generate(&mut self, options: Option<GenerateOptions>, cx: &mut Context<Self>) {
+        if self.streaming || self.generation.is_some() {
+            return;
+        }
         let Some(id) = self.doc_id() else {
             return;
         };
@@ -2795,8 +2832,20 @@ impl Pane {
         })
     }
 
-    fn stop_generation(&mut self, cx: &mut Context<Self>) {
+    fn drop_generation(&mut self, forget_unwritten: bool, cx: &mut App) -> bool {
         if self.generation.take().is_none() {
+            return false;
+        }
+        if let Some(id) = self.doc_id()
+            && let Some(meetings) = Meetings::try_global(cx)
+        {
+            meetings.update(cx, |m, cx| m.cancel_notes(&id, forget_unwritten, cx));
+        }
+        true
+    }
+
+    pub(super) fn stop_generation(&mut self, cx: &mut Context<Self>) {
+        if !self.drop_generation(true, cx) {
             return;
         }
         self.stopped = self.doc_id();
@@ -5439,3 +5488,40 @@ fn parse_payload(payload: Result<Option<String>, String>) -> Result<Option<Docum
     }
 }
 
+#[cfg(test)]
+impl Pane {
+    pub(super) fn set_generation_for_tests(
+        &mut self,
+        task: Task<Result<(), NotesError>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.generation = Some(task);
+        self.sync_bar(cx);
+    }
+
+    pub(super) fn is_streaming(&self) -> bool {
+        self.streaming
+    }
+
+    pub(super) fn trigger_settle_enhanced_for_tests(&mut self, cx: &mut Context<Self>) {
+        self.settle_enhanced(cx);
+    }
+
+    pub(super) fn trigger_load_enhanced_for_tests(&mut self, cx: &mut Context<Self>) {
+        self.load_enhanced(cx);
+    }
+
+    pub(super) fn has_pending_enhanced_save(&self) -> bool {
+        self.enhanced_save.task.is_some() || self.enhanced_save.dirty_since.is_some()
+    }
+
+    pub(super) fn enhanced_save_loaded(&self) -> bool {
+        self.enhanced_save.loaded
+    }
+
+    pub(super) fn park_enhanced_load_for_tests(&mut self, cx: &mut Context<Self>) {
+        self.enhanced_load = Some(cx.spawn(async move |_, _| {
+            std::future::pending::<()>().await;
+        }));
+    }
+}

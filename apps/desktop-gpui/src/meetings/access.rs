@@ -10,6 +10,8 @@ use super::{
 
 const UNWRITTEN_FILE: &str = "unwritten-notes.json";
 
+static UNWRITTEN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AiAccess {
     Ready,
@@ -206,7 +208,7 @@ impl AiState {
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(test, debug_assertions))]
 static DEBUG_ACCESS: std::sync::LazyLock<std::sync::Mutex<Option<(AiAccess, bool)>>> =
     std::sync::LazyLock::new(|| {
         std::sync::Mutex::new(
@@ -216,14 +218,14 @@ static DEBUG_ACCESS: std::sync::LazyLock<std::sync::Mutex<Option<(AiAccess, bool
         )
     });
 
-#[cfg(debug_assertions)]
+#[cfg(any(test, debug_assertions))]
 pub fn debug_access() -> Option<(AiAccess, bool)> {
     *DEBUG_ACCESS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(test, debug_assertions))]
 pub fn set_debug_access(access: Option<(AiAccess, bool)>) {
     *DEBUG_ACCESS
         .lock()
@@ -232,7 +234,7 @@ pub fn set_debug_access(access: Option<(AiAccess, bool)>) {
 
 impl Meetings {
     pub fn ai_access(&self) -> AiAccess {
-        #[cfg(debug_assertions)]
+        #[cfg(any(test, debug_assertions))]
         if let Some((access, _)) = debug_access() {
             return access;
         }
@@ -321,7 +323,9 @@ impl Meetings {
             return;
         }
         let task = self.generate_notes(doc_id, GenerateOptions::default(), cx);
-        self.auto_notes.insert(doc_id.to_string(), task);
+        if self.notes.get(doc_id).is_some_and(|s| s.running) {
+            self.auto_notes.insert(doc_id.to_string(), task);
+        }
     }
 
     #[cfg(debug_assertions)]
@@ -330,12 +334,17 @@ impl Meetings {
     }
 
     pub(super) fn auto_notes_for(&mut self, doc_id: String, cx: &mut Context<Self>) {
+        if self.notes.get(&doc_id).is_some_and(|s| s.running) {
+            return;
+        }
         let access = self.ai_access();
         let settled = self.access_settled();
         match self.ai.decide(&doc_id, access, settled) {
             AutoDecision::Start => {
                 let task = self.generate_notes(&doc_id, GenerateOptions::default(), cx);
-                self.auto_notes.insert(doc_id, task);
+                if self.notes.get(&doc_id).is_some_and(|s| s.running) {
+                    self.auto_notes.insert(doc_id, task);
+                }
             }
             AutoDecision::Wait => self.fetch_capabilities(cx),
             AutoDecision::Skip => {}
@@ -371,10 +380,13 @@ impl Meetings {
     }
 
     pub(super) fn remember_unwritten(&self, doc_ids: Vec<String>) {
-        let path = persist::meetings_dir().join(UNWRITTEN_FILE);
         if doc_ids.is_empty() {
             return;
         }
+        let _guard = UNWRITTEN_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let path = persist::meetings_dir().join(UNWRITTEN_FILE);
         let mut all = read_unwritten(&path);
         let account = current_account();
         for id in doc_ids {
@@ -392,6 +404,9 @@ impl Meetings {
 
     /// The notes were written (or will never be): no resume next launch.
     pub(super) fn forget_unwritten(&self, doc_id: &str) {
+        let _guard = UNWRITTEN_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let path = persist::meetings_dir().join(UNWRITTEN_FILE);
         if !path.exists() {
             return;
@@ -408,17 +423,23 @@ impl Meetings {
     }
 
     pub(super) fn resume_unwritten(&mut self, cx: &mut Context<Self>) {
-        let path = persist::meetings_dir().join(UNWRITTEN_FILE);
-        if !path.exists() {
-            return;
-        }
-        let (ids, kept) =
-            split_unwritten(read_unwritten(&path), current_account().as_deref(), |id| {
-                self.ai.started(id)
-            });
-        if let Err(error) = write_unwritten(&path, &kept) {
-            tracing::warn!(%error, "could not update the meetings waiting for notes");
-        }
+        let ids = {
+            let _guard = UNWRITTEN_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let path = persist::meetings_dir().join(UNWRITTEN_FILE);
+            if !path.exists() {
+                return;
+            }
+            let (ids, kept) =
+                split_unwritten(read_unwritten(&path), current_account().as_deref(), |id| {
+                    self.ai.started(id)
+                });
+            if let Err(error) = write_unwritten(&path, &kept) {
+                tracing::warn!(%error, "could not update the meetings waiting for notes");
+            }
+            ids
+        };
         if ids.is_empty() || !self.settings.notes.auto_generate {
             return;
         }
@@ -447,6 +468,9 @@ impl Meetings {
 
 /// Meetings whose notes were left to write after Cap last quit.
 pub(super) fn unwritten_ids() -> Vec<String> {
+    let _guard = UNWRITTEN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     read_unwritten(&persist::meetings_dir().join(UNWRITTEN_FILE))
         .into_iter()
         .map(|entry| entry.id().to_string())
