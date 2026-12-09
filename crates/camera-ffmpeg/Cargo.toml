@@ -16,6 +16,7 @@ cidre = { workspace = true }
 cap-camera-avfoundation = { path = "../camera-avfoundation" }
 
 [target.'cfg(windows)'.dependencies]
+cap-media-info = { path = "../media-info" }
 windows = { workspace = true }
 windows-core = { workspace = true }
 cap-camera-windows = { path = "../camera-windows" }
