@@ -178,39 +178,74 @@ impl StudioOutput {
 }
 
 #[cfg(target_os = "macos")]
-fn set_mac_access(file: &File, original: Option<&File>) -> io::Result<()> {
-    use std::{ffi::c_void, os::fd::AsRawFd};
+mod mac_acl {
+    use std::{ffi::c_void, fs::File, io, os::fd::AsRawFd};
+
     unsafe extern "C" {
         fn acl_init(count: libc::c_int) -> *mut c_void;
         fn acl_get_fd(fd: libc::c_int) -> *mut c_void;
         fn acl_set_fd(fd: libc::c_int, acl: *mut c_void) -> libc::c_int;
+        fn acl_size(acl: *mut c_void) -> isize;
+        fn acl_copy_ext(out: *mut c_void, acl: *mut c_void, size: isize) -> isize;
         fn acl_free(acl: *mut c_void) -> libc::c_int;
     }
-    // COPYFILE_ACL merges inherited grants. Keep the render directory private
-    // and set the exact original ACL, including any inherited entries, on publish.
-    let mut acl = std::ptr::null_mut();
-    if let Some(original) = original {
-        acl = unsafe { acl_get_fd(original.as_raw_fd()) };
-        if acl.is_null() {
+
+    struct Acl(*mut c_void);
+
+    impl Drop for Acl {
+        fn drop(&mut self) {
+            unsafe { acl_free(self.0) };
+        }
+    }
+
+    impl Acl {
+        fn read(file: Option<&File>) -> io::Result<(Self, bool)> {
+            if let Some(file) = file {
+                let acl = unsafe { acl_get_fd(file.as_raw_fd()) };
+                if !acl.is_null() {
+                    return Ok((Self(acl), false));
+                }
+                let error = io::Error::last_os_error();
+                if !matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTSUP)) {
+                    return Err(error);
+                }
+            }
+            let acl = unsafe { acl_init(0) };
+            if acl.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            Ok((Self(acl), true))
+        }
+
+        fn bytes(&self) -> io::Result<Vec<u8>> {
+            let size = unsafe { acl_size(self.0) };
+            if size < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut data = vec![0u8; size as usize];
+            let written = unsafe { acl_copy_ext(data.as_mut_ptr().cast(), self.0, size) };
+            if written < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            data.truncate(written as usize);
+            Ok(data)
+        }
+    }
+
+    pub(super) fn matches(first: &File, second: &File) -> io::Result<bool> {
+        Ok(Acl::read(Some(first))?.0.bytes()? == Acl::read(Some(second))?.0.bytes()?)
+    }
+
+    pub(super) fn apply(file: &File, original: Option<&File>) -> io::Result<()> {
+        // COPYFILE_ACL merges inherited grants. Set the exact original ACL instead.
+        let (acl, empty) = Acl::read(original)?;
+        if unsafe { acl_set_fd(file.as_raw_fd(), acl.0) } != 0 {
             let error = io::Error::last_os_error();
-            if !matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTSUP)) {
+            if !empty || error.raw_os_error() != Some(libc::ENOTSUP) {
                 return Err(error);
             }
         }
-    }
-    let empty = acl.is_null();
-    if empty {
-        acl = unsafe { acl_init(0) };
-        if acl.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    let result = unsafe { acl_set_fd(file.as_raw_fd(), acl) };
-    let error = (result != 0).then(io::Error::last_os_error);
-    unsafe { acl_free(acl) };
-    match error {
-        Some(e) if !empty || e.raw_os_error() != Some(libc::ENOTSUP) => Err(e),
-        _ => Ok(()),
+        Ok(())
     }
 }
 
@@ -340,8 +375,6 @@ impl Existing {
 
     #[cfg(unix)]
     fn copy_permissions(&self, replacement: &File) -> io::Result<()> {
-        #[cfg(target_os = "linux")]
-        use std::os::fd::AsRawFd;
         use std::os::unix::fs::MetadataExt;
         let metadata = replacement.metadata()?;
         if self.metadata.uid() != metadata.uid()
@@ -354,9 +387,19 @@ impl Existing {
         }
         replacement.set_permissions(self.metadata.permissions())?;
         #[cfg(target_os = "macos")]
-        set_mac_access(replacement, Some(&self.file))?;
+        mac_acl::apply(replacement, Some(&self.file))?;
+        self.verify_access(replacement)
+    }
+
+    #[cfg(unix)]
+    fn verify_access(&self, replacement: &File) -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        if !mac_acl::matches(&self.file, replacement)? {
+            return Err(io::Error::other("Export file access permissions changed"));
+        }
         #[cfg(target_os = "linux")]
         for file in [&self.file, replacement] {
+            use std::os::fd::AsRawFd;
             let size = unsafe {
                 libc::fgetxattr(
                     file.as_raw_fd(),
@@ -375,7 +418,7 @@ impl Existing {
                 return Err(error);
             }
         }
-        Ok(())
+        unix::check_metadata(&self.file, replacement)
     }
 }
 

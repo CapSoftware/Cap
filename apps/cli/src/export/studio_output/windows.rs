@@ -246,6 +246,13 @@ impl Access {
             && self.acl() == other.acl()
     }
 
+    fn verify_pair(original: &File, replacement: &File) -> io::Result<()> {
+        if !Self::read(original)?.matches(&Self::read(replacement)?) {
+            return Err(io::Error::other("Export destination permissions changed"));
+        }
+        Ok(())
+    }
+
     fn apply(&self, file: &File) -> io::Result<()> {
         let current = Self::read(file)?;
         if self.matches(&current) {
@@ -334,7 +341,7 @@ impl Original {
         parent: &Parent,
         destination: &Path,
         replacement: &File,
-        publish: impl FnOnce(&File, &Path) -> io::Result<()>,
+        publish: impl FnOnce(&File) -> io::Result<()>,
     ) -> io::Result<()> {
         let original = self.pin(parent, destination, replacement)?;
         // A crash between renames must leave a discoverable original outside staging.
@@ -345,8 +352,9 @@ impl Original {
         let prefix: String = name.chars().take(96).collect();
         let backup =
             destination.with_file_name(format!(".cap-original-{}-{prefix}.bak", Uuid::new_v4()));
+        Access::verify_pair(&original, replacement)?;
         parent.rename_exclusive(&original, &backup)?;
-        if let Err(error) = publish(replacement, destination) {
+        if let Err(error) = publish(&original) {
             if let Err(restore) = parent.rename_exclusive(&original, destination) {
                 return Err(io::Error::other(format!(
                     "{error}. Could not restore the original ({restore}). Original retained at {}",
@@ -359,14 +367,15 @@ impl Original {
             .verify(destination, replacement, false)
             .and_then(|()| parent.verify(&backup, &original, false))
             .and_then(|()| parent.check_current(destination))
+            .and_then(|()| Access::verify_pair(&original, replacement))
+            .and_then(|()| streams::check(&original, replacement))
         {
             return Err(io::Error::other(format!(
                 "Could not verify the published export ({error}). Original retained at {}",
                 recovery_path(&original, &backup).display()
             )));
         }
-        if let Err(error) = streams::check(&original, replacement).and_then(|()| delete(&original))
-        {
+        if let Err(error) = delete(&original) {
             eprintln!(
                 "Export saved. Could not remove the original at {}: {error}",
                 recovery_path(&original, &backup).display()
@@ -539,10 +548,20 @@ impl Stage {
     }
 
     fn publish_with(
+        self,
+        destination: &Path,
+        replace: bool,
+        before_publish: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.publish_with_hooks(destination, replace, before_publish, || {})
+    }
+
+    fn publish_with_hooks(
         mut self,
         destination: &Path,
         replace: bool,
         before_publish: impl FnOnce(&Path) -> io::Result<()>,
+        after_publish: impl FnOnce(),
     ) -> io::Result<()> {
         if !self.directory.owner || self.validate()? == 0 || self.original.is_some() != replace {
             return Err(changed());
@@ -563,21 +582,38 @@ impl Stage {
                 self.discard_render();
             }
         })?;
-        let publish = |file: &File, path: &Path| {
-            before_publish(path)?;
-            parent.check_current(path)?;
-            parent.rename_exclusive(file, path)
+        let mut published = false;
+        let publish = |original: Option<&File>| {
+            before_publish(&destination)?;
+            parent.check_current(&destination)?;
+            if let Some(original) = original {
+                Access::verify_pair(original, &file)?;
+                streams::check(original, &file)?;
+            }
+            parent.rename_exclusive(&file, &destination)?;
+            published = true;
+            after_publish();
+            Ok(())
         };
         let result = match &self.original {
-            Some(original) => original.replace(&parent, &destination, &file, publish),
-            None => publish(&file, &destination)
+            Some(original) => {
+                original.replace(&parent, &destination, &file, |pinned| publish(Some(pinned)))
+            }
+            None => publish(None)
                 .and_then(|()| parent.verify(&destination, &file, false))
                 .and_then(|()| parent.check_current(&destination)),
         };
-        if result.is_err() {
-            let _ = delete(&file);
-        }
-        result
+        result.map_err(|error| {
+            if published {
+                io::Error::other(format!(
+                    "Export retained at {}\n{error}",
+                    recovery_path(&file, &destination).display()
+                ))
+            } else {
+                let _ = delete(&file);
+                error
+            }
+        })
     }
 }
 
@@ -881,15 +917,15 @@ mod tests {
         drop(stage.pin.take());
         let replacement = take_for_delete(&stage.path, &stage.witness, true).unwrap();
         let mut redirected = false;
-        let result = stage.original.as_ref().unwrap().replace(
-            &parent,
-            &output,
-            &replacement,
-            |file, path| {
-                redirected = redirect(root.path());
-                parent.rename_exclusive(file, path)
-            },
-        );
+        let result =
+            stage
+                .original
+                .as_ref()
+                .unwrap()
+                .replace(&parent, &output, &replacement, |_| {
+                    redirected = redirect(root.path());
+                    parent.rename_exclusive(&replacement, &output)
+                });
         drop(replacement);
         drop(stage);
         drop(parent);
@@ -906,6 +942,146 @@ mod tests {
         fs::remove_dir(alias).unwrap();
     }
 
+    fn assert_export_retained(error: &io::Error, saved: &Path) {
+        let message = error.to_string();
+        let reported = message
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("Export retained at "))
+            .unwrap_or_else(|| panic!("{message}"));
+        assert_eq!(
+            Path::new(reported).canonicalize().unwrap(),
+            saved.canonicalize().unwrap()
+        );
+    }
+
+    #[test]
+    fn post_rename_redirect_preserves_the_published_export_and_any_original() {
+        for replace in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let first = root.path().join("first");
+            let foreign = root.path().join("foreign");
+            fs::create_dir(&first).unwrap();
+            fs::create_dir(&foreign).unwrap();
+            junction(root.path(), "first");
+            let alias = root.path().join("alias");
+            let (stage, output) = if replace {
+                existing(&alias)
+            } else {
+                let stage = Stage::create(&alias, "mp4").unwrap();
+                fs::write(stage.path(), b"replacement").unwrap();
+                (stage, alias.join("final.mp4"))
+            };
+            let saved = first.join("final.mp4");
+            let mut redirected = false;
+            let result = stage.publish_with_hooks(
+                &output,
+                replace,
+                |_| Ok(()),
+                || {
+                    assert!(saved.is_file());
+                    redirected = redirect(root.path());
+                },
+            );
+            assert_eq!(fs::read_dir(&foreign).unwrap().count(), 0, "{result:?}");
+            assert_eq!(fs::read(&saved).unwrap(), b"replacement");
+            if redirected {
+                let error = result.unwrap_err();
+                assert_export_retained(&error, &saved);
+                if replace {
+                    let original = backup(&first);
+                    assert_recovery(&error, &original);
+                    assert_eq!(fs::read(original).unwrap(), b"original");
+                }
+            } else {
+                result.unwrap();
+            }
+            assert_eq!(
+                fs::read_dir(&first).unwrap().count(),
+                1 + usize::from(replace && redirected)
+            );
+            fs::remove_dir(alias).unwrap();
+        }
+    }
+
+    fn protect_owner(original: &File) {
+        let access = Access::read(original).unwrap();
+        let mut storage = [0u32; 32];
+        let acl = storage.as_mut_ptr().cast::<ACL>();
+        unsafe {
+            InitializeAcl(acl, size_of_val(&storage) as u32, ACL_REVISION).unwrap();
+            AddAccessAllowedAceEx(
+                acl,
+                ACL_REVISION,
+                Default::default(),
+                FILE_ALL_ACCESS.0,
+                access.owner,
+            )
+            .unwrap();
+            SetSecurityInfo(
+                handle(original),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                Some(acl),
+                None,
+            )
+            .ok()
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn acl_only_change_rolls_back_before_publish_or_preserves_both_files_afterward() {
+        for after_publish in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let (stage, output) = existing(root.path());
+            let editor = File::options()
+                .access_mode((READ_CONTROL | WRITE_DAC).0)
+                .open(&output)
+                .unwrap();
+            let error = stage
+                .publish_with_hooks(
+                    &output,
+                    true,
+                    |_| {
+                        if !after_publish {
+                            protect_owner(&editor);
+                        }
+                        Ok(())
+                    },
+                    || {
+                        if after_publish {
+                            protect_owner(&editor);
+                        }
+                    },
+                )
+                .unwrap_err();
+            drop(editor);
+            assert!(error.to_string().contains("permissions changed"), "{error}");
+            let original = if after_publish {
+                assert_export_retained(&error, &output);
+                assert_eq!(fs::read(&output).unwrap(), b"replacement");
+                let saved = backup(root.path());
+                assert_recovery(&error, &saved);
+                saved
+            } else {
+                output
+            };
+            assert_eq!(fs::read(&original).unwrap(), b"original");
+            assert!(
+                Access::read(&File::open(original).unwrap())
+                    .unwrap()
+                    .protected
+            );
+            assert_eq!(
+                fs::read_dir(root.path()).unwrap().count(),
+                1 + usize::from(after_publish)
+            );
+        }
+    }
+
     #[test]
     fn replacements_preserve_inherited_and_protected_access() {
         for protected in [false, true] {
@@ -917,31 +1093,7 @@ mod tests {
                 .open(&output)
                 .unwrap();
             if protected {
-                let access = Access::read(&original).unwrap();
-                let mut storage = [0u32; 32];
-                let acl = storage.as_mut_ptr().cast::<ACL>();
-                unsafe {
-                    InitializeAcl(acl, size_of_val(&storage) as u32, ACL_REVISION).unwrap();
-                    AddAccessAllowedAceEx(
-                        acl,
-                        ACL_REVISION,
-                        Default::default(),
-                        FILE_ALL_ACCESS.0,
-                        access.owner,
-                    )
-                    .unwrap();
-                    SetSecurityInfo(
-                        handle(&original),
-                        SE_FILE_OBJECT,
-                        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                        None,
-                        None,
-                        Some(acl),
-                        None,
-                    )
-                    .ok()
-                    .unwrap();
-                }
+                protect_owner(&original);
             }
             let before = Access::read(&original).unwrap();
             assert_eq!(before.protected, protected);

@@ -50,6 +50,68 @@ fn pinned_path(file: &File) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+pub(super) fn check_metadata(original: &File, replacement: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let refuse = || {
+        io::Error::other("Cannot preserve this video's file metadata. Choose a new export path.")
+    };
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        if original.metadata()?.st_flags() != replacement.metadata()?.st_flags() {
+            return Err(refuse());
+        }
+    }
+    // A volume can label every new file. Only accept the same label assigned
+    // independently to the render. Never transplant security or content metadata.
+    let label = |file: &File| -> io::Result<Option<Vec<u8>>> {
+        let fd = file.as_raw_fd();
+        let mut names = [0u8; 256];
+        #[cfg(target_os = "macos")]
+        let name = c"com.apple.provenance";
+        #[cfg(target_os = "linux")]
+        let name = c"security.selinux";
+        #[cfg(target_os = "macos")]
+        let size = unsafe { libc::flistxattr(fd, names.as_mut_ptr().cast(), names.len(), 0) };
+        #[cfg(target_os = "linux")]
+        let size = unsafe { libc::flistxattr(fd, names.as_mut_ptr().cast(), names.len()) };
+        if size == 0
+            || (size < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ENOTSUP))
+        {
+            return Ok(None);
+        }
+        if size != name.to_bytes_with_nul().len() as isize
+            || &names[..size as usize] != name.to_bytes_with_nul()
+        {
+            return Err(refuse());
+        }
+        let mut value = vec![0u8; 4096];
+        #[cfg(target_os = "linux")]
+        let size =
+            unsafe { libc::fgetxattr(fd, name.as_ptr(), value.as_mut_ptr().cast(), value.len()) };
+        #[cfg(target_os = "macos")]
+        let size = unsafe {
+            libc::fgetxattr(
+                fd,
+                name.as_ptr(),
+                value.as_mut_ptr().cast(),
+                value.len(),
+                0,
+                0,
+            )
+        };
+        if size < 0 {
+            return Err(refuse());
+        }
+        value.truncate(size as usize);
+        Ok(Some(value))
+    };
+    if label(original)? != label(replacement)? {
+        return Err(refuse());
+    }
+    Ok(())
+}
+
 fn save_new(source: &Path, destination: &Path) -> io::Result<()> {
     let mut path = tempfile::TempPath::from_path(source);
     path.disable_cleanup(true);
@@ -111,7 +173,7 @@ impl Stage {
         }
         let result = (|| {
             #[cfg(target_os = "macos")]
-            super::set_mac_access(&directory, None)?;
+            super::mac_acl::apply(&directory, None)?;
             let name = format!("render.{extension}");
             let file = File::options()
                 .read(true)
@@ -304,7 +366,8 @@ impl Stage {
             && old.mode() == displaced.mode()
             && old.mtime() == displaced.mtime()
             && old.mtime_nsec() == displaced.mtime_nsec()
-            && old.len() == displaced.len();
+            && old.len() == displaced.len()
+            && original.verify_access(&self.file).is_ok();
         if !matches(&target, &render) {
             return Err(retained());
         }
@@ -400,6 +463,105 @@ mod tests {
                 if kind == "symlink" { 3 } else { 2 }
             );
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_late_acl_change_is_preserved_on_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let (stage, path) = replacement(dir.path());
+        let before = path.metadata().unwrap();
+        let result = stage.publish_with(&path, true, |source, target| {
+            let status = std::process::Command::new("/bin/chmod")
+                .args(["+a", "everyone deny read"])
+                .arg(&path)
+                .status()?;
+            assert!(status.success());
+            let after = path.metadata()?;
+            assert_eq!(before.ino(), after.ino());
+            assert_eq!(before.mode(), after.mode());
+            assert_eq!(before.len(), after.len());
+            assert_eq!(before.modified()?, after.modified()?);
+            assert!(fs::read(&path).is_err());
+            exchange(source, target)
+        });
+        assert!(result.is_err());
+        assert!(fs::read(&path).is_err());
+        assert_eq!(path.metadata().unwrap().ino(), before.ino());
+        let access = std::process::Command::new("/bin/ls")
+            .arg("-le")
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&access.stdout).contains("everyone deny read"));
+    }
+
+    #[test]
+    fn refuses_to_discard_extended_attributes_on_replacement() {
+        use std::os::fd::AsRawFd;
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.mp4");
+        fs::write(&output, b"original").unwrap();
+        let original = File::options()
+            .read(true)
+            .write(true)
+            .open(&output)
+            .unwrap();
+        let value = b"preserve";
+        #[cfg(target_os = "linux")]
+        let names = [c"user.cap-test"];
+        #[cfg(target_os = "macos")]
+        let names = [
+            c"user.cap-test",
+            c"com.apple.metadata:_kMDItemUserTags",
+            c"com.apple.metadata:kMDItemFinderComment",
+            c"com.apple.ResourceFork",
+        ];
+        for name in names {
+            let fd = original.as_raw_fd();
+            #[cfg(target_os = "linux")]
+            let result = unsafe {
+                libc::fsetxattr(fd, name.as_ptr(), value.as_ptr().cast(), value.len(), 0)
+            };
+            #[cfg(target_os = "macos")]
+            let result = unsafe {
+                libc::fsetxattr(fd, name.as_ptr(), value.as_ptr().cast(), value.len(), 0, 0)
+            };
+            assert_eq!(result, 0, "{}", io::Error::last_os_error());
+            let existing = Existing::open(&output).unwrap().unwrap();
+            let mut stage = Stage::create(dir.path(), "mp4").unwrap();
+            fs::write(stage.path(), b"render").unwrap();
+            let error = stage.expect_existing(existing).unwrap_err();
+            assert!(error.to_string().contains("new export path"), "{error}");
+            assert_eq!(fs::read(&output).unwrap(), b"original");
+            assert!(matches(&output, &original.metadata().unwrap()));
+            #[cfg(target_os = "linux")]
+            let result = unsafe { libc::fremovexattr(fd, name.as_ptr()) };
+            #[cfg(target_os = "macos")]
+            let result = unsafe { libc::fremovexattr(fd, name.as_ptr(), 0) };
+            assert_eq!(result, 0, "{}", io::Error::last_os_error());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn refuses_to_make_hidden_exports_visible() {
+        use std::os::{fd::AsRawFd, macos::fs::MetadataExt};
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("private.mp4");
+        fs::write(&output, b"original").unwrap();
+        let file = File::open(&output).unwrap();
+        assert_eq!(
+            unsafe { libc::fchflags(file.as_raw_fd(), libc::UF_HIDDEN) },
+            0
+        );
+        let mut stage = Stage::create(dir.path(), "mp4").unwrap();
+        let error = stage
+            .expect_existing(Existing::open(&output).unwrap().unwrap())
+            .unwrap_err();
+        assert!(error.to_string().contains("new export path"));
+        assert_ne!(output.metadata().unwrap().st_flags() & libc::UF_HIDDEN, 0);
+        assert_eq!(fs::read(&output).unwrap(), b"original");
     }
 
     #[test]

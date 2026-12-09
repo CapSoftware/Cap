@@ -6,8 +6,8 @@ use ::windows::Win32::{
         ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, WIN32_ERROR,
     },
     Storage::FileSystem::{
-        FILE_ATTRIBUTE_COMPRESSED, FILE_STREAM_INFO, FileStreamInfo, GetFileInformationByHandleEx,
-        GetVolumeInformationByHandleW,
+        FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_NORMAL, FILE_STREAM_INFO,
+        FileStreamInfo, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
     },
     System::SystemServices::FILE_NAMED_STREAMS,
 };
@@ -41,6 +41,12 @@ pub(super) fn check(original: &File, replacement: &File) -> io::Result<()> {
     if changed & FILE_ATTRIBUTE_COMPRESSED.0 != 0 {
         return Err(io::Error::other(
             "Cannot preserve file compression. Choose a new export path.",
+        ));
+    }
+
+    if changed & !(FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NORMAL).0 != 0 {
+        return Err(io::Error::other(
+            "Cannot preserve file attributes. Choose a new export path.",
         ));
     }
 
@@ -134,6 +140,33 @@ mod tests {
             assert_eq!(fs::read(output).unwrap(), b"original");
             assert_eq!(fs::read(stream).unwrap(), data);
         }
+    }
+
+    #[test]
+    fn an_overwrite_cannot_unhide_a_video() {
+        use ::windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
+        use std::{io::Write, os::windows::fs::OpenOptionsExt};
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("hidden.mp4");
+        File::options()
+            .write(true)
+            .create_new(true)
+            .attributes(FILE_ATTRIBUTE_HIDDEN.0)
+            .open(&path)
+            .unwrap()
+            .write_all(b"private")
+            .unwrap();
+        let mut stage = Stage::create(root.path(), "mp4").unwrap();
+        stage.expect_original(&File::open(&path).unwrap()).unwrap();
+        fs::write(stage.path(), b"replacement").unwrap();
+        let error = stage.publish(&path, true).unwrap_err();
+        assert!(error.to_string().contains("new export path"), "{error}");
+        assert_eq!(fs::read(&path).unwrap(), b"private");
+        assert_ne!(
+            fs::metadata(path).unwrap().file_attributes() & FILE_ATTRIBUTE_HIDDEN.0,
+            0
+        );
     }
 
     #[test]
