@@ -5321,13 +5321,16 @@ grab_failed = "Cap ne peut pas capturer cette zone pour l'instant. Cliquez sur T
 
 [all_in_one]
 capture = "Capturer"
-help = "Faites glisser pour une zone · cliquez sur une fenêtre · R enregistre · Échap"
+help = "Faites glisser pour une zone · cliquez sur une fenêtre pour la capturer · Échap"
+help_instant = "Faites glisser pour une zone · cliquez sur une fenêtre pour l'enregistrer en Instant · Échap"
 help_selected = "⏎ capture · faites glisser les bords pour ajuster · Échap"
+help_selected_record = "⏎ enregistre · faites glisser les bords pour ajuster · Échap"
+help_studio = "Faites glisser pour une zone · cliquez sur une fenêtre pour l'enregistrer en Studio · Échap"
+record = "Enregistrer"
 
 [all_in_one.mode]
 area = "Zone"
 fullscreen = "Écran"
-record = "Enregistrer"
 scrolling = "Défilement"
 text_capture = "Texte"
 timer = "Minuteur"
@@ -5339,11 +5342,20 @@ fullscreen = "Écran entier"
 toggle_fullscreen = "Remplir l'écran"
 with_key = "{action} ({key})"
 not_available = "Pas encore disponible"
-record = "Enregistrer"
 scrolling = "Capture d'écran défilante"
 text_capture = "Copier le texte de l’écran"
 timer = "Minuteur"
 window = "Fenêtre"
+
+[all_in_one.capture_mode]
+instant = "Instant"
+screenshot = "Capture"
+studio = "Studio"
+
+[all_in_one.capture_mode.hint]
+instant = "Mode Instant"
+screenshot = "Mode Capture d'écran"
+studio = "Mode Studio"
 
 [all_in_one.ratio]
 freeform = "Libre"

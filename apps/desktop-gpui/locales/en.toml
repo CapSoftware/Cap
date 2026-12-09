@@ -5323,13 +5323,16 @@ grab_failed = "Cap can't capture this area right now. Click Done to keep what wa
 
 [all_in_one]
 capture = "Capture"
-help = "Drag for an area · click a window · R records · Esc"
+help = "Drag for an area · click a window to capture it · Esc"
+help_instant = "Drag for an area · click a window to record it in Instant · Esc"
 help_selected = "⏎ capture · drag the edges to adjust · Esc"
+help_selected_record = "⏎ record · drag the edges to adjust · Esc"
+help_studio = "Drag for an area · click a window to record it in Studio · Esc"
+record = { text = "Record", context = "Quick Capture's main button in Studio and Instant mode, after a red record dot. Starts recording the selection.", max_px = 84, size = 13 }
 
 [all_in_one.mode]
 area = "Area"
 fullscreen = "Display"
-record = "Record"
 scrolling = "Scrolling"
 text_capture = { text = "Copy text", context = "Quick Capture mode button, 64px wide: Copy Text from Screen. Keep it short.", max_px = 64, size = 11.5 }
 timer = "Timer"
@@ -5341,11 +5344,20 @@ fullscreen = "Whole display"
 toggle_fullscreen = "Fill the display"
 with_key = { text = "{action} ({key})", context = "Tooltip on a capture mode button: the action, then its keys, for example Area (A) or Window (Space/W)." }
 not_available = "Not available yet"
-record = "Record"
 scrolling = "Scrolling screenshot"
 text_capture = "Copy text from screen"
 timer = "Timer"
 window = "Window"
+
+[all_in_one.capture_mode]
+instant = { text = "Instant", context = "Quick Capture mode picker segment, 72px wide, under an icon. Product name, keep it as is.", max_px = 72, size = 11.5 }
+screenshot = { text = "Screenshot", context = "Quick Capture mode picker segment, 72px wide, under an icon. One short word.", max_px = 72, size = 11.5 }
+studio = { text = "Studio", context = "Quick Capture mode picker segment, 72px wide, under an icon. Product name, keep it as is.", max_px = 72, size = 11.5 }
+
+[all_in_one.capture_mode.hint]
+instant = "Instant mode"
+screenshot = "Screenshot mode"
+studio = "Studio mode"
 
 [all_in_one.ratio]
 freeform = { text = "Freeform", context = "Aspect ratio menu item with no ratio locked." }

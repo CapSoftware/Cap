@@ -5321,13 +5321,16 @@ grab_failed = "現在この範囲をキャプチャできません。「完了�
 
 [all_in_one]
 capture = "キャプチャ"
-help = "ドラッグで範囲 · クリックでウィンドウ · R で録画 · Esc"
+help = "ドラッグで範囲 · クリックでウィンドウをキャプチャ · Esc"
+help_instant = "ドラッグで範囲 · クリックでウィンドウを Instant で録画 · Esc"
 help_selected = "⏎ でキャプチャ · 端をドラッグして調整 · Esc"
+help_selected_record = "⏎ で録画 · 端をドラッグして調整 · Esc"
+help_studio = "ドラッグで範囲 · クリックでウィンドウを Studio で録画 · Esc"
+record = "録画"
 
 [all_in_one.mode]
 area = "範囲"
 fullscreen = "ディスプレイ"
-record = "録画"
 scrolling = "スクロール"
 text_capture = "テキスト"
 timer = "タイマー"
@@ -5339,11 +5342,20 @@ fullscreen = "ディスプレイ全体"
 toggle_fullscreen = "ディスプレイ全体に広げる"
 with_key = "{action}（{key}）"
 not_available = "まだ利用できません"
-record = "録画"
 scrolling = "スクロールスクリーンショット"
 text_capture = "画面のテキストをコピー"
 timer = "タイマー"
 window = "ウィンドウ"
+
+[all_in_one.capture_mode]
+instant = "Instant"
+screenshot = "スクショ"
+studio = "Studio"
+
+[all_in_one.capture_mode.hint]
+instant = "Instantモード"
+screenshot = "スクリーンショットモード"
+studio = "Studioモード"
 
 [all_in_one.ratio]
 freeform = "フリー"

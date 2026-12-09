@@ -4744,12 +4744,12 @@ impl OverlayWindow {
             return root;
         }
         let scrolling = crate::scrolling_capture::picker_armed();
+        // A display kept up for its selection leaves the cursor to the
+        // display the pointer is on.
+        if self.picks_with_crosshair(cx) && !scrolling && pointer_here {
+            self.show_picker_cursor(cx);
+        }
         if self.screenshot_aids(cx) && !scrolling {
-            // A display kept up for its selection leaves the cursor to the
-            // display the pointer is on.
-            if pointer_here {
-                self.show_picker_cursor(cx);
-            }
             // All-In-One draws no crosshair, magnifier or readout over its
             // selection, whatever the crosshair setting.
             if !self.all_in_one_shown(cx) {
@@ -6406,7 +6406,7 @@ impl OverlayWindow {
         };
         self.sync_area_camera(cx);
         self.drag_generation = self.drag_generation.wrapping_add(1);
-        if self.screenshot_aids(cx) {
+        if self.picks_with_crosshair(cx) {
             self.watch_for_release(self.drag_generation, cx);
         }
         cx.notify();
@@ -6892,6 +6892,12 @@ impl OverlayWindow {
             && select.mode == Some(TargetType::Area)
     }
 
+    /// The screenshot picker, and Quick Capture in every mode: Cap's own
+    /// crosshair, and a watch for a release that never arrives.
+    fn picks_with_crosshair(&self, cx: &App) -> bool {
+        self.screenshot_aids(cx) || self.all_in_one_shown(cx)
+    }
+
     /// The crosshair while picking, unless the pointer is on a selection
     /// it can move or resize, where Cap's own cursors stay. The scrolling
     /// picker keeps the arrow.
@@ -6903,7 +6909,7 @@ impl OverlayWindow {
             );
         if crate::scrolling_capture::picker_armed() {
             crate::capture_overlay::cursors::release();
-        } else if self.screenshot_aids(cx) && !on_selection {
+        } else if self.picks_with_crosshair(cx) && !on_selection {
             if self
                 .pointer
                 .is_some_and(|pointer| self.over_all_in_one_hud(pointer, cx))

@@ -5321,13 +5321,16 @@ grab_failed = "Cap no puede capturar esta área ahora. Haz clic en Listo para gu
 
 [all_in_one]
 capture = "Capturar"
-help = "Arrastra para un área · haz clic en una ventana · R graba · Esc"
+help = "Arrastra para un área · haz clic en una ventana para capturarla · Esc"
+help_instant = "Arrastra para un área · haz clic en una ventana para grabarla en Instant · Esc"
 help_selected = "⏎ captura · arrastra los bordes para ajustar · Esc"
+help_selected_record = "⏎ graba · arrastra los bordes para ajustar · Esc"
+help_studio = "Arrastra para un área · haz clic en una ventana para grabarla en Studio · Esc"
+record = "Grabar"
 
 [all_in_one.mode]
 area = "Área"
 fullscreen = "Pantalla"
-record = "Grabar"
 scrolling = "Desplazar"
 text_capture = "Texto"
 timer = "Temporizador"
@@ -5339,11 +5342,20 @@ fullscreen = "Pantalla completa"
 toggle_fullscreen = "Llenar la pantalla"
 with_key = "{action} ({key})"
 not_available = "Aún no disponible"
-record = "Grabar"
 scrolling = "Captura con desplazamiento"
 text_capture = "Copiar texto de la pantalla"
 timer = "Temporizador"
 window = "Ventana"
+
+[all_in_one.capture_mode]
+instant = "Instant"
+screenshot = "Captura"
+studio = "Studio"
+
+[all_in_one.capture_mode.hint]
+instant = "Modo Instant"
+screenshot = "Modo Captura de pantalla"
+studio = "Modo Studio"
 
 [all_in_one.ratio]
 freeform = "Libre"
