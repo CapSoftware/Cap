@@ -146,8 +146,7 @@ async fn poll_gl_map(
             Err(oneshot::error::TryRecvError::Closed) => return None,
             Err(oneshot::error::TryRecvError::Empty) => {}
         }
-        {
-            let _guard = gl.lock();
+        if let Some(_guard) = gl.try_lock() {
             poll().ok()?;
         }
         let remaining = timeout.checked_sub(readback_waited(started, frame_number))?;
@@ -2483,8 +2482,8 @@ async fn drain_submitted_work(device: &wgpu::Device, queue: &wgpu::Queue) {
     let gl = GlContextLock::for_device(device);
     while !finished.load(Ordering::Acquire) && start.elapsed() <= timeout {
         {
-            let _guard = gl.lock();
-            if device.poll(wgpu::PollType::Poll).is_err() {
+            let guard = gl.try_lock();
+            if (!gl.is_gl() || guard.is_some()) && device.poll(wgpu::PollType::Poll).is_err() {
                 return;
             }
         }
@@ -2683,6 +2682,36 @@ pub async fn flush_pending_readback(
 #[cfg(test)]
 mod readback_output_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn gl_map_yields_while_another_renderer_owns_the_context() {
+        use std::time::Duration;
+
+        static CONTEXT: Mutex<()> = Mutex::new(());
+        let gl = GlContextLock::for_test(&CONTEXT);
+        let (held, locked) = oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let renderer = std::thread::spawn(move || {
+            let _guard = gl.lock();
+            held.send(()).unwrap();
+            released.recv_timeout(Duration::from_secs(2))
+        });
+        locked.await.unwrap();
+        let (tx, mut rx) = oneshot::channel();
+        let mut wait = std::pin::pin!(poll_gl_map(
+            gl,
+            &mut rx,
+            Instant::now(),
+            39,
+            Duration::from_secs(5),
+            || panic!("a busy context must defer the poll"),
+        ));
+        assert!(futures::poll!(&mut wait).is_pending());
+        tx.send(Ok(())).unwrap();
+        assert!(matches!(wait.await, Some(Ok(()))));
+        release.send(()).unwrap();
+        renderer.join().unwrap().unwrap();
+    }
 
     #[tokio::test]
     async fn stalled_gl_map_releases_the_context_and_rejects_late_success() {

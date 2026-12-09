@@ -42,6 +42,14 @@ impl GlContextLock {
         })
     }
 
+    pub(super) fn try_lock(self) -> Option<std::sync::MutexGuard<'static, ()>> {
+        match self.0?.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(error)) => Some(error.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
     pub(super) fn wait_for_mask(
         self,
         guard: &mut Option<std::sync::MutexGuard<'static, ()>>,
