@@ -51,43 +51,43 @@ export async function NeedsReplySlot() {
 			});
 			return null;
 		});
-	if (!rows || rows.length === 0) return null;
-	const hasMore = rows.length > SHOWN;
+	if (!rows) return null;
+	const replies = rows.flatMap((row) => {
+		const { comment } = row.data;
+		return comment && row.videoId
+			? [{ row, comment, videoId: row.videoId }]
+			: [];
+	});
+	if (replies.length === 0) return null;
 
 	const now = Date.now();
 	const items = await Effect.gen(function* () {
 		const imageUploads = yield* ImageUploads;
-		return yield* Effect.all(
-			rows.flatMap((row) => {
-				const comment = row.data.comment;
-				if (!comment || !row.videoId) return [];
-				const videoId = row.videoId;
-				return [
-					Effect.map(
-						row.authorImage
-							? imageUploads
-									.resolveImageUrl(row.authorImage)
-									.pipe(Effect.catchAll(() => Effect.succeed(null)))
-							: Effect.succeed(null),
-						(authorImage): NeedsReplyItem => ({
-							id: row.id,
-							href:
-								row.type === "reply"
-									? `/s/${videoId}?reply=${comment.id}`
-									: `/s/${videoId}?comment=${comment.id}`,
-							authorName: row.authorName ?? "Someone",
-							authorImage,
-							videoTitle: row.videoTitle,
-							content: comment.content,
-							ago: formatShortAgo(row.createdAt, now),
-						}),
-					),
-				];
-			}),
+		return yield* Effect.forEach(
+			replies.slice(0, SHOWN),
+			({ row, comment, videoId }) =>
+				Effect.map(
+					row.authorImage
+						? imageUploads
+								.resolveImageUrl(row.authorImage)
+								.pipe(Effect.catchAll(() => Effect.succeed(null)))
+						: Effect.succeed(null),
+					(authorImage): NeedsReplyItem => ({
+						id: row.id,
+						href:
+							row.type === "reply"
+								? `/s/${videoId}?reply=${comment.id}`
+								: `/s/${videoId}?comment=${comment.id}`,
+						authorName: row.authorName ?? "Someone",
+						authorImage,
+						videoTitle: row.videoTitle,
+						content: comment.content,
+						ago: formatShortAgo(row.createdAt, now),
+					}),
+				),
 			{ concurrency: SHOWN },
 		);
 	}).pipe(runPromise);
 
-	if (items.length === 0) return null;
-	return <NeedsReply items={items} hasMore={hasMore} />;
+	return <NeedsReply items={items} hasMore={replies.length > SHOWN} />;
 }
