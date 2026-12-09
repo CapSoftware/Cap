@@ -25,6 +25,7 @@ export const WEBCAM_PREVIEW_DISMISSED_KEY =
 	"cap-extension-webcam-preview-dismissed";
 export const MEDIA_ACCESS_KEY = "cap-extension-media-access";
 export const FAILED_RECORDINGS_KEY = "cap-extension-failed-recordings";
+export const COMPLETED_SPOOLS_KEY = "cap-extension-completed-spools";
 const OVERLAY_TOKENS_KEY = "cap-extension-overlay-tokens";
 const LAST_WEBCAM_PREVIEW_FRAME_KEY = "cap-extension-last-webcam-preview-frame";
 const PRODUCTION_API_BASE_URL = "https://cap.so";
@@ -303,11 +304,32 @@ const isFailedRecording = (value: unknown): value is FailedRecording => {
 	);
 };
 
+const completedSpoolIds = (value: unknown) =>
+	new Set<string>(
+		Array.isArray(value) ? value.filter((id) => typeof id === "string") : [],
+	);
+
+export const loadCompletedSpoolIds = async () =>
+	completedSpoolIds(
+		(await getLocal([COMPLETED_SPOOLS_KEY]))[COMPLETED_SPOOLS_KEY],
+	);
+
+export const setSpoolCleanupPending = (sessionId: string, pending: boolean) =>
+	withKeyLock(COMPLETED_SPOOLS_KEY, async () => {
+		const ids = await loadCompletedSpoolIds();
+		if (pending) ids.add(sessionId);
+		else ids.delete(sessionId);
+		await setLocal({ [COMPLETED_SPOOLS_KEY]: [...ids] });
+	});
+
 export const loadFailedRecordings = async (): Promise<FailedRecording[]> => {
-	const result = await getLocal([FAILED_RECORDINGS_KEY]);
+	const result = await getLocal([FAILED_RECORDINGS_KEY, COMPLETED_SPOOLS_KEY]);
 	const saved = result[FAILED_RECORDINGS_KEY];
 	if (!Array.isArray(saved)) return [];
-	return saved.filter(isFailedRecording);
+	const completed = completedSpoolIds(result[COMPLETED_SPOOLS_KEY]);
+	return saved
+		.filter(isFailedRecording)
+		.filter((entry) => !completed.has(entry.sessionId));
 };
 
 // The metadata list is capped; entries pushed out by newer failures are

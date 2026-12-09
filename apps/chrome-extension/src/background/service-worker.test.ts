@@ -1,6 +1,6 @@
 import type { VideoId } from "@cap/recorder-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AUTH_KEY } from "../shared/storage";
+import { AUTH_KEY, defaultSettings, SETTINGS_KEY } from "../shared/storage";
 import { RECORDING_STATE_KEY } from "../shared/storage-keys";
 import type {
 	BootstrapData,
@@ -16,8 +16,13 @@ type MessageListener = Parameters<
 
 let onMessage: MessageListener;
 let stored: Record<string, unknown>;
-let pollReplies: Array<(response: OffscreenResponse) => void>;
-let contextReplies: Array<(contexts: object[]) => void>;
+type OffscreenReply = (response?: OffscreenResponse) => void;
+const sendRuntimeMessage =
+	vi.fn<(_message: unknown, reply: OffscreenReply) => void>();
+const cacheKey = "cap-extension-bootstrap-cache";
+let cacheSaved: ReturnType<typeof deferred<void>>;
+let tabOpened: ReturnType<typeof deferred<void>>;
+let offscreenPresent: boolean;
 let closeOffscreenDocument: ReturnType<typeof vi.fn>;
 let onActionClicked: (tab: chrome.tabs.Tab) => void;
 let tabsApi: Record<string, ReturnType<typeof vi.fn>>;
@@ -32,14 +37,17 @@ const liveStatus: RecordingStatus = {
 beforeEach(async () => {
 	vi.resetModules();
 	stored = {};
-	pollReplies = [];
-	contextReplies = [];
+	sendRuntimeMessage.mockReset();
+	cacheSaved = deferred<void>();
+	tabOpened = deferred<void>();
+	offscreenPresent = false;
 	const storage = {
 		get: (_keys: string[], callback: (items: object) => void) =>
 			callback({ ...stored }),
 		set: (items: object, callback: () => void) => {
 			Object.assign(stored, items);
 			callback();
+			if (cacheKey in items) cacheSaved.resolve();
 		},
 		remove: (keys: string | string[], callback: () => void) => {
 			for (const key of typeof keys === "string" ? [keys] : keys) {
@@ -50,12 +58,14 @@ beforeEach(async () => {
 		setAccessLevel: vi.fn(),
 	};
 	tabsApi = {
-		update: vi.fn((tabId, properties, callback) =>
-			callback({ id: tabId, windowId: 1, ...properties }),
-		),
-		create: vi.fn((properties, callback) =>
-			callback({ id: 99, ...properties }),
-		),
+		update: vi.fn((tabId, properties, callback) => {
+			callback({ id: tabId, windowId: 1, ...properties });
+			tabOpened.resolve();
+		}),
+		create: vi.fn((properties, callback) => {
+			callback({ id: 99, ...properties });
+			tabOpened.resolve();
+		}),
 	};
 	closeOffscreenDocument = vi.fn((callback: () => void) => callback());
 	vi.stubGlobal("chrome", {
@@ -65,11 +75,13 @@ beforeEach(async () => {
 			getURL: (path: string) => `chrome-extension://test/${path}`,
 			ContextType: { OFFSCREEN_DOCUMENT: "OFFSCREEN_DOCUMENT" },
 			getContexts: vi.fn((_filter, callback) => {
-				contextReplies.push(callback);
+				callback(
+					offscreenPresent
+						? [{ documentUrl: chrome.runtime.getURL("offscreen.html") }]
+						: [],
+				);
 			}),
-			sendMessage: vi.fn((_message, callback) => {
-				pollReplies.push(callback);
-			}),
+			sendMessage: sendRuntimeMessage,
 			onMessage: {
 				addListener: (listener: MessageListener) => {
 					onMessage = listener;
@@ -117,8 +129,15 @@ const deferred = <T>() => {
 	return { promise, resolve };
 };
 
-describe("bootstrap account ownership", () => {
-	const cacheKey = "cap-extension-bootstrap-cache";
+const nextOffscreenRequest = () => {
+	const request = deferred<OffscreenReply>();
+	sendRuntimeMessage.mockImplementationOnce((_message, reply) =>
+		request.resolve(reply),
+	);
+	return request.promise;
+};
+
+describe("signed-in requests", () => {
 	const oldAuth: ExtensionAuth = {
 		authApiKey: "old-fixture-key",
 		userId: "old-account",
@@ -151,18 +170,70 @@ describe("bootstrap account ownership", () => {
 			...auth,
 		});
 		call[1](`https://test.chromiumapp.org/#${fragment}`);
-		await vi.waitFor(() => expect(stored[AUTH_KEY]).toEqual(auth));
 	};
 
 	beforeEach(() => {
 		stored[AUTH_KEY] = oldAuth;
 		stored[cacheKey] = { bootstrap: oldBootstrap, cachedAt: Date.now() };
-		vi.mocked(chrome.runtime.getContexts).mockImplementation(
-			(_filter, callback) => callback([]),
-		);
 		requests = vi.fn<typeof fetch>();
 		requests.mockImplementation(async () => Response.json({ success: true }));
 		vi.stubGlobal("fetch", requests);
+	});
+
+	it("asks before recording when the selected microphone cannot be opened", async () => {
+		requests.mockImplementation(async () => Response.json(oldBootstrap));
+		offscreenPresent = true;
+		const probe = nextOffscreenRequest();
+		const confirmation = deferred<string>();
+		const sendMessage = vi.fn(
+			(_id: number, message: { requestId: string }, callback: () => void) => {
+				callback();
+				confirmation.resolve(message.requestId);
+			},
+		);
+		Object.assign(chrome.tabs, { sendMessage });
+		const started = new Promise<ServiceWorkerResponse>((resolve) => {
+			onMessage(
+				{
+					target: "service-worker",
+					type: "start-recording",
+					mode: "fullscreen",
+				},
+				{ tab: { id: 7, url: "https://example.test/" } as chrome.tabs.Tab },
+				resolve,
+			);
+		});
+		const reply = await probe;
+		expect(sendRuntimeMessage).toHaveBeenCalledTimes(1);
+		offscreenPresent = false;
+		reply({
+			ok: true,
+			micProbe: { available: false, hasSound: false },
+		});
+		const requestId = await confirmation.promise;
+		expect(sendMessage).toHaveBeenCalledWith(
+			7,
+			expect.objectContaining({
+				type: "overlay-confirm",
+				variant: "unavailable",
+			}),
+			expect.any(Function),
+		);
+		onMessage(
+			{
+				target: "service-worker",
+				type: "confirm-result",
+				requestId,
+				confirmed: false,
+			},
+			{},
+			vi.fn(),
+		);
+		expect(await started).toMatchObject({ ok: false, canceled: true });
+		expect(chrome.runtime.sendMessage).not.toHaveBeenCalledWith(
+			expect.objectContaining({ type: "start-recording" }),
+			expect.any(Function),
+		);
 	});
 
 	it("does not restore a signed-out account when a background refresh finishes", async () => {
@@ -191,6 +262,7 @@ describe("bootstrap account ownership", () => {
 		async (userId) => {
 			const stale = deferred<Response>();
 			const fresh = deferred<Response>();
+			const freshRequested = deferred<void>();
 			const newAuth = { authApiKey: "new-fixture-key", userId };
 			const newBootstrap: BootstrapData = {
 				user: {
@@ -207,28 +279,30 @@ describe("bootstrap account ownership", () => {
 				if (!String(url).endsWith("/bootstrap")) {
 					return Response.json({ success: true });
 				}
-				return new Headers(options?.headers).get("Authorization") ===
+				if (
+					new Headers(options?.headers).get("Authorization") ===
 					`Bearer ${oldAuth.authApiKey}`
-					? stale.promise
-					: fresh.promise;
+				)
+					return stale.promise;
+				freshRequested.resolve();
+				return fresh.promise;
 			});
 			await send("bootstrap");
 			await signIn(newAuth);
-			await vi.waitFor(() =>
-				expect(requests).toHaveBeenCalledWith(
-					expect.stringContaining("/bootstrap"),
-					expect.objectContaining({
-						headers: expect.objectContaining({
-							Authorization: `Bearer ${newAuth.authApiKey}`,
-						}),
+			await freshRequested.promise;
+			expect(stored[AUTH_KEY]).toEqual(newAuth);
+			expect(requests).toHaveBeenCalledWith(
+				expect.stringContaining("/bootstrap"),
+				expect.objectContaining({
+					headers: expect.objectContaining({
+						Authorization: `Bearer ${newAuth.authApiKey}`,
 					}),
-				),
+				}),
 			);
 			expect(stored[cacheKey]).toBeUndefined();
 			fresh.resolve(Response.json(newBootstrap));
-			await vi.waitFor(() =>
-				expect(stored[cacheKey]).toMatchObject({ bootstrap: newBootstrap }),
-			);
+			await cacheSaved.promise;
+			expect(stored[cacheKey]).toMatchObject({ bootstrap: newBootstrap });
 			stale.resolve(Response.json(oldBootstrap));
 			await new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -244,13 +318,16 @@ describe("bootstrap account ownership", () => {
 	it("discards an initial fetch that finishes after sign-out", async () => {
 		delete stored[cacheKey];
 		const stale = deferred<Response>();
-		requests.mockImplementation(async (url) =>
-			String(url).endsWith("/bootstrap")
-				? stale.promise
-				: Response.json({ success: true }),
-		);
+		const requested = deferred<void>();
+		requests.mockImplementation(async (url) => {
+			if (!String(url).endsWith("/bootstrap"))
+				return Response.json({ success: true });
+			requested.resolve();
+			return stale.promise;
+		});
 		const loading = send("bootstrap");
-		await vi.waitFor(() => expect(requests).toHaveBeenCalledTimes(1));
+		await requested.promise;
+		expect(requests).toHaveBeenCalledTimes(1);
 		await send("auth-revoke");
 		stale.resolve(Response.json(oldBootstrap));
 
@@ -278,6 +355,7 @@ describe("bootstrap account ownership", () => {
 });
 
 afterEach(() => {
+	vi.useRealTimers();
 	vi.unstubAllGlobals();
 });
 
@@ -301,25 +379,18 @@ const pollStatus = () =>
 		);
 	});
 
-const answerContexts = (present: boolean) => {
-	const reply = contextReplies.shift();
-	if (!reply) throw new Error("No pending context query");
-	reply(
-		present ? [{ documentUrl: "chrome-extension://test/offscreen.html" }] : [],
-	);
-};
-
 describe("recording status synchronization", () => {
 	it.each(["recording", "paused", "uploading"] as const)(
 		"restores %s from the offscreen document after a worker restart",
 		async (phase) => {
 			const currentStatus = { ...liveStatus, phase };
+			offscreenPresent = true;
+			const poll = nextOffscreenRequest();
 			const response = pollStatus();
-			answerContexts(true);
-			await vi.waitFor(() => expect(contextReplies).toHaveLength(1));
-			answerContexts(true);
-			await vi.waitFor(() => expect(pollReplies).toHaveLength(1));
-			pollReplies[0]({ ok: true, status: currentStatus });
+			const reply = await poll;
+			expect(chrome.runtime.getContexts).toHaveBeenCalledTimes(2);
+			expect(sendRuntimeMessage).toHaveBeenCalledTimes(1);
+			reply({ ok: true, status: currentStatus });
 
 			expect(await response).toMatchObject({ ok: true, status: currentStatus });
 			expect(stored[RECORDING_STATE_KEY]).toMatchObject({
@@ -338,14 +409,15 @@ describe("recording status synchronization", () => {
 	] satisfies RecordingStatus[])(
 		"preserves a newer $phase broadcast over an older poll response",
 		async (nextStatus) => {
+			offscreenPresent = true;
+			const poll = nextOffscreenRequest();
 			const response = pollStatus();
-			answerContexts(true);
-			await vi.waitFor(() => expect(contextReplies).toHaveLength(1));
-			answerContexts(true);
-			await vi.waitFor(() => expect(pollReplies).toHaveLength(1));
+			const reply = await poll;
+			expect(chrome.runtime.getContexts).toHaveBeenCalledTimes(2);
+			expect(sendRuntimeMessage).toHaveBeenCalledTimes(1);
 
 			broadcast(nextStatus);
-			pollReplies[0]({ ok: true, status: liveStatus });
+			reply({ ok: true, status: liveStatus });
 
 			expect(await response).toMatchObject({ ok: true, status: nextStatus });
 			expect(stored[RECORDING_STATE_KEY]).toMatchObject({ status: nextStatus });
@@ -357,9 +429,13 @@ describe("recording status synchronization", () => {
 	);
 
 	it("preserves a recording broadcast received while checking for the offscreen document", async () => {
+		vi.mocked(chrome.runtime.getContexts).mockImplementationOnce(
+			(_filter, callback) => {
+				broadcast(liveStatus);
+				callback([]);
+			},
+		);
 		const response = pollStatus();
-		broadcast(liveStatus);
-		answerContexts(false);
 
 		expect(await response).toMatchObject({ ok: true, status: liveStatus });
 		expect(stored[RECORDING_STATE_KEY]).toMatchObject({ status: liveStatus });
@@ -368,7 +444,6 @@ describe("recording status synchronization", () => {
 	it("clears a phantom recording when its offscreen document is gone", async () => {
 		broadcast(liveStatus);
 		const response = pollStatus();
-		answerContexts(false);
 
 		expect(await response).toMatchObject({
 			ok: true,
@@ -382,6 +457,10 @@ describe("recording status synchronization", () => {
 
 describe("offscreen messaging", () => {
 	it("retries a request that reached the extension before the offscreen listener", async () => {
+		vi.useFakeTimers();
+		offscreenPresent = true;
+		const first = nextOffscreenRequest();
+		const retry = nextOffscreenRequest();
 		const response = new Promise<ServiceWorkerResponse>((resolve) => {
 			onMessage(
 				{ target: "service-worker", type: "pause-recording" },
@@ -389,35 +468,144 @@ describe("offscreen messaging", () => {
 				resolve,
 			);
 		});
-		answerContexts(true);
-		await vi.waitFor(() => expect(pollReplies).toHaveLength(1));
+		const firstReply = await first;
+		expect(sendRuntimeMessage).toHaveBeenCalledTimes(1);
 		const runtime = chrome.runtime as { lastError?: { message: string } };
 		runtime.lastError = {
 			message: "The message port closed before a response was received.",
 		};
-		pollReplies[0](undefined as unknown as OffscreenResponse);
+		firstReply();
 		runtime.lastError = undefined;
 
-		await vi.waitFor(() => expect(contextReplies).toHaveLength(1));
-		answerContexts(true);
-		await vi.waitFor(() => expect(pollReplies).toHaveLength(2));
+		await vi.runAllTimersAsync();
+		const retryReply = await retry;
+		expect(chrome.runtime.getContexts).toHaveBeenCalledTimes(2);
+		expect(sendRuntimeMessage).toHaveBeenCalledTimes(2);
 		const pausedStatus = { ...liveStatus, phase: "paused" as const };
-		pollReplies[1]({ ok: true, status: pausedStatus });
+		retryReply({ ok: true, status: pausedStatus });
 
 		expect(await response).toMatchObject({ ok: true, status: pausedStatus });
 	});
 });
 
 describe("recorder on browser pages", () => {
+	it("does not broadcast a stale hide while an idle tab gains focus", async () => {
+		const tab = { id: 7, active: true, url: "https://cap.test/" };
+		const sendMessage = vi.fn((_id, _message, callback) => callback());
+		Object.assign(chrome.tabs, {
+			get: (_id: number, callback: (value: object) => void) => callback(tab),
+			query: (_query: object, callback: (tabs: object[]) => void) =>
+				callback([tab]),
+			sendMessage,
+		});
+		stored[SETTINGS_KEY] = {
+			...defaultSettings,
+			webcam: { ...defaultSettings.webcam, enabled: true, deviceId: "camera" },
+		};
+		const result = await new Promise<ServiceWorkerResponse>((resolve) => {
+			onMessage(
+				{
+					target: "service-worker",
+					type: "recording-capture-source",
+					source: {
+						requestedMode: "tab",
+						detectedMode: "tab",
+						displaySurface: "browser",
+						label: null,
+						tabId: tab.id,
+					},
+				},
+				{},
+				resolve,
+			);
+		});
+		expect(result.ok).toBe(true);
+		expect(tabsApi.update).toHaveBeenCalledOnce();
+		expect(sendMessage).not.toHaveBeenCalled();
+	});
+
+	it("only sends the countdown to active tabs and the captured tab", async () => {
+		const sendMessage = vi.fn((_id, _message, callback) => callback());
+		Object.assign(chrome.tabs, {
+			query: (_query: object, callback: (tabs: object[]) => void) =>
+				callback([
+					{ id: 1, active: true },
+					{ id: 2, active: false },
+					{ id: 3, active: false },
+				]),
+			sendMessage,
+		});
+		const endsAt = Date.now() + 3000;
+		const result = await new Promise<ServiceWorkerResponse>((resolve) => {
+			onMessage(
+				{
+					target: "service-worker",
+					type: "show-countdown",
+					seconds: 3,
+					durationMs: 3000,
+					endsAt,
+					tabId: 3,
+				},
+				{},
+				resolve,
+			);
+		});
+		expect(result.ok).toBe(true);
+		expect(sendMessage.mock.calls.map(([id]) => id)).toEqual([1, 3]);
+		expect(sendMessage).toHaveBeenCalledWith(
+			3,
+			{ type: "overlay-countdown", seconds: 3, durationMs: 3000, endsAt },
+			expect.any(Function),
+		);
+	});
+
+	it("retries the preview while the welcome page switches overlay listeners", async () => {
+		const tab = {
+			id: 7,
+			url: chrome.runtime.getURL("welcome.html"),
+		} as chrome.tabs.Tab;
+		stored[AUTH_KEY] = { authApiKey: "fixture-key", userId: "test-user" };
+		stored[SETTINGS_KEY] = {
+			...defaultSettings,
+			webcam: { ...defaultSettings.webcam, enabled: true, deviceId: "camera" },
+		};
+		const runtime = chrome.runtime as { lastError?: { message: string } };
+		const sendMessage = vi
+			.fn((_tabId, _message, callback) => callback())
+			.mockImplementationOnce((_tabId, _message, callback) => {
+				runtime.lastError = { message: "Receiving end does not exist." };
+				callback();
+				runtime.lastError = undefined;
+			});
+		Object.assign(chrome.tabs, {
+			get: (_id: number, callback: (tab: chrome.tabs.Tab) => void) =>
+				callback(tab),
+			sendMessage,
+		});
+
+		const response = await new Promise<ServiceWorkerResponse>((resolve) => {
+			onMessage(
+				{ target: "service-worker", type: "show-recorder-panel" },
+				{ tab, frameId: 0, url: tab.url },
+				resolve,
+			);
+		});
+
+		expect(response.ok).toBe(true);
+		expect(sendMessage).toHaveBeenCalledTimes(2);
+		expect(sendMessage).toHaveBeenLastCalledWith(
+			tab.id,
+			expect.objectContaining({ type: "overlay-settings" }),
+			expect.any(Function),
+		);
+	});
+
 	const clickOn = async (url: string) => {
 		onActionClicked({ id: 7, index: 2, windowId: 1, url } as chrome.tabs.Tab);
-		// No recorder document exists, however many times the worker asks.
-		await vi.waitFor(() => {
-			while (contextReplies.length > 0) answerContexts(false);
-			expect(
-				tabsApi.update.mock.calls.length + tabsApi.create.mock.calls.length,
-			).toBe(1);
-		});
+		await tabOpened.promise;
+		expect(
+			tabsApi.update.mock.calls.length + tabsApi.create.mock.calls.length,
+		).toBe(1);
 	};
 	const capPage = expect.stringMatching(
 		/^chrome-extension:\/\/test\/how-it-works\.html\?recorder=open$/,
@@ -461,34 +649,23 @@ describe("canceling a start after a worker restart", () => {
 		status: RecordingStatus,
 		settledStatus: RecordingStatus = status,
 	) => {
-		let settled = false;
+		vi.useFakeTimers();
+		offscreenPresent = true;
 		let replies = 0;
+		sendRuntimeMessage.mockImplementation((_message, reply) => {
+			replies += 1;
+			// Sync, stop and the stage check see the pending start; later
+			// polls see it unwound.
+			reply({ ok: true, status: replies <= 3 ? status : settledStatus });
+		});
 		const response = new Promise<ServiceWorkerResponse>((resolve) => {
 			onMessage(
 				{ target: "service-worker", type: "cancel-recording-start" },
 				{},
-				(value: ServiceWorkerResponse) => {
-					settled = true;
-					resolve(value);
-				},
+				resolve,
 			);
 		});
-		await vi.waitFor(
-			() => {
-				while (contextReplies.length > 0) answerContexts(true);
-				while (pollReplies.length > 0) {
-					replies += 1;
-					// Sync, stop and the stage check see the pending start; later
-					// polls see it unwound.
-					pollReplies.shift()?.({
-						ok: true,
-						status: replies <= 3 ? status : settledStatus,
-					});
-				}
-				expect(settled).toBe(true);
-			},
-			{ timeout: 4_000 },
-		);
+		await vi.runAllTimersAsync();
 		return response;
 	};
 

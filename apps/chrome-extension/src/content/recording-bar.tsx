@@ -47,6 +47,7 @@ import type {
 } from "../shared/types";
 import { BlurOverlay } from "./blur-overlay";
 import { DrawingOverlay } from "./drawing-overlay";
+import { getStartupCountdown, remainingCountdown } from "./startup-messages";
 
 const EDGE_PADDING = 16;
 const BOTTOM_OFFSET = 28;
@@ -292,10 +293,12 @@ export function RecordingBarOverlay({
 			}
 			if (isOverlayMessage(message)) {
 				if (message.type === "overlay-countdown") {
+					const remaining = remainingCountdown(message);
+					if (!remaining) return false;
 					clearCountdownTimer();
-					setCountdownValue(message.seconds);
-					let cur = message.seconds;
-					const perNum = message.durationMs / message.seconds;
+					setCountdownValue(remaining.seconds);
+					let cur = remaining.seconds;
+					const perNum = remaining.durationMs / remaining.seconds;
 					countdownIntervalRef.current = window.setInterval(() => {
 						cur -= 1;
 						if (cur <= 0) {
@@ -319,6 +322,8 @@ export function RecordingBarOverlay({
 			return false;
 		};
 		chrome.runtime.onMessage.addListener(handleMessage);
+		const initial = getStartupCountdown();
+		if (initial) handleMessage(initial);
 		return () => {
 			clearCountdownTimer();
 			chrome.runtime.onMessage.removeListener(handleMessage);
