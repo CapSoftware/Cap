@@ -170,6 +170,27 @@ fn messages_follow_the_language() {
     );
 
     init(Some(Locale::De.code()));
+    // A replaced cause inside Cap's own "Use ... Stop" wrapper keeps one full
+    // stop between the two sentences.
+    let wrapped = localize(&format!(
+        "{SYSTEM_AUDIO_CHAIN}. Use your recording Stop control to stop recording."
+    ));
+    assert!(!wrapped.contains(".."), "{wrapped}");
+    assert_eq!(
+        wrapped,
+        tr::message::recording::then_use_stop_control(
+            tr::message::linux::no_system_audio_source().trim_end_matches('.')
+        )
+    );
+    // The main window's recording overlay shows the session error in the
+    // app's language on Linux.
+    #[cfg(target_os = "linux")]
+    {
+        let error = "Timed out confirming capture state";
+        let shown = crate::main_window::recording_overlay_error(error.into());
+        assert_ne!(shown, error);
+        assert_eq!(shown, localize(error));
+    }
     assert_eq!(
         localize(SYSTEM_AUDIO_CHAIN),
         "Cap hat keine Tonausgabe gefunden, von der Systemaudio aufgenommen werden kann. Schalten Sie Systemaudio aus oder prüfen Sie Ihre Toneinstellungen und versuchen Sie es dann erneut."
@@ -268,7 +289,54 @@ fn messages_follow_the_language() {
             }
         }
     }
+    // A wrapper only loses the one full stop it doubles; every other
+    // translation stays byte for byte as the catalogue writes it.
+    let inner_en = "Recording startup cancelled; local files preserved";
+    for locale in Locale::ALL {
+        init(Some(locale.code()));
+        let inner = localize(inner_en);
+        let stop = inner
+            .chars()
+            .last()
+            .filter(|c| matches!(c, '.' | '\u{3002}' | '\u{0964}'));
+        for wrapped in WRAPPED.iter().filter(|wrapped| wrapped.nested) {
+            let raw = (wrapped.translate)(inner.clone());
+            let shown = localize(&format!("{}{inner_en}{}", wrapped.prefix, wrapped.suffix));
+            let doubled = stop.is_some_and(|stop| {
+                raw.find(&inner)
+                    .is_some_and(|at| raw[at + inner.len()..].starts_with(stop))
+            });
+            if doubled {
+                assert_eq!(
+                    shown.chars().count() + 1,
+                    raw.chars().count(),
+                    "{}",
+                    locale.code()
+                );
+                assert!(raw.starts_with(&shown[..shown.find(&inner).unwrap() + inner.len()]));
+            } else {
+                assert_eq!(shown, raw, "{}", locale.code());
+            }
+        }
+    }
     init(Some(Locale::En.code()));
+}
+
+#[test]
+fn only_a_doubled_stop_after_the_cause_is_removed() {
+    assert_eq!(without_doubled_stop("a.", "a.. b".into()), "a. b");
+    assert_eq!(without_doubled_stop("a.", "a.... b".into()), "a... b");
+    assert_eq!(
+        without_doubled_stop("a\u{3002}", "a\u{3002}\u{3002}b".into()),
+        "a\u{3002}b"
+    );
+    assert_eq!(without_doubled_stop("a.", "a. b".into()), "a. b");
+    assert_eq!(without_doubled_stop("a", "a. b".into()), "a. b");
+    assert_eq!(
+        without_doubled_stop("a.", "a\u{3002} b".into()),
+        "a\u{3002} b"
+    );
+    assert_eq!(without_doubled_stop("a.", "x.. b".into()), "x.. b");
 }
 
 #[test]

@@ -4231,6 +4231,17 @@ impl Render for MainWindow {
     }
 }
 
+/// Linux shows the main window over a clean capture, so its recording errors
+/// are read here and follow the app's language, as the idle and controls
+/// views already do.
+pub(crate) fn recording_overlay_error(error: String) -> String {
+    if cfg!(target_os = "linux") {
+        crate::i18n::messages::localize(&error)
+    } else {
+        error
+    }
+}
+
 impl MainWindow {
     fn render_microphone_warning(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
@@ -5898,7 +5909,7 @@ impl MainWindow {
                         .text_size(px(11.))
                         .text_color(theme.red_9)
                         .text_center()
-                        .child(error),
+                        .child(recording_overlay_error(error)),
                 )
             })
             .when(can_resume, |this| {

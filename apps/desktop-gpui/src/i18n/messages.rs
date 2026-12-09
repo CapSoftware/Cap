@@ -424,6 +424,27 @@ fn localize_linux_chain(message: &str, depth: u8) -> Option<String> {
     Some(format!("{}: {shown_cause}{cleanup}", links.join(": ")))
 }
 
+/// A translated cause that already ends its sentence, placed before a wrapper
+/// that adds the same full stop ("{error}. Use ..."), keeps only one of the
+/// two. Untranslated (English) text passes through exactly as written.
+fn without_doubled_stop(inner: &str, shown: String) -> String {
+    let Some(stop) = inner
+        .chars()
+        .last()
+        .filter(|c| matches!(c, '.' | '。' | '।'))
+    else {
+        return shown;
+    };
+    let Some(end) = shown.find(inner).map(|at| at + inner.len()) else {
+        return shown;
+    };
+    if shown[end..].starts_with(stop) {
+        format!("{}{}", &shown[..end], &shown[end + stop.len_utf8()..])
+    } else {
+        shown
+    }
+}
+
 pub fn localize(message: &str) -> String {
     localize_at(message, 0)
 }
@@ -449,12 +470,14 @@ fn localize_at(message: &str, depth: u8) -> String {
             if inner.is_empty() {
                 continue;
             }
-            let inner = if wrapped.nested {
-                localize_at(inner, depth + 1)
-            } else {
-                inner.to_string()
-            };
-            return (wrapped.translate)(inner);
+            if !wrapped.nested {
+                return (wrapped.translate)(inner.to_string());
+            }
+            let shown = localize_at(inner, depth + 1);
+            if shown == inner {
+                return (wrapped.translate)(shown);
+            }
+            return without_doubled_stop(&shown, (wrapped.translate)(shown.clone()));
         }
         if let Some(shown) = localize_linux_chain(message, depth) {
             return shown;
