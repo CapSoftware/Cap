@@ -2455,6 +2455,25 @@ impl ScreenshotEditorWindow {
         });
     }
 
+    /// What the rules after an upload hand out: the edit as shown, written
+    /// first (a change made while the upload ran included). `None` when it
+    /// could not be written.
+    pub(crate) fn shown_for_rules(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Option<PathBuf>> {
+        let written = self.save_edits_in_place(window, cx);
+        let bundle = self.bundle.clone();
+        cx.background_executor().spawn(async move {
+            if written.await == Ok(true) {
+                crate::screenshot_canvas::output::display_image(&bundle)
+            } else {
+                None
+            }
+        })
+    }
+
     fn share_bundle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.exporting {
             return;
@@ -2482,25 +2501,34 @@ impl ScreenshotEditorWindow {
             let shared =
                 crate::screenshot_card::share_link(bundle.clone(), shown.clone(), cx).await;
             let shared_edit = this.update(cx, |this, _| this.written_edit).ok().flatten();
-            if let Ok(Some(_)) = &shared {
-                crate::automation::upload_completed(&bundle, Some(shown), None);
-            }
-            this.update_in(cx, |this, window, cx| match shared {
-                Ok(Some(link))
+            let image = if matches!(&shared, Ok(Some(_))) {
+                let shown = this
+                    .update_in(cx, |this, window, cx| this.shown_for_rules(window, cx))
+                    .ok();
+                match shown {
+                    Some(shown) => shown.await,
+                    None => crate::screenshot_canvas::output::display_image(&bundle),
+                }
+            } else {
+                None
+            };
+            this.update_in(cx, |this, window, cx| match (shared, image) {
+                (Ok(Some(link)), Some(image))
                     if shared_edit.is_some()
                         && this.link_edit() == Ok(shared_edit)
                         && !crate::screenshot_canvas::stale_edit::is_stale(&this.bundle) =>
                 {
+                    crate::automation::upload_completed(&bundle, Some(image), None);
                     this.finish_share_success(toast, link, window, cx)
                 }
-                Ok(Some(_)) => this.finish_share_error(
+                (Ok(Some(_)), _) => this.finish_share_error(
                     toast,
                     tr::screenshot_card::editor_busy().to_string(),
                     window,
                     cx,
                 ),
-                Ok(None) => this.finish_share_superseded(toast, window, cx),
-                Err(error) => this.finish_share_error(toast, error, window, cx),
+                (Ok(None), _) => this.finish_share_superseded(toast, window, cx),
+                (Err(error), _) => this.finish_share_error(toast, error, window, cx),
             })
             .ok();
         })
