@@ -1394,7 +1394,7 @@ pub enum ClipSpeedAudioMode {
 // Real clips end at or within rounding of their recording's end. One that
 // runs on far past it (a damaged project) would make export render billions
 // of frames and the editor precompute zoom for all of them.
-const MAX_CLIP_OVERRUN_SECS: f64 = 60.0;
+pub const MAX_CLIP_OVERRUN_SECS: f64 = 60.0;
 
 /// Pulls back the end of any timeline clip that runs more than a minute past
 /// its recording segment (`recording_durations[i]`, in seconds).

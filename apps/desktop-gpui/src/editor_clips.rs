@@ -3229,6 +3229,37 @@ fn imported_markers(
         .collect()
 }
 
+// A missing optional track is dropped on copy. Without its start time
+// the editor can mistake a long held frame for a corrupt trim on reload.
+fn check_held_tail_media(
+    meta: &RecordingMeta,
+    segment: &MultipleSegment,
+    duration: f64,
+    end: f64,
+) -> Result<(), String> {
+    let clock = segment
+        .latest_start_time()
+        .ok_or_else(|| tr::editor::clips::error::source_unimportable().to_string())?;
+    for audio in [segment.mic.as_ref(), segment.usable_system_audio()]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(time) = audio.start_time
+            && end <= duration + (time - clock) + cap_project::MAX_CLIP_OVERRUN_SECS
+            && source_asset_path(
+                &meta.project_path,
+                audio.path.as_str(),
+                "audio",
+                AUDIO_IMPORT_EXTENSIONS,
+            )?
+            .is_some()
+        {
+            return Ok(());
+        }
+    }
+    Err(tr::editor::clips::error::source_unimportable().to_string())
+}
+
 fn source_timeline_segments_for_import(
     source_meta: &RecordingMeta,
     studio: &StudioRecordingMeta,
@@ -3257,6 +3288,9 @@ fn source_timeline_segments_for_import(
         }
         durations.clone()
     });
+    if config.clips.is_empty() && source_segments.iter().any(MultipleSegment::has_late_audio) {
+        config.clips = cap_editor::initial_clip_configuration(&source_meta.project_path, studio);
+    }
     let Some(timeline) = config.timeline.take() else {
         return full_timeline_for_source_segments(source_meta, source_segments, canvas);
     };
@@ -3295,6 +3329,11 @@ fn source_timeline_segments_for_import(
         let end = raw_end.clamp(start, max_duration);
         if end <= start {
             continue;
+        }
+
+        let index = source_index as usize;
+        if end > durations[index] + cap_project::MAX_CLIP_OVERRUN_SECS {
+            check_held_tail_media(source_meta, &source_segments[index], durations[index], end)?;
         }
 
         imported_segments.push(TimelineSegment {
@@ -4995,26 +5034,90 @@ mod tests {
         }
     }
 
-    #[test]
-    fn importing_a_late_mic_project_keeps_its_edits_before_and_after_first_open() {
-        let target = ImportFixture::new(MP4_WITH_AUDIO);
-        let source = target.root.join("source.cap");
-        std::fs::create_dir(&source).unwrap();
+    fn late_mic_source(target: &ImportFixture, mic_start: f64, camera: bool) -> PathBuf {
+        let source = target.root.join("recordings/source.cap");
+        std::fs::create_dir_all(&source).unwrap();
         std::fs::write(
             source.join("display.mp4"),
             include_bytes!("../tests/data/clip-thumbnail-long-gop.mp4"),
         )
         .unwrap();
         std::fs::write(source.join("mic.m4a"), MP4_WITH_AUDIO).unwrap();
-        let metadata = serde_json::json!({
+        let mut metadata = serde_json::json!({
             "pretty_name": "Late microphone",
             "segments": [{
                 "display": {"path": "display.mp4", "fps": 30, "start_time": 0.0},
-                "mic": {"path": "mic.m4a", "start_time": 1.5}
+                "mic": {"path": "mic.m4a", "start_time": mic_start, "device_id": "mic"}
             }],
             "status": {"status": "Complete"}
         });
+        if camera {
+            metadata["segments"][0]["camera"] = serde_json::json!({
+                "path": "display.mp4", "fps": 30, "start_time": 0.0, "device_id": "camera"
+            });
+        }
         std::fs::write(source.join("recording-meta.json"), metadata.to_string()).unwrap();
+        source
+    }
+
+    #[test]
+    fn importing_a_late_mic_without_saved_clips_uses_the_source_calibration() {
+        let target = ImportFixture::new(MP4_WITH_AUDIO);
+        let source = late_mic_source(&target, 1.5, true);
+        let mut store = cap_audio::CalibrationStore::new();
+        store.update_calibration(&cap_audio::DeviceSyncCalibration {
+            camera_id: "camera".into(),
+            microphone_id: "mic".into(),
+            measured_offset_secs: 0.125,
+            confidence: 1.0,
+            measurement_count: 1,
+        });
+        store.save(&target.root).unwrap();
+        let mut config = target.config.clone();
+        config.clip_alignment_version = 0;
+        config.clips.clear();
+        config.write(&source).unwrap();
+
+        append_cap_project_to_editor(&target.project, &source).unwrap();
+
+        let imported = ProjectConfiguration::load(&target.project).unwrap();
+        assert_eq!(imported.clips[1].offsets.mic, -1.375);
+        assert!(imported.clips[1].offsets_auto_calculated);
+        assert!(
+            ProjectConfiguration::load(&source)
+                .unwrap()
+                .clips
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn importing_a_late_mic_refuses_a_held_tail_that_would_collapse_on_reload() {
+        let target = ImportFixture::new(MP4_WITH_AUDIO);
+        let source = late_mic_source(&target, 90.0, false);
+        std::fs::remove_file(source.join("mic.m4a")).unwrap();
+        let mut config = target.config.clone();
+        config.clip_alignment_version = 0;
+        config.timeline = Some(timeline(vec![segment(0, 8.0, 10.0)]));
+        config.write(&source).unwrap();
+        let before = target.project_bytes();
+
+        let error = append_cap_project_to_editor(&target.project, &source).unwrap_err();
+
+        assert_eq!(error, tr::editor::clips::error::source_unimportable());
+        assert_eq!(target.project_bytes(), before);
+        assert_eq!(
+            std::fs::read_dir(target.project.join("content/segments"))
+                .unwrap()
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn importing_a_late_mic_project_keeps_its_edits_before_and_after_first_open() {
+        let target = ImportFixture::new(MP4_WITH_AUDIO);
+        let source = late_mic_source(&target, 1.5, false);
         let mut config = target.config.clone();
         config.clip_alignment_version = 0;
         config.clips[0].offsets.mic = 0.25;
