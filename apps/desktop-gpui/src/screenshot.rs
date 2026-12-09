@@ -422,6 +422,16 @@ pub(crate) async fn capture_screen(
     if let Some(image) = without_controls(&target) {
         return Ok(image);
     }
+    #[cfg(target_os = "linux")]
+    if cap_recording::screenshot::uses_wayland_portal()
+        && matches!(target, ScreenCaptureTarget::Display { .. })
+    {
+        let image = cap_recording::screenshot::capture_screenshot(target.clone()).await;
+        if let Ok(image) = &image {
+            let _ = crate::target_thumbnails::wayland_desktop::remember_screenshot(&target, image);
+        }
+        return image;
+    }
     cap_recording::screenshot::capture_screenshot(target).await
 }
 
