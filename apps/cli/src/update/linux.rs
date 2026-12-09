@@ -266,7 +266,11 @@ fn staged_path(image: &Path) -> Result<PathBuf, String> {
 /// Downloads next to the AppImage, checks the signature against the
 /// compiled-in key, then renames over the AppImage. Until that rename the
 /// AppImage is never written, so any failure leaves it as it was.
-async fn install_appimage(release: &Release, encoded_key: &str, image: &Path) -> Result<(), String> {
+async fn install_appimage(
+    release: &Release,
+    encoded_key: &str,
+    image: &Path,
+) -> Result<(), String> {
     let staged = staged_path(image)?;
     let result = download_verified(release, encoded_key, &staged)
         .await
@@ -277,7 +281,11 @@ async fn install_appimage(release: &Release, encoded_key: &str, image: &Path) ->
     result
 }
 
-async fn download_verified(release: &Release, encoded_key: &str, staged: &Path) -> Result<(), String> {
+async fn download_verified(
+    release: &Release,
+    encoded_key: &str,
+    staged: &Path,
+) -> Result<(), String> {
     let key = trusted_key(encoded_key)?;
     let signature = decode_signature(&release.signature)?;
     let mut verifier = Verifier::new(&key, &signature)?;
@@ -446,7 +454,11 @@ mod tests {
     #[test]
     fn requests_name_the_appimage_entry_and_the_nightly_channel() {
         assert_eq!(
-            endpoint(UPDATE_ENDPOINT, "linux-x86_64-appimage", &Version::new(0, 7, 0)),
+            endpoint(
+                UPDATE_ENDPOINT,
+                "linux-x86_64-appimage",
+                &Version::new(0, 7, 0)
+            ),
             "https://cdn.crabnebula.app/update/cap/cap/linux-x86_64-appimage/0.7.0"
         );
         assert_eq!(
