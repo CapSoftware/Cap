@@ -1486,6 +1486,7 @@ dependencies = [
  "cap-camera",
  "cap-camera-avfoundation",
  "cap-camera-windows",
+ "cap-media-info",
  "cidre",
  "ffmpeg-next",
  "thiserror 1.0.69",
@@ -9906,6 +9907,7 @@ dependencies = [
 name = "scap-ffmpeg"
 version = "0.1.0"
 dependencies = [
+ "cap-media-info",
  "cidre",
  "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=a8c4b41d719b)",
  "ffmpeg-next",

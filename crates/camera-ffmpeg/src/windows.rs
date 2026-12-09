@@ -2,7 +2,8 @@ use std::{cell::RefCell, collections::VecDeque};
 
 use cap_camera::CapturedFrame;
 use cap_camera_windows::PixelFormat;
-use ffmpeg::{Packet, format::Pixel, frame::Video as FFVideo};
+use cap_media_info::{try_copy_packet, try_empty_video_frame, try_video_frame};
+use ffmpeg::{format::Pixel, frame::Video as FFVideo};
 
 use crate::CapturedFrameExt;
 
@@ -10,6 +11,10 @@ use crate::CapturedFrameExt;
 pub enum AsFFmpegError {
     #[error("FailedToGetBytes: {0}")]
     FailedToGetBytes(windows_core::Error),
+    #[error("Invalid or incomplete camera frame")]
+    InvalidFrame,
+    #[error("Could not allocate a camera frame: {0}")]
+    Allocation(#[from] ffmpeg::Error),
     #[error("Empty")]
     Empty,
     #[error("MJPEG decode error: {0}")]
@@ -39,12 +44,13 @@ impl MjpegDecoder {
     }
 
     fn decode(&mut self, bytes: &[u8]) -> Result<FFVideo, AsFFmpegError> {
-        let packet = Packet::copy(bytes);
+        // A failed allocation after send would leave unread output and stall later sends.
+        let mut decoded_frame = try_empty_video_frame()?;
+        let packet = try_copy_packet(bytes)?;
         self.decoder
             .send_packet(&packet)
             .map_err(|e| AsFFmpegError::MjpegDecodeError(format!("Failed to send packet: {e}")))?;
 
-        let mut decoded_frame = FFVideo::empty();
         self.decoder
             .receive_frame(&mut decoded_frame)
             .map_err(|e| {
@@ -104,11 +110,7 @@ impl H264Decoder {
             return Ok(None);
         }
 
-        if Self::contains_keyframe(bytes) {
-            self.received_keyframe = true;
-        }
-
-        let packet = Packet::copy(bytes);
+        let packet = try_copy_packet(bytes)?;
 
         loop {
             match self.decoder.send_packet(&packet) {
@@ -124,6 +126,7 @@ impl H264Decoder {
             }
         }
 
+        self.received_keyframe = true;
         self.drain_frames()?;
 
         Ok(self.frame_buffer.pop_front())
@@ -150,7 +153,7 @@ impl H264Decoder {
 
     fn drain_frames(&mut self) -> Result<(), AsFFmpegError> {
         loop {
-            let mut decoded_frame = FFVideo::empty();
+            let mut decoded_frame = try_empty_video_frame()?;
             match self.decoder.receive_frame(&mut decoded_frame) {
                 Ok(()) => {
                     self.frame_buffer.push_back(decoded_frame);
@@ -229,6 +232,22 @@ fn src_y(y: usize, height: usize, is_bottom_up: bool) -> usize {
     if is_bottom_up { height - y - 1 } else { y }
 }
 
+fn raw_frame(
+    format: Pixel,
+    width: usize,
+    height: usize,
+    len: usize,
+) -> Result<FFVideo, AsFFmpegError> {
+    let width = i32::try_from(width).map_err(|_| AsFFmpegError::InvalidFrame)?;
+    let height = i32::try_from(height).map_err(|_| AsFFmpegError::InvalidFrame)?;
+    let required =
+        unsafe { ffmpeg::ffi::av_image_get_buffer_size(format.into(), width, height, 1) };
+    if required <= 0 || len < required as usize {
+        return Err(AsFFmpegError::InvalidFrame);
+    }
+    Ok(try_video_frame(format, width as u32, height as u32)?)
+}
+
 impl CapturedFrameExt for CapturedFrame {
     fn as_ffmpeg_covering(
         &self,
@@ -256,7 +275,7 @@ impl CapturedFrameExt for CapturedFrame {
 
         Ok(match native.pixel_format {
             PixelFormat::YUV420P => {
-                let mut ff_frame = FFVideo::new(Pixel::YUV420P, width as u32, height as u32);
+                let mut ff_frame = raw_frame(Pixel::YUV420P, width, height, bytes.len())?;
 
                 let stride = ff_frame.stride(0);
                 for y in 0..height {
@@ -289,7 +308,7 @@ impl CapturedFrameExt for CapturedFrame {
                 ff_frame
             }
             PixelFormat::NV12 => {
-                let mut ff_frame = FFVideo::new(Pixel::NV12, width as u32, height as u32);
+                let mut ff_frame = raw_frame(Pixel::NV12, width, height, bytes.len())?;
 
                 let stride = ff_frame.stride(0);
                 for y in 0..height {
@@ -311,7 +330,7 @@ impl CapturedFrameExt for CapturedFrame {
                 ff_frame
             }
             PixelFormat::ARGB => {
-                let mut ff_frame = FFVideo::new(Pixel::BGRA, width as u32, height as u32);
+                let mut ff_frame = raw_frame(Pixel::BGRA, width, height, bytes.len())?;
 
                 let stride = ff_frame.stride(0);
                 for y in 0..height {
@@ -324,7 +343,7 @@ impl CapturedFrameExt for CapturedFrame {
                 ff_frame
             }
             PixelFormat::RGB24 => {
-                let mut ff_frame = FFVideo::new(Pixel::BGR24, width as u32, height as u32);
+                let mut ff_frame = raw_frame(Pixel::BGR24, width, height, bytes.len())?;
 
                 let stride = ff_frame.stride(0);
                 let src_stride = width * 3;
@@ -337,7 +356,7 @@ impl CapturedFrameExt for CapturedFrame {
                 ff_frame
             }
             PixelFormat::RGB32 => {
-                let mut ff_frame = FFVideo::new(Pixel::BGRA, width as u32, height as u32);
+                let mut ff_frame = raw_frame(Pixel::BGRA, width, height, bytes.len())?;
 
                 let stride = ff_frame.stride(0);
                 for y in 0..height {
@@ -350,7 +369,7 @@ impl CapturedFrameExt for CapturedFrame {
                 ff_frame
             }
             PixelFormat::YUYV422 => {
-                let mut ff_frame = FFVideo::new(Pixel::YUYV422, width as u32, height as u32);
+                let mut ff_frame = raw_frame(Pixel::YUYV422, width, height, bytes.len())?;
 
                 let stride = ff_frame.stride(0);
                 for y in 0..height {
@@ -363,7 +382,7 @@ impl CapturedFrameExt for CapturedFrame {
                 ff_frame
             }
             PixelFormat::UYVY422 => {
-                let mut ff_frame = FFVideo::new(Pixel::UYVY422, width as u32, height as u32);
+                let mut ff_frame = raw_frame(Pixel::UYVY422, width, height, bytes.len())?;
 
                 let stride = ff_frame.stride(0);
                 for y in 0..height {
@@ -377,7 +396,7 @@ impl CapturedFrameExt for CapturedFrame {
             }
             PixelFormat::MJPEG => decode_mjpeg(&bytes)?,
             PixelFormat::YV12 => {
-                let mut ff_frame = FFVideo::new(Pixel::YUV420P, width as u32, height as u32);
+                let mut ff_frame = raw_frame(Pixel::YUV420P, width, height, bytes.len())?;
 
                 let stride = ff_frame.stride(0);
                 for y in 0..height {
@@ -407,7 +426,7 @@ impl CapturedFrameExt for CapturedFrame {
                 ff_frame
             }
             PixelFormat::BGR24 => {
-                let mut ff_frame = FFVideo::new(Pixel::BGR24, width as u32, height as u32);
+                let mut ff_frame = raw_frame(Pixel::BGR24, width, height, bytes.len())?;
 
                 let stride = ff_frame.stride(0);
                 let src_stride = width * 3;
@@ -420,7 +439,7 @@ impl CapturedFrameExt for CapturedFrame {
                 ff_frame
             }
             PixelFormat::GRAY8 => {
-                let mut ff_frame = FFVideo::new(Pixel::GRAY8, width as u32, height as u32);
+                let mut ff_frame = raw_frame(Pixel::GRAY8, width, height, bytes.len())?;
 
                 let stride = ff_frame.stride(0);
                 for y in 0..height {
@@ -433,7 +452,7 @@ impl CapturedFrameExt for CapturedFrame {
                 ff_frame
             }
             PixelFormat::GRAY16 => {
-                let mut ff_frame = FFVideo::new(Pixel::GRAY16LE, width as u32, height as u32);
+                let mut ff_frame = raw_frame(Pixel::GRAY16LE, width, height, bytes.len())?;
 
                 let stride = ff_frame.stride(0);
                 let src_stride = width * 2;
@@ -446,7 +465,7 @@ impl CapturedFrameExt for CapturedFrame {
                 ff_frame
             }
             PixelFormat::NV21 => {
-                let mut ff_frame = FFVideo::new(Pixel::NV12, width as u32, height as u32);
+                let mut ff_frame = raw_frame(Pixel::NV12, width, height, bytes.len())?;
 
                 let stride = ff_frame.stride(0);
                 for y in 0..height {
@@ -472,7 +491,7 @@ impl CapturedFrameExt for CapturedFrame {
                 ff_frame
             }
             PixelFormat::RGB565 => {
-                let mut ff_frame = FFVideo::new(Pixel::RGB565LE, width as u32, height as u32);
+                let mut ff_frame = raw_frame(Pixel::RGB565LE, width, height, bytes.len())?;
 
                 let stride = ff_frame.stride(0);
                 let src_stride = width * 2;
@@ -485,7 +504,7 @@ impl CapturedFrameExt for CapturedFrame {
                 ff_frame
             }
             PixelFormat::P010 => {
-                let mut ff_frame = FFVideo::new(Pixel::P010LE, width as u32, height as u32);
+                let mut ff_frame = raw_frame(Pixel::P010LE, width, height, bytes.len())?;
 
                 let stride = ff_frame.stride(0);
                 let src_stride = width * 2;
@@ -511,5 +530,28 @@ impl CapturedFrameExt for CapturedFrame {
             }
             PixelFormat::H264 => decode_h264(&bytes)?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_frames_require_every_plane_before_copying() {
+        for (format, bytes, planes) in [
+            (Pixel::NV12, 12, 2),
+            (Pixel::YUV420P, 12, 3),
+            (Pixel::P010LE, 24, 2),
+            (Pixel::BGRA, 32, 1),
+            (Pixel::BGR24, 24, 1),
+        ] {
+            assert!(matches!(
+                raw_frame(format, 4, 2, bytes - 1),
+                Err(AsFFmpegError::InvalidFrame)
+            ));
+            assert_eq!(raw_frame(format, 4, 2, bytes).unwrap().planes(), planes);
+        }
+        assert!(raw_frame(Pixel::BGRA, usize::MAX, 2, usize::MAX).is_err());
     }
 }
