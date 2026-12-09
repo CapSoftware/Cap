@@ -437,6 +437,7 @@ fn run_with_audio(opts: Opts, tracks: Vec<AudioPart>) -> Ran {
                     .collect()
             };
             cloud::CloudTranscript {
+                language: Some("en".into()),
                 text: vec![texts.join(" "); offsets.len()].join(" "),
                 words: offsets
                     .iter()

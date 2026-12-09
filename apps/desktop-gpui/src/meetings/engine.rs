@@ -22,6 +22,8 @@ use super::{
     voices::{FinalVoices, LateResult, Voices, VoicesConfig},
 };
 
+mod language;
+
 const SEGMENT_QUEUE: usize = 128;
 /// Transcript lines held while the file can't be written (a full disk), so
 /// they reach it once it can.
@@ -511,6 +513,7 @@ struct Worker {
     pending: Vec<SegmentJob>,
     batchers: [Batcher; 2],
     last_segment: [Option<Instant>; 2],
+    languages: [language::RecentSpeech; 2],
     voices: Option<Voices>,
     finishing: bool,
     drained: bool,
@@ -852,6 +855,7 @@ impl Worker {
             pending: Vec::new(),
             batchers: [Batcher::default(), Batcher::default()],
             last_segment: [None, None],
+            languages: Default::default(),
             voices,
             finishing: false,
             drained: false,
@@ -1414,23 +1418,30 @@ impl Worker {
     fn local_words(
         &self,
         local: &LocalModel,
-        samples: &[f32],
+        job: &SegmentJob,
+        retry_language: Option<&str>,
     ) -> Result<Vec<cap_project::CaptionWord>, String> {
         #[cfg(test)]
         if let Some(words) = &self.hooks.local {
-            return words(samples);
+            return words(&job.samples);
         }
-        crate::transcription::transcribe_samples_blocking(
+        crate::transcription::transcribe_meeting_samples(
             &local.model,
             &local.language,
-            samples,
+            &job.samples,
             &self.config.vocabulary,
+            retry_language,
         )
     }
 
-    fn transcribe(&self, local: &LocalModel, job: &SegmentJob) -> Result<Vec<Word>, String> {
+    fn transcribe(
+        &self,
+        local: &LocalModel,
+        job: &SegmentJob,
+        retry_language: Option<&str>,
+    ) -> Result<Vec<Word>, String> {
         self.busy.store(true, Ordering::Release);
-        let result = self.local_words(local, &job.samples);
+        let result = self.local_words(local, job, retry_language);
         self.busy.store(false, Ordering::Release);
         let base = job.start_ms();
         result.map(|words| {
@@ -1465,8 +1476,18 @@ impl Worker {
     }
 
     fn local_final(&mut self, local: &LocalModel, job: SegmentJob) {
-        match self.transcribe(local, &job) {
+        let index = source_index(job.source);
+        let duration = timeline::samples_to_ms(job.samples.len() as u64);
+        let hint = self.languages[index].hint(&local.language, job.start_ms(), duration);
+        match self.transcribe(local, &job, hint) {
             Ok(words) => {
+                if local.language == "auto" && local.model == crate::transcription::NANO_MODEL {
+                    self.languages[index].observe(
+                        job.start_ms().saturating_add(duration),
+                        duration,
+                        words.iter().map(|w| w.text.as_str()),
+                    );
+                }
                 let lines = self.utterances(job.source, job.start_sample, words, true);
                 self.caption_answered(job.source, job.start_sample, lines.is_empty());
                 for utterance in lines {
@@ -1502,7 +1523,7 @@ impl Worker {
         let Some(local) = self.config.fallback.clone() else {
             return;
         };
-        let Ok(words) = self.transcribe(&local, job) else {
+        let Ok(words) = self.transcribe(&local, job, None) else {
             return;
         };
         let lines = match self.voices.as_mut() {
@@ -1604,7 +1625,7 @@ impl Worker {
                 samples: job.samples[live.from..].to_vec(),
                 speech_ms: 0,
             };
-            let Ok(words) = self.transcribe(&local, &window) else {
+            let Ok(words) = self.transcribe(&local, &window, None) else {
                 self.live[index] = Some(live);
                 return;
             };
@@ -1613,7 +1634,7 @@ impl Worker {
             self.live[index] = Some(live);
             shown
         } else {
-            let Ok(words) = self.transcribe(&local, &job) else {
+            let Ok(words) = self.transcribe(&local, &job, None) else {
                 return;
             };
             words
@@ -1696,11 +1717,18 @@ impl Worker {
     /// Hands a clip to its track's lane. Live clips carry the track's
     /// speaker session; repair clips come after the fact and do not.
     fn dispatch(&mut self, clip: Clip, budget: Duration, probe: bool) -> Result<(), Clip> {
-        let EngineMode::Cloud { language } = self.mode.clone() else {
+        let EngineMode::Cloud { mut language } = self.mode.clone() else {
             return Err(clip);
         };
         let source = clip.jobs.first().map(|j| j.source).unwrap_or_default();
         let index = source_index(source);
+        if clip.repair.is_none()
+            && let Some(first) = clip.jobs.first()
+            && let Some(hint) =
+                self.languages[index].cloud_hint(&language, first.start_ms(), clip.duration_ms())
+        {
+            language = hint.to_string();
+        }
         let speakers = match (&clip.repair, &self.voices) {
             (None, Some(_)) => {
                 let track = if index == 0 { "mic" } else { "system" };
@@ -1841,6 +1869,18 @@ impl Worker {
                 }
                 self.publish_status();
                 let source = clip.jobs.first().map(|j| j.source).unwrap_or_default();
+                if clip.repair.is_none()
+                    && let Some(last) = clip.jobs.last()
+                    && matches!(&self.mode, EngineMode::Cloud { language } if language == "auto")
+                {
+                    let end = last.start_ms() + timeline::samples_to_ms(last.samples.len() as u64);
+                    self.languages[source_index(source)].observe_cloud(
+                        transcript.language.as_deref(),
+                        end,
+                        clip.duration_ms(),
+                        transcript.words.iter().map(|w| w.text.as_str()),
+                    );
+                }
                 if clip.repair.is_none()
                     && let Some(voices) = self.voices.as_mut()
                 {
@@ -2258,10 +2298,10 @@ impl Worker {
                         ..job.clone()
                     };
                     let from = job.start_ms();
-                    self.transcribe(local, &with_context)
+                    self.transcribe(local, &with_context, None)
                         .map(|words| words.into_iter().filter(|w| w.end_ms > from).collect())
                 }
-                None => self.transcribe(local, &job),
+                None => self.transcribe(local, &job, None),
             };
             match heard {
                 Ok(words) => self.commit(job.source, job.start_sample, words),
@@ -2680,6 +2720,7 @@ fn cloud_stub(
     Some(
         words
             .map(|words| cloud::CloudTranscript {
+                language: None,
                 text: words
                     .iter()
                     .map(|w| w.text.trim())

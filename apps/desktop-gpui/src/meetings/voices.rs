@@ -512,6 +512,7 @@ impl Voices {
         if commit && let State::Ready(diarizer) = &mut self.state {
             let middles: Vec<u64> = words
                 .iter()
+                .filter(|w| w.text != crate::transcription::UNCLEAR_SPEECH)
                 .map(|w| (w.start_ms + w.end_ms.max(w.start_ms)) / 2)
                 .collect();
             diarizer.transcribed(track, start_sample, &middles);

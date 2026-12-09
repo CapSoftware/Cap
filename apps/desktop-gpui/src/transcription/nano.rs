@@ -111,7 +111,79 @@ pub(super) fn release() {
         .take();
 }
 
-pub(super) fn process(samples: &[f32], language: &str) -> Result<Vec<Vec<CaptionWord>>, String> {
+fn decode(
+    samples: &[f32],
+    requested: Option<&str>,
+    retry_language: Option<&str>,
+    mut transcribe: impl FnMut(&[f32], Option<&str>) -> Result<Vec<cap_nano_metal::Word>, String>,
+) -> Result<Vec<cap_nano_metal::Word>, String> {
+    let first = transcribe(samples, requested);
+    let (None, Some(language)) = (requested, retry_language) else {
+        return first;
+    };
+    let needs_token_timing = |words: &[cap_nano_metal::Word]| {
+        words.iter().any(|w| {
+            w.text.chars().any(|c| {
+                matches!(c,
+                    '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'
+                    | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}'
+                )
+            })
+        })
+    };
+    let ambiguous = match &first {
+        Err(error) => error.starts_with(cap_nano_metal::UNSUPPORTED_TIMING_LANGUAGE),
+        Ok(words) => needs_token_timing(words),
+    };
+    if !ambiguous {
+        return first;
+    }
+    // A forced language can turn faint background noise into a sentence.
+    // Check it against an unprompted decode with less surrounding silence.
+    let silence = |s: &f32| s.abs() < 0.001;
+    let lead = samples
+        .iter()
+        .take(3_200)
+        .take_while(|s| silence(s))
+        .count();
+    let tail = samples
+        .iter()
+        .rev()
+        .take(3_200)
+        .take_while(|s| silence(s))
+        .count();
+    if lead + tail == 0 || lead + tail >= samples.len() {
+        return first;
+    }
+    let check = match transcribe(&samples[lead..samples.len() - tail], None) {
+        Ok(check) if !needs_token_timing(&check) => check,
+        _ => return first,
+    };
+    let Ok(words) = transcribe(samples, Some(language)) else {
+        return first;
+    };
+    let normalized =
+        |word: &cap_nano_metal::Word| cap_project::disfluency::normalize_word(&word.text);
+    if words.iter().any(|w| !normalized(w).is_empty())
+        && words
+            .iter()
+            .map(normalized)
+            .eq(check.iter().map(normalized))
+    {
+        return Ok(words);
+    }
+    Ok(vec![cap_nano_metal::Word {
+        text: super::UNCLEAR_SPEECH.into(),
+        start: 0.0,
+        end: samples.len() as f32 / 16_000.0,
+    }])
+}
+
+pub(super) fn process(
+    samples: &[f32],
+    language: &str,
+    retry_language: Option<&str>,
+) -> Result<Vec<Vec<CaptionWord>>, String> {
     let hint = (language != "auto").then_some(language);
     let mut boosted;
     let samples =
@@ -123,7 +195,9 @@ pub(super) fn process(samples: &[f32], language: &str) -> Result<Vec<Vec<Caption
             samples
         };
     with_model(|model| {
-        let words = model.transcribe(samples, hint)?;
+        let words = decode(samples, hint, retry_language, |audio, language| {
+            model.transcribe(audio, language)
+        })?;
         Ok(vec![
             words
                 .into_iter()
@@ -223,6 +297,70 @@ fn install(staging: &Path, dir: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn word(text: &str) -> cap_nano_metal::Word {
+        cap_nano_metal::Word {
+            text: text.into(),
+            start: 0.1,
+            end: 0.4,
+        }
+    }
+
+    #[test]
+    fn retry_preserves_the_original_timing_and_never_rewrites_ordinary_answers() {
+        let mut audio = vec![0.1; 16_000];
+        audio[..1600].fill(0.0);
+        for text in ["No.", "Merci.", "안녕"] {
+            let result = decode(&audio, None, Some("en"), |_, lang| {
+                assert!(lang.is_none());
+                Ok(vec![word(text)])
+            });
+            assert_eq!(result, Ok(vec![word(text)]));
+        }
+        let result = decode(&audio, None, Some("en"), |input, lang| {
+            Ok(match lang {
+                None if input.len() == audio.len() => vec![word("うん。")],
+                None => vec![word("yeah")],
+                Some("en") => vec![word("Yeah.")],
+                _ => unreachable!(),
+            })
+        });
+        assert_eq!(result, Ok(vec![word("Yeah.")]));
+        let original = decode(&audio, None, Some("en"), |_, lang| {
+            assert!(lang.is_none());
+            Ok(vec![word("ありがとう")])
+        });
+        assert_eq!(original, Ok(vec![word("ありがとう")]));
+    }
+
+    #[test]
+    fn unstable_guesses_do_not_turn_into_a_statement() {
+        let mut audio = vec![0.1; 32_000];
+        audio[30_400..].fill(0.0);
+        for empty in [false, true] {
+            let result = decode(&audio, None, Some("en"), |input, lang| match lang {
+                None if input.len() == audio.len() => {
+                    Err(cap_nano_metal::UNSUPPORTED_TIMING_LANGUAGE.to_string())
+                }
+                _ if empty => Ok(vec![]),
+                None => Ok(vec![word("Agree.")]),
+                Some(_) => Ok(vec![word("Disagree.")]),
+            });
+            let result = result.unwrap();
+            assert_eq!(result.len(), 1);
+            assert_eq!(result[0].text, "[unclear]");
+            assert_eq!(result[0].end, 2.0);
+        }
+        for (language, hint) in [(Some("fr"), Some("en")), (None, None)] {
+            assert_eq!(
+                decode(&audio, language, hint, |_, lang| {
+                    assert_eq!(lang, language);
+                    Ok(vec![word("はい")])
+                }),
+                Ok(vec![word("はい")])
+            );
+        }
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

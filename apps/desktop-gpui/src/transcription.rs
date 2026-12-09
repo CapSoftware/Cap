@@ -119,6 +119,7 @@ impl Default for VerbatimOptions {
 pub const CAPTION_MODEL_FOLDER: &str = "transcription_models";
 
 pub const NANO_MODEL: &str = "cohere-nano";
+pub(crate) const UNCLEAR_SPEECH: &str = "[unclear]";
 const MODEL_NAMES: [&str; 5] = [NANO_MODEL, "best", "best-max", "small", "medium"];
 
 /// The models on disk worth knowing about here: the catalogue's, and on a
@@ -2626,7 +2627,8 @@ fn transcribe_project_first_pass(
     transcribe_project_with(project_path, timeline, recording_durations, |audio_path| {
         let samples = read_wav_16k_mono(audio_path)?;
         let options = VerbatimOptions::default().first_pass();
-        let groups = decode_first_pass(model, model_file, language, &samples, &options, None)?;
+        let groups =
+            decode_first_pass(model, model_file, language, &samples, &options, None, None)?;
         let groups = finish_words_tuned(
             groups,
             &samples,
@@ -2701,10 +2703,11 @@ fn decode_first_pass(
     samples: &[f32],
     options: &VerbatimOptions,
     live_hints: Option<&[String]>,
+    retry_language: Option<&str>,
 ) -> Result<Vec<Vec<CaptionWord>>, String> {
     let fallback_file;
     let path = if *model == NANO_MODEL {
-        match nano::process(samples, language) {
+        match nano::process(samples, language, retry_language) {
             Ok(groups) => return Ok(groups),
             Err(error) => {
                 let parakeet = supports_parakeet()
@@ -2749,6 +2752,16 @@ pub(crate) fn transcribe_samples_blocking(
     samples: &[f32],
     hints: &[String],
 ) -> Result<Vec<CaptionWord>, String> {
+    transcribe_meeting_samples(model, language, samples, hints, None)
+}
+
+pub(crate) fn transcribe_meeting_samples(
+    model: &str,
+    language: &str,
+    samples: &[f32],
+    hints: &[String],
+    retry_language: Option<&str>,
+) -> Result<Vec<CaptionWord>, String> {
     if samples.is_empty() {
         return Ok(Vec::new());
     }
@@ -2771,6 +2784,7 @@ pub(crate) fn transcribe_samples_blocking(
         samples,
         &options,
         Some(hints),
+        retry_language,
     )?;
     Ok(finish_words_tuned(
         groups,
