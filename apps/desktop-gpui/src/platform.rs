@@ -756,6 +756,100 @@ fn confirmation_accepted(result: rfd::MessageDialogResult, accept: &str) -> bool
     }
 }
 
+/// [`alert_dialog`] for a task to await. macOS and Windows show their alert
+/// inside the call with its own modal loop, so Cap keeps drawing, and they
+/// call it exactly where they always have. Linux waits on a child process
+/// (zenity, or Cap's own dialog process) for as long as the dialog is open;
+/// doing that on the main thread stops Cap drawing and answering the desktop,
+/// which then calls it not responding. There the wait moves to its own thread.
+///
+/// Cap stays usable while a Linux alert is open, so the same alert asked for
+/// again (a second click on Check for updates during a download) is not
+/// stacked on top of the one already showing.
+pub async fn alert_dialog_async(title: &str, message: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        static OPEN: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+        struct Shown((String, String));
+        impl Drop for Shown {
+            fn drop(&mut self) {
+                if let Ok(mut open) = OPEN.lock() {
+                    open.retain(|shown| shown != &self.0);
+                }
+            }
+        }
+        let key = (title.to_string(), message.to_string());
+        let shown = {
+            let Ok(mut open) = OPEN.lock() else {
+                return;
+            };
+            if open.contains(&key) {
+                return;
+            }
+            open.push(key.clone());
+            Shown(key)
+        };
+        let (title, message) = shown.0.clone();
+        off_main_thread(move || alert_dialog(&title, &message)).await;
+        drop(shown);
+    }
+    #[cfg(not(target_os = "linux"))]
+    alert_dialog(title, message);
+}
+
+/// [`confirm_dialog`] for a task to await; see [`alert_dialog_async`].
+pub async fn confirm_dialog_async(
+    title: &str,
+    message: &str,
+    accept: &str,
+    cancel: &str,
+    warning: bool,
+) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let (title, message, accept, cancel) = (
+            title.to_string(),
+            message.to_string(),
+            accept.to_string(),
+            cancel.to_string(),
+        );
+        off_main_thread(move || confirm_dialog(&title, &message, &accept, &cancel, warning)).await
+    }
+    #[cfg(not(target_os = "linux"))]
+    confirm_dialog(title, message, accept, cancel, warning)
+}
+
+/// Runs a blocking dialog on its own thread and awaits its answer. If the
+/// thread cannot start, the dialog runs here as it did before. A dialog that
+/// ends without an answer counts as dismissed (`T::default()`: no, for a
+/// confirmation).
+#[cfg(target_os = "linux")]
+async fn off_main_thread<T, F>(dialog: F) -> T
+where
+    T: Default + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(dialog)));
+    let worker_slot = slot.clone();
+    let (sender, receiver) = flume::bounded(1);
+    let spawned = std::thread::Builder::new()
+        .name("cap-dialog".into())
+        .spawn(move || {
+            let dialog = worker_slot.lock().ok().and_then(|mut slot| slot.take());
+            if let Some(dialog) = dialog {
+                let _ = sender.send(dialog());
+            }
+        });
+    match spawned {
+        Ok(_) => receiver.recv_async().await.unwrap_or_default(),
+        Err(error) => {
+            tracing::warn!(%error, "could not start the dialog thread; showing the dialog here");
+            let dialog = slot.lock().ok().and_then(|mut slot| slot.take());
+            dialog.map(|dialog| dialog()).unwrap_or_default()
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct PanelBehavior {
     pub level: isize,
@@ -5006,5 +5100,60 @@ mod file_dialog_tests {
             FileDialogPermit::acquire(&active),
             Err(LinuxFileDialogError::RestartRequired)
         ));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod dialog_thread_tests {
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Poll, Waker},
+        time::Duration,
+    };
+
+    use super::off_main_thread;
+
+    struct Unpark(std::thread::Thread);
+
+    impl std::task::Wake for Unpark {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    /// Polls until the future is ready, parked until its waker fires.
+    fn wait<T>(mut future: std::pin::Pin<&mut impl Future<Output = T>>) -> T {
+        let waker = Waker::from(std::sync::Arc::new(Unpark(std::thread::current())));
+        let mut cx = Context::from_waker(&waker);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
+                return value;
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!left.is_zero(), "the dialog never answered");
+            std::thread::park_timeout(left);
+        }
+    }
+
+    #[test]
+    fn an_open_dialog_does_not_hold_the_calling_thread() {
+        let (close, closed) = std::sync::mpsc::channel::<()>();
+        let caller = format!("{:?}", std::thread::current().id());
+        let mut future = pin!(off_main_thread(move || {
+            let _ = closed.recv();
+            format!("{:?}", std::thread::current().id())
+        }));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(future.as_mut().poll(&mut cx).is_pending());
+        close.send(()).unwrap();
+        assert_ne!(wait(future), caller);
+    }
+
+    #[test]
+    fn a_dialog_that_ends_without_an_answer_counts_as_dismissed() {
+        let future = pin!(off_main_thread(|| -> bool { panic!("the dialog process failed") }));
+        assert!(!wait(future));
     }
 }
