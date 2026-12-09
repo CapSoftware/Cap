@@ -357,6 +357,13 @@ struct MenuState {
 /// lives.
 fn menu(state: &MenuState) -> Vec<MenuEntry> {
     let offered = super::actions::OFFERED;
+    #[cfg(target_os = "linux")]
+    let offered = super::actions::Offered {
+        open_with: offered.open_with && crate::linux_hand_off::open_with_available(),
+        email: offered.email && crate::linux_hand_off::email_available(),
+        print: offered.print && crate::linux_hand_off::print_available(),
+        ..offered
+    };
     let mut rows = Vec::new();
     if !state.more {
         rows.push(MenuEntry::Row(
@@ -442,7 +449,7 @@ fn menu(state: &MenuState) -> Vec<MenuEntry> {
     }
     let mut hand_off = Vec::new();
     if offered.open_with {
-        if cfg!(windows) {
+        if cfg!(any(windows, target_os = "linux")) {
             hand_off.push(MenuEntry::Row(
                 MenuAction::ChooseApp,
                 tr::screenshot_card::menu::open_with_choose(),
@@ -993,7 +1000,23 @@ impl CardView {
                 tracing::warn!(?action, "the system did not take the screenshot");
             }
         }
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(target_os = "linux")]
+        {
+            let parent = crate::platform::LinuxFileDialogParent::from_window(window);
+            let task = match action {
+                MenuAction::ChooseApp => crate::linux_hand_off::open_with(cx, parent, file),
+                MenuAction::Email => crate::linux_hand_off::email(cx, parent, file),
+                MenuAction::Print => crate::linux_hand_off::print(cx, parent, file),
+                _ => return,
+            };
+            cx.spawn(async move |_, _| {
+                if let Err(error) = task.await {
+                    tracing::warn!(?action, error, "the desktop did not take the screenshot");
+                }
+            })
+            .detach();
+        }
+        #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
         let _ = (file, window, cx);
     }
 
@@ -2371,6 +2394,19 @@ mod strip_tests {
             label(true),
             Some((tr::screenshot_card::menu::upload(), Some(Key::Upload)))
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_hands_off_through_the_desktop_portals() {
+        let actions: Vec<MenuAction> = rows(&MenuState::default())
+            .into_iter()
+            .map(|(action, ..)| action)
+            .collect();
+        for wanted in [MenuAction::ChooseApp, MenuAction::Email, MenuAction::Print] {
+            assert!(actions.contains(&wanted), "{wanted:?} is not offered");
+        }
+        assert!(!actions.contains(&MenuAction::Share));
     }
 
     #[test]

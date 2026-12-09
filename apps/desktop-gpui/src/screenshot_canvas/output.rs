@@ -1448,7 +1448,28 @@ impl ScreenshotEditorWindow {
         });
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    pub(crate) fn print_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.output_name();
+        self.with_output_image(window, cx, move |_this, image, window, cx| {
+            let parent = crate::platform::LinuxFileDialogParent::from_window(window);
+            let printed = crate::linux_hand_off::print_image(
+                cx,
+                parent,
+                name,
+                image::DynamicImage::ImageRgba8(image),
+            );
+            cx.spawn_in(window, async move |this, cx| {
+                if let Err(error) = printed.await {
+                    this.update_in(cx, |this, window, cx| this.toast_error(error, window, cx))
+                        .ok();
+                }
+            })
+            .detach();
+        });
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     pub(crate) fn print_output(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
 
     #[cfg(target_os = "macos")]

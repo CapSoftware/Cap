@@ -82,6 +82,8 @@ mod linux_close_key;
 #[cfg(target_os = "linux")]
 mod linux_display;
 #[cfg(target_os = "linux")]
+mod linux_hand_off;
+#[cfg(target_os = "linux")]
 mod linux_input;
 #[cfg(target_os = "linux")]
 mod linux_menu;
@@ -536,6 +538,8 @@ fn main() {
     // portals only take an app id before the first one.
     #[cfg(target_os = "linux")]
     runtime.block_on(linux_portal_id::register());
+    #[cfg(target_os = "linux")]
+    runtime.spawn(linux_hand_off::probe());
 
     platform::use_antialiased_text();
     let app = gpui_platform::application().with_assets(Assets);
