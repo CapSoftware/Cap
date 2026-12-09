@@ -192,6 +192,16 @@ fn outside_area<Id>(screen: Rect, area: Rect, request: &Request<'_, Id>) -> Opti
     })
 }
 
+/// A point in capture pixels as gpui points: capture coordinates on X11 are
+/// physical pixels, gpui places windows in points.
+pub fn to_points(value: (f64, f64), scale: f64) -> (f64, f64) {
+    if scale.is_finite() && scale > 0. {
+        (value.0 / scale, value.1 / scale)
+    } else {
+        value
+    }
+}
+
 /// True when a window at `window` cannot be in a recording of `recorded`.
 pub fn clear_of(window: Rect, recorded: Rect) -> bool {
     window.is_usable() && !window.overlaps(&recorded)
@@ -572,5 +582,31 @@ mod tests {
         assert!(controls_clear_of_share(&beside, true, &1, Some(&1), &[1]));
         assert!(!controls_clear_of_share(&beside, false, &1, Some(&1), &[1]));
         assert!(!controls_clear_of_share(&placed, true, &1, Some(&1), &[1]));
+    }
+
+    #[test]
+    fn a_2x_display_places_the_controls_in_points() {
+        // Two 3840 x 2160 monitors at 2x: the controls are 600 x 300 pixels.
+        let screens = vec![
+            Screen {
+                id: 1,
+                bounds: Rect::new(0., 0., 3840., 2160.),
+            },
+            Screen {
+                id: 2,
+                bounds: Rect::new(3840., 0., 3840., 2160.),
+            },
+        ];
+        let mut request = request(Desktop::X11, &screens, &1, None, None);
+        request.size = (SIZE.0 * 2., SIZE.1 * 2.);
+        request.bottom_offset = 240.;
+        let Some(Place::At { origin, .. }) = controls_place(&request) else {
+            panic!("expected a place");
+        };
+        assert_eq!(origin, (3840. + 1620., 2160. - 300. - 240.));
+        // gpui gets points: the second monitor starts at 1920 points.
+        assert_eq!(to_points(origin, 2.), (1920. + 810., 810.));
+        assert_eq!(to_points(origin, 1.), origin);
+        assert_eq!(to_points(origin, 0.), origin);
     }
 }

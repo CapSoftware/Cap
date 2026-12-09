@@ -5318,6 +5318,8 @@ struct VisibleCapture {
     hidden: Vec<gpui::AnyWindowHandle>,
     /// Wayland outputs and the displays they show.
     outputs: OutputMap,
+    /// Capture pixels per gpui point (X11 at 2x: 2).
+    capture_scale: f64,
     /// The temporary Stop control reserved for this recording, by generation.
     stop_generation: Option<u64>,
     /// The start as asked for, to run again with Cap hidden if the share
@@ -5453,33 +5455,43 @@ struct VisibleControlsWindow {
 fn controls_window_for(
     desktop: crate::linux_controls_place::Desktop,
     place: &crate::linux_controls_place::Place<scap_targets::DisplayId>,
+    scale: f64,
     height: f32,
     cx: &App,
 ) -> Option<VisibleControlsWindow> {
-    use crate::linux_controls_place::{Desktop, Place};
+    use crate::linux_controls_place::{Desktop, Place, to_points};
     use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 
     let size = size(px(CONTROLS_WIDTH), px(height));
     let screen = scap_targets::Display::from_id(place.screen())?;
     match (desktop, place) {
-        (Desktop::X11, Place::At { origin, .. }) => Some(VisibleControlsWindow {
-            bounds: Bounds {
-                origin: point(
-                    px(origin.0 as f32),
-                    px((origin.1 + f64::from(CONTROLS_HEIGHT - height)) as f32),
-                ),
-                size,
-            },
-            display_id: None,
-            kind: None,
-            pin_to_output: false,
-        }),
+        (Desktop::X11, Place::At { origin, .. }) => {
+            let (x, y) = to_points(*origin, scale);
+            Some(VisibleControlsWindow {
+                bounds: Bounds {
+                    origin: point(
+                        px(x as f32),
+                        px((y + f64::from(CONTROLS_HEIGHT - height)) as f32),
+                    ),
+                    size,
+                },
+                display_id: None,
+                kind: None,
+                pin_to_output: false,
+            })
+        }
         (Desktop::LayerShell, Place::At { origin, .. }) => {
             let output = platform_display_for_capture(&screen, cx)?;
             let display = screen.raw_handle().logical_bounds()?;
-            let left = (origin.0 - display.position().x()).round() as f32;
-            let top = (origin.1 + f64::from(CONTROLS_HEIGHT - height) - display.position().y())
-                .round() as f32;
+            let (left, top) = to_points(
+                (
+                    origin.0 - display.position().x(),
+                    origin.1 - display.position().y(),
+                ),
+                scale,
+            );
+            let left = left.round() as f32;
+            let top = (top + f64::from(CONTROLS_HEIGHT - height)).round() as f32;
             Some(VisibleControlsWindow {
                 bounds: Bounds {
                     origin: point(px(origin.0 as f32), px(origin.1 as f32)),
@@ -5514,7 +5526,7 @@ fn controls_window_for(
 #[cfg(target_os = "linux")]
 fn visible_controls_window(height: f32, cx: &App) -> Option<VisibleControlsWindow> {
     let visible = cx.global::<AppWindows>().visible_capture.as_ref()?;
-    controls_window_for(visible.desktop, &visible.place, height, cx)
+    controls_window_for(visible.desktop, &visible.place, visible.capture_scale, height, cx)
 }
 
 /// Where a display or area recording can keep the controls on screen, or
@@ -5568,6 +5580,12 @@ fn visible_capture_for(config: &StartConfig, wayland: bool, cx: &mut App) -> Opt
         Vec::new()
     };
     // GNOME keeps the controls only on its primary display (see below).
+    let main = cx.global::<AppWindows>().main;
+    let capture_scale = main
+        .update(cx, |_, window, _| {
+            f64::from(crate::target_overlay::capture_scale_factor(window))
+        })
+        .unwrap_or(1.);
     let preferred = if desktop == Desktop::Placed {
         Some(scap_targets::Display::primary().id())
     } else {
@@ -5587,9 +5605,13 @@ fn visible_capture_for(config: &StartConfig, wayland: bool, cx: &mut App) -> Opt
             )
         }),
         preferred: preferred.as_ref(),
-        size: (f64::from(CONTROLS_WIDTH), f64::from(CONTROLS_HEIGHT)),
-        bottom_offset: CONTROLS_BOTTOM_OFFSET,
-        gap: 16.,
+        // Capture coordinates are pixels on X11: the controls' size too.
+        size: (
+            f64::from(CONTROLS_WIDTH) * capture_scale,
+            f64::from(CONTROLS_HEIGHT) * capture_scale,
+        ),
+        bottom_offset: CONTROLS_BOTTOM_OFFSET * capture_scale,
+        gap: 16. * capture_scale,
     }) else {
         tracing::info!(?desktop, ?preferred, "no place for the controls outside the capture; Cap hides while it records");
         return None;
@@ -5612,7 +5634,7 @@ fn visible_capture_for(config: &StartConfig, wayland: bool, cx: &mut App) -> Opt
         return None;
     }
     // The window has to be one Cap can open where it decided.
-    if controls_window_for(desktop, &place, CONTROLS_HEIGHT, cx).is_none() {
+    if controls_window_for(desktop, &place, capture_scale, CONTROLS_HEIGHT, cx).is_none() {
         tracing::info!(?desktop, ?place, "the controls' display has no matching output; Cap hides while it records");
         return None;
     }
@@ -5626,6 +5648,7 @@ fn visible_capture_for(config: &StartConfig, wayland: bool, cx: &mut App) -> Opt
         shared: None,
         hidden: Vec::new(),
         outputs,
+        capture_scale,
         stop_generation: None,
         config: config.clone(),
     })
@@ -5893,8 +5916,8 @@ pub(crate) struct VisibleControls {
     pub desktop: crate::linux_controls_place::Desktop,
     /// The display the controls are on.
     pub display: scap_targets::DisplayId,
-    /// The controls' window origin in global points, where Cap placed it
-    /// (X11, layer-shell). `None` on GNOME, which places it.
+    /// The controls' window origin in global gpui points, where Cap placed
+    /// it (X11, layer-shell). `None` on GNOME, which places it.
     pub origin: Option<(f64, f64)>,
 }
 
@@ -5908,7 +5931,10 @@ pub(crate) fn visible_controls(cx: &App) -> Option<VisibleControls> {
         desktop: visible.desktop,
         display: visible.place.screen().clone(),
         origin: match &visible.place {
-            Place::At { origin, .. } => Some(*origin),
+            Place::At { origin, .. } => Some(crate::linux_controls_place::to_points(
+                *origin,
+                visible.capture_scale,
+            )),
             Place::OnScreen { .. } => None,
         },
     })
