@@ -382,8 +382,18 @@ static STORE_UPDATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// is returned as `None` so no write path can silently replace
 /// someone's settings with a fresh object.
 fn read_store(path: &std::path::Path) -> Option<Map<String, Value>> {
-    let store = read_store_file(path);
-    observe_auth_session(path, store.as_ref());
+    read_store_with(path, || read_store_file(path))
+}
+
+fn read_store_with(
+    path: &Path,
+    read: impl FnOnce() -> Option<Map<String, Value>>,
+) -> Option<Map<String, Value>> {
+    let session = auth_session(path);
+    let store = read();
+    if let Some(session) = session {
+        session.observe(store.as_ref());
+    }
     store
 }
 
@@ -615,6 +625,7 @@ pub fn update_store_section(
 
 // A request spanning sign-out and sign-in must stay revoked even if the same
 // account is back by the time the request runs.
+#[derive(Clone)]
 struct AuthSession {
     owner: Option<(String, String)>,
     active: Weak<AtomicBool>,
@@ -633,7 +644,10 @@ pub(crate) fn watch_auth_session() -> Arc<AtomicBool> {
     if let Some(session) = sessions.get(&path)
         && let Some(current) = session.active.upgrade()
     {
-        return current;
+        if session.owner == owner && current.load(Ordering::Acquire) {
+            return current;
+        }
+        current.store(false, Ordering::Release);
     }
     let current = Arc::new(AtomicBool::new(true));
     sessions.insert(
@@ -646,13 +660,21 @@ pub(crate) fn watch_auth_session() -> Arc<AtomicBool> {
     current
 }
 
-fn observe_auth_session(path: &Path, store: Option<&Map<String, Value>>) {
-    let mut sessions = AUTH_SESSIONS.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(session) = sessions.get(path)
-        && session.owner != store.and_then(signed_in_owner)
-        && let Some(active) = sessions.remove(path).and_then(|s| s.active.upgrade())
-    {
-        active.store(false, Ordering::Release);
+fn auth_session(path: &Path) -> Option<AuthSession> {
+    AUTH_SESSIONS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(path)
+        .cloned()
+}
+
+impl AuthSession {
+    fn observe(&self, store: Option<&Map<String, Value>>) {
+        if self.owner != store.and_then(signed_in_owner)
+            && let Some(active) = self.active.upgrade()
+        {
+            active.store(false, Ordering::Release);
+        }
     }
 }
 
@@ -686,7 +708,9 @@ fn update_store(mutate: impl FnOnce(&mut Map<String, Value>) -> bool) -> bool {
     if !mutate(&mut store) {
         return false;
     }
-    observe_auth_session(&path, Some(&store));
+    if let Some(session) = auth_session(&path) {
+        session.observe(Some(&store));
+    }
     let written = write_store(&path, &Value::Object(store));
     store_cache().remove(&path);
     written
@@ -2736,6 +2760,29 @@ mod tests {
             let _ = std::fs::remove_file(&self.path);
             TEST_TAURI_STORE_PATH.with(|current| *current.borrow_mut() = None);
         }
+    }
+
+    #[test]
+    fn a_delayed_store_read_cannot_revoke_a_new_session() {
+        let store = TempStore::new("delayed-read", None);
+        let login = |user: &str| {
+            assert!(set_auth(Some(serde_json::json!({
+                "user_id": user, "secret": {"api_key":"stub"}
+            }))));
+            watch_auth_session()
+        };
+        let first = login("first");
+        let mut next = None;
+        let previous = read_store_with(&store.path, || {
+            let snapshot = read_store_file(&store.path);
+            next = Some(login("next"));
+            snapshot
+        })
+        .unwrap();
+        assert_eq!(previous["auth"]["user_id"], "first");
+        assert!(!first.load(Ordering::Acquire));
+        assert!(next.unwrap().load(Ordering::Acquire));
+        assert_eq!(auth_snapshot().user_id.as_deref(), Some("next"));
     }
 
     fn load_general_settings_separately() -> GeneralSettings {
