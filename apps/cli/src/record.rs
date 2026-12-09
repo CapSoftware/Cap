@@ -71,6 +71,12 @@ pub struct RecordParams {
     /// Video encoder for macOS Studio recordings without a camera: hardware keeps the hardware
     /// encoder at sizes and frame rates where auto switches to the software encoder. On Windows
     /// and Linux, hardware behaves like auto
+    #[cfg_attr(
+        target_os = "linux",
+        arg(
+            help = "Video encoder for Studio recordings. On Linux, auto and hardware both use NVENC or VA-API when the GPU offers it, and the software encoder when it does not, or when the GPU encoder fails to start"
+        )
+    )]
     #[arg(long, value_enum, default_value_t = VideoEncoderArg::Auto)]
     video_encoder: VideoEncoderArg,
     /// Studio screen video bitrate in Mbps, replacing the quality preset's target (2-400)
