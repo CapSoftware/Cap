@@ -486,6 +486,54 @@ fn finished(
     }
 }
 
+/// The bubble for a recognition that failed. Linux reads with the system's
+/// Tesseract: the first time it is missing, the bubble says how to install it.
+fn failed_kind(error: &anyhow::Error) -> toast::Kind {
+    #[cfg(target_os = "linux")]
+    if engine::needs_tesseract(error) {
+        let (kind, mark_shown) =
+            tesseract_hint(tesseract_hint_shown(), engine::install_command());
+        if mark_shown {
+            save(TESSERACT_HINT_SHOWN_KEY, Value::Bool(true));
+            tracing::info!(
+                command = engine::install_command().unwrap_or("none"),
+                "tesseract install hint shown"
+            );
+        }
+        return kind;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = error;
+    toast::Kind::Failed
+}
+
+#[cfg(target_os = "linux")]
+const TESSERACT_HINT_SHOWN_KEY: &str = "tesseractHintShown";
+
+#[cfg(target_os = "linux")]
+fn tesseract_hint_shown() -> bool {
+    store::store_section(STORE_SECTION)
+        .get(TESSERACT_HINT_SHOWN_KEY)
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// The bubble when Tesseract is missing, and whether to remember it was
+/// shown: the hint with the install command the first time, the plain
+/// failure after that.
+#[cfg(target_os = "linux")]
+fn tesseract_hint(shown: bool, command: Option<&str>) -> (toast::Kind, bool) {
+    if shown {
+        return (toast::Kind::Failed, false);
+    }
+    (
+        toast::Kind::NeedsTesseract {
+            command: command.map(str::to_string),
+        },
+        true,
+    )
+}
+
 /// What every recognition ends in: the result on the clipboard with the sound,
 /// and a bubble at the selection saying what was copied or that nothing was
 /// found there. A link from a code is offered (Open, Copy) rather than copied,
@@ -500,7 +548,7 @@ fn deliver(
         Ok(found) => found,
         Err(error) => {
             tracing::error!("capture text failed: {error:#}");
-            toast::show(toast::Kind::Failed, anchor, cx);
+            toast::show(failed_kind(&error), anchor, cx);
             return;
         }
     };

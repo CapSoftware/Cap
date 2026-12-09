@@ -5198,6 +5198,8 @@ copied_words = { other = "{count}語をコピーしました" }
 failed = "そこにテキストは見つかりませんでした"
 initializing = "テキスト認識を準備しています。インストールやmacOSのアップデート後に行われます。"
 keep_lines = "改行を保持"
+needs_tesseract = "テキストのコピーにはTesseractが必要です。パッケージマネージャーでインストールしてから、もう一度お試しください。"
+needs_tesseract_command = "テキストのコピーにはTesseractが必要です。次のコマンドを実行してインストールしてください："
 paragraphs = "段落"
 reading = "テキストを読み取っています…"
 undo = "取り消す"

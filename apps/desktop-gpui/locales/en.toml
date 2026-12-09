@@ -5200,6 +5200,8 @@ copied_words = { one = "Copied {count} word", other = "Copied {count} words", co
 failed = "No text found there"
 initializing = "Getting text recognition ready. This happens after an install or macOS update."
 keep_lines = { text = "Keep lines", context = "Switch on the Copy Text from Screen result: copy the text with its line breaks." }
+needs_tesseract = { text = "Copy text needs Tesseract. Install it with your package manager, then try again.", context = "Linux, on a distribution Cap has no install command for. Tesseract is a product name; keep it." }
+needs_tesseract_command = { text = "Copy text needs Tesseract. Run this command to install it:", context = "Linux. Tesseract is a product name; keep it. The install command follows on its own line." }
 paragraphs = { text = "Paragraphs", context = "Switch on the Copy Text from Screen result: copy the text joined into paragraphs." }
 reading = { text = "Reading text…", context = "Shown next to the area while Copy Text from Screen is still reading it." }
 undo = { text = "Undo", context = "Puts back what was on the clipboard before Copy Text from Screen." }

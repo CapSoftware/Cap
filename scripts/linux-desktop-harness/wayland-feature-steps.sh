@@ -563,6 +563,139 @@ json.dump(store, open(sys.argv[1], "w"), indent=2)
 PY
 fi
 
+# Capture Text without Tesseract. Cap runs with a PATH of everything in
+# /usr/bin but tesseract. The first time, the bubble says how to install it
+# (this distribution's command, with a Copy button); after that, the plain
+# failure. A still of the hint per language and theme is kept.
+if want notess; then
+  python3 "$here/text-fixture.py" "$HOME/text.png" "$layout_width" "$layout_height" "$monitors"
+  desktop_picture "$HOME/text.png"
+  settle
+  capture_settings '{"freezeScreen": false, "showMagnifier": false}'
+  bin=$HOME/no-tesseract-bin
+  mkdir -p "$bin"
+  for tool in /usr/bin/*; do
+    [[ $(basename "$tool") == tesseract ]] || ln -sf "$tool" "$bin/$(basename "$tool")"
+  done
+  hint_shown() { # hint_shown <true|false>: the first-use flag in Cap's store
+    python3 - "$profile/store" "$1" <<'PY'
+import json, sys
+store = json.load(open(sys.argv[1]))
+store.setdefault("text_recognition", {})["tesseractHintShown"] = sys.argv[2] == "true"
+json.dump(store, open(sys.argv[1], "w"), indent=2)
+PY
+  }
+  final_notice='text capture notice kind="\(failed\|needs tesseract\|nothing found\|copied\|command copied\)'
+  notice_kind() { grep -a 'text capture notice' "$log" | grep -v 'kind="reading"' | tail -1 | sed -n 's/.*kind="\([^"]*\)".*/\1/p'; }
+  text_launch() { # text_launch <name> [KEY=VALUE...]: Capture Text on the harness area
+    local name=$1
+    shift
+    launch "$name" PATH="$bin" CAP_GPUI_AUTO_RECORD=screenshot CAP_GPUI_AUTO_OVERLAY=area \
+      CAP_GPUI_AUTO_AREA="280,290,700,90" CAP_GPUI_AUTO_DISPLAY=0 CAP_GPUI_AUTO_RECORD_DELAY=1 \
+      CAP_GPUI_AUTO_OVERLAY_WAIT_MS=6000 CAP_GPUI_AUTO_HOTKEY=wait,screenshotText "$@"
+  }
+  for theme in light dark; do
+    if [[ $theme == dark ]]; then
+      if [[ $kde == yes ]]; then
+        plasma-apply-colorscheme BreezeDark >>"$out/actions.log" 2>&1 || true
+      else
+        gsettings set org.gnome.desktop.interface color-scheme prefer-dark
+      fi
+      sleep 2
+    fi
+    for locale in en de; do
+      name=notess-$locale-$theme
+      hint_shown false
+      text_launch "$name" CAP_GPUI_LOCALE="$locale"
+      if wait_log "$final_notice" 40; then
+        sleep 0.8
+        timeout 30 python3 "$here/portal-shot.py" "$out/shots/$name.png" 2>>"$out/actions.log"
+        result "$name" "$(notice_kind)"
+        [[ $locale == en && $theme == light ]] && result notess_command "$(grep -a 'tesseract install hint shown' "$log" | tail -1 | sed -n 's/.*command="\{0,1\}\([^"]*\)"\{0,1\} tesseract.*/\1/p')"
+      else
+        result "$name" "no-notice ($(grep -a 'capture text\|text capture' "$log" | tail -1 | cut -c1-160))"
+      fi
+      stop
+    done
+  done
+  if [[ $kde == yes ]]; then
+    plasma-apply-colorscheme BreezeLight >>"$out/actions.log" 2>&1 || true
+  else
+    gsettings set org.gnome.desktop.interface color-scheme default
+  fi
+  # The hint is not shown again once it has been.
+  text_launch notess-again
+  wait_log "$final_notice" 40 && result notess_again "$(notice_kind)" || result notess_again no-notice
+  stop
+  # Copy puts this distribution's command on the clipboard.
+  if [[ $input == yes ]]; then
+    hint_shown false
+    clip_placeholder
+    text_launch notess-copy CAP_GPUI_TEXT_CAPTURE_TOAST_RECORDABLE=1
+    if wait_log "$final_notice" 40; then
+      sleep 0.8
+      # Where the desktop put the bubble: a Wayland client cannot place its own
+      # window, so the Copy label is found on screen, the rightmost run of the
+      # accent blue the bubble's buttons use.
+      timeout 30 python3 "$here/portal-shot.py" "$out/shots/notess-copy.png" 2>>"$out/actions.log"
+      at=$(python3 - "$out/shots/notess-copy.png" <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+w, h = im.size
+px = im.load()
+hits = [(x, y) for y in range(0, h, 2) for x in range(0, w, 2)
+        if (lambda r, g, b: b > 200 and r < 90 and 90 < g < 190)(*px[x, y])]
+if hits:
+    right = max(x for x, _ in hits)
+    near = [(x, y) for x, y in hits if x > right - 40]
+    print(f"{sum(x for x, _ in near) // len(near)},{sum(y for _, y in near) // len(near)}")
+PY
+)
+      note "notess-copy: Copy label found at ${at:-nowhere}"
+      if [[ -n $at ]]; then
+        pointer "click-at ${at%,*} ${at#*,}"
+        wait_log "tesseract install command copied" 10
+        sleep 1
+        if [[ $kde == yes ]]; then
+          result notess_copy "$(timeout 5 wl-paste --no-newline 2>/dev/null)"
+        else
+          # GNOME has no data control to read text back: its clipboard types
+          # and Cap's own line say the command went on.
+          result notess_copy "types=$(clip_types | tr -d ' ') logged=$(count 'tesseract install command copied')"
+        fi
+      else
+        result notess_copy "no-control ($(grep -a 'toast controls' "$log" | tail -1 | cut -c1-160))"
+      fi
+    else
+      result notess_copy no-notice
+    fi
+    stop
+  fi
+  # Installed while Cap runs: the next capture in the same process reads text.
+  hint_shown false
+  launch notess-install PATH="$bin" CAP_GPUI_AUTO_RECORD=screenshot CAP_GPUI_AUTO_OVERLAY=area \
+    CAP_GPUI_AUTO_AREA="280,290,700,90" CAP_GPUI_AUTO_DISPLAY=0 CAP_GPUI_AUTO_RECORD_DELAY=1 \
+    CAP_GPUI_AUTO_OVERLAY_WAIT_MS=6000 \
+    CAP_GPUI_AUTO_HOTKEY=wait,screenshotText,wait,wait,wait,wait,wait,wait,wait,wait,wait,wait,wait,wait,screenshotText
+  if wait_log "$final_notice" 40; then
+    result notess_install_before "$(notice_kind)"
+    ln -sf "$(command -v tesseract)" "$bin/tesseract"
+    note "notess-install: tesseract now on Cap's PATH ($(readlink "$bin/tesseract"))"
+    if wait_log "overlays opened" 30 1; then
+      sleep 1.5
+      if [[ $input == yes ]]; then
+        pointer "drag 280 290 980 380"
+      fi
+    fi
+    wait_log "text recognised" 40 && result notess_install_after recognised || result notess_install_after "none ($(grep -a 'capture text\|text capture' "$log" | tail -1 | cut -c1-160))"
+  else
+    result notess_install_before no-notice
+  fi
+  rm -f "$bin/tesseract"
+  stop
+fi
+
 [[ -n ${POINTER_PID:-} ]] && kill "$POINTER_PID" 2>/dev/null
 
 if want text; then
