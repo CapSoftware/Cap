@@ -2255,6 +2255,10 @@ mod tests {
         assert!(super::super::stale_edit::supersede(bundle, true));
         assert!(display_image(bundle).is_none());
         super::super::stale_edit::clear_superseded(bundle);
+        edit.quarter_turns = 1;
+        edit.save(bundle).unwrap();
+        assert!(display_image(bundle).is_none());
+        edit.quarter_turns = 0;
         edit.crop = Some(IRect::new(40, 0, 160, 100));
         edit.save(bundle).unwrap();
         assert!(display_image(bundle).is_none());

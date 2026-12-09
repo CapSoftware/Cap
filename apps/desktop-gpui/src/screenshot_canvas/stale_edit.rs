@@ -52,11 +52,11 @@ fn head_text(edited: &Path, keyword: &str) -> Option<String> {
     image_meta::read_text(&head, keyword)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Here {
     /// Replaced; `redraw` when the project on disk is the one the editor
     /// showed, so drawing from it gives the edit that failed to save.
-    Replaced { redraw: bool },
+    Replaced { redraw: bool, canvas: bool },
     /// Written again since.
     Cleared,
 }
@@ -98,6 +98,8 @@ fn set_here(bundle: &Path, state: Here) {
 /// The mark's content when the project on disk is older than the edit that
 /// failed to save: nothing is drawn again from it.
 const UNSAVED: &[u8] = b"unsaved";
+const CANVAS: &[u8] = b"canvas";
+const UNSAVED_CANVAS: &[u8] = b"unsaved canvas";
 
 /// Where the mark goes when the capture's own folder cannot take it: Cap's
 /// data folder, one file per capture, named by a stable hash of its path as
@@ -134,10 +136,8 @@ fn write_data_mark(bundle: &Path, content: &[u8]) -> std::io::Result<()> {
 }
 
 /// The marks on disk, in the capture's folder and Cap's data folder, taken
-/// together: `None` when there is none, else whether any says its project is
-/// not saved (an older mark in one place never hides a newer one in the
-/// other).
-fn mark_on_disk(bundle: &Path) -> Option<bool> {
+/// together: an older mark in one place never hides a newer one in the other.
+fn mark_on_disk(bundle: &Path) -> Option<Here> {
     let local = std::fs::read(bundle.join(SUPERSEDED)).ok();
     let data = data_marks_exist()
         .load(std::sync::atomic::Ordering::Relaxed)
@@ -146,12 +146,14 @@ fn mark_on_disk(bundle: &Path) -> Option<bool> {
     if local.is_none() && data.is_none() {
         return None;
     }
-    Some(
-        [local, data]
+    let marks = [local.as_deref(), data.as_deref()];
+    Some(Here::Replaced {
+        redraw: marks
             .iter()
             .flatten()
-            .any(|content| content == UNSAVED),
-    )
+            .all(|mark| mark.is_empty() || *mark == CANVAS),
+        canvas: marks.contains(&Some(CANVAS)) || marks.contains(&Some(UNSAVED_CANVAS)),
+    })
 }
 
 /// How many times each capture's edit was replaced this run. A redraw that
@@ -185,28 +187,40 @@ pub(crate) fn clear_superseded_since(bundle: &Path, generation: u64) {
     }
 }
 
+fn edit_state(bundle: &Path) -> Here {
+    here(bundle)
+        .or_else(|| mark_on_disk(bundle))
+        .unwrap_or(Here::Cleared)
+}
+
 fn saved_canvas(bundle: &Path) -> Option<CanvasEdit> {
-    match std::fs::read(CanvasEdit::path(bundle)) {
-        Ok(bytes) => serde_json::from_slice(&bytes).ok(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(CanvasEdit::default()),
-        Err(_) => None,
+    let edit = match std::fs::read(CanvasEdit::path(bundle)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).ok()?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => CanvasEdit::default(),
+        Err(_) => return None,
+    };
+    if edit.is_identity() && matches!(edit_state(bundle), Here::Replaced { canvas: true, .. }) {
+        return None;
     }
+    Some(edit)
 }
 
 pub(super) fn needs_canvas_output(bundle: &Path) -> bool {
-    saved_canvas(bundle).is_none_or(|edit| {
-        edit.crop.is_some()
-            || edit
-                .base
-                .as_deref()
-                .is_some_and(|base| base != super::window_shot::BARE_WINDOW)
+    saved_canvas(bundle).is_none_or(|mut edit| {
+        if edit.base.as_deref() == Some(super::window_shot::BARE_WINDOW) {
+            edit.base = None;
+            return !edit.is_identity();
+        }
+        edit.crop.is_some() || edit.base.is_some() || !edit.layers.is_empty()
     })
 }
 
 pub(super) fn canvas_source_matches(bundle: &Path, loaded: Option<&CanvasEdit>) -> bool {
     saved_canvas(bundle).is_some_and(|saved| {
-        (saved.crop.is_none() && saved.base.is_none())
-            || loaded.is_some_and(|edit| edit.crop == saved.crop && edit.base == saved.base)
+        saved.is_identity()
+            || loaded.is_some_and(|edit| {
+                edit.crop == saved.crop && edit.base == saved.base && edit.layers == saved.layers
+            })
     })
 }
 
@@ -219,7 +233,8 @@ pub(super) fn canvas_source_matches(bundle: &Path, loaded: Option<&CanvasEdit>) 
 /// editor writes clears it.
 pub fn supersede(bundle: &Path, project_saved: bool) -> bool {
     let missing = super::output::edited_image(bundle).is_none();
-    if missing && canvas_source_matches(bundle, None) {
+    let canvas = saved_canvas(bundle).is_none_or(|edit| !edit.is_identity());
+    if missing && !canvas {
         return true;
     }
     // A crop or flattened base lives outside the project. The canvas loader
@@ -231,8 +246,13 @@ pub fn supersede(bundle: &Path, project_saved: bool) -> bool {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .entry(key)
         .or_default() += 1;
-    set_here(bundle, Here::Replaced { redraw });
-    let content: &[u8] = if redraw { b"" } else { UNSAVED };
+    set_here(bundle, Here::Replaced { redraw, canvas });
+    let content: &[u8] = match (redraw, canvas) {
+        (true, false) => b"",
+        (true, true) => CANVAS,
+        (false, false) => UNSAVED,
+        (false, true) => UNSAVED_CANVAS,
+    };
     let written = std::fs::write(bundle.join(SUPERSEDED), content).or_else(|error| {
         tracing::warn!(bundle = %bundle.display(), %error, "the capture's folder did not take the replaced-edit mark");
         write_data_mark(bundle, content)
@@ -263,11 +283,7 @@ pub fn clear_superseded(bundle: &Path) {
 }
 
 fn superseded(bundle: &Path) -> bool {
-    match here(bundle) {
-        Some(Here::Replaced { .. }) => true,
-        Some(Here::Cleared) => false,
-        None => mark_on_disk(bundle).is_some(),
-    }
+    matches!(edit_state(bundle), Here::Replaced { .. })
 }
 
 /// Whether a stale edit may be drawn again from the project on disk. Only
@@ -279,14 +295,13 @@ pub(crate) fn can_redraw(bundle: &Path) -> bool {
     if super::output::edited_image(bundle).is_none() && needs_canvas_output(bundle) {
         return false;
     }
-    if superseded(bundle) {
-        let unsaved = match here(bundle) {
-            Some(Here::Replaced { redraw }) => !redraw,
-            _ => mark_on_disk(bundle) == Some(true),
-        };
-        !unsaved && ProjectConfiguration::load(bundle).is_ok()
-    } else {
-        hides_anything(bundle, false) == Some(true)
+    match edit_state(bundle) {
+        Here::Replaced { redraw, canvas } => {
+            redraw
+                && (!canvas || saved_canvas(bundle).is_some())
+                && ProjectConfiguration::load(bundle).is_ok()
+        }
+        Here::Cleared => hides_anything(bundle, false) == Some(true),
     }
 }
 
@@ -1073,7 +1088,7 @@ mod tests {
         assert_eq!(generation(&bundle), began + 1);
         assert!(matches!(
             here(&bundle),
-            Some(Here::Replaced { redraw: false })
+            Some(Here::Replaced { redraw: false, .. })
         ));
         clear_superseded_since(&bundle, began);
         assert!(other.join(SUPERSEDED).exists(), "the newer mark stays");
@@ -1170,7 +1185,10 @@ mod tests {
         write_data_mark(dir.path(), UNSAVED).unwrap();
         forget_here(dir.path());
         assert!(is_stale(dir.path()));
-        assert_eq!(mark_on_disk(dir.path()), Some(true));
+        assert!(matches!(
+            mark_on_disk(dir.path()),
+            Some(Here::Replaced { redraw: false, .. })
+        ));
         assert!(
             !can_redraw(dir.path()),
             "the newer mark's project did not save"
@@ -1307,6 +1325,15 @@ mod tests {
         .save(bundle)
         .unwrap();
         assert!(supersede(bundle, true));
+        let canvas = CanvasEdit::path(bundle);
+        let saved = std::fs::read(&canvas).unwrap();
+        std::fs::remove_file(&canvas).unwrap();
+        forget_here(bundle);
+        assert!(refresh(bundle.to_owned()).await.is_err());
+        assert!(display_image(bundle).is_none());
+        assert_eq!(image::open(&path).unwrap().to_rgba8(), previous);
+        assert!(!canvas_source_matches(bundle, Some(&CanvasEdit::default())));
+        std::fs::write(canvas, saved).unwrap();
         for damaged in [false, true] {
             if damaged {
                 std::fs::write(&flattened, b"invalid").unwrap();
@@ -1328,6 +1355,49 @@ mod tests {
         assert!(supersede(bundle, true));
         assert!(refresh(bundle.to_owned()).await.unwrap());
         assert_eq!(image::image_dimensions(&path).unwrap(), (6, 4));
+    }
+
+    #[tokio::test]
+    async fn canvas_output_keeps_the_crop_on_its_layer() {
+        use super::super::model::{CanvasLayer, IRect};
+        use super::super::output::{display_image, write_edit};
+
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path();
+        crate::screenshot_output::capture_config()
+            .write(bundle)
+            .unwrap();
+        let original = image::RgbaImage::from_pixel(8, 4, image::Rgba([100, 0, 0, 255]));
+        original.save(bundle.join("original.png")).unwrap();
+        let previous = image::RgbaImage::new(8, 4);
+        let path = write_edit(&previous, bundle).unwrap();
+        let layer = bundle.join("layer-1.png");
+        let mut edit = CanvasEdit {
+            layers: vec![CanvasLayer {
+                file: "layer-1.png".into(),
+                x: -8,
+                y: 0,
+            }],
+            crop: Some(IRect::new(0, 0, 8, 4)),
+            ..Default::default()
+        };
+        edit.save(bundle).unwrap();
+        assert!(supersede(bundle, true));
+        assert!(refresh(bundle.to_owned()).await.is_err());
+        assert!(display_image(bundle).is_none());
+        assert_eq!(image::open(&path).unwrap().to_rgba8(), previous);
+        let restored = image::RgbaImage::from_pixel(8, 4, image::Rgba([0, 100, 0, 255]));
+        restored.save(&layer).unwrap();
+        assert!(refresh(bundle.to_owned()).await.unwrap());
+        assert_eq!(image::open(&path).unwrap().to_rgba8(), restored);
+        edit.crop = None;
+        edit.save(bundle).unwrap();
+        std::fs::write(layer, b"invalid").unwrap();
+        assert!(supersede(bundle, true));
+        assert!(refresh(bundle.to_owned()).await.is_err());
+        std::fs::remove_file(path).unwrap();
+        clear_superseded(bundle);
+        assert!(display_image(bundle).is_none());
     }
 
     #[test]
