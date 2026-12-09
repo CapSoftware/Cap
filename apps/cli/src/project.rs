@@ -106,7 +106,7 @@ pub fn inspect(project_path: PathBuf, format: OutputFormat) -> Result<(), String
     let mut sources = Vec::new();
     let duration_seconds = meta.studio_meta().and_then(|studio| {
         let recordings = ProjectRecordingsMeta::new(&project_path, studio).ok()?;
-        cap_export::synthesize_default_timeline(&mut config, &recordings);
+        crate::edit::prepare_timeline(&mut config, &meta, studio, &recordings);
         sources = recordings
             .segments
             .iter()
@@ -120,13 +120,6 @@ pub fn inspect(project_path: PathBuf, format: OutputFormat) -> Result<(), String
                 fps: s.display.fps,
             })
             .collect();
-        cap_project::synchronize_captions(
-            &mut config,
-            &sources
-                .iter()
-                .map(|s| s.display_duration_seconds)
-                .collect::<Vec<_>>(),
-        );
         Some(cap_rendering::get_duration(
             &recordings,
             &meta,
@@ -204,11 +197,13 @@ fn project_duration_seconds(project_path: &Path, meta: &RecordingMeta) -> Option
 
     let recordings = ProjectRecordingsMeta::new(&project_path.to_path_buf(), studio).ok()?;
 
+    let mut config = meta.try_project_config_read_only().ok()?;
+    crate::edit::prepare_timeline(&mut config, meta, studio, &recordings);
     Some(cap_rendering::get_duration(
         &recordings,
         meta,
         studio,
-        &meta.try_project_config_read_only().ok()?,
+        &config,
     ))
 }
 

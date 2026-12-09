@@ -104,9 +104,13 @@ impl ActivityArgs {
         let mut config = meta
             .try_project_config_read_only()
             .map_err(|e| format!("Cannot read project configuration: {e}"))?;
-        if config.timeline.is_none() {
+        let needs_alignment = config.clip_alignment_version < cap_project::CLIP_ALIGNMENT_VERSION
+            && matches!(studio, StudioRecordingMeta::MultipleSegments { inner }
+                if cap_project::late_audio_trim_limits(studio, &vec![0.0; inner.segments.len()])
+                    .iter().any(|shift| *shift > 0.0));
+        if config.timeline.is_none() || needs_alignment {
             let recordings = ProjectRecordingsMeta::new(&path, studio)?;
-            cap_export::synthesize_default_timeline(&mut config, &recordings);
+            crate::edit::prepare_timeline(&mut config, &meta, studio, &recordings);
         }
         let timeline = config.timeline.as_ref().ok_or("No playable timeline")?;
         let paths = match studio {

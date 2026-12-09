@@ -30,7 +30,7 @@ fn append(name: &str, item: Value, help: Value) -> Value {
 }
 
 fn entries(wallpapers: &[std::path::PathBuf]) -> Vec<Value> {
-    let defaults = ProjectConfiguration::default();
+    let defaults = ProjectConfiguration::for_new_project();
     let mask = mask_effect_contract();
     let wallpaper = wallpapers
         .first()
@@ -46,7 +46,19 @@ fn entries(wallpapers: &[std::path::PathBuf]) -> Vec<Value> {
             json!({
                 "time":"Source seconds within recordingSegment. Reorder, split or trim by replacing this list. Output length is (end - start) / timescale.",
                 "timescale":[0.25,8], "speedAudioMode":["mute","maintainPitch","matchSpeed"], "volume":[0,2],
-                "optional":["name","volume","hideCursor","speedAudioMode"]
+                "optional":["name","volume","hideCursor","speedAudioMode","voiceEq"],
+                "voiceEq":"See the voiceEq entry for presets and four-band settings."
+            }),
+        ),
+        entry(
+            "voiceEq",
+            json!({"update":{"segments":[{"index":0,"set":{"voiceEq":{"preset":"broadcast","declick":"light"}}}]}}),
+            json!({
+                "scope":"Per timeline clip. Set voiceEq to null to remove it. De-click runs independently of enabled.",
+                "presets":cap_project::VoiceEqPreset::ALL.map(cap_project::VoiceEq::from_preset),
+                "declick":["off","light","strong"],"gainDb":cap_project::VoiceEq::GAIN_RANGE,
+                "q":cap_project::VoiceEq::Q_RANGE,"highPassHz":cap_project::VoiceEq::HIGH_PASS_RANGE,
+                "bandHz":cap_project::VoiceEqBandKind::ALL.map(cap_project::VoiceEqBandKind::hz_range)
             }),
         ),
         entry(
@@ -65,7 +77,10 @@ fn entries(wallpapers: &[std::path::PathBuf]) -> Vec<Value> {
             json!({"start":0,"end":1,"amount":1.6,"mode":{"manual":{"x":0.7,"y":0.3}}}),
             json!({
                 "mode":["auto",{"manual":{"x":0.5,"y":0.5}}], "glideDirection":["none","left","right","up","down"],
-                "glideSpeed":0.5,"instantAnimation":false,"edgeSnapRatio":0.25
+                "glideSpeed":0.5,"instantAnimation":false,"edgeSnapRatio":0.25,
+                "instantIn":false,"instantOut":false,
+                "inSpeed":[cap_project::ZoomSegment::TRANSITION_SPEED_MIN,cap_project::ZoomSegment::TRANSITION_SPEED_MAX],
+                "outSpeed":[cap_project::ZoomSegment::TRANSITION_SPEED_MIN,cap_project::ZoomSegment::TRANSITION_SPEED_MAX]
             }),
         ),
         append(
@@ -149,7 +164,7 @@ fn entries(wallpapers: &[std::path::PathBuf]) -> Vec<Value> {
             "background",
             json!({"set":{"background":{"padding":8,"rounding":12,"source":{"type":"gradient","from":[95,125,246],"to":[190,158,253],"angle":45}}}}),
             json!({
-                "defaults":defaults.background, "sources":[{"type":"color","value":[25,25,25],"alpha":255},{"type":"image","path":"content/background.png"},{"type":"wallpaper","path":wallpaper},{"type":"animatedGradient","config":AnimatedGradientConfig::default()}],
+                "defaults":defaults.background,"paddingMode":["proportional","even"], "sources":[{"type":"color","value":[25,25,25],"alpha":255},{"type":"image","path":"content/background.png"},{"type":"wallpaper","path":wallpaper},{"type":"animatedGradient","config":AnimatedGradientConfig::default()}],
                 "crop":{"position":{"x":0,"y":0},"size":{"x":1280,"y":720}},"displayPosition":{"x":0.5,"y":0.5},
                 "border":BorderConfiguration::default(), "frame":FrameConfiguration::default(), "frameStyle":["none","macOS","windows","browser","macbook"],
                 "frameTheme":["dark","light"],"roundingType":["squircle","rounded"],"notch":{"enabled":true,"width":0.12,"height":0.03,"x":0.44}
@@ -164,11 +179,17 @@ fn entries(wallpapers: &[std::path::PathBuf]) -> Vec<Value> {
             }),
         ),
         entry(
+            "cameraPicture",
+            json!({"set":{"cameraPicture":"content/images/portrait.png","camera":{"hide":false}}}),
+            json!({"scope":"Use an imported image when the recording has no camera track. A recorded camera takes precedence.","path":"Project-relative image path from project asset. Set cameraPicture to null to remove it."}),
+        ),
+        entry(
             "cursor",
             json!({"set":{"cursor":{"size":120,"ripple":{"enabled":true},"motionBlur":0.6}}}),
             json!({
                 "defaults":defaults.cursor,"type":["auto","macos","tahoe","windows"],"animationStyle":["slow","smooth","mellow","fast","custom"],
-                "clickSpring":ClickSpringConfig::default(),"motionBlur":"0–1. Shared with screenMotionBlur."
+                "follow":["onPointer","trailing"],"pressAnimation":["quick","held"],"clickSoundType":["mouse","trackpad"],
+                "interactionAnchors":true,"hoverAnchors":true,"clickSpring":ClickSpringConfig::default(),"motionBlur":"0–1. Shared with screenMotionBlur."
             }),
         ),
         entry(
@@ -177,6 +198,12 @@ fn entries(wallpapers: &[std::path::PathBuf]) -> Vec<Value> {
             json!({
                 "defaults":defaults.audio,"micStereoMode":["stereo","monoL","monoR"],"isolation":["light","balanced","strong"]
             }),
+        ),
+        entry(
+            "audioVisuals",
+            json!({"set":{"audioVisuals":{"enabled":true,"style":"wave","color":"#3775E4","size":0.7}}}),
+            json!({"scope":"Rendered on audio-only Studio recordings.","style":cap_project::AudioVisualizerStyle::ALL,
+                "size":[cap_project::AudioVisualsConfiguration::MIN_SIZE,cap_project::AudioVisualsConfiguration::MAX_SIZE],"color":"#RRGGBB"}),
         ),
         entry(
             "colorCorrection",
@@ -188,17 +215,18 @@ fn entries(wallpapers: &[std::path::PathBuf]) -> Vec<Value> {
         entry(
             "captions",
             json!({"set":{"captions":{"settings":{"enabled":true,"position":"bottom-center"}}}}),
-            json!({"settings":CaptionSettings::default()}),
+            json!({"settings":CaptionSettings::default(),"position":["top-left","top-center","top-right","bottom-left","bottom-center","bottom-right"],"fillerLanguage":"en","showFillerWords":false}),
         ),
         entry(
             "keyboard",
             json!({"set":{"keyboard":{"settings":{"enabled":true}}}}),
-            json!({"settings":KeyboardSettings::default()}),
+            json!({"settings":KeyboardSettings::default(),"style":["auto","classic","macos","windows","linux"],
+                "theme":["light","dark","retro"],"typingSplit":["words","keys","sentence"],"keySoundType":["mechanical","deep","laptop","typewriter"]}),
         ),
         entry(
             "aspectRatio",
             json!({"set":{"aspectRatio":"vertical"}}),
-            json!({"values":[null,"wide","vertical","square","classic","tall"]}),
+            json!({"values":[null,"wide","vertical","square","classic","tall","fiveByFour","threeByTwo","fourByFive"]}),
         ),
         entry(
             "screenMotionBlur",

@@ -92,6 +92,23 @@ pub(super) fn check(
     if timeline.segments.is_empty() {
         return Err("The timeline must contain at least one clip".into());
     }
+    if let Some(visuals) = &config.audio_visuals {
+        let color = visuals.color.trim().trim_start_matches('#');
+        if !matches!(color.len(), 3 | 6) || !color.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err("audioVisuals.color must be a hex color such as #3775E4".into());
+        }
+        if visuals.size != visuals.clamped_size() {
+            return Err("audioVisuals.size must be between 0.2 and 1".into());
+        }
+    }
+    let mut clip_indices = HashSet::new();
+    for (index, clip) in config.clips.iter().enumerate() {
+        if clip.index as usize >= durations.len() || !clip_indices.insert(clip.index) {
+            return Err(format!(
+                "clips[{index}].index must identify a unique recording segment"
+            ));
+        }
+    }
     check_source(&config.background.source)?;
     if let Some(crop) = &config.background.crop
         && (crop.size.x == 0 || crop.size.y == 0)
@@ -114,6 +131,11 @@ pub(super) fn check(
         if !(0.25..=8.0).contains(&speed) {
             return Err(format!(
                 "segments[{index}].timescale must be between 0.25 and 8"
+            ));
+        }
+        if clip.voice_eq.is_some_and(|eq| eq != eq.sanitized()) {
+            return Err(format!(
+                "segments[{index}].voiceEq is out of range. See project effects --track voiceEq"
             ));
         }
         if clip.volume.is_some_and(|v| !(0.0..=2.0).contains(&v)) {
@@ -177,6 +199,19 @@ pub(super) fn check(
         }
     }
     for (i, zoom) in timeline.zoom_segments.iter().enumerate() {
+        for key in ["inSpeed", "outSpeed"] {
+            if let Some(value) = document["timeline"]["zoomSegments"][i].get(key)
+                && value.as_f64().is_none_or(|speed| {
+                    !(cap_project::ZoomSegment::TRANSITION_SPEED_MIN
+                        ..=cap_project::ZoomSegment::TRANSITION_SPEED_MAX)
+                        .contains(&speed)
+                })
+            {
+                return Err(format!(
+                    "zoomSegments[{i}].{key} must be between 0.25 and 4"
+                ));
+            }
+        }
         if zoom.amount <= 0.0
             || matches!(zoom.mode, ZoomMode::Manual { x, y } if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y))
         {

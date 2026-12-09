@@ -181,3 +181,97 @@ fn first_edit_undo_restores_an_absent_config_and_edit_locks_are_exclusive() {
     assert!(!project.join(CONFIG).exists());
     assert!(undo(project, None, false).is_err());
 }
+
+#[test]
+fn exact_aspect_ratios_survive_compatible_saves_and_further_edits() {
+    for (exact, legacy) in [
+        ("fiveByFour", "classic"),
+        ("threeByTwo", "classic"),
+        ("fourByFive", "tall"),
+    ] {
+        let edited = change(&config(), json!({"set":{"aspectRatio":exact}}));
+        let raw = edited.to_file_json().unwrap();
+        let disk: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(disk["aspectRatio"], legacy);
+        assert_eq!(disk["aspectRatioExact"], exact);
+        let loaded = decode_file(&raw).unwrap();
+        let next = change(&loaded, json!({"set":{"camera":{"mirror":true}}}));
+        assert_eq!(json!(next)["aspectRatio"], exact);
+    }
+    assert!(decode_file(r#"{"aspectRatioExact":"unknown"}"#).is_err());
+    assert!(decode_file(r#"{"aspectRatioExact":"fiveByFour","futureSetting":true}"#).is_err());
+}
+
+#[test]
+fn voice_presets_set_the_bands_and_preserve_independent_declick() {
+    let initial = change(
+        &config(),
+        json!({"update":{"segments":[{"index":0,"set":{"voiceEq":{"preset":"broadcast","declick":"strong"}}}]}}),
+    );
+    let mut expected = cap_project::VoiceEq::from_preset(cap_project::VoiceEqPreset::Broadcast);
+    expected.declick = cap_project::VoiceDeclick::Strong;
+    assert_eq!(
+        initial.timeline.as_ref().unwrap().segments[0].voice_eq,
+        Some(expected)
+    );
+    let next = change(
+        &initial,
+        json!({"update":{"segments":[{"index":0,"set":{"voiceEq":{"preset":"warm","high":{"gainDb":1.0}}}}]}}),
+    );
+    expected = expected.with_preset(cap_project::VoiceEqPreset::Warm);
+    expected.high.gain_db = 1.0;
+    assert_eq!(
+        next.timeline.as_ref().unwrap().segments[0].voice_eq,
+        Some(expected)
+    );
+    let replacement = change(
+        &next,
+        json!({"set":{"timeline":{"segments":[{"start":1,"end":4,"timescale":1,"voiceEq":{"preset":"bright"}}]}}}),
+    );
+    assert_eq!(
+        replacement.timeline.unwrap().segments[0].voice_eq,
+        Some(cap_project::VoiceEq::from_preset(
+            cap_project::VoiceEqPreset::Bright
+        ))
+    );
+}
+
+#[test]
+fn new_controls_are_validated_and_manual_offsets_survive_loading() {
+    let before = change(
+        &config(),
+        json!({"set":{"clips":[{"index":0,"offsetsAutoCalculated":true}]}}),
+    );
+    let edited = change(
+        &before,
+        json!({
+            "set":{"cursor":{"follow":"trailing","pressAnimation":"held"},"background":{"paddingMode":"even"}},
+            "update":{"clips":[{"index":0,"set":{"offsets":{"camera":0.25}}}]},
+            "append":{"zoomSegments":[{"start":0,"end":1,"mode":"auto","amount":2,"inSpeed":2,"outSpeed":0.5}]}
+        }),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    edited.write(dir.path()).unwrap();
+    let reopened = ProjectConfiguration::load_read_only(dir.path()).unwrap();
+    assert_eq!(reopened.clips[0].offsets.camera, 0.25);
+    assert!(!reopened.clips[0].offsets_auto_calculated);
+    assert_eq!(reopened.cursor.follow, cap_project::CursorFollow::Trailing);
+    assert_eq!(reopened.timeline.unwrap().zoom_segments[0].out_speed, 0.5);
+    for invalid in [
+        json!({"set":{"audioVisuals":{"color":"bad-color"}}}),
+        json!({"set":{"audioVisuals":{"size":2}}}),
+        json!({"set":{"autoZoomPending":true}}),
+        json!({"set":{"clipAlignmentVersion":0}}),
+        json!({"set":{"aspectRatioExact":"tall"}}),
+        json!({"set":{"clips":[{"index":3}]}}),
+        json!({"set":{"clips":["bad"]},"update":{"clips":[{"index":0,"set":{"offsets":{"camera":0.5}}}]}}),
+        json!({"update":{"segments":[{"index":0,"set":{"voiceEq":{"highPassHz":400}}}]}}),
+        json!({"append":{"zoomSegments":[{"start":0,"end":1,"mode":"auto","amount":2,"inSpeed":"fast"}]}}),
+        json!({"append":{"zoomSegments":[{"start":0,"end":1,"mode":"auto","amount":2,"outSpeed":6}]}}),
+    ] {
+        assert!(
+            prepare(&before, invalid.clone(), &[8.0], &[8.0]).is_err(),
+            "{invalid}"
+        );
+    }
+}

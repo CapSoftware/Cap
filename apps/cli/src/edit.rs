@@ -186,6 +186,34 @@ fn track_mut<'a>(document: &'a mut Value, name: &str) -> Result<&'a mut Vec<Valu
         .ok_or_else(|| format!("{name} must be an array"))
 }
 
+fn expand_voice_eq(segment: &mut Map<String, Value>, current: Option<&Value>) {
+    let Some(eq) = segment.get_mut("voiceEq") else {
+        return;
+    };
+    let Some(fields) = eq.as_object_mut() else {
+        return;
+    };
+    let existing = current
+        .and_then(|item| item.get("voiceEq"))
+        .filter(|v| v.is_object());
+    let preset = fields
+        .get("preset")
+        .and_then(|value| serde_json::from_value::<cap_project::VoiceEqPreset>(value.clone()).ok());
+    if existing.is_some() && matches!(preset, None | Some(cap_project::VoiceEqPreset::Custom)) {
+        return;
+    }
+    let mut settings = json!(cap_project::VoiceEq::from_preset(
+        preset.unwrap_or_default()
+    ));
+    if let Some(existing) = existing {
+        for name in ["enabled", "declick"] {
+            settings[name] = existing[name].clone();
+        }
+    }
+    merge(&mut settings, std::mem::take(fields));
+    *eq = settings;
+}
+
 fn patch(document: &mut Value, mut changes: Changes) -> Result<(), String> {
     if changes.set.is_empty()
         && changes.update.is_empty()
@@ -195,6 +223,11 @@ fn patch(document: &mut Value, mut changes: Changes) -> Result<(), String> {
         return Err("Expected a non-empty set, update, remove or append".into());
     }
     for name in [
+        "aspectRatioExact",
+        "autoZoomPending",
+        "autoZoomVersion",
+        "clipAlignmentVersion",
+        "screenMotionVersion",
         "hiddenTextSegments",
         "textSizeVersion",
         "textAnimVersion",
@@ -245,18 +278,40 @@ fn patch(document: &mut Value, mut changes: Changes) -> Result<(), String> {
         document["captions"] =
             json!({"segments":[], "settings":{"enabled":true}, "sourceTimed":true});
     }
+    for segments in [
+        changes
+            .set
+            .get_mut("timeline")
+            .and_then(|timeline| timeline.get_mut("segments"))
+            .and_then(Value::as_array_mut),
+        changes.append.get_mut("segments"),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for segment in segments.iter_mut().filter_map(Value::as_object_mut) {
+            expand_voice_eq(segment, None);
+        }
+    }
     merge(document, changes.set);
     for (name, edits) in changes.update {
         let track = track_mut(document, &name)?;
-        for edit in edits {
+        for mut edit in edits {
             let item = track
                 .get_mut(edit.index)
                 .ok_or_else(|| format!("{name}[{}] does not exist", edit.index))?;
-            if name == "transitions"
-                && edit.set.contains_key("type")
-                && let Some(fields) = item.as_object_mut()
-            {
+            let fields = item
+                .as_object_mut()
+                .ok_or_else(|| format!("{name}[{}] must be an object", edit.index))?;
+            if name == "transitions" && edit.set.contains_key("type") {
                 fields.remove("effect");
+            }
+            if name == "segments" {
+                expand_voice_eq(&mut edit.set, Some(item));
+            }
+            if name == "clips" && edit.set.contains_key("offsets") {
+                edit.set
+                    .insert("offsetsAutoCalculated".into(), json!(false));
             }
             merge(item, edit.set);
         }
@@ -290,6 +345,43 @@ fn decode(document: &Value) -> Result<ProjectConfiguration, String> {
     config.validate().map_err(|e| e.to_string())?;
     validate::tagged_fields(document, &config)?;
     Ok(config)
+}
+
+fn decode_file(raw: &str) -> Result<ProjectConfiguration, String> {
+    let mut document: Value =
+        serde_json::from_str(raw).map_err(|e| format!("Cannot read project configuration: {e}"))?;
+    if let Some(fields) = document.as_object_mut()
+        && let Some(exact) = fields.remove("aspectRatioExact")
+    {
+        let ratio = serde_json::from_value::<cap_project::AspectRatio>(exact)
+            .map_err(|e| format!("Invalid aspectRatioExact: {e}"))?;
+        fields.insert("aspectRatio".into(), json!(ratio));
+    }
+    decode(&document)
+}
+
+pub(crate) fn prepare_timeline(
+    config: &mut ProjectConfiguration,
+    meta: &RecordingMeta,
+    studio: &cap_project::StudioRecordingMeta,
+    recordings: &ProjectRecordingsMeta,
+) {
+    let display_durations = recordings
+        .segments
+        .iter()
+        .map(|s| s.display.duration)
+        .collect::<Vec<_>>();
+    cap_export::synthesize_default_timeline(config, recordings);
+    cap_project::migrate_late_audio_alignment(config, studio, || display_durations.clone());
+    if config.clips.is_empty() {
+        config.clips = cap_editor::initial_clip_configuration(&meta.project_path, studio);
+    }
+    cap_project::clamp_timeline_to_sources(
+        config,
+        &cap_project::late_audio_trim_limits(studio, &display_durations),
+    );
+    cap_project::synchronize_legacy_keyboard(meta, config);
+    cap_project::synchronize_captions(config, &display_durations);
 }
 
 fn prepare(
@@ -329,10 +421,8 @@ pub(crate) fn apply(
 ) -> Result<Value, String> {
     let snapshot = Snapshot::read(project, if_revision)?;
     let meta = load_meta(project)?;
-    let recordings = ProjectRecordingsMeta::new(
-        &meta.project_path,
-        meta.studio_meta().ok_or("Missing Studio metadata")?,
-    )?;
+    let studio = meta.studio_meta().ok_or("Missing Studio metadata")?;
+    let recordings = ProjectRecordingsMeta::new(&meta.project_path, studio)?;
     let durations = recordings
         .segments
         .iter()
@@ -347,18 +437,19 @@ pub(crate) fn apply(
         .try_project_config_read_only()
         .map_err(|e| format!("Cannot load project configuration: {e}"))?;
     if let Some(raw) = &snapshot.config {
-        let original = serde_json::from_str(raw)
-            .map_err(|e| format!("Cannot read project configuration: {e}"))?;
-        decode(&original)
+        decode_file(raw)
             .map_err(|e| format!("Refusing to replace an unsupported configuration. {e}"))?;
     }
-    cap_export::synthesize_default_timeline(&mut config, &recordings);
-    cap_project::synchronize_captions(&mut config, &display_durations);
-    let mut edited = prepare(&config, changes, &durations, &display_durations)?;
+    prepare_timeline(&mut config, &meta, studio, &recordings);
+    let trim_limits = cap_project::late_audio_trim_limits(studio, &durations);
+    let mut edited = prepare(&config, changes, &trim_limits, &display_durations)?;
     crate::asset::validate_changes(project, &config, &mut edited)?;
     let changed = json!(config) != json!(edited);
-    let next = serde_json::to_string_pretty(&edited).map_err(|e| e.to_string())?;
-    serde_json::from_str::<ProjectConfiguration>(&next)
+    if changed {
+        edited.auto_zoom_pending = false;
+    }
+    let next = edited.to_file_json().map_err(|e| e.to_string())?;
+    decode_file(&next)
         .map_err(|e| format!("The edited project cannot be reopened. Check numeric ranges: {e}"))?;
     let next_revision = if changed {
         snapshot.with_config(Some(&next))

@@ -257,6 +257,17 @@ pub(crate) fn validate_changes(
     after: &mut ProjectConfiguration,
 ) -> Result<(), String> {
     let project = project.canonicalize().map_err(|e| e.to_string())?;
+    if before.camera_picture != after.camera_picture
+        && let Some(path) = &after.camera_picture
+    {
+        if !Path::new(path)
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)))
+        {
+            return Err("Camera picture must be a relative path inside the project".into());
+        }
+        validate_file(&project, path, Kind::Image)?;
+    }
     let original = before.timeline.as_ref().ok_or("Missing timeline")?;
     let timeline = after.timeline.as_mut().ok_or("Missing timeline")?;
     let mut images = original
@@ -387,6 +398,7 @@ mod tests {
         };
         let mut after: ProjectConfiguration = serde_json::from_value(json!({
             "background":{"source":{"type":"image","path":logo["path"]}},
+            "cameraPicture":logo["path"],
             "timeline":{"segments":[],"zoomSegments":[],
                 "imageSegments":[{"path":logo["path"],"start":0,"end":1}],
                 "audioSegments":[{"path":music["path"],"start":0,"end":1}]
@@ -394,6 +406,16 @@ mod tests {
         }))
         .unwrap();
         validate_changes(project, &before, &mut after).unwrap();
+        for bad in [
+            project.join(path).to_string_lossy().into_owned(),
+            format!("content/../{path}"),
+            "content/missing.png".into(),
+            music["path"].as_str().unwrap().to_string(),
+        ] {
+            after.camera_picture = Some(bad);
+            assert!(validate_changes(project, &before, &mut after).is_err());
+        }
+        after.camera_picture = None;
         assert_eq!(
             after.timeline.as_ref().unwrap().audio_segments[0].duration,
             Some(1.0)
