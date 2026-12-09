@@ -32,7 +32,7 @@ DUR=$(python3 -c "import json;print(json.load(open('$MEET/truth.json'))['duratio
 
 # Display, audio devices, the call page's certificate.
 export DISPLAY=:91
-Xvfb $DISPLAY -screen 0 1920x1080x24 -nolisten tcp > "$WORK/xvfb.log" 2>&1 &
+Xvfb $DISPLAY -screen 0 1920x1080x24 -nolisten tcp -noreset > "$WORK/xvfb.log" 2>&1 &
 pulse_dir=$(mktemp -d)
 pulseaudio -n --daemonize=yes --exit-idle-time=-1 \
   -L "module-native-protocol-unix socket=$pulse_dir/native auth-anonymous=1" \
