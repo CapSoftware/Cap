@@ -341,6 +341,23 @@ jobs:
           grep -qx settings_closed=yes "$RUNNER_TEMP/out/gnome-settings/result.txt"
           grep -qx panics=0 "$RUNNER_TEMP/out/gnome-settings/result.txt"
 
+      # Cap's tray: the menu AppIndicator draws, clicked with the pointer.
+      - name: GNOME 50 tray menu (AppIndicator)
+        env:
+          DEV_BIN: ${{ runner.temp }}/build/cap-gpui
+          DEV_LIBS: ${{ runner.temp }}/build/libs
+          SCENARIO: tray-menu
+        run: |
+          result="$RUNNER_TEMP/out/gnome-tray-menu/result.txt"
+          sudo -E bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
+            "$RUNNER_TEMP/out/gnome-tray-menu" GNOME_UNSAFE=1
+          cat "$result"
+          for line in item=yes host_shown=1 open_main=yes settings=yes library=yes streaming_on=yes streaming_marked=1 \
+            streaming_panel_marked=1 streaming_off=yes mode_studio=yes studio_marked=1 record_display=yes quit=yes \
+            quit_exited=yes panics=0; do
+            grep -qx "$line" "$result"
+          done
+
       - name: GNOME 50 relaunch from the app grid reaches the running Cap
         env:
           DEV_BIN: ${{ runner.temp }}/build/cap-gpui
@@ -643,6 +660,21 @@ jobs:
             bash scripts/linux-desktop-harness/run-desktop.sh hyprland "$RUNNER_TEMP/build/cap-gpui" \
             "$RUNNER_TEMP/out/hyprland-gl" LAUNCH=dock VK_ICD_FILENAMES=/nonexistent.json
           grep -q 'Selected GPU adapter: .*(Gl)' "$RUNNER_TEMP/out/hyprland-gl/cap.log"
+
+      # Cap's tray in waybar, clicked the way waybar sends a menu click.
+      - name: Hyprland tray menu (waybar)
+        env:
+          SCENARIO: tray-menu
+        run: |
+          result="$RUNNER_TEMP/out/hyprland-tray-menu/result.txt"
+          sudo -E env DEV_BIN="$RUNNER_TEMP/build/cap-gpui" DEV_LIBS="$RUNNER_TEMP/build/libs" \
+            bash scripts/linux-desktop-harness/run-desktop.sh hyprland "$RUNNER_TEMP/build/cap-gpui" \
+            "$RUNNER_TEMP/out/hyprland-tray-menu"
+          cat "$result"
+          for line in item=yes host_shown=1 open_main=yes settings=yes library=yes streaming_on=yes streaming_marked=1 \
+            streaming_off=yes mode_studio=yes studio_marked=1 record_display=yes quit=yes quit_exited=yes panics=0; do
+            grep -qx "$line" "$result"
+          done
 
       - name: Hyprland screenshot
         env:

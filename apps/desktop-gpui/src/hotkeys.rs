@@ -935,6 +935,8 @@ async fn run_tray_stop(
     events: &flume::Sender<WaylandStopEvent>,
 ) -> anyhow::Result<()> {
     use cap_utils::linux_recording_stop::{StopTray, StopTrayEvent};
+    // Cap's own tray item leaves until this control's item is closed again.
+    let _aside = crate::tray::StepAside::begin().await;
     let (start_icon, stop_icon) = wayland_stop_icons()
         .map_err(|error| anyhow::Error::new(StopTrayNeverRegistered(error.to_string())))?;
     let tray = StopTray::open(generation, start_icon, stop_icon, wayland_stop_labels())
