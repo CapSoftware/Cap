@@ -115,11 +115,17 @@ foreach ($line in $result.Lines) { foreach ($w in $line.Words) { $r = $w.Boundin
 $stream.Dispose()
 '@ | Set-Content -Path $OcrPs -Encoding UTF8
 function Ocr([string]$png) { return @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $OcrPs $png 2>$null) }
-function Word($lines, [string]$re, [int]$nth = 1) {
+function Word($lines, [string]$re, [int]$nth = 1, [int]$minX = 0) {
     $c = 0
-    foreach ($l in $lines) { $p = $l.Split(" ", 5); if ($p.Count -ge 5 -and $p[4] -match $re) { $c++; if ($c -eq $nth) { return @([int]$p[0], [int]$p[1], [int]$p[2], [int]$p[3], $p[4]) } } }
+    foreach ($l in $lines) { $p = $l.Split(" ", 5); if ($p.Count -ge 5 -and $p[4] -match $re -and [int]$p[0] -ge $minX) { $c++; if ($c -eq $nth) { return @([int]$p[0], [int]$p[1], [int]$p[2], [int]$p[3], $p[4]) } } }
     return $null
 }
+function WordLow($lines, [string]$re) {
+    $best = $null
+    foreach ($l in $lines) { $p = $l.Split(" ", 5); if ($p.Count -ge 5 -and $p[4] -match $re) { if (-not $best -or [int]$p[1] -gt $best[1]) { $best = @([int]$p[0], [int]$p[1], [int]$p[2], [int]$p[3], $p[4]) } } }
+    return $best
+}
+function SheetX($lines) { $w = Word $lines '^What$' 1 400; if ($w) { return $w[0] - 130 } else { return 560 } }
 function Shot([int[]]$r, [string]$path) {
     $bmp = New-Object System.Drawing.Bitmap($r[2], $r[3]); $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.CopyFromScreen($r[0], $r[1], 0, 0, $bmp.Size); $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $bmp.Dispose()
@@ -237,8 +243,9 @@ if ($Only -eq "" -or $Only -eq "d1") {
         Start-Sleep -Milliseconds 1500
         $c = [W]::Client($m); Shot $c "$Out\stills\d1-main-$k.png"
         $w = Word (Ocr "$Out\stills\d1-main-$k.png") '^Notes$'
-        if (-not $w) { Log "D1 $k Notes tile not found"; continue }
-        $script:TX = $w[0] + [int]($w[2] / 2); $script:TY = $w[1] - 10
+        if ($w) { $script:TX = $w[0] + [int]($w[2] / 2); $script:TY = $w[1] - 10; $src = "ocr" }
+        else { $script:TX = [int]($c[2] * 0.813); $script:TY = [int]($c[3] * 0.48); $src = "layout" }
+        Log "D1 $k tile from $src"
         Log "D1 $k pid=$($script:P.Id) main=$($c -join ',') tile=($($script:TX),$($script:TY))"
         Tile-Click | Out-Null; Wait-Focus $script:P.Id 5000 | Out-Null
         for ($i = 1; $i -le $N; $i++) {
@@ -287,7 +294,7 @@ function Docs-Launch([string]$k, [string]$prof, [string]$theme, [hashtable]$extr
     if ($h -eq [IntPtr]::Zero) { Log "no Notes window for $k"; return $null }
     Start-Sleep -Milliseconds 1500
     $mw = Main-Win $script:P.Id
-    if ($mw) { [W]::SetWindowPos($mw, [IntPtr]::Zero, -3000, 0, 0, 0, 0x0001 -bor 0x0010) | Out-Null }
+    if ($mw) { [W]::ShowWindow($mw, 0) | Out-Null; Log "main window hidden for Notes rows" } else { Log "no main window to hide" }
     [W]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, 1000, 690, 0x0040) | Out-Null
     Start-Sleep -Milliseconds 1500
     [W]::Click([W]::Client($h)[0] + 450, [W]::Client($h)[1] + 12, 1)
@@ -303,8 +310,9 @@ if ($Only -eq "" -or $Only -eq "a1") {
         if (-not $h) { Row1 $label "launch" "Notes window did not open"; continue }
         $c = [W]::Client($h); Shot $c "$Out\stills\a1-sheet-$k.png"
         $o = Ocr "$Out\stills\a1-sheet-$k.png"; $o | Set-Content "$Out\logs\a1-ocr-$k.txt"
-        $ag = Word $o '^agreed$'; $th = Word $o '^Thursday'; $sm = Word $o '^smaller$'; $ch = Word $o '^Chloe$'
-        $we = $null; foreach ($l in $o) { $p = $l.Split(" ", 5); if ($ag -and $p[4] -eq "We" -and [Math]::Abs([int]$p[1] - $ag[1]) -lt 8) { $we = @([int]$p[0], [int]$p[1], [int]$p[2], [int]$p[3]) } }
+        $sx = SheetX $o; Log "A1 $k sheet starts at x=$sx"
+        $ag = Word $o '^agreed$' 1 $sx; $th = Word $o '^Thursday' 1 $sx; $sm = Word $o '^smaller$' 1 $sx; $ch = Word $o '^Chloe$' 1 $sx
+        $we = $null; foreach ($l in $o) { $p = $l.Split(" ", 5); if ($ag -and $p[4] -eq "We" -and [int]$p[0] -ge $sx -and [Math]::Abs([int]$p[1] - $ag[1]) -lt 8) { $we = @([int]$p[0], [int]$p[1], [int]$p[2], [int]$p[3]) } }
         if (-not ($ag -and $th -and $sm -and $ch -and $we)) { Row1 $label "locate answer words" "OCR miss: agreed=$([bool]$ag) We=$([bool]$we) Thursday=$([bool]$th) smaller=$([bool]$sm) Chloe=$([bool]$ch)" }
         else {
             ClipSet "SENTINEL-drag"
@@ -334,7 +342,7 @@ if ($Only -eq "" -or $Only -eq "a1") {
         else { Row1 $label "Copy button" "no Copy button on screen (OCR)" }
         [W]::Move(1500, 1000); Start-Sleep -Milliseconds 300
         Shot $c "$Out\tmp\pre-ts-$k.png"; $o3 = Ocr "$Out\tmp\pre-ts-$k.png"; $o3 | Set-Content "$Out\logs\a1-ocr3-$k.txt"
-        $ts = Word $o3 '^\d{1,2}:\d\d$'
+        $ts = Word $o3 '^\d{1,2}:\d\d$' 1 (SheetX $o3)
         if ($ts) {
             [W]::Click($c[0] + $ts[0] + [int]($ts[2] / 2), $c[1] + $ts[1] + [int]($ts[3] / 2), 1); Start-Sleep -Milliseconds 1200
             [W]::Move(1500, 1000); Start-Sleep -Milliseconds 300
@@ -347,7 +355,7 @@ if ($Only -eq "" -or $Only -eq "a1") {
         $h = Docs-Launch $k "$Out\tmp\a1esc-$k" "light" @{ CAP_GPUI_DOCS_STATE = "select:0,sheet"; CAP_GPUI_ASK_DEMO = "$Question|$Answer" }
         if ($h) {
             $c = [W]::Client($h); Shot $c "$Out\tmp\esc-pre-$k.png"; $o5 = Ocr "$Out\tmp\esc-pre-$k.png"
-            $pr = Word $o5 '^Pricing$'
+            $pr = Word $o5 '^Pricing$' 1 (SheetX $o5)
             if ($pr) { [W]::Click($c[0] + $pr[0] + [int]($pr[2] / 2), $c[1] + $pr[1] + [int]($pr[3] / 2), 1) } else { [W]::Click($c[0] + 600, $c[1] + 10, 1) }
             Start-Sleep -Milliseconds 400; [W]::Key(0x1B, $false); Start-Sleep -Milliseconds 1200; [W]::Move(1500, 1000); Start-Sleep -Milliseconds 300
             Shot $c "$Out\stills\a1-esc-after-$k.png"; $o6 = Ocr "$Out\stills\a1-esc-after-$k.png"
@@ -375,7 +383,7 @@ if ($Only -eq "" -or $Only -eq "a2") {
         $h = Docs-Launch $k "$Out\tmp\a2-$tag" $theme @{ CAP_GPUI_DOCS_STATE = "select:0" }
         if (-not $h) { "| $label | $theme | $motion | Notes did not open | - | - |" | Add-Content $A2; return }
         $c = [W]::Client($h); Shot $c "$Out\tmp\a2-pre-$tag.png"; $o = Ocr "$Out\tmp\a2-pre-$tag.png"
-        $q = Word $o '^meeting$'
+        $q = WordLow $o '^meeting$'
         if (-not $q) { "| $label | $theme | $motion | Ask input not found (OCR) | - | - |" | Add-Content $A2; Stop-Cap $script:P; return }
         [W]::Click($c[0] + $q[0] + [int]($q[2] / 2), $c[1] + $q[1] + [int]($q[3] / 2), 1); Start-Sleep -Milliseconds 400
         [System.Windows.Forms.SendKeys]::SendWait("What did we decide?"); Start-Sleep -Milliseconds 200

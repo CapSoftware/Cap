@@ -67,7 +67,11 @@ stop() { kill "$PID" 2> /dev/null; sleep 1; kill -9 "$PID" 2> /dev/null; }
 shot() { screencapture -x -o -l "$WID" "$1"; }
 scale() { "$PY" -c "from PIL import Image; print(Image.open('$1').width / $WW)"; }
 # word <ocr-file> <regex> [nth]: "x y w h" in image px of the nth match.
-word() { awk -v re="$2" -v n="${3:-1}" '$5 ~ re {c++; if (c==n) {print $1, $2, $3, $4; exit}}' "$1"; }
+word() { awk -v re="$2" -v n="${3:-1}" -v mx="${MINX:-0}" '$5 ~ re && $1 >= mx {c++; if (c==n) {print $1, $2, $3, $4; exit}}' "$1"; }
+# lowest (max y) match
+word_low() { awk -v re="$2" '$5 ~ re && $2 > by {by=$2; r=$1" "$2" "$3" "$4} END {if (r) print r}' "$1"; }
+# left edge of the Ask sheet: the question bubble's first word.
+sheet_x() { awk '$5=="What" && $1 > 400 {print $1 - 120; exit}' "$1"; }
 # to_screen <x_img> <y_img>
 to_screen() { "$PY" -c "s=$S; print(int($WX + $1 / s), int($WY + $2 / s))"; }
 clip_set() { printf 'SENTINEL-%s' "$1" | pbcopy; }
@@ -88,8 +92,9 @@ for k in b54e7 ae2d4; do
   "$D" ocr "$OUT/stills/a1-sheet-$k.png" > "$OUT/logs/a1-ocr-$k.txt"
   log "A1 $k pid=$PID win=$WID $WX,$WY ${WW}x${WH} scale=$S"
   O="$OUT/logs/a1-ocr-$k.txt"
+  MINX=$(sheet_x "$O"); MINX=${MINX:-700}; log "A1 $k sheet starts at x=$MINX"
   read -r ax ay aw ah < <(word "$O" '^agreed$')
-  read -r wx wy ww wh < <(awk -v y="$ay" '$5=="We" && ($2-y)^2 < 64 {print $1, $2, $3, $4; exit}' "$O")
+  read -r wx wy ww wh < <(awk -v y="$ay" -v mx="$MINX" '$5=="We" && $1 >= mx && ($2-y)^2 < 64 {print $1, $2, $3, $4; exit}' "$O")
   read -r tx ty tw th < <(word "$O" '^Thursday')
   read -r sx sy sw sh < <(word "$O" '^smaller$')
   read -r cx cy cw ch < <(word "$O" '^Chloe$')
@@ -144,7 +149,7 @@ for k in b54e7 ae2d4; do
   "$D" move 1500 1000; sleep 0.3
   shot "$OUT/tmp/pre-ts-$k.png"
   "$D" ocr "$OUT/tmp/pre-ts-$k.png" > "$OUT/logs/a1-ocr3-$k.txt"
-  read -r mx my mw mh mt < <(awk '$5 ~ /^[0-9]{1,2}:[0-9][0-9]$/ {print $1, $2, $3, $4, $5; exit}' "$OUT/logs/a1-ocr3-$k.txt")
+  read -r mx my mw mh mt < <(awk -v mx="$MINX" '$5 ~ /^[0-9]{1,2}:[0-9][0-9]$/ && $1 >= mx {print $1, $2, $3, $4, $5; exit}' "$OUT/logs/a1-ocr3-$k.txt")
   if [ -n "${mx:-}" ]; then
     read -r X Y < <(to_screen "$((mx + mw / 2))" "$((my + mh / 2))")
     "$D" click "$X" "$Y"; sleep 1.2
@@ -165,6 +170,7 @@ for k in b54e7 ae2d4; do
   S=$(scale "$OUT/tmp/pre-ts-$k.png")
   shot "$OUT/tmp/esc-pre-$k.png"
   "$D" ocr "$OUT/tmp/esc-pre-$k.png" > "$OUT/logs/a1-ocr5-$k.txt"
+  MINX=$(sheet_x "$OUT/logs/a1-ocr5-$k.txt"); MINX=${MINX:-700}
   read -r ex ey ew eh < <(word "$OUT/logs/a1-ocr5-$k.txt" '^Pricing$')
   read -r X Y < <(to_screen "$((ex + ew / 2))" "$((ey + eh / 2))")
   "$D" click "$X" "$Y"; sleep 0.4
@@ -218,7 +224,7 @@ a2run() {
   S=$(scale "$OUT/stills/a1-sheet-b54e7.png")
   shot "$OUT/tmp/a2-pre-$k-$theme-$motion.png"
   "$D" ocr "$OUT/tmp/a2-pre-$k-$theme-$motion.png" > "$OUT/logs/a2-ocr-$k-$theme-$motion.txt"
-  read -r qx qy qw qh < <(word "$OUT/logs/a2-ocr-$k-$theme-$motion.txt" '^meeting$')
+  read -r qx qy qw qh < <(word_low "$OUT/logs/a2-ocr-$k-$theme-$motion.txt" '^meeting$')
   if [ -z "${qx:-}" ]; then
     echo "| $label | $theme | $motion | Ask input not found (OCR) | - | - | - |" >> "$A2"; stop; return
   fi
