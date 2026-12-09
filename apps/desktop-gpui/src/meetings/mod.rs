@@ -111,6 +111,18 @@ const HEALTH_TICK: Duration = Duration::from_secs(1);
 /// and Linux; on Windows from the next note).
 pub const MIC_FOLLOWS_SETTING: bool = cfg!(any(target_os = "macos", target_os = "linux"));
 
+/// Linux: how recently the note must have had real frames from its input for
+/// a pick that did not open to leave the feed on that input.
+#[cfg(target_os = "linux")]
+const LIVE_MIC_WITHIN_MS: u64 = 1_000;
+
+/// Linux: whether real audio (`real_at_ms`, ms since the capture began plus
+/// one, 0 for never) arrived within `LIVE_MIC_WITHIN_MS` of `elapsed_ms`.
+#[cfg(target_os = "linux")]
+fn live_mic_frames(real_at_ms: u64, elapsed_ms: u64) -> bool {
+    real_at_ms > 0 && elapsed_ms.saturating_sub(real_at_ms - 1) <= LIVE_MIC_WITHIN_MS
+}
+
 /// Whether picking `picked` again, when it is already what is set, is a new
 /// try at moving the note: a microphone picked by name may not have opened
 /// the time before (it was unplugged), and the menu still shows it chosen.
@@ -633,6 +645,9 @@ struct MicPick {
 struct Recording {
     doc_id: String,
     started: Instant,
+    /// Linux: just before the capture began; its clock starts after this.
+    #[cfg(target_os = "linux")]
+    capture_began: Instant,
     timeline_offset_ms: u64,
     capture: Option<MeetingCapture>,
     engine: EngineHandle,
@@ -1525,7 +1540,7 @@ impl Meetings {
                 }
                 tracing::warn!(%error, to = %name, "the picked microphone did not open; the note keeps its own");
                 if let Some(fallback) = pick.fallback.as_deref() {
-                    this.point_feed_at(fallback, cx);
+                    this.point_feed_back_at(fallback, cx);
                 }
                 if let Some(recording) = this.recording.as_mut() {
                     recording.mic_own = pick.own;
@@ -3530,6 +3545,48 @@ impl Meetings {
         }
     }
 
+    /// After a pick that did not open, points the feed back at `name`, the
+    /// input it was on. On Linux a failed open leaves the feed on that input,
+    /// so only the label goes back: opening it again would first close a
+    /// sound card that one program has at a time, a gap in the note.
+    fn point_feed_back_at(&mut self, name: &str, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        {
+            // Only while the note still gets audio from the input it is on:
+            // real frames in the last second say that input is alive.
+            // Otherwise the feed opens it again, as before.
+            let alive = self.recording.as_ref().is_some_and(|recording| {
+                recording
+                    .capture
+                    .as_ref()
+                    .and_then(|capture| capture.stats().mic)
+                    .is_some_and(|mic| {
+                        live_mic_frames(
+                            mic.real_at_ms,
+                            recording.capture_began.elapsed().as_millis() as u64,
+                        )
+                    })
+            });
+            let feeds = crate::feeds::Feeds::global(cx);
+            let current = feeds.read(cx).microphone.clone();
+            let screen_idle = crate::session::RecordingSession::global(cx).read(cx).phase
+                == crate::session::Phase::Idle;
+            if alive
+                && screen_idle
+                && feeds.update(cx, |feeds, cx| feeds.restore_live_microphone(name, cx))
+            {
+                let slot = match self.recording.as_mut() {
+                    Some(recording) => &mut recording.restore_mic,
+                    None => &mut self.pending_restore_mic,
+                };
+                let previous = slot.take().map_or(current, |(previous, _)| previous);
+                *slot = Some((previous, Some(name.to_string())));
+                return;
+            }
+        }
+        self.point_feed_at(name, cx);
+    }
+
     /// Once a second: when the meeting's microphone has stopped delivering
     /// (unplugged, a device reset) or the meeting is away from its own one,
     /// looks at the computer's inputs off the main thread and moves.
@@ -4152,6 +4209,10 @@ impl Meetings {
         let mic_issue = mic.as_ref().err().cloned();
         let mic_zeros = std::sync::Arc::<capture::MicZeros>::default();
         let mic_signal = std::sync::Arc::<capture::MicSignal>::default();
+        // Before the capture starts its own clock, so a mic frame's age taken
+        // from here is never understated.
+        #[cfg(target_os = "linux")]
+        let capture_began = Instant::now();
         let mut capture = MeetingCapture::start(CaptureConfig {
             audio_dir: audio_dir.clone(),
             file_suffix: suffix.clone(),
@@ -4312,6 +4373,8 @@ impl Meetings {
             this.recording = Some(Recording {
                 doc_id: doc_id.clone(),
                 started,
+                #[cfg(target_os = "linux")]
+                capture_began,
                 timeline_offset_ms: offset_ms,
                 capture: Some(capture),
                 engine,

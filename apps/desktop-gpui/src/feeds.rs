@@ -750,6 +750,10 @@ pub struct Feeds {
     microphone_error: Option<String>,
     camera_ready: Option<InputReady>,
     microphone_ready: Option<InputReady>,
+    /// Linux: the microphone input that last opened. The feed stays on it
+    /// until another one opens, also when an open fails.
+    #[cfg(target_os = "linux")]
+    live_microphone: Option<LiveMicrophone>,
     /// Selected camera; `Some` while the preview window should exist.
     pub camera: Option<SelectedCamera>,
     /// A still picture standing in for the camera. Never set together with
@@ -846,6 +850,8 @@ impl Feeds {
             microphone_error: None,
             camera_ready: None,
             microphone_ready: None,
+            #[cfg(target_os = "linux")]
+            live_microphone: None,
             camera: None,
             camera_picture: None,
             remembered_camera_picture: crate::store::load()
@@ -1357,7 +1363,18 @@ impl Feeds {
                 this.mic_input_pending = false;
                 crate::media_access::MediaAccess::refresh_global(cx);
                 match result {
-                    Ok(settings) => this.applied_settings.microphone = settings.microphone,
+                    Ok(settings) => {
+                        this.applied_settings.microphone = settings.microphone;
+                        #[cfg(target_os = "linux")]
+                        {
+                            this.live_microphone =
+                                this.microphone.clone().map(|label| LiveMicrophone {
+                                    label,
+                                    settings: settings.microphone,
+                                    epoch,
+                                });
+                        }
+                    }
                     Err(error) => {
                         tracing::warn!("microphone input failed: {error}");
                         this.microphone_error = Some(error);
@@ -1370,6 +1387,48 @@ impl Feeds {
         .detach();
         cx.notify();
         epoch
+    }
+
+    /// Linux: after a pick that did not open, the feed is still on the input
+    /// it had. When that is `label`, shows `label` again without opening it a
+    /// second time, which would first close a sound card that one program
+    /// has at a time. False when the feed is not on `label`.
+    #[cfg(target_os = "linux")]
+    pub fn restore_live_microphone(&mut self, label: &str, cx: &mut Context<Self>) -> bool {
+        let Some(live) = self.live_microphone.clone() else {
+            return false;
+        };
+        if !restores_live_microphone(
+            &live,
+            label,
+            self.mic_epoch,
+            self.mic_input_released,
+            self.mic_actor.is_some(),
+        ) {
+            return false;
+        }
+        self.mic_epoch += 1;
+        self.mic_input_epoch
+            .store(self.mic_epoch, Ordering::Release);
+        self.microphone = Some(label.to_string());
+        self.microphone_settings = crate::store::RecordingDeviceSettings::for_microphone(label);
+        self.microphone_error = None;
+        self.mic_input_pending = false;
+        self.applied_settings.microphone = live.settings;
+        tracing::info!(
+            label,
+            sample_rate = ?live.settings.and_then(|settings| settings.sample_rate),
+            channels = ?live.settings.and_then(|settings| settings.channels),
+            "the microphone stays on the input that is still open"
+        );
+        self.live_microphone = Some(LiveMicrophone {
+            epoch: self.mic_epoch,
+            ..live
+        });
+        let applied = self.applied_settings;
+        self.microphone_ready = Some(async move { Ok(applied) }.boxed().shared());
+        cx.notify();
+        true
     }
 
     /// Drop the live camera and microphone inputs without forgetting what was
@@ -1389,6 +1448,10 @@ impl Feeds {
         self.mic_input_released = true;
         self.applied_settings.microphone = None;
         self.microphone_ready = None;
+        #[cfg(target_os = "linux")]
+        {
+            self.live_microphone = None;
+        }
         if let Some(actor) = self.mic_actor.clone() {
             let gate = self.mic_input_gate.clone();
             let current_epoch = self.mic_input_epoch.clone();
@@ -1899,8 +1962,71 @@ mod meter_tests {
     }
 }
 
+/// Linux: the microphone input that last opened, its format, and the
+/// selection (`mic_epoch`) it opened at.
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
+struct LiveMicrophone {
+    label: String,
+    settings: Option<microphone::MicrophoneDeviceSettings>,
+    epoch: u64,
+}
+
+/// Linux: whether the microphone label can go back to `label` without opening
+/// it again: the feed exists, its inputs are not released, `label` is the
+/// input that last opened, and the selection that just failed (`epoch`) is the
+/// only one since. With another selection in between, that one may have opened
+/// before it was replaced, so the feed is not known to be on `label`.
+#[cfg(target_os = "linux")]
+fn restores_live_microphone(
+    live: &LiveMicrophone,
+    label: &str,
+    epoch: u64,
+    released: bool,
+    has_feed: bool,
+) -> bool {
+    has_feed && !released && live.label == label && epoch == live.epoch + 1
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_pick_puts_back_only_the_microphone_the_feed_is_on() {
+        use super::{LiveMicrophone, restores_live_microphone};
+        let live = LiveMicrophone {
+            label: "Loopback".into(),
+            settings: None,
+            epoch: 3,
+        };
+        assert!(restores_live_microphone(&live, "Loopback", 4, false, true));
+        assert!(
+            !restores_live_microphone(&live, "pulse", 4, false, true),
+            "the feed is on another input"
+        );
+        assert!(
+            !restores_live_microphone(&live, "Loopback", 5, false, true),
+            "another pick came in between and may have opened"
+        );
+        let later = LiveMicrophone {
+            label: "pulse".into(),
+            settings: None,
+            epoch: 5,
+        };
+        assert!(
+            !restores_live_microphone(&later, "Loopback", 6, false, true),
+            "a later pick opened: a pick that fails after it does not put the earlier input back"
+        );
+        assert!(
+            !restores_live_microphone(&live, "Loopback", 4, true, true),
+            "the inputs were released"
+        );
+        assert!(
+            !restores_live_microphone(&live, "Loopback", 4, false, false),
+            "no feed"
+        );
+    }
+
     use super::*;
 
     #[test]
