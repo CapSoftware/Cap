@@ -958,7 +958,7 @@ const RECORDING_SHORTCUTS: [&str; 8] = [
     "cycleRecordingMode",
 ];
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const WHILE_RECORDING_SHORTCUTS: &[&str] = &[
     "stopRecording",
     "togglePauseRecording",
@@ -967,8 +967,7 @@ const WHILE_RECORDING_SHORTCUTS: &[&str] = &[
     store::DRAW_HOTKEY,
 ];
 
-/// Drawing on screen is macOS only, so its shortcut is too.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const WHILE_RECORDING_SHORTCUTS: &[&str] = &[
     "stopRecording",
     "togglePauseRecording",
