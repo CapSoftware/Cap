@@ -25,7 +25,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -103,6 +103,7 @@ pub(crate) struct ScriptState {
     failing_samples: Mutex<Vec<usize>>,
     ffmpeg_failures: Mutex<Vec<usize>>,
     hardware_failures: Mutex<Vec<usize>>,
+    hardware_falls_back: AtomicBool,
     #[cfg(target_os = "macos")]
     samples: Mutex<HashMap<usize, avf::SharedSample>>,
 }
@@ -136,6 +137,7 @@ impl ScriptState {
 
     fn emulates_hardware(&self) -> bool {
         !self.hardware_failures.lock().unwrap().is_empty()
+            || self.hardware_falls_back.load(Ordering::Relaxed)
     }
 
     fn record_vend(&self, index: usize) {
@@ -246,6 +248,15 @@ impl Registration {
     pub fn fail_ffmpeg_hardware_decode_from(&self, index: usize) {
         self.state.hardware_failures.lock().unwrap().push(index);
     }
+
+    /// FFmpeg decoders opened with a hardware device report hardware decoding
+    /// until they have decoded the first sample, then software, as FFmpeg
+    /// does when the driver cannot decode the stream. Every sample decodes.
+    pub fn fall_back_to_software_after_the_first_hardware_frame(&self) {
+        self.state
+            .hardware_falls_back
+            .store(true, Ordering::Relaxed);
+    }
 }
 
 impl Drop for Registration {
@@ -270,6 +281,7 @@ pub fn register(script: Script) -> Registration {
         failing_samples: Mutex::new(Vec::new()),
         ffmpeg_failures: Mutex::new(Vec::new()),
         hardware_failures: Mutex::new(Vec::new()),
+        hardware_falls_back: AtomicBool::new(false),
         #[cfg(target_os = "macos")]
         samples: Mutex::new(HashMap::new()),
     });
@@ -318,7 +330,7 @@ impl Demuxer {
     /// Whether this reader emulates a hardware decoder, see
     /// [`Registration::fail_ffmpeg_hardware_decode_from`].
     pub(crate) fn is_hardware(&self) -> bool {
-        self.hardware
+        self.hardware && !(self.next > 0 && self.state.hardware_falls_back.load(Ordering::Relaxed))
     }
 
     pub(crate) fn start_time(&self) -> i64 {

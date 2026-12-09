@@ -248,6 +248,24 @@ impl<'a> RbspBits<'a> {
     }
 }
 
+/// VA-API on the first of `nodes` that opens. The caller decodes in
+/// software when none does.
+#[cfg(target_os = "linux")]
+fn use_vaapi_device(
+    decoder: &mut avcodec::decoder::Video,
+    nodes: &[PathBuf],
+) -> Result<HwDevice, &'static str> {
+    let mut result = Err("no VA-API render node");
+    for node in nodes {
+        result = decoder.try_use_vaapi_device(node);
+        match &result {
+            Ok(_) => break,
+            Err(error) => info!("VA-API decode unavailable on {}: {error}", node.display()),
+        }
+    }
+    result
+}
+
 fn configure_software_threading(decoder: &mut avcodec::decoder::Decoder, width: u32, height: u32) {
     let pixel_count = (width as u64) * (height as u64);
     let cpu_count = num_cpus::get();
@@ -566,7 +584,15 @@ impl FFmpegDecoder {
                     hardware_session = linux_hardware_decode_session(hw_device_type)
                         .map(cap_enc_ffmpeg::hardware_crash::HardwareEncoderSession::begin);
                 }
-                match decoder.try_use_hw_device(hw_device_type) {
+                #[cfg(target_os = "linux")]
+                let device = if hw_device_type == AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI {
+                    use_vaapi_device(&mut decoder, &cap_enc_ffmpeg::vaapi_decode_render_nodes())
+                } else {
+                    decoder.try_use_hw_device(hw_device_type)
+                };
+                #[cfg(not(target_os = "linux"))]
+                let device = decoder.try_use_hw_device(hw_device_type);
+                match device {
                     Ok(device) => {
                         info!(
                             "Using hardware acceleration for {width}x{height} video (device: {:?})",
@@ -1379,5 +1405,96 @@ mod tests {
                 assert_eq!(timeline(&disabled), ["opened", "dropped"], "{disabled}");
             }
         }
+    }
+
+    /// Y, U and V samples in that order, from a software (YUV420P) or a
+    /// VA-API (NV12) frame, so both decodes compare sample for sample.
+    #[cfg(target_os = "linux")]
+    fn yuv420_samples(frame: avframe::Video) -> (Option<i64>, Vec<u8>) {
+        let rows = |plane: usize, bytes: usize, height: u32| {
+            frame
+                .data(plane)
+                .chunks(frame.stride(plane))
+                .take(height as usize)
+                .flat_map(|row| row[..bytes].to_vec())
+                .collect::<Vec<u8>>()
+        };
+        let (width, height) = (frame.width(), frame.height());
+        let (chroma_width, chroma_height) = (width.div_ceil(2), height.div_ceil(2));
+        let mut samples = rows(0, width as usize, height);
+        match frame.format() {
+            avformat::Pixel::YUV420P => {
+                samples.extend(rows(1, chroma_width as usize, chroma_height));
+                samples.extend(rows(2, chroma_width as usize, chroma_height));
+            }
+            avformat::Pixel::NV12 => {
+                let chroma = rows(1, 2 * chroma_width as usize, chroma_height);
+                samples.extend(chroma.iter().step_by(2));
+                samples.extend(chroma.iter().skip(1).step_by(2));
+            }
+            format => panic!("unexpected decoded format {format:?}"),
+        }
+        (frame.timestamp().or_else(|| frame.pts()), samples)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn yuv420_frames(decoder: &mut FFmpegDecoder) -> Vec<(Option<i64>, Vec<u8>)> {
+        decoder
+            .frames()
+            .map(|frame| yuv420_samples(frame.unwrap()))
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_vaapi_request_decodes_the_same_frames_as_software() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("segments");
+        encode_segments(&source);
+        let expected = yuv420_frames(&mut FFmpegDecoder::new(&source, None).unwrap());
+        assert_eq!(expected.len(), 120);
+
+        let mut decoder =
+            FFmpegDecoder::new(&source, Some(AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI)).unwrap();
+        // Hosts without a VA-API render node decode in software, as before.
+        if cap_enc_ffmpeg::vaapi_decode_render_nodes().is_empty() {
+            assert!(decoder.hw_device.is_none());
+        }
+        assert_eq!(yuv420_frames(&mut decoder), expected);
+        for time in [1.5, 0.0, 3.0] {
+            let mut reference = FFmpegDecoder::new(&source, None).unwrap();
+            reference.reset(time).unwrap();
+            decoder.reset(time).unwrap();
+            assert_eq!(yuv420_frames(&mut decoder), yuv420_frames(&mut reference));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_vaapi_on_unusable_nodes_leaves_the_decoder_in_software() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("segments");
+        encode_segments(&source);
+        let expected = yuv420_frames(&mut FFmpegDecoder::new(&source, None).unwrap());
+
+        // Paths that are never a usable render node: a device that is not a
+        // GPU, a plain file and a missing path. libva fails on each.
+        let not_a_node = directory.path().join("renderD128");
+        std::fs::write(&not_a_node, b"").unwrap();
+        let nodes = [
+            PathBuf::from("/dev/null"),
+            not_a_node,
+            PathBuf::from("/nonexistent/renderD128"),
+        ];
+
+        let mut decoder = FFmpegDecoder::new(&source, None).unwrap();
+        assert!(use_vaapi_device(&mut decoder.decoder, &nodes).is_err());
+        assert!(use_vaapi_device(&mut decoder.decoder, &[]).is_err());
+        let context = unsafe { &*decoder.decoder.as_ptr() };
+        assert!(context.hw_device_ctx.is_null());
+        // A device that opened would have installed its get_format flag.
+        assert!(context.opaque.is_null());
+        assert!(!decoder.is_hardware_accelerated());
+        assert_eq!(yuv420_frames(&mut decoder), expected);
     }
 }

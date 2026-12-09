@@ -134,6 +134,11 @@ impl Drop for HwDevice {
 
 pub trait CodecContextExt {
     fn try_use_hw_device(&mut self, device_type: AVHWDeviceType) -> Result<HwDevice, &'static str>;
+
+    /// VA-API on one DRM render node. FFmpeg's default device is the first
+    /// node libva can open, which can be a virtual device or the wrong GPU.
+    #[cfg(target_os = "linux")]
+    fn try_use_vaapi_device(&mut self, node: &std::path::Path) -> Result<HwDevice, &'static str>;
 }
 
 impl CodecContextExt for codec::decoder::decoder::Decoder {
@@ -169,6 +174,49 @@ impl CodecContextExt for codec::decoder::decoder::Decoder {
                 // downloaded at once, so NVDEC's pool needs headroom. NVDEC
                 // caps a decoder at 32 surfaces including the DPB (~16).
                 (*self.as_mut_ptr()).extra_hw_frames = 12;
+            }
+
+            HW_PIX_FMT.set((*hw_config).pix_fmt);
+
+            let context = self.as_mut_ptr();
+            let software_fallback = Arc::new(AtomicBool::new(false));
+
+            install_get_format(context, &software_fallback);
+            (*context).hw_device_ctx = av_buffer_ref(hw_device_ctx);
+
+            Ok(HwDevice {
+                device_type,
+                ctx: hw_device_ctx,
+                software_fallback,
+            })
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn try_use_vaapi_device(&mut self, node: &std::path::Path) -> Result<HwDevice, &'static str> {
+        let device_type = AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI;
+        let codec = self.codec().ok_or("no codec")?;
+        let node = std::ffi::CString::new(node.as_os_str().as_encoded_bytes())
+            .map_err(|_| "render node path has a NUL byte")?;
+
+        unsafe {
+            let Some(hw_config) = codec.hw_configs().find(|&config| {
+                (*config).device_type == device_type
+                    && (*config).methods & (AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX as i32) == 1
+            }) else {
+                return Err("no hw config");
+            };
+
+            let mut hw_device_ctx = null_mut();
+            if av_hwdevice_ctx_create(
+                &mut hw_device_ctx,
+                device_type,
+                node.as_ptr(),
+                null_mut(),
+                0,
+            ) < 0
+            {
+                return Err("failed to create hw device context");
             }
 
             HW_PIX_FMT.set((*hw_config).pix_fmt);
