@@ -1539,6 +1539,26 @@ mod tests {
         saved_cut(path);
     }
 
+    #[test]
+    fn failed_studio_export_reports_an_invalid_lock_directory() {
+        let parent = tempfile::tempdir().unwrap();
+        let project = parent.path().join("recording.cap");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(parent.path().join(".recording-locks"), b"file").unwrap();
+        std::fs::write(
+            project.join("recording-meta.json"),
+            r#"{"pretty_name":"Studio","status":{"status":"Failed","error":"Stopped"},"segments":[]}"#,
+        ).unwrap();
+
+        let error = crate::project::config_set(project.clone(), "{}", crate::OutputFormat::Text)
+            .unwrap_err();
+        assert!(
+            error.contains("Recording lock directory is not a directory"),
+            "{error}"
+        );
+        assert!(!project.join("project-config.json").exists());
+    }
+
     #[tokio::test]
     async fn failed_studio_export_checks_before_restoring_a_backup() {
         for staged_config in [false, true] {
