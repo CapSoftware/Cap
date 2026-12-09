@@ -91,6 +91,87 @@ fn numbers(text: &str) -> impl Iterator<Item = &str> {
         .filter(|word| word.chars().any(char::is_numeric))
 }
 
+fn condition(text: &str) -> Option<(&str, &str)> {
+    let (start, marker) = text
+        .unicode_word_indices()
+        .find(|(_, word)| word.eq_ignore_ascii_case("if") || word.eq_ignore_ascii_case("unless"))?;
+    let tail = &text[start + marker.len()..];
+    let clause = if start == 0 {
+        tail.split_once(',').map_or(tail, |(first, _)| first)
+    } else {
+        tail
+    };
+    Some((marker, clause))
+}
+
+fn free_of_charge(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.split(['.', ',', ';', ':', '!', '?']).any(|clause| {
+        clause.trim_end().ends_with("for free")
+            || clause.contains("free of charge")
+            || clause.contains("at no cost")
+            || clause.contains("at no charge")
+    })
+}
+
+fn is_price(number: &str) -> bool {
+    number.starts_with(['$', '£', '€'])
+}
+
+fn rate_units(text: &str) -> impl Iterator<Item = &str> {
+    let words = text.unicode_words();
+    text.unicode_words()
+        .zip(words.skip(1))
+        .filter_map(|(word, unit)| word.eq_ignore_ascii_case("per").then_some(unit))
+}
+
+fn period(word: &str) -> Option<&'static str> {
+    match word.to_ascii_lowercase().as_str() {
+        "year" | "yearly" | "annual" | "annually" => Some("year"),
+        "month" | "monthly" => Some("month"),
+        "week" | "weekly" => Some("week"),
+        "day" | "daily" => Some("day"),
+        _ => None,
+    }
+}
+
+fn billing_period(text: &str) -> Option<&'static str> {
+    rate_units(text)
+        .find_map(period)
+        .or_else(|| text.unicode_words().find_map(period))
+}
+
+fn price_period(text: &str, price: &str) -> Option<&'static str> {
+    if !numbers(text).any(|word| word == price) {
+        return None;
+    }
+    if numbers(text).filter(|word| is_price(word)).nth(1).is_none() {
+        return billing_period(text);
+    }
+    let (start, _) = text
+        .match_indices(price)
+        .find(|(i, _)| numbers(&text[*i..]).next() == Some(price))?;
+    let tail = &text[start + price.len()..];
+    billing_period(tail.split(['$', '£', '€']).next()?)
+}
+
+fn supports_rate(point: &str, said: &str, price: &str) -> bool {
+    if let Some(billing) = price_period(point, price)
+        && !said
+            .unicode_sentences()
+            .any(|sentence| price_period(sentence, price) == Some(billing))
+    {
+        return false;
+    }
+    rate_units(point)
+        .filter(|unit| period(unit).is_none())
+        .all(|unit| {
+            let plural = format!("{unit}s");
+            said.unicode_words()
+                .any(|word| word.eq_ignore_ascii_case(unit) || word.eq_ignore_ascii_case(&plural))
+        })
+}
+
 pub(super) fn consistent(point: &str, said: &str) -> bool {
     let negated = |phrase: &str| {
         phrase.unicode_words().any(|word| {
@@ -100,10 +181,16 @@ pub(super) fn consistent(point: &str, said: &str) -> bool {
                 || word.ends_with("n't")
         })
     };
-    if !numbers(point).all(|number| numbers(said).any(|word| word == number)) {
-        return false;
+    for number in numbers(point) {
+        if !numbers(said).any(|word| word == number)
+            || (is_price(number) && !supports_rate(point, said, number))
+        {
+            return false;
+        }
     }
-    if !negated(point) && !negated(said) {
+    let free = free_of_charge(point);
+    let guard = condition(point);
+    if !free && guard.is_none() && !negated(point) && !negated(said) {
         return true;
     }
     let words = stems(point);
@@ -113,7 +200,23 @@ pub(super) fn consistent(point: &str, said: &str) -> bool {
             .filter(|word| words.contains(word))
             .count()
     });
-    closest.is_some_and(|sentence| negated(point) == negated(sentence))
+    let Some(sentence) = closest else {
+        return false;
+    };
+    if negated(point) != negated(sentence) || (free && !free_of_charge(sentence)) {
+        return false;
+    }
+    if let Some((marker, clause)) = guard {
+        let Some((spoken, spoken_clause)) = condition(sentence) else {
+            return false;
+        };
+        let required = stems(clause);
+        let said_words = stems(spoken_clause);
+        return marker.eq_ignore_ascii_case(spoken)
+            && !required.is_empty()
+            && required.iter().all(|word| said_words.contains(word));
+    }
+    true
 }
 
 fn claims(text: &str) -> Vec<Range<usize>> {
@@ -125,9 +228,20 @@ fn claims(text: &str) -> Vec<Range<usize>> {
             if c == ';'
                 || (c == ':' && tail.starts_with(' '))
                 || (c == ','
+                    && tail.starts_with(" or ")
+                    && numbers(&sentence[start..i]).any(is_price)
+                    && numbers(tail).any(is_price))
+                || (c == ','
                     && [" and ", " plus ", " but "]
                         .iter()
-                        .any(|p| tail.starts_with(p)))
+                        .any(|p| tail.starts_with(p))
+                    && tail
+                        .split([';', ':', ','])
+                        .next()
+                        .unwrap_or_default()
+                        .unicode_words()
+                        .nth(3)
+                        .is_some())
             {
                 out.push(offset + start..offset + i);
                 start = i + c.len_utf8();
@@ -145,19 +259,28 @@ fn claims(text: &str) -> Vec<Range<usize>> {
 }
 
 fn focus(time: Excerpt, lines: &[Passage], text: &str) -> Excerpt {
-    if lines.iter().any(|p| {
-        p.words.is_empty()
-            || p.words.iter().any(|w| {
-                w.start_ms < p.time.start_ms || w.end_ms > p.time.end_ms || w.end_ms <= w.start_ms
-            })
-    }) {
+    if numbers(text).any(is_price)
+        || lines.iter().any(|p| {
+            p.words.is_empty()
+                || p.words.iter().any(|w| {
+                    w.start_ms < p.time.start_ms
+                        || w.end_ms > p.time.end_ms
+                        || w.end_ms <= w.start_ms
+                })
+        })
+    {
         return time;
     }
     let wanted = stems(text);
+    let guard = condition(text);
     let mut matched = HashSet::new();
     let mut start = time.end_ms;
     let mut end = time.start_ms;
     for word in lines.iter().flat_map(|line| &line.words) {
+        if guard.is_some_and(|(marker, _)| word.text.eq_ignore_ascii_case(marker)) {
+            start = start.min(word.start_ms);
+            end = end.max(word.end_ms);
+        }
         for stem in stems(&word.text) {
             if wanted.contains(&stem) {
                 matched.insert(stem);
@@ -205,7 +328,32 @@ pub(super) fn matches(points: &[&str], passages: &[Passage], parts: &[Part]) -> 
         .map(|(index, range)| &points[*index][range.clone()])
         .collect();
     let mut scores = vec![0.; points.len()];
-    let matched = link(&texts, &turns, tuning);
+    let mut matched = link(&texts, &turns, tuning);
+    let (indices, guarded): (Vec<_>, Vec<_>) = texts
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(_, text)| condition(text).is_some())
+        .unzip();
+    if !guarded.is_empty() {
+        let conditional_turns: Vec<_> = turns
+            .iter()
+            .map(|turn| SourceTurn {
+                text: if condition(turn.text).is_some() {
+                    turn.text
+                } else {
+                    ""
+                },
+                speaker: "",
+            })
+            .collect();
+        for (i, found) in indices
+            .into_iter()
+            .zip(link(&guarded, &conditional_turns, tuning))
+        {
+            matched[i] = found;
+        }
+    }
     for (((index, range), text), found) in claims.into_iter().zip(texts).zip(matched) {
         let Some(found) = found else {
             continue;
@@ -340,6 +488,119 @@ mod tests {
         );
         assert!(!consistent("The fee is 50%.", "The fee is 150%."));
         assert!(!consistent("The fee is $50.", "The fee is £50."));
+    }
+
+    #[test]
+    fn linking_a_price_needs_the_right_terms_in_the_quote() {
+        let point = "Move the shared company archives for free, usually within hours.";
+        for said in [
+            "We move the shared company archives within hours.",
+            "We move the shared company archives for free plan users.",
+            "We move the shared company archives within hours. Try the editor for free.",
+        ] {
+            assert!(!consistent(point, said));
+        }
+        assert!(consistent(
+            point,
+            "We move the shared company archives at no cost."
+        ));
+        assert!(!consistent(
+            "The archive plan is $25 per year.",
+            "The archive plan is $25 per month. Renew each year."
+        ));
+        assert!(!consistent(
+            "The archive plan is $25 per user per year.",
+            "The archive plan is $25 per year for the entire company."
+        ));
+        assert!(!consistent(
+            "The archive plan is $25 per year.",
+            "Last year we charged $25 per month."
+        ));
+        let mixed = "We charge $250 per year or $25 per month.";
+        assert!(!consistent(
+            "The archive service costs $25 per year.",
+            mixed
+        ));
+        assert!(consistent(
+            "The archive service costs $25 per month.",
+            mixed
+        ));
+        assert!(consistent(
+            "The archive service costs $250 per year.",
+            mixed
+        ));
+        assert!(consistent(
+            "The archive plan is $25 per user per year.",
+            "How many users? The archive plan is $25 annually."
+        ));
+    }
+
+    #[test]
+    fn separate_prices_and_short_lists_highlight_only_complete_supported_phrases() {
+        let rate = "The archive service costs $25 per year";
+        let point = format!("{rate}, or $750 for 30 accounts.");
+        let list = "Team members can view, comment on, and download files";
+        let lines = collect(vec![line("rate", rate), line("features", list)]);
+        let parts = [part(Source::System)];
+        let [Some(first), Some(second)] = &matches(&[&point, list], &lines, &parts)[..] else {
+            panic!("missing excerpts");
+        };
+        assert_eq!(&point[first.range.clone()], rate);
+        assert_eq!(&list[second.range.clone()], list);
+    }
+
+    #[test]
+    fn conditional_actions_require_the_condition_and_keep_it_audible() {
+        let claim = "Reserve the conference hall downtown if the client signs";
+        let unconditional = "Reserve the conference hall downtown once the client signs";
+        assert!(!consistent(claim, unconditional));
+        assert!(!consistent(
+            "We will move the files if the client signs.",
+            "We will move the files if the client declines."
+        ));
+        assert!(!consistent(
+            "We will move the files if the client signs.",
+            "If the client declines, someone else signs and we will move the files."
+        ));
+        assert!(!consistent(
+            claim,
+            "Reserve the conference hall downtown unless the client signs"
+        ));
+        assert!(!consistent(
+            claim,
+            "Reserve the conference hall downtown if funding clears"
+        ));
+        let mut offer = line(
+            "conditional",
+            "If the client signs, reserve the conference hall downtown",
+        );
+        offer.words = offer
+            .text
+            .split_whitespace()
+            .enumerate()
+            .map(|(i, word)| {
+                let start_ms = if i == 0 {
+                    10_050
+                } else {
+                    13_000 + i as u64 * 100
+                };
+                Word {
+                    text: word.into(),
+                    start_ms,
+                    end_ms: start_ms + 100,
+                }
+            })
+            .collect();
+        let mut earlier = line("other", unconditional);
+        earlier.start_ms = 1_000;
+        earlier.end_ms = 3_000;
+        let lines = collect(vec![earlier, offer]);
+        let parts = [part(Source::System)];
+        let [Some(hit)] = &matches(&[claim], &lines, &parts)[..] else {
+            panic!("missing conditional excerpt");
+        };
+        assert_eq!(hit.ids, ["conditional"]);
+        assert_eq!(hit.excerpt.start_ms, 10_000);
     }
 
     #[test]
