@@ -256,6 +256,20 @@ fn run_opts(opts: Opts) -> Ran {
         slow_cloud_live,
         voices: None,
         audio: Vec::new(),
+        cloud_repair: cloud::RepairAccess::for_meeting(
+            &cap_meetings::library::MeetingDetails {
+                engine: Some("cloud".into()),
+                ..Default::default()
+            },
+            &crate::store::AuthSnapshot {
+                server_url: "https://example.invalid".into(),
+                user_id: Some("test".into()),
+                token: Some("stub".into()),
+                plan_upgraded: true,
+                ..Default::default()
+            },
+            &Arc::new(AtomicBool::new(true)),
+        ),
         gaps,
         runtime: runtime.handle().clone(),
         events: events_tx,
@@ -1059,6 +1073,7 @@ fn a_repair_never_writes_words_a_line_already_has() {
             slow_cloud_live: None,
             voices: None,
             audio: Vec::new(),
+            cloud_repair: None,
             gaps: vec![gap],
             runtime: runtime.handle().clone(),
             events: events_tx,
@@ -1300,6 +1315,7 @@ fn bench(gap: Gap, audio: Vec<AudioPart>) -> Bench {
             slow_cloud_live: None,
             voices: None,
             audio,
+            cloud_repair: None,
             gaps: vec![gap],
             runtime: runtime.handle().clone(),
             events: events_tx,
@@ -1638,4 +1654,22 @@ fn an_engine_thread_that_already_ended_is_not_kept() {
     abandoned.keep(thread);
     assert!(abandoned.0.is_empty());
     assert!(!abandoned.running());
+}
+
+#[test]
+fn cloud_on_resume_does_not_send_earlier_audio_without_permission() {
+    let mut b = bench(tail_gap(START, 32_000), Vec::new());
+    b.worker.set_mode(cloud_mode(), None);
+    b.worker.hooks.audio = Some(Arc::new(|_, _, len| Some(vec![0.1; len as usize])));
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let sent = calls.clone();
+    b.worker.hooks.cloud = Some(Arc::new(move |_| {
+        sent.fetch_add(1, Ordering::SeqCst);
+        Ok(cloud::CloudTranscript::default())
+    }));
+    b.worker.repair_live();
+    b.worker.await_cloud();
+    b.worker.drain();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(b.worker.gaps.len(), 1);
 }

@@ -1,8 +1,17 @@
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use serde::Deserialize;
 
-use super::timeline::{self, RATE};
+use super::{
+    persist,
+    timeline::{self, RATE},
+};
 
 pub const CLIP_MAX_SECONDS: u64 = 120;
 pub const CLIP_MAX_BYTES: usize = 4_000_000;
@@ -222,14 +231,87 @@ pub struct CloudTranscript {
     pub words: Vec<CloudWord>,
 }
 
+#[derive(Clone)]
+pub struct RepairAccess {
+    pub account: String,
+    enabled: Arc<AtomicBool>,
+}
+
+impl RepairAccess {
+    fn account(auth: &crate::store::AuthSnapshot) -> Option<String> {
+        use sha2::{Digest, Sha256};
+
+        let server = auth.server_url.trim_end_matches('/');
+        let user = auth.user_id.as_deref()?;
+        if server.trim().is_empty()
+            || user.trim().is_empty()
+            || !auth.is_upgraded()
+            || auth
+                .token
+                .as_deref()
+                .is_none_or(|token| token.trim().is_empty())
+        {
+            return None;
+        }
+        let digest = Sha256::new()
+            .chain_update(server)
+            .chain_update([0])
+            .chain_update(user)
+            .finalize();
+        Some(format!("{digest:x}"))
+    }
+
+    pub fn for_meeting(
+        meeting: &cap_meetings::library::MeetingDetails,
+        auth: &crate::store::AuthSnapshot,
+        enabled: &Arc<AtomicBool>,
+    ) -> Option<Self> {
+        if !enabled.load(Ordering::Acquire) || meeting.engine.as_deref() != Some("cloud") {
+            return None;
+        }
+        let account = Self::account(auth)?;
+        // A repair can span several files, including earlier recordings of a resumed note.
+        for key in [persist::AUDIO_PARTS_KEY, persist::SCRATCH_PARTS_KEY] {
+            if let Some(parts) = meeting.extra.get(key)
+                && !parts
+                    .as_array()?
+                    .iter()
+                    .all(|part| part["cloudRepairAccount"].as_str() == Some(account.as_str()))
+            {
+                return None;
+            }
+        }
+        Some(Self {
+            account,
+            enabled: enabled.clone(),
+        })
+    }
+
+    fn allows(&self, auth: &crate::store::AuthSnapshot) -> bool {
+        self.enabled.load(Ordering::Acquire) && Self::account(auth).as_ref() == Some(&self.account)
+    }
+}
+
 pub async fn transcribe(
     wav: Vec<u8>,
     language: &str,
     vocabulary: &[String],
     speakers: Option<&SpeakerSession>,
     timeout: Duration,
+    repair: Option<&RepairAccess>,
 ) -> Result<CloudTranscript, CloudError> {
-    let (server, token) = credentials()?;
+    let (server, token) = if let Some(repair) = repair {
+        let auth = crate::store::auth_snapshot();
+        if !repair.allows(&auth) {
+            return Err(CloudError::NotSignedIn);
+        }
+        (
+            auth.server_url.trim_end_matches('/').to_string(),
+            auth.token.ok_or(CloudError::NotSignedIn)?,
+        )
+    } else {
+        credentials()?
+    };
     let client = client(Some(timeout))?;
     let mut request = client
         .post(format!("{server}/api/desktop/meetings/transcribe"))
@@ -503,5 +585,118 @@ mod tests {
         assert_eq!(clip.source_ms(500.0), Some(10_500));
         assert_eq!(clip.source_ms(1_100.0), None, "the gap between parts");
         assert_eq!(clip.source_ms(1_300.0), Some(30_100));
+    }
+}
+
+#[cfg(test)]
+mod repair_tests {
+    use super::*;
+    use crate::store::AuthSnapshot;
+    use cap_meetings::library::{DocKind, Library, MeetingDetails};
+    use serde_json::json;
+
+    fn account(user: &str) -> AuthSnapshot {
+        AuthSnapshot {
+            server_url: "https://example.invalid".into(),
+            user_id: Some(user.into()),
+            token: Some("test-only".into()),
+            plan_upgraded: true,
+            ..AuthSnapshot::default()
+        }
+    }
+
+    #[test]
+    fn every_kept_and_scratch_part_needs_the_same_cloud_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path().join("documents")).unwrap();
+        let mut note = library
+            .create(DocKind::Meeting, chrono::Utc::now(), 21)
+            .unwrap();
+        let mut meeting = MeetingDetails {
+            engine: Some("cloud".into()),
+            ..MeetingDetails::default()
+        };
+        let auth = account("one");
+        let enabled = Arc::new(AtomicBool::new(true));
+        let permission = RepairAccess::for_meeting(&meeting, &auth, &enabled).unwrap();
+        let part =
+            json!({"file":"audio/you.ogg","source":"mic","cloudRepairAccount":permission.account});
+        let scratch =
+            json!({"file":"you-2.ogg","source":"mic","cloudRepairAccount":permission.account});
+        meeting
+            .extra
+            .insert(persist::AUDIO_PARTS_KEY.into(), json!([part]));
+        meeting
+            .extra
+            .insert(persist::SCRATCH_PARTS_KEY.into(), json!([scratch]));
+        note.meeting = Some(meeting);
+        library.save(&note).unwrap();
+        let mut meeting = library.load(&note.id).unwrap().meeting.unwrap();
+        let allows = |m: &MeetingDetails| RepairAccess::for_meeting(m, &auth, &enabled).is_some();
+        assert!(allows(&meeting));
+        for engine in [
+            None,
+            Some("none"),
+            Some("local"),
+            Some("local:base"),
+            Some("future"),
+        ] {
+            meeting.engine = engine.map(str::to_owned);
+            assert!(!allows(&meeting));
+        }
+        meeting.engine = Some("cloud".into());
+        for key in [persist::AUDIO_PARTS_KEY, persist::SCRATCH_PARTS_KEY] {
+            let mut mixed = meeting.clone();
+            let part = &mut mixed.extra.get_mut(key).unwrap()[0];
+            part.as_object_mut().unwrap().remove("cloudRepairAccount");
+            assert!(!allows(&mixed));
+            mixed.extra.get_mut(key).unwrap()[0]["cloudRepairAccount"] = "another-account".into();
+            assert!(!allows(&mixed));
+        }
+        assert!(RepairAccess::for_meeting(&meeting, &account("two"), &enabled).is_none());
+        enabled.store(false, Ordering::Release);
+        assert!(!allows(&meeting));
+        assert!(!permission.allows(&auth));
+    }
+
+    #[test]
+    fn a_queued_repair_rechecks_the_account_and_server_before_each_attempt() {
+        let auth = account("one");
+        let permission = RepairAccess::for_meeting(
+            &MeetingDetails {
+                engine: Some("cloud".into()),
+                ..MeetingDetails::default()
+            },
+            &auth,
+            &Arc::new(AtomicBool::new(true)),
+        )
+        .unwrap();
+        assert!(permission.allows(&auth));
+        assert!(permission.allows(&AuthSnapshot {
+            token: Some("refreshed".into()),
+            ..auth.clone()
+        }));
+        for changed in [
+            account("two"),
+            AuthSnapshot::default(),
+            AuthSnapshot {
+                token: None,
+                ..auth.clone()
+            },
+            AuthSnapshot {
+                user_id: None,
+                ..auth.clone()
+            },
+            AuthSnapshot {
+                plan_upgraded: false,
+                ..auth.clone()
+            },
+            AuthSnapshot {
+                server_url: "https://other.invalid".into(),
+                ..auth.clone()
+            },
+        ] {
+            assert!(!permission.allows(&changed));
+        }
     }
 }

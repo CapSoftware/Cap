@@ -211,6 +211,7 @@ pub struct EngineConfig {
     pub voices: Option<VoicesConfig>,
     /// The meeting's saved tracks, read again to repair gaps.
     pub audio: Vec<AudioPart>,
+    pub cloud_repair: Option<cloud::RepairAccess>,
     /// Gaps already in the transcript (a resumed or recovered meeting).
     pub gaps: Vec<Gap>,
     pub runtime: tokio::runtime::Handle,
@@ -650,6 +651,7 @@ struct CloudLane {
 
 struct LaneJob {
     clip: Clip,
+    repair: Option<cloud::RepairAccess>,
     language: String,
     speakers: Option<cloud::SpeakerSession>,
     /// Time this clip may spend in retries.
@@ -707,6 +709,7 @@ impl CloudLane {
                                     &vocabulary,
                                     job.speakers.as_ref(),
                                     request_timeout(job.clip.duration_ms()),
+                                    job.repair.as_ref(),
                                 )),
                             },
                         };
@@ -1650,11 +1653,19 @@ impl Worker {
             .map(|p| (p.source_start_sample, p.len))
             .collect();
         let live = clip.repair.is_none();
+        let repair = if live {
+            None
+        } else if let Some(access) = &self.config.cloud_repair {
+            Some(access.clone())
+        } else {
+            return Err(clip);
+        };
         let Some(lane) = self.lane(source) else {
             return Err(clip);
         };
         let job = LaneJob {
             clip,
+            repair,
             language,
             speakers,
             budget,
@@ -2155,6 +2166,7 @@ impl Worker {
         self.repair_at = None;
         if self.bridge.is_some()
             || self.cloud_refused
+            || self.config.cloud_repair.is_none()
             || !matches!(self.mode, EngineMode::Cloud { .. })
         {
             return;
@@ -2186,7 +2198,10 @@ impl Worker {
         // file as it was then; after Stop the files are complete.
         self.readers = [None, None];
         self.heard = self.heard_spans();
-        if matches!(self.mode, EngineMode::Cloud { .. }) && !self.cloud_refused {
+        if self.config.cloud_repair.is_some()
+            && matches!(self.mode, EngineMode::Cloud { .. })
+            && !self.cloud_refused
+        {
             self.bridge = None;
             let open: Vec<Gap> = self
                 .gaps
@@ -2292,7 +2307,10 @@ impl Worker {
         if self.config.audio.is_empty() {
             return false;
         }
-        let cloud = matches!(self.mode, EngineMode::Cloud { .. }) && !self.cloud_refused && self.bridge.is_none();
+        let cloud = self.config.cloud_repair.is_some()
+            && matches!(self.mode, EngineMode::Cloud { .. })
+            && !self.cloud_refused
+            && self.bridge.is_none();
         if !cloud && self.local_model().is_none() {
             return false;
         }
