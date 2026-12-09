@@ -927,7 +927,6 @@ fn drag_dir() -> Option<PathBuf> {
     Some(std::env::temp_dir().join("cap-recent-drag"))
 }
 
-/// In the private per-user folder; none when there is no usable one.
 #[cfg(target_os = "linux")]
 fn drag_dir() -> Option<PathBuf> {
     match crate::linux_private_temp::subdir("recent-drag") {
