@@ -35,6 +35,8 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 60
     env:
+      CAP_DISABLE_STORED_AUTH: "1"
+      CAP_SERVER_URL: "http://127.0.0.1:9"
       RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
       CARGO_PROFILE_CI_VERIFY_DEBUG_ASSERTIONS: "false"
     steps:
@@ -65,3 +67,6 @@ jobs:
       - name: Test CLI and MCP
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --locked --profile ci-verify -p cap -p cap-cli-install --no-fail-fast
+      - name: Verify caption pixels after edits and cuts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo test --locked --profile ci-verify -p cap --test cli caption_ -- --ignored --test-threads=1

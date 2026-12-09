@@ -288,6 +288,45 @@ def edit_and_export(studio, directory, project):
     )
 
 
+def reject_damaged_previews(studio, directory):
+    project = directory / "Damaged.cap"
+    project.mkdir()
+    source = directory / "edited.mp4"
+    movie = project / "display.mp4"
+    data = bytearray(source.read_bytes())
+    movie.write_bytes(data)
+    metadata = {"pretty_name": "Damaged", "display": {"path": movie.name, "fps": 30}}
+    (project / "recording-meta.json").write_text(json.dumps(metadata), encoding="utf-8")
+    args = {"project": str(project), "frame": 0, "resolution": "640x360", "fps": 30}
+    studio.call("frame", image=directory / "healthy.png", **args)
+    packets = json.loads(
+        subprocess.check_output(
+            [
+                "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                "packet=pos,size", "-of", "json", source,
+            ],
+            timeout=30,
+        )
+    )["packets"]
+    require(len(packets) == 30, "Missing packets in preview fixture")
+    for packet in packets:
+        start, size = int(packet["pos"]), int(packet["size"])
+        require(0 <= start < start + size <= len(data), "Invalid video packet")
+        data[start : start + size] = bytes(size)
+    movie.write_bytes(data)
+    for force in [False, True]:
+        response = studio.send(
+            "tools/call",
+            {"name": "studio_frame", "arguments": {**args, "force_ffmpeg_decoder": force}},
+        )
+        require(response.get("isError"), "Damaged footage returned a successful preview")
+        require(
+            all(item["type"] != "image" for item in response["content"]),
+            "Damaged footage returned a substitute image",
+        )
+    print("Both decoders rejected damaged footage without returning an image.")
+
+
 def main(cli):
     with tempfile.TemporaryDirectory(prefix="cap-studio-") as scratch, Studio(cli) as studio:
         directory = Path(scratch)
@@ -309,6 +348,7 @@ def main(cli):
             )
         check_pixels(source, animated=True)
         edit_and_export(studio, directory, project)
+        reject_damaged_previews(studio, directory)
 
 
 if __name__ == "__main__":
