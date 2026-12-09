@@ -577,6 +577,115 @@ fn notes_markdown(library: &Library, id: &str) -> String {
         .unwrap_or_default()
 }
 
+fn open_empty_meeting(f: &Fixture, cx: &mut VisualTestContext) -> String {
+    let id = f.store.read_with(cx, |s, _| {
+        s.snapshot
+            .docs
+            .iter()
+            .find(|d| d.kind == DocKind::Meeting)
+            .unwrap()
+            .id
+            .clone()
+    });
+    f.library
+        .write_notes(&id, &Document::new().to_json())
+        .unwrap();
+    f.store.update(cx, |s, cx| {
+        s.update_meta(
+            &id,
+            |meta| {
+                meta.title_is_auto = true;
+                meta.meeting.as_mut().unwrap().ended_at = Some(Utc::now());
+            },
+            cx,
+        );
+        s.open(Some(id.clone()), cx);
+    });
+    cx.run_until_parked();
+    id
+}
+
+#[gpui::test]
+fn switching_notes_rechecks_pending_repairs_after_queued_saves(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(cx);
+    let id = open_empty_meeting(&f, cx);
+    let mut meta = f.library.load(&id).unwrap();
+    meta.meeting
+        .as_mut()
+        .unwrap()
+        .extra
+        .insert("repairPending".into(), true.into());
+    let library = f.library.clone();
+    super::writer::hold();
+    super::writer::submit(move || library.save(&meta).unwrap());
+    f.store.update(cx, |s, cx| s.open(None, cx));
+    cx.run_until_parked();
+    super::writer::release();
+    cx.run_until_parked();
+    assert!(!f.library.load(&id).unwrap().is_trashed());
+    f.store
+        .read_with(cx, |s, _| assert!(!s.get(&id).unwrap().is_trashed()));
+}
+
+#[gpui::test]
+fn closing_a_meeting_with_only_a_gap_keeps_it(cx: &mut TestAppContext) {
+    use cap_meetings::transcript::{Gap, append_jsonl};
+
+    let (f, cx) = fixture(cx);
+    let id = open_empty_meeting(&f, cx);
+    append_jsonl(
+        &f.library.transcript_path(&id).unwrap(),
+        &[LogLine::Gap {
+            gap: Gap {
+                id: Gap::id_for(Source::Mic, 0),
+                source: Source::Mic,
+                end_sample: 8_000,
+                ..Gap::default()
+            },
+        }],
+    )
+    .unwrap();
+    f.pane.update_in(cx, |pane, _, cx| pane.closing(cx));
+    cx.run_until_parked();
+    assert!(!f.library.load(&id).unwrap().is_trashed());
+}
+
+#[gpui::test]
+fn closing_an_empty_meeting_still_trashes_it(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(cx);
+    let id = open_empty_meeting(&f, cx);
+    f.pane.update_in(cx, |pane, _, cx| pane.closing(cx));
+    cx.run_until_parked();
+    assert!(f.library.load(&id).unwrap().is_trashed());
+}
+
+#[gpui::test]
+fn switching_notes_keeps_a_meeting_with_a_saved_title_or_body(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(cx);
+    let id = open_empty_meeting(&f, cx);
+    let mut meta = f.library.load(&id).unwrap();
+    meta.title_is_auto = false;
+    f.library.save(&meta).unwrap();
+    f.store.update(cx, |s, cx| s.open(None, cx));
+    cx.run_until_parked();
+    assert!(!f.library.load(&id).unwrap().is_trashed());
+
+    let id = open_empty_meeting(&f, cx);
+    let library = f.library.clone();
+    let saved = id.clone();
+    super::writer::hold();
+    super::writer::submit(move || {
+        library
+            .write_notes(&saved, &Document::from_markdown("Typed").to_json())
+            .unwrap();
+    });
+    f.store.update(cx, |s, cx| s.open(None, cx));
+    cx.run_until_parked();
+    super::writer::release();
+    cx.run_until_parked();
+    assert!(!f.library.load(&id).unwrap().is_trashed());
+}
+
 #[gpui::test]
 fn listing_lands_on_home_and_never_opens_a_note_by_itself(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

@@ -1569,7 +1569,9 @@ impl Pane {
             LeaveAction::Delete => self
                 .store
                 .update(cx, |store, cx| store.delete_permanently(vec![id], cx)),
-            LeaveAction::Trash => self.store.update(cx, |store, cx| store.trash(vec![id], cx)),
+            LeaveAction::Trash => self
+                .store
+                .update(cx, |store, cx| store.trash_empty_meeting(id, cx)),
         }
     }
 
@@ -5406,8 +5408,8 @@ pub fn leave_action(
     match (meeting, titled) {
         (false, false) => LeaveAction::Delete,
         (false, true) => LeaveAction::Keep,
-        // A meeting note's title is usually the meeting's own; one that
-        // heard nothing is a false start either way, kept in Trash.
+        // Only the saved meeting can distinguish the event's title from a
+        // title the person typed, or show gaps that have no words yet.
         (true, _) => LeaveAction::Trash,
     }
 }

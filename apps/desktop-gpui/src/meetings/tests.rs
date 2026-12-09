@@ -1138,6 +1138,81 @@ fn notes_without_a_calendar_list_name_the_voices_the_transcript_heard() {
 }
 
 #[test]
+fn pending_speech_and_unreadable_notes_are_not_false_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let mut meta = library.create(DocKind::Meeting, Utc::now(), 11).unwrap();
+    meta.title_is_auto = true;
+    meta.meeting = Some(MeetingDetails {
+        started_at: Some(Utc::now()),
+        ended_at: Some(Utc::now()),
+        ..MeetingDetails::default()
+    });
+    persist::after_repair(&mut meta, true);
+    library.save(&meta).unwrap();
+    assert!(!super::false_start(&library, &meta, 0));
+    assert_eq!(persist::pending_repairs(&library), vec![meta.id.clone()]);
+    persist::after_repair(&mut meta, false);
+    assert!(super::false_start(&library, &meta, 0));
+    let path = library.transcript_path(&meta.id).unwrap();
+    append_jsonl(
+        &path,
+        &[LogLine::Gap {
+            gap: cap_meetings::transcript::Gap {
+                id: "gm0".into(),
+                source: Source::Mic,
+                end_sample: 16_000,
+                ..Default::default()
+            },
+        }],
+    )
+    .unwrap();
+    assert!(!super::false_start(&library, &meta, 0));
+    append_jsonl(
+        &path,
+        &[LogLine::GapClosed {
+            ids: vec!["gm0".into()],
+        }],
+    )
+    .unwrap();
+    assert!(super::false_start(&library, &meta, 0));
+    let notes = library
+        .doc_dir(&meta.id)
+        .unwrap()
+        .join(cap_meetings::library::NOTES_FILE);
+    std::fs::write(&notes, "{").unwrap();
+    assert!(!super::false_start(&library, &meta, 0));
+    std::fs::remove_file(&notes).unwrap();
+    std::fs::create_dir(&notes).unwrap();
+    assert!(!super::false_start(&library, &meta, 0));
+}
+
+#[gpui::test]
+fn a_sleep_without_resume_keeps_a_note_waiting_for_its_words(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let mut meta = library.create(DocKind::Meeting, Utc::now(), 12).unwrap();
+    meta.meeting = Some(MeetingDetails {
+        started_at: Some(Utc::now()),
+        ended_at: Some(Utc::now()),
+        ..MeetingDetails::default()
+    });
+    meta.title_is_auto = true;
+    persist::after_repair(&mut meta, true);
+    library.save(&meta).unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    meetings.update(cx, |m, cx| {
+        m.library = Some(library.clone());
+        m.sleep_kept = Some(meta.id.clone());
+        m.settle_sleep_kept(cx);
+    });
+    assert!(!library.load(&meta.id).unwrap().is_trashed());
+    assert_eq!(persist::pending_repairs(&library), vec![meta.id]);
+}
+
+#[test]
 fn a_meeting_note_that_heard_nothing_is_a_false_start() {
     let dir = tempfile::tempdir().unwrap();
     let library = Library::open(dir.path().join("documents")).unwrap();
