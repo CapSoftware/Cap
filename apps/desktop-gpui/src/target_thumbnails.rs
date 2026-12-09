@@ -689,7 +689,9 @@ pub mod wayland_desktop {
                 }
             }
             Err(error) => {
-                NO_LIVE_GRAB.store(true, Ordering::Relaxed);
+                if !cap_recording::screenshot::kwin_screenshots_wanted() {
+                    NO_LIVE_GRAB.store(true, Ordering::Relaxed);
+                }
                 tracing::debug!("display thumbnails: no live grab: {error:#}");
             }
         }
