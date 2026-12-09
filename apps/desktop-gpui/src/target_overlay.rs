@@ -2325,7 +2325,6 @@ impl OverlayWindow {
         self.drag.is_some()
     }
 
-    /// The crosshair setting this picker uses, for the picker probe.
     #[cfg(debug_assertions)]
     pub(crate) fn probe_set_crosshair(&mut self, mode: crate::capture_overlay::CrosshairMode) {
         self.capture_settings.crosshair = mode;
@@ -6846,7 +6845,6 @@ impl OverlayWindow {
         }
     }
 
-    /// Whether the crosshair draws for the keys the picker last saw.
     pub(crate) fn crosshair_shown(&self) -> bool {
         self.capture_settings
             .crosshair
