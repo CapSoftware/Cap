@@ -123,21 +123,38 @@ impl WaylandPortalSession {
             let session = session.clone();
             async move {
                 let _ = dropped.await;
-                let result = tokio::time::timeout(Duration::from_secs(3), session.close())
-                    .await
-                    .context("Wayland screen capture portal session close timed out")?;
-                if let Err(ashpd::Error::Portal(ashpd::PortalError::ZBus(
-                    ashpd::zbus::Error::MethodError(name, _, _),
-                ))) = &result
-                    && matches!(
-                        name.as_str(),
-                        "org.freedesktop.DBus.Error.UnknownObject"
-                            | "org.freedesktop.DBus.Error.UnknownMethod"
-                    )
-                {
+                let failure =
+                    match tokio::time::timeout(Duration::from_secs(3), session.close()).await {
+                        Ok(Ok(())) => return Ok(()),
+                        Ok(Err(error)) => error,
+                        Err(_) => {
+                            return match portal_close_confirmed(
+                                PortalCloseFailure::TimedOut,
+                                wayland_compositor_alive(),
+                            ) {
+                                Some(reason) => {
+                                    tracing::info!(
+                                        reason,
+                                        "Wayland screen capture portal session counted as closed"
+                                    );
+                                    Ok(())
+                                }
+                                None => Err(anyhow!(
+                                    "Wayland screen capture portal session close timed out"
+                                )),
+                            };
+                        }
+                    };
+                let kind = portal_method_error(&failure)
+                    .map_or(PortalCloseFailure::Other, PortalCloseFailure::Method);
+                if let Some(reason) = portal_close_confirmed(kind, wayland_compositor_alive()) {
+                    tracing::info!(
+                        reason,
+                        "Wayland screen capture portal session counted as closed"
+                    );
                     return Ok(());
                 }
-                result.context("close Wayland screen capture portal session")
+                Err(failure).context("close Wayland screen capture portal session")
             }
         };
         if let Some(scope) = crate::output_pipeline::PipelineBuildScope::current() {
@@ -153,6 +170,163 @@ impl WaylandPortalSession {
             session,
             _close_on_drop: close_on_drop,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum PortalCloseFailure<'a> {
+    Method(&'a str),
+    TimedOut,
+    Other,
+}
+
+/// Whether a portal session close that failed still counts as closed, and
+/// why. A session the portal no longer knows, or a portal service that has
+/// left the bus, cannot be casting. A slow portal might be, unless the
+/// compositor it casts from is gone too, as at logout. Anything else stays
+/// unconfirmed.
+fn portal_close_confirmed(
+    failure: PortalCloseFailure<'_>,
+    compositor_alive: bool,
+) -> Option<&'static str> {
+    match failure {
+        PortalCloseFailure::Method(
+            "org.freedesktop.DBus.Error.UnknownObject" | "org.freedesktop.DBus.Error.UnknownMethod",
+        ) => Some("the portal no longer has the session"),
+        PortalCloseFailure::Method(
+            "org.freedesktop.DBus.Error.ServiceUnknown" | "org.freedesktop.DBus.Error.Disconnected",
+        ) => Some("the portal service is gone"),
+        PortalCloseFailure::Method("org.freedesktop.DBus.Error.NoReply") if !compositor_alive => {
+            Some("the portal did not reply and the compositor is gone")
+        }
+        PortalCloseFailure::TimedOut if !compositor_alive => {
+            Some("the close timed out and the compositor is gone")
+        }
+        _ => None,
+    }
+}
+
+fn portal_method_error(error: &ashpd::Error) -> Option<&str> {
+    let error = match error {
+        ashpd::Error::Portal(ashpd::PortalError::ZBus(error)) | ashpd::Error::Zbus(error) => error,
+        _ => return None,
+    };
+    match error {
+        ashpd::zbus::Error::MethodError(name, _, _) => Some(name.as_str()),
+        _ => None,
+    }
+}
+
+/// Whether the Wayland compositor this process casts from still accepts
+/// connections. Unknown counts as alive.
+fn wayland_compositor_alive() -> bool {
+    compositor_socket_alive(
+        std::env::var_os("WAYLAND_DISPLAY").as_deref(),
+        std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
+    )
+}
+
+fn compositor_socket_alive(
+    display: Option<&std::ffi::OsStr>,
+    runtime_dir: Option<&std::ffi::OsStr>,
+) -> bool {
+    let Some(display) = display else {
+        return true;
+    };
+    let socket = std::path::Path::new(display);
+    let socket = if socket.is_absolute() {
+        socket.to_path_buf()
+    } else {
+        let Some(runtime_dir) = runtime_dir else {
+            return true;
+        };
+        std::path::Path::new(runtime_dir).join(socket)
+    };
+    // Only a socket nobody listens on, or one that is not there, means the
+    // compositor is gone; any other failure (permissions, no free file
+    // descriptors) says nothing about it.
+    match std::os::unix::net::UnixStream::connect(socket) {
+        Ok(_) => true,
+        Err(error) => !matches!(
+            error.kind(),
+            std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+        ),
+    }
+}
+
+#[cfg(test)]
+mod portal_close_tests {
+    use super::{PortalCloseFailure, compositor_socket_alive, portal_close_confirmed};
+
+    #[test]
+    fn only_a_gone_portal_or_a_gone_compositor_confirms_a_failed_close() {
+        let method = PortalCloseFailure::Method;
+        for compositor_alive in [true, false] {
+            for name in [
+                "org.freedesktop.DBus.Error.UnknownObject",
+                "org.freedesktop.DBus.Error.UnknownMethod",
+                "org.freedesktop.DBus.Error.ServiceUnknown",
+                "org.freedesktop.DBus.Error.Disconnected",
+            ] {
+                assert!(
+                    portal_close_confirmed(method(name), compositor_alive).is_some(),
+                    "{name} compositor_alive={compositor_alive}"
+                );
+            }
+            assert!(
+                portal_close_confirmed(
+                    method("org.freedesktop.DBus.Error.Failed"),
+                    compositor_alive
+                )
+                .is_none()
+            );
+            assert!(portal_close_confirmed(PortalCloseFailure::Other, compositor_alive).is_none());
+        }
+        for slow in [
+            method("org.freedesktop.DBus.Error.NoReply"),
+            PortalCloseFailure::TimedOut,
+        ] {
+            assert!(
+                portal_close_confirmed(slow, true).is_none(),
+                "a slow portal on a live compositor stays unconfirmed: {slow:?}"
+            );
+            assert!(
+                portal_close_confirmed(slow, false).is_some(),
+                "a slow portal with the compositor gone is closed: {slow:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_compositor_is_gone_only_when_its_socket_refuses_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().as_os_str();
+        let display = std::ffi::OsStr::new("wayland-test");
+        let listener =
+            std::os::unix::net::UnixListener::bind(dir.path().join("wayland-test")).unwrap();
+        assert!(compositor_socket_alive(Some(display), Some(runtime)));
+        let absolute = dir.path().join("wayland-test");
+        assert!(compositor_socket_alive(Some(absolute.as_os_str()), None));
+        drop(listener);
+        assert!(!compositor_socket_alive(Some(display), Some(runtime)));
+        assert!(!compositor_socket_alive(
+            Some(std::ffi::OsStr::new("wayland-none")),
+            Some(runtime)
+        ));
+        assert!(
+            compositor_socket_alive(None, Some(runtime)),
+            "no display: unknown counts as alive"
+        );
+        assert!(
+            compositor_socket_alive(Some(display), None),
+            "no runtime dir: unknown counts as alive"
+        );
+        let file = dir.path().join("not-a-dir");
+        std::fs::write(&file, b"").unwrap();
+        assert!(
+            compositor_socket_alive(Some(file.join("wayland-0").as_os_str()), None),
+            "any other connect error says nothing: unknown counts as alive"
+        );
     }
 }
 
