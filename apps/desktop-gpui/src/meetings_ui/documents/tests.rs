@@ -2848,34 +2848,22 @@ impl gpui::Render for AnswerColumn {
         div()
             .flex()
             .flex_col()
-            .children(
-                self.answers
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (selector, text, linked))| {
-                        let selector = *selector;
-                        let answer = if *linked {
-                            let links: super::ask::AnswerLinks = std::rc::Rc::new(
-                                super::ask::answer_sentences(text)
-                                    .into_iter()
-                                    .map(|_| Some(("00:42".into(), vec!["line".to_string()])))
-                                    .collect(),
-                            );
-                            super::ask::render_linked(
-                                i,
-                                text,
-                                &self.palette,
-                                &links,
-                                std::rc::Rc::new(|_, _| {}),
-                            )
-                        } else {
-                            super::ask::render_answer(text, &self.palette)
-                        };
-                        div()
-                            .w(px(240.))
-                            .child(div().debug_selector(move || selector.into()).child(answer))
-                    }),
-            )
+            .children(self.answers.iter().map(|(selector, text, linked)| {
+                let selector = *selector;
+                let links = linked.then(|| -> super::ask::AnswerLinks {
+                    std::rc::Rc::new(
+                        super::ask::answer_sentences(text)
+                            .into_iter()
+                            .map(|_| Some(("00:42".into(), vec!["line".to_string()])))
+                            .collect(),
+                    )
+                });
+                let doc = super::ask::answer_doc(text, links.as_ref());
+                let (answer, _) = super::ask::render_doc(&doc, &self.palette, None);
+                div()
+                    .w(px(240.))
+                    .child(div().debug_selector(move || selector.into()).child(answer))
+            }))
     }
 }
 
