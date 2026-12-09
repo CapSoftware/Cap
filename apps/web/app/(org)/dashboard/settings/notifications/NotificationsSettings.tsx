@@ -71,24 +71,22 @@ export const NotificationsSettings = () => {
 			...(userPreferences?.notifications ?? {}),
 		}),
 	);
-	// Saves run one at a time and each sends the latest state, so a slow
-	// request can never land after a newer one and undo it.
 	const latest = useRef(preferences);
+	const confirmed = useRef(preferences);
 	const [savedAt, setSavedAt] = useState(0);
-
-	const flip = (key: keyof NotificationPreferences) => {
-		const next = { ...latest.current, [key]: !latest.current[key] };
-		latest.current = next;
-		setPreferences(next);
-	};
 
 	const { mutate } = useMutation({
 		scope: { id: "notification-preferences" },
-		mutationFn: (_key: keyof NotificationPreferences) =>
-			updatePreferences({ notifications: latest.current }),
-		onSuccess: () => setSavedAt(Date.now()),
-		onError: (_error, key) => {
-			flip(key);
+		mutationFn: (notifications: NotificationPreferences) =>
+			updatePreferences({ notifications }),
+		onSuccess: (_, snapshot) => {
+			confirmed.current = snapshot;
+			if (snapshot === latest.current) setSavedAt(Date.now());
+		},
+		onError: (_error, snapshot) => {
+			if (snapshot !== latest.current) return;
+			latest.current = confirmed.current;
+			setPreferences(confirmed.current);
 			toast.error("Couldn't update notification preferences");
 		},
 	});
@@ -100,8 +98,11 @@ export const NotificationsSettings = () => {
 	}, [savedAt]);
 
 	const toggle = (key: keyof NotificationPreferences) => {
-		flip(key);
-		mutate(key);
+		const next = { ...latest.current, [key]: !latest.current[key] };
+		latest.current = next;
+		setPreferences(next);
+		setSavedAt(0);
+		mutate(next);
 	};
 
 	return (
