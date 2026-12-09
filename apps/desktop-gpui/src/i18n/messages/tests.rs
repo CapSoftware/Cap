@@ -170,6 +170,15 @@ fn messages_follow_the_language() {
     );
 
     init(Some(Locale::De.code()));
+    // The main window's recording overlay shows the session error in the
+    // app's language on Linux.
+    #[cfg(target_os = "linux")]
+    {
+        let error = "Timed out confirming capture state";
+        let shown = crate::main_window::recording_overlay_error(error.into());
+        assert_ne!(shown, error);
+        assert_eq!(shown, localize(error));
+    }
     assert_eq!(
         localize(SYSTEM_AUDIO_CHAIN),
         "Cap hat keine Tonausgabe gefunden, von der Systemaudio aufgenommen werden kann. Schalten Sie Systemaudio aus oder prüfen Sie Ihre Toneinstellungen und versuchen Sie es dann erneut."

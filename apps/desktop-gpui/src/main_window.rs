@@ -4069,9 +4069,9 @@ impl Render for MainWindow {
 }
 
 /// Linux shows the main window over a clean capture, so its recording errors
-/// (a Wayland resume that cannot continue, a lost Stop control) are read here
-/// and follow the app's language, as the idle and controls views already do.
-fn recording_overlay_error(error: String) -> String {
+/// are read here and follow the app's language, as the idle and controls
+/// views already do.
+pub(crate) fn recording_overlay_error(error: String) -> String {
     if cfg!(target_os = "linux") {
         crate::i18n::messages::localize(&error)
     } else {
