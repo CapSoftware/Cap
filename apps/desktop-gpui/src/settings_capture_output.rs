@@ -168,7 +168,7 @@ impl SettingsWindow {
 
     /// General › Capture: hide desktop icons while capturing.
     fn desktop_icons_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !desktop_icons::SUPPORTED {
+        if !desktop_icons::supported() {
             return None;
         }
         let toggle = self.toggle(
@@ -182,6 +182,14 @@ impl SettingsWindow {
                 this.write(desktop_icons::WHILE_CAPTURING_KEY, Value::from(hide), cx);
             },
         );
+        if cfg!(target_os = "linux") {
+            // Linux turns the desktop's own icons off, so no wallpaper is used.
+            return Some(self.setting_row(
+                tr::capture_output::hide_while_capturing(),
+                None,
+                toggle.into_any_element(),
+            ));
+        }
         Some(self.wallpaper_link_row(
             "hide-desktop-icons-help",
             tr::capture_output::hide_while_capturing(),

@@ -512,7 +512,7 @@ const AUTOSTART_MARKER: &str = "X-Cap-Open-At-Login=true";
 
 /// One `Exec` argument, quoted the way the Desktop Entry spec asks.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn desktop_exec_quote(argument: &str) -> String {
+pub(crate) fn desktop_exec_quote(argument: &str) -> String {
     let mut quoted = String::with_capacity(argument.len() + 2);
     for character in argument.chars() {
         if matches!(character, '"' | '`' | '$' | '\\') {

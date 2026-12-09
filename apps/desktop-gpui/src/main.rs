@@ -500,6 +500,13 @@ fn main() {
         std::process::exit(status);
     }
 
+    // At login, the entry a run that hid the desktop icons left behind starts
+    // Cap only to show them again: not a second Cap, so before logging too.
+    #[cfg(target_os = "linux")]
+    if let Some(status) = desktop_icons::linux::run_restore_from_args() {
+        std::process::exit(status);
+    }
+
     startup::begin(init_logging());
     crash_capture::install(&diagnostics::logs_dir());
     #[cfg(target_os = "linux")]

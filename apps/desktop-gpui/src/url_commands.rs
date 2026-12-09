@@ -428,7 +428,7 @@ impl Command {
                 );
             }
             Self::DesktopIcons(set) => {
-                if !crate::desktop_icons::SUPPORTED {
+                if !crate::desktop_icons::supported() {
                     tracing::info!("desktop icons cannot be hidden on this platform");
                     return;
                 }

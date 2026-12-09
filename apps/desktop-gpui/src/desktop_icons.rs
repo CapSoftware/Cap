@@ -8,16 +8,33 @@ use gpui::{App, Global};
 
 use crate::store;
 
-pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+#[cfg(target_os = "linux")]
+pub mod linux;
+
+/// Whether Cap can hide the desktop icons here: always on macOS and Windows;
+/// on Linux where the desktop draws icons Cap knows how to turn off.
+pub fn supported() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        linux::desktop().is_some()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cfg!(any(target_os = "macos", target_os = "windows"))
+    }
+}
 
 pub const WHILE_CAPTURING_KEY: &str = "hideDesktopIconsWhileCapturing";
 
-pub const COVER_TIMEOUT: Duration = Duration::from_millis(600);
+/// How long a capture waits for the icons to go. Linux waits for the desktop
+/// to stop drawing them (GNOME ends a whole program), which takes longer.
+pub const COVER_TIMEOUT: Duration =
+    Duration::from_millis(if cfg!(target_os = "linux") { 1500 } else { 600 });
 
 const RELEASE_POLL: Duration = Duration::from_millis(300);
 
 pub fn hide_while_capturing() -> bool {
-    SUPPORTED
+    supported()
         && store::store_section(store::GENERAL_SETTINGS)
             .get(WHILE_CAPTURING_KEY)
             .and_then(serde_json::Value::as_bool)
@@ -39,6 +56,10 @@ struct DesktopIcons {
     covers: Vec<gpui::WindowHandle<IconCover>>,
     #[cfg(target_os = "macos")]
     spaces_observed: bool,
+    /// Counts hides, so a hide that finishes after a newer one began does
+    /// not let a capture through early.
+    #[cfg(target_os = "linux")]
+    hides: u64,
 }
 
 impl Global for DesktopIcons {}
@@ -58,7 +79,7 @@ pub fn toggle(cx: &mut App) {
 }
 
 pub fn set_hidden(hidden: bool, cx: &mut App) {
-    if !SUPPORTED {
+    if !supported() {
         return;
     }
     if state(cx).by_user == hidden {
@@ -161,7 +182,7 @@ fn apply(cx: &mut App) {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn mark_painted(cx: &mut App) {
     let state = state(cx);
     if !state.shown {
@@ -218,7 +239,22 @@ pub fn init(cx: &mut App) {
         })
         .detach();
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::start();
+        cx.on_app_quit(|cx| {
+            let hidden = cx
+                .try_global::<DesktopIcons>()
+                .is_some_and(|state| state.shown);
+            if hidden && let Some(shown) = linux::request(false) {
+                // Quitting waits for the icons, as on Windows.
+                let _ = shown.recv_timeout(linux::QUIT_TIMEOUT);
+            }
+            async {}
+        })
+        .detach();
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let _ = cx;
 }
 
@@ -315,10 +351,41 @@ mod windows_listview {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+/// On Linux the desktop's own setting turns the icons off, on a thread of
+/// their own; a capture waits until they are gone.
+#[cfg(target_os = "linux")]
+fn show(cx: &mut App) {
+    let icons = state(cx);
+    icons.shown = true;
+    icons.hides += 1;
+    let hide = icons.hides;
+    let Some(gone) = linux::request(true) else {
+        mark_painted(cx);
+        return;
+    };
+    cx.spawn(async move |cx| {
+        let _ = gone.recv_async().await;
+        cx.update(|cx| {
+            if state(cx).hides == hide {
+                mark_painted(cx);
+            }
+        });
+    })
+    .detach();
+}
+
+#[cfg(target_os = "linux")]
+fn hide(cx: &mut App) {
+    let icons = state(cx);
+    icons.shown = false;
+    icons.painted = false;
+    let _ = linux::request(false);
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 fn show(_cx: &mut App) {}
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 fn hide(_cx: &mut App) {}
 
 #[cfg(target_os = "macos")]
