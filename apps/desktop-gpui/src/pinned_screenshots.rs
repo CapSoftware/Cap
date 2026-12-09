@@ -587,6 +587,17 @@ pub fn pin_screenshot(path: PathBuf, cx: &mut App) {
     pin_screenshot_at(path, None, cx);
 }
 
+fn pin_bundle_image(bundle: &Path, alert: impl FnOnce(&str, &str)) -> Option<PathBuf> {
+    let image = crate::screenshot_canvas::output::display_image(bundle);
+    if image.is_none() {
+        alert(
+            tr::pinned_screenshots::error_title(),
+            tr::pinned_screenshots::edit_not_ready(),
+        );
+    }
+    image
+}
+
 /// Pin `path` with its top-left at `origin` (global points, for example the
 /// captured area's own position), or centred on the pointer's display.
 pub fn pin_screenshot_at(path: PathBuf, origin: Option<Point<Pixels>>, cx: &mut App) {
@@ -607,12 +618,10 @@ pub fn pin_screenshot_at(path: PathBuf, origin: Option<Point<Pixels>>, cx: &mut 
                 {
                     return;
                 }
-                match png.file_name() {
-                    Some(name) if name == "original.png" => {
-                        crate::screenshot_canvas::output::edited_image(&bundle).unwrap_or(png)
-                    }
-                    _ => png,
-                }
+                let Some(image) = pin_bundle_image(&bundle, platform::alert_dialog) else {
+                    return;
+                };
+                image
             }
             None => png,
         };
@@ -1844,6 +1853,7 @@ pub struct PinView {
     scale: crate::motion::Tween,
     alpha: crate::motion::Tween,
     closing: bool,
+    edit_notice: Option<Task<()>>,
     driver: crate::motion::Driver,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     shadow_window: Option<ShadowWindow>,
@@ -1963,6 +1973,7 @@ impl PinView {
             scale: appear_tween(curves::APPEAR_FROM_SCALE, curves::APPEAR_SCALE),
             alpha: appear_tween(0., curves::APPEAR_ALPHA),
             closing: false,
+            edit_notice: None,
             driver: crate::motion::Driver::default(),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             shadow_window: None,
@@ -2302,8 +2313,44 @@ impl PinView {
         cx.notify();
     }
 
+    fn action_image(&mut self, cx: &mut Context<Self>) -> Option<PathBuf> {
+        let Some(bundle) = owning_bundle(&self.png) else {
+            return Some(self.png.clone());
+        };
+        if crate::capture_history::open_edits_written(&bundle, cx) {
+            if let Some(image) = crate::screenshot_canvas::output::display_image(&bundle) {
+                if self.edit_notice.take().is_some() {
+                    cx.notify();
+                }
+                return Some(image);
+            }
+            crate::screenshot_canvas::stale_edit::asked(&bundle);
+        }
+        self.edit_notice = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            this.update(cx, |this, cx| {
+                this.edit_notice = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+        None
+    }
+
     fn copy(&mut self, cx: &mut Context<Self>) {
-        let copied = platform::copy_image_to_clipboard(self.png.clone(), cx);
+        self.copy_with(cx, platform::copy_image_to_clipboard);
+    }
+
+    fn copy_with(
+        &mut self,
+        cx: &mut Context<Self>,
+        copy: impl FnOnce(PathBuf, &App) -> Task<Result<(), String>>,
+    ) {
+        let Some(image) = self.action_image(cx) else {
+            return;
+        };
+        let copied = copy(image, cx);
         cx.spawn(async move |_, _| {
             if let Err(error) = copied.await {
                 tracing::error!("copying a pinned screenshot failed: {error}");
@@ -2321,8 +2368,9 @@ impl PinView {
 
     /// The menu's Extract text: Capture Text's recognition on this image.
     fn extract_text(&mut self, cx: &mut Context<Self>) {
-        let png = self.png.clone();
-        cx.defer(move |cx| crate::text_capture::recognize_file(png, cx));
+        if let Some(png) = self.action_image(cx) {
+            cx.defer(move |cx| crate::text_capture::recognize_file(png, cx));
+        }
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3339,18 +3387,25 @@ impl PinView {
         }
     }
 
-    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-    fn drag_out_file(&self) -> PathBuf {
-        owning_bundle(&self.png)
-            .and_then(|bundle| crate::capture_history::named_drag_copy(&bundle, &self.png))
-            .unwrap_or_else(|| self.png.clone())
+    #[cfg(any(target_os = "macos", windows, target_os = "linux", test))]
+    fn drag_out_file(&mut self, cx: &mut Context<Self>) -> Option<PathBuf> {
+        let image = self.action_image(cx)?;
+        match owning_bundle(&image) {
+            Some(bundle) => {
+                crate::capture_history::named_drag_copy(&bundle, &image).or(Some(image))
+            }
+            None => Some(image),
+        }
     }
 
     fn begin_drag_out(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        let Some(file) = self.drag_out_file(cx) else {
+            return;
+        };
         #[cfg(target_os = "macos")]
         {
-            let file = self.drag_out_file();
             let Some(ended) = mac::begin_image_drag(_window, &file) else {
                 return;
             };
@@ -3373,7 +3428,6 @@ impl PinView {
                 return;
             };
             let (ended_tx, ended) = flume::bounded(1);
-            let file = self.drag_out_file();
             let started = crate::platform::file_drag::begin(hwnd, &file, None, true, move |end| {
                 let _ = ended_tx.send(end);
             });
@@ -3394,7 +3448,6 @@ impl PinView {
         #[cfg(target_os = "linux")]
         {
             let (ended_tx, ended) = flume::bounded(1);
-            let file = self.drag_out_file();
             let started =
                 crate::wayland_drag::begin(_window, &file, Some((&file, None)), move |end| {
                     let _ = ended_tx.send(end);
@@ -3655,7 +3708,8 @@ impl Render for PinView {
         let chrome_visible = chrome > 0.001;
         let show_controls = !locked && chrome_visible;
         let held = capture_held(cx);
-        let badge = if !fit.badge || held {
+        let show_notice = self.edit_notice.is_some() && !held;
+        let badge = if !fit.badge || held || show_notice {
             None
         } else if show_controls {
             Some((zoom_percent(self.zoom), chrome))
@@ -3928,6 +3982,29 @@ impl Render for PinView {
                                 ),
                         )
                     }))
+            })
+            .when(show_notice, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .px(px(6.))
+                        .child(
+                            div()
+                                .px(px(9.))
+                                .py(px(5.))
+                                .rounded(px(8.))
+                                .bg(gpui::hsla(0., 0., 0., 0.82))
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(gpui::white())
+                                .text_center()
+                                .child(tr::pinned_screenshots::edit_not_ready()),
+                        ),
+                )
             })
             .when_some(badge, |this, (percent, badge_alpha)| {
                 this.child(

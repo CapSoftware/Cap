@@ -5211,6 +5211,7 @@ undo = { text = "Undo", context = "Puts back what was on the clipboard before Co
 unreadable = { text = "Couldn't read that area", context = "Copy Text from Screen could not capture or read the area, as opposed to finding no text in it." }
 
 [pinned_screenshots]
+edit_not_ready = "Edits aren't ready. Try again."
 drag_me = { text = "Drag me", context = "Handle on a pinned screenshot that drags the image into another app." }
 error_no_screenshot = "Take a screenshot first, then pin it."
 error_save = "Cap couldn't save this screenshot."

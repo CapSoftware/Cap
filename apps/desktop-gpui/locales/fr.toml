@@ -5209,6 +5209,7 @@ undo = "Annuler"
 unreadable = "Impossible de lire cette zone"
 
 [pinned_screenshots]
+edit_not_ready = "Les modifications ne sont pas encore prêtes. Réessayez."
 drag_me = "Faites-moi glisser"
 error_no_screenshot = "Faites d'abord une capture, puis épinglez-la."
 error_save = "Cap n'a pas pu enregistrer cette capture."

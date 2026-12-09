@@ -393,6 +393,233 @@ fn temp_dir(tag: &str) -> PathBuf {
     dir
 }
 
+fn test_pin(png: &Path, cx: &mut gpui::TestAppContext) -> WindowHandle<PinView> {
+    let png = png.to_path_buf();
+    cx.add_window(move |window, cx| {
+        PinView::new(
+            1,
+            png,
+            (320., 180.),
+            1.,
+            2.,
+            PinSettings::default(),
+            window.bounds(),
+            window,
+            cx,
+        )
+    })
+}
+
+fn pin_files(
+    pin: WindowHandle<PinView>,
+    cx: &mut gpui::TestAppContext,
+) -> (Option<PathBuf>, Option<PathBuf>) {
+    pin.update(cx, |pin, _, cx| {
+        let mut copied = None;
+        pin.copy_with(cx, |image, _| {
+            copied = Some(image);
+            Task::ready(Ok(()))
+        });
+        let dragged = pin.drag_out_file(cx);
+        assert_eq!(pin.edit_notice.is_some(), copied.is_none());
+        (copied, dragged)
+    })
+    .unwrap()
+}
+
+#[gpui::test]
+fn pin_actions_follow_the_editor(cx: &mut gpui::TestAppContext) {
+    use crate::screenshot_editor::{ExportRequest, ScreenshotEditorWindow};
+
+    let dir = tempfile::Builder::new().suffix(".cap").tempdir().unwrap();
+    let bundle = dir.path().canonicalize().unwrap();
+    let original = bundle.join("original.png");
+    let pixels = image::RgbaImage::from_fn(64, 64, |x, y| {
+        image::Rgba([x as u8 * 3, y as u8 * 3, 0, 255])
+    });
+    pixels.save(&original).unwrap();
+    let pin = test_pin(&original, cx);
+    let (copied, dragged) = pin_files(pin, cx);
+    assert_eq!(copied.as_ref(), Some(&original));
+    assert_eq!(image::open(dragged.unwrap()).unwrap().to_rgba8(), pixels);
+
+    let (render, mut requests) = tokio::sync::mpsc::channel(2);
+    let path = bundle.clone();
+    let editor = cx.add_window(move |window, cx| {
+        let mut editor = ScreenshotEditorWindow::new(path.clone(), window, cx);
+        editor.pending_save().borrow_mut().path = Some(path);
+        editor.export_tx = Some(render);
+        editor.project = crate::screenshot_output::capture_config();
+        let mut mark = crate::screenshot_tools::new_annotation(
+            crate::screenshot_annotations::Tool::Mask,
+            &Default::default(),
+            (8., 8.),
+            "mark".into(),
+        )
+        .unwrap();
+        mark.width = 48.;
+        mark.height = 48.;
+        editor.project.annotations.push(mark);
+        editor.history.record(&editor.project);
+        editor
+    });
+    cx.update(|cx| {
+        crate::app_windows::register_windows(WindowHandle::new(u64::MAX.into()), cx);
+        cx.global_mut::<crate::app_windows::AppWindows>()
+            .screenshot_editors
+            .push((bundle.clone(), editor));
+    });
+    assert_eq!(pin_files(pin, cx), (None, None));
+    cx.run_until_parked();
+    assert!(!requests.is_empty());
+    while let Ok(ExportRequest::Render { reply, .. }) = requests.try_recv() {
+        let frame = crate::screenshot_export::RawFrame {
+            rgba: pixels.clone().into_raw(),
+            width: 64,
+            height: 64,
+            base_width: 64,
+            base_height: 64,
+        };
+        assert!(reply.send(Ok(frame)).is_ok());
+        cx.run_until_parked();
+    }
+    let edited = bundle.join("edited.png");
+    let expected = image::open(&edited).unwrap().to_rgba8();
+    assert_ne!(expected, pixels);
+    let (copied, dragged) = pin_files(pin, cx);
+    assert_eq!(copied.as_ref(), Some(&edited));
+    assert_eq!(image::open(dragged.unwrap()).unwrap().to_rgba8(), expected);
+
+    editor
+        .update(cx, |editor, window, cx| {
+            editor.project.annotations[0].x += 4.;
+            editor.history.record(&editor.project);
+            editor.write_edit(false, window, cx, |_, _, _, _| panic!());
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let ExportRequest::Render { reply, .. } = requests.try_recv().unwrap();
+    assert!(reply.send(Err("Render failed".into())).is_ok());
+    cx.run_until_parked();
+    cx.update(|cx| {
+        cx.global_mut::<crate::app_windows::AppWindows>()
+            .screenshot_editors
+            .clear();
+    });
+    assert_eq!(image::open(edited).unwrap().to_rgba8(), expected);
+    assert!(crate::screenshot_canvas::stale_edit::is_stale(&bundle));
+    assert_eq!(pin_files(pin, cx), (None, None));
+    crate::capture_history::drop_drag_copies(&bundle);
+}
+
+#[gpui::test]
+fn pin_actions_follow_a_replaced_edit(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::Builder::new().suffix(".cap").tempdir().unwrap();
+    let bundle = dir.path();
+    let source = bundle.join("capture.png");
+    let image = image::RgbaImage::new(8, 8);
+    image.save(&source).unwrap();
+    let pin = test_pin(&source, cx);
+    let edited = crate::screenshot_canvas::output::write_edit(&image, bundle).unwrap();
+    assert!(crate::screenshot_canvas::stale_edit::supersede(
+        bundle, false
+    ));
+    assert_eq!(pin_files(pin, cx), (None, None));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    assert!(
+        pin.update(cx, |pin, _, _| pin.edit_notice.is_none())
+            .unwrap()
+    );
+    crate::screenshot_canvas::output::write_edit(&image, bundle).unwrap();
+    assert_eq!(pin_files(pin, cx).0, Some(edited));
+    crate::capture_history::drop_drag_copies(bundle);
+}
+
+#[gpui::test]
+fn pin_actions_retry_a_failed_redraw(cx: &mut gpui::TestAppContext) {
+    use crate::screenshot_canvas::stale_edit;
+
+    let dir = tempfile::Builder::new().suffix(".cap").tempdir().unwrap();
+    let bundle = dir.path();
+    let source = bundle.join("original.png");
+    let image = image::RgbaImage::from_pixel(8, 8, image::Rgba([40, 60, 80, 255]));
+    image.save(&source).unwrap();
+    let pin = test_pin(&source, cx);
+    crate::screenshot_output::capture_config()
+        .write(bundle)
+        .unwrap();
+    let edited =
+        crate::screenshot_canvas::output::write_edit(&image::RgbaImage::new(8, 8), bundle).unwrap();
+    assert!(stale_edit::supersede(bundle, true));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    std::fs::write(&source, b"").unwrap();
+    assert!(
+        runtime
+            .block_on(stale_edit::refresh(bundle.to_owned()))
+            .is_err()
+    );
+    image.save(&source).unwrap();
+    stale_edit::LAST_REDRAW.set(None);
+    pin.update(cx, |pin, _, cx| pin.copy_with(cx, |_, _| panic!()))
+        .unwrap();
+    let (retry, asked) = stale_edit::LAST_REDRAW.take().unwrap();
+    assert_eq!(retry, bundle);
+    assert!(asked);
+    assert!(runtime.block_on(stale_edit::refresh(retry)).unwrap());
+    let (copied, dragged) = pin_files(pin, cx);
+    assert_eq!(copied, Some(edited));
+    assert_eq!(image::open(dragged.unwrap()).unwrap().to_rgba8(), image);
+    crate::capture_history::drop_drag_copies(bundle);
+}
+
+#[gpui::test]
+fn pin_actions_keep_a_standalone_image(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("image.png");
+    image::RgbaImage::new(8, 8).save(&png).unwrap();
+    let pin = test_pin(&png, cx);
+    assert_eq!(pin_files(pin, cx), (Some(png.clone()), Some(png)));
+}
+
+#[test]
+fn pin_creation_reports_an_unavailable_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = dir.path();
+    let image = image::RgbaImage::new(8, 8);
+    image.save(bundle.join("capture.png")).unwrap();
+    let edited = crate::screenshot_canvas::output::write_edit(&image, bundle).unwrap();
+    assert_eq!(pin_bundle_image(bundle, |_, _| panic!()), Some(edited));
+    assert!(crate::screenshot_canvas::stale_edit::supersede(
+        bundle, false
+    ));
+    let mut notice = String::new();
+    assert!(pin_bundle_image(bundle, |_, message| notice.push_str(message)).is_none());
+    assert_eq!(notice, tr::pinned_screenshots::edit_not_ready());
+}
+
+#[gpui::test]
+fn pin_drag_keeps_the_current_file_when_naming_is_unavailable(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::Builder::new().suffix(".cap").tempdir().unwrap();
+    let bundle = dir.path();
+    let original = bundle.join("original.png");
+    let image = image::RgbaImage::new(8, 8);
+    image.save(&original).unwrap();
+    let pin = test_pin(&original, cx);
+    let named = pin_files(pin, cx).1.unwrap();
+    let folder = named.parent().unwrap();
+    crate::capture_history::drop_drag_copies(bundle);
+    std::fs::File::create_new(folder).unwrap();
+    let edited = crate::screenshot_canvas::output::write_edit(&image, bundle).unwrap();
+    let dragged = pin_files(pin, cx).1;
+    std::fs::remove_file(folder).unwrap();
+    assert_eq!(dragged, Some(edited));
+}
+
 #[test]
 fn a_bundle_pins_its_png_and_a_png_pins_itself() {
     let dir = temp_dir("bundle");
