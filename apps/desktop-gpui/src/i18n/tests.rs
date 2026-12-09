@@ -116,7 +116,7 @@ fn english_matches_the_literals_it_replaced() {
         (tr::tray::mode::studio(), "Studio".into()),
         (tr::settings::nav::automations(), "Automations".into()),
         (tr::settings::nav::changelog(), "Changelog".into()),
-        (tr::settings::nav::cli(), "CLI".into()),
+        (tr::settings::nav::cli(), "MCP & CLI".into()),
         (tr::settings::nav::experimental(), "Experimental".into()),
         (tr::settings::nav::feedback(), "Feedback".into()),
         (tr::settings::nav::general(), "General".into()),

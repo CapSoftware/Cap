@@ -132,7 +132,7 @@ screenshot = "Screenshot"
 annotate = { text = "Image editor", max_px = 171, size = 13 }
 automations = { text = "Automations", max_px = 171, size = 13 }
 changelog = { text = "Changelog", max_px = 171, size = 13 }
-cli = { text = "CLI", max_px = 171, size = 13 }
+cli = { text = "MCP & CLI", max_px = 171, size = 13 }
 experimental = { text = "Experimental", max_px = 171, size = 13 }
 feedback = { text = "Feedback", max_px = 171, size = 13 }
 general = { text = "General", max_px = 171, size = 13 }
@@ -612,6 +612,20 @@ stop = "Stop the current recording."
 studio = "Record your selected screen or window in Studio mode."
 studio_open_editor = "Record your selected screen or window in Studio mode, then open the editor when you stop."
 toggle_drawing = "Start or stop drawing on screen while recording."
+
+[settings.mcp]
+checking = "Checking…"
+conflict = "This agent's existing MCP configuration for 'cap' is incompatible. Check its settings and retry."
+description = "Only give local access to agents you trust. They can record your screen, use your microphone and camera, and edit your videos."
+disable = "Disable"
+disabled = "Local access disabled"
+disabling = "Disabling…"
+enable = "Enable"
+enabled = "Local access enabled"
+enabling = "Enabling…"
+failed = { text = "Check the agent's settings and retry. {error}", context = "{error} is a technical error from the agent configuration, usually in English." }
+restart = "No CLI installation needed. Restart the agent to apply changes. Cloud commands still work when local access is off."
+title = "Connect your agent"
 
 [settings.cli]
 command = "Command"

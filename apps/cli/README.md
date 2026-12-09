@@ -6,7 +6,7 @@ machine-readable, and recordings have an explicit start/stop lifecycle.
 
 ## Install
 
-- **From Cap Desktop:** Settings → Command Line → Install CLI (links the bundled binary onto your PATH).
+- **From Cap Desktop:** Settings → MCP & CLI → Install CLI (links the bundled binary onto your PATH).
 - **Script:** `curl -fsSL https://cap.so/install-cli.sh | sh` (Windows PowerShell: `irm https://cap.so/install-cli.ps1 | iex`; Command Prompt: `curl.exe -fsSL https://cap.so/install-cli.cmd -o "%TEMP%\cap-install-cli.cmd" && "%TEMP%\cap-install-cli.cmd"`). If Cap Desktop is missing, the script downloads and installs it first.
 
 The desktop app and the CLI share the same binary, so the CLI is always in sync with the installed app.
@@ -61,11 +61,14 @@ is taken from `CAP_SERVER_URL`, else Cap Desktop's configured server, else `http
 
 ## Record and edit with a local agent
 
-Give a trusted agent access to capture, local projects and export with `cap mcp serve --studio`.
-To add that option through the installer, use `--studio` on both the preview and install commands.
-Existing cloud connections keep their current permissions. Studio runs without a Cap login and uses
-the operating system's device permissions. Remove `--studio` from the MCP server arguments and restart
-the client to revoke local access.
+Open **Settings → MCP & CLI** in Cap Desktop. Enable local access for Codex, Claude Code or Cursor,
+then restart the agent. Cap uses its bundled executable, so you can skip the terminal install. Only
+connect agents you trust with screen capture, your camera and microphone, and your local recordings.
+To turn off local access, disable it for that agent and restart it. Cloud tools stay available.
+
+For another stdio client, use `cap mcp serve --studio`. For a scripted setup, add `--studio` to both
+installer commands above. Existing cloud connections keep their current permissions unless you opt in.
+Studio works without a Cap login and respects the operating system's device permissions.
 
 | Task                                | Local MCP tools                                                           |
 | ----------------------------------- | ------------------------------------------------------------------------- |
@@ -122,6 +125,9 @@ cap project edit demo.cap --changes-json "$changes" --if-revision "$REVISION" --
 cap project frame demo.cap --frame 60 --fps 30 --resolution 1920x1080 --output check.png --json
 cap export demo.cap --no-recovery --fps 30 --resolution 1920x1080 --output final.mp4 --json
 ```
+
+Use `--enhance-screen` on both `project frame` and `export` to preview and render sharper screen detail.
+The MCP option is `enhance_screen`. This setting only applies to the requested render.
 
 Use `--stdin` or `--changes-file edits.json` for longer edits. Cap applies `set`, `update`, `remove`,
 then `append`. Objects merge and arrays replace. Use `set.timeline.segments` for cuts, clip order

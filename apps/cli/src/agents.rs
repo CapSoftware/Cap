@@ -3,10 +3,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use cap_cli_install::mcp;
 use clap::{Args, Subcommand, ValueEnum};
 use serde::Serialize;
-use serde_json::{Map, Value, json};
-use toml_edit::{Array, DocumentMut, Item, Table, value};
+use serde_json::{Value, json};
 
 use crate::{OutputFormat, atomic, resolve_format, write_json};
 
@@ -132,21 +132,17 @@ fn cap_demo_skill_dir(target: AgentTarget) -> Result<PathBuf, String> {
     })
 }
 
-fn mcp_path(target: AgentTarget) -> Result<PathBuf, String> {
-    let home = home_dir()?;
-    Ok(match target {
-        AgentTarget::Codex => std::env::var_os("CODEX_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".codex"))
-            .join("config.toml"),
-        AgentTarget::Claude => home.join(".claude.json"),
-        AgentTarget::Cursor => home.join(".cursor/mcp.json"),
-    })
+impl From<AgentTarget> for mcp::Target {
+    fn from(target: AgentTarget) -> Self {
+        match target {
+            AgentTarget::Codex => Self::Codex,
+            AgentTarget::Claude => Self::Claude,
+            AgentTarget::Cursor => Self::Cursor,
+        }
+    }
 }
 
-fn atomic_write(path: &Path, content: &[u8], private: bool) -> Result<(), String> {
-    #[cfg(not(unix))]
-    let _ = private;
+fn write_skill(path: &Path, content: &[u8]) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| "Install path has no parent directory".to_string())?;
@@ -158,9 +154,7 @@ fn atomic_write(path: &Path, content: &[u8], private: bool) -> Result<(), String
         use std::os::unix::fs::PermissionsExt;
         let permissions = std::fs::metadata(path)
             .map(|metadata| metadata.permissions())
-            .unwrap_or_else(|_| {
-                std::fs::Permissions::from_mode(if private { 0o600 } else { 0o644 })
-            });
+            .unwrap_or_else(|_| std::fs::Permissions::from_mode(0o644));
         std::fs::set_permissions(&temporary, permissions).map_err(|error| error.to_string())?;
     }
     if let Err(error) = atomic::replace(&temporary, path) {
@@ -192,86 +186,6 @@ fn print_changes(changes: &[PlannedChange]) -> Result<(), String> {
         );
     }
     Ok(())
-}
-
-fn mcp_args(studio: bool) -> Vec<&'static str> {
-    let mut args = vec!["mcp", "serve"];
-    if studio {
-        args.push("--studio");
-    }
-    args
-}
-
-fn mcp_value(studio: bool) -> Value {
-    json!({ "command": "cap", "args": mcp_args(studio) })
-}
-
-fn merge_json_mcp(existing: Option<&[u8]>, studio: bool) -> Result<(Vec<u8>, bool), String> {
-    let mut document = match existing {
-        Some(bytes) => serde_json::from_slice::<Value>(bytes).map_err(|error| error.to_string())?,
-        None => json!({}),
-    };
-    let object = document
-        .as_object_mut()
-        .ok_or_else(|| "MCP configuration must be a JSON object".to_string())?;
-    let servers = object
-        .entry("mcpServers")
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| "mcpServers must be a JSON object".to_string())?;
-    let studio = match servers.get("cap") {
-        Some(current) if current == &mcp_value(true) => true,
-        Some(current) if current != &mcp_value(false) => {
-            return Err("An incompatible MCP server named 'cap' already exists".to_string());
-        }
-        _ => studio,
-    };
-    servers.insert("cap".to_string(), mcp_value(studio));
-    Ok((
-        serde_json::to_vec_pretty(&document).map_err(|error| error.to_string())?,
-        studio,
-    ))
-}
-
-fn merge_codex_mcp(existing: Option<&str>, mut studio: bool) -> Result<(Vec<u8>, bool), String> {
-    let mut document = existing
-        .unwrap_or_default()
-        .parse::<DocumentMut>()
-        .map_err(|error| error.to_string())?;
-    if !document.as_table().contains_key("mcp_servers") {
-        document["mcp_servers"] = Item::Table(Table::new());
-    }
-    let servers = document["mcp_servers"]
-        .as_table_mut()
-        .ok_or_else(|| "mcp_servers must be a TOML table".to_string())?;
-    if let Some(current) = servers.get("cap") {
-        let command = current.get("command").and_then(Item::as_str);
-        let args = current.get("args").and_then(Item::as_array);
-        let current_args = args.and_then(|args| {
-            args.iter()
-                .map(toml_edit::Value::as_str)
-                .collect::<Option<Vec<_>>>()
-        });
-        let compatible = command == Some("cap")
-            && match current_args.as_deref() {
-                Some(["mcp", "serve"]) => true,
-                Some(["mcp", "serve", "--studio"]) => {
-                    studio = true;
-                    true
-                }
-                _ => false,
-            };
-        if !compatible {
-            return Err("An incompatible MCP server named 'cap' already exists".to_string());
-        }
-    }
-    servers["cap"]["command"] = value("cap");
-    let mut args = Array::new();
-    for arg in mcp_args(studio) {
-        args.push(arg);
-    }
-    servers["cap"]["args"] = value(args);
-    Ok((document.to_string().into_bytes(), studio))
 }
 
 fn confirm() -> Result<(), String> {
@@ -355,18 +269,14 @@ impl InstallArgs {
             }
         }
         if self.includes_mcp() {
-            let path = mcp_path(self.target)?;
-            let expected = read_optional(&path)?;
-            let (merged, studio) = if matches!(self.target, AgentTarget::Codex) {
-                let text = expected
-                    .as_deref()
-                    .map(std::str::from_utf8)
-                    .transpose()
-                    .map_err(|error| error.to_string())?;
-                merge_codex_mcp(text, self.studio)?
-            } else {
-                merge_json_mcp(expected.as_deref(), self.studio)?
-            };
+            let target = mcp::Target::from(self.target);
+            let path = target.path()?;
+            let expected = mcp::read_config(&path)?;
+            let mcp::Plan {
+                content: merged,
+                command,
+                args,
+            } = target.install_plan(expected.as_deref(), self.studio)?;
             let unchanged = expected.as_deref() == Some(merged.as_slice());
             changes.push(PlannedChange {
                 component: "mcp",
@@ -378,7 +288,7 @@ impl InstallArgs {
                     "create"
                 },
                 path,
-                value: json!({ "name": "cap", "command": "cap", "args": mcp_args(studio) }),
+                value: json!({ "name": "cap", "command": command, "args": args }),
                 expected,
                 content: (!unchanged).then_some(merged),
             });
@@ -388,7 +298,12 @@ impl InstallArgs {
 
     fn apply(&self, changes: &[PlannedChange]) -> Result<(), String> {
         for change in changes {
-            if read_optional(&change.path)? != change.expected {
+            let current = if change.component == "mcp" {
+                mcp::read_config(&change.path)?
+            } else {
+                read_optional(&change.path)?
+            };
+            if current != change.expected {
                 return Err(format!(
                     "{} changed after the installation preview; review a new preview before applying",
                     change.path.display()
@@ -397,7 +312,11 @@ impl InstallArgs {
         }
         for change in changes {
             if let Some(content) = &change.content {
-                atomic_write(&change.path, content, change.component == "mcp")?;
+                if change.component == "mcp" {
+                    mcp::write_config(&change.path, change.expected.as_deref(), content)?;
+                } else {
+                    write_skill(&change.path, content)?;
+                }
             }
         }
         Ok(())
@@ -465,56 +384,47 @@ impl AgentsArgs {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
     #[test]
-    fn json_merge_preserves_unrelated_servers() {
-        let (merged, _) = merge_json_mcp(
-            Some(br#"{"mcpServers":{"other":{"command":"other"}},"setting":true}"#),
-            false,
-        )
-        .unwrap();
-        let value: Value = serde_json::from_slice(&merged).unwrap();
-        assert_eq!(value["setting"], true);
-        assert_eq!(value["mcpServers"]["other"]["command"], "other");
-        assert_eq!(value["mcpServers"]["cap"], mcp_value(false));
-    }
-
-    #[test]
-    fn codex_merge_rejects_conflicting_cap_server() {
-        let error = merge_codex_mcp(
-            Some("[mcp_servers.cap]\ncommand = \"different\"\nargs = []\n"),
-            false,
-        )
-        .unwrap_err();
-        assert!(error.contains("incompatible"));
-    }
-
-    #[test]
-    fn studio_requires_opt_in_and_survives_agent_updates() {
-        let (cloud, enabled) = merge_json_mcp(None, false).unwrap();
-        assert!(!enabled);
-        let (studio, enabled) = merge_json_mcp(Some(&cloud), true).unwrap();
-        assert!(enabled);
-        assert_eq!(merge_json_mcp(Some(&studio), false).unwrap().0, studio);
-        let (cloud, enabled) = merge_codex_mcp(None, false).unwrap();
-        assert!(!enabled);
-        let (studio, enabled) =
-            merge_codex_mcp(Some(std::str::from_utf8(&cloud).unwrap()), true).unwrap();
-        assert!(enabled);
-        let text = std::str::from_utf8(&studio).unwrap();
-        assert!(text.contains("--studio"));
-        assert_eq!(merge_codex_mcp(Some(text), false).unwrap().0, studio);
-    }
-
-    #[test]
-    fn codex_merge_is_stable() {
-        let original = "[mcp_servers.cap]\ncommand = \"cap\"\nargs = [\"mcp\", \"serve\"]\n";
-        assert_eq!(
-            merge_codex_mcp(Some(original), false).unwrap().0,
-            original.as_bytes()
-        );
+    fn a_symlinked_mcp_config_aborts_before_installing_skills() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("config.toml");
+        let link = directory.path().join("linked.toml");
+        let skill = directory.path().join("SKILL.md");
+        std::fs::write(&config, b"original").unwrap();
+        std::os::unix::fs::symlink(&config, &link).unwrap();
+        let changes = [
+            PlannedChange {
+                component: "skill",
+                path: skill.clone(),
+                action: "create",
+                value: Value::Null,
+                expected: None,
+                content: Some(b"skill".to_vec()),
+            },
+            PlannedChange {
+                component: "mcp",
+                path: link.clone(),
+                action: "merge",
+                value: Value::Null,
+                expected: Some(b"original".to_vec()),
+                content: Some(b"replacement".to_vec()),
+            },
+        ];
+        let install = InstallArgs {
+            target: AgentTarget::Codex,
+            component: AgentComponent::All,
+            studio: true,
+            dry_run: false,
+            yes: true,
+            format: OutputFormat::Json,
+        };
+        assert!(install.apply(&changes).is_err());
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read(&config).unwrap(), b"original");
+        assert!(!skill.exists());
     }
 }

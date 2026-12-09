@@ -43,7 +43,6 @@ open = "5.3.6"
 rmcp = { version = "2.2.0", features = ["transport-io"] }
 rpassword = "7.5.4"
 sha2 = "0.10.9"
-toml_edit = "0.23.7"
 url = "2.5.7"
 tracing.workspace = true
 tracing-subscriber = "0.3.19"

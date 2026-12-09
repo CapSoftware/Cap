@@ -11,6 +11,7 @@ const PREFIXES: &[&str] = &[
     "settings.feedback.",
     "settings.integrations.",
     "settings.license.",
+    "settings.mcp.",
     "settings.options.",
     "settings.prompt.",
     "settings.quality.",
@@ -43,6 +44,7 @@ const FORMATTED: &[&str] = &[
     "settings.cli.load_failed",
     "settings.cli.installs_command",
     "settings.cli.path_missing",
+    "settings.mcp.failed",
     "settings.dictionary.count",
     "settings.feedback.diagnostic.confirm_body",
     "settings.feedback.diagnostic.duration_option",
@@ -595,6 +597,26 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         (
             tr::settings::shortcuts::label::start_selected(),
             "Start in selected mode",
+        ),
+        (tr::settings::mcp::title(), "Connect your agent"),
+        (
+            tr::settings::mcp::description(),
+            "Only give local access to agents you trust. They can record your screen, use your microphone and camera, and edit your videos.",
+        ),
+        (
+            tr::settings::mcp::restart(),
+            "No CLI installation needed. Restart the agent to apply changes. Cloud commands still work when local access is off.",
+        ),
+        (tr::settings::mcp::checking(), "Checking…"),
+        (tr::settings::mcp::enabled(), "Local access enabled"),
+        (tr::settings::mcp::disabled(), "Local access disabled"),
+        (tr::settings::mcp::enable(), "Enable"),
+        (tr::settings::mcp::disable(), "Disable"),
+        (tr::settings::mcp::enabling(), "Enabling…"),
+        (tr::settings::mcp::disabling(), "Disabling…"),
+        (
+            tr::settings::mcp::conflict(),
+            "This agent's existing MCP configuration for 'cap' is incompatible. Check its settings and retry.",
         ),
         (tr::settings::cli::title(), "Command line"),
         (
@@ -1635,6 +1657,10 @@ fn settings_surface_messages_format_like_the_code_they_replaced() {
     );
 
     let error = "permission denied".to_string();
+    assert_eq!(
+        tr::settings::mcp::failed(&error),
+        format!("Check the agent's settings and retry. {error}")
+    );
     assert_eq!(
         tr::settings::cli::load_failed(&error),
         format!("Couldn't load CLI status: {error}")

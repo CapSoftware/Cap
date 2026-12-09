@@ -20,7 +20,7 @@ use std::{
     time::Duration,
 };
 
-use cap_cli_install as cli_install;
+use cap_cli_install::{self as cli_install, mcp::Target as AgentTarget};
 use gpui::{
     AppContext as _, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
@@ -289,6 +289,36 @@ enum AutoField {
     ActionExportDir(usize),
 }
 
+#[derive(Clone, Copy)]
+enum AgentAction {
+    Check,
+    Set(bool),
+}
+
+#[derive(Default)]
+enum AgentAccess {
+    #[default]
+    Unchecked,
+    Pending(AgentAction),
+    Ready(bool),
+    Failed(String),
+}
+
+impl AgentAccess {
+    fn begin(&mut self, action: AgentAction) -> bool {
+        let allowed = match action {
+            AgentAction::Check => !matches!(self, Self::Pending(_)),
+            AgentAction::Set(enabled) => {
+                matches!(self, Self::Ready(current) if enabled != *current)
+            }
+        };
+        if allowed {
+            *self = Self::Pending(action);
+        }
+        allowed
+    }
+}
+
 /// Everything the pages here own. Lives on [`SettingsWindow`] as one field so
 /// the shell's struct stays readable.
 pub(crate) struct PagesState {
@@ -303,6 +333,7 @@ pub(crate) struct PagesState {
     system_defaults_running: bool,
 
     // CLI (cli.tsx). `None` while the status fetch is in flight.
+    agent_access: [AgentAccess; AgentTarget::ALL.len()],
     cli_status: Option<Result<cli_install::CliInstallStatus, String>>,
     cli_installing: bool,
     cli_uninstalling: bool,
@@ -431,6 +462,7 @@ impl PagesState {
             shortcut_search,
             shortcut_query: String::new(),
             system_defaults_running: false,
+            agent_access: Default::default(),
             cli_status: None,
             cli_installing: false,
             cli_uninstalling: false,
@@ -513,7 +545,12 @@ impl SettingsWindow {
                 self.pages.shortcut_blocked = None;
                 crate::screenshot_shortcuts::refresh_macos_owned(cx).detach();
             }
-            Page::Cli => self.cli_refresh(window, cx),
+            Page::Cli => {
+                for index in 0..AgentTarget::ALL.len() {
+                    self.agent_run(index, AgentAction::Check, window, cx);
+                }
+                self.cli_refresh(window, cx);
+            }
             Page::Transcription => {
                 // The one dictionary lives in the meetings settings.
                 if let Some(meetings) = crate::meetings::Meetings::try_global(cx) {
@@ -2944,6 +2981,91 @@ impl SettingsWindow {
 // ---------------------------------------------------------------------------
 
 impl SettingsWindow {
+    fn agent_run(
+        &mut self,
+        index: usize,
+        action: AgentAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.pages.agent_access[index].begin(action) {
+            return;
+        }
+        cx.notify();
+        let target = AgentTarget::ALL[index];
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    if let AgentAction::Set(enabled) = action {
+                        target.set_enabled(enabled)?;
+                    }
+                    target.status()
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.pages.agent_access[index] = match result {
+                    Ok(enabled) => AgentAccess::Ready(enabled),
+                    Err(error) => AgentAccess::Failed(error),
+                };
+                cx.notify();
+                window.refresh();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn render_agent_row(&self, index: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
+        use tr::settings::mcp;
+
+        let name = AgentTarget::ALL[index].name();
+        let (description, label, action) = match &self.pages.agent_access[index] {
+            AgentAccess::Unchecked | AgentAccess::Pending(_) => {
+                let progress = match self.pages.agent_access[index] {
+                    AgentAccess::Pending(AgentAction::Set(true)) => mcp::enabling(),
+                    AgentAccess::Pending(AgentAction::Set(false)) => mcp::disabling(),
+                    _ => mcp::checking(),
+                };
+                return self.setting_row(name, Some(progress), div().into_any_element());
+            }
+            AgentAccess::Ready(true) => (
+                mcp::enabled().to_owned(),
+                mcp::disable(),
+                AgentAction::Set(false),
+            ),
+            AgentAccess::Ready(false) => (
+                mcp::disabled().to_owned(),
+                mcp::enable(),
+                AgentAction::Set(true),
+            ),
+            AgentAccess::Failed(error) => {
+                let message = if error == cli_install::mcp::CONFLICT {
+                    mcp::conflict().to_owned()
+                } else {
+                    mcp::failed(crate::i18n::messages::localize(error))
+                };
+                (message, tr::settings::cli::retry(), AgentAction::Check)
+            }
+        };
+        let variant = if matches!(action, AgentAction::Set(true)) {
+            ui::ButtonVariant::Dark
+        } else {
+            ui::ButtonVariant::Gray
+        };
+        let button = self.button(
+            ("agent-access", index),
+            (variant, None),
+            label,
+            false,
+            cx,
+            move |this, window, cx| this.agent_run(index, action, window, cx),
+        );
+        ui::SettingRow::settings(&self.theme, name, None, button.into_any_element())
+            .description(description)
+            .into_any_element()
+    }
+
     fn cli_refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pages.cli_status = None;
         cx.spawn_in(window, async move |this, cx| {
@@ -3037,7 +3159,25 @@ impl SettingsWindow {
                 .into_any_element(),
         };
 
+        let agents = (0..AgentTarget::ALL.len())
+            .map(|index| self.render_agent_row(index, cx))
+            .collect();
         vec![
+            self.section(
+                tr::settings::mcp::title(),
+                Some(tr::settings::mcp::description()),
+                None,
+                vec![
+                    self.rows(agents).into_any_element(),
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .text_color(theme.settings_muted())
+                        .child(tr::settings::mcp::restart())
+                        .into_any_element(),
+                ],
+            )
+            .into_any_element(),
             self.section(
                 tr::settings::cli::title(),
                 Some(tr::settings::cli::description()),
@@ -9046,6 +9186,27 @@ fn license_expiry_label(expiry_ms: Option<f64>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_access_requires_a_fresh_status_before_changing_permissions() {
+        let mut state = AgentAccess::default();
+        assert!(!state.begin(AgentAction::Set(true)));
+        assert!(state.begin(AgentAction::Check));
+        assert!(!state.begin(AgentAction::Check));
+        assert!(!state.begin(AgentAction::Set(true)));
+
+        state = AgentAccess::Ready(false);
+        assert!(!state.begin(AgentAction::Set(false)));
+        assert!(state.begin(AgentAction::Set(true)));
+        assert!(!state.begin(AgentAction::Check));
+        assert!(!state.begin(AgentAction::Set(true)));
+
+        state = AgentAccess::Failed(cli_install::mcp::CONFLICT.into());
+        assert!(!state.begin(AgentAction::Set(false)));
+        assert!(state.begin(AgentAction::Check));
+        state = AgentAccess::Ready(true);
+        assert!(state.begin(AgentAction::Set(false)));
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

@@ -6,14 +6,14 @@ edition = "2024"
 [dependencies]
 serde = { workspace = true }
 dirs = "6.0.0"
+serde_json = { workspace = true }
+tempfile = "3"
+toml_edit = "0.23.7"
 specta = { workspace = true, optional = true }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [features]
 specta = ["dep:specta"]
-
-[dev-dependencies]
-tempfile = "3"
 
 [lints]
 workspace = true
