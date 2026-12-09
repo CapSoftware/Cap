@@ -961,3 +961,51 @@ fn grab_image_errors_on_out_of_bounds_frozen_crop_without_live_grab() {
     assert!(result.is_err());
     assert!(!live_called.load(Ordering::SeqCst));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn install_command_follows_the_distribution() {
+    let command = |release: &str| engine::install_command_for(release);
+    assert_eq!(
+        command("NAME=\"Ubuntu\"\nID=ubuntu\nID_LIKE=debian\nVERSION_ID=\"26.04\"\n"),
+        Some("sudo apt install tesseract-ocr tesseract-ocr-eng")
+    );
+    assert_eq!(
+        command("ID=linuxmint\nID_LIKE=\"ubuntu debian\"\n"),
+        Some("sudo apt install tesseract-ocr tesseract-ocr-eng")
+    );
+    assert_eq!(
+        command("ID=fedora\nVERSION_ID=43\n"),
+        Some("sudo dnf install tesseract tesseract-langpack-eng")
+    );
+    assert_eq!(
+        command("ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n"),
+        Some("sudo zypper install tesseract-ocr tesseract-ocr-traineddata-english")
+    );
+    assert_eq!(
+        command("ID=endeavouros\nID_LIKE=arch\n"),
+        Some("sudo pacman -S tesseract tesseract-data-eng")
+    );
+    assert_eq!(command("ID=nixos\n"), None);
+    assert_eq!(command(""), None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_tesseract_hint_shows_once() {
+    let missing = anyhow::anyhow!(engine::MISSING.to_string());
+    assert!(engine::needs_tesseract(&missing));
+    assert!(!engine::needs_tesseract(&anyhow::anyhow!("capturing the selection: denied")));
+
+    let (first, remember) = tesseract_hint(false, Some("sudo apt install tesseract-ocr"));
+    assert!(remember);
+    assert!(matches!(
+        first,
+        toast::Kind::NeedsTesseract { command: Some(ref command) } if command == "sudo apt install tesseract-ocr"
+    ));
+    let (unknown, _) = tesseract_hint(false, None);
+    assert!(matches!(unknown, toast::Kind::NeedsTesseract { command: None }));
+    let (later, remember) = tesseract_hint(true, Some("sudo apt install tesseract-ocr"));
+    assert!(!remember);
+    assert!(matches!(later, toast::Kind::Failed));
+}

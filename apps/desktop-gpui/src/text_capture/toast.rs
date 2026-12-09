@@ -34,6 +34,9 @@ const TRACK_PAD: f32 = 2.;
 const MAX_TEXT_WIDTH: f32 = 520.;
 /// A found link longer than this is cut short with an ellipsis.
 const MAX_LINK_WIDTH: f32 = 240.;
+/// Room for the longest install command in the Tesseract hint, whole.
+#[cfg(target_os = "linux")]
+const MAX_COMMAND_WIDTH: f32 = 560.;
 /// Between the selection and the pill.
 const SELECTION_GAP: f32 = 10.;
 /// From the bottom of the work area, when there is no selection to sit by.
@@ -60,6 +63,13 @@ pub enum Kind {
     NothingFound,
     /// The capture or the recognition itself failed.
     Failed,
+    /// Linux, the first time recognition needs Tesseract and it is missing:
+    /// how to install it, with the distribution's command when Cap knows it.
+    #[cfg(target_os = "linux")]
+    NeedsTesseract { command: Option<String> },
+    /// Linux: the install command was copied.
+    #[cfg(target_os = "linux")]
+    CommandCopied,
     /// The clipboard would not take the result.
     ClipboardFailed,
     Copied(Copied),
@@ -123,6 +133,11 @@ impl Kind {
                 Duration::from_millis(1800)
             }
             Self::DisplayDisconnected => Duration::from_secs(3),
+            // Long enough to read the command and copy it.
+            #[cfg(target_os = "linux")]
+            Self::NeedsTesseract { .. } => Duration::from_secs(10),
+            #[cfg(target_os = "linux")]
+            Self::CommandCopied => Duration::from_secs(2),
             Self::Copied(_) => Duration::from_secs(4),
             Self::CopiedLink { .. } => Duration::from_secs(3),
             Self::FoundLink { .. } => Duration::from_secs(6),
@@ -139,6 +154,16 @@ impl Kind {
             Self::Initializing => tr::text_capture::toast::initializing().to_string(),
             Self::NothingFound => tr::text_capture::toast::failed().to_string(),
             Self::Failed => tr::text_capture::toast::unreadable().to_string(),
+            #[cfg(target_os = "linux")]
+            Self::NeedsTesseract { command: Some(_) } => {
+                tr::text_capture::toast::needs_tesseract_command().to_string()
+            }
+            #[cfg(target_os = "linux")]
+            Self::NeedsTesseract { command: None } => {
+                tr::text_capture::toast::needs_tesseract().to_string()
+            }
+            #[cfg(target_os = "linux")]
+            Self::CommandCopied => tr::common::copied().to_string(),
             Self::ClipboardFailed => tr::dialog::clipboard::unavailable().to_string(),
             Self::Copied(copied) => tr::text_capture::toast::copied_words(copied.words()),
             Self::CopiedLink { .. } => tr::text_capture::toast::copied_link().to_string(),
@@ -160,6 +185,10 @@ impl Kind {
                 ("icons/scan-text.svg", theme.gray_11.into())
             }
             Self::Failed | Self::ClipboardFailed => ("icons/x.svg", theme.red_11.into()),
+            #[cfg(target_os = "linux")]
+            Self::NeedsTesseract { .. } => ("icons/scan-text.svg", theme.gray_11.into()),
+            #[cfg(target_os = "linux")]
+            Self::CommandCopied => ("icons/check.svg", theme.blue_9.into()),
             Self::Copied(_) => ("icons/check.svg", theme.blue_9.into()),
             Self::CopiedLink { .. } | Self::FoundLink { .. } => {
                 ("icons/link.svg", theme.blue_9.into())
@@ -173,6 +202,11 @@ impl Kind {
     }
 
     fn interactive(&self) -> bool {
+        // Linux: the Tesseract hint's Copy button takes the click.
+        #[cfg(target_os = "linux")]
+        if matches!(self, Self::NeedsTesseract { command: Some(_) }) {
+            return true;
+        }
         matches!(
             self,
             Self::Copied(_) | Self::CopiedLink { .. } | Self::FoundLink { .. } | Self::Link(_)
@@ -281,6 +315,25 @@ fn text_width(text: &str, font_size: f32, cx: &App) -> f32 {
     f32::from(layout.width).ceil()
 }
 
+#[cfg(target_os = "linux")]
+fn mono_width(text: &str, cx: &App) -> f32 {
+    let run = gpui::TextRun {
+        len: text.len(),
+        font: gpui::font(crate::screenshot_tools::MONO_FONT),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let layout = gpui::WindowTextSystem::new(cx.text_system().clone()).layout_line(
+        text,
+        px(CONTROL_FONT_SIZE),
+        &[run],
+        None,
+    );
+    f32::from(layout.width).ceil()
+}
+
 fn control_width(label: &str, cx: &App) -> f32 {
     text_width(label, CONTROL_FONT_SIZE, cx) + CONTROL_PAD_X * 2.
 }
@@ -304,6 +357,16 @@ fn pill_size(kind: &Kind, cx: &App) -> Size<Pixels> {
     }
     if let Kind::Link(_) = kind {
         width += GAP + control_width(tr::url_api::notice::settings(), cx);
+    }
+    #[cfg(target_os = "linux")]
+    if let Kind::NeedsTesseract {
+        command: Some(command),
+    } = kind
+    {
+        width += GAP
+            + mono_width(command, cx).min(MAX_COMMAND_WIDTH)
+            + GAP
+            + control_width(tr::text_capture::link::copy(), cx);
     }
     if let Kind::FoundLink { link } = kind {
         width += GAP
@@ -481,6 +544,54 @@ impl Toast {
             )
     }
 
+    #[cfg(target_os = "linux")]
+    fn install_command(&self, command: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(GAP))
+            .child(
+                div()
+                    .max_w(px(MAX_COMMAND_WIDTH))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .font_family(crate::screenshot_tools::MONO_FONT)
+                    .text_size(px(CONTROL_FONT_SIZE))
+                    .text_color(theme.gray_11)
+                    .child(command.to_string()),
+            )
+            .child(
+                self.button("text-capture-copy-command", tr::text_capture::link::copy())
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_command(cx))),
+            )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn copy_command(&mut self, cx: &mut Context<Self>) {
+        let Kind::NeedsTesseract {
+            command: Some(command),
+        } = &self.kind
+        else {
+            return;
+        };
+        let kind = match crate::wayland_clipboard::write(ClipboardItem::new_string(command.clone()), cx)
+        {
+            Ok(()) => {
+                tracing::info!("tesseract install command copied");
+                Kind::CommandCopied
+            }
+            Err(error) => {
+                tracing::error!("copying the install command failed: {error}");
+                Kind::ClipboardFailed
+            }
+        };
+        let anchor = self.anchor;
+        cx.defer(move |cx| show(kind, anchor, cx));
+    }
+
     fn button(&self, id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
         let theme = self.theme;
         div()
@@ -529,6 +640,15 @@ impl Render for Toast {
             _ => None,
         };
         let from_link = matches!(self.kind, Kind::Link(_));
+        #[cfg(target_os = "linux")]
+        let command_control = match &self.kind {
+            Kind::NeedsTesseract {
+                command: Some(command),
+            } => Some(self.install_command(command, cx).into_any_element()),
+            _ => None,
+        };
+        #[cfg(not(target_os = "linux"))]
+        let command_control: Option<gpui::AnyElement> = None;
         div()
             .size_full()
             .p(px(MARGIN))
@@ -577,6 +697,7 @@ impl Render for Toast {
                         pill.child(self.layout_switch(keep, cx))
                     })
                     .when_some(link, |pill, link| pill.child(self.found_link(&link, cx)))
+                    .children(command_control)
                     .when(from_link, |pill| pill.child(self.link_settings_button(cx)))
                     .when(undoable, |pill| pill.child(self.undo_button(cx))),
             )
@@ -701,6 +822,10 @@ fn log_controls(kind: &Kind, bounds: Bounds<Pixels>, pill: Size<Pixels>, cx: &Ap
         take(&mut right, "copy", tr::text_capture::link::copy(), GAP);
         take(&mut right, "open", tr::text_capture::link::open(), 0.);
     }
+    #[cfg(target_os = "linux")]
+    if let Kind::NeedsTesseract { command: Some(_) } = kind {
+        take(&mut right, "copy_command", tr::text_capture::link::copy(), GAP);
+    }
     tracing::info!(controls = %controls.join(" "), "text capture toast controls");
 }
 
@@ -711,6 +836,10 @@ fn kind_name(kind: &Kind) -> &'static str {
         Kind::Initializing => "initializing",
         Kind::NothingFound => "nothing found",
         Kind::Failed => "failed",
+        #[cfg(target_os = "linux")]
+        Kind::NeedsTesseract { .. } => "needs tesseract",
+        #[cfg(target_os = "linux")]
+        Kind::CommandCopied => "command copied",
         Kind::ClipboardFailed => "clipboard failed",
         Kind::Copied(_) => "copied",
         Kind::CopiedLink { .. } => "copied link",
@@ -740,5 +869,24 @@ pub(super) fn close(cx: &mut App) {
         handle
             .update(cx, |_, window, _| window.remove_window())
             .ok();
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tesseract_hint_tests {
+    use super::Kind;
+
+    #[test]
+    fn the_hint_with_a_command_takes_clicks() {
+        // Its Copy button needs the click; without a command it has no
+        // control and stays click-through like the other notices.
+        assert!(
+            Kind::NeedsTesseract {
+                command: Some("sudo apt install tesseract-ocr".into())
+            }
+            .interactive()
+        );
+        assert!(!Kind::NeedsTesseract { command: None }.interactive());
+        assert!(!Kind::Failed.interactive());
     }
 }

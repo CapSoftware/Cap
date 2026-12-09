@@ -5198,6 +5198,8 @@ copied_words = { other = "已复制 {count} 个词" }
 failed = "那里没有找到文字"
 initializing = "正在准备文字识别。这会在安装或 macOS 更新后进行。"
 keep_lines = "保留换行"
+needs_tesseract = "复制文字需要 Tesseract。请用软件包管理器安装后重试。"
+needs_tesseract_command = "复制文字需要 Tesseract。运行以下命令来安装它："
 paragraphs = "段落"
 reading = "正在读取文字…"
 undo = "撤销"

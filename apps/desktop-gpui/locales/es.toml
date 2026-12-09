@@ -5198,6 +5198,8 @@ copied_words = { one = "{count} palabra copiada", many = "{count} de palabras co
 failed = "No se encontró texto ahí"
 initializing = "Preparando el reconocimiento de texto. Esto ocurre tras una instalación o una actualización de macOS."
 keep_lines = "Mantener líneas"
+needs_tesseract = "Para copiar texto se necesita Tesseract. Instálalo con tu gestor de paquetes y vuelve a intentarlo."
+needs_tesseract_command = "Para copiar texto se necesita Tesseract. Ejecuta este comando para instalarlo:"
 paragraphs = "Párrafos"
 reading = "Leyendo el texto…"
 undo = "Deshacer"

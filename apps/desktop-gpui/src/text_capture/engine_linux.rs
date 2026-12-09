@@ -80,9 +80,50 @@ fn read_text(image: &image::RgbaImage, language: &str) -> Result<Recognized, Str
     Ok(found)
 }
 
+/// The error recognition ends in when Tesseract, or any of its trained
+/// data, is not installed. For the log and to tell this case apart: the user
+/// reads the localized bubble (`toast::Kind::NeedsTesseract`).
+pub const MISSING: &str = "Tesseract or its trained data is not installed";
+
 fn missing() -> String {
-    "Text recognition needs Tesseract. Install the tesseract-ocr package, then try again."
-        .to_string()
+    MISSING.to_string()
+}
+
+pub fn needs_tesseract(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.to_string() == MISSING)
+}
+
+/// The command that installs Tesseract and its English data on this
+/// distribution, read from `/etc/os-release`; `None` where Cap knows none.
+pub fn install_command() -> Option<&'static str> {
+    std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|release| install_command_for(&release))
+}
+
+/// `ID` first, then each `ID_LIKE` entry, so derivatives (Linux Mint, Pop!_OS,
+/// EndeavourOS) get their family's command.
+pub(super) fn install_command_for(os_release: &str) -> Option<&'static str> {
+    let field = |name: &str| {
+        os_release.lines().find_map(|line| {
+            line.strip_prefix(name)?
+                .strip_prefix('=')
+                .map(|value| value.trim().trim_matches('"').to_ascii_lowercase())
+        })
+    };
+    let mut ids: Vec<String> = field("ID").into_iter().collect();
+    if let Some(like) = field("ID_LIKE") {
+        ids.extend(like.split_whitespace().map(str::to_string));
+    }
+    ids.iter().find_map(|id| match id.as_str() {
+        "debian" | "ubuntu" => Some("sudo apt install tesseract-ocr tesseract-ocr-eng"),
+        "fedora" | "rhel" | "centos" => Some("sudo dnf install tesseract tesseract-langpack-eng"),
+        "opensuse" | "opensuse-tumbleweed" | "opensuse-leap" | "suse" | "sles" => {
+            Some("sudo zypper install tesseract-ocr tesseract-ocr-traineddata-english")
+        }
+        "arch" | "manjaro" | "endeavouros" => Some("sudo pacman -S tesseract tesseract-data-eng"),
+        _ => None,
+    })
 }
 
 /// The chosen language when it is installed, else English, else the first
