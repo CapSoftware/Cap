@@ -333,6 +333,8 @@ pub struct CanvasUi {
 
 impl CanvasUi {
     pub fn new() -> Self {
+        #[cfg(target_os = "linux")]
+        crate::linux_heif::warm();
         let settings = settings::EditorSettings::load();
         Self {
             info: None,
