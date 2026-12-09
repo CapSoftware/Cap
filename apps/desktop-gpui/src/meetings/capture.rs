@@ -4203,6 +4203,7 @@ mod tests {
         let first = platform.first.take().unwrap();
         assert_eq!(first.recv_timeout(Duration::from_secs(10)), Ok(Ok(())));
         let _ = collect(&chunks, Instant::now() + Duration::from_millis(500));
+        let played = Instant::now();
         let mut app = std::process::Command::new("pw-play")
             .arg(&other)
             .spawn()
@@ -4214,7 +4215,25 @@ mod tests {
                 .take_duration(Duration::from_secs(3))
                 .amplify(0.25),
         );
-        let heard: Vec<f32> = collect(&chunks, Instant::now() + Duration::from_millis(2500))
+        let got = collect(&chunks, Instant::now() + Duration::from_millis(2500));
+        // When the other app's sound first arrived, after it started.
+        let first_ms = got
+            .iter()
+            .find(|(_, samples)| tone_power(samples, 440.0) > 1e-4)
+            .map(|(at, _)| at.saturating_duration_since(played).as_millis());
+        let timeline: String = got
+            .chunks(5)
+            .map(|chunks| {
+                let samples: Vec<f32> = chunks.iter().flat_map(|(_, s)| s.iter().copied()).collect();
+                match (tone_power(&samples, 440.0) > 1e-4, tone_power(&samples, 1000.0) > 1e-4) {
+                    (true, true) => 'B',
+                    (true, false) => 'O',
+                    (false, true) => 'C',
+                    (false, false) => '.',
+                }
+            })
+            .collect();
+        let heard: Vec<f32> = got
             .into_iter()
             .skip(25)
             .flat_map(|(_, samples)| samples)
@@ -4224,7 +4243,7 @@ mod tests {
         drop(platform);
         let (others, caps) = (tone_power(&heard, 440.0), tone_power(&heard, 1000.0));
         println!(
-            "OWN_SOUNDS other_app={others:.3e} cap={caps:.3e} samples={}",
+            "OWN_SOUNDS other_app={others:.3e} cap={caps:.3e} samples={} other_first_ms={first_ms:?} timeline={timeline}",
             heard.len()
         );
         assert!(
@@ -4514,6 +4533,75 @@ mod tests {
             "{} ms of the other app missing",
             quiet * 10
         );
+    }
+
+    /// Needs a PipeWire session, and a debug build: a copy that hears
+    /// nothing while the output plays gives way to the output's monitor
+    /// within about a second, and the meeting keeps the other app's sound.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs a PipeWire sound server"]
+    fn linux_a_copy_that_hears_nothing_gives_way_to_the_monitor() {
+        const CHILD: &str = "CAP_GPUI_TEST_MIRROR_ZEROS";
+        if std::env::var_os(CHILD).is_none() {
+            // Its own process, so the variable reaches no other test.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "meetings::capture::tests::linux_a_copy_that_hears_nothing_gives_way_to_the_monitor",
+                    "--exact",
+                    "--nocapture",
+                    "--ignored",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let line = stdout
+                .lines()
+                .find_map(|line| line.split_once("SILENT_GUARD ").map(|(_, rest)| rest))
+                .unwrap_or_else(|| panic!("no result from the child: {stdout}"));
+            println!("SILENT_GUARD {line}");
+            assert!(output.status.success(), "{stdout}");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let steady = dir.path().join("steady.wav");
+        tone_wav(&steady, 440.0, 6.0);
+        let (mut platform, chunks) = SystemPlatform::start().unwrap();
+        let first = platform.first.take().unwrap();
+        assert_eq!(first.recv_timeout(Duration::from_secs(10)), Ok(Ok(())));
+        let _ = collect(&chunks, Instant::now() + Duration::from_millis(300));
+        let played = Instant::now();
+        let mut app = std::process::Command::new("pw-play")
+            .arg(&steady)
+            .spawn()
+            .unwrap();
+        let got = collect(&chunks, Instant::now() + Duration::from_secs(4));
+        let _ = app.kill();
+        let _ = app.wait();
+        let restarts = platform.counters().map(|c| c.restarts).unwrap_or(0);
+        drop(platform);
+        let loud = |samples: &[f32]| tone_power(samples, 440.0) > 1e-4;
+        let heard_ms = got
+            .iter()
+            .find(|(_, samples)| loud(samples))
+            .map(|(at, _)| at.saturating_duration_since(played).as_millis());
+        // The last second: the other app's sound is in the meeting.
+        let tail: Vec<f32> = got
+            .iter()
+            .rev()
+            .take(50)
+            .flat_map(|(_, s)| s.iter().copied())
+            .collect();
+        println!(
+            "SILENT_GUARD heard_after_ms={heard_ms:?} restarts={restarts} tail_loud={}",
+            loud(&tail)
+        );
+        let heard_ms = heard_ms.expect("the other app was never heard");
+        assert!(heard_ms <= 1_600, "the monitor took over only after {heard_ms} ms");
+        assert!(restarts >= 1, "the monitor reader never took over");
+        assert!(loud(&tail), "the other app's sound is missing at the end");
     }
 
     /// Needs a PipeWire session: Cap killed mid-meeting leaves no capture
