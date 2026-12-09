@@ -18,7 +18,7 @@ use frame_pipeline::{
     flush_pending_readback,
 };
 use futures::future::OptionFuture;
-use layer_build::{join_layer, with_layer_scope};
+use layer_build::{GlContextLock, join_layer, with_layer_scope};
 use layers::{
     BackgroundLayer, BlurLayer, Camera3DBlurKind, Camera3DLayer, CameraLayer, ClickRippleLayer,
     ColorGradeLayer, CursorLayer, DisplayLayer, FrameLayer, MaskLayer, NotchLayer, NotchUniforms,
@@ -9907,6 +9907,7 @@ impl RendererLayers {
             camera_height = camera_height,
             "Pre-allocating YUV converter textures for video dimensions"
         );
+        let _guard = GlContextLock::for_device(device).lock();
         self.display
             .prepare_for_video_dimensions(device, screen_width, screen_height);
         if let (Some(cw), Some(ch)) = (camera_width, camera_height) {
@@ -9922,6 +9923,7 @@ impl RendererLayers {
         use_svg: bool,
         cursor_type: &CursorType,
     ) {
+        let _guard = GlContextLock::for_device(&constants.device).lock();
         readiness::measure("cursor.preload", || {
             self.cursor.preload_assets(constants, use_svg, cursor_type)
         });
@@ -10814,27 +10816,29 @@ async fn produce_frame_with_timings(
     );
 
     let prepare_start = Instant::now();
-    let mut timings = layers
-        .prepare_with_encoder_timed(
-            constants,
-            &uniforms,
-            &segment_frames,
-            cursor,
-            &mut encoder,
-            render_display,
-        )
-        .await?;
+    let setup = layers.prepare_with_encoder_timed(
+        constants,
+        &uniforms,
+        &segment_frames,
+        cursor,
+        &mut encoder,
+        render_display,
+    );
+    let mut timings = session.gl.guard_polls(setup).await?;
     timings.prepare_duration = prepare_start.elapsed();
 
     let layer_render_start = Instant::now();
-    layers.render(
-        &constants.device,
-        &constants.queue,
-        &mut encoder,
-        session,
-        &uniforms,
-        render_display,
-    )?;
+    {
+        let _guard = session.gl.lock();
+        layers.render(
+            &constants.device,
+            &constants.queue,
+            &mut encoder,
+            session,
+            &uniforms,
+            render_display,
+        )?;
+    }
     timings.layer_render_duration = layer_render_start.elapsed();
 
     let finish_start = Instant::now();

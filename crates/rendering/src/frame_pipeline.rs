@@ -5,7 +5,7 @@ use std::time::Instant;
 use tokio::sync::oneshot;
 use wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 
-use crate::{ProjectUniforms, RenderingError};
+use crate::{ProjectUniforms, RenderingError, layer_build::GlContextLock};
 
 #[cfg(target_os = "macos")]
 use crate::iosurface_texture::{IOSurfaceTextureCache, import_metal_texture_to_wgpu_with_usage};
@@ -94,6 +94,7 @@ async fn wait_for_submission(
         let waited = tokio::time::timeout(
             remaining,
             tokio::task::spawn_blocking(move || {
+                let _guard = GlContextLock::for_device(&device).lock();
                 device.poll(wgpu::PollType::WaitForSubmissionIndex(submission))
             }),
         )
@@ -1854,6 +1855,7 @@ impl PendingSurface {
 }
 
 pub struct PendingReadback {
+    gl: GlContextLock,
     readiness_phase: Option<crate::readiness::Phase>,
     rx: oneshot::Receiver<Result<(), wgpu::BufferAsyncError>>,
     submission: wgpu::SubmissionIndex,
@@ -1917,6 +1919,7 @@ pub(crate) mod readback_allocation_failure {
 impl PendingReadback {
     fn unmap(&mut self) {
         if self.mapped {
+            let _guard = self.gl.lock();
             self.mapped = false;
             self.buffer.unmap();
         }
@@ -2046,6 +2049,7 @@ impl RecycledReadbackFrames {
 }
 
 pub struct PipelinedGpuReadback {
+    gl: GlContextLock,
     buffers: [Arc<wgpu::Buffer>; 3],
     recycled_frames: RecycledReadbackFrames,
     buffer_size: u64,
@@ -2060,6 +2064,8 @@ pub struct PipelinedGpuReadback {
 
 impl PipelinedGpuReadback {
     pub fn new(device: &wgpu::Device, initial_size: u64) -> Self {
+        let gl = GlContextLock::for_device(device);
+        let _guard = gl.lock();
         let make_buffer = || {
             Arc::new(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Pipelined Readback Buffer"),
@@ -2070,6 +2076,7 @@ impl PipelinedGpuReadback {
         };
 
         Self {
+            gl,
             buffers: [make_buffer(), make_buffer(), make_buffer()],
             recycled_frames: RecycledReadbackFrames::default(),
             buffer_size: initial_size,
@@ -2092,6 +2099,7 @@ impl PipelinedGpuReadback {
 
     pub fn perform_resize_if_needed(&mut self, device: &wgpu::Device) {
         if self.needs_resize && self.pending.is_none() {
+            let _guard = self.gl.lock();
             let required_size = self.pending_resize_size;
             tracing::info!(
                 old_size = self.buffer_size,
@@ -2150,7 +2158,7 @@ impl PipelinedGpuReadback {
         uniforms: &ProjectUniforms,
         mut render_encoder: wgpu::CommandEncoder,
     ) -> Result<(), RenderingError> {
-        let _guard = crate::layer_build::lock_for_readback(device);
+        let guard = self.gl.lock();
         let phase = std::mem::take(&mut self.readiness_first_output)
             .then(|| crate::readiness::Phase::start("rgba.first_output"));
         let padded_bytes_per_row = padded_bytes_per_row(uniforms.output_size);
@@ -2201,7 +2209,9 @@ impl PipelinedGpuReadback {
                 }
             });
 
+        drop(guard);
         self.pending = Some(PendingReadback {
+            gl: self.gl,
             readiness_phase: phase,
             mapped: true,
             rx,
@@ -2225,6 +2235,7 @@ impl PipelinedGpuReadback {
 }
 
 pub struct RenderSession {
+    pub(super) gl: GlContextLock,
     pub textures: (wgpu::Texture, wgpu::Texture),
     texture_views: (wgpu::TextureView, wgpu::TextureView),
     pub current_is_left: bool,
@@ -2247,6 +2258,8 @@ fn session_texture_usage() -> wgpu::TextureUsages {
 impl RenderSession {
     pub fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
         let phase = crate::readiness::Phase::start("frame.session");
+        let gl = GlContextLock::for_device(device);
+        let _guard = gl.lock();
         let make_texture = || {
             device.create_texture(&wgpu::TextureDescriptor {
                 size: wgpu::Extent3d {
@@ -2267,6 +2280,7 @@ impl RenderSession {
         let textures = (make_texture(), make_texture());
 
         let session = Self {
+            gl,
             current_is_left: true,
             texture_views: (
                 textures.0.create_view(&Default::default()),
@@ -2299,6 +2313,7 @@ impl RenderSession {
             return;
         }
 
+        let _guard = self.gl.lock();
         tracing::info!(
             old_width = self.texture_width,
             old_height = self.texture_height,
@@ -2431,9 +2446,13 @@ async fn drain_submitted_work(device: &wgpu::Device, queue: &wgpu::Queue) {
     });
     let start = Instant::now();
     let timeout = gpu_buffer_wait_timeout(false);
+    let gl = GlContextLock::for_device(device);
     while !finished.load(Ordering::Acquire) && start.elapsed() <= timeout {
-        if device.poll(wgpu::PollType::Poll).is_err() {
-            return;
+        {
+            let _guard = gl.lock();
+            if device.poll(wgpu::PollType::Poll).is_err() {
+                return;
+            }
         }
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
     }
@@ -2713,6 +2732,7 @@ mod readback_output_tests {
                     tx.send(result).expect("map receiver");
                 });
             let pending = PendingReadback {
+                gl: GlContextLock::for_device(&device),
                 readiness_phase: None,
                 rx,
                 submission,
