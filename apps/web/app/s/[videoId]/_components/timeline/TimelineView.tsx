@@ -483,13 +483,14 @@ function TimelineBand({
 
 	const handleKeyDown = useCallback(
 		(event: React.KeyboardEvent<HTMLDivElement>) => {
-			const target = event.target as HTMLElement | null;
 			if (
-				target instanceof HTMLInputElement ||
-				target instanceof HTMLTextAreaElement
-			) {
+				event.target !== railRef.current ||
+				event.defaultPrevented ||
+				event.metaKey ||
+				event.altKey ||
+				event.ctrlKey
+			)
 				return;
-			}
 
 			if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
 				event.preventDefault();
@@ -499,32 +500,27 @@ function TimelineBand({
 				return;
 			}
 
-			// Page and Home/End keys scroll the page everywhere else in the
-			// deck, so only the seek slider claims them.
-			if (target?.closest('[role="slider"]')) {
-				const total = durationRef.current;
-				const page = Math.max(10, total * 0.1);
-				const seekTo =
-					event.key === "Home"
-						? 0
-						: event.key === "End"
-							? Math.max(0, total - 0.05)
-							: event.key === "PageUp"
-								? playback.getCurrentTime() + page
-								: event.key === "PageDown"
-									? playback.getCurrentTime() - page
-									: null;
-				if (seekTo !== null) {
-					event.preventDefault();
-					playback.seek(Math.min(Math.max(0, seekTo), total));
-					return;
-				}
+			const total = durationRef.current;
+			const page = Math.max(10, total * 0.1);
+			const seekTo =
+				event.key === "Home"
+					? 0
+					: event.key === "End"
+						? Math.max(0, total - 0.05)
+						: event.key === "PageUp"
+							? playback.getCurrentTime() + page
+							: event.key === "PageDown"
+								? playback.getCurrentTime() - page
+								: null;
+			if (seekTo !== null) {
+				event.preventDefault();
+				playback.seek(Math.min(Math.max(0, seekTo), total));
+				return;
 			}
 
-			// Space over a branch node belongs to that button, not to playback.
 			if (event.key === " " || event.key === "Spacebar") {
-				if (target?.closest("[data-timeline-node]")) return;
 				event.preventDefault();
+				if (event.repeat) return;
 				if (playback.getPlaying()) playback.pause();
 				else playback.play();
 			}
@@ -616,10 +612,10 @@ function TimelineBand({
 				    store) in its light tone, and the rounded corners close the unit.
 				    The hairline stands in for the strip's bottom edge when the
 				    comments shelf is collapsed and the film sits straight on it. */}
-				<div className="flex h-14 shrink-0 items-center gap-1 rounded-b-xl border-t border-app-line bg-app-surface">
+				<div className="flex min-h-14 flex-wrap shrink-0 items-center gap-x-1 rounded-b-xl border-t border-app-line bg-app-surface max-sm:pr-1">
 					<div
 						ref={controlsSlotRef}
-						className="relative h-full min-w-0 flex-1"
+						className="relative h-14 min-w-0 flex-1 max-sm:min-w-[14.5rem] max-sm:[&_[data-media-player-controls]]:px-1 max-sm:[&_[data-media-player-controls]>div]:gap-1 max-sm:[&_[data-media-player-controls]>div>div]:gap-1 max-[430px]:[&_[data-slot=media-player-time]>span:not(:first-child)]:hidden"
 					/>
 					{/*
 					 * Touch replacement for the hover ghost: without a hover pointer
@@ -643,7 +639,11 @@ function TimelineBand({
 						<CompactReactionBar
 							onReact={handleReact}
 							reactionCounts={reactionCounts}
-							className="max-sm:hidden"
+							className={
+								trackWidth < (hasHover ? 800 : 960)
+									? "order-last basis-full justify-center pb-2 max-sm:hidden"
+									: "max-sm:hidden"
+							}
 						/>
 					)}
 					<TimelineZoomControls />

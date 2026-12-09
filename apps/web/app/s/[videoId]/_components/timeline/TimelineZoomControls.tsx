@@ -20,7 +20,9 @@ export function TimelineZoomControls() {
 	// This cluster lives at the end of the docked control bar's row, so it
 	// dresses like the player controls beside it.
 	return (
-		<div className="flex shrink-0 items-center gap-1 pr-4">
+		<div
+			className={`flex shrink-0 items-center gap-1 pr-4 max-sm:ml-auto max-sm:pr-0 ${zoomed ? "" : "max-sm:hidden"}`}
+		>
 			{zoomed && (
 				<button
 					type="button"

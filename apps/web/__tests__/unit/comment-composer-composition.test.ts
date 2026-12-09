@@ -7,17 +7,27 @@ import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { newComment } from "@/actions/videos/new-comment";
+import { PlaybackProvider } from "@/app/s/[videoId]/_components/playback/PlaybackContext";
 import { Toolbar } from "@/app/s/[videoId]/_components/Toolbar";
 import CommentInput from "@/app/s/[videoId]/_components/tabs/Activity/CommentInput";
+import { CommentDraftProvider } from "@/app/s/[videoId]/_components/tabs/Activity/comment-drafts";
 import { TimelineComposer } from "@/app/s/[videoId]/_components/timeline/TimelineComposer";
 import {
 	TimelineProvider,
 	useTimelineActions,
 } from "@/app/s/[videoId]/_components/timeline/TimelineProvider";
+import TimelineView from "@/app/s/[videoId]/_components/timeline/TimelineView";
+import { REACTIONS } from "@/app/s/[videoId]/_components/toolbar-reactions";
 
+vi.mock("hooks/use-transcript", () => ({
+	useTranscript: () => ({ data: null }),
+}));
 vi.mock("@/actions/videos/new-comment", () => ({ newComment: vi.fn() }));
 const showError = vi.hoisted(() => vi.fn());
-vi.mock("sonner", () => ({ toast: { error: showError } }));
+const showSuccess = vi.hoisted(() => vi.fn());
+vi.mock("sonner", () => ({
+	toast: { error: showError, success: showSuccess },
+}));
 vi.mock("@/app/Layout/AuthContext", () => ({
 	useCurrentUser: () => ({ id: "viewer", name: "Viewer", imageUrl: null }),
 }));
@@ -299,7 +309,7 @@ it.each(["success", "failure"])(
 		);
 		if (!open) throw new Error("Missing comment button");
 		await act(async () => open.click());
-		const input = container.querySelector("input");
+		const input = container.querySelector("textarea");
 		if (!input) throw new Error("Missing comment field");
 		await change(input, "A new draft after reacting");
 		await act(async () => {
@@ -307,7 +317,7 @@ it.each(["success", "failure"])(
 			else reactionSave.reject(new Error("Offline"));
 		});
 		expect(input.value).toBe("A new draft after reacting");
-		expect(container.querySelector("input")).toBe(input);
+		expect(container.querySelector("textarea")).toBe(input);
 		expect(success).toHaveBeenCalledTimes(outcome === "success" ? 1 : 0);
 	},
 );
@@ -331,7 +341,7 @@ it("keeps the toolbar draft open and says so when the comment fails to post", as
 	const open = container.querySelector("button");
 	if (!open) throw new Error("Missing comment button");
 	await act(async () => open.click());
-	const input = container.querySelector("input");
+	const input = container.querySelector("textarea");
 	if (!input) throw new Error("Missing comment field");
 	await change(input, "Worth keeping");
 	await act(async () => {
@@ -349,9 +359,111 @@ it("keeps the toolbar draft open and says so when the comment fails to post", as
 	expect(showError).toHaveBeenCalledExactlyOnceWith(
 		"Couldn't post your comment. Please try again.",
 	);
-	expect(container.querySelector("input")).toBe(input);
+	expect(container.querySelector("textarea")).toBe(input);
 	expect(input.value).toBe("Worth keeping");
 });
+
+it.each(["unsent", "failed in Player", "failed on return", "newer draft"])(
+	"restores Timeline text and time across a toolbar View action (%s)",
+	async (scenario) => {
+		vi.stubGlobal("matchMedia", () => ({
+			matches: false,
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn(),
+		}));
+		const respond = vi.mocked(newComment).getMockImplementation();
+		if (!respond) throw new Error("Missing comment response");
+		const save = Promise.withResolvers<void>();
+		vi.mocked(newComment).mockImplementationOnce(async (data) => {
+			await save.promise;
+			return respond(data);
+		});
+		const renderPlayer = () => {
+			const props = {
+				children: createElement(Toolbar, {
+					data: { ...video, isScreenshot: false },
+					disableReactions: true,
+					onViewComment: renderPlayer,
+				}),
+			};
+			root.render(createElement(CommentDraftProvider, props));
+		};
+		const renderTimeline = () => {
+			const timeline = {
+				duration: 60,
+				compact: true,
+				hasHover: false,
+				children: createElement(TimelineHarness),
+			};
+			const props = { children: createElement(TimelineProvider, timeline) };
+			root.render(createElement(CommentDraftProvider, props));
+		};
+		const open = async () => {
+			const button = container.querySelector("button");
+			if (!button) throw new Error("Missing composer trigger");
+			await act(async () => button.click());
+		};
+		const send = async (field: HTMLElement) => {
+			await act(async () => {
+				field.dispatchEvent(
+					new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+				);
+			});
+		};
+		await act(async () => renderPlayer());
+		await open();
+		const field = container.querySelector("textarea");
+		if (!field) throw new Error("Missing toolbar field");
+		await change(field, "Slow note");
+		await send(field);
+		await act(async () => renderTimeline());
+		await open();
+		const draft = container.querySelector("input");
+		if (!draft) throw new Error("Missing timeline field");
+		await change(draft, "Keep this moment");
+		const pending = Promise.withResolvers<never>();
+		if (scenario !== "unsent") {
+			vi.spyOn(console, "error").mockImplementation(() => {});
+			vi.mocked(newComment).mockReturnValueOnce(pending.promise);
+			await send(draft);
+		}
+		await act(async () => save.resolve());
+		const action = showSuccess.mock.calls.at(-1)?.[1]?.action;
+		expect(action?.label).toBe("View");
+		await act(async () => action.onClick());
+		expect(container.querySelector("[data-share-toolbar]")).not.toBeNull();
+		const fail = async () =>
+			act(async () => {
+				pending.reject(new Error("Offline"));
+			});
+		if (scenario === "failed in Player") await fail();
+		await act(async () => renderTimeline());
+		if (scenario === "newer draft") {
+			await open();
+			const next = container.querySelector("input");
+			if (!next) throw new Error("Missing new draft");
+			await change(next, "A later thought");
+		}
+		if (scenario === "failed on return" || scenario === "newer draft")
+			await fail();
+		const expected =
+			scenario === "newer draft" ? "A later thought" : "Keep this moment";
+		const restored = container.querySelector("input");
+		if (!restored) throw new Error("Missing restored timeline field");
+		expect(restored.value).toBe(expected);
+		expect(restored.getAttribute("aria-label")).toBe("Comment at 0:12");
+		await send(restored);
+		expect(newComment).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				content: expected,
+				timestamp: 12,
+			}),
+		);
+		await act(async () => renderPlayer());
+		await act(async () => renderTimeline());
+		expect(container.querySelector("input")).toBeNull();
+	},
+);
 
 it("brings the timeline draft back and says so when the comment fails to post", async () => {
 	vi.mocked(newComment).mockRejectedValueOnce(
@@ -435,7 +547,7 @@ it.each(["success", "failure"])(
 		const open = container.querySelector("button");
 		if (!open) throw new Error("Missing comment button");
 		await act(async () => open.click());
-		const input = container.querySelector("input");
+		const input = container.querySelector("textarea");
 		if (!input) throw new Error("Missing comment field");
 		await change(input, "Only once");
 		const pressEnter = () =>
@@ -465,7 +577,7 @@ it.each(["success", "failure"])(
 			await pressEnter();
 			expect(newComment).toHaveBeenCalledTimes(2);
 		} else {
-			expect(container.querySelector("input")).toBeNull();
+			expect(container.querySelector("textarea")).toBeNull();
 		}
 	},
 );
@@ -495,4 +607,52 @@ it("says so when a toolbar reaction fails to post", async () => {
 	expect(vi.mocked(newComment).mock.calls[1]?.[0]).toEqual(
 		vi.mocked(newComment).mock.calls[0]?.[0],
 	);
+});
+
+it("leaves Space to each Timeline reaction button and handles playback only on the seek slider", async () => {
+	const media = document.createElement("video");
+	document.body.append(media);
+	const play = vi.spyOn(media, "play").mockResolvedValue();
+	const props = {
+		videoRef: { current: media },
+		stageRef: { current: null },
+		fallbackDuration: 60,
+		children: createElement(TimelineView, {
+			videoId,
+			comments: [],
+			viewerSignedIn: true,
+		}),
+	};
+	await act(async () => root.render(createElement(PlaybackProvider, props)));
+	media.remove();
+	const press = (element: HTMLElement, key: string) => {
+		element.focus();
+		const event = new KeyboardEvent("keydown", {
+			key,
+			cancelable: true,
+			bubbles: true,
+		});
+		element.dispatchEvent(event);
+		return event.defaultPrevented;
+	};
+	for (const { label } of REACTIONS) {
+		const button = container.querySelector<HTMLButtonElement>(
+			`button[aria-label="${label}"]`,
+		);
+		if (!button) throw new Error(`Missing ${label} reaction`);
+		expect(press(button, " ")).toBe(false);
+		expect(press(button, "ArrowRight")).toBe(false);
+	}
+	expect(play).not.toHaveBeenCalled();
+	expect(media.currentTime).toBe(0);
+	const slider = container.querySelector<HTMLElement>(
+		'[role="slider"][aria-label="Seek"]',
+	);
+	if (!slider) throw new Error("Missing seek slider");
+	await act(async () => {
+		expect(press(slider, " ")).toBe(true);
+		expect(press(slider, "ArrowRight")).toBe(true);
+	});
+	expect(play).toHaveBeenCalledOnce();
+	expect(media.currentTime).toBeGreaterThan(0);
 });

@@ -1,6 +1,5 @@
-import type { comments as commentsSchema } from "@cap/database/schema";
 import { classNames } from "@cap/utils";
-import type { ImageUpload, Video } from "@cap/web-domain";
+import type { Video } from "@cap/web-domain";
 import clsx from "clsx";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import dynamic from "next/dynamic";
@@ -8,13 +7,15 @@ import {
 	forwardRef,
 	type KeyboardEvent,
 	Suspense,
+	useCallback,
+	useEffect,
 	useId,
 	useMemo,
 	useRef,
 	useState,
 } from "react";
 import type { OrganizationSettings } from "@/app/(org)/dashboard/dashboard-data";
-import { useCurrentUser } from "@/app/Layout/AuthContext";
+import type { CommentType } from "../Share";
 import type { VideoData } from "../types";
 import { Activity } from "./tabs/Activity";
 import type { SummaryEditingState } from "./tabs/SummaryEditor";
@@ -43,11 +44,6 @@ const prefetchTab = (tabId: string) => {
 
 type TabType = "activity" | "transcript" | "summary" | "settings";
 
-type CommentType = typeof commentsSchema.$inferSelect & {
-	authorName?: string | null;
-	authorImage?: ImageUpload.ImageUrl | null;
-};
-
 type AiGenerationStatus =
 	| "QUEUED"
 	| "PROCESSING"
@@ -58,14 +54,16 @@ type AiGenerationStatus =
 interface SidebarProps {
 	sidebarId?: string;
 	data: VideoData;
-	commentsData: CommentType[];
+	visibleTabs: { id: TabType; label: string }[];
+	isOwner: boolean;
+	videoSettings?: OrganizationSettings | null;
+	requestedCommentId?: string | null;
+	clearRequestedComment?: () => void;
 	optimisticComments: CommentType[];
 	handleCommentSuccess: (comment: CommentType) => void;
 	setOptimisticComments: (newComment: CommentType) => void;
 	setCommentsData: React.Dispatch<React.SetStateAction<CommentType[]>>;
-	views: MaybePromise<number>;
 	onSeek?: (time: number) => void;
-	videoSettings?: OrganizationSettings | null;
 	videoId: Video.VideoId;
 	aiData?: {
 		title?: string | null;
@@ -96,13 +94,15 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 		{
 			sidebarId,
 			data,
-			commentsData,
+			visibleTabs,
+			isOwner,
+			videoSettings,
+			requestedCommentId,
+			clearRequestedComment,
 			setCommentsData,
 			optimisticComments,
 			handleCommentSuccess,
 			setOptimisticComments,
-			views,
-			videoSettings,
 			onSeek,
 			aiData,
 			aiGenerationEnabled = false,
@@ -113,53 +113,19 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 		},
 		ref,
 	) => {
-		const user = useCurrentUser();
 		const reduceMotion = useReducedMotion() ?? false;
 		const fallbackId = useId();
 		const idBase = sidebarId ?? fallbackId;
 		const panelId = `${idBase}-panel`;
 		const tabId = (id: string) => `${idBase}-tab-${id}`;
 
-		const isOwner = Boolean(user?.id === data.owner.id);
-		const isOwnerOrMember = Boolean(
-			isOwner || (user && data.organizationMembers?.includes(user.id)),
-		);
-
-		const commentsDisabled =
-			videoSettings?.disableComments ?? data.orgSettings?.disableComments;
-		const transcriptDisabled =
-			videoSettings?.disableTranscript ?? data.orgSettings?.disableTranscript;
 		const chaptersDisabled =
 			videoSettings?.disableChapters ?? data.orgSettings?.disableChapters;
-
-		// Viewers only see the Summary tab when there is something to read or it
-		// is being written. Failed, skipped, empty and upsell states are the
-		// owner's business.
-		const aiStatus = aiData?.aiGenerationStatus;
-		const summaryInProgress =
-			aiStatus === "QUEUED" || aiStatus === "PROCESSING";
-		const hasSummaryContent =
-			Boolean(aiData?.summary) ||
-			(!chaptersDisabled && Boolean(aiData?.chapters?.length));
-		const summaryDisabled =
-			Boolean(
-				videoSettings?.disableSummary ?? data.orgSettings?.disableSummary,
-			) ||
-			(!isOwner &&
-				(!data.owner.isPro || (!hasSummaryContent && !summaryInProgress)));
-
-		const defaultTab: TabType =
-			// Landing right after stopping a recording: the transcript is what's
-			// appearing within seconds, so show it instead of empty comments.
-			recordingStopped && !isScreenshot && !transcriptDisabled
+		const hasActivity = visibleTabs.some((tab) => tab.id === "activity");
+		const defaultTab =
+			recordingStopped && visibleTabs.some((tab) => tab.id === "transcript")
 				? "transcript"
-				: isScreenshot || !commentsDisabled
-					? "activity"
-					: !summaryDisabled
-						? "summary"
-						: !transcriptDisabled
-							? "transcript"
-							: "activity";
+				: (visibleTabs[0]?.id ?? "activity");
 
 		const [summaryEditingState, setSummaryEditingState] =
 			useState<SummaryEditingState>("clean");
@@ -174,31 +140,12 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 		);
 
 		const [selectedTab, setSelectedTab] = useState<TabType>(defaultTab);
+		const updateSummaryEditing = useCallback((state: SummaryEditingState) => {
+			if (state !== "clean") setSelectedTab("summary");
+			setSummaryEditingState(state);
+		}, []);
 		const [direction, setDirection] = useState(0);
 		const tabRefs = useRef(new Map<string, HTMLButtonElement>());
-
-		const tabs = [
-			{
-				id: "activity" as TabType,
-				label: "Comments",
-				disabled: commentsDisabled,
-			},
-			...(isScreenshot
-				? []
-				: [
-						{
-							id: "summary" as TabType,
-							label: "Summary",
-							disabled: summaryDisabled,
-						},
-						{
-							id: "transcript" as TabType,
-							label: "Transcript",
-							disabled: transcriptDisabled,
-						},
-					]),
-		];
-		const visibleTabs = tabs.filter((tab) => !tab.disabled);
 
 		// A tab can disappear under the viewer (the summary fails while they
 		// watch), so fall back to the first one still shown.
@@ -208,28 +155,43 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 				? selectedTab
 				: (visibleTabs[0]?.id ?? selectedTab);
 
-		const switchTab = (next: TabType) => {
-			const currentIndex = tabs.findIndex((tab) => tab.id === activeTab);
-			const newIndex = tabs.findIndex((tab) => tab.id === next);
-			setDirection(newIndex > currentIndex ? 1 : -1);
-			setSelectedTab(next);
-		};
+		const switchTab = useCallback(
+			(next: TabType) => {
+				const currentIndex = visibleTabs.findIndex(
+					(tab) => tab.id === activeTab,
+				);
+				const newIndex = visibleTabs.findIndex((tab) => tab.id === next);
+				setDirection(newIndex > currentIndex ? 1 : -1);
+				setSelectedTab(next);
+			},
+			[activeTab, visibleTabs],
+		);
 
-		const requestLeave = (action: PendingLeave) => {
-			if (summaryEditingState === "saving") return false;
-			if (summaryEditingState === "dirty") {
-				setDiscardDialogMounted(true);
-				setPendingLeave(action);
-				return false;
-			}
-			return true;
-		};
+		const requestLeave = useCallback(
+			(action: PendingLeave) => {
+				if (summaryEditingState === "saving") return false;
+				if (summaryEditingState === "dirty") {
+					setDiscardDialogMounted(true);
+					setPendingLeave(action);
+					return false;
+				}
+				return true;
+			},
+			[summaryEditingState],
+		);
 
-		const paginate = (next: TabType) => {
-			if (next === activeTab || pendingLeave) return;
-			if (!requestLeave({ kind: "tab", tab: next })) return;
-			switchTab(next);
-		};
+		const paginate = useCallback(
+			(next: TabType) => {
+				if (next === activeTab || pendingLeave) return;
+				if (!requestLeave({ kind: "tab", tab: next })) return;
+				switchTab(next);
+			},
+			[activeTab, pendingLeave, requestLeave, switchTab],
+		);
+
+		useEffect(() => {
+			if (requestedCommentId && hasActivity) paginate("activity");
+		}, [requestedCommentId, hasActivity, paginate]);
 
 		const collapse = () => {
 			if (!onCollapse || pendingLeave) return;
@@ -281,19 +243,15 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 			switch (activeTab) {
 				case "activity":
 					return (
-						<Suspense
-							fallback={<Activity.Skeleton isOwnerOrMember={isOwnerOrMember} />}
-						>
+						<Suspense fallback={null}>
 							<Activity
 								ref={ref}
-								views={views}
-								comments={commentsData}
-								commentsDisabled={commentsDisabled ?? false}
+								requestedCommentId={requestedCommentId}
+								clearRequestedComment={clearRequestedComment}
 								setComments={setCommentsData}
 								optimisticComments={optimisticComments}
 								setOptimisticComments={setOptimisticComments}
 								handleCommentSuccess={handleCommentSuccess}
-								isOwnerOrMember={isOwnerOrMember}
 								onSeek={onSeek}
 								videoId={data.id}
 								ownerName={data.owner.name}
@@ -311,9 +269,8 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 							isOwner={isOwner}
 							transcriptionStatus={data.transcriptionStatus}
 							duration={data.duration}
-							onEditingStateChange={setSummaryEditingState}
+							onEditingStateChange={updateSummaryEditing}
 							onSeek={onSeek}
-							isSummaryDisabled={videoSettings?.disableSummary}
 							areChaptersDisabled={chaptersDisabled}
 							initialAiData={aiData || undefined}
 							aiGenerationEnabled={aiGenerationEnabled}
@@ -328,7 +285,7 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 			}
 		};
 
-		const allTabsDisabled = visibleTabs.length === 0;
+		if (visibleTabs.length === 0) return null;
 		const showTablist = visibleTabs.length > 1;
 		const singleTab = visibleTabs.length === 1 ? visibleTabs[0] : undefined;
 
@@ -374,9 +331,8 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 				<div className="flex-none">
 					<div
 						className={clsx(
-							"flex px-4 h-12 border-b border-app-line",
+							"flex px-3 sm:px-4 h-12 border-b border-app-line",
 							showTablist ? "items-end" : "items-center",
-							allTabsDisabled && "hidden",
 						)}
 					>
 						{showTablist ? (
@@ -384,7 +340,7 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 								role="tablist"
 								aria-label="Cap details"
 								aria-orientation="horizontal"
-								className="flex gap-5 h-full"
+								className="flex min-w-0 gap-3 sm:gap-5 h-full max-[360px]:gap-2"
 								onKeyDown={handleTabKeyDown}
 							>
 								{visibleTabs.map((tab) => {
@@ -483,7 +439,10 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 				{discardDialogMounted && (
 					<DiscardSummaryDialog
 						open={pendingLeave !== null}
-						onKeepEditing={() => setPendingLeave(null)}
+						onKeepEditing={() => {
+							clearRequestedComment?.();
+							setPendingLeave(null);
+						}}
 						onDiscard={discardAndLeave}
 					/>
 				)}

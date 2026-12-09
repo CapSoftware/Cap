@@ -9,6 +9,7 @@ import { useCurrentUser } from "@/app/Layout/AuthContext";
 import { AppButton } from "@/components/app-ui/button";
 import type { CommentType } from "../../Share";
 import { AuthOverlay } from "../AuthOverlayLazy";
+import { useCommentEditor } from "../tabs/Activity/comment-drafts";
 import {
 	CommentRateLimitedError,
 	commentErrorMessage,
@@ -78,7 +79,13 @@ export function TimelineComposer({
 	const { openComposer, closeComposer } = useTimelineActions();
 	const user = useCurrentUser();
 	const reduceMotion = useReducedMotion() ?? false;
-	const [value, setValue] = useState("");
+	const editor = useCommentEditor();
+	const timelineDraft = editor?.timelineDraft;
+	const failedDraft = editor?.failedTimelineDraft;
+	const setFailedDraft = editor?.setFailedTimelineDraft;
+	const [value, setValue] = useState(
+		() => timelineDraft?.current?.content ?? "",
+	);
 	const [showAuthOverlay, setShowAuthOverlay] = useState(false);
 
 	// Both have to agree: the page was rendered for a signed-in viewer and the
@@ -88,7 +95,21 @@ export function TimelineComposer({
 
 	useEffect(() => {
 		if (!composerAnchor) setValue("");
-	}, [composerAnchor]);
+		if (timelineDraft) {
+			timelineDraft.current =
+				composerAnchor && value
+					? { t: composerAnchor.t, content: value }
+					: null;
+		}
+	}, [composerAnchor, value, timelineDraft]);
+
+	useEffect(() => {
+		if (!failedDraft || !setFailedDraft) return;
+		setFailedDraft(null);
+		if (composerAnchor) return;
+		openComposer(failedDraft.t);
+		setValue(failedDraft.content);
+	}, [failedDraft, setFailedDraft, composerAnchor, openComposer]);
 
 	const anchorRef = useRef(composerAnchor);
 	anchorRef.current = composerAnchor;
@@ -147,7 +168,9 @@ export function TimelineComposer({
 				),
 			);
 			// Bring the draft back unless the viewer has started another one.
-			if (!anchorRef.current) {
+			if (setFailedDraft) {
+				setFailedDraft({ t: anchorTime, content });
+			} else if (!anchorRef.current) {
 				openComposer(anchorTime);
 				setValue(content);
 			}

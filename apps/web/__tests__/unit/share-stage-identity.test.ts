@@ -70,7 +70,9 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("@tanstack/react-query", () => ({
-	useQuery: () => ({ data: undefined }),
+	useQuery: ({ initialData }: { initialData: object }) => ({
+		data: initialData,
+	}),
 }));
 
 vi.mock("@/actions/videos/get-status", () => ({
@@ -98,16 +100,18 @@ vi.mock("@/app/s/[videoId]/_components/Sidebar", async () => {
 	return {
 		Sidebar: ({
 			onCollapse,
-			videoSettings,
+			visibleTabs,
 		}: {
 			onCollapse?: () => void;
-			videoSettings?: { disableComments?: boolean } | null;
+			visibleTabs: { id: string }[];
 		}) =>
 			createElement(
 				"div",
 				{
 					"data-sidebar": "",
-					"data-comments": videoSettings?.disableComments ? "off" : "on",
+					"data-comments": visibleTabs.some((tab) => tab.id === "activity")
+						? "on"
+						: "off",
 				},
 				createElement(
 					"button",
@@ -155,7 +159,6 @@ const createProps = (
 		orgSettings: null,
 	} as unknown as ShareComponentProps["data"],
 	comments: [],
-	views: 0,
 	customDomain: null,
 	domainVerified: false,
 	// Matching the owner short-circuits the view-tracking beacon, which has no
@@ -388,7 +391,103 @@ describe("Share", () => {
 		});
 	});
 
-	it("hides the toggle for screenshots", async () => {
+	it.each([
+		{ case: "empty", ai: null, chaptersHidden: false, visible: false },
+		{
+			case: "failed",
+			ai: { aiGenerationStatus: "ERROR" },
+			chaptersHidden: false,
+			visible: false,
+		},
+		{
+			case: "in progress",
+			ai: { aiGenerationStatus: "PROCESSING" },
+			chaptersHidden: false,
+			visible: true,
+		},
+		{
+			case: "written",
+			ai: { summary: "Summary" },
+			chaptersHidden: false,
+			visible: true,
+		},
+		{
+			case: "visible chapters",
+			ai: { chapters: [{ title: "Intro", start: 0 }] },
+			chaptersHidden: false,
+			visible: true,
+		},
+		{
+			case: "hidden chapters",
+			ai: { chapters: [{ title: "Intro", start: 0 }] },
+			chaptersHidden: true,
+			visible: false,
+		},
+	] as const)(
+		"only reserves a Timeline sidebar for a viewer with readable details ($case)",
+		async ({ ai, chaptersHidden, visible }) => {
+			const container = document.createElement("div");
+			document.body.append(container);
+			const root = createRoot(container);
+			const base = createProps();
+			const props = createProps({
+				viewerId: "reader",
+				data: { ...base.data, owner: { ...base.data.owner, isPro: true } },
+				videoSettings: {
+					disableTranscript: true,
+					disableChapters: chaptersHidden,
+				},
+				initialAiData:
+					ai && "chapters" in ai ? { chapters: [...(ai.chapters ?? [])] } : ai,
+			});
+			vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response()));
+			try {
+				await act(async () => root.render(createElement(Share, props)));
+				expect(
+					container
+						.querySelector("[data-sidebar]")
+						?.getAttribute("data-comments"),
+				).toBe("on");
+				await act(async () => findButton(container, "Timeline")?.click());
+				expect(Boolean(container.querySelector("aside"))).toBe(visible);
+				expect(container.querySelector("[data-timeline-view]")).not.toBeNull();
+				await act(async () => findButton(container, "Player")?.click());
+				expect(
+					container
+						.querySelector("[data-sidebar]")
+						?.getAttribute("data-comments"),
+				).toBe("on");
+			} finally {
+				await act(async () => root.unmount());
+				vi.unstubAllGlobals();
+			}
+		},
+	);
+
+	it("persists a secure session when randomUUID is unavailable", async () => {
+		const getRandomValues = vi.fn((bytes: Uint8Array) => bytes.fill(12));
+		vi.stubGlobal("crypto", { getRandomValues });
+		vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response()));
+		const node = document.createElement("div");
+		const root = createRoot(node);
+		try {
+			for (const viewerId of ["visitor", "another-visit"]) {
+				await act(async () =>
+					root.render(createElement(Share, createProps({ viewerId }))),
+				);
+			}
+			const stored = JSON.parse(
+				window.localStorage.getItem("cap_tb_session_id") ?? "null",
+			);
+			expect(stored.value).toBe("0c".repeat(16));
+			expect(getRandomValues).toHaveBeenCalledOnce();
+		} finally {
+			await act(async () => root.unmount());
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it("allows landscape screenshots to fill the player below desktop width", async () => {
 		const container = document.createElement("div");
 		document.body.append(container);
 		const root = createRoot(container);
@@ -401,6 +500,8 @@ describe("Share", () => {
 						data: {
 							id: "video-id",
 							name: "Test screenshot",
+							width: 1920,
+							height: 1080,
 							orgId: "org-id",
 							owner: { id: "owner-id", isPro: false },
 							duration: null,
@@ -418,6 +519,14 @@ describe("Share", () => {
 			);
 		});
 
+		const frame = container.querySelector<HTMLElement>(
+			'[aria-label="View full size"]',
+		);
+		expect(frame?.style.width).toBe("min(100%, 960px)");
+		expect(frame?.style.aspectRatio).toBe("1920 / 1080");
+		expect(
+			frame?.classList.contains("lg:max-w-[var(--capture-max-width)]"),
+		).toBe(true);
 		expect(findButton(container, "Timeline")).toBeUndefined();
 		expect(container.querySelector("[data-timeline-view]")).toBeNull();
 

@@ -2,6 +2,7 @@
 // effect runtime (~250 KB gz) into the share page's entry chunk. The branded
 // ids carry no constraints, so plain casts replace `.make()` losslessly.
 import type { Comment, User, Video } from "@cap/web-domain";
+import { ChevronRight, MessageCircle } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import type React from "react";
 import {
@@ -24,6 +25,7 @@ import { AppButton } from "@/components/app-ui/button";
 import type { CommentType } from "../../../Share";
 import { ActivityComposer } from "./ActivityComposer";
 import CommentComponent from "./Comment";
+import { useCommentEditor } from "./comment-drafts";
 import {
 	CommentRateLimitedError,
 	isCommentRateLimitedResult,
@@ -113,7 +115,10 @@ function ReactionRun({
 			<span className="flex-1 min-w-0 truncate">
 				<span className="font-medium text-fg-2">{description}</span>
 			</span>
-			<span className="tabular-nums shrink-0">{reactions.length}</span>
+			<span className="inline-flex items-center gap-1 tabular-nums shrink-0">
+				{reactions.length}
+				<ChevronRight aria-hidden className="size-3.5" />
+			</span>
 		</button>
 	);
 }
@@ -125,6 +130,8 @@ export const Comments = Object.assign(
 			setComments: React.Dispatch<React.SetStateAction<CommentType[]>>;
 			videoId: Video.VideoId;
 			optimisticComments: CommentType[];
+			requestedCommentId?: string | null;
+			clearRequestedComment?: () => void;
 			setOptimisticComments: (newComment: CommentType) => void;
 			handleCommentSuccess: (comment: CommentType) => void;
 			onSeek?: (time: number) => void;
@@ -136,6 +143,8 @@ export const Comments = Object.assign(
 	>((props, ref) => {
 		const {
 			optimisticComments,
+			requestedCommentId,
+			clearRequestedComment,
 			setOptimisticComments,
 			setComments,
 			handleCommentSuccess,
@@ -148,13 +157,49 @@ export const Comments = Object.assign(
 		const replyParams = useSearchParams().get("reply");
 		const user = useCurrentUser();
 
-		const [replyingTo, setReplyingTo] = useState<Comment.CommentId | null>(
+		const composer = useCommentEditor();
+		const [localReply, setLocalReply] = useState<Comment.CommentId | null>(
 			null,
 		);
+		const replyingTo = composer
+			? composer.editor?.kind === "reply"
+				? composer.editor.id
+				: null
+			: localReply;
+		const setEditor = composer?.setEditor;
+		const setReplyingTo = useCallback(
+			(id: Comment.CommentId | null) => {
+				if (setEditor) setEditor(id ? { kind: "reply", id } : null);
+				else setLocalReply(id);
+			},
+			[setEditor],
+		);
+		const [scrollTarget, setScrollTarget] = useState<string | null>(null);
 
 		const commentsContainerRef = useRef<HTMLDivElement>(null);
 		const listRef = useRef<HTMLUListElement>(null);
 		const deepLinkHandled = useRef(false);
+		useEffect(() => {
+			if (!requestedCommentId) return;
+			deepLinkHandled.current = true;
+			setScrollTarget(requestedCommentId);
+			clearRequestedComment?.();
+		}, [requestedCommentId, clearRequestedComment]);
+		const targetMounted = Boolean(
+			scrollTarget &&
+				optimisticComments.some((comment) => comment.id === scrollTarget),
+		);
+		useEffect(() => {
+			if (!scrollTarget || !targetMounted) return;
+			const target = document.getElementById(`comment-${scrollTarget}`);
+			if (!target) return;
+			deepLinkHandled.current = true;
+			target.scrollIntoView({
+				block: "center",
+				behavior: prefersReducedMotion() ? "auto" : "smooth",
+			});
+			setScrollTarget(null);
+		}, [scrollTarget, targetMounted]);
 
 		useEffect(() => {
 			const linked = commentParams ?? replyParams;
@@ -198,7 +243,6 @@ export const Comments = Object.assign(
 				return;
 			}
 			if (!movePage) return;
-			// Centre, not nearest: the sticky composer covers the bottom edge.
 			listRef.current?.lastElementChild?.scrollIntoView({
 				block: "center",
 				behavior,
@@ -245,6 +289,15 @@ export const Comments = Object.assign(
 			return { rootComments, repliesByRoot };
 		}, [optimisticComments]);
 
+		const replyRoot =
+			replyingTo &&
+			rootComments.find(
+				(comment) =>
+					comment.id === replyingTo ||
+					repliesByRoot
+						.get(comment.id)
+						?.some((reply) => reply.id === replyingTo),
+			);
 		const [expandedRuns, setExpandedRuns] = useState<Set<string>>(
 			() => new Set(),
 		);
@@ -401,14 +454,14 @@ export const Comments = Object.assign(
 				handleCommentSuccess(data);
 				announce("Reply posted");
 
-				const newReplyElement = document.getElementById(`comment-${data.id}`);
-				if (newReplyElement) {
-					newReplyElement.scrollIntoView({
-						behavior: prefersReducedMotion() ? "auto" : "smooth",
-						block: "center",
-					});
-				}
-				setReplyingTo(null);
+				setScrollTarget(data.id);
+				if (setEditor)
+					setEditor((editor) =>
+						editor?.kind === "reply" && editor.id === replyingTo
+							? null
+							: editor,
+					);
+				else setLocalReply((id) => (id === replyingTo ? null : id));
 			},
 			[
 				user,
@@ -417,19 +470,20 @@ export const Comments = Object.assign(
 				setOptimisticComments,
 				handleCommentSuccess,
 				announce,
+				setEditor,
 			],
 		);
 
 		const handleCancelReply = useCallback(() => {
 			setReplyingTo(null);
-		}, []);
+		}, [setReplyingTo]);
 
 		const handleStartReply = useCallback(
 			(id: Comment.CommentId) => {
 				if (!user) setShowAuthOverlay(true);
 				else setReplyingTo(id);
 			},
-			[user, setShowAuthOverlay],
+			[user, setShowAuthOverlay, setReplyingTo],
 		);
 
 		const handleDeleteComment = useCallback(
@@ -462,6 +516,19 @@ export const Comments = Object.assign(
 				setShowAuthOverlay={props.setShowAuthOverlay}
 				commentsContainerRef={commentsContainerRef}
 				videoId={props.videoId}
+				mobileLauncher={
+					composer && composer.editor?.kind !== "comment" && !replyRoot ? (
+						<button
+							type="button"
+							disabled={!composer.launcher}
+							onClick={composer.launcher?.open}
+							className="flex gap-2 items-center justify-center h-11 w-full rounded-lg font-medium text-ui text-fg-2 transition-colors enabled:hover:bg-app-hover disabled:opacity-50 disabled:cursor-not-allowed focus-ring lg:hidden"
+						>
+							<MessageCircle className="size-4" aria-hidden />
+							Add a comment
+						</button>
+					) : null
+				}
 				ownerName={props.ownerName}
 				canRecordMedia={props.canRecordMedia}
 				onOptimisticComment={(comment) => {
@@ -516,12 +583,7 @@ export const Comments = Object.assign(
 											comment={comment}
 											replies={replies}
 											onReply={handleStartReply}
-											replyingToId={
-												replyingTo === comment.id ||
-												replies.some((reply) => reply.id === replyingTo)
-													? replyingTo
-													: null
-											}
+											replyingToId={replyRoot === comment ? replyingTo : null}
 											handleReply={handleReply}
 											onCancelReply={handleCancelReply}
 											onDelete={handleDeleteComment}
@@ -560,6 +622,7 @@ export const Comments = Object.assign(
 					disabled?: boolean;
 				};
 				commentsContainerRef?: React.RefObject<HTMLDivElement | null>;
+				mobileLauncher?: React.ReactNode;
 				videoId?: Video.VideoId;
 				/** Whose video this is, for the composer's placeholder. */
 				ownerName?: string | null;
@@ -585,19 +648,22 @@ export const Comments = Object.assign(
 				</div>
 
 				{!props.commentInputProps?.disabled && props.videoId && (
-					<div className="flex-none p-3 border-t border-app-line bg-app-surface max-lg:sticky max-lg:bottom-0 max-lg:z-10 max-lg:pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-						<ActivityComposer
-							videoId={props.videoId}
-							ownerName={props.ownerName}
-							onSubmit={(content) =>
-								props.commentInputProps?.onSubmit?.(content)
-							}
-							setShowAuthOverlay={props.setShowAuthOverlay}
-							canRecordMedia={props.canRecordMedia}
-							onOptimisticComment={props.onOptimisticComment}
-							onCommentSuccess={props.onCommentSuccess}
-						/>
-					</div>
+					<>
+						{props.mobileLauncher}
+						<div className="hidden flex-none p-3 border-t border-app-line bg-app-surface lg:block">
+							<ActivityComposer
+								videoId={props.videoId}
+								ownerName={props.ownerName}
+								onSubmit={(content) =>
+									props.commentInputProps?.onSubmit?.(content)
+								}
+								setShowAuthOverlay={props.setShowAuthOverlay}
+								canRecordMedia={props.canRecordMedia}
+								onOptimisticComment={props.onOptimisticComment}
+								onCommentSuccess={props.onCommentSuccess}
+							/>
+						</div>
+					</>
 				)}
 			</>
 		),

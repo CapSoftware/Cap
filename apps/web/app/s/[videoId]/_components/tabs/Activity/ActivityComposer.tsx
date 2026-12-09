@@ -14,6 +14,7 @@ import {
 import type { RecordIntentKind } from "../../timeline/TimelineComposer";
 import { firstName, useActivityContext } from "./activity-context";
 import CommentInput from "./CommentInput";
+import { useCommentDraft } from "./comment-drafts";
 
 // Same deal as the timeline: capture and upload code only loads once someone
 // presses record.
@@ -35,11 +36,6 @@ interface ActivityComposerProps {
 	onCommentSuccess?: (comment: CommentType) => void;
 }
 
-/**
- * The panel's composer, pinned above the comment list. Leading with it (rather
- * than parking it under the scroll) means the primary action is the first thing
- * in the sidebar and an empty panel reads as an invitation.
- */
 export function ActivityComposer({
 	videoId,
 	ownerName,
@@ -51,6 +47,7 @@ export function ActivityComposer({
 	onCommentSuccess,
 }: ActivityComposerProps) {
 	const user = useCurrentUser();
+	const draft = useCommentDraft();
 	const { isOwner } = useActivityContext();
 	const playback = useOptionalPlayback();
 	const ownerFirstName = isOwner ? null : firstName(ownerName);
@@ -101,9 +98,10 @@ export function ActivityComposer({
 	return (
 		<>
 			<CommentInput
+				draft={draft}
 				collapsible
 				onSubmit={onSubmit}
-				disabled={disabled}
+				disabled={disabled || draft.posting}
 				placeholder={placeholder}
 				buttonLabel={
 					<>
@@ -122,7 +120,7 @@ export function ActivityComposer({
 				actions={
 					canRecordMedia ? (
 						<RecordActionButtons
-							disabled={disabled}
+							disabled={disabled || draft.posting}
 							onSelect={startRecording}
 						/>
 					) : null

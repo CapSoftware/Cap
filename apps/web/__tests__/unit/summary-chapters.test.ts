@@ -172,18 +172,18 @@ describe("Summary tab chapter settings", () => {
 					orgSettings: { disableComments: true, disableChapters: orgDisabled },
 				} as ComponentProps<typeof Sidebar>["data"],
 				videoId: "video" as ComponentProps<typeof Sidebar>["videoId"],
+				visibleTabs: [{ id: "summary", label: "Summary" }],
 				videoSettings: { disableChapters: videoDisabled },
+				isOwner: false,
 				aiData: {
 					summary: "Visible summary",
 					chapters: [{ title: "Chapter to check", start: 12 }],
 					aiGenerationStatus: "COMPLETE",
 				},
-				commentsData: [],
 				optimisticComments: [],
 				handleCommentSuccess: vi.fn(),
 				setOptimisticComments: vi.fn(),
 				setCommentsData: vi.fn(),
-				views: 0,
 			};
 			await act(async () => {
 				root.render(React.createElement(Sidebar, props));

@@ -13,9 +13,7 @@ const ScreenshotLightbox = dynamic(() => import("./ScreenshotLightbox"), {
 	ssr: false,
 });
 
-// Tall enough to read a capture, short enough that the toolbar under it is
-// still in view on a laptop.
-const MAX_HEIGHT = "min(75svh, calc(100vh - 260px))";
+const DESKTOP_MAX_HEIGHT = "clamp(60svh, 100svh - 260px, 75svh)";
 
 type LoadState = "loading" | "ready" | "error";
 
@@ -92,11 +90,16 @@ function ScreenshotFrame({
 
 	if (state === "error") return <ScreenshotUnavailable onRetry={onRetry} />;
 
-	const sized = Boolean(width && height && width > 0 && height > 0);
+	const sized = width != null && height != null && width > 0 && height > 0;
 	const frameStyle = sized
 		? {
 				aspectRatio: `${width} / ${height}`,
-				width: `min(100%, ${displayWidth(width as number)}px, calc(${MAX_HEIGHT} * ${(width as number) / (height as number)}))`,
+				width: `min(100%, ${displayWidth(width)}px)`,
+				"--capture-max-width": `calc(${DESKTOP_MAX_HEIGHT} * ${width / height})`,
+				"--portrait-max-width":
+					width < height
+						? `calc(max(75svh, 420px) * ${width / height})`
+						: undefined,
 			}
 		: undefined;
 
@@ -116,7 +119,9 @@ function ScreenshotFrame({
 				className={clsx(
 					"group relative block cursor-zoom-in rounded-xl shadow-app-md ring-1 ring-app-line focus-ring disabled:cursor-default",
 					state === "loading" && "bg-app-sunken",
-					!sized && "aspect-video w-full",
+					sized
+						? "max-w-[var(--portrait-max-width,100%)] lg:max-w-[var(--capture-max-width)]"
+						: "aspect-video w-full",
 				)}
 				style={frameStyle}
 			>
@@ -128,8 +133,8 @@ function ScreenshotFrame({
 					unoptimized
 					{...(sized
 						? {
-								width: width as number,
-								height: height as number,
+								width,
+								height,
 								sizes: "100vw",
 							}
 						: { fill: true, sizes: "100vw" })}

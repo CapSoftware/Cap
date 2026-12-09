@@ -32,6 +32,7 @@ interface MarkerCluster {
 // A marker is 24px wide, so anything closer than that would overlap.
 const MARKER_SIZE = 24;
 const CARD_ROWS = 3;
+const CARD_WIDTH = 280;
 
 function formatTime(seconds: number) {
 	const total = Math.max(0, Math.floor(seconds));
@@ -77,26 +78,17 @@ function buildClusters(
 	return clusters;
 }
 
-function mostFrequentEmoji(entries: readonly PlayerMarkerComment[]) {
-	const counts = new Map<string, number>();
-	let best: string | null = null;
-	let bestCount = 0;
-	for (const entry of entries) {
-		if (entry.type !== "emoji") continue;
-		const count = (counts.get(entry.content) ?? 0) + 1;
-		counts.set(entry.content, count);
-		if (count > bestCount) {
-			best = entry.content;
-			bestCount = count;
-		}
-	}
-	return best;
-}
-
 function markerLabel(cluster: MarkerCluster) {
 	const at = formatTime(cluster.time);
-	if (cluster.entries.length > 1)
-		return `${cluster.entries.length} comments at ${at}`;
+	if (cluster.entries.length > 1) {
+		const count = cluster.entries.length;
+		const reactions = cluster.entries.filter(
+			(entry) => entry.type === "emoji",
+		).length;
+		if (reactions === count) return `${count} reactions at ${at}`;
+		if (reactions > 0) return `${count} comments and reactions at ${at}`;
+		return `${count} comments at ${at}`;
+	}
 	const [entry] = cluster.entries;
 	const name = entry?.authorName || "Someone";
 	return entry?.type === "emoji"
@@ -114,7 +106,7 @@ interface PlayerCommentMarkersProps {
 
 /**
  * Comment and reaction markers above the seek bar. Markers that would overlap
- * merge into one with a count, and the row is a single tab stop: arrow keys
+ * merge into one, and the row is a single tab stop: arrow keys
  * move between markers so the player controls stay one Tab away.
  */
 export const PlayerCommentMarkers = memo(function PlayerCommentMarkers({
@@ -219,22 +211,23 @@ export const PlayerCommentMarkers = memo(function PlayerCommentMarkers({
 				const open = openId === cluster.id;
 				const cardId = `${cardIdBase}-${index}`;
 				const count = cluster.entries.length;
-				const emoji = mostFrequentEmoji(cluster.entries);
-				const face = cluster.entries.find((entry) => entry.type === "text");
-				const lead = cluster.entries[0];
-				const align =
-					cluster.percent < 15
-						? "left-0"
-						: cluster.percent > 85
-							? "right-0"
-							: "left-1/2 -translate-x-1/2";
+
+				const cardWidth = Math.min(width, CARD_WIDTH);
+				const position = (cluster.percent / 100) * width;
+				const cardLeft = Math.max(
+					0,
+					Math.min(position - cardWidth / 2, width - cardWidth),
+				);
 
 				return (
 					// biome-ignore lint/a11y/noStaticElementInteractions: hover opens the preview; the marker inside is the real button.
 					<div
 						key={cluster.id}
 						data-comment-stamp=""
-						className="absolute bottom-0 -translate-x-1/2 pointer-events-auto"
+						className={clsx(
+							"absolute bottom-0 -translate-x-1/2 pointer-events-auto",
+							open && "z-10",
+						)}
 						style={{ left: `${cluster.percent}%` }}
 						onMouseEnter={() => setOpenId(cluster.id)}
 						onMouseLeave={() => setOpenId(null)}
@@ -253,36 +246,28 @@ export const PlayerCommentMarkers = memo(function PlayerCommentMarkers({
 								setOpenId(cluster.id);
 							}}
 							onClick={() => onSeek(cluster.time)}
-							className="flex relative justify-center items-center rounded-full transition-transform duration-150 cursor-pointer size-6 ease-snap hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-1 focus-visible:ring-offset-black/50 motion-reduce:transform-none"
+							className="flex relative justify-center items-center rounded-full cursor-pointer size-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-1 focus-visible:ring-offset-black/50"
 						>
-							{emoji ? (
-								<span className="text-base leading-none font-emoji drop-shadow-[0_2px_4px_rgba(0,0,0,0.55)]">
-									{emoji}
-								</span>
-							) : (
-								<SignedImageUrl
-									image={(face ?? lead)?.authorImage}
-									name={(face ?? lead)?.authorName || "Someone"}
-									className="size-5 ring-2 ring-white shadow-[0_2px_6px_rgba(0,0,0,0.45)]"
-									letterClass="text-[10px]"
-								/>
-							)}
-							{count > 1 && (
-								<span
-									aria-hidden
-									className="absolute -top-1 -right-2 h-4 min-w-[16px] rounded-full bg-black/70 px-1 text-center text-micro font-semibold leading-4 tabular-nums text-white ring-1 ring-white/15"
-								>
-									+{count - 1}
-								</span>
-							)}
+							<span
+								aria-hidden
+								className={clsx(
+									"h-1.5 rounded-full bg-white shadow-[0_1px_4px_rgba(0,0,0,0.5)] ring-1 ring-black/30 transition-[opacity,transform] duration-150 ease-snap motion-reduce:transition-none",
+									count > 1 ? "w-3" : "w-1.5",
+									open ? "motion-safe:scale-125" : "opacity-80",
+								)}
+							/>
 						</button>
 
 						{open && (
 							<div
 								id={cardId}
-								className={clsx("absolute bottom-full z-[50] pb-2", align)}
+								className="absolute bottom-full z-[50] pb-2"
+								style={{
+									left: cardLeft - position + MARKER_SIZE / 2,
+									width: cardWidth,
+								}}
 							>
-								<div className="flex w-max min-w-[200px] max-w-[280px] flex-col gap-1.5 rounded-xl bg-black/80 px-3 py-2 text-white ring-1 ring-white/10 backdrop-blur-md">
+								<div className="flex w-full flex-col gap-1.5 rounded-xl bg-black/80 px-3 py-2 text-white ring-1 ring-white/10 backdrop-blur-md">
 									{cluster.entries.slice(0, CARD_ROWS).map((entry) => {
 										const time = Number(entry.timestamp);
 										return (
@@ -301,10 +286,10 @@ export const PlayerCommentMarkers = memo(function PlayerCommentMarkers({
 												/>
 												<span className="flex-1 min-w-0">
 													<span className="flex gap-2 items-baseline">
-														<span className="font-medium truncate text-caption">
+														<span className="min-w-0 font-medium truncate text-caption">
 															{entry.authorName || "Anonymous"}
 														</span>
-														<span className="ml-auto tabular-nums text-caption text-white/60">
+														<span className="ml-auto shrink-0 tabular-nums text-caption text-white/60">
 															{formatTime(time)}
 														</span>
 													</span>

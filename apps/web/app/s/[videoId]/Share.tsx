@@ -5,6 +5,7 @@ import type { ViewerSettingKey } from "@cap/web-backend";
 import type { ImageUpload, Video } from "@cap/web-domain";
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
+import { Film } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -44,6 +45,7 @@ import { ShareVideo } from "./_components/ShareVideo";
 import { type ShareView, ShareViewToggle } from "./_components/ShareViewToggle";
 import { Sidebar } from "./_components/Sidebar";
 import { Toolbar } from "./_components/Toolbar";
+import { CommentDraftProvider } from "./_components/tabs/Activity/comment-drafts";
 import { formatTimeAgo } from "./_components/tabs/Activity/utils";
 import { TimelineSkeleton } from "./_components/timeline/TimelineSkeleton";
 import type { FilmstripSource } from "./_components/timeline/useFilmstripFrames";
@@ -95,10 +97,12 @@ const ensureAnalyticsSessionId = () => {
 			const parsed = JSON.parse(raw) as { value: string; expiry: number };
 			if (parsed?.value && parsed.expiry > now) return parsed.value;
 		}
+		if (typeof crypto === "undefined") return "anonymous";
 		const newId =
-			typeof crypto !== "undefined" && "randomUUID" in crypto
-				? crypto.randomUUID()
-				: Math.random().toString(36).slice(2);
+			crypto.randomUUID?.() ??
+			Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+				byte.toString(16).padStart(2, "0"),
+			).join("");
 		window.localStorage.setItem(
 			SESSION_STORAGE_KEY,
 			JSON.stringify({ value: newId, expiry: now + SESSION_TTL_MS }),
@@ -200,7 +204,6 @@ interface ShareProps {
 	serverPlaybackUrl?: string | null;
 	posterUrl?: string | null;
 	comments: MaybePromise<CommentWithAuthor[]>;
-	views: MaybePromise<number>;
 	screenshotImageUrl?: string | null;
 	customDomain: string | null;
 	domainVerified: boolean;
@@ -331,13 +334,18 @@ const useVideoStatus = (
 	});
 };
 
-export const Share = ({
+export const Share = (props: ShareProps) => (
+	<CommentDraftProvider key={props.data.id}>
+		<ShareContent {...props} />
+	</CommentDraftProvider>
+);
+
+const ShareContent = ({
 	data,
 	initialPlaybackUrl,
 	serverPlaybackUrl = null,
 	posterUrl = null,
 	comments,
-	views,
 	screenshotImageUrl,
 	initialAiData,
 	videoSettings,
@@ -438,12 +446,6 @@ export const Share = ({
 	const areCaptionsDisabled = isScreenshot || isDisabled("disableCaptions");
 	const areCommentStampsDisabled = isDisabled("disableComments");
 	const areReactionStampsDisabled = isDisabled("disableReactions");
-	const allSettingsDisabled = isScreenshot
-		? isDisabled("disableComments")
-		: isDisabled("disableComments") &&
-			isDisabled("disableSummary") &&
-			isDisabled("disableTranscript");
-
 	const shouldShowLoading = () => {
 		const hasVisibleAiSection = !isSummaryDisabled || !areChaptersDisabled;
 		const hasAiData = Boolean(aiData.summary || aiData.chapters?.length);
@@ -602,9 +604,11 @@ export const Share = ({
 		startTransition(() => {
 			setCommentsData((prev) => [...prev, realComment]);
 		});
-		setTimeout(() => {
-			activityRef.current?.scrollToBottom();
-		}, 100);
+		if (!realComment.parentCommentId) {
+			setTimeout(() => {
+				activityRef.current?.scrollToBottom();
+			}, 100);
+		}
 	}, []);
 
 	// If the settle ever commits the saved comment while its optimistic twin is
@@ -824,26 +828,50 @@ export const Share = ({
 		setViewAndUrl,
 	]);
 
-	// Timeline view keeps the rail for Summary and Transcript; comments already
-	// live on the deck, so its Comments tab is left out there.
-	const showRail =
-		view === "timeline"
-			? !isScreenshot &&
-				!(isDisabled("disableSummary") && isDisabled("disableTranscript"))
-			: !allSettingsDisabled;
-	const railVideoSettings = useMemo<OrganizationSettings | null | undefined>(
-		() =>
-			view === "timeline"
-				? { ...(videoSettings ?? {}), disableComments: true }
-				: videoSettings,
-		[view, videoSettings],
-	);
-	const sidebarId = useId();
+	const isOwner = viewerId === data.owner.id;
+	const hasSummaryContent =
+		Boolean(aiData.summary?.trim()) ||
+		(!areChaptersDisabled && Boolean(aiData.chapters?.length));
+	const summaryInProgress =
+		aiData.aiGenerationStatus === "QUEUED" ||
+		aiData.aiGenerationStatus === "PROCESSING";
+	const showSummaryTab =
+		!isSummaryDisabled &&
+		(isOwner || (data.owner.isPro && (hasSummaryContent || summaryInProgress)));
+	const visibleTabs = [
+		...(view === "classic" && !areCommentStampsDisabled
+			? [{ id: "activity", label: "Comments" } as const]
+			: []),
+		...(showSummaryTab ? [{ id: "summary", label: "Summary" } as const] : []),
+		...(!isScreenshot && !isDisabled("disableTranscript")
+			? [{ id: "transcript", label: "Transcript" } as const]
+			: []),
+	];
+	const showRail = visibleTabs.length > 0;
 	const [railCollapsed, setRailCollapsed] = useState(false);
-	// On desktop with the rail open, its Summary tab is the one home for the
-	// summary and chapters, so the copy under the player steps aside.
-	const railShowsSummary =
-		showRail && !railCollapsed && !isDisabled("disableSummary");
+	const [requestedCommentId, setRequestedCommentId] = useState<string | null>(
+		null,
+	);
+	const clearRequestedComment = useCallback(
+		() => setRequestedCommentId(null),
+		[],
+	);
+	useEffect(() => {
+		if (!requestedCommentId || stageFullscreen || timelineRecording) return;
+		if (view === "timeline") setViewAndUrl("classic");
+		setRailCollapsed(false);
+	}, [
+		requestedCommentId,
+		stageFullscreen,
+		timelineRecording,
+		view,
+		setViewAndUrl,
+	]);
+
+	const sidebarId = useId();
+	const showDetailsBelowPlayer =
+		(showSummaryTab && railCollapsed) ||
+		(isSummaryDisabled && !areChaptersDisabled);
 
 	const toggleRail = useCallback(() => {
 		setRailCollapsed((collapsed) => !collapsed);
@@ -915,7 +943,7 @@ export const Share = ({
 								className={clsx(
 									view === "timeline"
 										? "mt-2 pb-6 lg:mt-0 lg:pb-0 lg:flex lg:flex-1 lg:flex-col lg:justify-center"
-										: "mt-4 pb-8",
+										: "mt-4 pb-4 lg:pb-8",
 								)}
 							>
 								{timelineAvailable && view === "timeline" && (
@@ -1004,7 +1032,7 @@ export const Share = ({
 										// escape.
 										view === "timeline"
 											? "mx-auto w-full max-w-6xl gap-0 rounded-b-xl border border-t-0 border-app-line bg-app-surface"
-											: "gap-4",
+											: "gap-3 lg:gap-4",
 										// One column in both views: the comments rail left the grid to
 										// become a full-height pane beside it.
 										"lg:grid-cols-1",
@@ -1170,37 +1198,58 @@ export const Share = ({
 												exit={{ opacity: 0 }}
 												transition={{ duration: reduceMotion ? 0 : 0.14 }}
 											>
-												<div className="flex flex-col gap-4">
-													<Toolbar
-														onOptimisticComment={handleOptimisticComment}
-														onCommentSuccess={handleCommentSuccess}
-														disableComments={areCommentStampsDisabled}
-														disableReactions={areReactionStampsDisabled}
-														canRecordMedia={canRecordMedia && !isScreenshot}
-														data={data}
-														reactionCounts={reactionCounts}
-														mediaUnavailable={mediaUnavailable}
-													/>
+												<div className="flex flex-col gap-3">
+													<div className="group/playback flex items-center justify-center gap-2 sm:justify-between sm:gap-3">
+														<div className="min-w-0 max-w-full max-sm:flex-1">
+															<Toolbar
+																onViewComment={setRequestedCommentId}
+																onOptimisticComment={handleOptimisticComment}
+																onCommentSuccess={handleCommentSuccess}
+																disableComments={areCommentStampsDisabled}
+																disableReactions={areReactionStampsDisabled}
+																canRecordMedia={canRecordMedia && !isScreenshot}
+																data={data}
+																reactionCounts={reactionCounts}
+																mediaUnavailable={mediaUnavailable}
+															/>
+														</div>
+														{(timelineAvailable || showSidebarButton) && (
+															<div className="flex shrink-0 items-center gap-2 max-sm:group-has-[textarea]/playback:hidden">
+																{timelineAvailable && (
+																	<>
+																		<div className="hidden sm:flex">
+																			<ShareViewToggle
+																				view={view}
+																				onChange={setViewAndUrl}
+																				disabled={
+																					stageFullscreen || timelineRecording
+																				}
+																				prefetch={prefetchTimeline}
+																			/>
+																		</div>
+																		<button
+																			type="button"
+																			aria-label="Switch to Timeline"
+																			title="Switch to Timeline"
+																			aria-keyshortcuts="t"
+																			onClick={() => setViewAndUrl("timeline")}
+																			disabled={
+																				stageFullscreen || timelineRecording
+																			}
+																			onPointerEnter={prefetchTimeline}
+																			onFocus={prefetchTimeline}
+																			className="inline-flex size-10 items-center justify-center rounded-full border border-app-line bg-app-surface text-fg-2 shadow-app-xs hover:bg-app-hover hover:text-fg-1 focus-ring sm:hidden"
+																		>
+																			<Film className="size-4" aria-hidden />
+																		</button>
+																	</>
+																)}
+																{showSidebarButton}
+															</div>
+														)}
+													</div>
 													{titleBlock && (
 														<div className="min-w-0">{titleBlock}</div>
-													)}
-													{(timelineAvailable ||
-														(showRail && railCollapsed)) && (
-														<div className="flex gap-2 justify-between items-center">
-															{timelineAvailable ? (
-																<ShareViewToggle
-																	view={view}
-																	onChange={setViewAndUrl}
-																	disabled={
-																		stageFullscreen || timelineRecording
-																	}
-																	prefetch={prefetchTimeline}
-																/>
-															) : (
-																<span />
-															)}
-															{showSidebarButton}
-														</div>
 													)}
 												</div>
 											</motion.div>
@@ -1232,7 +1281,7 @@ export const Share = ({
 									</AnimatePresence>
 
 									<AnimatePresence mode="popLayout" initial={false}>
-										{view === "classic" && !railShowsSummary && (
+										{view === "classic" && showDetailsBelowPlayer && (
 											<motion.div
 												key="summary"
 												className="hidden lg:block lg:col-span-full lg:row-start-3"
@@ -1327,13 +1376,15 @@ export const Share = ({
 								<Sidebar
 									sidebarId={sidebarId}
 									data={sidebarData}
-									videoSettings={railVideoSettings}
-									commentsData={commentsData}
+									visibleTabs={visibleTabs}
+									isOwner={isOwner}
+									videoSettings={videoSettings}
+									requestedCommentId={requestedCommentId}
+									clearRequestedComment={clearRequestedComment}
 									setCommentsData={setCommentsData}
 									optimisticComments={visibleComments}
 									setOptimisticComments={setOptimisticComments}
 									handleCommentSuccess={handleCommentSuccess}
-									views={views}
 									onSeek={isScreenshot ? undefined : handleSeek}
 									isScreenshot={isScreenshot}
 									videoId={data.id}

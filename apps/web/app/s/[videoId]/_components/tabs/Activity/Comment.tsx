@@ -31,10 +31,8 @@ const formatCommentTime = (seconds: number) => {
 		: `${minutes}:${secs}`;
 };
 
-// 32px on desktop; `hit` takes the target to 40px on touch without moving the
-// row. The negative margin keeps the 24px header line at its height.
 const rowActionClass =
-	"hit flex justify-center items-center -my-1 rounded-lg size-8 text-fg-3 transition-[color,background-color,opacity] duration-150 focus-ring";
+	"flex justify-center items-center rounded-lg size-8 [@media(pointer:coarse)]:size-10 text-fg-3 transition-[color,background-color,opacity] duration-150 focus-ring";
 const quietHover = "hover:bg-app-hover hover:text-fg-1";
 const revealOnHover =
 	"opacity-0 group-hover/comment:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100";
@@ -133,69 +131,72 @@ const CommentComponent: React.FC<{
 				id={`comment-${comment.id}`}
 				aria-labelledby={authorId}
 				className={clsx(
-					"group/comment flex gap-2.5 items-center px-2 py-1.5 -mx-2 rounded-xl",
+					"group/comment flex flex-wrap gap-x-2 gap-y-1 items-center px-2 py-1 -mx-2 rounded-xl",
 					comment.sending ? "opacity-40" : "opacity-100",
 				)}
 			>
-				<div aria-hidden className="shrink-0">
-					<SignedImageUrl
-						image={comment.authorImage}
-						name={authorName}
-						className="size-6"
-						letterClass="text-micro"
-					/>
-				</div>
-				<p className="flex flex-1 gap-1.5 items-center min-w-0 text-ui text-fg-2">
-					<span
-						id={authorId}
-						className="min-w-0 max-w-[45%] font-medium truncate shrink-0 text-fg-1"
-					>
-						{authorName}
-					</span>
-					<span className="shrink-0 max-[359px]:sr-only">reacted</span>
+				<div className="flex items-center flex-1 min-w-0 gap-2 basis-28">
+					<div aria-hidden className="shrink-0">
+						<SignedImageUrl
+							image={comment.authorImage}
+							name={authorName}
+							className="size-6"
+							letterClass="text-micro"
+						/>
+					</div>
+					<div className="min-w-0">
+						<p id={authorId} className="truncate font-medium text-ui text-fg-1">
+							{authorName}
+						</p>
+						<p className="text-caption text-fg-2">
+							<RelativeTime date={commentDate} format={formatTimeAgo} />
+						</p>
+					</div>
+					<span className="sr-only">reacted</span>
 					<span
 						data-comment-text
 						className="text-base leading-none font-emoji shrink-0"
 					>
 						{comment.content}
 					</span>
+				</div>
+				<div className="flex items-center gap-2 ml-auto shrink-0 min-h-10">
 					{showJump && comment.timestamp !== null && (
 						<JumpChip timestamp={comment.timestamp} onSeek={onSeek} />
 					)}
-				</p>
-				{(showReply || showRemove) && (
-					<div className="flex gap-0.5 items-center shrink-0">
-						{showReply && (
-							<Tooltip content="Reply">
-								<button
-									ref={replyButtonRef}
-									type="button"
-									aria-label={`Reply to ${authorName}`}
-									onClick={() => onReply(comment.id)}
-									className={clsx(rowActionClass, quietHover, revealOnHover)}
-								>
-									<Icon icon={Reply} size={14} />
-								</button>
-							</Tooltip>
-						)}
-						{showRemove && (
-							<Tooltip content="Remove reaction">
-								<button
-									type="button"
-									aria-label="Remove reaction"
-									// Reacting again is one click, so this skips the confirm.
-									onClick={() => onDelete(comment.id, comment.parentCommentId)}
-									className={clsx(rowActionClass, quietHover, revealOnHover)}
-								>
-									<Icon icon={X} size={14} />
-								</button>
-							</Tooltip>
-						)}
-					</div>
-				)}
-				<span className="whitespace-nowrap text-caption text-fg-2 shrink-0 max-[359px]:hidden">
-					<RelativeTime date={commentDate} format={formatTimeAgo} />
-				</span>
+					{(showReply || showRemove) && (
+						<div className="flex gap-0.5 items-center shrink-0">
+							{showReply && (
+								<Tooltip content="Reply">
+									<button
+										ref={replyButtonRef}
+										type="button"
+										aria-label={`Reply to ${authorName}`}
+										onClick={() => onReply(comment.id)}
+										className={clsx(rowActionClass, quietHover, revealOnHover)}
+									>
+										<Icon icon={Reply} size={14} />
+									</button>
+								</Tooltip>
+							)}
+							{showRemove && (
+								<Tooltip content="Remove reaction">
+									<button
+										type="button"
+										aria-label="Remove reaction"
+										// Reacting again is one click, so this skips the confirm.
+										onClick={() =>
+											onDelete(comment.id, comment.parentCommentId)
+										}
+										className={clsx(rowActionClass, quietHover, revealOnHover)}
+									>
+										<Icon icon={X} size={14} />
+									</button>
+								</Tooltip>
+							)}
+						</div>
+					)}
+				</div>
 			</article>
 		);
 	}
@@ -203,7 +204,6 @@ const CommentComponent: React.FC<{
 	const isMedia = isMediaComment(comment);
 	const showReply = Boolean(user && !isReplying && canReply);
 	const showDelete = isOwnComment && !comment.sending;
-	const actionCount = Number(showReply) + Number(showDelete);
 
 	return (
 		<article
@@ -250,19 +250,11 @@ const CommentComponent: React.FC<{
 						<span className="block rounded-full size-6 bg-app-sunken" />
 					)}
 				</div>
-				<div className="flex-1 min-w-0">
-					{/* Room on the right for the actions, which sit after the body in
-					    the DOM so a screen reader hears the comment before them. */}
-					<div
-						className={clsx(
-							"flex gap-2 items-center min-w-0 h-6",
-							actionCount === 2 && "pr-[66px]",
-							actionCount === 1 && "pr-8",
-						)}
-					>
+				<div className="grid flex-1 min-w-0 grid-cols-[minmax(0,1fr)_auto]">
+					<div className="col-start-1 row-start-1 flex flex-wrap gap-x-2 gap-y-1 items-center min-w-0 min-h-6 pr-2">
 						<p
 							id={authorId}
-							className="min-w-0 font-medium truncate text-ui text-fg-1"
+							className="min-w-0 max-w-full font-medium truncate text-ui text-fg-1"
 						>
 							{authorName}
 						</p>
@@ -275,7 +267,7 @@ const CommentComponent: React.FC<{
 							<JumpChip timestamp={comment.timestamp} onSeek={onSeek} />
 						)}
 					</div>
-					<div className="text-body text-fg-1">
+					<div className="col-span-full row-start-2 text-body text-fg-1">
 						{!isMedia && showJump && comment.timestamp !== null && (
 							<JumpChip
 								timestamp={comment.timestamp}
@@ -304,39 +296,39 @@ const CommentComponent: React.FC<{
 							</span>
 						)}
 					</div>
+					{(showReply || showDelete) && (
+						<div className="flex col-start-2 row-start-1 gap-0.5 items-start opacity-0 transition-opacity duration-150 group-hover/comment:opacity-100 group-focus-within/comment:opacity-100 [@media(hover:none)]:opacity-100">
+							{showReply && (
+								<Tooltip content="Reply">
+									<button
+										ref={replyButtonRef}
+										type="button"
+										aria-label={`Reply to ${authorName}`}
+										onClick={() => onReply(comment.id)}
+										className={clsx(rowActionClass, quietHover)}
+									>
+										<Icon icon={Reply} size={14} />
+									</button>
+								</Tooltip>
+							)}
+							{showDelete && (
+								<Tooltip content="Delete comment">
+									<button
+										type="button"
+										aria-label={`Delete comment by ${authorName}`}
+										onClick={requestDelete}
+										className={clsx(
+											rowActionClass,
+											"hover:bg-app-danger-soft hover:text-app-danger-text",
+										)}
+									>
+										<Icon icon={Trash2} size={14} />
+									</button>
+								</Tooltip>
+							)}
+						</div>
+					)}
 				</div>
-				{actionCount > 0 && (
-					<div className="flex absolute top-2 right-1 gap-0.5 items-center opacity-0 transition-opacity duration-150 group-hover/comment:opacity-100 group-focus-within/comment:opacity-100 [@media(hover:none)]:opacity-100">
-						{showReply && (
-							<Tooltip content="Reply">
-								<button
-									ref={replyButtonRef}
-									type="button"
-									aria-label={`Reply to ${authorName}`}
-									onClick={() => onReply(comment.id)}
-									className={clsx(rowActionClass, quietHover)}
-								>
-									<Icon icon={Reply} size={14} />
-								</button>
-							</Tooltip>
-						)}
-						{showDelete && (
-							<Tooltip content="Delete comment">
-								<button
-									type="button"
-									aria-label={`Delete comment by ${authorName}`}
-									onClick={requestDelete}
-									className={clsx(
-										rowActionClass,
-										"hover:bg-app-danger-soft hover:text-app-danger-text",
-									)}
-								>
-									<Icon icon={Trash2} size={14} />
-								</button>
-							</Tooltip>
-						)}
-					</div>
-				)}
 			</div>
 
 			{deleteDialogMounted && (
@@ -350,6 +342,7 @@ const CommentComponent: React.FC<{
 			{isReplying && canReply && (
 				<div className="pb-2 ml-8">
 					<CommentInput
+						replyId={comment.id}
 						onSubmit={(content) => handleReply(content, comment.id)}
 						onCancel={onCancelReply}
 						placeholder={

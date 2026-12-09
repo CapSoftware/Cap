@@ -46,6 +46,7 @@ import {
 } from "@/actions/organization/shareable-link-icon";
 import { editTitle } from "@/actions/videos/edit-title";
 import type { VideoStatusResult } from "@/actions/videos/get-status";
+import { capAnalyticsHref } from "@/app/(org)/dashboard/caps/components/CapCard/CapCardAnalytics";
 import { useDashboardContext } from "@/app/(org)/dashboard/DashboardContext";
 import type { Spaces } from "@/app/(org)/dashboard/dashboard-data";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
@@ -137,10 +138,6 @@ const HideLogoDialog = dynamic(() => import("./HideLogoDialog"), {
 	ssr: false,
 });
 
-/**
- * Where a signed-out viewer can go next. Three, not the full site nav: this
- * shares the row with the video's title and has to stay out of its way.
- */
 const SIGNED_OUT_LINKS = [
 	{ label: "Get the app", href: "/download" },
 	{ label: "Blog", href: "/blog" },
@@ -174,6 +171,7 @@ export const ShareHeader = ({
 	canManageSharePageBranding = false,
 	brandColor = null,
 	canDownload = false,
+	canViewAnalytics = false,
 	canMoveToFolder = false,
 	hasEdits = false,
 	views,
@@ -212,13 +210,9 @@ export const ShareHeader = ({
 	canManageSharePageBranding?: boolean;
 	brandColor?: string | null;
 	canDownload?: boolean;
+	canViewAnalytics?: boolean;
 	canMoveToFolder?: boolean;
 	hasEdits?: boolean;
-	/**
-	 * Shown to every viewer, not just the owner. The sidebar's analytics row is
-	 * members-only, which left a shared link with no sense of reach at all.
-	 * Resolves late and never blocks the header (see `ViewCount`).
-	 */
 	views?: MaybePromise<number | null>;
 	dashboardDestination?: ShareDashboardDestination | null;
 }) => {
@@ -744,7 +738,7 @@ export const ShareHeader = ({
 		<div className="flex items-center gap-3">
 			<a
 				href={`/login?next=${returnPath}`}
-				className="inline-flex h-10 items-center rounded-md px-2 -mx-2 text-caption text-fg-2 transition-colors duration-150 hover:text-fg-1 focus-ring max-[359px]:hidden sm:h-8"
+				className="inline-flex h-10 items-center rounded-md px-2 -mx-2 text-caption text-fg-2 transition-colors duration-150 hover:text-fg-1 focus-ring max-[374px]:hidden sm:h-8"
 			>
 				Log in
 			</a>
@@ -756,29 +750,45 @@ export const ShareHeader = ({
 		</div>
 	);
 
-	const renderSignedOutNav = () => {
-		if (!showSignedOutNav) return null;
-
-		return (
-			<nav
-				aria-label="Cap"
-				className="flex shrink-0 items-center justify-end gap-x-5"
+	const renderViewerMenu = () => (
+		<DropdownMenu modal={false}>
+			<DropdownMenuTrigger asChild>
+				<AppButton
+					variant="ghost"
+					square
+					className="max-sm:size-10"
+					aria-label="More options"
+				>
+					<Icon icon={Ellipsis} />
+				</AppButton>
+			</DropdownMenuTrigger>
+			<DropdownMenuContent
+				align="end"
+				className="min-w-44 max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto"
 			>
-				<div className="hidden items-center gap-5 md:flex">
-					{SIGNED_OUT_LINKS.map((link) => (
-						<a
-							key={link.href}
-							href={`${link.href}?ref=video_${data.id}`}
-							className="rounded-md text-caption text-fg-2 transition-colors duration-150 hover:text-fg-1 focus-ring"
+				{canDownload && (
+					<>
+						<DropdownMenuItem
+							disabled={isDownloading}
+							onSelect={() => download("current")}
 						>
-							{link.label}
-						</a>
-					))}
-				</div>
-				{renderSignedOutAuth()}
-			</nav>
-		);
-	};
+							<Icon icon={Download} size={14} />
+							{downloadLabel}
+						</DropdownMenuItem>
+						<DropdownMenuSeparator />
+					</>
+				)}
+				{SIGNED_OUT_LINKS.map((link) => (
+					<DropdownMenuItem key={link.href} asChild>
+						<a href={`${link.href}?ref=video_${data.id}`}>{link.label}</a>
+					</DropdownMenuItem>
+				))}
+				<DropdownMenuItem className="min-[375px]:hidden" asChild>
+					<a href={`/login?next=${returnPath}`}>Log in</a>
+				</DropdownMenuItem>
+			</DropdownMenuContent>
+		</DropdownMenu>
+	);
 
 	const renderBranding = () => {
 		if (!branding) return null;
@@ -806,7 +816,7 @@ export const ShareHeader = ({
 						aria-label="Cap dashboard"
 						className={logoClassName}
 					>
-						<Logo className="h-7 w-auto" />
+						<Logo className="h-6 w-auto min-[375px]:h-7" />
 					</Link>
 				) : (
 					<a
@@ -816,7 +826,7 @@ export const ShareHeader = ({
 						aria-label="Cap (opens in a new tab)"
 						className={logoClassName}
 					>
-						<Logo className="h-7 w-auto" />
+						<Logo className="h-6 w-auto min-[375px]:h-7" />
 					</a>
 				)}
 				{canManageSharePageBranding && (
@@ -960,6 +970,18 @@ export const ShareHeader = ({
 							)}
 						</span>
 					</div>
+					{user && canViewAnalytics && (
+						<Link
+							href={capAnalyticsHref(data.id)}
+							target="_blank"
+							rel="noopener noreferrer"
+							className="inline-flex items-center gap-1 rounded-md px-1.5 -mx-1.5 -my-1 h-8 text-ui font-medium text-fg-2 hover:bg-app-hover hover:text-fg-1 focus-ring max-sm:h-10 max-sm:-my-2"
+							aria-label="View analytics"
+						>
+							<Icon icon={ChartColumn} size={14} />
+							<span className="max-sm:sr-only">Analytics</span>
+						</Link>
+					)}
 					{seenBy && (
 						<Suspense fallback={null}>
 							<SeenBy viewers={seenBy} />
@@ -1194,7 +1216,7 @@ export const ShareHeader = ({
 											)}
 											<DropdownMenuItem
 												onClick={() => {
-													push(`/dashboard/analytics?capId=${data.id}`);
+													push(capAnalyticsHref(data.id));
 												}}
 												className="flex items-center gap-2 rounded-lg"
 											>
@@ -1366,12 +1388,13 @@ export const ShareHeader = ({
 										triggerLabel="Download"
 										triggerClassName={clsx(
 											HEADER_BUTTON_CLASS,
+											"max-[374px]:w-10 max-[374px]:px-0",
 											appButtonVariants({ variant: "secondary" }),
 										)}
 										trigger={
 											<>
 												<Icon icon={Download} size={14} aria-hidden />
-												Download
+												<span className="max-[374px]:hidden">Download</span>
 											</>
 										}
 									/>
@@ -1379,48 +1402,51 @@ export const ShareHeader = ({
 									<AppButton
 										variant="secondary"
 										aria-label={downloadLabel}
-										className={HEADER_BUTTON_CLASS}
-										disabled={isDownloading}
-										onClick={() => download("current")}
-									>
-										<Icon icon={Download} size={16} className="text-fg-3" />
-										{downloadLabel}
-									</AppButton>
-								))}
-							{renderShareButton(
-								clsx(HEADER_BUTTON_CLASS, "flex-1 sm:flex-none"),
-							)}
-							<div className="flex-1 min-w-0 sm:flex-none">
-								{renderCopyLinkControl()}
-							</div>
-						</div>
-					</div>
-				) : (
-					<div className="flex gap-2 items-center ml-auto min-w-0 sm:gap-5 lg:shrink-0">
-						{(canDownload || data.public) && (
-							<div className="flex gap-2 items-center">
-								{canDownload && (
-									<AppButton
-										variant="secondary"
-										aria-label={downloadLabel}
 										className={clsx(
 											HEADER_BUTTON_CLASS,
-											showSignedOutNav && "max-sm:w-10 max-sm:px-0",
+											"max-[374px]:w-10 max-[374px]:px-0",
 										)}
 										disabled={isDownloading}
 										onClick={() => download("current")}
 									>
 										<Icon icon={Download} size={16} className="text-fg-3" />
-										<span className={clsx(showSignedOutNav && "max-sm:hidden")}>
-											{downloadLabel}
+										<span className="max-[374px]:hidden">
+											Download
+											{data.isScreenshot && (
+												<span className="max-sm:hidden"> image</span>
+											)}
 										</span>
 									</AppButton>
-								)}
-								{data.public &&
-									renderShareButton(HEADER_BUTTON_CLASS, showSignedOutNav)}
+								))}
+							{renderShareButton(
+								clsx(HEADER_BUTTON_CLASS, "flex-1 sm:flex-none"),
+							)}
+							<div className="flex-1 min-w-max sm:flex-none">
+								{renderCopyLinkControl()}
 							</div>
-						)}
-						{renderSignedOutNav()}
+						</div>
+					</div>
+				) : (
+					<div className="flex gap-2 items-center ml-auto min-w-0 sm:gap-4">
+						{showSignedOutNav
+							? renderViewerMenu()
+							: canDownload && (
+									<AppButton
+										variant="secondary"
+										aria-label={downloadLabel}
+										className={clsx(
+											HEADER_BUTTON_CLASS,
+											"max-sm:w-10 max-sm:px-0",
+										)}
+										disabled={isDownloading}
+										onClick={() => download("current")}
+									>
+										<Icon icon={Download} size={16} className="text-fg-3" />
+										<span className="max-sm:hidden">{downloadLabel}</span>
+									</AppButton>
+								)}
+						{data.public && renderShareButton(HEADER_BUTTON_CLASS, true)}
+						{showSignedOutNav && renderSignedOutAuth()}
 					</div>
 				)}
 			</div>

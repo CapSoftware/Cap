@@ -9,10 +9,13 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { AppButton } from "@/components/app-ui/button";
+import { type useCommentDraft, useCommentEditor } from "./comment-drafts";
 import { commentErrorMessage } from "./comment-errors";
 import { COMMENT_COUNT_FROM, COMMENT_MAX } from "./utils";
 
 interface CommentInputProps {
+	draft?: ReturnType<typeof useCommentDraft>;
+	replyId?: string;
 	onSubmit?: (content: string) => void | Promise<void>;
 	onCancel?: () => void;
 	placeholder?: string;
@@ -33,6 +36,8 @@ interface CommentInputProps {
 }
 
 const CommentInput: React.FC<CommentInputProps> = ({
+	draft,
+	replyId,
 	onSubmit,
 	onCancel,
 	placeholder,
@@ -44,9 +49,24 @@ const CommentInput: React.FC<CommentInputProps> = ({
 	actions,
 	collapsible = false,
 }) => {
-	const [content, setContent] = useState("");
+	const composer = useCommentEditor();
+	const replies = composer?.replies;
+	const [localContent, setLocalContent] = useState(
+		() => (replyId && replies?.current.get(replyId)) || "",
+	);
+	const content = draft?.content ?? localContent;
+	const setContent = (value: string) => {
+		if (draft) draft.setContent(value);
+		else setLocalContent(value);
+		if (replyId && replies) {
+			if (value) replies.current.set(replyId, value);
+			else replies.current.delete(replyId);
+		}
+	};
 	const [focused, setFocused] = useState(false);
-	const [isSubmitting, startTransition] = useTransition();
+	const [submittingHere, startTransition] = useTransition();
+	const isSubmitting =
+		submittingHere || Boolean(replyId && composer?.pendingReplies.has(replyId));
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const countId = useId();
 
@@ -60,6 +80,8 @@ const CommentInput: React.FC<CommentInputProps> = ({
 
 	const handleSubmit = () => {
 		if (!content.trim() || disabled || isSubmitting || !onSubmit) return;
+		if (replyId) composer?.setReplyPending(replyId, true);
+		draft?.setPosting(true);
 		startTransition(async () => {
 			try {
 				await onSubmit(content.trim());
@@ -71,6 +93,9 @@ const CommentInput: React.FC<CommentInputProps> = ({
 						"Couldn't post your comment. Please try again.",
 					),
 				);
+			} finally {
+				if (replyId) composer?.setReplyPending(replyId, false);
+				draft?.setPosting(false);
 			}
 		});
 	};
@@ -156,7 +181,10 @@ const CommentInput: React.FC<CommentInputProps> = ({
 											size="md"
 											variant="ghost"
 											className="[@media(pointer:coarse)]:h-10"
-											onClick={onCancel}
+											onClick={() => {
+												setContent("");
+												onCancel();
+											}}
 											disabled={isSubmitting}
 										>
 											Cancel

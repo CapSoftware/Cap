@@ -864,7 +864,9 @@ async function AuthorizedContent({
 			);
 	}).pipe(EffectRuntime.runPromise);
 
-	const viewsPromise = getVideoViewCount(videoId).then((v) => v.count);
+	const viewsPromise = getVideoViewCount(videoId)
+		.then((v) => v.count)
+		.catch(() => null);
 	const seenByPromise =
 		user?.id === video.owner.id
 			? getSeenBy(videoId, video.owner.id).catch((error) => {
@@ -1186,16 +1188,18 @@ async function AuthorizedContent({
 						}
 						canDownload={canDownloadVideo}
 						hasEdits={videoHasEdits}
-						// Caught separately from the copy the sidebar consumes: the
-						// header renders for everyone, and a failed count is worth
-						// less than the header it would otherwise take down.
-						views={viewsPromise.catch(() => null)}
+						views={viewsPromise}
 						dashboardDestination={dashboardDestination}
 					/>
 				}
 				titleBlock={
 					<ShareHeader
 						part="title"
+						canViewAnalytics={
+							viewerIsOwner ||
+							(videoOrganizationRole !== null &&
+								user?.activeOrganizationId === video.orgId)
+						}
 						seenBy={seenByPromise}
 						canMoveToFolder={
 							user?.id === video.owner.id && videoOrganizationRole !== null
@@ -1231,10 +1235,7 @@ async function AuthorizedContent({
 						}
 						canDownload={canDownloadVideo}
 						hasEdits={videoHasEdits}
-						// Caught separately from the copy the sidebar consumes: the
-						// header renders for everyone, and a failed count is worth
-						// less than the header it would otherwise take down.
-						views={viewsPromise.catch(() => null)}
+						views={viewsPromise}
 						dashboardDestination={dashboardDestination}
 					/>
 				}
@@ -1249,7 +1250,6 @@ async function AuthorizedContent({
 				posterUrl={posterUrl}
 				videoSettings={videoWithOrganizationInfo.settings}
 				comments={commentsPromise}
-				views={viewsPromise}
 				customDomain={customDomain}
 				domainVerified={domainVerified}
 				viewerId={user?.id ?? null}

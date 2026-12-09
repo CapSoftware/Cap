@@ -19,6 +19,7 @@ import {
 	startTransition,
 	useEffect,
 	useId,
+	useImperativeHandle,
 	useRef,
 	useState,
 } from "react";
@@ -36,6 +37,10 @@ import { RecordActionButtons } from "./media-comment/record-actions";
 import { emitReaction } from "./reactions/reaction-bus";
 import { ComposerTime } from "./tabs/Activity/ActivityComposer";
 import {
+	useCommentDraft,
+	useCommentEditor,
+} from "./tabs/Activity/comment-drafts";
+import {
 	CommentRateLimitedError,
 	commentErrorMessage,
 	isCommentRateLimitedResult,
@@ -52,6 +57,7 @@ const RecorderSurface = dynamic(
 
 // million-ignore
 interface ToolbarProps {
+	onViewComment?: (id: string) => void;
 	data: VideoData;
 	onOptimisticComment?: (comment: CommentType) => void;
 	onCommentSuccess?: (comment: CommentType) => void;
@@ -238,10 +244,6 @@ export async function postReaction(options: PostReactionOptions) {
 	}
 }
 
-const prefersReducedMotion = () =>
-	typeof window.matchMedia === "function" &&
-	window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
 // Single-key shortcuts only fire while watching: nothing focused, or focus on
 // the player or this bar. Menus, dialogs and fields keep their own keys.
 function shortcutAllowed(event: KeyboardEvent) {
@@ -366,7 +368,7 @@ const EmojiButton = ({
 		<button
 			ref={ref}
 			type="button"
-			className="group/emoji relative inline-flex size-10 shrink-0 items-center justify-center rounded-full select-none [-webkit-tap-highlight-color:transparent] focus-visible:outline-none focus-visible:shadow-app-ring disabled:cursor-not-allowed disabled:opacity-40 sm:size-11"
+			className="group/emoji relative inline-flex size-10 min-w-0 sm:shrink-0 items-center justify-center rounded-full select-none [-webkit-tap-highlight-color:transparent] focus-visible:outline-none focus-visible:shadow-app-ring disabled:cursor-not-allowed disabled:opacity-40 sm:size-11"
 			aria-label={reactionAriaLabel(label, count, mine)}
 			onClick={handleClick}
 		>
@@ -382,7 +384,10 @@ const EmojiButton = ({
 			<motion.span
 				aria-hidden
 				style={{ scale }}
-				className="relative inline-block origin-bottom"
+				className={clsx(
+					"relative inline-block origin-bottom",
+					count > 9 ? "mt-1" : count > 0 && "max-[389px]:mt-1",
+				)}
 			>
 				<span
 					ref={glyphRef}
@@ -406,10 +411,11 @@ const EmojiButton = ({
 						animate={{ scale: 1, opacity: 1 }}
 						exit={{ opacity: 0, transition: { duration: 0.08 } }}
 						transition={{ type: "spring", stiffness: 600, damping: 22 }}
-						// Anchored from the left so wider counts grow away from the
-						// glyph instead of over it.
 						className={clsx(
-							"absolute top-0 left-[calc(50%+6px)] z-10 flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 text-[11px] leading-none font-semibold tabular-nums",
+							"pointer-events-none absolute z-10 flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 text-[11px] leading-none font-semibold tabular-nums max-sm:h-4 max-sm:min-w-4 max-sm:px-0.5 max-sm:text-[10px]",
+							count > 9
+								? "inset-x-0 -top-1.5 mx-auto w-fit"
+								: "left-[calc(50%+6px)] top-0 max-[389px]:inset-x-0 max-[389px]:-top-1.5 max-[389px]:mx-auto max-[389px]:w-fit",
 							mine
 								? "bg-app-accent-fill text-white ring-2 ring-app-surface"
 								: "bg-app-surface text-fg-2 ring-1 ring-app-line",
@@ -554,7 +560,10 @@ export function CompactReactionBar({
 							<span
 								aria-hidden
 								className={clsx(
-									"pointer-events-none absolute -top-1 left-[calc(50%+4px)] flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[11px] leading-none font-semibold tabular-nums",
+									"pointer-events-none absolute flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[11px] leading-none font-semibold tabular-nums",
+									count > 9
+										? "inset-x-0 -top-2 mx-auto w-fit"
+										: "-top-1 left-[calc(50%+4px)]",
 									mine
 										? "bg-app-accent-fill text-white ring-2 ring-app-surface"
 										: "bg-app-surface text-fg-2 ring-1 ring-app-line",
@@ -582,6 +591,7 @@ const pauseVideo = () => {
 
 export const Toolbar = ({
 	data,
+	onViewComment,
 	onOptimisticComment,
 	onCommentSuccess,
 	disableComments,
@@ -591,9 +601,17 @@ export const Toolbar = ({
 	mediaUnavailable = false,
 }: ToolbarProps) => {
 	const user = useCurrentUser();
-	const [commentBoxOpen, setCommentBoxOpen] = useState(false);
-	const [comment, setComment] = useState("");
-	const [posting, setPosting] = useState(false);
+	const composer = useCommentEditor();
+	const [localOpen, setLocalOpen] = useState(false);
+	const commentBoxOpen = composer
+		? composer.editor?.kind === "comment"
+		: localOpen;
+	const {
+		content: comment,
+		setContent: setComment,
+		posting,
+		setPosting,
+	} = useCommentDraft();
 	const postingRef = useRef(false);
 	const [showAuthOverlay, setShowAuthOverlay] = useState(false);
 	const [authReason, setAuthReason] = useState<"comment" | "react">("comment");
@@ -602,7 +620,7 @@ export const Toolbar = ({
 		t: number;
 	} | null>(null);
 	const commentButtonRef = useRef<HTMLButtonElement>(null);
-	const commentFieldRef = useRef<HTMLInputElement>(null);
+	const commentFieldRef = useRef<HTMLTextAreaElement>(null);
 	const restoreFocus = useRef(false);
 	const pending = useRef<PendingAction | null>(null);
 	const pendingClosedAt = useRef<number | null>(null);
@@ -636,12 +654,17 @@ export const Toolbar = ({
 
 	const openCommentBox = () => {
 		pauseVideo();
-		setCommentBoxOpen(true);
+		if (composer) composer.setEditor({ kind: "comment" });
+		else setLocalOpen(true);
 	};
 
 	const closeCommentBox = (discard: boolean) => {
 		restoreFocus.current = true;
-		setCommentBoxOpen(false);
+		if (composer)
+			composer.setEditor((editor) =>
+				editor?.kind === "comment" ? null : editor,
+			);
+		else setLocalOpen(false);
 		if (discard) setComment("");
 	};
 
@@ -650,8 +673,7 @@ export const Toolbar = ({
 		// away. The floating recorder takes over from here.
 		const t = currentPlayhead(data.isScreenshot) ?? 0;
 		pauseVideo();
-		setCommentBoxOpen(false);
-		setComment("");
+		closeCommentBox(false);
 		setRecordIntent({ kind, t });
 	};
 
@@ -717,7 +739,10 @@ export const Toolbar = ({
 	}, [user]);
 
 	useEffect(() => {
-		if (commentBoxOpen) commentFieldRef.current?.focus();
+		if (!commentBoxOpen) return;
+		const field = commentFieldRef.current;
+		field?.focus();
+		field?.scrollIntoView?.({ block: "nearest" });
 	}, [commentBoxOpen]);
 
 	useEffect(() => {
@@ -730,7 +755,7 @@ export const Toolbar = ({
 	}, [commentBoxOpen]);
 
 	const handleCommentSubmit = async () => {
-		if (!canComment || !trimmed || !user || postingRef.current) {
+		if (!canComment || !trimmed || !user || posting || postingRef.current) {
 			return;
 		}
 		const content = trimmed;
@@ -775,19 +800,14 @@ export const Toolbar = ({
 			// Below lg the comment list sits far under the fold, so say it landed
 			// and offer a way to it.
 			if (
+				onViewComment &&
 				typeof window.matchMedia === "function" &&
 				!window.matchMedia("(min-width: 1024px)").matches
 			) {
 				toast.success("Comment posted", {
 					action: {
 						label: "View",
-						onClick: () =>
-							document
-								.getElementById(`comment-${newCommentData.id}`)
-								?.scrollIntoView({
-									block: "center",
-									behavior: prefersReducedMotion() ? "auto" : "smooth",
-								}),
+						onClick: () => onViewComment(newCommentData.id),
 					},
 				});
 			}
@@ -829,14 +849,11 @@ export const Toolbar = ({
 		};
 	}, [canComment, noMedia, commentBoxOpen]);
 
-	const handleCommentClick = () => {
-		if (!canComment || noMedia) return;
-		if (!user) {
-			requireAuth({ kind: "comment" });
-			return;
-		}
-		openCommentBox();
-	};
+	useImperativeHandle(
+		canComment && !noMedia ? composer?.setLauncher : null,
+		() => ({ open: () => onShortcut.current() }),
+		[],
+	);
 
 	if (!canComment && !canReact) {
 		return null;
@@ -847,7 +864,7 @@ export const Toolbar = ({
 			<motion.div
 				layout
 				data-share-toolbar=""
-				className="flex justify-center w-full"
+				className="flex justify-center min-w-0 w-full"
 			>
 				<AnimatePresence initial={false} mode="popLayout">
 					{commentBoxOpen && canComment ? (
@@ -872,9 +889,10 @@ export const Toolbar = ({
 							<div className="flex-1 min-w-0">
 								{/* 16px on phones: anything smaller makes iOS zoom the page
 								    when the field takes focus. */}
-								<input
+								<textarea
 									ref={commentFieldRef}
-									type="text"
+									rows={1}
+									disabled={posting}
 									value={comment}
 									onChange={(e) => setComment(e.target.value)}
 									placeholder="Add a comment"
@@ -883,15 +901,23 @@ export const Toolbar = ({
 										remaining <= COMMENT_COUNT_FROM ? countId : undefined
 									}
 									enterKeyHint="send"
-									className="w-full h-7 text-base bg-transparent outline-none text-fg-1 placeholder:text-fg-3 sm:text-body"
+									className="block w-full min-h-7 max-h-32 [field-sizing:content] resize-none text-base bg-transparent outline-none text-fg-1 placeholder:text-fg-3 sm:text-body"
 									maxLength={COMMENT_MAX}
 									onKeyDown={(e) => {
-										if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+										if (
+											e.key === "Enter" &&
+											!e.shiftKey &&
+											!e.nativeEvent.isComposing
+										) {
 											e.preventDefault();
 											handleCommentSubmit();
 										}
 										// Escape folds the box but keeps the draft for next time.
-										if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+										if (
+											e.key === "Escape" &&
+											!posting &&
+											!e.nativeEvent.isComposing
+										) {
 											e.preventDefault();
 											closeCommentBox(false);
 										}
@@ -906,7 +932,10 @@ export const Toolbar = ({
 								>
 									{canRecordMedia && (
 										<div className="flex items-center gap-0.5 -ml-1">
-											<RecordActionButtons onSelect={startRecording} />
+											<RecordActionButtons
+												disabled={posting}
+												onSelect={startRecording}
+											/>
 										</div>
 									)}
 									<div className="flex gap-1.5 items-center ml-auto">
@@ -925,6 +954,7 @@ export const Toolbar = ({
 											size="md"
 											variant="ghost"
 											className="[@media(pointer:coarse)]:h-10"
+											disabled={posting}
 											onClick={() => closeCommentBox(true)}
 										>
 											Cancel
@@ -953,7 +983,7 @@ export const Toolbar = ({
 							animate={{ opacity: 1 }}
 							exit={{ opacity: 0 }}
 							transition={{ duration: 0.16 }}
-							className="flex justify-center"
+							className="flex justify-center min-w-0 max-w-full"
 						>
 							<ReactionBar
 								reactionCounts={reactionCounts}
@@ -964,10 +994,10 @@ export const Toolbar = ({
 									<button
 										ref={commentButtonRef}
 										type="button"
-										onClick={handleCommentClick}
+										onClick={() => onShortcut.current()}
 										disabled={noMedia}
 										aria-keyshortcuts="c"
-										className="inline-flex gap-2 items-center px-3 h-10 font-medium rounded-full transition-colors duration-150 shrink-0 text-ui text-fg-1 [-webkit-tap-highlight-color:transparent] hover:bg-app-hover active:bg-app-press focus-visible:outline-none focus-visible:shadow-app-ring disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent sm:h-11 sm:px-4"
+										className="inline-flex gap-2 items-center px-3 max-[359px]:px-2 h-10 font-medium rounded-full transition-colors duration-150 shrink-0 text-ui text-fg-1 [-webkit-tap-highlight-color:transparent] hover:bg-app-hover active:bg-app-press focus-visible:outline-none focus-visible:shadow-app-ring disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent sm:h-11 sm:px-4"
 									>
 										<Icon
 											icon={MessageCircle}
