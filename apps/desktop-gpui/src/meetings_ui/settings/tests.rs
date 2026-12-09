@@ -444,6 +444,88 @@ fn calendar_links_are_added_rejected_and_removed(cx: &mut TestAppContext) {
     assert!(settings.read_with(&mut cx, |s, _| s.pages.meetings.added.is_none()));
 }
 
+#[test]
+fn the_system_calendar_is_offered_on_macos_always_on_linux_with_a_service_never_on_windows() {
+    use super::shared::{Access, offers_system_calendar};
+    let all = [
+        Access::Granted,
+        Access::Denied,
+        Access::NotDetermined,
+        Access::NotNeeded,
+        Access::Unsupported,
+    ];
+    for access in all {
+        assert!(
+            offers_system_calendar(true, false, access),
+            "macOS {access:?}"
+        );
+        assert!(
+            !offers_system_calendar(false, false, access),
+            "Windows {access:?}"
+        );
+        assert_eq!(
+            offers_system_calendar(false, true, access),
+            access != Access::Unsupported,
+            "Linux {access:?}"
+        );
+    }
+}
+
+#[test]
+fn this_platform_offers_the_system_calendar_where_it_can_read_one() {
+    use super::shared::{Access, system_calendar_offered};
+    let with_service = system_calendar_offered(Access::Granted);
+    let without = system_calendar_offered(Access::Unsupported);
+    if cfg!(target_os = "macos") {
+        assert!(with_service && without);
+    } else if cfg!(target_os = "linux") {
+        assert!(with_service && !without);
+    } else {
+        assert!(!with_service && !without);
+    }
+}
+
+#[test]
+fn add_calendar_lists_the_system_calendar_only_where_offered() {
+    use super::{AddChoice, add_choices};
+    assert_eq!(
+        add_choices(false, true),
+        vec![AddChoice::System, AddChoice::Link]
+    );
+    assert_eq!(add_choices(true, true), vec![AddChoice::Link]);
+    assert_eq!(add_choices(false, false), vec![AddChoice::Link]);
+}
+
+#[test]
+fn the_system_calendar_is_named_for_the_platform() {
+    use super::shared::{system_description, system_kind_label, system_label};
+    use crate::i18n::tr;
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            system_label(),
+            tr::settings::meetings::calendars::system_linux()
+        );
+        assert_eq!(
+            system_kind_label(),
+            tr::settings::meetings::calendars::kind_system_linux()
+        );
+        assert_eq!(
+            system_description(),
+            tr::meeting_setup::calendar::system_description_linux()
+        );
+    } else {
+        assert_eq!(system_label(), tr::settings::meetings::calendars::system());
+        assert_eq!(
+            system_kind_label(),
+            tr::settings::meetings::calendars::kind_system()
+        );
+        assert_eq!(
+            system_description(),
+            tr::meeting_setup::calendar::system_description()
+        );
+    }
+}
+
 #[gpui::test]
 fn disconnecting_an_account_says_where_it_ends_and_keeps_the_grant(cx: &mut TestAppContext) {
     use crate::meetings::accounts::Provider;
