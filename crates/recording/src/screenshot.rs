@@ -1177,9 +1177,12 @@ pub fn uses_wayland_portal() -> bool {
     prefers_wayland_portal()
 }
 
+/// GNOME draws the pointer only into a screen share, and an open share puts
+/// GNOME's screen sharing indicator into the screenshot's top bar, so Show
+/// cursor stays off there.
 #[cfg(target_os = "linux")]
 pub fn wayland_cursor_screenshots_supported() -> bool {
-    is_kde_session() || is_gnome_session()
+    is_kde_session()
 }
 
 #[cfg(target_os = "linux")]

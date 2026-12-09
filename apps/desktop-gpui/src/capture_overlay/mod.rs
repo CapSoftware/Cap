@@ -77,8 +77,8 @@ pub fn still_required() -> bool {
 pub const CURSOR_SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
 
 /// Wayland gives an app no pointer image or position, so there the desktop
-/// draws it: Plasma through KWin, GNOME into a screen share approved once.
-/// wlroots desktops offer neither.
+/// draws it: Plasma through KWin. GNOME only into a screen share, whose
+/// indicator would land in the screenshot, and wlroots not at all.
 pub fn cursor_supported() -> bool {
     #[cfg(target_os = "linux")]
     let x11 = !cap_recording::screenshot::uses_wayland_portal()
