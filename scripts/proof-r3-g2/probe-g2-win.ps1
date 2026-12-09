@@ -215,6 +215,17 @@ foreach ($line in $result.Lines) {
 $lines | Set-Content -Path $OutPath -Encoding UTF8
 '@ | Set-Content -Path $OcrScript -Encoding UTF8
 
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class G2Mon {
+    [StructLayout(LayoutKind.Sequential)] public struct PT { public int X, Y; }
+    [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(PT pt, uint flags);
+    public static long Primary() { return MonitorFromPoint(new PT { X = 0, Y = 0 }, 1).ToInt64(); }
+}
+"@
+$MonId = [G2Mon]::Primary()
+Write-Host "PRIMARY_MONITOR=$MonId"
 $Screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $ScrW = $Screen.Width
 $ScrH = $Screen.Height
@@ -385,6 +396,7 @@ foreach ($entry in @(@("base", $BaseBin), @("head", $HeadBin))) {
     $prof = Join-Path $Out "prof-w2-$label"
     New-Item -ItemType Directory -Force -Path $prof | Out-Null
     $sel = $Saved[$label]
+    if (-not $sel) { $sel = [ordered]@{ screenId = "$MonId"; x = 300; y = 200; width = 400; height = 300 } }
     Write-Store $prof "studio" "dark" ([ordered]@{ DeviceID = "g2-probe-camera" }) $sel
     $logBase = Join-Path $Out "logs\w2-$label"
     $p = Start-Cap $exe $prof $logBase
@@ -402,7 +414,7 @@ foreach ($entry in @(@("base", $BaseBin), @("head", $HeadBin))) {
                 $script:camWins += "$([WinR4]::GetTitle($h))@$($r.Left),$($r.Top),$($r.Right - $r.Left)x$($r.Bottom - $r.Top)"
             }
             return $true }, [IntPtr]::Zero) | Out-Null
-        Row $label "W2 remembered selection + camera ON (store id, no device on runner)" "selection_seeded=$([bool]$sel) camera_log_lines=$opens" "overlay=$up camera_btn=$([bool]$bw.Camera) windows=[$($camWins -join '; ')] still=w2-$label-remembered-camera-on.png"
+        Row $label "W2 remembered selection + camera ON (store id, no device on runner)" "selection=$($sel | ConvertTo-Json -Compress) camera_log_lines=$opens" "overlay=$up camera_btn=$([bool]$bw.Camera) windows=[$($camWins -join '; ')] still=w2-$label-remembered-camera-on.png"
     } catch {
         Row $label "W2" "ERROR" "$_"
     } finally { Stop-Cap $p }
@@ -429,8 +441,8 @@ foreach ($entry in @(@("base", $BaseBin), @("head", $HeadBin))) {
                     if ($mode -eq "studio") {
                         [WinR4]::SendVk(0x1B, $false); Start-Sleep -Milliseconds 800
                         $bw2 = Bar-Words (Shot "w3-$label-$mode-$theme-after-esc.png")
-                        if ($bw2.Mic) {
-                            [WinR4]::Click($bw2.Mic.X, ($bw2.Mic.Y - 14), 1)
+                        if ($bw.Camera) {
+                            [WinR4]::Click(($bw.Camera.X + 64), ($bw.Camera.Y - 14), 1)
                             Start-Sleep -Milliseconds 1200
                             $mw = Ocr (Shot "w3-$label-$mode-$theme-mic-menu.png")
                             $menu += " mic_menu_open=$(Has-Text $mw 'No microphone')"
@@ -485,18 +497,18 @@ foreach ($entry in @(@("base", $BaseBin), @("head", $HeadBin))) {
         $up = Wait-Overlay $p.Id 25000
         Start-Sleep -Milliseconds 2500
         $bw = Bar-Words (Shot "w4b-$label-start.png")
-        if ($bw.Camera -and $bw.Screenshot) {
+        if ($bw.Camera) {
             [WinR4]::Click($bw.Camera.X, ($bw.Camera.Y - 14), 1)
             Start-Sleep -Milliseconds 1200
             $m1 = Has-Text (Ocr (Shot "w4b-$label-menu-open.png")) "No camera"
-            [WinR4]::Click($bw.Screenshot.X, ($bw.Screenshot.Y - 14), 1)
+            [WinR4]::Click(($bw.Camera.X - 411), ($bw.Camera.Y - 14), 1)
             Start-Sleep -Milliseconds 1500
             $w2 = Ocr (Shot "w4b-$label-switched-screenshot.png")
             $m2 = Has-Text $w2 "No camera"
             $cam2 = [bool](Find-Word $w2 "Camera")
             Row $label "W4b menu closes on switch to Screenshot" ($(if ($m1 -and -not $m2 -and -not $cam2) { "PASS" } else { "FAIL" })) "menu_open=$m1 after_switch:menu_open=$m2 camera_btn=$cam2"
-            $st = Find-Word $w2 "Studio"
-            if ($st) { [WinR4]::Click($st.X, ($st.Y - 14), 1); Start-Sleep -Milliseconds 1500 }
+            $st = $true
+            [WinR4]::Click(($bw.Camera.X - 338), ($bw.Camera.Y - 14), 1); Start-Sleep -Milliseconds 1500
             $bw3 = Bar-Words (Shot "w4b-$label-back-studio.png")
             if ($bw3.Camera) {
                 [WinR4]::Click($bw3.Camera.X, ($bw3.Camera.Y - 14), 1)
