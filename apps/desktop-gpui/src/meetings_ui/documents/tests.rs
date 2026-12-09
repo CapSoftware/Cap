@@ -881,6 +881,73 @@ fn leaving_an_empty_note_removes_it_and_keeps_everything_else() {
 }
 
 #[test]
+fn the_note_folder_menu_always_offers_a_new_folder() {
+    let no_folder = crate::i18n::tr::documents::menu::no_folder().to_string();
+    let new_folder = crate::i18n::tr::documents::menu::new_folder_with().to_string();
+    assert_eq!(
+        Pane::folder_menu_labels(&[], None),
+        vec![(no_folder, true), (new_folder.clone(), false)],
+        "with no folders yet the menu still leads somewhere"
+    );
+
+    let work = cap_meetings::library::Folder {
+        id: "f1".into(),
+        name: "Work".into(),
+        ..Default::default()
+    };
+    let some = Pane::folder_menu_labels(std::slice::from_ref(&work), Some("f1"));
+    assert_eq!(some.len(), 3);
+    assert_eq!(some[1], ("Work".to_string(), true));
+    assert!(!some[0].1, "No folder is not ticked for a note in a folder");
+    assert_eq!(some[2].0, new_folder);
+}
+
+#[test]
+fn a_narrow_window_keeps_the_sidebar_while_a_folder_is_named() {
+    use super::window::too_narrow_for_sidebar;
+    assert!(too_narrow_for_sidebar(700., false));
+    assert!(
+        !too_narrow_for_sidebar(700., true),
+        "the name field is in the sidebar"
+    );
+    assert!(!too_narrow_for_sidebar(1120., false));
+    assert!(!too_narrow_for_sidebar(1120., true));
+}
+
+#[gpui::test]
+fn a_folder_named_in_the_sidebar_takes_the_note_with_it(cx: &mut TestAppContext) {
+    let (f, _) = fixture(cx);
+    let store = f.store.clone();
+    let (sidebar, cx) =
+        cx.add_window_view(|_, cx| super::sidebar::Sidebar::new(store, &Theme::light(), cx));
+    cx.simulate_resize(gpui::size(gpui::px(260.), gpui::px(700.)));
+    cx.run_until_parked();
+    let id = f.store.read_with(cx, |s, _| s.open.clone().unwrap());
+    assert!(f.library.folders().unwrap().is_empty());
+    assert!(!sidebar.read_with(cx, |s, _| s.naming()));
+
+    cx.update(|window, cx| {
+        sidebar.update(cx, |s, cx| s.start_new_folder(vec![id.clone()], window, cx))
+    });
+    cx.run_until_parked();
+    assert!(sidebar.read_with(cx, |s, _| s.naming()));
+
+    cx.simulate_input("Work");
+    cx.run_until_parked();
+    cx.dispatch_action(crate::ui::text_input::Confirm);
+    cx.run_until_parked();
+
+    assert!(!sidebar.read_with(cx, |s, _| s.naming()));
+    let folders = f.library.folders().unwrap();
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0].name, "Work");
+    assert_eq!(
+        f.library.load(&id).unwrap().folder_id.as_deref(),
+        Some(folders[0].id.as_str())
+    );
+}
+
+#[test]
 fn the_sidebar_is_shown_until_the_person_hides_it() {
     use super::window::sidebar_default;
     assert!(sidebar_default(None), "a new person sees the sidebar");
