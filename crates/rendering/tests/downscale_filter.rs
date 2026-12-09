@@ -272,6 +272,27 @@ fn one_to_one_draw_returns_the_source() {
 }
 
 #[test]
+fn intermediate_shrinks_suppress_stripes_during_motion() {
+    let Some(gpu) = gpu() else { return };
+    let source = Source::from_fn(480, 240, |_, y| {
+        let v = if y % 2 == 0 { 0 } else { 255 };
+        [v, v, v, 255]
+    });
+    for output in [[200, 100], [192, 96]] {
+        for motion_blur in [[0.0, 0.0], [0.02, 0.0]] {
+            let draw = Draw {
+                motion_blur,
+                ..full_frame_draw(&source, output)
+            };
+            let pixels = render(&gpu, &source, &draw);
+            let (mean, spread) = luma_spread(&pixels, output[0], 8);
+            assert!((mean - 127.5).abs() < 3.0, "{output:?}: mean {mean}");
+            assert!(spread < 22.0, "{output:?} {motion_blur:?}: spread {spread}");
+        }
+    }
+}
+
+#[test]
 fn shrunk_one_pixel_stripes_average_instead_of_beating() {
     let Some(gpu) = gpu() else { return };
     let source = Source::from_fn(192, 96, |x, _| {
