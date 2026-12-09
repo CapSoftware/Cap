@@ -11,7 +11,7 @@ New-Item -ItemType Directory -Force -Path "$OutDir\stills", "$OutDir\logs", "$Ou
 $Out = (Resolve-Path $OutDir).Path
 $Bin = @{
     b54e7 = "$BinRoot\winbin-b54e7\cap-b54e7.exe"; d7a04 = "$BinRoot\winbin-d7a04\cap-d7a04.exe"
-    ae2d4 = "$BinRoot\winbin-ae2d4\cap-ae2d4.exe"; ca6d8 = "$BinRoot\winbin-ca6d8\cap-ca6d8.exe"
+    ae2d4 = "$BinRoot\winbin-ae2d4\cap-ae2d4.exe"; ca6d8 = "$BinRoot\winbin-ca6d8\cap-ca6d8.exe"; da2db = "$BinRoot\winbin-da2db\cap-da2db.exe"
 }
 function Log([string]$m) { $l = "$(Get-Date -Format HH:mm:ss.fff) $m"; Write-Host $l; Add-Content "$Out\logs\probe.log" $l }
 
@@ -144,7 +144,8 @@ $Question = "What did we decide about the launch?"
 
 # Proof header
 $hdr = @("host=$env:COMPUTERNAME runner=$env:RUNNER_NAME os=$((Get-CimInstance Win32_OperatingSystem).Caption) date=$((Get-Date).ToUniversalTime().ToString('s'))Z", "probe_branch_HEAD=$(git -C $Here rev-parse HEAD)")
-foreach ($k in @("b54e7", "d7a04", "ae2d4", "ca6d8")) {
+foreach ($k in @("b54e7", "d7a04", "ae2d4", "ca6d8", "da2db")) {
+    if (-not (Test-Path $Bin[$k])) { continue }
     $hdr += "--- $k"
     $hdr += (Get-Content "$Out\header-$k.txt")
     $hdr += "sha256_on_runner=$((Get-FileHash $Bin[$k] -Algorithm SHA256).Hash.ToLower())"
@@ -396,15 +397,16 @@ if ($Only -eq "" -or $Only -eq "a2") {
         Stop-Cap $script:P
         Get-ChildItem "$Out\tmp" -Filter "f-$tag-*.png" | Remove-Item -Force -ErrorAction SilentlyContinue
     }
-    foreach ($k in @("ae2d4", "ca6d8")) {
-        $label = if ($k -eq "ae2d4") { "base e2d44231af" } else { "head a6d86c72a6" }
-        A2Run $k "light" "motion" $label
-        A2Run $k "dark" "motion" $label
+    $labels = @{ ae2d4 = "base e2d44231af"; ca6d8 = "old head a6d86c72a6"; da2db = "head dbba1208db" }
+    foreach ($k in @("ae2d4", "ca6d8", "da2db")) {
+        if (-not (Test-Path $Bin[$k])) { continue }
+        A2Run $k "light" "motion" $labels[$k]
+        A2Run $k "dark" "motion" $labels[$k]
     }
     # Windows "Show animations" off (SPI_SETCLIENTAREAANIMATION = 0x1043).
     [W]::SystemParametersInfoW(0x1043, 0, [IntPtr]::Zero, 3) | Out-Null
     Log "Windows client area animation set off"
-    A2Run "ca6d8" "light" "os-animations-off" "head a6d86c72a6"
+    if (Test-Path $Bin["da2db"]) { A2Run "da2db" "light" "os-animations-off" "head dbba1208db" } else { A2Run "ca6d8" "light" "os-animations-off" "old head a6d86c72a6" }
     [W]::SystemParametersInfoW(0x1043, 0, [IntPtr]1, 3) | Out-Null
     Stop-Process -Id $mock.Id -Force -ErrorAction SilentlyContinue
 }

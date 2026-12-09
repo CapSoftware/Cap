@@ -30,7 +30,8 @@ QUESTION="What did we decide about the launch?"
 {
   echo "host=$(hostname) runner=${RUNNER_NAME:-} macos=$(sw_vers -productVersion) date=$(date -u +%FT%TZ)"
   echo "probe_branch_HEAD=$(git -C "$HERE/../.." rev-parse HEAD 2>/dev/null)"
-  for k in b54e7 ae2d4 ca6d8; do
+  for k in b54e7 ae2d4 ca6d8 da2db; do
+    [ -d "$BINS/$k" ] || continue
     echo "--- $k"; cat "$BINS/$k/header.txt"
     echo "sha256_on_runner=$(shasum -a 256 "$BINS/$k/cap-gpui" | cut -d' ' -f1)"
   done
@@ -252,15 +253,16 @@ a2run() {
 }
 
 set_reduce false
-for k in ae2d4 ca6d8; do
-  [ $k = ae2d4 ] && label="base e2d44231af" || label="head a6d86c72a6"
-  a2run "$k" light motion "$label"
-  a2run "$k" dark motion "$label"
+a2label() { case $1 in ae2d4) echo "base e2d44231af";; ca6d8) echo "old head a6d86c72a6";; da2db) echo "head dbba1208db";; esac; }
+for k in ae2d4 ca6d8 da2db; do
+  [ -d "$BINS/$k" ] || continue
+  a2run "$k" light motion "$(a2label $k)"
+  a2run "$k" dark motion "$(a2label $k)"
 done
 set_reduce true
-for k in ae2d4 ca6d8; do
-  [ $k = ae2d4 ] && label="base e2d44231af" || label="head a6d86c72a6"
-  a2run "$k" light reduced "$label"
+for k in ae2d4 da2db; do
+  [ -d "$BINS/$k" ] || continue
+  a2run "$k" light reduced "$(a2label $k)"
 done
 set_reduce false
 $SUDO kill "$MOCK" 2> /dev/null
