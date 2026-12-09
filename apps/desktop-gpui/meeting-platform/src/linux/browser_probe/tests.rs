@@ -225,6 +225,12 @@ async fn serve(items: Vec<(&'static str, Item)>, pids: &[(&str, u32)]) -> (Conne
     (server.unwrap(), client.unwrap())
 }
 
+async fn read(bus: &Connection, lineage: &[u32]) -> BrowserProbe {
+    let mut probe = unreadable();
+    probe_on(bus, lineage, &mut probe).await;
+    probe
+}
+
 fn run<F: std::future::Future>(future: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -238,7 +244,7 @@ fn reads_what_macos_reads_from_the_browser_on_the_microphone() {
     run(async {
         let (_server, bus) =
             serve(firefox_like("DocURL"), &[(BROWSER, 200), (TERMINAL, 100)]).await;
-        let probe = probe_on(&bus, &[200]).await;
+        let probe = read(&bus, &[200]).await;
         assert_eq!(probe.urls, vec!["https://meet.google.com/abc-defg-hij"]);
         assert_eq!(
             probe.titles,
@@ -256,7 +262,7 @@ fn reads_what_macos_reads_from_the_browser_on_the_microphone() {
 fn reads_a_chromium_page_address() {
     run(async {
         let (_server, bus) = serve(firefox_like("URI"), &[(BROWSER, 200)]).await;
-        let probe = probe_on(&bus, &[200]).await;
+        let probe = read(&bus, &[200]).await;
         assert_eq!(probe.urls, vec!["https://meet.google.com/abc-defg-hij"]);
     });
 }
@@ -266,7 +272,7 @@ fn finds_the_browser_from_its_audio_process() {
     run(async {
         let (_server, bus) =
             serve(firefox_like("DocURL"), &[(BROWSER, 200), (TERMINAL, 100)]).await;
-        let probe = probe_on(&bus, &[321, 200]).await;
+        let probe = read(&bus, &[321, 200]).await;
         assert_eq!(probe.urls.len(), 1);
         assert!(probe.complete);
     });
@@ -277,7 +283,7 @@ fn reads_nothing_of_an_app_not_on_the_microphone() {
     run(async {
         let (_server, bus) =
             serve(firefox_like("DocURL"), &[(BROWSER, 200), (TERMINAL, 100)]).await;
-        let probe = probe_on(&bus, &[999]).await;
+        let probe = read(&bus, &[999]).await;
         assert_eq!(probe, unreadable());
         assert!(!probe.complete);
     });
@@ -310,7 +316,7 @@ fn a_window_title_alone_still_counts() {
             ),
         ];
         let (_server, bus) = serve(items, &[(BROWSER, 200)]).await;
-        let probe = probe_on(&bus, &[200]).await;
+        let probe = read(&bus, &[200]).await;
         assert!(probe.urls.is_empty());
         assert_eq!(probe.titles, vec!["Zoom Meeting - Google Chrome"]);
         assert!(probe.complete);
@@ -366,7 +372,7 @@ fn a_failed_read_leaves_the_probe_incomplete() {
             vec![item("/b/broken_panel", ROLE_PANEL, "")],
         );
         let (_server, bus) = serve(items, &[(BROWSER, 200)]).await;
-        let probe = probe_on(&bus, &[200]).await;
+        let probe = read(&bus, &[200]).await;
         assert_eq!(probe.titles, vec!["Inbox \u{2014} Mozilla Firefox"]);
         assert!(!probe.complete);
     });
@@ -394,8 +400,50 @@ fn the_whole_probe_keeps_its_deadline() {
         ];
         let (_server, bus) = serve(items, &[(BROWSER, 200)]).await;
         let started = Instant::now();
-        let probe = within_deadline(probe_on(&bus, &[200])).await;
+        let probe =
+            within_deadline(async |probe: &mut BrowserProbe| probe_on(&bus, &[200], probe).await)
+                .await;
         assert!(started.elapsed() < DEADLINE + Duration::from_millis(500));
         assert_eq!(probe, unreadable());
+    });
+}
+
+#[test]
+fn a_meeting_found_before_the_deadline_still_counts() {
+    run(async {
+        let items = vec![
+            (
+                REGISTRY,
+                Item {
+                    children: &["/b/app"],
+                    ..item(ROOT, ROLE_APPLICATION, "main")
+                },
+            ),
+            (
+                BROWSER,
+                Item {
+                    children: &["/b/window"],
+                    ..item("/b/app", ROLE_APPLICATION, "Firefox")
+                },
+            ),
+            (
+                BROWSER,
+                Item {
+                    children: &["/b/slow_panel"],
+                    ..item(
+                        "/b/window",
+                        ROLE_FRAME,
+                        "Meet - Sync \u{2014} Mozilla Firefox",
+                    )
+                },
+            ),
+            (BROWSER, item("/b/slow_panel", ROLE_PANEL, "")),
+        ];
+        let (_server, bus) = serve(items, &[(BROWSER, 200)]).await;
+        let probe =
+            within_deadline(async |probe: &mut BrowserProbe| probe_on(&bus, &[200], probe).await)
+                .await;
+        assert_eq!(probe.titles, vec!["Meet - Sync \u{2014} Mozilla Firefox"]);
+        assert!(!probe.complete);
     });
 }

@@ -52,18 +52,24 @@ pub fn probe_browser(pid: u32) -> BrowserProbe {
     else {
         return unreadable();
     };
-    runtime.block_on(within_deadline(async {
-        match accessibility_bus().await {
-            Some(bus) => probe_on(&bus, &lineage).await,
-            None => unreadable(),
+    runtime.block_on(within_deadline(async |probe: &mut BrowserProbe| {
+        if let Some(bus) = accessibility_bus().await {
+            probe_on(&bus, &lineage, probe).await;
         }
     }))
 }
 
-async fn within_deadline(probe: impl Future<Output = BrowserProbe>) -> BrowserProbe {
-    tokio::time::timeout(DEADLINE, probe)
+/// A probe that runs out of time keeps what it read, marked incomplete: a
+/// meeting page found before a slow part of the tree still counts.
+async fn within_deadline(read: impl AsyncFnOnce(&mut BrowserProbe)) -> BrowserProbe {
+    let mut probe = unreadable();
+    if tokio::time::timeout(DEADLINE, read(&mut probe))
         .await
-        .unwrap_or_else(|_| unreadable())
+        .is_err()
+    {
+        probe.complete = false;
+    }
+    probe
 }
 
 pub fn accessibility_bus_enabled() -> bool {
@@ -202,16 +208,16 @@ fn parse_parent(stat: &str) -> Option<u32> {
         .ok()
 }
 
-pub(crate) async fn probe_on(bus: &Connection, lineage: &[u32]) -> BrowserProbe {
+pub(crate) async fn probe_on(bus: &Connection, lineage: &[u32], probe: &mut BrowserProbe) {
     let mut walk = Walk {
         bus,
-        probe: unreadable(),
+        probe,
         visited: 0,
         started: Instant::now(),
         incomplete: false,
     };
     let Some(app) = walk.find_app(lineage).await else {
-        return walk.probe;
+        return;
     };
     let mut windows = Vec::new();
     for child in walk.children(&app).await {
@@ -227,12 +233,11 @@ pub(crate) async fn probe_on(bus: &Connection, lineage: &[u32]) -> BrowserProbe 
         }
     }
     walk.probe.complete = !windows.is_empty() && !walk.incomplete;
-    walk.probe
 }
 
 struct Walk<'a> {
     bus: &'a Connection,
-    probe: BrowserProbe,
+    probe: &'a mut BrowserProbe,
     visited: usize,
     started: Instant,
     incomplete: bool,
