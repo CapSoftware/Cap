@@ -4973,6 +4973,8 @@ hint_title = "Temporizador"
 hint_body = "Selecciona y Cap espera unos segundos antes de capturar."
 keys = "Espacio captura ya · Esc cancela"
 display_disconnected = "Pantalla desconectada. Captura de pantalla cancelada."
+cancel_key_description = "Cancelar el temporizador de la captura"
+now_key_description = "Capturar la pantalla ya"
 
 [capture_overlay.settings]
 capture_title = "Al seleccionar"

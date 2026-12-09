@@ -146,6 +146,8 @@ mod screenshot_wiring;
 mod script_text;
 mod scroll_stitch;
 mod scrolling_capture;
+#[cfg(target_os = "linux")]
+mod self_timer_keys;
 mod session;
 mod settings_capture_output;
 mod settings_pages;

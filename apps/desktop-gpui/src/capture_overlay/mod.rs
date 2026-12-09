@@ -489,6 +489,10 @@ pub struct Countdown {
     /// overlays show only the ring, beside the area, and nothing else.
     pub ring_only: bool,
     _tick: Arc<gpui::Task<()>>,
+    /// GNOME and KDE on Wayland: Escape and Space from the desktop while the
+    /// countdown runs. The last copy of the countdown lets them go.
+    #[cfg(target_os = "linux")]
+    keys: Option<Arc<crate::self_timer_keys::Hold>>,
 }
 
 impl Countdown {
@@ -963,7 +967,7 @@ pub fn start_countdown(
                     return Some(true);
                 }
                 crate::app_windows::refresh_target_overlays(cx);
-                Some(countdown.remaining() == 0)
+                Some(countdown.remaining() == 0 && !keys_dialog_open(&countdown))
             });
             match done {
                 Some(true) => break,
@@ -984,6 +988,8 @@ pub fn start_countdown(
             crate::screenshot::take_screenshot_with(target, options, cx);
         });
     });
+    #[cfg(target_os = "linux")]
+    let keys = crate::self_timer_keys::start(seconds, cx).map(Arc::new);
     state(cx).countdown = Some(Countdown {
         display,
         screen,
@@ -992,6 +998,8 @@ pub fn start_countdown(
         seconds,
         ring_only: !composited(),
         _tick: Arc::new(tick),
+        #[cfg(target_os = "linux")]
+        keys,
     });
     set_overlays_click_through(true, cx);
     // Wayland: the pointer is still over the overlay it just selected on, and
@@ -1012,6 +1020,21 @@ pub fn start_countdown(
         });
     }
     crate::app_windows::refresh_target_overlays(cx);
+}
+
+/// The first countdown on GNOME or KDE asks the desktop to approve its
+/// keys; the shot waits while that dialog may be up, so it is not in it.
+#[cfg(target_os = "linux")]
+fn keys_dialog_open(countdown: &Countdown) -> bool {
+    countdown
+        .keys
+        .as_ref()
+        .is_some_and(|keys| keys.dialog_open())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn keys_dialog_open(_countdown: &Countdown) -> bool {
+    false
 }
 
 /// Whether the countdown's transparent parts show what is under them.
@@ -1038,9 +1061,10 @@ fn escape_held() -> bool {
 }
 
 /// The same on X11, where the keyboard may be with another app's window.
+/// On GNOME and KDE Wayland the desktop delivers it instead.
 #[cfg(target_os = "linux")]
 fn escape_held() -> bool {
-    crate::x11_query::escape_held()
+    crate::self_timer_keys::take_cancel() || crate::x11_query::escape_held()
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -1066,9 +1090,10 @@ fn space_held() -> bool {
     (unsafe { GetAsyncKeyState(VK_SPACE as i32) } as u16 & 0x8000) != 0
 }
 
+/// A press the desktop delivered reads as held for one tick.
 #[cfg(target_os = "linux")]
 fn space_held() -> bool {
-    crate::x11_query::space_held()
+    crate::self_timer_keys::take_now() || crate::x11_query::space_held()
 }
 
 #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]

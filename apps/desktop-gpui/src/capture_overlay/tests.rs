@@ -1129,3 +1129,23 @@ fn an_unplugged_display_drops_only_its_own_overlay() {
     assert_eq!(unplugged_displays(&ids(&["2"]), &ids(&["1"])), ids(&["2"]));
     assert!(unplugged_displays(&ids(&["1", "2"]), &[]).is_empty());
 }
+
+/// GNOME and KDE on Wayland deliver the countdown's Escape and Space through
+/// the desktop's shortcuts; each press counts once, as a fresh key press.
+#[cfg(target_os = "linux")]
+#[test]
+fn desktop_shortcuts_count_as_the_countdown_keys() {
+    let [cancel, now] = crate::self_timer_keys::SHORTCUT_IDS;
+    assert!(!escape_held());
+    assert!(!space_held());
+    crate::self_timer_keys::deliver(cancel);
+    assert!(escape_held());
+    assert!(!escape_held());
+    assert!(!space_held());
+    crate::self_timer_keys::deliver(now);
+    assert!(space_held());
+    assert!(!space_held());
+    crate::self_timer_keys::deliver("cap-recording-stop");
+    assert!(!escape_held());
+    assert!(!space_held());
+}

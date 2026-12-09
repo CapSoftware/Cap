@@ -8,7 +8,9 @@
 #   text       Capture Text reads two lines of text and a QR code into the
 #              clipboard;
 #   timer      the self-timer over another app's window: a click during the
-#              countdown goes through Cap's overlay to the window (GNOME);
+#              countdown goes through Cap's overlay to the window (GNOME).
+#              The first countdown asks the desktop to approve its Escape
+#              and Space; that is answered once first, as a person would;
 #   copy       an area with after-capture Copy on, the clipboard read back
 #   scroll     scrolling capture of another app's window, scrolled with the
 #              wheel through Cap's backdrop: the stitched image must be one
@@ -319,6 +321,23 @@ if want timer && [[ $input == yes ]]; then
   read -r tx ty tw th < <(window_rect "Harness target")
   note "timer target: $tx,$ty ${tw}x$th"
   pointer "move-to 100 600"
+  # The first countdown asks the desktop to approve its Escape and Space.
+  # Answer it once, the way a person would; nothing to do where none shows.
+  capture_settings '{"freezeScreen": false, "showMagnifier": false, "selfTimerSeconds": 2}'
+  launch timer-keys CAP_GPUI_AUTO_HOTKEY=wait,screenshotSelfTimer
+  if wait_log "overlays opened" 30; then
+    sleep 1.5
+    pointer "drag $((tx - 20)) $((ty - 20)) $((tx + tw + 20)) $((ty + th + 20))"
+    keys_dialog="Add Keyboard Shortcuts" keys_button="^Add$"
+    [[ $kde == yes ]] && keys_dialog="xdg-desktop-portal-kde" keys_button="^(OK|Allow|Accept|Save)$"
+    timeout 30 python3 "$here/atspi-press.py" "$keys_dialog" "$keys_button" 10 >>"$out/actions.log" 2>&1
+    result timer_keys "$(wait_log "self-timer keys ready" 10 && echo ready || echo none)"
+    wait_log "screenshot captured" 20
+  else
+    result timer_keys no-picker
+  fi
+  stop
+  capture_settings '{"freezeScreen": false, "showMagnifier": false, "selfTimerSeconds": 5}'
   launch timer WAYLAND_DEBUG=1 CAP_GPUI_AUTO_HOTKEY=wait,screenshotSelfTimer
   if wait_log "overlays opened" 30; then
     sleep 1.5
