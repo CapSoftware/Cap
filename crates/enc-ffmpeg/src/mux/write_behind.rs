@@ -556,6 +556,12 @@ impl<M: MuxTarget> WriteBehind<M> {
                     .finalize_cancelled
                     .store(true, Ordering::Release);
                 let queue = lock(&self.shared.queue);
+                // The writer can finish while the timed-out receiver waits for the queue.
+                if let Ok(result) = result_rx.try_recv() {
+                    drop(queue);
+                    let _ = thread.join();
+                    return Ok(result);
+                }
                 tracing::error!(
                     writer = self.label,
                     queued_bytes = queue.bytes,
@@ -1120,6 +1126,41 @@ mod tests {
         let sink = MuxSink::Direct(nut_target(&directory.path().join("out.nut")));
         assert!(sink.written_packets_counter().is_none());
         assert!(sink.lost_packets_counter().is_none());
+    }
+
+    #[test]
+    fn a_completed_finalizer_wins_when_the_waiter_resumes_after_its_deadline() {
+        let directory = tempfile::tempdir().unwrap();
+        let limits = FinishLimits {
+            drain: WAIT_POLL * 2,
+            total: WAIT_POLL * 4,
+        };
+        let mut sink = behind(
+            nut_target(&directory.path().join("out.nut")),
+            1 << 20,
+            limits,
+        );
+        let shared = shared(&sink);
+        let (entered, finalizing) = mpsc::channel();
+        let (locked, waiting) = mpsc::channel();
+        let blocker = std::thread::spawn(move || {
+            finalizing.recv().unwrap();
+            let _queue = lock(&shared.queue);
+            locked.send(()).unwrap();
+            drop(lock(&shared.target));
+            std::thread::sleep(WAIT_POLL * 3);
+        });
+        let result = sink.finish(
+            |_| Ok(()),
+            move |target, _| {
+                entered.send(()).unwrap();
+                waiting.recv().unwrap();
+                std::thread::sleep(WAIT_POLL * 2);
+                target.output.write_trailer()
+            },
+        );
+        blocker.join().unwrap();
+        assert_eq!(result, Ok(Ok(())));
     }
 
     #[test]

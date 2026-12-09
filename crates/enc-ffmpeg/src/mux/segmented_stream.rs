@@ -1364,8 +1364,7 @@ impl SegmentMux {
         };
         ledger.try_notify_init_segment();
         ledger.finalize_pending_tmp_files();
-        ledger.flush_pending_segments();
-
+        ledger.collect_pending_segments();
         ledger.collect_orphaned_segments();
 
         if let Err(error) = flush_result.and(trailer_result) {
@@ -1376,7 +1375,9 @@ impl SegmentMux {
             ledger.write_in_progress_manifest();
             return Err(error.into());
         }
-        ledger.finalize_manifest(encoder_tail_lost)?;
+        ledger
+            .finalize_manifest(encoder_tail_lost)
+            .inspect_err(|_| ledger.write_in_progress_manifest())?;
 
         Ok(())
     }
@@ -1413,6 +1414,13 @@ impl SegmentLedger {
 
     fn flush_pending_segments(&mut self) {
         let first_index = self.current_index;
+        self.collect_pending_segments();
+        if self.current_index != first_index && !self.is_cancelled() {
+            self.write_in_progress_manifest();
+        }
+    }
+
+    fn collect_pending_segments(&mut self) {
         loop {
             let index = self.current_index;
             let segment_path = self.base_path.join(format!("segment_{index:03}.m4s"));
@@ -1451,10 +1459,6 @@ impl SegmentLedger {
                 media_type: SegmentMediaType::Video,
             });
             self.current_index += 1;
-        }
-
-        if self.current_index != first_index && !self.is_cancelled() {
-            self.write_in_progress_manifest();
         }
     }
 
