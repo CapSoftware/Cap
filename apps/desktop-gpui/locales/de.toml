@@ -206,6 +206,11 @@ label = "Studio Sound für neue Aufnahmen"
 description = "Was mit dem Hauptfenster passiert, sobald eine Aufnahme beginnt."
 label = "Hauptfenster beim Aufnahmestart"
 
+[settings.general.recording.hide_desktop_icons]
+description = "Die Symbole bleiben auf dem Schreibtisch Ihres Mac sichtbar."
+description_windows = "Cap blendet die Symbole auf Ihrem Desktop aus, bis Sie die Aufnahme beenden."
+label = "Schreibtischsymbole in Aufnahmen ausblenden"
+
 [settings.general.recording.window_capture]
 description = "Wie eine Fensteraufnahme das gewählte Fenster erfasst. „Fokussiertes Fenster“ nimmt nur dieses Fenster auf, zentriert es und folgt ihm, wenn es verschoben wird. „Bildschirmbereich“ nimmt den Bereich des Bildschirms auf, den das Fenster abdeckt."
 label = "Art der Fensteraufnahme"

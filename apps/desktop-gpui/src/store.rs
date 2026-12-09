@@ -1266,6 +1266,7 @@ pub struct GeneralSettings {
     pub recording_countdown: Option<u32>,
     pub main_window_recording_start_behaviour: MainWindowStartBehaviour,
     pub window_capture_style: WindowCaptureStyle,
+    pub hide_desktop_icons: bool,
     pub focus_center: bool,
     pub post_studio_recording_behaviour: PostStudioBehaviour,
     pub post_screenshot_behaviour: PostScreenshotBehaviour,
@@ -1329,6 +1330,7 @@ pub struct GeneralSettings {
     pub studio_sound_by_default: bool,
 }
 
+pub const HIDE_DESKTOP_ICONS_KEY: &str = "hideDesktopIcons";
 pub const CAPTURE_HDR_SCREENSHOTS_KEY: &str = "captureHdrScreenshots";
 pub const SHOW_MAIN_WINDOW_AFTER_INSTANT_KEY: &str = "showMainWindowAfterInstantRecording";
 pub const EDITOR_PREVIEW_SPEED_KEY: &str = "editorPreviewSpeed";
@@ -1890,6 +1892,7 @@ impl GeneralSettings {
                 "mainWindowRecordingStartBehaviour",
             ),
             window_capture_style: enum_at(general, "windowCaptureStyle"),
+            hide_desktop_icons: bool_at(general, HIDE_DESKTOP_ICONS_KEY, false),
             focus_center: bool_at(general, "focusCenter", false),
             post_studio_recording_behaviour: enum_at(general, "postStudioRecordingBehaviour"),
             post_screenshot_behaviour: enum_at(general, "postScreenshotBehaviour"),
@@ -4283,6 +4286,33 @@ mod tests {
         ));
         assert!(keep_drawings());
         assert!(GeneralSettings::load().keep_drawings);
+    }
+
+    #[test]
+    fn hiding_desktop_icons_in_recordings_is_opt_in_and_independent_of_screenshots() {
+        let store = TempStore::new(
+            "hide-desktop-icons-in-recordings",
+            Some(
+                r#"{"general_settings":{"hideDesktopIconsWhileCapturing":true,"excludedWindows":[]}}"#,
+            ),
+        );
+        assert!(!GeneralSettings::load().hide_desktop_icons);
+        for enabled in [true, false] {
+            assert!(set_store_setting(
+                GENERAL_SETTINGS,
+                HIDE_DESKTOP_ICONS_KEY,
+                Value::Bool(enabled)
+            ));
+            let saved = store.read();
+            assert_eq!(saved[GENERAL_SETTINGS]["hideDesktopIcons"], enabled);
+            assert_eq!(
+                saved[GENERAL_SETTINGS]["hideDesktopIconsWhileCapturing"],
+                true
+            );
+            let settings = GeneralSettings::load();
+            assert_eq!(settings.hide_desktop_icons, enabled);
+            assert!(settings.excluded_windows.is_empty());
+        }
     }
 
     #[test]

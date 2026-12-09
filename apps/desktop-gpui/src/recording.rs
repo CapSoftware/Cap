@@ -116,6 +116,8 @@ impl<A: Actor> Drop for RecordingOwnedFeed<A> {
 #[cfg_attr(target_os = "linux", derive(Clone))]
 pub struct ActiveRecording {
     handle: Handle,
+    #[cfg(windows)]
+    hidden_icons: Option<crate::desktop_icons::HiddenIcons>,
     pub project_dir: PathBuf,
     start_gate: Option<cap_recording::RecordingStartGate>,
     instant_upload: Option<SharedInstantUpload>,
@@ -1582,6 +1584,8 @@ impl ActiveRecording {
                 }
             }
         };
+        #[cfg(windows)]
+        drop(self.hidden_icons);
         if let Err(error) = result {
             if let Some(upload) = &self.instant_upload
                 && let Some(upload) = upload.lock().await.as_mut()
@@ -1658,6 +1662,8 @@ impl ActiveRecording {
                     };
                     #[cfg(not(target_os = "linux"))]
                     let stopped = handle.stop().await;
+                    #[cfg(windows)]
+                    drop(self.hidden_icons);
                     let metadata_result = match instant_upload.as_ref() {
                         Some(upload) => {
                             mark_instant_recording_stopped(&self.project_dir, upload.metadata_lock())
@@ -2948,6 +2954,22 @@ async fn start_internal(
     result
 }
 
+#[cfg(any(windows, test))]
+fn records_desktop(
+    target: &ScreenCaptureTarget,
+    window_only: bool,
+    mode: RecordingMode,
+    camera_attached: bool,
+) -> bool {
+    match target {
+        ScreenCaptureTarget::Display { .. } | ScreenCaptureTarget::Area { .. } => true,
+        ScreenCaptureTarget::Window { .. } => {
+            !window_only || (mode == RecordingMode::Instant && camera_attached)
+        }
+        ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly => false,
+    }
+}
+
 async fn start_attempt_with_upload(
     mut config: StartConfig,
     project_dir: PathBuf,
@@ -3145,6 +3167,19 @@ async fn start_attempt_with_upload(
         && !(config.mode == RecordingMode::Instant && config.camera_picture.is_some())
         && crate::store::GeneralSettings::load().window_capture_style
             == crate::store::WindowCaptureStyle::FocusedWindow;
+    #[cfg(windows)]
+    let hidden_icons = (settings.hide_desktop_icons
+        && records_desktop(
+            &config.target,
+            window_only,
+            config.mode,
+            camera_lock.is_some(),
+        ))
+    .then(crate::desktop_icons::hide_for_recording)
+    .transpose()
+    .context(
+        "Could not hide desktop icons. Turn off Hide desktop icons in recordings to continue",
+    )?;
     let handle = match config.mode {
         RecordingMode::Studio => {
             let mut builder = defaults.apply_to_studio_builder(
@@ -3160,7 +3195,9 @@ async fn start_attempt_with_upload(
             }
             #[cfg(target_os = "macos")]
             {
-                builder = builder.with_excluded_windows(excluded_windows.clone());
+                builder = builder
+                    .with_excluded_windows(excluded_windows.clone())
+                    .with_hide_desktop_icons(settings.hide_desktop_icons);
             }
             if let Some(lock) = camera_lock.clone() {
                 builder = builder.with_camera_feed(lock);
@@ -3189,7 +3226,9 @@ async fn start_attempt_with_upload(
             }
             #[cfg(target_os = "macos")]
             {
-                builder = builder.with_excluded_windows(excluded_windows.clone());
+                builder = builder
+                    .with_excluded_windows(excluded_windows.clone())
+                    .with_hide_desktop_icons(settings.hide_desktop_icons);
             }
             if let Some(lock) = camera_lock.clone() {
                 builder = builder.with_camera_feed(lock);
@@ -3315,6 +3354,8 @@ async fn start_attempt_with_upload(
         instant_upload.map(|upload| Arc::new(tokio::sync::Mutex::new(Some(upload))));
     Ok(ActiveRecording {
         handle,
+        #[cfg(windows)]
+        hidden_icons,
         project_dir,
         start_gate: config.start_gate.clone(),
         instant_upload,
@@ -3996,6 +4037,28 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn desktop_icons_only_hide_when_the_recording_can_see_the_desktop() {
+        let window = ScreenCaptureTarget::Window {
+            id: "1".parse().unwrap(),
+        };
+        for mode in [RecordingMode::Studio, RecordingMode::Instant] {
+            assert!(records_desktop(&test_display_target(), false, mode, false));
+            assert!(records_desktop(&window, false, mode, false));
+            assert!(!records_desktop(&window, true, mode, false));
+            assert_eq!(
+                records_desktop(&window, true, mode, true),
+                mode == RecordingMode::Instant
+            );
+            for target in [
+                ScreenCaptureTarget::AudioOnly,
+                ScreenCaptureTarget::CameraOnly,
+            ] {
+                assert!(!records_desktop(&target, false, mode, true));
+            }
+        }
     }
 
     fn test_display_target() -> ScreenCaptureTarget {

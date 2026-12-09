@@ -208,6 +208,11 @@ label = { text = "Studio Sound on new recordings", context = "Studio Sound is th
 description = "What happens to the main window once a recording begins."
 label = "Main window when recording starts"
 
+[settings.general.recording.hide_desktop_icons]
+description = "Desktop icons stay visible on your Mac."
+description_windows = "Cap hides the icons on your desktop until you stop recording."
+label = "Hide desktop icons in recordings"
+
 [settings.general.recording.window_capture]
 description = "How a window recording captures the window you pick. Focused window records only that window, centred and followed if it moves; Screen region records the area of the screen it covers."
 label = "Window capture style"

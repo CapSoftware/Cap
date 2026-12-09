@@ -2846,6 +2846,8 @@ pub struct ActorBuilder {
     video_bitrate: Option<u32>,
     #[cfg(target_os = "macos")]
     excluded_windows: Vec<scap_targets::WindowId>,
+    #[cfg(target_os = "macos")]
+    hide_desktop_icons: bool,
     start_gate: Option<RecordingStartGate>,
     pretty_name: Option<String>,
 }
@@ -2874,6 +2876,8 @@ impl ActorBuilder {
             video_bitrate: None,
             #[cfg(target_os = "macos")]
             excluded_windows: Vec::new(),
+            #[cfg(target_os = "macos")]
+            hide_desktop_icons: false,
             start_gate: None,
             pretty_name: None,
         }
@@ -2966,6 +2970,12 @@ impl ActorBuilder {
         self
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn with_hide_desktop_icons(mut self, hide: bool) -> Self {
+        self.hide_desktop_icons = hide;
+        self
+    }
+
     #[cfg(target_os = "linux")]
     pub fn lifecycle(&self) -> StudioLifecycle {
         self.lifetime.lifecycle.clone()
@@ -3002,7 +3012,9 @@ impl ActorBuilder {
                 camera_feed: if audio_only { None } else { self.camera_feed },
                 start_gate: self.start_gate,
                 #[cfg(target_os = "macos")]
-                shareable_content,
+                shareable_content: shareable_content.map(|content| {
+                    content.with_hide_desktop_icons(self.hide_desktop_icons && !audio_only)
+                }),
                 #[cfg(target_os = "macos")]
                 excluded_windows: self.excluded_windows,
             },

@@ -996,6 +996,8 @@ pub struct ActorBuilder {
     max_fps: u32,
     #[cfg(target_os = "macos")]
     excluded_windows: Vec<scap_targets::WindowId>,
+    #[cfg(target_os = "macos")]
+    hide_desktop_icons: bool,
     #[cfg(target_os = "linux")]
     lifetime: InstantLifetimeOwner,
     start_gate: Option<RecordingStartGate>,
@@ -1026,6 +1028,8 @@ impl ActorBuilder {
             lifetime: InstantLifetimeOwner::new(),
             #[cfg(target_os = "macos")]
             excluded_windows: Vec::new(),
+            #[cfg(target_os = "macos")]
+            hide_desktop_icons: false,
             start_gate: None,
         }
     }
@@ -1128,6 +1132,12 @@ impl ActorBuilder {
         self
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn with_hide_desktop_icons(mut self, hide: bool) -> Self {
+        self.hide_desktop_icons = hide;
+        self
+    }
+
     pub async fn build(
         self,
         #[cfg(target_os = "macos")] shareable_content: Option<SendableShareableContent>,
@@ -1142,7 +1152,8 @@ impl ActorBuilder {
                 camera_feed: self.camera_feed,
                 start_gate: self.start_gate,
                 #[cfg(target_os = "macos")]
-                shareable_content,
+                shareable_content: shareable_content
+                    .map(|content| content.with_hide_desktop_icons(self.hide_desktop_icons)),
                 #[cfg(target_os = "macos")]
                 excluded_windows: self.excluded_windows,
             },

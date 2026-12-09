@@ -255,6 +255,18 @@ fn english_matches_the_literals_it_replaced() {
             "Main window when recording starts".into(),
         ),
         (
+            tr::settings::general::recording::hide_desktop_icons::description(),
+            "Desktop icons stay visible on your Mac.".into(),
+        ),
+        (
+            tr::settings::general::recording::hide_desktop_icons::description_windows(),
+            "Cap hides the icons on your desktop until you stop recording.".into(),
+        ),
+        (
+            tr::settings::general::recording::hide_desktop_icons::label(),
+            "Hide desktop icons in recordings".into(),
+        ),
+        (
             tr::settings::general::recording::window_capture::description(),
             "How a window recording captures the window you pick. Focused window records only \
              that window, centred and followed if it moves; Screen region records the area of \

@@ -206,6 +206,11 @@ label = "Studio Sound sur les nouveaux enregistrements"
 description = "Ce que devient la fenêtre principale lorsqu'un enregistrement commence."
 label = "Fenêtre principale au début de l'enregistrement"
 
+[settings.general.recording.hide_desktop_icons]
+description = "Les icônes restent visibles sur le bureau de votre Mac."
+description_windows = "Cap masque les icônes du bureau jusqu'à la fin de l'enregistrement."
+label = "Masquer les icônes du bureau dans les enregistrements"
+
 [settings.general.recording.window_capture]
 description = "La façon dont un enregistrement de fenêtre capture la fenêtre choisie. « Fenêtre ciblée » enregistre uniquement cette fenêtre, centrée et suivie si elle bouge ; « Zone de l'écran » enregistre la zone de l'écran qu'elle couvre."
 label = "Capture de fenêtre"

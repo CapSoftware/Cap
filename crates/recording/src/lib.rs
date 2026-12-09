@@ -113,21 +113,33 @@ pub struct RecordingBaseInputs {
 
 #[cfg(target_os = "macos")]
 #[derive(Clone)]
-pub struct SendableShareableContent(
-    Arc<std::sync::Mutex<cidre::arc::R<cidre::sc::ShareableContent>>>,
-);
+pub struct SendableShareableContent {
+    content: Arc<std::sync::Mutex<cidre::arc::R<cidre::sc::ShareableContent>>>,
+    hide_desktop_icons: bool,
+}
 
 #[cfg(target_os = "macos")]
 impl SendableShareableContent {
     pub fn retained(&self) -> cidre::arc::R<cidre::sc::ShareableContent> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.content
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn with_hide_desktop_icons(mut self, hide: bool) -> Self {
+        self.hide_desktop_icons = hide;
+        self
     }
 }
 
 #[cfg(target_os = "macos")]
 impl From<cidre::arc::R<cidre::sc::ShareableContent>> for SendableShareableContent {
     fn from(value: cidre::arc::R<cidre::sc::ShareableContent>) -> Self {
-        Self(Arc::new(std::sync::Mutex::new(value)))
+        Self {
+            content: Arc::new(std::sync::Mutex::new(value)),
+            hide_desktop_icons: false,
+        }
     }
 }
 
