@@ -263,6 +263,25 @@ impl Commands {
 }
 
 impl Cli {
+    #[cfg(target_os = "linux")]
+    fn recording_worker_threads(
+        &self,
+        worker_override: Option<&std::ffi::OsStr>,
+        available_parallelism: impl FnOnce() -> usize,
+    ) -> Option<usize> {
+        let Some(Commands::Record(record)) = &self.command else {
+            return None;
+        };
+        let records_here = match &record.command {
+            Some(RecordCommands::Start(start)) => !start.detach,
+            Some(RecordCommands::SessionRun(_)) => true,
+            None => !record.args.detach,
+            _ => false,
+        };
+        // A busy recording can starve Stop and duration timers on a single worker.
+        (records_here && worker_override.is_none() && available_parallelism() == 1).then_some(2)
+    }
+
     fn exit_after_success(&self) -> bool {
         self.command
             .as_ref()
@@ -560,7 +579,15 @@ fn main() {
             }
             let _pattern_shutdown = PatternShutdown;
 
-            let runtime = tokio::runtime::Builder::new_multi_thread()
+            let mut builder = tokio::runtime::Builder::new_multi_thread();
+            #[cfg(target_os = "linux")]
+            if let Some(workers) = cli.recording_worker_threads(
+                std::env::var_os("TOKIO_WORKER_THREADS").as_deref(),
+                || std::thread::available_parallelism().map_or(1, usize::from),
+            ) {
+                builder.worker_threads(workers);
+            }
+            let runtime = builder
                 .enable_all()
                 .thread_stack_size(TOKIO_WORKER_THREAD_STACK_SIZE)
                 .build()
@@ -1077,6 +1104,46 @@ fn exit_process(_finished_work: bool, code: i32) -> ! {
 #[cfg(test)]
 mod tests {
     use super::{CliFailure, args_request_json, usage_error_json};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_recording_workers_preserve_overrides_and_other_commands() {
+        use clap::Parser;
+
+        for args in [
+            "record --screen 1",
+            "record start --screen 1 --mode instant --duration 10",
+            "record __session-run --session-id test --screen 1 --path test.cap",
+        ] {
+            let cli =
+                super::Cli::try_parse_from(std::iter::once("cap").chain(args.split_whitespace()))
+                    .unwrap();
+            assert_eq!(cli.recording_worker_threads(None, || 1), Some(2), "{args}");
+            for cores in [2, 8] {
+                assert_eq!(cli.recording_worker_threads(None, || cores), None, "{args}");
+            }
+            for value in ["1", "2", "8", "0", "", "invalid"] {
+                assert_eq!(
+                    cli.recording_worker_threads(Some(value.as_ref()), || 1),
+                    None,
+                    "{args} with TOKIO_WORKER_THREADS={value}"
+                );
+            }
+        }
+        for args in [
+            "record --screen 1 --detach",
+            "record start --screen 1 --detach",
+            "record stop --id test",
+            "record status",
+            "record screens",
+            "version",
+        ] {
+            let cli =
+                super::Cli::try_parse_from(std::iter::once("cap").chain(args.split_whitespace()))
+                    .unwrap();
+            assert_eq!(cli.recording_worker_threads(None, || 1), None, "{args}");
+        }
+    }
 
     #[cfg(windows)]
     const EXIT_CHILD_MODE: &str = "CAP_TEST_EXIT_CHILD_MODE";

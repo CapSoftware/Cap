@@ -430,7 +430,7 @@ pub struct RecordStart {
     params: RecordParams,
     /// Record in the background and return immediately; stop later with `cap record stop`
     #[arg(long)]
-    detach: bool,
+    pub(super) detach: bool,
     /// Output format for status events
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     format: OutputFormat,
