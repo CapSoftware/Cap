@@ -795,7 +795,6 @@ impl H264EncoderBuilder {
             None,
         )
         .map_err(H264EncoderError::SelfTest)?;
-        let gpu_input_session = HardwareEncoderSession::begin(linux_gpu_input::CRASH_GUARD_NAME);
         let frames = GpuInputFrames::open(input, width, height).map_err(unavailable)?;
         let bitrate = get_bitrate(
             width,
@@ -841,7 +840,6 @@ impl H264EncoderBuilder {
             converted_frame_pool: None,
             hw_upload: HwUpload {
                 gpu_input: Some(frames),
-                _gpu_input_session: Some(gpu_input_session),
                 ..HwUpload::default()
             },
             software_fallback: Some(Box::new(self.clone())),

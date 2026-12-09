@@ -29,10 +29,6 @@ pub(crate) struct HwUpload {
     /// Those frames go to the encoder as they are.
     #[cfg(target_os = "linux")]
     pub(crate) gpu_input: Option<linux_gpu_input::GpuInputFrames>,
-    /// Reports the GPU input path as live to the crash guard. After
-    /// `gpu_input`, so it ends after the surfaces are torn down.
-    #[cfg(target_os = "linux")]
-    pub(crate) _gpu_input_session: Option<hardware_crash::HardwareEncoderSession>,
 }
 
 impl HwUpload {

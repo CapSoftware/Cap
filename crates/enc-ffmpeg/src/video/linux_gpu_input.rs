@@ -72,7 +72,6 @@ impl GpuInputFrames {
         }
     }
 
-    /// An empty CUDA frame from the encoder's pool, for the caller to fill.
     pub(crate) fn cuda_frame(&self) -> Result<frame::Video, ffmpeg::Error> {
         match self {
             Self::Cuda(frames) => frames.frame(),

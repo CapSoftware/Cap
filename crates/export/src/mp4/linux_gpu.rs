@@ -10,6 +10,8 @@ use std::{os::fd::AsRawFd, path::PathBuf, sync::Arc, time::Duration};
 
 use cap_enc_ffmpeg::{
     h264::{DmaBufNv12, H264EncoderBuilder, LinuxGpuInput},
+    hardware_crash::HardwareEncoderSession,
+    linux_gpu_input::CRASH_GUARD_NAME,
     mp4::MP4File,
 };
 use cap_rendering::{
@@ -72,13 +74,14 @@ impl Plan {
         }
         let mut facts = Facts {
             gpu_input_disabled: cap_enc_ffmpeg::hardware_crash::hardware_encoder_disabled(
-                cap_enc_ffmpeg::linux_gpu_input::CRASH_GUARD_NAME,
+                CRASH_GUARD_NAME,
             ),
             hardware_choice: builder.linux_hardware_choice(),
             ..Facts::default()
         };
         match facts.hardware_choice {
             Some("h264_nvenc") => {
+                let _crash_guard = HardwareEncoderSession::begin(CRASH_GUARD_NAME);
                 facts.adapter_is_cuda_device = gpu::init().is_ok()
                     && gpu::adapter_device_uuid(&constants.device)
                         .is_some_and(|uuid| gpu::cuda_device_uuid().is_ok_and(|cuda| cuda == uuid));

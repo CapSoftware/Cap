@@ -777,6 +777,53 @@ impl RgbaToNv12Converter {
         self.external_for_export = true;
     }
 
+    /// Makes the GPU output ring before the frame's layout is chosen: if it
+    /// cannot be made, the frame is converted with the read-back layout
+    /// rather than the DMA-BUF one.
+    #[cfg(target_os = "linux")]
+    fn ensure_external_ring(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        use crate::linux_gpu::SharedMemoryKind;
+        if !self.external_output {
+            return;
+        }
+        let kind = self.external_kind;
+        let nv12_size = self.nv12_size(width, height);
+        let slot_size = match kind {
+            SharedMemoryKind::Cuda => nv12_size,
+            SharedMemoryKind::DmaBuf => crate::linux_gpu::dma_buf_nv12_layout(width, height).2,
+        };
+        if self
+            .external_ring
+            .as_ref()
+            .is_some_and(|ring| ring.size() >= slot_size)
+        {
+            return;
+        }
+        // Frames in flight between renderer and encoder hold slots, so the
+        // ring covers both channels' depth. A VA-API encoder keeps the
+        // surfaces it is still encoding, so DMA-BUF rings get room for those.
+        let (label, slots) = match kind {
+            SharedMemoryKind::Cuda => ("NV12 CUDA Output", 16),
+            SharedMemoryKind::DmaBuf => ("NV12 DMA-BUF Output", 24),
+        };
+        let ring = if self.external_for_export {
+            crate::linux_gpu::SharedRing::for_export(device, slots, slot_size, label, kind)
+        } else {
+            crate::linux_gpu::SharedRing::new(device, 16, nv12_size, "NV12 CUDA Output")
+        };
+        match ring {
+            Ok(ring) => self.external_ring = Some(ring),
+            Err(error) if self.external_for_export => {
+                tracing::warn!(%error, ?kind, "GPU output unavailable, reading frames back");
+                self.external_output = false;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "CUDA output unavailable, reading frames back");
+                self.external_output = false;
+            }
+        }
+    }
+
     #[cfg(target_os = "linux")]
     fn dma_buf_output(&self) -> bool {
         self.external_output && self.external_kind == crate::linux_gpu::SharedMemoryKind::DmaBuf
@@ -977,6 +1024,8 @@ impl RgbaToNv12Converter {
             return Ok(false);
         }
 
+        #[cfg(target_os = "linux")]
+        self.ensure_external_ring(device, width, height);
         self.ensure_buffers(device, width, height);
 
         let y_stride = self.aligned_stride(width);
@@ -1098,43 +1147,10 @@ impl RgbaToNv12Converter {
             let nv12_size = self.nv12_size(width, height);
             let kind = self.external_kind;
             // DMA-BUF slots pad the luma rows, so the UV plane starts later.
-            let (uv_offset, slot_size) = match kind {
-                SharedMemoryKind::Cuda => (u64::from(y_stride) * u64::from(height), nv12_size),
-                SharedMemoryKind::DmaBuf => {
-                    let (_, uv_offset, used) = crate::linux_gpu::dma_buf_nv12_layout(width, height);
-                    (uv_offset, used)
-                }
+            let uv_offset = match kind {
+                SharedMemoryKind::Cuda => u64::from(y_stride) * u64::from(height),
+                SharedMemoryKind::DmaBuf => crate::linux_gpu::dma_buf_nv12_layout(width, height).1,
             };
-            if self
-                .external_ring
-                .as_ref()
-                .is_none_or(|ring| ring.size() < slot_size)
-            {
-                // Frames in flight between renderer and encoder hold slots,
-                // so the ring covers both channels' depth.
-                // A VA-API encoder keeps the surfaces it is still encoding,
-                // so DMA-BUF rings get room for those too.
-                let (label, slots) = match kind {
-                    SharedMemoryKind::Cuda => ("NV12 CUDA Output", 16),
-                    SharedMemoryKind::DmaBuf => ("NV12 DMA-BUF Output", 24),
-                };
-                let ring = if self.external_for_export {
-                    crate::linux_gpu::SharedRing::for_export(device, slots, slot_size, label, kind)
-                } else {
-                    crate::linux_gpu::SharedRing::new(device, 16, nv12_size, "NV12 CUDA Output")
-                };
-                match ring {
-                    Ok(ring) => self.external_ring = Some(ring),
-                    Err(error) if self.external_for_export => {
-                        tracing::warn!(%error, ?kind, "GPU output unavailable, reading frames back");
-                        self.external_output = false;
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "CUDA output unavailable, reading frames back");
-                        self.external_output = false;
-                    }
-                }
-            }
             if let Some(ring) = self.external_ring.as_mut().filter(|_| self.external_output) {
                 let slot = ring
                     .acquire(device)

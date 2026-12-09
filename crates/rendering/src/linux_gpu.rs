@@ -896,8 +896,6 @@ pub fn export_output_kind() -> Option<SharedMemoryKind> {
     EXPORT_OUTPUT.try_with(|kind| *kind).ok()
 }
 
-/// Where a shared ring's memory goes: CUDA (NVENC input) or a DMA-BUF
-/// (VA-API input).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SharedMemoryKind {
     Cuda,

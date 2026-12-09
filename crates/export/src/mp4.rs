@@ -581,6 +581,15 @@ impl Mp4ExportSettings {
         if let Some(plan) = &linux_gpu_plan {
             info!(input = ?plan.input, "Export renders frames into GPU memory for the encoder");
         }
+        // Live for the whole attempt (ring setup, rendering into it, the
+        // encoder), so a driver crash anywhere on the GPU-input path turns
+        // GPU input off at the next launch.
+        #[cfg(target_os = "linux")]
+        let _gpu_input_crash_guard = linux_gpu_plan.as_ref().map(|_| {
+            cap_enc_ffmpeg::hardware_crash::HardwareEncoderSession::begin(
+                cap_enc_ffmpeg::linux_gpu_input::CRASH_GUARD_NAME,
+            )
+        });
         #[cfg(target_os = "linux")]
         let encoder_gpu_plan = linux_gpu_plan.clone();
         #[cfg(target_os = "linux")]
@@ -895,11 +904,19 @@ impl Mp4ExportSettings {
                 return Err(Mp4PipelineError::Interrupted);
             }
 
+            #[cfg(target_os = "linux")]
+            let gpu_input_encoder = encoder.video().is_linux_gpu_input();
             let res = encoder
                 .finish()
                 .map_err(|e| format!("Failed to finish encoding: {e}"))?;
 
             if let Err(e) = res.video_finish {
+                // A GPU-input encoder that fails while draining gets the CPU
+                // frame retry first, like a failure on any frame.
+                #[cfg(target_os = "linux")]
+                if gpu_input_encoder {
+                    encoder_gpu_failed.store(true, Ordering::Relaxed);
+                }
                 return Err(video_failure(format!("Video encoding failed: {e}")));
             }
             if let Err(e) = res.audio_finish {
