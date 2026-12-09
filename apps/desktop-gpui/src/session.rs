@@ -1175,6 +1175,13 @@ impl RecordingSession {
                     Ok(Ok(active)) => {
                         if this.countdown_remaining.is_some() {
                             this.primed = Some(active);
+                            #[cfg(target_os = "linux")]
+                            if this.arm_visible_capture(generation, cx)
+                                && let Some(ready) = &this.primed_ready
+                            {
+                                ready.send_replace(true);
+                            }
+                            #[cfg(not(target_os = "linux"))]
                             if let Some(ready) = &this.primed_ready {
                                 ready.send_replace(true);
                             }
@@ -1239,6 +1246,58 @@ impl RecordingSession {
             .ok();
         })
         .detach();
+    }
+
+    /// A display recording that keeps its controls on screen checks the
+    /// share the portal opened before anything is recorded: Cap's windows on
+    /// that display go away first, and controls on it mean starting again
+    /// with Cap hidden. False while the recording has to wait.
+    #[cfg(target_os = "linux")]
+    fn arm_visible_capture(&mut self, generation: u64, cx: &mut Context<Self>) -> bool {
+        use crate::app_windows::VisibleArm;
+        match crate::app_windows::visible_capture_before_arm(cx) {
+            VisibleArm::Ready => true,
+            VisibleArm::HideCap(config) => {
+                self.start_again_with_cap_hidden(config, cx);
+                false
+            }
+            VisibleArm::After(hidden) => {
+                let task = gpui_tokio::Tokio::spawn(cx, hidden);
+                cx.spawn(async move |this, cx| {
+                    let result = task.await.map_err(anyhow::Error::from).and_then(|result| result);
+                    this.update(cx, |this, cx| {
+                        if this.recording_generation != generation || this.phase != Phase::Starting {
+                            return;
+                        }
+                        match result {
+                            Ok(()) => {
+                                if let Some(ready) = &this.primed_ready {
+                                    ready.send_replace(true);
+                                }
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, "could not hide Cap's windows on the shared display");
+                                if let Some(config) = crate::app_windows::visible_capture_config(cx) {
+                                    this.start_again_with_cap_hidden(config, cx);
+                                }
+                            }
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+                false
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn start_again_with_cap_hidden(&mut self, config: StartConfig, cx: &mut Context<Self>) {
+        self.finish(cx);
+        if self.phase != Phase::Idle {
+            return;
+        }
+        cx.defer(move |cx| crate::app_windows::start_with_cap_hidden(config, cx));
     }
 
     fn activate_primed(&mut self, cx: &mut Context<Self>) {
