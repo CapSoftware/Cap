@@ -492,20 +492,24 @@ impl EditorWindow {
         let Some(segment) = self.timeline.segments(kind).get(index) else {
             return;
         };
-        let (start, lane) = (segment.start, segment.lane);
+        let lane = segment.lane;
         let playhead = self.playhead;
+        let mut caption_id = None;
         let trimmed = match kind {
             TrackKind::Caption => {
-                let recording_durations = self.clip_display_durations.clone();
+                let Some(trim) = prepare_caption_trim(
+                    &self.project,
+                    index,
+                    playhead,
+                    &self.clip_display_durations,
+                    side,
+                ) else {
+                    return;
+                };
                 self.edit_caption_project(
                     |project| {
-                        cut_caption_segment(
-                            project,
-                            index,
-                            playhead - start,
-                            &recording_durations,
-                            Some(side),
-                        )
+                        caption_id = trim.apply(project);
+                        caption_id.is_some()
                     },
                     window,
                     cx,
@@ -531,13 +535,20 @@ impl EditorWindow {
                 TrimSide::Start => segment.start,
                 TrimSide::End => segment.end,
             };
-            let kept = self
-                .timeline
-                .segments(kind)
-                .iter()
-                .position(|segment| segment.lane == lane && (edge(segment) - playhead).abs() < 1e-6)
-                .unwrap_or(index);
-            self.set_selection(Some(Selection::single(kind, kept)), cx);
+            let kept = if let Some(id) = caption_id {
+                CaptionTrim::selected_index(&self.project, &id)
+            } else {
+                Some(
+                    self.timeline
+                        .segments(kind)
+                        .iter()
+                        .position(|segment| {
+                            segment.lane == lane && (edge(segment) - playhead).abs() < 1e-6
+                        })
+                        .unwrap_or(index),
+                )
+            };
+            self.set_selection(kept.map(|kept| Selection::single(kind, kept)), cx);
             self.note_edit("trim-to-playhead", Some(kind));
         }
     }
@@ -823,8 +834,21 @@ impl EditorWindow {
         let menu = self.range.menu?;
         let theme = self.theme;
         let range = self.timeline_range();
-        let trim_start = self.trim_target(TrimSide::Start).is_some();
-        let trim_end = self.trim_target(TrimSide::End).is_some();
+        let can_trim = |side| match self.trim_target(side) {
+            Some(TrackKind::Caption) => self.selection.as_ref().is_some_and(|selection| {
+                prepare_caption_trim(
+                    &self.project,
+                    selection.indices[0],
+                    self.playhead,
+                    &self.clip_display_durations,
+                    side,
+                )
+                .is_some()
+            }),
+            target => target.is_some(),
+        };
+        let trim_start = can_trim(TrimSide::Start);
+        let trim_end = can_trim(TrimSide::End);
         let can_split =
             self.project.timeline.as_ref().is_some_and(|timeline| {
                 edits::clip_at_output(timeline, self.split_time()).is_some()

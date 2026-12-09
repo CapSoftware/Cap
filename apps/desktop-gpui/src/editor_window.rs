@@ -7315,70 +7315,40 @@ fn fresh_caption_source_id(project: &ProjectConfiguration, prefix: &str) -> Stri
     }
 }
 
-fn split_caption_segment(
-    project: &mut ProjectConfiguration,
+fn caption_cut_parts(
+    project: &ProjectConfiguration,
     index: usize,
-    at: f64,
+    split_output: f64,
     recording_durations: &[f64],
-) -> bool {
-    cut_caption_segment(project, index, at, recording_durations, None)
-}
-
-fn cut_caption_segment(
-    project: &mut ProjectConfiguration,
-    index: usize,
-    at: f64,
-    recording_durations: &[f64],
-    trim: Option<edits::TrimSide>,
-) -> bool {
-    let Some(timeline) = project.timeline.as_ref() else {
-        return false;
-    };
-    let Some(track) = timeline.caption_segments.get(index) else {
-        return false;
-    };
+) -> Option<(
+    usize,
+    cap_project::CaptionSegment,
+    cap_project::CaptionSegment,
+)> {
+    let timeline = project.timeline.as_ref()?;
+    let track = timeline.caption_segments.get(index)?;
     let source_id = cap_project::source_caption_id(&track.id);
-    let Some((source_index, source)) = project
+    let (source_index, source) = project
         .captions
-        .as_ref()
-        .and_then(|captions| {
-            captions
-                .segments
-                .iter()
-                .enumerate()
-                .find(|(_, segment)| segment.id == source_id)
-        })
-        .map(|(index, segment)| (index, segment.clone()))
-    else {
-        return false;
-    };
-    let split_output = track.start + at;
-    if trim.is_some_and(|side| {
-        !side.can_trim(TrackKind::Caption, track.start, track.end, split_output)
-    }) {
-        return false;
-    }
+        .as_ref()?
+        .segments
+        .iter()
+        .enumerate()
+        .find(|(_, segment)| segment.id == source_id)?;
     let source_range = Some((f64::from(source.start), f64::from(source.end)));
-    let Some((split_source, _)) = crate::transcription::map_edited_time_to_source(
+    let (split_source, _) = crate::transcription::map_edited_time_to_source(
         split_output,
         timeline,
         recording_durations,
         source_range,
         source.recording_clip,
-    ) else {
-        return false;
-    };
+    )?;
     if split_source <= f64::from(source.start) || split_source >= f64::from(source.end) {
-        return false;
+        return None;
     }
-    let tail_prefix = if crate::transcription::is_manual_caption(&source) {
-        crate::transcription::MANUAL_CAPTION_PREFIX.trim_end_matches('-')
-    } else {
-        "cap-split"
-    };
     let split_source = split_source as f32;
     let mut head = source.clone();
-    let mut tail = source;
+    let mut tail = source.clone();
     head.end = split_source;
     tail.start = split_source;
     if !head.words.is_empty() {
@@ -7403,24 +7373,99 @@ fn cut_caption_segment(
         head.text = caption_text_from_words(&head.words);
         tail.text = caption_text_from_words(&tail.words);
     }
-    if let Some(side) = trim {
-        let (Some(timeline), Some(captions)) = (&mut project.timeline, &mut project.captions)
-        else {
-            return false;
-        };
-        let track = &mut timeline.caption_segments[index];
-        captions.segments[source_index] = match side {
-            edits::TrimSide::Start => {
-                track.start = split_output;
-                tail
-            }
-            edits::TrimSide::End => {
-                track.end = split_output;
-                head
-            }
-        };
-        return true;
+    Some((source_index, head, tail))
+}
+
+struct CaptionTrim {
+    source_index: usize,
+    source: cap_project::CaptionSegment,
+    track_id: String,
+}
+
+impl CaptionTrim {
+    fn apply(self, project: &mut ProjectConfiguration) -> Option<String> {
+        let source = project
+            .captions
+            .as_mut()?
+            .segments
+            .get_mut(self.source_index)?;
+        *source = self.source;
+        Some(self.track_id)
     }
+
+    fn selected_index(project: &ProjectConfiguration, track_id: &str) -> Option<usize> {
+        project
+            .timeline
+            .as_ref()?
+            .caption_segments
+            .iter()
+            .position(|segment| segment.id == track_id)
+    }
+}
+
+fn prepare_caption_trim(
+    project: &ProjectConfiguration,
+    index: usize,
+    playhead: f64,
+    recording_durations: &[f64],
+    side: edits::TrimSide,
+) -> Option<CaptionTrim> {
+    let timeline = project.timeline.as_ref()?;
+    let track = timeline.caption_segments.get(index)?;
+    if !side.can_trim(TrackKind::Caption, track.start, track.end, playhead) {
+        return None;
+    }
+    let (source_index, head, tail) =
+        caption_cut_parts(project, index, playhead, recording_durations)?;
+    let source = match side {
+        edits::TrimSide::Start => tail,
+        edits::TrimSide::End => head,
+    };
+    let mut projected = cap_project::derive_caption_track_segments(
+        std::slice::from_ref(&source),
+        timeline,
+        recording_durations,
+    )
+    .into_iter()
+    .filter(|piece| piece.start < track.end && piece.end > track.start);
+    let piece = projected.next()?;
+    if projected.next().is_some()
+        || piece.end - piece.start < edits::min_split_duration(TrackKind::Caption)
+    {
+        return None;
+    }
+    Some(CaptionTrim {
+        source_index,
+        source,
+        track_id: piece.id,
+    })
+}
+
+fn split_caption_segment(
+    project: &mut ProjectConfiguration,
+    index: usize,
+    at: f64,
+    recording_durations: &[f64],
+) -> bool {
+    let Some(track) = project
+        .timeline
+        .as_ref()
+        .and_then(|timeline| timeline.caption_segments.get(index))
+    else {
+        return false;
+    };
+    let Some((source_index, head, mut tail)) =
+        caption_cut_parts(project, index, track.start + at, recording_durations)
+    else {
+        return false;
+    };
+    let tail_prefix = if project.captions.as_ref().is_some_and(|captions| {
+        crate::transcription::is_manual_caption(&captions.segments[source_index])
+    }) {
+        crate::transcription::MANUAL_CAPTION_PREFIX.trim_end_matches('-')
+    } else {
+        "cap-split"
+    };
     let tail_id = fresh_caption_source_id(project, tail_prefix);
     let Some(timeline) = project.timeline.as_mut() else {
         return false;
@@ -17526,14 +17571,9 @@ mod tests {
         {
             let mut project = project_with_spoken_caption();
             assert!(!split_caption_segment(&mut project, 0, at, &[10.]));
-            assert!(!cut_caption_segment(
-                &mut project,
-                0,
-                at,
-                &[10.],
-                Some(other)
-            ));
-            assert!(cut_caption_segment(&mut project, 0, at, &[10.], Some(side)));
+            assert!(prepare_caption_trim(&project, 0, 1. + at, &[10.], other).is_none());
+            let trim = prepare_caption_trim(&project, 0, 1. + at, &[10.], side).unwrap();
+            assert_eq!(trim.apply(&mut project).as_deref(), Some("spoken"));
             cap_project::synchronize_captions(&mut project, &[10.]);
             let captions = &project.captions.as_ref().unwrap().segments;
             assert_eq!(captions.len(), 1);
@@ -17549,6 +17589,64 @@ mod tests {
                 (f64::from(start), f64::from(end))
             );
         }
+    }
+
+    #[test]
+    fn trimming_between_words_checks_the_remaining_visible_duration() {
+        let mut project = project_with_spoken_caption();
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        source.words[0].end = 1.25;
+        source.words[1].start = 3.75;
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        for (side, playhead) in [
+            (edits::TrimSide::Start, 1.375),
+            (edits::TrimSide::End, 3.625),
+        ] {
+            assert!(prepare_caption_trim(&project, 0, playhead, &[10.], side).is_none());
+        }
+    }
+
+    #[test]
+    fn a_caption_trim_follows_the_kept_piece_after_projection() {
+        let mut project = project_with_spoken_caption();
+        let clips = &mut project.timeline.as_mut().unwrap().segments;
+        let mut second = clips[0].clone();
+        clips[0].end = 2.5;
+        second.start = 2.5;
+        clips.push(second);
+        let captions = &mut project.captions.as_mut().unwrap().segments;
+        let spoken = &mut captions[0];
+        spoken.words[1].end = 3.125;
+        spoken.words.push(cap_project::CaptionWord {
+            text: "again".into(),
+            start: 3.5,
+            end: 4.,
+        });
+        spoken.text = caption_text_from_words(&spoken.words);
+        captions.push(cap_project::CaptionSegment {
+            id: "next".into(),
+            start: 7.,
+            end: 8.,
+            text: "next".into(),
+            ..Default::default()
+        });
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        let mut history = ProjectHistory::new(project.clone());
+        let trim = prepare_caption_trim(&project, 1, 3.25, &[10.], edits::TrimSide::Start).unwrap();
+        let track_id = trim.apply(&mut project).unwrap();
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        history.record(&project);
+        let tracks = &project.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].id, "spoken");
+        assert_eq!(tracks[0].start, 3.5);
+        assert_eq!(tracks[1].id, "next");
+        assert_eq!(CaptionTrim::selected_index(&project, &track_id), Some(0));
+        let restored = history.undo().unwrap();
+        let tracks = &restored.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!(tracks.len(), 3);
+        assert_eq!(tracks[1].id, "spoken::edl1");
+        assert_eq!(tracks[1].start, 3.);
     }
 
     #[test]
