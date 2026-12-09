@@ -2,7 +2,7 @@ use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     rc::Rc,
-    sync::atomic::Ordering,
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 
@@ -23,7 +23,7 @@ use gpui::{
 
 use super::{
     CopySelection, DeleteSelection, ExtendSelectionDown, ExtendSelectionUp, FindInTranscript,
-    SelectionDown, SelectionUp, TRANSCRIPT_CONTEXT, commands, doodles, export, format,
+    SelectionDown, SelectionUp, TRANSCRIPT_CONTEXT, commands, doodles, evidence, export, format,
     home::emphasised,
     player::{self, Player},
     style::{self, COLUMN_WIDTH, Palette, column_padding},
@@ -278,6 +278,8 @@ pub struct TranscriptView {
     focus: FocusHandle,
     list: ListState,
     rows: Rc<Vec<TRow>>,
+    passages: Arc<Vec<evidence::Passage>>,
+    audio_revision: u64,
     live: bool,
     loaded: bool,
     hidden: HashSet<String>,
@@ -596,6 +598,8 @@ impl TranscriptView {
             focus: cx.focus_handle(),
             list,
             rows: Rc::new(Vec::new()),
+            passages: Arc::default(),
+            audio_revision: 0,
             live: false,
             loaded: false,
             hidden: HashSet::new(),
@@ -678,6 +682,7 @@ impl TranscriptView {
         self.hidden.clear();
         self.doc_id = id;
         self.rows = Rc::new(Vec::new());
+        self.passages = Arc::default();
         self.selection = None;
         self.renaming = None;
         self.find = None;
@@ -702,10 +707,16 @@ impl TranscriptView {
             .meta
             .as_ref()
             .and_then(|m| m.meeting.as_ref())
-            .map(|m| m.audio.len())
-            != meta.meeting.as_ref().map(|m| m.audio.len());
+            .map(|m| (&m.audio, m.extra.get("audioParts")))
+            != meta
+                .meeting
+                .as_ref()
+                .map(|m| (&m.audio, m.extra.get("audioParts")));
         self.meta = Some(meta);
         if audio_changed {
+            self.player = None;
+            self.player_tick = None;
+            self.audio_revision = self.audio_revision.wrapping_add(1);
             self.load_player(cx);
         }
         self.changed(cx);
@@ -802,6 +813,11 @@ impl TranscriptView {
             .and_then(|m| m.read(cx).active().map(|a| a.doc_id == id))
             .unwrap_or(false);
         if let Some((rows, finals)) = live_rows {
+            self.load = None;
+            if !self.passages.is_empty() {
+                self.passages = Arc::default();
+                self.changed(cx);
+            }
             if let Some(finals) = finals
                 && self.announcer.observe(&id, &rows, &finals)
             {
@@ -831,12 +847,12 @@ impl TranscriptView {
                 if this.doc_id.as_deref() != Some(id.as_str()) {
                     return;
                 }
-                let rows = build_rows(
-                    &transcript,
-                    started_at,
-                    self_name.as_deref(),
-                    &this.hidden,
-                );
+                let rows = build_rows(&transcript, started_at, self_name.as_deref(), &this.hidden);
+                let passages = evidence::passages(&transcript, &this.hidden);
+                if *this.passages != passages {
+                    this.passages = Arc::new(passages);
+                    this.changed(cx);
+                }
                 this.loaded = true;
                 let suggestions: HashMap<u32, String> = this
                     .meta
@@ -946,9 +962,17 @@ impl TranscriptView {
         (first(|t| t.left_out), first(|t| t.disowned))
     }
 
-    /// Changes whenever the lines do.
-    pub fn rows_revision(&self) -> usize {
-        Rc::as_ptr(&self.rows) as usize
+    pub(super) fn source_revision(&self) -> (usize, usize, u64) {
+        (
+            Rc::as_ptr(&self.rows) as usize,
+            Arc::as_ptr(&self.passages) as usize,
+            self.audio_revision,
+        )
+    }
+
+    pub(super) fn source_audio(&self) -> Option<(Arc<Vec<evidence::Passage>>, Vec<player::Part>)> {
+        let player = self.player.as_ref()?;
+        Some((self.passages.clone(), player.parts.clone()))
     }
 
     pub fn lead_count(&self) -> usize {
@@ -1023,7 +1047,7 @@ impl TranscriptView {
         self.rows
             .iter()
             .filter_map(|row| match row {
-                TRow::Turn(turn) if !turn.partial => Some((
+                TRow::Turn(turn) if !turn.partial && !turn.left_out => Some((
                     turn.text.clone(),
                     turn.label.clone(),
                     turn.start_ms,
@@ -2223,6 +2247,15 @@ impl TranscriptView {
     fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
         self.list.set_follow_mode(gpui::FollowMode::Tail);
         self.list.scroll_to_end();
+        self.changed(cx);
+    }
+
+    pub(super) fn play_excerpt(&mut self, excerpt: evidence::Excerpt, cx: &mut Context<Self>) {
+        let Some(player) = self.player.as_ref() else {
+            return;
+        };
+        player.play_excerpt(excerpt);
+        self.ensure_player_tick(cx);
         self.changed(cx);
     }
 

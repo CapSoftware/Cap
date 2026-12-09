@@ -1714,17 +1714,13 @@ fn summary_points_link_to_the_lines_they_came_from() {
     .map(|(t, l, s, i)| (t.to_string(), l.to_string(), s, i.to_string()))
     .collect();
     let points = vec![
-        (
-            2,
-            42,
-            "Move the events budget to the launch video".to_string(),
-        ),
-        (5, 40, "Quarterly churn rose sharply in Europe".to_string()),
+        (2, "Move the events budget to the launch video".to_string()),
+        (5, "Quarterly churn rose sharply in Europe".to_string()),
     ];
-    let links = super::pane::link_points(points, turns);
+    let links = super::pane::link_points(points, turns, None);
     assert_eq!(links.len(), 1, "only the point that was said gets a link");
     assert_eq!(links[0].block, 2);
-    assert_eq!(links[0].text_len, 42);
+    assert_eq!(links[0].text, "Move the events budget to the launch video");
     assert_eq!(links[0].start_ms, 14_000);
     assert_eq!(links[0].ids, vec!["u2".to_string()]);
 }

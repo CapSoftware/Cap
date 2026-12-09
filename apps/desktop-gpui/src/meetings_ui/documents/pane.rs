@@ -25,7 +25,7 @@ use super::{
     ask::{self as ask_panel, AnswerLinks, AskEvent, AskPanel, LiveLine},
     bar::{BarEvent, RecordingBar},
     cap_ai::{self as ai_note, CardKind, NoteState, Placeholder},
-    commands, export, format,
+    commands, evidence, export, format,
     menu::{self, Entry, OpenMenu},
     store::{self, DocStore, StoreEvent},
     style::{self, COLUMN_WIDTH, DOCK_WIDTH, Palette, TOOLBAR_HEIGHT, column_padding},
@@ -336,7 +336,7 @@ pub struct Pane {
     /// The note and its transcript in one scroll (a finished meeting).
     page_mode: bool,
     /// Where each sourced point of the summary came from, by mark key.
-    links: Rc<Vec<Vec<String>>>,
+    links: Vec<PointLink>,
     links_key: u64,
     links_task: Option<Task<()>>,
     relink_task: Option<Task<()>>,
@@ -390,7 +390,9 @@ pub(crate) fn summary_preview(doc: &Document) -> Option<String> {
 /// A summary point linked to the lines it came from.
 pub(super) struct PointLink {
     pub(super) block: usize,
-    pub(super) text_len: usize,
+    pub(super) text: String,
+    range: std::ops::Range<usize>,
+    excerpt: Option<evidence::Excerpt>,
     pub(super) start_ms: u64,
     pub(super) ids: Vec<String>,
 }
@@ -398,8 +400,9 @@ pub(super) struct PointLink {
 /// Link each point of the summary to its transcript lines. Off the main
 /// thread; pure.
 pub(super) fn link_points(
-    points: Vec<(usize, usize, String)>,
+    points: Vec<(usize, String)>,
     turns: Vec<(String, String, u64, String)>,
+    audio: Option<(&[evidence::Passage], &[super::player::Part])>,
 ) -> Vec<PointLink> {
     use cap_meetings::sources::{SourceTurn, Tuning, link};
     let source: Vec<SourceTurn<'_>> = turns
@@ -409,18 +412,45 @@ pub(super) fn link_points(
             speaker: label,
         })
         .collect();
-    let texts: Vec<&str> = points.iter().map(|(_, _, t)| t.as_str()).collect();
+    let texts: Vec<&str> = points.iter().map(|(_, t)| t.as_str()).collect();
+    let mut excerpts = audio
+        .map(|(passages, parts)| evidence::matches(&texts, passages, parts))
+        .into_iter()
+        .flatten();
     link(&texts, &source, Tuning::default())
         .into_iter()
         .zip(points)
-        .filter_map(|(found, (block, text_len, _))| {
+        .filter_map(|(found, (block, text))| {
+            if let Some(hit) = excerpts.next().flatten() {
+                return Some(PointLink {
+                    block,
+                    text,
+                    range: hit.range,
+                    start_ms: hit.start_ms,
+                    ids: hit.ids,
+                    excerpt: Some(hit.excerpt),
+                });
+            }
             let found = found?;
+            let said = &turns[found.turn..found.turn + found.span];
+            if !evidence::consistent(
+                &text,
+                &said
+                    .iter()
+                    .map(|t| t.0.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ) {
+                return None;
+            }
             let ids = (found.turn..found.turn + found.span)
                 .filter_map(|t| turns.get(t).map(|turn| turn.3.clone()))
                 .collect();
             Some(PointLink {
                 block,
-                text_len,
+                range: 0..text.len(),
+                text,
+                excerpt: None,
                 start_ms: turns[found.turn].2,
                 ids,
             })
@@ -649,7 +679,7 @@ impl Pane {
             too_short: false,
             notes_placeholder: tr::documents::editor::placeholder(),
             page_mode: false,
-            links: Rc::new(Vec::new()),
+            links: Vec::new(),
             links_key: 0,
             links_task: None,
             relink_task: None,
@@ -845,6 +875,12 @@ impl Pane {
 
     fn open(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.switch_started = Some(Instant::now());
+        self.links.clear();
+        self.links_task = None;
+        self.relink_task = None;
+        self.links_key = 0;
+        self.enhanced
+            .update(cx, |e, cx| e.set_sources(Vec::new(), cx));
         self.loaded_id = None;
         self.notes_load = None;
         self.enhanced_load = None;
@@ -2151,7 +2187,7 @@ impl Pane {
     }
 
     /// The summary's points that can carry a source, as the linker sees them.
-    fn summary_points(&self, cx: &App) -> Vec<(usize, usize, String)> {
+    fn summary_points(&self, cx: &App) -> Vec<(usize, String)> {
         self.enhanced
             .read(cx)
             .document()
@@ -2170,7 +2206,7 @@ impl Pane {
                             | cap_notes::BlockKind::Quote
                     )
             })
-            .map(|(i, b)| (i, b.text.len(), b.text.clone()))
+            .map(|(i, b)| (i, b.text.clone()))
             .collect()
     }
 
@@ -2182,9 +2218,10 @@ impl Pane {
         } else {
             Vec::new()
         };
-        let revision = self.transcript.read(cx).rows_revision();
+        let revision = self.transcript.read(cx).source_revision();
         let mut hasher = DefaultHasher::new();
         on.hash(&mut hasher);
+        self.loaded_id.hash(&mut hasher);
         revision.hash(&mut hasher);
         points.hash(&mut hasher);
         let key = hasher.finish();
@@ -2192,15 +2229,22 @@ impl Pane {
             return;
         }
         self.links_key = key;
+        self.links.clear();
+        self.links_task = None;
+        self.enhanced
+            .update(cx, |e, cx| e.set_sources(Vec::new(), cx));
         if points.is_empty() {
-            self.links = Rc::new(Vec::new());
-            self.links_task = None;
-            self.enhanced
-                .update(cx, |e, cx| e.set_sources(Vec::new(), cx));
             return;
         }
-        let turns = self.transcript.read(cx).turns();
-        let task = cx.background_spawn(async move { link_points(points, turns) });
+        let transcript = self.transcript.read(cx);
+        let turns = transcript.turns();
+        let audio = transcript.source_audio();
+        let task = cx.background_spawn(async move {
+            let sources = audio
+                .as_ref()
+                .map(|(passages, parts)| (passages.as_slice(), parts.as_slice()));
+            link_points(points, turns, sources)
+        });
         self.links_task = Some(cx.spawn(async move |this, cx| {
             let found = task.await;
             this.update(cx, |this, cx| {
@@ -2212,12 +2256,14 @@ impl Pane {
                     .enumerate()
                     .map(|(i, l)| SourceMark {
                         block: l.block,
-                        text_len: l.text_len,
+                        text: l.text.clone().into(),
+                        range: l.range.clone(),
+                        playable: l.excerpt.is_some(),
                         label: cap_meetings::transcript::format_timestamp(l.start_ms).into(),
                         key: i as u64,
                     })
                     .collect();
-                this.links = Rc::new(found.into_iter().map(|l| l.ids).collect());
+                this.links = found;
                 this.enhanced.update(cx, |e, cx| e.set_sources(marks, cx));
             })
             .ok();
@@ -2230,14 +2276,10 @@ impl Pane {
             return;
         };
         let sentences = ask_panel::answer_sentences(&answer);
-        let points: Vec<(usize, usize, String)> = sentences
-            .into_iter()
-            .enumerate()
-            .map(|(i, s)| (i, s.len(), s))
-            .collect();
+        let points: Vec<_> = sentences.into_iter().enumerate().collect();
         let count = points.len();
         let turns = self.transcript.read(cx).turns();
-        let task = cx.background_spawn(async move { link_points(points, turns) });
+        let task = cx.background_spawn(async move { link_points(points, turns, None) });
         let ask = self.ask.downgrade();
         if self.answer_tasks.len() >= 4 {
             drop(self.answer_tasks.remove(0));
@@ -2358,13 +2400,19 @@ impl Pane {
             NotesEvent::SelectionChanged => {}
             NotesEvent::SourceHovered(key) => {
                 let ids = key
-                    .and_then(|k| self.links.get(k as usize).cloned())
+                    .and_then(|k| self.links.get(k as usize).map(|l| l.ids.clone()))
                     .unwrap_or_default();
                 self.transcript.update(cx, |t, cx| t.light(&ids, cx));
             }
             NotesEvent::SourceClicked(key) => {
-                if let Some(ids) = self.links.get(*key as usize).cloned() {
-                    self.reveal_lines(ids, cx);
+                if let Some(link) = self.links.get(*key as usize) {
+                    self.reveal_lines(link.ids.clone(), cx);
+                }
+            }
+            NotesEvent::SourcePlay(key) => {
+                if let Some(excerpt) = self.links.get(*key as usize).and_then(|l| l.excerpt) {
+                    self.transcript
+                        .update(cx, |t, cx| t.play_excerpt(excerpt, cx));
                 }
             }
             NotesEvent::PersonClicked { name, at } => {
@@ -5348,7 +5396,7 @@ impl Pane {
     /// Light the summary's n-th linked point and its lines (None puts them
     /// out), revealing the lines when asked.
     pub fn debug_lit_at(&mut self, index: usize, reveal: bool, cx: &mut Context<Self>) {
-        let Some(ids) = self.links.get(index).cloned() else {
+        let Some(ids) = self.links.get(index).map(|l| l.ids.clone()) else {
             self.enhanced
                 .update(cx, |e, cx| e.show_source_hover(None, cx));
             self.transcript.update(cx, |t, cx| t.light(&[], cx));
