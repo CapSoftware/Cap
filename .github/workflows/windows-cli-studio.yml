@@ -13,6 +13,7 @@ on:
       - "crates/project/**"
       - "crates/editor/**"
       - "crates/rendering/**"
+      - "crates/video-decode/**"
       - "crates/export/**"
       - "scripts/setup.js"
       - "scripts/verify/windows-cli-studio.py"
@@ -70,3 +71,6 @@ jobs:
       - name: Verify caption pixels after edits and cuts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --locked --profile ci-verify -p cap --test cli caption_ -- --ignored --test-threads=1
+      - name: Verify exact frames, repeated cuts and delayed cameras
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo test --locked --profile ci-verify -p cap-export --lib video_only_preview_tests::exact_previews -- --ignored --test-threads=1

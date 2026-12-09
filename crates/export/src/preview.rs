@@ -1067,6 +1067,25 @@ mod video_only_preview_tests {
             })
             .collect();
         assert!(packets[0].1 && packets[15].1);
+        let read = async |index| {
+            ExporterBase::builder(project.path().to_path_buf())
+                .with_config(ProjectConfiguration::default())
+                .with_force_ffmpeg_decoder(true)
+                .build_video_only()
+                .await
+                .unwrap()
+                .render_timeline_frames(&[index], 15, XY::new(64, 64))
+                .await
+        };
+        let clean = read(15).await.unwrap();
+        let mut damaged = data.clone();
+        for (range, _) in &packets[7..15] {
+            damaged[range.clone()].fill(0);
+        }
+        std::fs::write(&movie, &damaged).unwrap();
+        assert!(read(14).await.is_err());
+        let recovered = read(15).await.unwrap();
+        assert_eq!(&*recovered[0].data, &*clean[0].data);
         data[packets[0].0.clone()].fill(0);
         std::fs::write(&movie, &data).unwrap();
         for force_ffmpeg in [true, false] {
@@ -1083,6 +1102,167 @@ mod video_only_preview_tests {
         meta["blank"] = true.into();
         std::fs::write(path, serde_json::to_vec(&meta).unwrap()).unwrap();
         assert_eq!(render(true).await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ffmpeg and a wgpu adapter"]
+    async fn exact_previews_hide_a_delayed_camera_across_cuts() {
+        let project = tempfile::tempdir().unwrap();
+        for (name, color) in [("display", "purple"), ("camera", "cyan")] {
+            let generated = std::process::Command::new("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &format!("color={color}:s=320x180:r=30:d=2"),
+                    "-c:v",
+                    "libx264",
+                    "-g",
+                    "30",
+                    "-bf",
+                    "0",
+                    "-threads",
+                    "1",
+                ])
+                .arg(project.path().join(format!("{name}.mp4")))
+                .output()
+                .unwrap();
+            assert!(generated.status.success(), "{generated:?}");
+        }
+        std::fs::write(
+            project.path().join("recording-meta.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "pretty_name":"Camera delay",
+                "segments":[{
+                    "display":{"path":"display.mp4","fps":30,"start_time":0.0},
+                    "camera":{"path":"camera.mp4","fps":30,"start_time":0.0}
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let before =
+            serde_json::json!({"recordingSegment":0, "start":0, "end":0.25, "timescale":1});
+        let after = serde_json::json!({"recordingSegment":0, "start":0.75, "end":2, "timescale":1});
+        let config: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "clips": [{"index":0,"offsets":{"camera":-0.5},"offsetsAutoCalculated":false}],
+            "timeline": {"segments": [before, after, before], "zoomSegments":[]}
+        }))
+        .unwrap();
+        for force_ffmpeg in [false, true] {
+            let frames = ExporterBase::builder(project.path().to_path_buf())
+                .with_config(config.clone())
+                .with_force_ffmpeg_decoder(force_ffmpeg)
+                .build_video_only()
+                .await
+                .unwrap()
+                .render_timeline_frames(&[0, 7, 8, 44, 45, 50], 30, XY::new(320, 180))
+                .await
+                .unwrap();
+            let visible = frames
+                .iter()
+                .map(|frame| {
+                    frame
+                        .data
+                        .chunks_exact(4)
+                        .filter(|pixel| pixel[0] < 70 && pixel[1] > 135 && pixel[2] > 135)
+                        .count()
+                        > 20
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                visible,
+                [false, false, true, true, false, false],
+                "force_ffmpeg={force_ffmpeg}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ffmpeg and a wgpu adapter"]
+    async fn exact_previews_distinguish_samples_that_round_to_the_same_frame() {
+        let project = tempfile::tempdir().unwrap();
+        let generated = std::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                concat!(
+                    "color=red:s=64x64:r=30:d=1,",
+                    "drawbox=c=blue:t=fill:enable='eq(n,14)',",
+                    "drawbox=c=lime:t=fill:enable='eq(n,15)',",
+                    "drawbox=c=yellow:t=fill:enable='gte(n,16)',",
+                    "settb=1/30000,setpts='if(eq(N,14),14760,if(eq(N,15),15180,N*1000))'"
+                ),
+                "-enc_time_base",
+                "1/30000",
+                "-fps_mode",
+                "passthrough",
+                "-video_track_timescale",
+                "30000",
+                "-c:v",
+                "libx264",
+                "-g",
+                "30",
+                "-bf",
+                "0",
+                "-threads",
+                "1",
+            ])
+            .arg(project.path().join("display.mp4"))
+            .output()
+            .unwrap();
+        assert!(generated.status.success(), "{generated:?}");
+        std::fs::write(
+            project.path().join("recording-meta.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "pretty_name":"Repeated clips",
+                "segments":[{"display":{"path":"display.mp4","fps":30,"start_time":0.0}}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let clip =
+            serde_json::json!({"recordingSegment":0, "start":0.492, "end":0.592, "timescale":1});
+        let config: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {"segments": [clip, clip, clip], "zoomSegments":[]}
+        }))
+        .unwrap();
+        for force_ffmpeg in [false, true] {
+            let base = ExporterBase::builder(project.path().to_path_buf())
+                .with_config(config.clone())
+                .with_force_ffmpeg_decoder(force_ffmpeg)
+                .build_video_only()
+                .await
+                .unwrap();
+            for requested in [&[6][..], &[0, 1, 2, 5, 6, 7, 8, 11, 12, 13, 14, 17]] {
+                let frames = base
+                    .render_timeline_frames(requested, 60, XY::new(64, 64))
+                    .await
+                    .unwrap();
+                assert_eq!(frames.len(), requested.len());
+                for (frame, &index) in frames.iter().zip(requested) {
+                    let center = (frame.height / 2 * frame.padded_bytes_per_row
+                        + frame.width / 2 * 4) as usize;
+                    let pixel = &frame.data[center..center + 3];
+                    let expected: [u8; 3] = match index % 6 {
+                        0 => [0, 0, 255],
+                        1 | 2 => [0, 255, 0],
+                        _ => [255, 255, 0],
+                    };
+                    assert!(
+                        pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) < 12),
+                        "frame {index}, force_ffmpeg={force_ffmpeg}: {pixel:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[tokio::test]
