@@ -864,6 +864,11 @@ pub(crate) async fn share_link_with(
     }
 }
 
+fn can_share_original(bundle: &Path, image: &Path) -> bool {
+    use crate::screenshot_canvas::output;
+    image != output::edited_path(bundle) && output::display_image(bundle).as_deref() == Some(image)
+}
+
 fn read_share_image(image: &Path, expected: Option<&str>) -> Result<Option<Vec<u8>>, String> {
     let bytes =
         std::fs::read(image).map_err(|error| format!("Could not read the screenshot: {error}"))?;
@@ -872,10 +877,7 @@ fn read_share_image(image: &Path, expected: Option<&str>) -> Result<Option<Vec<u
     };
     let matches = match expected {
         Some(hash) => edit_bytes_fingerprint(&bytes) == hash,
-        None => {
-            crate::screenshot_canvas::output::edited_image(bundle).is_none()
-                && image != crate::screenshot_canvas::output::edited_path(bundle)
-        }
+        None => can_share_original(bundle, image),
     };
     Ok((matches && !crate::screenshot_canvas::stale_edit::is_stale(bundle)).then_some(bytes))
 }
@@ -1165,6 +1167,11 @@ struct CheckedEdit {
 }
 
 impl CheckedEdit {
+    fn matches_source(&self, bundle: &Path, shown: &Path, expected: Option<&str>) -> bool {
+        self.hash.as_deref() == expected
+            && (expected.is_some() || can_share_original(bundle, shown))
+    }
+
     fn version(bundle: &Path) -> Result<Option<crate::automation::FileFingerprint>, String> {
         let image = crate::screenshot_canvas::output::edited_path(bundle);
         match crate::automation::file_fingerprint(&image) {
@@ -1291,7 +1298,7 @@ async fn share_turn_as(
                 .is_none_or(|pending| Some(&pending.id) != source.saved_id.as_ref())
         {
             let edit = ops.current(bundle).await?;
-            if edit.hash != source.content_hash {
+            if !edit.matches_source(bundle, shown, source.content_hash.as_deref()) {
                 continue;
             }
             let id = source
@@ -1352,7 +1359,7 @@ async fn share_turn_as(
         };
         slot.remember(&id, ops.options());
         let edit = ops.current(bundle).await?;
-        if edit.hash != source.content_hash {
+        if !edit.matches_source(bundle, shown, source.content_hash.as_deref()) {
             continue;
         }
         if !edit.is_current(bundle) {
@@ -6369,6 +6376,29 @@ mod share_turn_tests {
             record.link,
             record.content_hash,
         );
+    }
+
+    #[tokio::test]
+    async fn sharing_checks_the_current_image_path() {
+        let (dir, original) = capture();
+        let bundle = dir.path();
+        let old = bundle.join("previous.png");
+        std::fs::copy(&original, &old).unwrap();
+        let ops = FakeShare::new();
+        ops.release.notify_one();
+        let slot = UploadSlot::new();
+        let fresh = share_turn(&slot, bundle, &old, &ops).await;
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "saved".into(),
+            "https://example.invalid/saved".into(),
+            None,
+        );
+        let cached = share_turn(&slot, bundle, &old, &ops).await;
+        assert!(fresh.is_err() && cached.is_err());
+        assert!(ops.uploads.lock().unwrap().is_empty());
+        let current = share_turn(&slot, bundle, &original, &ops).await;
+        assert_eq!(returned_link(&current), "https://example.invalid/saved");
     }
 
     #[tokio::test]
