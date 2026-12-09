@@ -4387,6 +4387,7 @@ mod stub {
         {
             return accepted;
         }
+        crate::linux_dialog::zenity_opens();
         let level = if warning {
             rfd::MessageLevel::Warning
         } else {
@@ -4417,6 +4418,7 @@ mod stub {
         {
             return;
         }
+        crate::linux_dialog::zenity_opens();
         let _ = rfd::MessageDialog::new()
             .set_title(title)
             .set_description(message)
@@ -4425,7 +4427,13 @@ mod stub {
             .show();
     }
 
-    pub fn activate_app() {}
+    /// Linux has no "make Cap the active app". The dialog Cap opens next
+    /// comes forward with a token where Cap holds one, and with no dialog
+    /// Cap's front window is raised (`single_instance`).
+    pub fn activate_app() {
+        #[cfg(target_os = "linux")]
+        crate::single_instance::request_linux_activation();
+    }
 
     /// No-op off macOS: the Tauri command's other arm is `SetForegroundWindow`
     /// (+ a conditional `SW_RESTORE`) on an `HWND`, and this app has no Windows
