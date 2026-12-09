@@ -389,6 +389,7 @@ mod tests {
         include_str!("ui/start_pill.rs"),
         include_str!("settings_window.rs"),
         include_str!("settings_pages.rs"),
+        include_str!("settings_pages/agents.rs"),
         include_str!("mode_select_window.rs"),
         include_str!("teleprompter_window.rs"),
         include_str!("editor_window.rs"),
