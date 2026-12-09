@@ -641,15 +641,15 @@ fn reserve_wayland_stop(generation: u64, cx: &mut App) -> anyhow::Result<()> {
     reserve_wayland_stop_for(generation, false, cx)
 }
 
-/// The Stop control of a Wayland recording that keeps its controls on
-/// screen: the tray Stop icon wherever a hidden recording would land on it,
-/// and no shortcut that would have to be approved. Start does not wait.
 /// A Wayland Stop control is still reserved or being cleaned up.
 #[cfg(target_os = "linux")]
 pub fn wayland_stop_reserved(cx: &App) -> bool {
     cx.has_global::<WaylandStop>()
 }
 
+/// The Stop control of a Wayland recording that keeps its controls on
+/// screen: the tray Stop icon wherever a hidden recording would land on it,
+/// and no shortcut that would have to be approved. Start does not wait.
 #[cfg(target_os = "linux")]
 pub fn reserve_visible_wayland_stop(generation: u64, cx: &mut App) -> anyhow::Result<()> {
     reserve_wayland_stop_for(generation, true, cx)
