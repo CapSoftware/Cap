@@ -628,11 +628,14 @@ fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
 const EDIT_FINGERPRINT_PREFIX: &str = "edited-png-sha256:";
 
 fn edit_fingerprint(edited: &Path) -> Option<String> {
+    Some(edit_bytes_fingerprint(&std::fs::read(edited).ok()?))
+}
+
+fn edit_bytes_fingerprint(bytes: &[u8]) -> String {
     use sha2::Digest as _;
-    let bytes = std::fs::read(edited).ok()?;
-    let digest = sha2::Sha256::digest(&bytes);
+    let digest = sha2::Sha256::digest(bytes);
     let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    Some(format!("{EDIT_FINGERPRINT_PREFIX}{hex}"))
+    format!("{EDIT_FINGERPRINT_PREFIX}{hex}")
 }
 
 /// The capture has a saved link, a redaction, and an edit drawn since that
@@ -683,6 +686,7 @@ struct ShareSource {
     video_id: Option<String>,
     /// The capture's saved record, whether or not its link is current.
     saved_id: Option<String>,
+    saved_hash: Option<String>,
     /// The edited image's fingerprint, saved with the link, so a later Get
     /// link knows whether the link still shows the current edit.
     content_hash: Option<String>,
@@ -693,12 +697,16 @@ fn share_source(bundle: &Path, shown: &Path) -> ShareSource {
         .ok()
         .and_then(|meta| meta.sharing);
     let saved_id = sharing.as_ref().map(|sharing| sharing.id.clone());
+    let saved_hash = sharing
+        .as_ref()
+        .and_then(|sharing| sharing.content_hash.clone());
     let Some(edited) = crate::screenshot_canvas::output::edited_image(bundle) else {
         return ShareSource {
             image: shown.to_path_buf(),
             link: sharing.map(|sharing| sharing.link),
             video_id: None,
             saved_id,
+            saved_hash,
             content_hash: None,
         };
     };
@@ -710,6 +718,7 @@ fn share_source(bundle: &Path, shown: &Path) -> ShareSource {
                 link: Some(sharing.link),
                 video_id: None,
                 saved_id,
+                saved_hash,
                 content_hash,
             }
         }
@@ -718,6 +727,7 @@ fn share_source(bundle: &Path, shown: &Path) -> ShareSource {
             link: None,
             video_id: sharing.map(|sharing| sharing.id),
             saved_id,
+            saved_hash,
             content_hash,
         },
     }
@@ -738,14 +748,26 @@ pub fn upload_capture(png: PathBuf, cx: &mut App) {
     };
     cx.spawn(
         async move |cx| match share_link(bundle.clone(), png, cx).await {
-            Ok(Some(link)) => {
+            Ok(Some(share)) => {
+                let link = share.link;
                 cx.update(|cx| {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
                     link_now_current(&bundle, cx);
                 });
             }
             Ok(None) => {}
-            Err(error) => tracing::error!("uploading the screenshot failed: {error}"),
+            Err(error) => {
+                tracing::error!("uploading the screenshot failed: {error}");
+                if error == tr::screenshot_card::editor_busy() && crate::notifications::enabled() {
+                    cx.background_executor()
+                        .spawn(async move {
+                            if let Err(error) = crate::notifications::show("Cap", &error) {
+                                tracing::warn!(error, "the upload notice did not show");
+                            }
+                        })
+                        .detach();
+                }
+            }
         },
     )
     .detach();
@@ -823,7 +845,7 @@ pub(crate) async fn share_link(
     bundle: PathBuf,
     shown: PathBuf,
     cx: &mut gpui::AsyncApp,
-) -> Result<Option<String>, String> {
+) -> Result<Option<SavedShare>, String> {
     share_link_with(bundle, shown, None, cx).await
 }
 
@@ -841,7 +863,7 @@ pub(crate) async fn share_link_with(
     shown: PathBuf,
     options: Option<LinkOptions>,
     cx: &mut gpui::AsyncApp,
-) -> Result<Option<String>, String> {
+) -> Result<Option<SavedShare>, String> {
     take_open_edits(&bundle, cx).await?;
     let slot = upload_slot(&bundle);
     match share_turn(&slot, &bundle, &shown, &AppShare(cx.clone(), options)).await? {
@@ -866,22 +888,31 @@ pub(crate) async fn share_link_with(
     }
 }
 
-/// A new link for `png`, made with the person's chosen name and organization.
+fn can_share_original(bundle: &Path, image: &Path) -> bool {
+    use crate::screenshot_canvas::output;
+    image != output::edited_path(bundle) && output::display_image(bundle).as_deref() == Some(image)
+}
+
+fn read_share_image(image: &Path, expected: Option<&str>) -> Result<Option<Vec<u8>>, String> {
+    let bytes =
+        std::fs::read(image).map_err(|error| format!("Could not read the screenshot: {error}"))?;
+    let Some(bundle) = image.parent() else {
+        return Err(tr::screenshot_card::editor_busy().to_string());
+    };
+    let matches = match expected {
+        Some(hash) => edit_bytes_fingerprint(&bytes) == hash,
+        None => can_share_original(bundle, image),
+    };
+    Ok((matches && !crate::screenshot_canvas::stale_edit::is_stale(bundle)).then_some(bytes))
+}
+
 async fn upload_with_options(
-    png: PathBuf,
+    bytes: Vec<u8>,
     options: LinkOptions,
     cx: &mut gpui::AsyncApp,
 ) -> Result<crate::recordings_overlay::ScreenshotUpload, String> {
     use crate::recordings_overlay::ScreenshotUpload;
     use crate::upload::ScreenshotShareOutcome;
-    if let Some(bundle) = png.parent() {
-        crate::screenshot_canvas::stale_edit::ensure(bundle, cx).await?;
-    }
-    let bytes = cx
-        .background_executor()
-        .spawn(async move { std::fs::read(&png) })
-        .await
-        .map_err(|error| format!("Could not read the screenshot: {error}"))?;
     let upload = gpui_tokio::Tokio::spawn(cx, async move {
         crate::upload::upload_named_screenshot(
             bytes,
@@ -907,7 +938,7 @@ async fn upload_with_options(
 /// What a Get link request for a capture ended with.
 #[derive(Debug, PartialEq, Eq)]
 enum Shared {
-    Link(String),
+    Link(SavedShare),
     /// A newer request for the same capture took over.
     Superseded,
     SignIn,
@@ -918,6 +949,12 @@ enum Shared {
     NoLink,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingUpload {
+    id: String,
+    options: Option<LinkOptions>,
+}
+
 /// Get link requests for one capture take turns, and the newest one wins:
 /// requests share a slot per bundle, numbered as they come.
 struct UploadSlot {
@@ -925,7 +962,7 @@ struct UploadSlot {
     turn: futures_util::lock::Mutex<()>,
     /// A record an overtaken request uploaded into without saving: the
     /// request that takes over uploads into it rather than making another.
-    pending: std::sync::Mutex<Option<String>>,
+    pending: std::sync::Mutex<Option<PendingUpload>>,
 }
 
 impl UploadSlot {
@@ -937,10 +974,17 @@ impl UploadSlot {
         }
     }
 
-    fn pending(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+    fn pending(&self) -> std::sync::MutexGuard<'_, Option<PendingUpload>> {
         self.pending
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn remember(&self, id: &str, options: Option<&LinkOptions>) {
+        *self.pending() = Some(PendingUpload {
+            id: id.to_string(),
+            options: options.cloned(),
+        });
     }
 
     fn overtaken(&self, ticket: u64) -> bool {
@@ -960,17 +1004,24 @@ fn upload_slot(bundle: &Path) -> std::sync::Arc<UploadSlot> {
         .clone()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ShareDestination {
+    New(Option<LinkOptions>),
+    Record { id: String, require_existing: bool },
+}
+
 /// The capture's state and the network, for a turn.
 trait ShareOps {
+    fn options(&self) -> Option<&LinkOptions>;
     async fn source(&self, bundle: &Path, shown: &Path) -> ShareSource;
     /// The fingerprint of the edit the capture has now, if any.
-    async fn current(&self, bundle: &Path) -> Option<String>;
+    async fn current(&self, bundle: &Path) -> Result<CheckedEdit, String>;
     /// An `update` never makes a deleted record again.
     async fn upload(
         &self,
         image: PathBuf,
-        video_id: Option<String>,
-        update: bool,
+        expected: Option<&str>,
+        destination: ShareDestination,
     ) -> Result<crate::recordings_overlay::ScreenshotUpload, String>;
     fn save(&self, bundle: &Path, id: String, link: String, content_hash: Option<String>);
     /// See [`crate::recordings_overlay::forget_share_link`].
@@ -996,7 +1047,7 @@ pub(crate) async fn share_capture(
     take_open_edits(&bundle, cx).await?;
     let slot = upload_slot(&bundle);
     match share_turn(&slot, &bundle, &shown, &AppShare(cx.clone(), None)).await? {
-        Shared::Link(link) => Ok(ShareOutcome::Link(link)),
+        Shared::Link(share) => Ok(ShareOutcome::Link(share.link)),
         Shared::Superseded => Ok(ShareOutcome::Superseded),
         Shared::SignIn => Ok(ShareOutcome::SignIn),
         Shared::Upgrade => Ok(ShareOutcome::Upgrade),
@@ -1007,6 +1058,10 @@ pub(crate) async fn share_capture(
 }
 
 impl ShareOps for AppShare {
+    fn options(&self) -> Option<&LinkOptions> {
+        self.1.as_ref()
+    }
+
     async fn source(&self, bundle: &Path, shown: &Path) -> ShareSource {
         let mut cx = self.0.clone();
         if crate::screenshot_canvas::stale_edit::ensure(bundle, &mut cx)
@@ -1020,6 +1075,7 @@ impl ShareOps for AppShare {
                 link: None,
                 video_id: None,
                 saved_id: None,
+                saved_hash: None,
                 content_hash: None,
             };
         }
@@ -1030,26 +1086,81 @@ impl ShareOps for AppShare {
             .await
     }
 
-    async fn current(&self, bundle: &Path) -> Option<String> {
-        let bundle = bundle.to_path_buf();
-        self.0
+    async fn current(&self, bundle: &Path) -> Result<CheckedEdit, String> {
+        let editor_edit = || {
+            self.0.update(|cx| {
+                let Some(handle) = crate::app_windows::screenshot_editor_handle(bundle, cx) else {
+                    return Ok(None);
+                };
+                handle
+                    .read(cx)
+                    .map_err(|_| tr::screenshot_card::editor_busy().to_string())?
+                    .link_edit()
+                    .map(|edit| Some((handle.window_id(), edit)))
+            })
+        };
+        let before = editor_edit()?;
+        let check = bundle.to_path_buf();
+        let edit = self
+            .0
             .background_executor()
-            .spawn(async move { current_edit_fingerprint(&bundle) })
-            .await
+            .spawn(async move { CheckedEdit::load(&check) })
+            .await;
+        let after = editor_edit()?;
+        if after.is_some() && after != before {
+            return Err(tr::screenshot_card::editor_busy().to_string());
+        }
+        edit
     }
 
     async fn upload(
         &self,
         image: PathBuf,
-        video_id: Option<String>,
-        update: bool,
+        expected: Option<&str>,
+        destination: ShareDestination,
     ) -> Result<crate::recordings_overlay::ScreenshotUpload, String> {
         let mut cx = self.0.clone();
-        match (&self.1, &video_id) {
-            (Some(options), None) => upload_with_options(image, options.clone(), &mut cx).await,
-            _ => {
-                crate::recordings_overlay::upload_screenshot_file(image, video_id, update, &mut cx)
+        if let Some(bundle) = image.parent() {
+            crate::screenshot_canvas::stale_edit::ensure(bundle, &mut cx).await?;
+        }
+        let expected = expected.map(str::to_owned);
+        let Some(bytes) = cx
+            .background_executor()
+            .spawn(async move { read_share_image(&image, expected.as_deref()) })
+            .await?
+        else {
+            return Ok(crate::recordings_overlay::ScreenshotUpload::Changed);
+        };
+        #[cfg(test)]
+        if let Some(upload) =
+            cx.update(|cx| cx.try_global::<share_turn_tests::TestUpload>().cloned())
+        {
+            upload.started.send(bytes).unwrap();
+            upload.release.recv_async().await.unwrap();
+            return Ok(crate::recordings_overlay::ScreenshotUpload::Uploaded {
+                id: "test".into(),
+                link: "https://example.invalid/test".into(),
+            });
+        }
+        match destination {
+            ShareDestination::New(Some(options)) => {
+                upload_with_options(bytes, options, &mut cx).await
+            }
+            ShareDestination::New(None) => {
+                crate::recordings_overlay::upload_screenshot_bytes(bytes, None, false, &mut cx)
                     .await
+            }
+            ShareDestination::Record {
+                id,
+                require_existing,
+            } => {
+                crate::recordings_overlay::upload_screenshot_bytes(
+                    bytes,
+                    Some(id),
+                    require_existing,
+                    &mut cx,
+                )
+                .await
             }
         }
     }
@@ -1073,8 +1184,81 @@ impl ShareOps for AppShare {
     }
 }
 
-fn current_edit_fingerprint(bundle: &Path) -> Option<String> {
-    crate::screenshot_canvas::output::edited_image(bundle).and_then(|edited| edit_fingerprint(&edited))
+#[derive(Debug, PartialEq, Eq)]
+struct CheckedEdit {
+    version: Option<crate::automation::FileFingerprint>,
+    hash: Option<String>,
+}
+
+impl CheckedEdit {
+    fn matches_display(&self, bundle: &Path, shown: &Path) -> bool {
+        self.hash.is_some() || can_share_original(bundle, shown)
+    }
+
+    fn version(bundle: &Path) -> Result<Option<crate::automation::FileFingerprint>, String> {
+        let image = crate::screenshot_canvas::output::edited_path(bundle);
+        match crate::automation::file_fingerprint(&image) {
+            Ok(version) => Ok(Some(version)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(tr::screenshot_card::editor_busy().to_string()),
+        }
+    }
+
+    fn load(bundle: &Path) -> Result<Self, String> {
+        let version = Self::version(bundle)?;
+        let hash = version
+            .as_ref()
+            .map(|_| {
+                let image = crate::screenshot_canvas::output::edited_path(bundle);
+                edit_fingerprint(&image)
+                    .ok_or_else(|| tr::screenshot_card::editor_busy().to_string())
+            })
+            .transpose()?;
+        Ok(Self { version, hash })
+    }
+
+    fn is_current(&self, bundle: &Path) -> bool {
+        !crate::screenshot_canvas::stale_edit::is_stale(bundle)
+            && Self::version(bundle).is_ok_and(|version| version == self.version)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SavedShare {
+    id: String,
+    pub(crate) link: String,
+    saved_hash: Option<String>,
+    edit: CheckedEdit,
+}
+
+impl SavedShare {
+    fn is_current(&self, bundle: &Path) -> bool {
+        RecordingMeta::load_for_project(bundle)
+            .ok()
+            .and_then(|meta| meta.sharing)
+            .is_some_and(|sharing| {
+                sharing.id == self.id
+                    && sharing.link == self.link
+                    && sharing.content_hash == self.saved_hash
+            })
+            && self.edit.is_current(bundle)
+    }
+
+    fn can_return(&self, bundle: &Path, shown: &Path) -> bool {
+        self.is_current(bundle) && self.edit.matches_display(bundle, shown)
+    }
+
+    pub(crate) fn run_rules(&self, bundle: &Path) -> bool {
+        if self.edit.hash.is_none() || !self.is_current(bundle) {
+            return false;
+        }
+        crate::automation::upload_completed(
+            bundle,
+            Some(crate::screenshot_canvas::output::edited_path(bundle)),
+            Some((self.link.clone(), self.id.clone())),
+        );
+        true
+    }
 }
 
 /// How many times a turn uploads again because the capture's edit changed
@@ -1124,35 +1308,74 @@ async fn share_turn_as(
     // upload of the capture's current edit has landed and been saved, so
     // every other way out of a turn (failure, sign-in, upgrade, overtaken,
     // out of attempts) leaves it marked.
-    let mut record = slot.pending().clone();
     for _ in 0..SHARE_ATTEMPTS {
         if overtaken() {
-            *slot.pending() = record;
             return Ok(Shared::Superseded);
         }
         let source = ops.source(bundle, shown).await;
+        let record = slot.pending().clone();
         // Read again now the turn is this update's: an update before it may
         // have found the record deleted and forgotten it.
         if !take_over && source.saved_id.is_none() && record.is_none() {
             return Ok(Shared::NoLink);
         }
         if let Some(link) = source.link
-            && (record.is_none() || record != source.saved_id)
+            && record
+                .as_ref()
+                .is_none_or(|pending| Some(&pending.id) != source.saved_id.as_ref())
         {
-            return Ok(Shared::Link(link));
+            let edit = ops.current(bundle).await?;
+            if edit.hash != source.content_hash {
+                continue;
+            }
+            let id = source
+                .saved_id
+                .ok_or_else(|| tr::screenshot_card::editor_busy().to_string())?;
+            let saved = SavedShare {
+                id,
+                link,
+                saved_hash: source.saved_hash,
+                edit,
+            };
+            if !saved.can_return(bundle, shown) {
+                return Err(tr::screenshot_card::editor_busy().to_string());
+            }
+            return Ok(if overtaken() {
+                Shared::Superseded
+            } else {
+                Shared::Link(saved)
+            });
         }
-        let video_id = source.saved_id.or(record.take());
+        let has_saved_record = source.saved_id.is_some();
+        let video_id = source.saved_id.or_else(|| {
+            record
+                .filter(|pending| pending.options.as_ref() == ops.options())
+                .map(|pending| pending.id)
+        });
         if let Some(id) = &video_id {
-            *slot.pending() = Some(id.clone());
+            slot.remember(id, ops.options());
             ops.distrust(bundle, id)?;
         }
-        // A link update never brings back a record deleted on the web.
-        let update = !take_over && video_id.is_some();
         let into_saved = video_id.is_some();
-        let (id, link) = match ops.upload(source.image, video_id.clone(), update).await? {
+        let destination = match &video_id {
+            Some(id) => ShareDestination::Record {
+                id: id.clone(),
+                require_existing: !take_over || !has_saved_record,
+            },
+            None => ShareDestination::New(ops.options().cloned()),
+        };
+        let (id, link) = match ops
+            .upload(source.image, source.content_hash.as_deref(), destination)
+            .await?
+        {
+            ScreenshotUpload::Changed => continue,
             ScreenshotUpload::Uploaded { id, link } => (id, link),
             ScreenshotUpload::SignIn => return Ok(Shared::SignIn),
             ScreenshotUpload::Upgrade => return Ok(Shared::Upgrade),
+            ScreenshotUpload::Gone if take_over && !has_saved_record && into_saved => {
+                *slot.pending() = None;
+                continue;
+            }
             ScreenshotUpload::Gone => {
                 if let Some(id) = &video_id {
                     ops.forget(bundle, id);
@@ -1161,22 +1384,33 @@ async fn share_turn_as(
                 return Ok(Shared::Gone);
             }
         };
-        if ops.current(bundle).await != source.content_hash {
-            record = Some(id.clone());
-            *slot.pending() = Some(id);
+        slot.remember(&id, ops.options());
+        let edit = ops.current(bundle).await?;
+        if edit.hash != source.content_hash || !edit.matches_display(bundle, shown) {
             continue;
+        }
+        if !edit.is_current(bundle) {
+            return Err(tr::screenshot_card::editor_busy().to_string());
         }
         if into_saved {
             ops.replaced(&id);
         }
-        ops.save(bundle, id, link.clone(), source.content_hash);
+        ops.save(bundle, id.clone(), link.clone(), source.content_hash);
+        let saved = SavedShare {
+            id,
+            link,
+            saved_hash: edit.hash.clone(),
+            edit,
+        };
+        if !saved.can_return(bundle, shown) {
+            return Err(tr::screenshot_card::editor_busy().to_string());
+        }
         *slot.pending() = None;
         if overtaken() {
             return Ok(Shared::Superseded);
         }
-        return Ok(Shared::Link(link));
+        return Ok(Shared::Link(saved));
     }
-    *slot.pending() = record;
     Err("The screenshot kept changing while it uploaded.".to_string())
 }
 
@@ -4060,7 +4294,8 @@ impl Stack {
         }
         let task = cx.spawn(async move |this, cx| {
             let (result, then) = match share_link_with(bundle, shown, options, cx).await {
-                Ok(Some(link)) => {
+                Ok(Some(share)) => {
+                    let link = share.link;
                     if copy_link {
                         cx.update(|cx| {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(link))
@@ -6081,13 +6316,17 @@ mod share_turn_tests {
     /// Uploads go nowhere: each is recorded with the bytes it carried and the
     /// record it went into, and the first waits for `release`.
     struct FakeShare {
+        options: Option<LinkOptions>,
         uploads: Mutex<Vec<(String, Option<String>)>>,
+        destinations: Mutex<Vec<ShareDestination>>,
+        skip_save: bool,
         started: tokio::sync::Notify,
         release: tokio::sync::Notify,
         /// The upload (1-based) that fails, as a dropped connection would.
         fail: Mutex<Option<usize>>,
         /// Marking the saved record fails, as a read-only metadata file would.
         distrust_fails: Mutex<bool>,
+        after_check: Mutex<Option<fn(&Path)>>,
         /// The saved record was deleted on the web.
         gone: Mutex<bool>,
         /// Records announced as holding a new image.
@@ -6097,11 +6336,15 @@ mod share_turn_tests {
     impl FakeShare {
         fn new() -> Self {
             Self {
+                options: None,
                 uploads: Mutex::new(Vec::new()),
+                destinations: Mutex::new(Vec::new()),
+                skip_save: false,
                 started: tokio::sync::Notify::new(),
                 release: tokio::sync::Notify::new(),
                 fail: Mutex::new(None),
                 distrust_fails: Mutex::new(false),
+                after_check: Mutex::new(None),
                 gone: Mutex::new(false),
                 replaced: Mutex::new(Vec::new()),
             }
@@ -6109,24 +6352,44 @@ mod share_turn_tests {
     }
 
     impl ShareOps for FakeShare {
+        fn options(&self) -> Option<&LinkOptions> {
+            self.options.as_ref()
+        }
+
         async fn source(&self, bundle: &Path, shown: &Path) -> ShareSource {
             share_source(bundle, shown)
         }
 
-        async fn current(&self, bundle: &Path) -> Option<String> {
-            current_edit_fingerprint(bundle)
+        async fn current(&self, bundle: &Path) -> Result<CheckedEdit, String> {
+            let checked = CheckedEdit::load(bundle)?;
+            if let Some(change) = self.after_check.lock().unwrap().take() {
+                change(bundle);
+            }
+            Ok(checked)
         }
 
         async fn upload(
             &self,
             image: PathBuf,
-            video_id: Option<String>,
-            update: bool,
+            expected: Option<&str>,
+            destination: ShareDestination,
         ) -> Result<ScreenshotUpload, String> {
-            if update && *self.gone.lock().unwrap() {
-                return Ok(ScreenshotUpload::Gone);
-            }
-            let bytes = std::fs::read(&image).map_err(|error| error.to_string())?;
+            self.destinations.lock().unwrap().push(destination.clone());
+            let video_id = match destination {
+                ShareDestination::New(_) => None,
+                ShareDestination::Record {
+                    id,
+                    require_existing,
+                } => {
+                    if require_existing && *self.gone.lock().unwrap() {
+                        return Ok(ScreenshotUpload::Gone);
+                    }
+                    Some(id)
+                }
+            };
+            let Some(bytes) = read_share_image(&image, expected)? else {
+                return Ok(ScreenshotUpload::Changed);
+            };
             let number = {
                 let mut uploads = self.uploads.lock().unwrap();
                 uploads.push((sha(&bytes), video_id.clone()));
@@ -6147,7 +6410,9 @@ mod share_turn_tests {
         }
 
         fn save(&self, bundle: &Path, id: String, link: String, content_hash: Option<String>) {
-            crate::recordings_overlay::save_share_link(bundle, id, link, content_hash);
+            if !self.skip_save {
+                crate::recordings_overlay::save_share_link(bundle, id, link, content_hash);
+            }
         }
 
         fn forget(&self, bundle: &Path, id: &str) {
@@ -6167,7 +6432,7 @@ mod share_turn_tests {
     }
 
     fn capture() -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::Builder::new().suffix(".cap").tempdir().unwrap();
         let bundle = dir.path().to_path_buf();
         crate::screenshot_output::capture_config()
             .write(&bundle)
@@ -6211,6 +6476,478 @@ mod share_turn_tests {
         edited
     }
 
+    #[derive(Clone)]
+    pub(super) struct TestUpload {
+        pub(super) started: flume::Sender<Vec<u8>>,
+        pub(super) release: flume::Receiver<()>,
+    }
+
+    impl gpui::Global for TestUpload {}
+
+    #[derive(Clone, Copy)]
+    enum Origin {
+        Editor,
+        Pin,
+        Card,
+    }
+
+    fn share_during_save(cx: &mut gpui::TestAppContext, origin: Origin, fail: bool) {
+        use crate::screenshot_canvas::{output, stale_edit};
+        use crate::screenshot_editor::{ExportRequest, ScreenshotEditorWindow};
+
+        let (dir, original) = capture();
+        let original = original.canonicalize().unwrap();
+        let bundle = dir.path().canonicalize().unwrap();
+        let store = bundle.join("store.json");
+        std::fs::write(&store, r#"{"general_settings":{"enableNotifications":false,"serverUrl":"http://127.0.0.1:9"}}"#).unwrap();
+        crate::store::set_test_tauri_store_path(Some(store));
+        let (tx, mut renders) = tokio::sync::mpsc::channel(1);
+        let editor = cx.add_window(|window, cx| {
+            let mut view = ScreenshotEditorWindow::new(bundle.clone(), window, cx);
+            view.project = crate::screenshot_output::capture_config();
+            view.pending_save().borrow_mut().path = Some(bundle.clone());
+            view.export_tx = Some(tx);
+            view
+        });
+        let (started, uploads) = flume::unbounded();
+        let (release, held) = flume::bounded(1);
+        cx.update(|cx| {
+            crate::app_windows::register_windows(WindowHandle::new(u64::MAX.into()), cx);
+            cx.global_mut::<crate::app_windows::AppWindows>()
+                .screenshot_editors
+                .push((bundle.clone(), editor));
+            stale_edit::editor_open(&bundle, true);
+            cx.set_global(TestUpload {
+                started,
+                release: held,
+            });
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        });
+        editor
+            .update(cx, |view, window, cx| match origin {
+                Origin::Editor => view.share_screenshot(window, cx),
+                _ => view.write_edit(false, window, cx, |_, _, _, _| {}),
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let ExportRequest::Render { reply, .. } = renders.try_recv().unwrap();
+        assert!(
+            reply
+                .send(Ok(crate::screenshot_export::RawFrame {
+                    rgba: image::open(&original).unwrap().to_rgba8().into_raw(),
+                    width: 4,
+                    height: 4,
+                    base_width: 4,
+                    base_height: 4,
+                }))
+                .is_ok()
+        );
+        cx.run_until_parked();
+        let card = cx.update(|cx| match origin {
+            Origin::Editor => None,
+            Origin::Pin => {
+                upload_capture(original, cx);
+                None
+            }
+            Origin::Card => {
+                let stack = cx.new(|_| Stack::default());
+                let id = stack.update(cx, |stack, cx| {
+                    let id = stack.add(original, true, cx);
+                    stack.upload(id, cx);
+                    id
+                });
+                Some((stack, id))
+            }
+        });
+        cx.run_until_parked();
+        let image = output::edited_path(&bundle);
+        assert_eq!(uploads.try_recv().unwrap(), std::fs::read(&image).unwrap());
+        editor
+            .update(cx, |view, window, cx| {
+                view.edit_project(
+                    |project| {
+                        project.background.rounding = 12.;
+                        true
+                    },
+                    window,
+                    cx,
+                );
+                view.write_edit(false, window, cx, |_, _, _, _| {});
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let ExportRequest::Render { reply, .. } = renders.try_recv().unwrap();
+        if fail {
+            assert!(reply.send(Err("Render failed".into())).is_ok());
+            cx.run_until_parked();
+        }
+        assert_eq!(stale_edit::is_stale(&bundle), fail);
+        release.send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                .as_deref(),
+            Some("before")
+        );
+        assert!(
+            RecordingMeta::load_for_project(&bundle)
+                .unwrap()
+                .sharing
+                .is_none()
+        );
+        assert_eq!(
+            upload_slot(&bundle)
+                .pending()
+                .as_ref()
+                .map(|pending| pending.id.as_str()),
+            Some("test")
+        );
+        if let Some((stack, id)) = card {
+            stack.read_with(cx, |stack, _| {
+                assert!(matches!(
+                    stack.card(id).unwrap().state,
+                    CardState::Failed(Job::Upload, _)
+                ));
+            });
+        }
+        if matches!(origin, Origin::Editor) {
+            editor
+                .read_with(cx, |view, _| {
+                    assert!(!view.export_in_flight());
+                    assert!(view.error_toasts() > 0);
+                })
+                .unwrap();
+        }
+        stale_edit::editor_open(&bundle, false);
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn editor_link_during_save(cx: &mut gpui::TestAppContext) {
+        share_during_save(cx, Origin::Editor, false);
+    }
+
+    #[gpui::test]
+    fn editor_link_after_save_error(cx: &mut gpui::TestAppContext) {
+        share_during_save(cx, Origin::Editor, true);
+    }
+
+    #[gpui::test]
+    fn pin_link_during_save(cx: &mut gpui::TestAppContext) {
+        share_during_save(cx, Origin::Pin, false);
+    }
+
+    #[gpui::test]
+    fn pin_link_after_save_error(cx: &mut gpui::TestAppContext) {
+        share_during_save(cx, Origin::Pin, true);
+    }
+
+    #[gpui::test]
+    fn card_link_during_save(cx: &mut gpui::TestAppContext) {
+        share_during_save(cx, Origin::Card, false);
+    }
+
+    #[gpui::test]
+    fn card_link_after_save_error(cx: &mut gpui::TestAppContext) {
+        share_during_save(cx, Origin::Card, true);
+    }
+
+    #[tokio::test]
+    async fn a_previous_share_is_checked_again_before_reuse() {
+        let (dir, original) = capture();
+        let bundle = dir.path();
+        let image = edit(bundle, 20);
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "saved".into(),
+            "https://example.invalid/saved".into(),
+            edit_fingerprint(&image),
+        );
+        assert!(crate::screenshot_canvas::stale_edit::supersede(
+            bundle, false
+        ));
+        let ops = FakeShare::new();
+        let result = share_turn(&UploadSlot::new(), bundle, &original, &ops).await;
+        assert!(result.is_err());
+        assert!(ops.uploads.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_retry_respects_the_selected_link_options() {
+        for (organization, name, reuse) in [
+            ("first", "Shot", true),
+            ("second", "Shot", false),
+            ("first", "Renamed", false),
+        ] {
+            let (dir, original) = capture();
+            let bundle = dir.path();
+            edit(bundle, 20);
+            let slot = UploadSlot::new();
+            let mut ops = FakeShare::new();
+            let options = |organization: &str, name: &str| LinkOptions {
+                organization_id: Some(organization.into()),
+                name: Some(name.into()),
+            };
+            ops.options = Some(options("first", "Shot"));
+            let replace = async {
+                ops.started.notified().await;
+                assert!(crate::screenshot_canvas::stale_edit::supersede(
+                    bundle, false
+                ));
+                ops.release.notify_one();
+            };
+            let (result, ()) = tokio::join!(share_turn(&slot, bundle, &original, &ops), replace);
+            assert!(result.is_err());
+            assert!(
+                RecordingMeta::load_for_project(bundle)
+                    .unwrap()
+                    .sharing
+                    .is_none()
+            );
+
+            edit(bundle, 60);
+            crate::screenshot_canvas::stale_edit::clear_superseded(bundle);
+            ops.options = Some(options(organization, name));
+            let result = share_turn(&slot, bundle, &original, &ops).await;
+            let id = if reuse { "shot1" } else { "shot2" };
+            assert_eq!(returned_link(&result), format!("https://cap.link/{id}"));
+            assert_eq!(saved(bundle).id, id);
+            let uploads = ops.uploads.lock().unwrap();
+            assert_eq!(uploads.len(), 2);
+            assert_eq!(uploads[1].1.as_deref(), reuse.then_some("shot1"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_removed_pending_record_retries_with_the_chosen_name_and_organization() {
+        let (dir, original) = capture();
+        let bundle = dir.path();
+        edit(bundle, 20);
+        let options = LinkOptions {
+            name: Some("Example".into()),
+            organization_id: Some("chosen".into()),
+        };
+        let mut ops = FakeShare::new();
+        ops.options = Some(options.clone());
+        ops.skip_save = true;
+        ops.release.notify_one();
+        let slot = UploadSlot::new();
+        assert!(share_turn(&slot, bundle, &original, &ops).await.is_err());
+        assert!(
+            RecordingMeta::load_for_project(bundle)
+                .unwrap()
+                .sharing
+                .is_none()
+        );
+        ops.skip_save = false;
+        *ops.gone.lock().unwrap() = true;
+        let result = share_turn(&slot, bundle, &original, &ops).await;
+        assert_eq!(returned_link(&result), "https://cap.link/shot2");
+        assert_eq!(saved(bundle).id, "shot2");
+        assert_eq!(
+            *ops.destinations.lock().unwrap(),
+            [
+                ShareDestination::New(Some(options.clone())),
+                ShareDestination::Record {
+                    id: "shot1".into(),
+                    require_existing: true
+                },
+                ShareDestination::New(Some(options)),
+            ]
+        );
+        assert!(slot.pending().is_none());
+    }
+
+    #[test]
+    fn the_upload_checks_the_bytes_it_will_send() {
+        let (dir, original) = capture();
+        let bundle = dir.path();
+        let unedited = share_source(bundle, &original);
+        edit(bundle, 20);
+        assert!(read_share_image(&unedited.image, None).unwrap().is_none());
+        let source = share_source(bundle, &original);
+        let expected = source.content_hash.as_deref();
+        let first = std::fs::read(&source.image).unwrap();
+        edit(bundle, 60);
+        let changed = read_share_image(&source.image, expected).unwrap();
+        edit(bundle, 20);
+        assert!(changed.is_none());
+        assert_eq!(
+            read_share_image(&source.image, expected).unwrap(),
+            Some(first)
+        );
+    }
+
+    fn rotate_after_check(bundle: &Path) {
+        let image = crate::screenshot_canvas::output::edited_path(bundle);
+        let mut rotated = image::imageops::rotate90(&image::open(&image).unwrap().to_rgba8());
+        rotated.put_pixel(0, 0, image::Rgba([255, 80, 70, 255]));
+        let before = edit_fingerprint(&image);
+        crate::screenshot_canvas::output::write_edit(&rotated, bundle).unwrap();
+        assert_ne!(edit_fingerprint(&image), before);
+        assert!(!crate::screenshot_canvas::stale_edit::is_stale(bundle));
+    }
+
+    fn replace_record(bundle: &Path) {
+        let record = saved(bundle);
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "other".into(),
+            record.link,
+            record.content_hash,
+        );
+    }
+
+    #[tokio::test]
+    async fn sharing_checks_the_current_image_path() {
+        let (dir, original) = capture();
+        let bundle = dir.path();
+        let old = bundle.join("previous.png");
+        std::fs::copy(&original, &old).unwrap();
+        let ops = FakeShare::new();
+        ops.release.notify_one();
+        let slot = UploadSlot::new();
+        let fresh = share_turn(&slot, bundle, &old, &ops).await;
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "saved".into(),
+            "https://example.invalid/saved".into(),
+            None,
+        );
+        let cached = share_turn(&slot, bundle, &old, &ops).await;
+        assert!(fresh.is_err() && cached.is_err());
+        assert!(ops.uploads.lock().unwrap().is_empty());
+        let current = share_turn(&slot, bundle, &original, &ops).await;
+        assert_eq!(returned_link(&current), "https://example.invalid/saved");
+    }
+
+    #[tokio::test]
+    async fn a_project_link_without_an_edited_image_keeps_its_saved_hash() {
+        let (dir, original) = capture();
+        let bundle = dir.path();
+        let hash = format!("sha256:{}", "1".repeat(64));
+        let link = "https://example.invalid/project";
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "project".into(),
+            link.into(),
+            Some(hash.clone()),
+        );
+        let ops = FakeShare::new();
+        ops.release.notify_one();
+        let slot = UploadSlot::new();
+        let result = share_turn(&slot, bundle, &original, &ops).await;
+        assert_eq!(returned_link(&result), link);
+        assert_eq!(saved(bundle).content_hash, Some(hash));
+        *ops.after_check.lock().unwrap() = Some(|bundle| {
+            let record = saved(bundle);
+            crate::recordings_overlay::save_share_link(
+                bundle,
+                record.id,
+                record.link,
+                Some(format!("sha256:{}", "2".repeat(64))),
+            );
+        });
+        assert!(share_turn(&slot, bundle, &original, &ops).await.is_err());
+        assert!(ops.uploads.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_previous_share_is_checked_when_the_worker_returns() {
+        for change in [rotate_after_check as fn(&Path), replace_record] {
+            let (dir, original) = capture();
+            let bundle = dir.path();
+            let image = edit(bundle, 20);
+            crate::recordings_overlay::save_share_link(
+                bundle,
+                "saved".into(),
+                "https://example.invalid/saved".into(),
+                edit_fingerprint(&image),
+            );
+            let ops = FakeShare::new();
+            *ops.after_check.lock().unwrap() = Some(change);
+            let result = share_turn(&UploadSlot::new(), bundle, &original, &ops).await;
+            assert!(result.is_err());
+            assert!(ops.uploads.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_share_checks_the_image_before_saving() {
+        let (dir, original) = capture();
+        let bundle = dir.path();
+        edit(bundle, 20);
+        let ops = FakeShare::new();
+        *ops.after_check.lock().unwrap() = Some(rotate_after_check);
+        ops.release.notify_one();
+        let result = share_turn(&UploadSlot::new(), bundle, &original, &ops).await;
+        assert!(result.is_err());
+        assert!(
+            RecordingMeta::load_for_project(bundle)
+                .unwrap()
+                .sharing
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_closed_editor_only_runs_rules_for_the_saved_edit() {
+        let (dir, original) = capture();
+        let bundle = dir.path();
+        let before = CheckedEdit::load(bundle).unwrap();
+        edit(bundle, 20);
+        assert!(!before.is_current(bundle));
+        let ops = FakeShare::new();
+        ops.release.notify_one();
+        let Shared::Link(share) = share_turn(&UploadSlot::new(), bundle, &original, &ops)
+            .await
+            .unwrap()
+        else {
+            panic!("expected a saved screenshot");
+        };
+        assert!(share.is_current(bundle));
+        assert!(crate::screenshot_canvas::stale_edit::supersede(
+            bundle, false
+        ));
+        assert!(!share.run_rules(bundle));
+    }
+
+    #[tokio::test]
+    async fn a_saved_share_tracks_the_image_and_record_until_rules_start() {
+        let (dir, original) = capture();
+        let bundle = dir.path();
+        let image = edit(bundle, 20);
+        let ops = FakeShare::new();
+        ops.release.notify_one();
+        let Shared::Link(share) = share_turn(&UploadSlot::new(), bundle, &original, &ops)
+            .await
+            .unwrap()
+        else {
+            panic!("the upload did not return a link");
+        };
+        let save = |id: &str, url: &str, hash: Option<String>| {
+            crate::recordings_overlay::save_share_link(bundle, id.into(), url.into(), hash);
+        };
+        assert!(share.is_current(bundle));
+        save("another", &share.link, edit_fingerprint(&image));
+        assert!(!share.run_rules(bundle));
+        save(&share.id, "another link", edit_fingerprint(&image));
+        assert!(!share.run_rules(bundle));
+        save(&share.id, &share.link, None);
+        assert!(!share.run_rules(bundle));
+        save(&share.id, &share.link, edit_fingerprint(&image));
+        assert!(share.is_current(bundle));
+        rotate_after_check(bundle);
+        assert!(!share.run_rules(bundle));
+    }
+
+    fn returned_link(result: &Result<Shared, String>) -> &str {
+        let Ok(Shared::Link(share)) = result else {
+            panic!("expected a link, got {result:?}");
+        };
+        &share.link
+    }
+
     fn saved(bundle: &Path) -> cap_project::SharingMeta {
         RecordingMeta::load_for_project(bundle).unwrap().sharing.unwrap()
     }
@@ -6243,7 +6980,10 @@ mod share_turn_tests {
         assert!(result.is_err(), "{result:?}");
         assert_eq!(saved(bundle).content_hash, None);
         assert_eq!(saved(bundle).link, "https://cap.link/saved");
-        assert_eq!(slot.pending().as_deref(), Some("saved"));
+        assert_eq!(
+            slot.pending().as_ref().map(|pending| pending.id.as_str()),
+            Some("saved")
+        );
         assert!(link_behind_edit(bundle));
 
         *ops.fail.lock().unwrap() = None;
@@ -6337,7 +7077,7 @@ mod share_turn_tests {
 
         ops.release.notify_one();
         let result = share_turn(&slot, bundle, &original, &ops).await;
-        assert_eq!(result, Ok(Shared::Link("https://cap.link/shot1".into())));
+        assert_eq!(returned_link(&result), "https://cap.link/shot1");
         // A brand new record replaced nothing, so no CDN copy is refreshed.
         assert!(ops.replaced.lock().unwrap().is_empty());
     }
@@ -6394,7 +7134,7 @@ mod share_turn_tests {
         };
         let (get_link, update) = tokio::join!(get_link, update);
 
-        assert_eq!(get_link, Ok(Shared::Link("https://cap.link/saved".into())));
+        assert_eq!(returned_link(&get_link), "https://cap.link/saved");
         assert_eq!(update, Ok(LinkUpdate::Updated));
         assert_eq!(ops.uploads.lock().unwrap().len(), 1);
         assert_eq!(saved(bundle).content_hash, edit_fingerprint(&b));
@@ -6426,7 +7166,7 @@ mod share_turn_tests {
             vec![(sha(&std::fs::read(&edited).unwrap()), Some("editor".into()))]
         );
         assert_eq!(saved(bundle).content_hash, edit_fingerprint(&edited));
-        assert_eq!(result, Ok(Shared::Link("https://cap.link/editor".into())));
+        assert_eq!(returned_link(&result), "https://cap.link/editor");
     }
 
     /// What the editor's Get link hands over as the image the capture shows:
@@ -6457,8 +7197,8 @@ mod share_turn_tests {
                 (sha(&std::fs::read(&edited).unwrap()), Some("shot1".into())),
             ]
         );
-        assert_eq!(first, Ok(Shared::Link("https://cap.link/shot1".into())));
-        assert_eq!(second, first);
+        assert_eq!(returned_link(&first), "https://cap.link/shot1");
+        assert_eq!(returned_link(&second), returned_link(&first));
         assert_eq!(saved(bundle).content_hash, edit_fingerprint(&edited));
     }
 
@@ -6495,7 +7235,7 @@ mod share_turn_tests {
         assert_eq!(uploads[0].0, sha(&std::fs::read(&original).unwrap()));
         assert_eq!(uploads[1].0, sha(&std::fs::read(&edited).unwrap()), "the edit lands last");
         let record = saved(bundle);
-        assert_eq!(card, Ok(Shared::Link(record.link.clone())));
+        assert_eq!(returned_link(&card), record.link);
         assert_eq!(record.content_hash, edit_fingerprint(&edited));
     }
 
@@ -6536,7 +7276,7 @@ mod share_turn_tests {
 
         let c_bytes = std::fs::read(crate::screenshot_canvas::output::edited_path(bundle)).unwrap();
         assert_eq!(card, Ok(Shared::Superseded));
-        assert_eq!(pin, Ok(Shared::Link("https://cap.link/saved".into())));
+        assert_eq!(returned_link(&pin), "https://cap.link/saved");
         let uploads = ops.uploads.lock().unwrap().clone();
         assert_eq!(
             uploads,
@@ -6581,7 +7321,7 @@ mod share_turn_tests {
         let record = saved(bundle);
         assert_eq!(record.id, "shot1");
         assert_eq!(record.content_hash, edit_fingerprint(&edited));
-        assert_eq!(result, Ok(Shared::Link("https://cap.link/shot1".into())));
+        assert_eq!(returned_link(&result), "https://cap.link/shot1");
     }
 
     /// Edit A has a saved link; edit B goes up into its record, and A is
@@ -6619,7 +7359,7 @@ mod share_turn_tests {
         let record = saved(bundle);
         assert_eq!(record.id, "saved");
         assert_eq!(record.content_hash, edit_fingerprint(&a));
-        assert_eq!(result, Ok(Shared::Link("https://cap.link/saved".into())));
+        assert_eq!(returned_link(&result), "https://cap.link/saved");
     }
 
     /// Edit A has a saved link; edit B goes up into its record, A is restored
@@ -6659,7 +7399,10 @@ mod share_turn_tests {
         let source = share_source(bundle, &a);
         assert_eq!(source.link, None);
         assert_eq!(source.video_id.as_deref(), Some("saved"));
-        assert_eq!(slot.pending().as_deref(), Some("saved"));
+        assert_eq!(
+            slot.pending().as_ref().map(|pending| pending.id.as_str()),
+            Some("saved")
+        );
 
         // The next Get link puts A back into the record before the link goes out.
         *ops.fail.lock().unwrap() = None;
@@ -6669,7 +7412,7 @@ mod share_turn_tests {
         assert_eq!(uploads[2], (sha(&a_bytes), Some("saved".into())));
         assert_eq!(saved(bundle).content_hash, edit_fingerprint(&a));
         assert_eq!(*slot.pending(), None);
-        assert_eq!(result, Ok(Shared::Link("https://cap.link/saved".into())));
+        assert_eq!(returned_link(&result), "https://cap.link/saved");
     }
 
     /// The saved record cannot be marked untrusted: nothing is uploaded into
@@ -6694,7 +7437,10 @@ mod share_turn_tests {
 
         assert!(result.is_err(), "{result:?}");
         assert!(ops.uploads.lock().unwrap().is_empty());
-        assert_eq!(slot.pending().as_deref(), Some("saved"));
+        assert_eq!(
+            slot.pending().as_ref().map(|pending| pending.id.as_str()),
+            Some("saved")
+        );
     }
 
     /// An upload goes stale (the edit changed) and a newer request takes
@@ -6728,7 +7474,7 @@ mod share_turn_tests {
         assert_eq!(uploads[1].1.as_deref(), Some("shot1"), "into the first upload's record");
         let record = saved(bundle);
         assert_eq!(record.id, "shot1");
-        assert_eq!(newer, Ok(Shared::Link("https://cap.link/shot1".into())));
+        assert_eq!(returned_link(&newer), "https://cap.link/shot1");
         assert_eq!(
             record.content_hash,
             edit_fingerprint(&crate::screenshot_canvas::output::edited_path(bundle))
