@@ -356,6 +356,10 @@ impl QueuedAction {
     }
 
     fn dispatch(self, cx: &mut App) {
+        #[cfg(target_os = "linux")]
+        if crate::screenshot::CAPTURE_VISIBILITY.try_read().is_err() {
+            return;
+        }
         tracing::info!("executing Cap action");
         if let Err(error) = self.execute(cx) {
             tracing::error!(%error, "failed to handle deep link action");
@@ -650,6 +654,13 @@ pub fn init(cx: &mut App) {
             } else {
                 None
             };
+            #[cfg(target_os = "linux")]
+            if let Some((target, request)) = &stop_target
+                && !cx.update(|cx| crate::app_windows::link_stop_prompt_safe(cx))
+            {
+                request.review_without_window(target, cx).await;
+                continue;
+            }
             match crate::url_api::current_gate() {
                 crate::url_api::Gate::Run => {}
                 crate::url_api::Gate::Drop => {

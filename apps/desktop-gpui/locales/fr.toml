@@ -4969,7 +4969,9 @@ title = "Laisser une autre app contrôler Cap ?"
 [url_api.settings]
 description = "Permet à d’autres apps de lancer des captures et des enregistrements avec des liens cap-desktop://."
 label = "Autoriser d’autres apps à contrôler Cap"
-linux_stop_links = "Cap ignore les liens d'arrêt pendant l'enregistrement d'un écran ou d'une zone. Arrêtez l'enregistrement dans Cap. En mode Studio, vous pouvez aussi mettre l'enregistrement en pause et rouvrir le lien."
+linux_stop_code = "Obtenir un code d’arrêt à usage unique"
+linux_stop_code_prompt = "Saisissez le code à huit chiffres des réglages de Cap."
+linux_stop_links = "Avant de filmer un écran ou une zone, obtenez un code ici. À réception d’un lien d’arrêt, vous avez 60 secondes pour exécuter Cap --review-stop dans un terminal hors de la capture."
 title = "Automatisation"
 
 [screenshot_output.output]

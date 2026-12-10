@@ -505,6 +505,8 @@ pub struct RecordingSession {
     limit_lifted: bool,
     failure_monitor: Option<Task<()>>,
     recording_generation: u64,
+    #[cfg(any(test, target_os = "linux"))]
+    stop_link_code: Option<(u64, u64, String)>,
     countdown_remaining: Option<u32>,
     countdown_cue_abort: Option<futures_util::future::AbortHandle>,
     start_gate: Option<cap_recording::RecordingStartGate>,
@@ -575,6 +577,8 @@ impl RecordingSession {
             limit_lifted: false,
             failure_monitor: None,
             recording_generation: 0,
+            #[cfg(any(test, target_os = "linux"))]
+            stop_link_code: None,
             countdown_remaining: None,
             countdown_cue_abort: None,
             start_gate: None,
@@ -791,6 +795,33 @@ impl RecordingSession {
             self.controls_open = open;
             cx.notify();
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn prepare_link_stop_code(&mut self) -> Option<String> {
+        if self.phase != Phase::Idle || crate::url_api::current_gate() != crate::url_api::Gate::Run
+        {
+            return None;
+        }
+        let mut bytes = [0u8; 4];
+        getrandom::getrandom(&mut bytes).ok()?;
+        let code = format!("{:08}", u32::from_le_bytes(bytes) % 100_000_000);
+        self.stop_link_code = Some((
+            self.recording_generation.wrapping_add(1),
+            crate::url_api::switch_revision(),
+            code.clone(),
+        ));
+        Some(code)
+    }
+
+    #[cfg(any(test, target_os = "linux"))]
+    pub(crate) fn take_link_stop_code(&mut self, revision: u64) -> Option<String> {
+        self.stop_link_code
+            .take()
+            .filter(|(generation, switch, _)| {
+                *generation == self.recording_generation && *switch == revision
+            })
+            .map(|(_, _, code)| code)
     }
 
     pub fn countdown_remaining(&self) -> Option<u32> {
@@ -3756,5 +3787,29 @@ mod link_stop_tests {
         let mut restarted = ticket(2, false, 0);
         restarted.started_at = start + Duration::from_secs(1);
         assert!(!restarted.received_during_recording(start, None));
+    }
+}
+
+#[cfg(test)]
+mod stop_link_code_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn stop_code_is_single_use_and_bound_to_one_recording_and_permission(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            RecordingSession::init(cx).update(cx, |session, _| {
+                session.recording_generation = 7;
+                for (generation, revision, ok) in [(6, 8, false), (7, 9, false), (7, 8, true)] {
+                    session.stop_link_code = Some((generation, revision, "00123456".into()));
+                    assert_eq!(
+                        session.take_link_stop_code(8).as_deref(),
+                        ok.then_some("00123456")
+                    );
+                    assert_eq!(session.take_link_stop_code(8), None);
+                }
+            });
+        });
     }
 }

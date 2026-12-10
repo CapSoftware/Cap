@@ -6981,7 +6981,7 @@ fn after_stop_release(stop_reserved: bool, capture_busy: bool) -> AfterStopRelea
 
 /// A recording is starting or running, or a capture flow holds Cap's windows.
 #[cfg(target_os = "linux")]
-fn capture_busy(cx: &App) -> bool {
+pub(crate) fn capture_busy(cx: &App) -> bool {
     let windows = cx.global::<AppWindows>();
     RecordingSession::global(cx).read(cx).phase != Phase::Idle
         || windows.clean_capture.is_some()
@@ -6991,6 +6991,10 @@ fn capture_busy(cx: &App) -> bool {
 /// The whole start flow: bar up (in its Starting state), main window hidden,
 /// engine started with the bar excluded from capture.
 pub fn begin_recording(mut config: StartConfig, cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    if crate::screenshot::CAPTURE_VISIBILITY.try_read().is_err() {
+        return;
+    }
     let session = RecordingSession::global(cx);
     if session.read(cx).phase != Phase::Idle {
         return;

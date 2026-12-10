@@ -91,6 +91,7 @@ struct Open {
 }
 
 struct Tray {
+    link_review: bool,
     open: Option<Open>,
     opening: bool,
     /// Step-asides that came while an open was in progress: told once that
@@ -122,6 +123,7 @@ impl Global for Tray {}
 impl Tray {
     fn new(mode: Mode) -> Self {
         Self {
+            link_review: false,
             open: None,
             opening: false,
             closing: Vec::new(),
@@ -581,6 +583,13 @@ impl Tray {
     }
 }
 
+pub(crate) fn set_link_review(pending: bool, cx: &mut App) {
+    if cx.has_global::<Tray>() {
+        cx.global_mut::<Tray>().link_review = pending;
+        push(cx);
+    }
+}
+
 fn snapshot(cx: &mut App) -> StatusItemState {
     let (mode, recording, paused, notes_recording, meeting) = {
         let tray = cx.global::<Tray>();
@@ -615,6 +624,23 @@ fn snapshot(cx: &mut App) -> StatusItemState {
                 if actions.get(id) == Some(&Action::Tray(TrayItem::StopRecording)))
         });
         menu.insert(stop.map_or(0, |index| index + 1), row);
+    }
+    if tray.link_review {
+        let index = menu
+            .iter()
+            .position(|row| matches!(row, MenuRow::Separator { .. }))
+            .unwrap_or(menu.len());
+        menu.insert(
+            index,
+            MenuRow::Item {
+                id: tray.id_for("link-review".into()),
+                label: format!("{}  ·  Cap --review-stop", tr::main::link_stop::title()),
+                enabled: false,
+                icon_png: None,
+                shortcut: None,
+                children: Vec::new(),
+            },
+        );
     }
     tray.actions = actions;
     StatusItemState {

@@ -1,5 +1,8 @@
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "linux")]
+pub(crate) mod stop_review;
+
 #[cfg(windows)]
 static INSTANCE_MUTEX: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 

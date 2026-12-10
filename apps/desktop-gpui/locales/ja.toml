@@ -4969,7 +4969,9 @@ title = "別のアプリにCapの操作を許可しますか？"
 [url_api.settings]
 description = "他のアプリがcap-desktop://リンクでキャプチャや収録を開始できます。"
 label = "他のアプリにCapの操作を許可"
-linux_stop_links = "ディスプレイや指定範囲の録画中は停止リンクが無効です。Capで録画を停止してください。Studioモードでは、録画を一時停止してからリンクを開き直すこともできます。"
+linux_stop_code = "停止用のワンタイムコードを取得"
+linux_stop_code_prompt = "Cap の設定に表示された 8 桁のコードを入力してください。"
+linux_stop_links = "画面や範囲の録画前にここでコードを取得してください。停止リンクが届いたら、60 秒以内に録画範囲外の端末で Cap --review-stop を実行してください。"
 title = "自動化"
 
 [screenshot_output.output]

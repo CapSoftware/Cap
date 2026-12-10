@@ -152,9 +152,6 @@ impl Request {
             .update(|cx| {
                 #[cfg(target_os = "linux")]
                 if !crate::app_windows::link_stop_prompt_safe(cx) {
-                    tracing::info!(
-                        "Ignored Stop link to keep the confirmation out of the recording"
-                    );
                     anyhow::bail!("The Stop confirmation could appear in the recording");
                 }
                 let bounds = Bounds::centered(None, size(px(460.), px(320.)), cx);
@@ -209,12 +206,77 @@ impl Request {
     }
 }
 
+#[cfg(target_os = "linux")]
+impl Request {
+    pub(super) async fn review_without_window(
+        &self,
+        target: &RecordingConfirmationTicket,
+        cx: &mut gpui::AsyncApp,
+    ) {
+        use crate::url_api::{self, Gate};
+        use futures_util::future::{Either, select};
+        use std::time::Duration;
+
+        if url_api::current_gate() != Gate::Run || self.cancelled.is_disconnected() {
+            return;
+        }
+        let Some(deadline) = PENDING
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|active| active.received_at.checked_add(Duration::from_secs(60)))
+        else {
+            return;
+        };
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return;
+        };
+        let Some(code) = cx.update(|cx| {
+            RecordingSession::global(cx).update(cx, |session, _| {
+                session.take_link_stop_code(self.switch_revision)
+            })
+        }) else {
+            tracing::info!("No Stop code was prepared for this recording");
+            return;
+        };
+        cx.update(|cx| crate::tray::set_link_review(true, cx));
+        let executor = cx.background_executor().clone();
+        let review = crate::single_instance::stop_review::review(&code, &executor);
+        let timeout = executor.timer(remaining);
+        let result = self
+            .until_cancelled(async {
+                match select(timeout, std::pin::pin!(review)).await {
+                    Either::Left(_) => None,
+                    Either::Right((reply, _)) => reply,
+                }
+            })
+            .await;
+        cx.update(|cx| {
+            crate::tray::set_link_review(false, cx);
+            let Some(reply) = result.flatten() else {
+                return;
+            };
+            if self.cancelled.is_disconnected()
+                || Instant::now() >= deadline
+                || !super::link_stop_is_current(target, self.switch_revision, cx)
+            {
+                return;
+            }
+            if reply.confirmed {
+                let session = RecordingSession::global(cx);
+                session.update(cx, |session, cx| session.stop(cx));
+                if session.read(cx).phase != crate::session::Phase::Stopping {
+                    return;
+                }
+            }
+            let _ = reply.acknowledge();
+        });
+    }
+}
+
 #[cfg(any(test, not(target_os = "macos")))]
 impl Request {
-    async fn until_cancelled(
-        &self,
-        answer: impl std::future::Future<Output = bool>,
-    ) -> Option<bool> {
+    async fn until_cancelled<T>(&self, answer: impl std::future::Future<Output = T>) -> Option<T> {
         use futures_util::future::{Either, select};
         let cancelled = self.cancelled.recv_async();
         match select(std::pin::pin!(cancelled), std::pin::pin!(answer)).await {

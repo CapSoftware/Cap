@@ -747,11 +747,22 @@ display track.
 
 ### Stop links on Linux
 
-When recording a display or area, Cap ignores Stop links so the confirmation
-stays out of the video. Use the recording bar, tray icon or shortcut Cap showed
-before recording. In Studio, you can also pause the recording yourself and
-open the link again. Instant keeps capturing while paused, so use a local
-Stop control.
+When you record a display or area, Cap keeps Stop requests off the screen.
+Before recording, go to **Settings → General → Automation** and select
+**Get a one-time Stop code**. If Cap asks for permission to let other apps
+control it, review that prompt first. Keep the code private.
+
+When a Stop link arrives, you have 60 seconds to review it. Run
+`Cap --review-stop` in a terminal outside the capture. For an AppImage, use
+its path in place of `Cap`. Enter the eight-digit code, then type `STOP` or
+`CANCEL`. The code works only for the first such request in your next recording.
+Cap’s regular tray menu shows when a request is pending. The menu cannot
+approve a request.
+
+You can always use the local Stop button, tray icon or shortcut. A change
+to the recording or the Automation setting cancels a pending request.
+When Studio is already paused, Cap can show its usual confirmation window.
+Instant keeps capturing while paused.
 
 ## Recents and the recordings library
 

@@ -4969,7 +4969,9 @@ title = "Einer anderen App erlauben, Cap zu steuern?"
 [url_api.settings]
 description = "Andere Apps können mit cap-desktop://-Links Bildschirmfotos und Aufnahmen starten."
 label = "Anderen Apps erlauben, Cap zu steuern"
-linux_stop_links = "Bei der Aufnahme eines Bildschirms oder Bereichs ignoriert Cap Links zum Stoppen. Stoppen Sie die Aufnahme direkt in Cap. Im Studio-Modus können Sie auch pausieren und den Link erneut öffnen."
+linux_stop_code = "Einmaligen Stoppcode abrufen"
+linux_stop_code_prompt = "Gib den achtstelligen Code aus den Cap-Einstellungen ein."
+linux_stop_links = "Hol dir hier vor einer Bildschirm- oder Bereichsaufnahme einen Code. Nach Eingang eines Stopp-Links hast du 60 Sekunden, um Cap --review-stop in einem Terminal außerhalb der Aufnahme auszuführen."
 title = "Automatisierung"
 
 [screenshot_output.output]

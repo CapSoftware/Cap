@@ -72,6 +72,9 @@ fn save_original_to_path(src: &Path, dest: &Path) -> std::io::Result<()> {
     crate::library::copy_file_to_path(src, dest)
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) static CAPTURE_VISIBILITY: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
 pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
     take_screenshot_with(target, CaptureOptions::default(), cx);
 }
@@ -91,6 +94,10 @@ pub(crate) fn take_wayland_window_screenshot(cx: &mut App) {
 /// [`take_screenshot`] with what this one capture adds: the keys held, a
 /// frozen frame to cut it from, the cursor.
 pub fn take_screenshot_with(target: ScreenCaptureTarget, options: CaptureOptions, cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    if CAPTURE_VISIBILITY.try_read().is_err() {
+        return;
+    }
     // The last try's failure notice would be in this one.
     #[cfg(target_os = "linux")]
     crate::text_capture::close_capture_failed(cx);
@@ -569,6 +576,10 @@ fn deliver(
 pub(crate) async fn capture_screen(
     target: ScreenCaptureTarget,
 ) -> anyhow::Result<image::DynamicImage> {
+    #[cfg(target_os = "linux")]
+    let _visible = CAPTURE_VISIBILITY
+        .try_read()
+        .map_err(|_| anyhow::anyhow!("A private dialog is open"))?;
     #[cfg(target_os = "macos")]
     if let Some(image) = without_controls(&target) {
         return Ok(image);
@@ -624,6 +635,10 @@ async fn capture_and_write(
     window_shot: Option<WindowShotPlan>,
     notch: Option<crate::notch_crop::Band>,
 ) -> anyhow::Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    let _visible = CAPTURE_VISIBILITY
+        .try_read()
+        .map_err(|_| anyhow::anyhow!("A private dialog is open"))?;
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     if capture::can_capture_hdr(
         &target,

@@ -4969,7 +4969,9 @@ title = "允许其他应用控制 Cap 吗？"
 [url_api.settings]
 description = "其他应用可以通过 cap-desktop:// 链接开始截图和录制。"
 label = "允许其他应用控制 Cap"
-linux_stop_links = "录制屏幕或指定区域时，Cap 会忽略停止录制的链接。请直接在 Cap 中停止录制。在 Studio 模式下，你也可以先暂停录制，再重新打开链接。"
+linux_stop_code = "获取一次性停止码"
+linux_stop_code_prompt = "请输入 Cap 设置中显示的八位数字码。"
+linux_stop_links = "录制屏幕或区域前，请先在此获取一次性停止码。收到停止链接后，请在 60 秒内于录制范围外的终端运行 Cap --review-stop。"
 title = "自动化"
 
 [screenshot_output.output]

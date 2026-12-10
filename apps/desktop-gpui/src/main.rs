@@ -454,6 +454,11 @@ fn main() {
     // that test and exits, before logging, crash capture or single-instance.
     cap_enc_ffmpeg::isolated_self_test::run_child_or_register_host();
 
+    #[cfg(target_os = "linux")]
+    if let Some(status) = single_instance::stop_review::run_from_args() {
+        std::process::exit(status);
+    }
+
     // A copy of Cap started to read one image's text does only that and exits,
     // so Vision's model never stays in the app's own process.
     #[cfg(target_os = "macos")]

@@ -17,6 +17,10 @@ use tokio::sync::oneshot;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 #[cfg(target_os = "linux")]
+mod keyboard_privacy;
+#[cfg(target_os = "linux")]
+pub use keyboard_privacy::{HiddenKeyboardInput, hide_keyboard_input};
+#[cfg(target_os = "linux")]
 pub mod wayland;
 
 #[derive(Clone)]
@@ -740,6 +744,18 @@ fn push_key_changes(
     }
 }
 
+fn release_recorded_key(code: &str, time_ms: f64, presses: &mut Vec<KeyPressEvent>) {
+    if let Some(event) = presses.iter().rev().find(|event| event.key_code == code)
+        && event.down
+    {
+        presses.push(KeyPressEvent {
+            down: false,
+            time_ms,
+            ..event.clone()
+        });
+    }
+}
+
 /// Time zero for cursor, click and key events: the start gate's arm point
 /// when the pipeline was primed ahead of the recording, else the pipeline
 /// epoch. `None` while a primed recording is still waiting for its cue.
@@ -835,8 +851,14 @@ pub fn spawn_cursor_recorder(
                 Vec::new()
             }
         };
+        #[cfg(target_os = "linux")]
+        let mut privacy = keyboard_privacy::KeyboardPoll::default();
+        #[cfg(target_os = "linux")]
+        let mut held_keys = || privacy.sample(held_keys);
+        #[cfg(not(target_os = "linux"))]
+        let held_keys = || Some(held_keys());
         let mut last_mouse_state = device_state.get_mouse();
-        let mut last_keys: Vec<device_query::Keycode> = held_keys();
+        let mut last_keys = held_keys().unwrap_or_default();
 
         let mut last_position =
             cap_cursor_capture::RawCursorPosition::from_coords(last_mouse_state.coords);
@@ -897,7 +919,7 @@ pub fn spawn_cursor_recorder(
                 last_mouse_state = device_state.get_mouse();
                 last_position =
                     cap_cursor_capture::RawCursorPosition::from_coords(last_mouse_state.coords);
-                last_keys = held_keys();
+                last_keys = held_keys().unwrap_or_default();
                 continue;
             };
             #[cfg(windows)]
@@ -1075,14 +1097,20 @@ pub fn spawn_cursor_recorder(
                 last_mouse_state = mouse_state;
             }
 
-            let current_keys = held_keys();
-            push_key_changes(
-                &last_keys,
-                &current_keys,
-                elapsed,
-                &mut response.keyboard_presses,
-            );
-            last_keys = current_keys;
+            if let Some(current_keys) = held_keys() {
+                push_key_changes(
+                    &last_keys,
+                    &current_keys,
+                    elapsed,
+                    &mut response.keyboard_presses,
+                );
+                last_keys = current_keys;
+            } else {
+                for key in last_keys.drain(..) {
+                    let (_, code) = keycode_to_string(&key);
+                    release_recorded_key(&code, elapsed, &mut response.keyboard_presses);
+                }
+            }
 
             if has_incremental_outputs && last_flush.elapsed() >= flush_interval {
                 let delta = flushed.take(&incremental_outputs, &response);
@@ -2136,6 +2164,26 @@ mod key_change_tests {
                 press("Space", "Space", true),
                 press("b", "B", true),
                 press("a", "A", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_private_interval_closes_only_recorded_key_downs_once() {
+        let control = press("LControl", "LControl", true);
+        let mut presses = vec![control.clone()];
+        for code in ["LShift", "LControl", "LControl"] {
+            release_recorded_key(code, 48.0, &mut presses);
+        }
+        assert_eq!(
+            presses,
+            vec![
+                control.clone(),
+                KeyPressEvent {
+                    down: false,
+                    time_ms: 48.0,
+                    ..control
+                },
             ]
         );
     }

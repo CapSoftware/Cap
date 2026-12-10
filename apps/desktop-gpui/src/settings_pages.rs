@@ -2500,6 +2500,78 @@ impl SettingsWindow {
         .detach();
     }
 
+    #[cfg(target_os = "linux")]
+    fn show_stop_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::app_windows::capture_busy(cx) {
+            return;
+        }
+        let Ok(privacy) = crate::screenshot::CAPTURE_VISIBILITY.try_write() else {
+            return;
+        };
+        let session = crate::session::RecordingSession::global(cx);
+        let Some(code) = session.update(cx, |session, _| session.prepare_link_stop_code()) else {
+            return;
+        };
+        let answer = window.prompt(
+            gpui::PromptLevel::Info,
+            &format!("{}\n\n{code}", tr::url_api::settings::linux_stop_code()),
+            None,
+            &[tr::settings::prompt::ok()],
+            cx,
+        );
+        cx.spawn(async move |_, cx| {
+            let _ = answer.await;
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+            drop(privacy);
+        })
+        .detach();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn prepare_stop_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::session::{Phase, RecordingSession};
+        use crate::url_api::{self, Gate};
+
+        if RecordingSession::global(cx).read(cx).phase != Phase::Idle {
+            return;
+        }
+        match url_api::current_gate() {
+            Gate::Drop => return,
+            Gate::Run => return self.show_stop_code(window, cx),
+            Gate::Ask => {}
+        }
+        let revision = url_api::switch_revision();
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            tr::url_api::prompt::title(),
+            Some(tr::url_api::settings::description()),
+            &[
+                gpui::PromptButton::ok(tr::url_api::prompt::allow()),
+                gpui::PromptButton::cancel(tr::common::cancel()),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await.ok() != Some(0) {
+                return;
+            }
+            this.update_in(cx, |this, window, cx| {
+                if revision == url_api::switch_revision()
+                    && url_api::current_gate() == Gate::Ask
+                    && RecordingSession::global(cx).read(cx).phase == Phase::Idle
+                {
+                    url_api::remember_answer(true);
+                    this.show_stop_code(window, cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub(crate) fn render_url_api(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         self.section(
             tr::url_api::settings::title(),
@@ -2523,6 +2595,21 @@ impl SettingsWindow {
                     )
                     .into_any_element(),
                 )])
+                .into_any_element(),
+                #[cfg(target_os = "linux")]
+                ui::Button::settings(
+                    &self.theme,
+                    "prepare-stop-code",
+                    ui::ButtonVariant::Gray,
+                    ui::ButtonSize::Md,
+                )
+                .label(tr::url_api::settings::linux_stop_code())
+                .disabled(
+                    !crate::url_api::allowed()
+                        || crate::session::RecordingSession::global(cx).read(cx).phase
+                            != crate::session::Phase::Idle,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.prepare_stop_code(window, cx)))
                 .into_any_element(),
             ],
         )
