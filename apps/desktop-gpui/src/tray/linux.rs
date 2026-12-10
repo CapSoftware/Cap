@@ -93,28 +93,52 @@ struct Open {
 #[derive(Default)]
 struct RecordingHosts {
     session: Option<u64>,
+    generation: u64,
+    pending: bool,
     original: Vec<String>,
     registered: Vec<String>,
 }
 
 impl RecordingHosts {
-    fn update(&mut self, active: bool, session: u64) {
+    fn update(&mut self, active: bool, session: u64) -> Option<u64> {
+        if self.session.is_some() == active {
+            return None;
+        }
+        self.generation = self.generation.wrapping_add(1);
         self.session = active.then_some(session);
-        if !active {
-            self.original.clear();
-        } else if self.original.is_empty() {
+        self.original.clear();
+        if active {
             self.original.clone_from(&self.registered);
         }
+        self.pending = active && self.original.is_empty();
+        self.pending.then_some(self.generation)
     }
 
     fn registration(&mut self, session: u64, owners: Vec<String>) {
         self.registered = owners;
-        self.update(self.session.is_some(), session);
+        if self.session.is_some() {
+            self.session = Some(session);
+        }
+        if self.pending && self.original.is_empty() {
+            self.original.clone_from(&self.registered);
+        }
+    }
+
+    fn finish_snapshot(&mut self, generation: u64, mut owners: Vec<String>) {
+        if !self.pending || self.generation != generation {
+            return;
+        }
+        if !self.original.is_empty() {
+            owners.retain(|owner| self.original.contains(owner));
+        }
+        self.original = owners;
+        self.pending = false;
     }
 
     fn allows(&self, session: u64, sender: &str) -> bool {
         self.session.is_none_or(|pinned| {
-            pinned == session
+            !self.pending
+                && pinned == session
                 && self.original.iter().any(|host| host == sender)
                 && self.registered.iter().any(|host| host == sender)
         })
@@ -152,12 +176,34 @@ struct Tray {
 
 impl Global for Tray {}
 
-impl Tray {
-    fn sync_recording_hosts(&mut self) {
-        self.recording_hosts
-            .update(self.recording || self.notes_recording, self.session);
+fn sync_recording_hosts(cx: &mut App) {
+    let tray = cx.global_mut::<Tray>();
+    let Some(generation) = tray
+        .recording_hosts
+        .update(tray.recording || tray.notes_recording, tray.session)
+    else {
+        return;
+    };
+    if tray.host_shown == Some(false) {
+        tray.recording_hosts.finish_snapshot(generation, Vec::new());
+        return;
     }
+    // The icon may be hidden or still opening. Only owners present at
+    // recording start can gain controls when the icon appears later.
+    let snapshot =
+        gpui_tokio::Tokio::spawn(cx, cap_utils::linux_status_item::current_panel_owners());
+    cx.spawn(async move |cx| {
+        let owners = snapshot.await.unwrap_or_default();
+        cx.update(|cx| {
+            cx.global_mut::<Tray>()
+                .recording_hosts
+                .finish_snapshot(generation, owners);
+        });
+    })
+    .detach();
+}
 
+impl Tray {
     fn new(mode: Mode) -> Self {
         Self {
             recording_hosts: RecordingHosts::default(),
@@ -956,10 +1002,10 @@ pub fn set_recording(recording: bool, cx: &mut App) {
     }
     let tray = cx.global_mut::<Tray>();
     tray.recording = recording;
-    tray.sync_recording_hosts();
     if !recording {
         tray.paused = false;
     }
+    sync_recording_hosts(cx);
     push(cx);
     tracing::info!(recording, "tray recording state");
 }
@@ -979,7 +1025,7 @@ pub fn set_notes_recording(on: bool, cx: &mut App) {
     }
     let tray = cx.global_mut::<Tray>();
     tray.notes_recording = on;
-    tray.sync_recording_hosts();
+    sync_recording_hosts(cx);
     push(cx);
 }
 
@@ -1052,17 +1098,17 @@ mod tests {
         let mut hosts = RecordingHosts::default();
         assert!(hosts.allows(1, ":1.99"));
         hosts.registration(1, vec![":1.42".into(), ":1.43".into()]);
-        hosts.update(true, 1);
+        assert_eq!(hosts.update(true, 1), None);
         assert!(hosts.allows(1, ":1.42"));
         assert!(hosts.allows(1, ":1.43"));
         assert!(!hosts.allows(1, ":1.99"));
         hosts.registration(1, vec![":1.99".into()]);
         assert!(!hosts.allows(1, ":1.99"));
         assert!(!hosts.allows(2, ":1.42"));
-        hosts.update(false, 1);
+        assert_eq!(hosts.update(false, 1), None);
         assert!(hosts.allows(1, ":1.99"));
         hosts.registration(2, vec![":1.99".into()]);
-        hosts.update(true, 2);
+        assert_eq!(hosts.update(true, 2), None);
         assert!(hosts.allows(2, ":1.99"));
         assert!(!hosts.allows(2, ":1.42"));
     }
@@ -1070,7 +1116,8 @@ mod tests {
     #[test]
     fn recording_controls_follow_the_original_panel_across_icon_reopens() {
         let mut hosts = RecordingHosts::default();
-        hosts.update(true, 1);
+        let generation = hosts.update(true, 1).unwrap();
+        hosts.finish_snapshot(generation, vec![":1.42".into()]);
         assert!(!hosts.allows(1, ":1.42"));
         hosts.registration(2, Vec::new());
         hosts.registration(2, vec![":1.42".into()]);
@@ -1091,7 +1138,7 @@ mod tests {
     #[test]
     fn queued_registrations_preserve_the_first_owner_set() {
         let mut hosts = RecordingHosts::default();
-        hosts.update(true, 1);
+        let generation = hosts.update(true, 1).unwrap();
         let events = [vec![":1.42".into()], vec![":1.42".into(), ":1.99".into()]].map(|owners| {
             StatusItemEvent::HostChanged {
                 host: TrayHost::Shown,
@@ -1104,8 +1151,30 @@ mod tests {
             };
             hosts.registration(1, owners);
         }
+        assert!(!hosts.allows(1, ":1.42"));
+        hosts.finish_snapshot(generation, vec![":1.42".into(), ":1.99".into()]);
         assert!(hosts.allows(1, ":1.42"));
         assert!(!hosts.allows(1, ":1.99"));
+    }
+
+    #[test]
+    fn a_late_panel_cannot_take_over_a_trayless_recording() {
+        let mut hosts = RecordingHosts::default();
+        let first = hosts.update(true, 1).unwrap();
+        hosts.registration(1, vec![":1.99".into()]);
+        assert!(!hosts.allows(1, ":1.99"));
+        hosts.finish_snapshot(first, Vec::new());
+        hosts.registration(2, vec![":1.99".into()]);
+        assert!(!hosts.allows(2, ":1.99"));
+        assert_eq!(hosts.update(true, 2), None);
+        assert_eq!(hosts.update(false, 2), None);
+        hosts.registration(3, Vec::new());
+        let next = hosts.update(true, 3).unwrap();
+        hosts.finish_snapshot(first, vec![":1.99".into()]);
+        hosts.registration(3, vec![":1.99".into()]);
+        assert!(!hosts.allows(3, ":1.99"));
+        hosts.finish_snapshot(next, vec![":1.99".into()]);
+        assert!(hosts.allows(3, ":1.99"));
     }
 
     #[gpui::test]

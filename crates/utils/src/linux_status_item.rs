@@ -188,6 +188,22 @@ pub(crate) async fn panel_owners(
     Ok(owners)
 }
 
+pub async fn current_panel_owners() -> Vec<String> {
+    let snapshot = async {
+        let connection = Connection::session().await.ok()?;
+        let bus = zbus::fdo::DBusProxy::new(&connection).await.ok()?;
+        let name = zbus::names::BusName::try_from(WATCHER).ok()?;
+        let owner = bus.get_name_owner(name.clone()).await.ok()?;
+        let owners = panel_owners(&connection, owner.as_str()).await.ok()?;
+        (bus.get_name_owner(name).await.ok()? == owner).then_some(owners)
+    };
+    tokio::time::timeout(OPERATION_TIMEOUT, snapshot)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
 struct Shared {
     hosts: Vec<String>,
     state: StatusItemState,
