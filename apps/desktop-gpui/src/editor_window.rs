@@ -4418,14 +4418,14 @@ impl EditorWindow {
         self.playhead = next;
         self.view.playhead = next;
         self.view.playing = self.playing;
-        if self.playing && frame != self.playhead_epoch_start {
+        if self.playing && frame > self.playhead_epoch_start {
             // The first sample past the epoch's start frame is what proves
             // the engine is live. Samples *at* the start frame are the play
             // command's own seek echo and the engine's first tick -- both can
             // arrive long before frames actually flow, and anchoring the
             // extrapolation on them would re-create the jump.
             if !self.playhead_epoch_live {
-                self.voiceover_frame(cx);
+                self.voiceover_frame(next, cx);
             }
             self.playhead_epoch_live = true;
         }

@@ -5,6 +5,7 @@ mod capture;
 
 pub(super) struct Voiceover {
     start: f64,
+    capture_start: Option<f64>,
     lane: u32,
     play_audio: bool,
     previous_speed: cap_editor::PreviewSpeed,
@@ -27,21 +28,34 @@ impl Drop for Voiceover {
 }
 
 impl Voiceover {
+    fn begin_capture(&mut self, at: f64) -> bool {
+        let Some(signal) = &self.signal else {
+            return false;
+        };
+        if self.capture_start.is_some()
+            || !signal.ready.load(Ordering::Acquire)
+            || signal.stop.load(Ordering::Acquire)
+        {
+            return false;
+        }
+        self.capture_start = Some(at.max(self.start));
+        signal.writing.store(true, Ordering::Release);
+        true
+    }
+
+    fn recorded_position(&self) -> Option<(f64, u32)> {
+        Some((self.capture_start?, self.lane))
+    }
+
     fn elapsed(&self) -> Option<f64> {
+        self.capture_start?;
         let signal = self.signal.as_ref()?;
-        signal
-            .writing
-            .load(Ordering::Acquire)
-            .then(|| f64::from(signal.elapsed_ms.load(Ordering::Relaxed)) / 1000.)
+        Some(f64::from(signal.elapsed_ms.load(Ordering::Relaxed)) / 1000.)
     }
 
     fn range(&self) -> Option<(f64, f64, u32, f32)> {
-        Some((
-            self.start,
-            self.start + self.elapsed()?,
-            self.lane,
-            self.level,
-        ))
+        let (start, lane) = self.recorded_position()?;
+        Some((start, start + self.elapsed()?, lane, self.level))
     }
 
     fn inputs(&self) -> Vec<ui::MenuItem> {
@@ -123,6 +137,7 @@ impl EditorWindow {
         let request = Rc::new(());
         self.voiceover = Some(Voiceover {
             start: self.playhead,
+            capture_start: None,
             lane: self.project.timeline.as_ref().map_or(0, |timeline| {
                 edits::free_lane(&timeline.audio_segments, self.playhead, f64::INFINITY)
             }),
@@ -268,7 +283,7 @@ impl EditorWindow {
                             if voiceover_needs_transport(start, this.total_duration()) {
                                 this.start_playback(start, cx);
                             } else {
-                                this.voiceover_frame(cx);
+                                this.voiceover_frame(start, cx);
                             }
                             cx.notify();
                         }
@@ -302,14 +317,9 @@ impl EditorWindow {
             .is_some_and(|current| Arc::ptr_eq(signal, current))
     }
 
-    pub(super) fn voiceover_frame(&self, cx: &mut Context<Self>) {
-        if let Some(signal) = self
-            .voiceover
-            .as_ref()
-            .and_then(|panel| panel.signal.as_ref())
-            && signal.ready.load(Ordering::Acquire)
-            && !signal.stop.load(Ordering::Acquire)
-            && !signal.writing.swap(true, Ordering::AcqRel)
+    pub(super) fn voiceover_frame(&mut self, at: f64, cx: &mut Context<Self>) {
+        if let Some(panel) = &mut self.voiceover
+            && panel.begin_capture(at)
         {
             cx.notify();
         }
@@ -333,7 +343,7 @@ impl EditorWindow {
             self.show_notice(tr::editor::voiceover::playback_stopped(), window, cx);
             return true;
         }
-        self.voiceover_frame(cx);
+        self.voiceover_frame(self.total, cx);
         self.play_until = None;
         self.playback_follow.reset();
         if let Some(transport) = &self.transport {
@@ -377,14 +387,15 @@ impl EditorWindow {
 
     fn close_voiceover(&mut self, cx: &mut Context<Self>) -> Option<(f64, u32)> {
         let panel = self.voiceover.as_ref()?;
-        let position = (panel.start, panel.lane);
+        let rewind = panel.start;
+        let position = panel.recorded_position();
         if self.playing {
             self.stop_playback(cx);
         }
         self.reset_voiceover();
-        self.seek_to_time(position.0, cx);
+        self.seek_to_time(rewind, cx);
         cx.notify();
-        Some(position)
+        position
     }
 
     fn cancel_voiceover(&mut self, cx: &mut Context<Self>) {
@@ -706,6 +717,7 @@ mod tests {
     fn pending_panel(signal: &Arc<capture::Signal>) -> Voiceover {
         Voiceover {
             start: 2.,
+            capture_start: None,
             lane: 1,
             play_audio: false,
             previous_speed: cap_editor::PreviewSpeed::NORMAL,
@@ -723,14 +735,82 @@ mod tests {
     #[test]
     fn live_range_uses_recorded_audio_time_and_preserves_the_reserved_lane() {
         let signal = Arc::new(capture::Signal::default());
-        let panel = pending_panel(&signal);
+        let mut panel = pending_panel(&signal);
+        assert!(!panel.begin_capture(2.));
         assert!(panel.range().is_none());
         signal.ready.store(true, Ordering::Release);
         assert!(panel.range().is_none());
-        signal.writing.store(true, Ordering::Release);
+        assert!(panel.begin_capture(2.));
         assert_eq!(panel.range(), Some((2., 2., 1, 0.)));
         signal.elapsed_ms.store(3750, Ordering::Relaxed);
         assert_eq!(panel.range(), Some((2., 5.75, 1, 0.)));
+    }
+
+    #[test]
+    fn delayed_first_frame_anchors_the_take_and_the_live_segment_once() {
+        let signal = Arc::new(capture::Signal::default());
+        let mut panel = pending_panel(&signal);
+        signal.ready.store(true, Ordering::Release);
+        assert_eq!(panel.recorded_position(), None);
+        assert!(panel.begin_capture(frame_seconds(147)));
+        assert!(signal.writing.load(Ordering::Acquire));
+        signal.elapsed_ms.store(750, Ordering::Relaxed);
+        assert!(!panel.begin_capture(3.2));
+        assert_eq!(panel.range(), Some((2.45, 3.2, 1, 0.)));
+        assert_eq!(panel.recorded_position(), Some((2.45, 1)));
+        assert_eq!(panel.start, 2.);
+    }
+
+    #[test]
+    fn delayed_narration_keeps_its_offset_after_undo_redo_and_reopen() {
+        let root = tempfile::tempdir().unwrap();
+        let mut project = ProjectConfiguration::default();
+        assert!(edits::ensure_timeline(&mut project, &[3.]));
+        let mut history = edits::ProjectHistory::new(project.clone());
+        let signal = Arc::new(capture::Signal::default());
+        let mut panel = pending_panel(&signal);
+        signal.ready.store(true, Ordering::Release);
+        assert!(panel.begin_capture(frame_seconds(147)));
+        let (start, lane) = panel.recorded_position().unwrap();
+        edits::insert_audio_segment(
+            project.timeline.as_mut().unwrap(),
+            edits::default_audio_segment(
+                start,
+                start + 0.75,
+                lane,
+                "assets/audio/voice.wav".into(),
+                "Voice".into(),
+                Some(0.75),
+            ),
+        );
+        history.record(&project);
+        let undone = history.undo().unwrap().timeline.as_ref().unwrap();
+        assert!(undone.audio_segments.is_empty());
+        history.redo().unwrap().write(root.path()).unwrap();
+        let reopened = ProjectConfiguration::load(root.path()).unwrap();
+        let timeline = reopened.timeline.unwrap();
+        let segment = &timeline.audio_segments[0];
+        assert_eq!((segment.start, segment.end, segment.track), (2.45, 3.2, 1));
+        assert_eq!(timeline.duration(), 3.2);
+    }
+
+    #[test]
+    fn recording_at_the_end_keeps_the_requested_position_and_ignores_late_ticks() {
+        let signal = Arc::new(capture::Signal::default());
+        let mut panel = pending_panel(&signal);
+        signal.ready.store(true, Ordering::Release);
+        panel.start = 2.125;
+        assert!(panel.begin_capture(panel.start));
+        assert!(!panel.begin_capture(3.));
+        assert_eq!(panel.recorded_position(), Some((2.125, 1)));
+
+        let stopped = Arc::new(capture::Signal::default());
+        let mut cancelled = pending_panel(&stopped);
+        stopped.ready.store(true, Ordering::Release);
+        stopped.stop.store(true, Ordering::Release);
+        assert!(!cancelled.begin_capture(2.5));
+        assert!(!stopped.writing.load(Ordering::Acquire));
+        assert!(cancelled.recorded_position().is_none());
     }
 
     #[test]
