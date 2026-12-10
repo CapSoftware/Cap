@@ -124,11 +124,11 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::editor::voiceover::storage_stopped(),
-            "Cap stopped recording and saved your audio. Check the available disk space.",
+            "Recording stopped early. Your voiceover may be incomplete. Check the available disk space.",
         ),
         (
             tr::editor::voiceover::recovery(),
-            "Cap couldn’t finish saving the voiceover. The audio file is available for recovery.",
+            "Cap couldn’t finish saving the voiceover. The recovery file may be incomplete.",
         ),
         (tr::editor::voiceover::title(), "Voiceover"),
         (

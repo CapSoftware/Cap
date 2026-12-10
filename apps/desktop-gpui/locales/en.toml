@@ -4658,8 +4658,8 @@ show = "Show transcript"
 
 [editor.voiceover]
 storage_failed = "Cap couldn’t write the voiceover. Check the project folder and free disk space."
-storage_stopped = "Cap stopped recording and saved your audio. Check the available disk space."
-recovery = "Cap couldn’t finish saving the voiceover. The audio file is available for recovery."
+storage_stopped = "Recording stopped early. Your voiceover may be incomplete. Check the available disk space."
+recovery = "Cap couldn’t finish saving the voiceover. The recovery file may be incomplete."
 playback_stopped = "Playback stopped before the end of the project."
 finish_before_closing = "Stop or discard your voiceover before closing the editor."
 interrupted = "The microphone stopped. Your voiceover was saved up to that point."

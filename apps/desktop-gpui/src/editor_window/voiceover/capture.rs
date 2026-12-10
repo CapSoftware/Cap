@@ -4,7 +4,7 @@ use std::{
     io::{self, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::{Duration, Instant},
@@ -21,6 +21,7 @@ use cpal::{
 };
 
 static VOICEOVER_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+const PACKET_CAPACITY: usize = 64;
 const PCM_HEADER_BYTES: u64 = 44;
 const RIFF_OVERHEAD: u64 = PCM_HEADER_BYTES - 8;
 const MAX_WAV_FRAMES: u64 = (u32::MAX as u64 - RIFF_OVERHEAD) / 2;
@@ -42,10 +43,38 @@ pub(super) struct Signal {
     pub peak: AtomicU32,
     pub elapsed_ms: AtomicU32,
     failed: AtomicBool,
+    overflow: Mutex<Option<Vec<i16>>>,
     _claim: Option<VoiceoverClaim>,
 }
 
 impl Signal {
+    fn capture_packet(
+        &self,
+        send: &flume::Sender<Vec<i16>>,
+        convert: impl FnOnce() -> Option<Vec<i16>>,
+    ) {
+        let Ok(mut overflow) = self.overflow.try_lock() else {
+            return;
+        };
+        if self.stop.load(Ordering::Acquire) || self.failed.load(Ordering::Acquire) {
+            return;
+        }
+        self.ready.store(true, Ordering::Release);
+        if !self.writing.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(packet) = convert() else {
+            self.failed.store(true, Ordering::Release);
+            return;
+        };
+        if let Err(error) = send.try_send(packet) {
+            *overflow = Some(error.into_inner());
+            if !self.stop.load(Ordering::Acquire) {
+                self.failed.store(true, Ordering::Release);
+            }
+        }
+    }
+
     pub(super) fn in_use() -> bool {
         VOICEOVER_IN_FLIGHT.load(Ordering::Acquire)
     }
@@ -186,7 +215,7 @@ pub(super) fn record(project: &Path, mic: Option<&str>, signal: &Arc<Signal>) ->
     let rate = config.sample_rate().0;
     let channels = usize::from(config.channels());
     ensure!(channels > 0 && rate > 0, "Invalid microphone format");
-    let (send, packets) = flume::bounded(64);
+    let (send, packets) = flume::bounded(PACKET_CAPACITY);
     let capture = signal.clone();
     let error = signal.clone();
     ensure!(!signal.stop.load(Ordering::Acquire), "Capture cancelled");
@@ -194,17 +223,8 @@ pub(super) fn record(project: &Path, mic: Option<&str>, signal: &Arc<Signal>) ->
         &config.config(),
         config.sample_format(),
         move |data, _| {
-            if data.len() < channels
-                || capture.stop.load(Ordering::Acquire)
-                || capture.failed.load(Ordering::Acquire)
-            {
-                return;
-            }
-            capture.ready.store(true, Ordering::Release);
-            if capture.writing.load(Ordering::Acquire)
-                && convert(data, channels).is_none_or(|packet| send.try_send(packet).is_err())
-            {
-                capture.failed.store(true, Ordering::Release);
+            if data.len() >= channels {
+                capture.capture_packet(&send, || convert(data, channels));
             }
         },
         move |err| {
@@ -311,12 +331,15 @@ fn write_packets(
     let mut last_check = last_packet;
     let check_frames = u64::from(rate) * DISK_SPACE_POLL_INTERVAL.as_secs();
     let mut next_check = check_frames;
-    let end = loop {
+    let mut end = loop {
+        if signal.failed.load(Ordering::Acquire) {
+            break TakeEnd::Interrupted;
+        }
+        if signal.stop.load(Ordering::Acquire) {
+            break TakeEnd::Stopped;
+        }
         if frames >= next_check || last_check.elapsed() >= DISK_SPACE_POLL_INTERVAL {
             if let Err(error) = space() {
-                if frames == 0 {
-                    return Err(error);
-                }
                 tracing::warn!(%error, "Stopping voiceover to preserve the audio already recorded");
                 break TakeEnd::Storage;
             }
@@ -327,14 +350,6 @@ fn write_packets(
         let samples = match packets.recv_timeout(Duration::from_millis(25)) {
             Ok(packet) => packet,
             Err(flume::RecvTimeoutError::Timeout) => {
-                let failed = signal.failed.load(Ordering::Acquire);
-                if failed || signal.stop.load(Ordering::Acquire) {
-                    break if failed {
-                        TakeEnd::Interrupted
-                    } else {
-                        TakeEnd::Stopped
-                    };
-                }
                 let timeout = if frames == 0 { 12 } else { 3 };
                 if last_packet.elapsed() >= Duration::from_secs(timeout) {
                     break TakeEnd::Interrupted;
@@ -342,36 +357,72 @@ fn write_packets(
                 continue;
             }
             Err(flume::RecvTimeoutError::Disconnected) => {
-                break if signal.failed.load(Ordering::Acquire)
-                    || !signal.stop.load(Ordering::Acquire)
-                {
-                    TakeEnd::Interrupted
-                } else {
+                break if signal.stop.load(Ordering::Acquire) {
                     TakeEnd::Stopped
+                } else {
+                    TakeEnd::Interrupted
                 };
             }
         };
         last_packet = Instant::now();
-        let count = samples.len().min((MAX_WAV_FRAMES - frames) as usize);
-        let mut peak = 0;
-        let mut packet = writer.get_i16_writer(count as u32);
-        for sample in &samples[..count] {
-            packet.write_sample(*sample);
-            peak = peak.max(sample.unsigned_abs());
-        }
-        packet.flush()?;
-        signal.peak.fetch_max(u32::from(peak), Ordering::Relaxed);
-        frames += count as u64;
-        signal
-            .elapsed_ms
-            .store((frames * 1000 / u64::from(rate)) as u32, Ordering::Relaxed);
+        write_packet(&mut writer, signal, rate, &mut frames, &samples)?;
         if frames == MAX_WAV_FRAMES {
             break TakeEnd::Interrupted;
         }
     };
-    signal.stop.store(true, Ordering::Release);
+
+    let already_stopped = signal.stop.swap(true, Ordering::AcqRel);
+    // Only the writer waits. A callback already converting when we stop can leave one last
+    // packet here if the queue fills while the disk check is blocked.
+    let overflow = signal
+        .overflow
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    for samples in packets.drain().chain(overflow) {
+        write_packet(&mut writer, signal, rate, &mut frames, &samples)?;
+        if frames == MAX_WAV_FRAMES {
+            end = TakeEnd::Interrupted;
+            break;
+        }
+    }
+    if end == TakeEnd::Storage {
+        ensure!(
+            frames > 0,
+            "Storage unavailable before the first audio packet"
+        );
+        if already_stopped {
+            end = TakeEnd::Stopped;
+        }
+    }
+    if end == TakeEnd::Stopped && signal.failed.load(Ordering::Acquire) {
+        end = TakeEnd::Interrupted;
+    }
     writer.finalize()?;
     Ok((frames, end))
+}
+
+fn write_packet(
+    writer: &mut hound::WavWriter<impl Write + Seek>,
+    signal: &Signal,
+    rate: u32,
+    frames: &mut u64,
+    samples: &[i16],
+) -> Result<()> {
+    let count = samples.len().min((MAX_WAV_FRAMES - *frames) as usize);
+    let mut peak = 0;
+    let mut packet = writer.get_i16_writer(count as u32);
+    for sample in &samples[..count] {
+        packet.write_sample(*sample);
+        peak = peak.max(sample.unsigned_abs());
+    }
+    packet.flush()?;
+    signal.peak.fetch_max(u32::from(peak), Ordering::Relaxed);
+    *frames += count as u64;
+    signal
+        .elapsed_ms
+        .store((*frames * 1000 / u64::from(rate)) as u32, Ordering::Relaxed);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -385,6 +436,7 @@ mod tests {
         Probe,
         WriteLimit(u64),
         Finalize,
+        Flush,
         Sync,
     }
 
@@ -427,6 +479,9 @@ mod tests {
         }
 
         fn flush(&mut self) -> io::Result<()> {
+            if matches!(self.fault, Fault::Flush) {
+                return Err(io::Error::other("Flush failed"));
+            }
             self.file.flush()
         }
     }
@@ -467,26 +522,174 @@ mod tests {
     }
 
     #[test]
-    fn reaching_the_reserve_finalizes_the_interrupted_take() {
+    fn storage_stop_keeps_the_queued_tail_after_the_last_poll() {
+        for fault in [Fault::Reserve, Fault::Probe] {
+            let root = tempfile::tempdir().unwrap();
+            let file = prepare_take(root.path(), &Fault::None).unwrap();
+            let signal = Signal::default();
+            let (send, packets) = flume::bounded(2);
+            let rate = 48_000;
+            let frames = rate * DISK_SPACE_POLL_INTERVAL.as_secs() as u32;
+            send.send(vec![123; frames as usize]).unwrap();
+            send.send(vec![-456; 100]).unwrap();
+            let take = write_take(file, rate, &signal, &packets, &fault).unwrap();
+            assert!(signal.stop.load(Ordering::Acquire));
+            assert_eq!(take.end, TakeEnd::Storage);
+            assert_eq!(take.duration, f64::from(frames + 100) / f64::from(rate));
+            let path = take.file.path().to_owned();
+            drop(take);
+            let wav = hound::WavReader::open(path).unwrap();
+            assert_eq!(wav.duration(), frames + 100);
+            assert_eq!(wav.into_samples::<i16>().last().unwrap().unwrap(), -456);
+        }
+    }
+
+    #[test]
+    fn stop_before_a_poll_keeps_the_full_queue() {
         let root = tempfile::tempdir().unwrap();
         let file = prepare_take(root.path(), &Fault::None).unwrap();
         let signal = Signal::default();
-        let (send, packets) = flume::bounded(2);
-        let rate = 48_000;
-        let frames = rate * DISK_SPACE_POLL_INTERVAL.as_secs() as u32;
-        send.send(vec![123; frames as usize]).unwrap();
-        send.send(vec![-456; 100]).unwrap();
-        drop(send);
-        let take = write_take(file, rate, &signal, &packets, &Fault::Reserve).unwrap();
-        assert!(signal.stop.load(Ordering::Acquire));
-        assert_eq!(take.end, TakeEnd::Storage);
-        assert_eq!(take.duration, f64::from(frames) / f64::from(rate));
+        let (send, packets) = flume::bounded(PACKET_CAPACITY);
+        for i in 0..PACKET_CAPACITY {
+            send.send(vec![i as i16; 2048]).unwrap();
+        }
+        signal.stop.store(true, Ordering::Release);
+        let take = write_take(file, 48_000, &signal, &packets, &Fault::Reserve).unwrap();
+        assert_eq!(take.end, TakeEnd::Stopped);
         let wav = hound::WavReader::open(take.file.path()).unwrap();
-        assert_eq!(wav.duration(), frames);
-        assert_eq!(wav.into_samples::<i16>().last().unwrap().unwrap(), 123);
-        let path = take.file.path().to_owned();
-        drop(take);
-        assert_eq!(hound::WavReader::open(path).unwrap().duration(), frames);
+        assert_eq!(wav.duration() as usize, PACKET_CAPACITY * 2048);
+        assert_eq!(
+            wav.into_samples::<i16>().last().unwrap().unwrap(),
+            (PACKET_CAPACITY - 1) as i16
+        );
+    }
+
+    #[test]
+    fn a_full_live_queue_preserves_the_last_packet_and_stops_intake() {
+        let root = tempfile::tempdir().unwrap();
+        let signal = Signal::default();
+        signal.writing.store(true, Ordering::Release);
+        let (send, packets) = flume::bounded(1);
+        signal.capture_packet(&send, || Some(vec![12, 34]));
+        signal.capture_packet(&send, || Some(vec![56, 78]));
+        assert!(signal.failed.load(Ordering::Acquire));
+        signal.capture_packet(&send, || panic!("accepted input after overrun"));
+        let take = write_test_take(root.path(), 48_000, &signal, &packets).unwrap();
+        assert_eq!(take.end, TakeEnd::Interrupted);
+        let wav = hound::WavReader::open(take.file.path()).unwrap();
+        assert_eq!(
+            wav.into_samples::<i16>()
+                .collect::<hound::Result<Vec<_>>>()
+                .unwrap(),
+            [12, 34, 56, 78]
+        );
+    }
+
+    struct Poll<F>(F);
+
+    impl<F: Fn() -> io::Result<u64>> TakeStorage for Poll<F> {
+        fn free_bytes(&self, _: &Path) -> io::Result<u64> {
+            (self.0)()
+        }
+    }
+
+    #[test]
+    fn blocked_poll_keeps_the_full_queue_and_the_callback_in_progress() {
+        for stop_pressed in [false, true] {
+            for fault in [Fault::Reserve, Fault::Probe] {
+                let root = tempfile::tempdir().unwrap();
+                let file = prepare_take(root.path(), &Fault::None).unwrap();
+                let signal = Signal::default();
+                signal.writing.store(true, Ordering::Release);
+                let (send, packets) = flume::bounded(PACKET_CAPACITY);
+                let rate = 48_000;
+                let frames = rate * DISK_SPACE_POLL_INTERVAL.as_secs() as u32;
+                send.send(vec![123; frames as usize]).unwrap();
+                let (polling, poll_started) = flume::bounded(1);
+                let (converting, conversion_started) = flume::bounded(1);
+                let timeout = Duration::from_secs(5);
+                let storage = Poll(|| {
+                    polling.send(()).unwrap();
+                    conversion_started.recv_timeout(timeout).unwrap();
+                    fault.free_bytes(root.path())
+                });
+                let take = std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        poll_started.recv_timeout(timeout).unwrap();
+                        for i in 0..PACKET_CAPACITY {
+                            signal.capture_packet(&send, || Some(vec![i as i16; 512]));
+                        }
+                        assert!(packets.is_full());
+                        signal.capture_packet(&send, || {
+                            if stop_pressed {
+                                signal.stop.store(true, Ordering::Release);
+                            }
+                            converting.send(()).unwrap();
+                            let start = Instant::now();
+                            while !signal.stop.load(Ordering::Acquire) {
+                                assert!(start.elapsed() < timeout);
+                                std::thread::yield_now();
+                            }
+                            Some(vec![-456; 100])
+                        });
+                        signal.capture_packet(&send, || panic!("accepted input after stop"));
+                    });
+                    write_take(file, rate, &signal, &packets, &storage).unwrap()
+                });
+                let expected = if stop_pressed {
+                    TakeEnd::Stopped
+                } else {
+                    TakeEnd::Storage
+                };
+                assert_eq!(take.end, expected);
+                assert!(!signal.failed.load(Ordering::Acquire));
+                let wav = hound::WavReader::open(take.file.path()).unwrap();
+                let pcm = wav
+                    .into_samples::<i16>()
+                    .collect::<hound::Result<Vec<_>>>()
+                    .unwrap();
+                let tail = &pcm[frames as usize..];
+                assert_eq!(tail.len(), PACKET_CAPACITY * 512 + 100);
+                for (i, packet) in tail.chunks_exact(512).enumerate() {
+                    assert!(packet.iter().all(|sample| *sample == i as i16));
+                }
+                assert_eq!(&tail[PACKET_CAPACITY * 512..], &[-456; 100]);
+            }
+        }
+    }
+
+    #[test]
+    fn hard_write_or_flush_failure_retains_only_complete_frames() {
+        let root = tempfile::tempdir().unwrap();
+        let frames = 48_000 * DISK_SPACE_POLL_INTERVAL.as_secs();
+        for fault in [
+            Fault::Flush,
+            Fault::WriteLimit(PCM_HEADER_BYTES + frames * 2 + 3),
+        ] {
+            let file = prepare_take(root.path(), &Fault::None).unwrap();
+            let signal = Signal::default();
+            let (send, packets) = flume::bounded(3);
+            send.send(vec![123; frames as usize]).unwrap();
+            send.send(vec![-456; 100]).unwrap();
+            send.send(vec![789; 100]).unwrap();
+            if matches!(fault, Fault::WriteLimit(_)) {
+                signal.stop.store(true, Ordering::Release);
+            }
+            let error = write_take(file, 48_000, &signal, &packets, &fault).unwrap_err();
+            let path = error
+                .downcast_ref::<StorageError>()
+                .unwrap()
+                .recovery_path
+                .as_ref()
+                .unwrap();
+            let wav = hound::WavReader::open(path).unwrap();
+            let short_write = matches!(fault, Fault::WriteLimit(_));
+            assert_eq!(u64::from(wav.duration()), frames + u64::from(short_write));
+            assert_eq!(
+                wav.into_samples::<i16>().last().unwrap().unwrap(),
+                if short_write { -456 } else { 123 }
+            );
+        }
     }
 
     fn failed_take(project: &Path, signal: &Signal, fault: Fault) -> Option<PathBuf> {
