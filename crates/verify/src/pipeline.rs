@@ -613,6 +613,19 @@ pub async fn record_instant(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()
     .await
 }
 
+#[cfg(target_os = "macos")]
+fn wait_for_screen_deadline(at: std::time::Instant) {
+    // macOS coalesces background timers in proportion to the requested sleep.
+    // Recheck the same deadline in short slices when real-time scheduling is denied.
+    loop {
+        let left = at.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        std::thread::sleep((left / 64).clamp(Duration::from_micros(80), Duration::from_millis(20)));
+    }
+}
+
 async fn record_instant_pipeline(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()> {
     high_resolution_timer();
     use cap_recording::{DashSegmentedAudioMuxer, DashSegmentedAudioMuxerConfig};
@@ -658,13 +671,16 @@ async fn record_instant_pipeline(spec: &InstantSpec, dir: &Path) -> anyhow::Resu
                 // Hosted macOS can coalesce a utility thread's timer by 150 ms. Use
                 // the device scheduler on a dedicated thread, never a pooled worker.
                 let scheduling = crate::sched::request_realtime(1.0 / f64::from(fps), 0.002);
-                if let Err(error) = scheduling.obtained() {
-                    eprintln!("[cap-verify] Instant screen scheduling: {error}");
+                match scheduling.obtained() {
+                    Ok(()) => Some(crate::stimulus::host_add_secs(
+                        crate::stimulus::host_now(),
+                        -base.elapsed().as_secs_f64(),
+                    )),
+                    Err(error) => {
+                        eprintln!("[cap-verify] Instant screen scheduling: {error}");
+                        None
+                    }
                 }
-                crate::stimulus::host_add_secs(
-                    crate::stimulus::host_now(),
-                    -base.elapsed().as_secs_f64(),
-                )
             };
             let mut ready = Vec::new();
             let mut sent = Vec::new();
@@ -676,7 +692,11 @@ async fn record_instant_pipeline(spec: &InstantSpec, dir: &Path) -> anyhow::Resu
                     timestamp: Timestamp::Instant(at),
                 };
                 #[cfg(target_os = "macos")]
-                crate::sched::wait_until(crate::stimulus::host_add_secs(host_base, t));
+                if let Some(host_base) = host_base {
+                    crate::sched::wait_until(crate::stimulus::host_add_secs(host_base, t));
+                } else {
+                    wait_for_screen_deadline(at);
+                }
                 #[cfg(not(target_os = "macos"))]
                 std::thread::sleep(at.saturating_duration_since(std::time::Instant::now()));
                 ready.push((slot, base.elapsed().as_secs_f64()));
