@@ -10,6 +10,7 @@ use crate::session::{RecordingConfirmationTicket, RecordingSession};
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
 
 struct Pending {
+    switch_revision: u64,
     received_at: Instant,
     target: Option<Arc<RecordingConfirmationTicket>>,
     _keep_open: flume::Sender<()>,
@@ -34,7 +35,13 @@ pub(super) fn observe(cx: &mut App) {
 }
 
 pub(crate) fn invalidate() {
-    *PENDING.lock().unwrap() = None;
+    let mut pending = PENDING.lock().unwrap();
+    if pending
+        .as_ref()
+        .is_some_and(|active| active.switch_revision != crate::url_api::switch_revision())
+    {
+        *pending = None;
+    }
 }
 
 #[derive(Debug)]
@@ -51,14 +58,21 @@ impl PartialEq for Request {
 
 impl Request {
     pub(super) fn new() -> Option<Self> {
-        let switch_revision = crate::url_api::switch_revision();
-        let received_at = Instant::now();
+        Self::register(crate::url_api::switch_revision(), Instant::now())
+    }
+
+    fn register(switch_revision: u64, received_at: Instant) -> Option<Self> {
         let mut pending = PENDING.lock().unwrap();
-        if pending.is_some() {
+        if switch_revision != crate::url_api::switch_revision()
+            || pending
+                .as_ref()
+                .is_some_and(|active| active.switch_revision == switch_revision)
+        {
             return None;
         }
         let (keep_open, cancelled) = flume::bounded(1);
         *pending = Some(Pending {
+            switch_revision,
             received_at,
             target: None,
             _keep_open: keep_open,
@@ -267,7 +281,21 @@ mod tests {
         drop(first);
         assert!(Request::new().is_none());
         assert_eq!(second.until_cancelled(async { true }).await, Some(true));
+        let old_revision = second.switch_revision.wrapping_sub(1);
+        PENDING.lock().unwrap().as_mut().unwrap().switch_revision = old_revision;
+        let current = Request::new().unwrap();
+        assert!(second.cancelled.is_disconnected());
+        invalidate();
         drop(second);
+        assert!(!current.cancelled.is_disconnected());
+        assert!(Request::register(old_revision, Instant::now()).is_none());
+        assert!(Request::new().is_none());
+        drop(current);
+        assert!(Request::register(old_revision, Instant::now()).is_none());
+        let stale = Request::new().unwrap();
+        PENDING.lock().unwrap().as_mut().unwrap().switch_revision = old_revision;
+        invalidate();
+        assert!(stale.cancelled.is_disconnected());
         assert!(Request::new().is_some());
     }
 }

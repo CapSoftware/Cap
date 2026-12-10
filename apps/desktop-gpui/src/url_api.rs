@@ -28,12 +28,17 @@ pub(crate) fn switch_revision() -> u64 {
 #[cfg(target_os = "macos")]
 pub(crate) fn interrupt_first_use(revision: u64) {
     // Invalidate both queues at Hide, before a fresh link can arrive during sheet teardown.
-    let _ = SWITCH_REVISION.compare_exchange(
-        revision,
-        revision.wrapping_add(1),
-        Ordering::AcqRel,
-        Ordering::Acquire,
-    );
+    if SWITCH_REVISION
+        .compare_exchange(
+            revision,
+            revision.wrapping_add(1),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_ok()
+    {
+        crate::deeplink::invalidate_stop();
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,8 +82,8 @@ pub fn current_gate() -> Gate {
 }
 
 pub fn set_allowed(on: bool) -> bool {
-    crate::deeplink::invalidate_stop();
     SWITCH_REVISION.fetch_add(1, Ordering::AcqRel);
+    crate::deeplink::invalidate_stop();
     #[cfg(target_os = "macos")]
     crate::deeplink::consent::invalidate();
     DENIED.store(!on, Ordering::Release);
