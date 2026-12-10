@@ -819,6 +819,7 @@ impl FfmpegDecoder {
         // The reader skipped a picture it could not decode since its last
         // reset, so frames after it may be missing until the next keyframe.
         let mut decode_error = false;
+        let mut no_frame_warned = false;
 
         let last_sent_frame = Rc::new(RefCell::new(None::<OutputFrame>));
         let first_ever_frame = Rc::new(RefCell::new(None::<OutputFrame>));
@@ -1403,18 +1404,19 @@ impl FfmpegDecoder {
                                 (respond)(last_frame);
                             } else if let Some(first_frame) = first_frame_clone {
                                 (respond)(first_frame);
-                            } else {
-                                let black_frame_data =
-                                    vec![0u8; (video_width * video_height * 4) as usize];
-                                let black_frame = OutputFrame {
+                            } else if let Some(frame) = super::stand_in_frame(
+                                "FFmpeg",
+                                name,
+                                requested_frame,
+                                exact.is_some(),
+                                video_width,
+                                video_height,
+                                &mut no_frame_warned,
+                            ) {
+                                (respond)(OutputFrame {
                                     number: requested_frame,
-                                    frame: DecodedFrame::new_with_arc(
-                                        Arc::new(black_frame_data),
-                                        video_width,
-                                        video_height,
-                                    ),
-                                };
-                                (respond)(black_frame);
+                                    frame,
+                                });
                             }
                         }
                     }
@@ -2051,18 +2053,19 @@ impl FfmpegDecoder {
                             (respond)(last_frame);
                         } else if let Some(first_frame) = first_frame_clone {
                             (respond)(first_frame);
-                        } else {
-                            let black_frame_data =
-                                vec![0u8; (video_width * video_height * 4) as usize];
-                            let black_frame = OutputFrame {
+                        } else if let Some(frame) = super::stand_in_frame(
+                            "FFmpeg",
+                            name,
+                            requested_frame,
+                            exact.is_some(),
+                            video_width,
+                            video_height,
+                            &mut no_frame_warned,
+                        ) {
+                            (respond)(OutputFrame {
                                 number: requested_frame,
-                                frame: DecodedFrame::new_with_arc(
-                                    Arc::new(black_frame_data),
-                                    video_width,
-                                    video_height,
-                                ),
-                            };
-                            (respond)(black_frame);
+                                frame,
+                            });
                         }
                     }
                 }
