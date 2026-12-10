@@ -2784,8 +2784,17 @@ impl TimelineConfiguration {
             segment_duration
         } else {
             segment_duration
-                - (1..self.segments.len())
-                    .filter_map(|segment_index| self.effective_transition(segment_index))
+                - self
+                    .transitions
+                    .chunk_by(|a, b| a.segment_index == b.segment_index)
+                    .filter_map(|group| {
+                        let transition = group.last()?;
+                        let index = transition.segment_index as usize;
+                        if index == 0 || index >= self.segments.len() {
+                            return None;
+                        }
+                        self.clamp_transition(index, transition)
+                    })
                     .map(|transition| transition.duration)
                     .sum::<f64>()
         }
