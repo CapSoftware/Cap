@@ -2622,10 +2622,7 @@ impl EditorWindow {
             )
             .await;
             #[cfg(not(target_os = "linux"))]
-            let picked = cx
-                .update(|_, _| crate::platform::open_image_panel(&BACKGROUND_IMAGE_EXTENSIONS))
-                .ok()
-                .flatten();
+            let picked = crate::platform::open_image_panel(&BACKGROUND_IMAGE_EXTENSIONS);
 
             let stored = match picked {
                 Some(source) => {

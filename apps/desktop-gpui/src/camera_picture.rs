@@ -228,11 +228,10 @@ pub(crate) fn choose(window: &mut gpui::Window, cx: &mut gpui::App) {
                 cx,
             )
             .await;
+            // The panel's modal loop runs the app's other tasks, so it must
+            // not be opened inside an update.
             #[cfg(not(target_os = "linux"))]
-            let picked = cx
-                .update(|_, _| crate::platform::open_image_panel(EXTENSIONS))
-                .ok()
-                .flatten();
+            let picked = crate::platform::open_image_panel(EXTENSIONS);
             let loaded = match picked {
                 Some(source) => Some(
                     cx.background_executor()

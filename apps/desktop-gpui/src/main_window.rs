@@ -1658,10 +1658,10 @@ impl MainWindow {
                     }
                 }
                 // `CAP_GPUI_AUTO_PANEL=display|window|camera|microphone|
-                // recordings|screenshots|modes`: open that panel the way a click
-                // does. Same reason as `CAP_GPUI_AUTO_CAMERA` above -- the
-                // chrome screenshots need the panel on screen and synthetic
-                // clicks are dropped.
+                // recordings|screenshots|notes|modes|camera-picture`: open that
+                // panel the way a click does. Same reason as
+                // `CAP_GPUI_AUTO_CAMERA` above -- the chrome screenshots need
+                // the panel on screen and synthetic clicks are dropped.
                 match std::env::var("CAP_GPUI_AUTO_PANEL").as_deref() {
                     Ok("display") => {
                         this.open_panel(Panel::Target(TargetType::Display), window, cx)
@@ -1679,6 +1679,26 @@ impl MainWindow {
                     }
                     Ok("notes") => this.open_panel(Panel::Library(LibraryKind::Notes), window, cx),
                     Ok("modes") => this.open_panel(Panel::ModeInfo, window, cx),
+                    Ok("camera-picture") => {
+                        // Upload, update and tray tasks update the app at any
+                        // moment; this one does it while the picker is open.
+                        cx.spawn(async move |_, cx| {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_secs(2))
+                                .await;
+                            cx.update(|cx| {
+                                let picking = crate::feeds::Feeds::global(cx)
+                                    .read(cx)
+                                    .picking_camera_picture;
+                                tracing::info!(
+                                    picking,
+                                    "updated the app while choosing a camera picture"
+                                );
+                            });
+                        })
+                        .detach();
+                        crate::camera_picture::choose(window, cx);
+                    }
                     _ => {}
                 }
                 // `if (!targetMode) scheduleTargetListPrewarm()` on
