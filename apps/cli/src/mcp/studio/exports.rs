@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
@@ -9,16 +10,59 @@ use std::{
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
-    process::Command,
+    process::{Child, Command},
     sync::watch,
 };
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{Export, Quality, check_project, io_error, render_options, worker};
 use crate::export::ExportStage;
 
 #[derive(Clone, Default)]
-pub(in crate::mcp) struct Exports(Arc<Mutex<VecDeque<Job>>>);
+pub(in crate::mcp) struct Exports(Arc<Mutex<VecDeque<Job>>>, CancellationToken);
+
+const CANCELLED: &str = "Export request cancelled";
+
+#[derive(Default)]
+struct RenderCancellation {
+    request: CancellationToken,
+    shutdown: CancellationToken,
+    detached: AtomicBool,
+}
+
+impl RenderCancellation {
+    fn check(&self) -> Result<(), String> {
+        if self.shutdown.is_cancelled()
+            || (self.request.is_cancelled() && !self.detached.load(Ordering::Acquire))
+        {
+            return Err(CANCELLED.into());
+        }
+        Ok(())
+    }
+
+    async fn check_revision(
+        &self,
+        check: impl FnOnce() -> Result<String, String> + Send + 'static,
+    ) -> Result<(), String> {
+        self.check()?;
+        tokio::task::spawn_blocking(check)
+            .await
+            .map_err(|e| e.to_string())??;
+        self.check()
+    }
+
+    async fn cancelled(&self) {
+        tokio::select! {
+            _ = self.shutdown.cancelled() => {}
+            _ = self.request.cancelled() => {
+                if self.detached.load(Ordering::Acquire) {
+                    self.shutdown.cancelled().await;
+                }
+            }
+        }
+    }
+}
 
 struct Job {
     id: String,
@@ -27,11 +71,31 @@ struct Job {
 }
 
 impl Exports {
+    pub(in crate::mcp) async fn shutdown(&self) {
+        self.1.cancel();
+        let states: Vec<_> = self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|job| job.state.clone())
+            .collect();
+        for mut state in states {
+            while state.changed().await.is_ok() {}
+        }
+    }
+
     pub(super) async fn start(
         &self,
         input: Export,
-        cancellation: &tokio_util::sync::CancellationToken,
+        cancellation: &CancellationToken,
     ) -> Result<Value, String> {
+        let cancel = Arc::new(RenderCancellation {
+            request: cancellation.clone(),
+            shutdown: self.1.clone(),
+            detached: AtomicBool::new(false),
+        });
+        cancel.check()?;
         let task = tokio::task::spawn_blocking(move || Render::prepare(input))
             .await
             .map_err(|e| e.to_string())??;
@@ -39,6 +103,7 @@ impl Exports {
         let (updates, state) = watch::channel(json!({"type":"Running","renderedCount":0}));
         {
             let mut jobs = self.0.lock().map_err(|_| "Export queue unavailable")?;
+            cancel.check()?;
             if jobs
                 .iter()
                 .any(|job| job.output == task.output && job.state.has_changed().is_ok())
@@ -58,23 +123,22 @@ impl Exports {
                 output: task.output.clone(),
             });
         }
-        if cancellation.is_cancelled() {
-            return Err("Export request cancelled".into());
-        }
+        let worker_cancel = cancel.clone();
         let render = tokio::spawn(async move {
-            let result = match task.render(&updates).await {
+            let result = match task.render(&updates, &worker_cancel).await {
                 Ok(value) => value,
                 Err(error) => json!({"type":"Error","error":error}),
             };
             updates.send_replace(result);
         });
-        tokio::select! {
-            _ = cancellation.cancelled() => {
-                render.abort();
-                Err("Export request cancelled".into())
-            }
-            value = report(id, state, 10) => Ok(value),
+        let value = report(id, state, 10).await;
+        if cancellation.is_cancelled() {
+            let _ = render.await;
+            return Err(CANCELLED.into());
         }
+        // rmcp cancels the request token even after a normal Running reply.
+        cancel.detached.store(true, Ordering::Release);
+        Ok(value)
     }
 
     pub(super) async fn status(&self, id: String, wait_seconds: u64) -> Result<Value, String> {
@@ -161,13 +225,10 @@ impl Render {
         })
     }
 
-    async fn render(mut self, updates: &watch::Sender<Value>) -> Result<Value, String> {
-        let mut child = self
-            .command
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(io_error)?;
+    async fn read_worker(
+        child: &mut Child,
+        updates: &watch::Sender<Value>,
+    ) -> Result<(std::process::ExitStatus, Option<Value>), String> {
         let mut lines = BufReader::new(child.stdout.take().ok_or("Missing export output")?).lines();
         let mut terminal = None;
         while let Some(line) = lines.next_line().await.map_err(io_error)? {
@@ -182,6 +243,40 @@ impl Render {
             }
         }
         let status = child.wait().await.map_err(io_error)?;
+        Ok((status, terminal))
+    }
+
+    async fn wait_for_worker(
+        child: &mut Child,
+        updates: &watch::Sender<Value>,
+        cancel: &RenderCancellation,
+    ) -> Result<(std::process::ExitStatus, Option<Value>), String> {
+        let result = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(CANCELLED.into()),
+            result = Self::read_worker(child, updates) => result,
+        };
+        if result.is_err() {
+            // The worker's Windows handles deny deletion until the process exits.
+            let _ = child.start_kill();
+            child.wait().await.map_err(io_error)?;
+        }
+        result
+    }
+
+    async fn render(
+        mut self,
+        updates: &watch::Sender<Value>,
+        cancel: &RenderCancellation,
+    ) -> Result<Value, String> {
+        cancel.check()?;
+        let mut child = self
+            .command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(io_error)?;
+        let (status, terminal) = Self::wait_for_worker(&mut child, updates, cancel).await?;
         let event =
             terminal.ok_or_else(|| format!("Cap export ended without a result ({status})"))?;
         if event["type"] == "Error" {
@@ -193,7 +288,11 @@ impl Render {
         if !status.success() {
             return Err(format!("Export failed with {status}"));
         }
-        project_revision(&self.project, Some(&self.revision))?;
+        let project = self.project.clone();
+        let revision = self.revision.clone();
+        cancel
+            .check_revision(move || project_revision(&project, Some(&revision)))
+            .await?;
         let bytes = self
             .stage
             .publish(&self.output)
@@ -227,5 +326,101 @@ mod tests {
         let (tx, rx) = watch::channel(json!({"type":"Running"}));
         drop(tx);
         assert_eq!(report("id".into(), rx, 1).await["type"], "Error");
+    }
+
+    fn waiting_worker(event: &str) -> Child {
+        #[cfg(unix)]
+        let mut command = {
+            let mut command = Command::new("sh");
+            command.args(["-c", r#"echo "$EVENT"; read rest"#]);
+            command
+        };
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = Command::new("cmd.exe");
+            command.args(["/D", "/Q", "/C", "echo %EVENT% & set /p rest="]);
+            command
+        };
+        command
+            .env("EVENT", event)
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn cancellation_reaps_the_running_worker() {
+        let mut child =
+            waiting_worker(r#"{"type":"Progress","rendered_count":3,"total_frames":8}"#);
+        let (updates, mut state) = watch::channel(Value::Null);
+        let cancel = RenderCancellation::default();
+        let result = tokio::time::timeout(Duration::from_secs(10), async {
+            let (result, ()) = tokio::join!(
+                Render::wait_for_worker(&mut child, &updates, &cancel),
+                async {
+                    state.changed().await.unwrap();
+                    assert_eq!(state.borrow()["renderedCount"], 3);
+                    cancel.request.cancel();
+                }
+            );
+            result
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.unwrap_err(), CANCELLED);
+        assert_eq!(child.id(), None);
+    }
+
+    #[tokio::test]
+    async fn invalid_output_reaps_the_worker_before_returning_the_error() {
+        let mut child = waiting_worker("invalid");
+        let (updates, _) = watch::channel(Value::Null);
+        let result = tokio::time::timeout(
+            Duration::from_secs(10),
+            Render::wait_for_worker(&mut child, &updates, &RenderCancellation::default()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.unwrap_err(), "Invalid Cap export event");
+        assert_eq!(child.id(), None);
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_revision_check_prevents_publication() {
+        let cancel = RenderCancellation::default();
+        let request = cancel.request.clone();
+        let result = cancel
+            .check_revision(move || {
+                request.cancel();
+                Ok("unchanged".into())
+            })
+            .await;
+        assert_eq!(result.unwrap_err(), CANCELLED);
+    }
+
+    #[tokio::test]
+    async fn running_reply_detaches_only_from_request_cancellation() {
+        let exports = Exports::default();
+        let cancel = RenderCancellation {
+            shutdown: exports.1.clone(),
+            ..Default::default()
+        };
+        cancel.detached.store(true, Ordering::Release);
+        cancel.request.cancel();
+        cancel.check().unwrap();
+        let stopped = cancel.cancelled();
+        tokio::pin!(stopped);
+        tokio::select! {
+            biased;
+            _ = &mut stopped => panic!("a Running reply cancelled the worker"),
+            _ = std::future::ready(()) => {}
+        }
+        exports.shutdown().await;
+        assert_eq!(cancel.check().unwrap_err(), CANCELLED);
+        tokio::time::timeout(Duration::from_secs(1), stopped)
+            .await
+            .unwrap();
     }
 }

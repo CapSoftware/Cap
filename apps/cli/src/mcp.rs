@@ -4292,7 +4292,10 @@ impl McpArgs {
                     .serve(rmcp::transport::stdio())
                     .await
                     .map_err(|error| error.to_string())?;
-                service.waiting().await.map_err(|error| error.to_string())?;
+                let exports = service.service().exports.clone();
+                let result = service.waiting().await;
+                exports.shutdown().await;
+                result.map_err(|error| error.to_string())?;
                 Ok(())
             }
         }
