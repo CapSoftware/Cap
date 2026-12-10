@@ -78,6 +78,11 @@ fn scratch_tail_is_complete(
     result
 }
 
+pub(super) struct GeneratedOutput {
+    held: std::fs::File,
+    copy: ScratchCopy,
+}
+
 pub(super) struct ScratchDirectory {
     pin: SalvageDirectory,
     path: PathBuf,
@@ -134,7 +139,7 @@ impl ScratchDirectory {
         self.track(content)?.prepare_tracks(display, audio)
     }
 
-    pub(super) fn verify_tracks(&self, content: &Path) -> std::io::Result<()> {
+    fn checked_content(&self, content: &Path) -> std::io::Result<&Self> {
         self.pin.require_directory(&self.path)?;
         let staged = self
             .children
@@ -142,6 +147,34 @@ impl ScratchDirectory {
             .find(|entry| entry.path == content)
             .ok_or_else(|| std::io::Error::other("Unrecognized recovery content"))?;
         staged.pin.require_directory(content)?;
+        Ok(staged)
+    }
+
+    pub(super) fn capture_output(&self, output: &Path) -> std::io::Result<GeneratedOutput> {
+        let staged = self.checked_content(&self.path.join("content"))?;
+        if output != staged.path.join("output.mp4") {
+            return Err(std::io::Error::other("Unexpected Instant output path"));
+        }
+        let held = open_recovery_publication_file(output)?;
+        let metadata = held.metadata()?;
+        let copy = ScratchCopy {
+            name: "output.mp4".into(),
+            identity: SalvageDirectory::identity(&held)?,
+            size: metadata.len(),
+            modified: metadata.modified()?,
+        };
+        copy.check(&staged.open_child(&copy.name, false)?)?;
+        Ok(GeneratedOutput { held, copy })
+    }
+
+    pub(super) fn retire_output(&self, output: GeneratedOutput) -> std::io::Result<()> {
+        let staged = self.checked_content(&self.path.join("content"))?;
+        output.copy.check(&output.held)?;
+        staged.retire_copy(&output.copy)
+    }
+
+    pub(super) fn verify_tracks(&self, content: &Path) -> std::io::Result<()> {
+        let staged = self.checked_content(content)?;
         for track in &staged.children {
             track.verify_inputs()?;
         }

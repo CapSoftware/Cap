@@ -2881,6 +2881,7 @@ impl RecoveryManager {
             None
         };
         let staged = workspace.join("content");
+        let mut generated = None;
         let result = (|| {
             if let Some(directory) = &mut scratch {
                 directory.stage_content(content, staging_durability)?;
@@ -2933,6 +2934,9 @@ impl RecoveryManager {
                 video_validation,
                 expected_audio,
             )?;
+            generated = scratch
+                .as_ref()
+                .map(|directory| directory.capture_output(&final_output));
             if video_validation == VideoValidation::Full {
                 validate_recovery_track(
                     &final_output,
@@ -2968,6 +2972,17 @@ impl RecoveryManager {
             publish(&final_output, output)?;
             Ok(output.to_path_buf())
         })();
+        if result.is_err()
+            && let (Some(directory), Some(output)) = (&scratch, generated)
+        {
+            if !matches!(recovery_snapshot(project), Ok(current) if current == before) {
+                warn!(path = %workspace.display(), "Retaining Instant recovery files because the original recording changed");
+                return result;
+            }
+            if let Err(error) = output.and_then(|output| directory.retire_output(output)) {
+                warn!(path = %workspace.display(), %error, "Preserving unverified Instant recovery output");
+            }
+        }
         let cleaned = match scratch {
             Some(directory) => directory.clean_files(),
             None => cleanup(&workspace),
@@ -6510,6 +6525,89 @@ mod instant_cleanup_tests {
             .collect();
         assert_eq!(workspaces.len(), 1);
         workspaces.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn pending_instant_publication_failure_retires_only_the_unchanged_movie() {
+        for case in ["new", "prior", "replaced", "edited", "extra", "interrupted"] {
+            let directory = playable_instant_project();
+            let project = directory.path();
+            let content = project.join("content");
+            let display = content.join("display");
+            let output = content.join("output.mp4");
+            fs::write(display.join("segment_99999.m4s.tmp"), b"torn").unwrap();
+            if matches!(case, "prior" | "interrupted") {
+                fs::write(&output, b"original").unwrap();
+            }
+            let before = recovery_snapshot(project).unwrap();
+            let error = RecoveryManager::finalize_instant_output_with(
+                &display,
+                &content.join("audio"),
+                &output,
+                (case == "prior").then(|| (project.to_path_buf(), false)),
+                None,
+                |source, _| {
+                    validate_recovered_track(source, ffmpeg::media::Type::Video).unwrap();
+                    match case {
+                        "replaced" => {
+                            fs::rename(source, project.join("moved.mp4"))?;
+                            fs::write(source, b"replacement")?;
+                        }
+                        "edited" => fs::write(source, b"edited")?,
+                        "extra" => fs::write(source.with_file_name("other.mp4"), b"extra")?,
+                        "interrupted" => fs::rename(&output, project.join("moved.mp4"))?,
+                        _ => {}
+                    }
+                    Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "refused publication",
+                    ))
+                },
+                |_| panic!("expected guarded cleanup"),
+            )
+            .unwrap_err();
+            assert!(matches!(error, RecoveryError::Io(error)
+                if error.kind() == io::ErrorKind::PermissionDenied && error.to_string() == "refused publication"));
+            if case != "interrupted" {
+                assert_eq!(recovery_snapshot(project).unwrap(), before);
+            }
+            if matches!(case, "new" | "prior") {
+                assert!(
+                    fs::read_dir(project)
+                        .unwrap()
+                        .all(|entry| !is_recovery_workspace(&entry.unwrap().file_name()))
+                );
+                continue;
+            }
+            let workspace = retained_workspace(project);
+            let staged = workspace.join("content/output.mp4");
+            match case {
+                "replaced" => {
+                    assert_eq!(fs::read(staged).unwrap(), b"replacement");
+                    validate_recovered_track(
+                        &project.join("moved.mp4"),
+                        ffmpeg::media::Type::Video,
+                    )
+                    .unwrap();
+                }
+                "edited" => assert_eq!(fs::read(staged).unwrap(), b"edited"),
+                "extra" => {
+                    assert!(!staged.exists());
+                    assert_eq!(
+                        fs::read(staged.with_file_name("other.mp4")).unwrap(),
+                        b"extra"
+                    );
+                }
+                "interrupted" => {
+                    assert_eq!(
+                        fs::read(workspace.join("original-output.mp4")).unwrap(),
+                        b"original"
+                    );
+                    validate_recovered_track(&staged, ffmpeg::media::Type::Video).unwrap();
+                }
+                _ => unreachable!(),
+            }
+        }
     }
 
     #[test]
