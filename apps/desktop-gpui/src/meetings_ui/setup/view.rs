@@ -1,31 +1,23 @@
 use std::time::{Duration, Instant};
 
-use cap_meetings::{prompt::AutoRecord, settings::Engine};
+use cap_meetings::settings::Engine;
 use chrono::Utc;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, Div, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, prelude::FluentBuilder, px, svg,
+    AnyElement, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    px, svg,
 };
 
-use super::{Mark, SetupMenu, SetupWindow, Step, permissions::left_heading};
-
-#[derive(Clone, Copy)]
-enum Fix {
-    Go(Step),
-    /// Sign in (`true`) or Get Cap Pro, with the link's label.
-    CapAi(&'static str, bool),
-}
+use super::{LinkForm, Mark, SetupWindow, Step};
 use crate::{
     doodle::{self, Doodle},
     i18n::tr,
-    meetings::{Meetings, SourceConfig},
+    meetings::{CalendarSource, Meetings, SourceConfig, SyncErrorKind},
     meetings_ui::{
         doodles,
         settings::{
             accounts::{self, Phase},
-            auto_record_label, lead_label,
-            shared::{self, Access, CloudState, ModelState, SourcePhase},
+            shared::{self, Access, CloudState, ModelState, Palette, SourcePhase},
         },
     },
     onboarding_window::{Paper, close_dot, pager, paper_card, paper_heading, primary_pill},
@@ -35,8 +27,14 @@ use crate::{
 
 const HEADER_H: f32 = crate::onboarding_window::ONBOARDING_HEADER_HEIGHT;
 
-fn ease(value: f32) -> f32 {
-    value * value * (3. - 2. * value)
+fn card_slot(card: impl IntoElement + 'static) -> AnyElement {
+    div()
+        .w_full()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .child(card)
+        .into_any_element()
 }
 
 fn glyph(path: &'static str, size: f32, color: Hsla) -> gpui::Svg {
@@ -65,7 +63,9 @@ fn small_button(
     enabled: bool,
 ) -> gpui::Stateful<Div> {
     let paper = *paper;
-    let (bg, fg, border) = if primary {
+    let (bg, fg, border) = if !enabled {
+        (paper.bg, paper.soft, paper.track)
+    } else if primary {
         (paper.ink, paper.bg, paper.ink)
     } else {
         (gpui::transparent_black(), paper.ink, paper.track)
@@ -90,7 +90,6 @@ fn small_button(
         .text_color(fg)
         .whitespace_nowrap()
         .child(label)
-        .when(!enabled, |button| button.opacity(0.45))
         .when(enabled, |button| {
             button.cursor_pointer().hover(move |button| {
                 if primary {
@@ -158,28 +157,12 @@ impl SetupWindow {
         )
     }
 
-    /// Cards rise 16px and fade in, staggered by 100ms, like the overview's.
-    fn rise(
-        &self,
-        el: impl IntoElement + 'static,
-        key: &'static str,
-        index: usize,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let el = div().w_full().flex_1().flex().flex_col().child(el);
-        if self.still(cx) {
-            return el.into_any_element();
+    pub(super) fn step_offset(&self, elapsed: Duration, cx: &Context<Self>) -> f32 {
+        if self.step_revision == 0 || self.still(cx) {
+            return 0.;
         }
-        el.with_animation(
-            (key, self.step_revision * 10 + index),
-            Animation::new(Duration::from_millis(700 + index as u64 * 100)),
-            move |el, t| {
-                let delay = index as f32 * 100. / (700. + index as f32 * 100.);
-                let t = ease(((t - delay) / (1. - delay)).clamp(0., 1.));
-                el.relative().top(px(16. * (1. - t))).opacity(t)
-            },
-        )
-        .into_any_element()
+        let remaining = (1. - elapsed.as_secs_f32() / 0.22).max(0.);
+        self.direction * 12. * remaining.powi(3)
     }
 
     fn heading(&self, title: &'static str, subtitle: &'static str, cx: &Context<Self>) -> Div {
@@ -204,94 +187,12 @@ impl SetupWindow {
             .gap(px(32.))
     }
 
-    fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn engine_footer_local(
+        &self,
+        notes: &shared::NotesModel,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let paper = self.paper();
-        let ideas: [(&'static Doodle, &'static str, &'static str); 3] = [
-            (
-                &doodles::CALL,
-                tr::meeting_setup::welcome::notices_title(),
-                tr::meeting_setup::welcome::notices_body(),
-            ),
-            (
-                &doodles::RECORD,
-                tr::meeting_setup::welcome::records_title(),
-                tr::meeting_setup::welcome::records_body(),
-            ),
-            (
-                &doodles::NOTES,
-                tr::meeting_setup::welcome::notes_title(),
-                tr::meeting_setup::welcome::notes_body(),
-            ),
-        ];
-        let cards: Vec<AnyElement> = ideas
-            .into_iter()
-            .enumerate()
-            .map(|(index, (art, title, body))| {
-                let card = paper_card(&paper)
-                    .w_full()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(10.))
-                    .px(px(18.))
-                    .pt(px(22.))
-                    .pb(px(24.))
-                    .child(self.doodle(art, index as u64 * 180, 96., 84., cx))
-                    .child(
-                        div()
-                            .mt(px(4.))
-                            .text_size(px(15.))
-                            .line_height(px(20.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(paper.ink)
-                            .text_center()
-                            .child(title),
-                    )
-                    .child(text(body, 12., 17., paper.soft).text_center());
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.rise(card, "meeting-welcome-card", index, cx))
-                    .into_any_element()
-            })
-            .collect();
-        self.page()
-            .child(self.heading(
-                tr::meeting_setup::welcome::title(),
-                tr::meeting_setup::welcome::subtitle(),
-                cx,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(16.))
-                    .w_full()
-                    .max_w(px(600.))
-                    .children(cards),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(glyph("icons/lock.svg", 13., paper.soft))
-                    .child(text(
-                        tr::meeting_setup::welcome::privacy(),
-                        13.,
-                        18.,
-                        paper.soft,
-                    )),
-            )
-            .into_any_element()
-    }
-
-    fn engine_footer_local(&self, selected: bool, cx: &mut Context<Self>) -> AnyElement {
-        let paper = self.paper();
-        let notes = shared::notes_model(&self.settings);
         let column = div()
             .flex()
             .flex_col()
@@ -306,11 +207,11 @@ impl SetupWindow {
                     .ready_note()
                     .map(|note| text(note, 12., 16., paper.green).text_center()),
             );
+        let revision = self.step_revision;
         let name = notes.model.name;
         let state = notes.state.clone();
         let size = notes.model.size;
         let note = match notes.why {
-            // Said once, under the two cards (`slow_device_note`).
             shared::NotesModelWhy::Tuned | shared::NotesModelWhy::Slow => None,
             shared::NotesModelWhy::NeedsAppleSilicon => {
                 Some(tr::meeting_setup::transcription::intel_note())
@@ -387,12 +288,14 @@ impl SetupWindow {
                         &paper,
                         "meeting-setup-retry-download",
                         tr::meeting_setup::transcription::retry(),
-                        false,
+                        true,
                         true,
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.download(name, window, cx)
+                        if this.accepts_transcription_action(revision) && this.local_setup {
+                            this.download(name, window, cx);
+                        }
                     })),
                 )
                 .children(
@@ -410,6 +313,11 @@ impl SetupWindow {
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     cx.stop_propagation();
+                                    if !this.accepts_transcription_action(revision)
+                                        || !this.local_setup
+                                    {
+                                        return;
+                                    }
                                     this.update_settings(cx, |s| {
                                         s.transcription.engine = Engine::Local;
                                         s.transcription.local_model = preference.into();
@@ -424,26 +332,32 @@ impl SetupWindow {
                 .flex_col()
                 .items_center()
                 .gap(px(8.))
-                .child(
-                    text(
-                        tr::meeting_setup::transcription::download_note(shared::mega_size(size)),
-                        12.,
-                        16.,
-                        paper.soft,
+                .when(!self.local_details, |el| {
+                    el.child(
+                        text(
+                            tr::meeting_setup::transcription::download_note(shared::mega_size(
+                                size,
+                            )),
+                            12.,
+                            16.,
+                            paper.soft,
+                        )
+                        .text_center(),
                     )
-                    .text_center(),
-                )
+                })
                 .child(
                     small_button(
                         &paper,
                         "meeting-setup-download",
                         tr::meeting_setup::transcription::download(),
-                        selected,
+                        true,
                         true,
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.download(name, window, cx)
+                        if this.accepts_transcription_action(revision) && this.local_setup {
+                            this.download(name, window, cx);
+                        }
                     })),
                 )
                 .into_any_element(),
@@ -455,204 +369,103 @@ impl SetupWindow {
     }
 
     fn engine_footer_cloud(&self, cx: &mut Context<Self>) -> AnyElement {
+        use shared::CloudAction;
         let paper = self.paper();
-        let (note, action): (&'static str, Option<(&'static str, fn(&mut gpui::App))>) =
-            match self.cloud {
-                CloudState::Available => {
-                    return div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(self.mark(Mark::Granted, self.step_at, 20., cx))
-                        .child(text(
-                            tr::meeting_setup::transcription::cloud_ready(),
-                            13.,
-                            18.,
-                            paper.green,
-                        ))
-                        .into_any_element();
-                }
-                CloudState::SignedOut => (
-                    tr::settings::meetings::transcription::cloud_signed_out(),
-                    Some((
-                        tr::settings::meetings::transcription::sign_in(),
-                        shared::sign_in,
-                    )),
-                ),
-                CloudState::Free => (
-                    tr::settings::meetings::transcription::cloud_free(),
-                    Some((
-                        tr::settings::meetings::transcription::upgrade(),
-                        shared::upgrade,
-                    )),
-                ),
-                CloudState::Checking => (
-                    tr::settings::meetings::transcription::cloud_checking(),
-                    None,
-                ),
-                CloudState::Unavailable => (
-                    tr::settings::meetings::transcription::cloud_unavailable(),
-                    None,
-                ),
-                CloudState::Offline => (
-                    tr::settings::meetings::transcription::cloud_offline(),
-                    Some((
-                        tr::settings::meetings::transcription::retry(),
-                        shared::retry_capabilities,
-                    )),
-                ),
-            };
-        div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(8.))
-            .child(text(note, 12., 16., paper.soft).text_center())
-            .children(action.map(|(label, act)| {
-                small_button(&paper, "meeting-setup-cloud-action", label, false, true).on_click(
-                    cx.listener(move |_, _, _, cx| {
-                        cx.stop_propagation();
-                        act(cx)
-                    }),
-                )
-            }))
-            .into_any_element()
-    }
-
-    fn engine_card(
-        &self,
-        index: usize,
-        art: &'static Doodle,
-        title: &'static str,
-        body: &'static str,
-        selected: bool,
-        enabled: bool,
-        footer: AnyElement,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let paper = self.paper();
-        let engine = if index == 0 {
-            Engine::Cloud
-        } else {
-            Engine::Local
-        };
-        let (mark, mark_at) = if selected {
-            (Mark::Active, self.step_at)
-        } else {
-            (Mark::Pending, self.step_at)
-        };
-        let card = paper_card(&paper)
-            .id(("meeting-setup-engine", index))
-            .role(gpui::Role::RadioButton)
-            .when(paper.keyboard && enabled, crate::ui::keyboard_nav::stop)
-            .aria_label(title)
-            .aria_description(body)
-            .aria_toggled(if selected {
-                gpui::Toggled::True
-            } else {
-                gpui::Toggled::False
-            })
-            .relative()
-            .w_full()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(8.))
-            .px(px(22.))
-            .pt(px(24.))
-            .pb(px(22.))
-            .border_color(if selected { paper.ink } else { paper.track })
-            .when(enabled && !selected, |el| {
-                el.cursor_pointer()
-                    .hover(move |el| el.border_color(paper.soft))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.update_settings(cx, |s| s.transcription.engine = engine)
-                    }))
-            })
-            .child(
-                div()
-                    .absolute()
-                    .top(px(14.))
-                    .right(px(14.))
-                    .child(self.mark(mark, mark_at, 26., cx)),
-            )
-            .child(self.doodle(art, index as u64 * 180, 104., 90., cx))
-            .child(
-                div()
-                    .mt(px(2.))
-                    .text_size(px(17.))
-                    .line_height(px(22.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(paper.ink)
-                    .child(title),
-            )
-            .child(
-                text(body, 13., 19., paper.soft)
-                    .text_center()
-                    .max_w(px(220.)),
-            )
-            .child(
-                div()
-                    .mt(px(10.))
-                    .pt(px(14.))
-                    .w_full()
-                    .min_h(px(70.))
-                    .border_t(px(1.5))
-                    .border_color(paper.track)
+        let pending = crate::sign_in::SignIn::global(cx).read(cx).is_pending();
+        let (note, action) = match self.cloud {
+            CloudState::Available if self.settings.transcription.engine == Engine::Cloud => {
+                return div()
                     .flex()
-                    .flex_col()
                     .items_center()
-                    .child(footer),
-            );
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .child(self.rise(card, "meeting-engine-card", index, cx))
-            .into_any_element()
-    }
-
-    /// A computer too slow for live local captions, said once under the
-    /// choice: with this computer's model, that it is the only compatible
-    /// one and Cap Cloud is recommended (switch to it when the account has
-    /// it; the card offers sign in and upgrade);
-    /// with Cap Cloud, that its lines come a moment after speech.
-    fn slow_device_note(&self, cx: &mut Context<Self>) -> AnyElement {
-        let paper = self.paper();
-        let local = self.settings.transcription.engine == Engine::Local;
-        let (note, action) = if local {
-            (
-                tr::settings::meetings::transcription::slow_model(),
-                // Sign in and upgrade sit on the Cap Cloud card already.
-                shared::cloud_action(self.cloud)
-                    .filter(|action| *action == shared::CloudAction::UseCloud),
-            )
-        } else {
-            (tr::settings::meetings::transcription::slow_device(), None)
+                    .gap(px(6.))
+                    .child(self.mark(Mark::Granted, self.step_at, 20., cx))
+                    .child(text(
+                        tr::meeting_setup::transcription::cloud_ready(),
+                        13.,
+                        18.,
+                        paper.green,
+                    ))
+                    .into_any_element();
+            }
+            CloudState::Available => (None, Some(CloudAction::UseCloud)),
+            CloudState::SignedOut => (
+                pending.then(tr::main::sign_in::waiting),
+                Some(CloudAction::SignIn),
+            ),
+            CloudState::Free => (None, Some(CloudAction::Upgrade)),
+            CloudState::Checking => (
+                Some(tr::settings::meetings::transcription::cloud_checking()),
+                None,
+            ),
+            CloudState::Unavailable => (
+                Some(tr::settings::meetings::transcription::cloud_unavailable()),
+                None,
+            ),
+            CloudState::Offline => (
+                Some(tr::settings::meetings::transcription::cloud_offline()),
+                None,
+            ),
         };
         div()
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(6.))
-            .max_w(px(460.))
-            .child(text(note, 12., 17., paper.soft).text_center())
+            .gap(px(9.))
+            .children(note.map(|note| text(note, 13., 18., paper.soft).text_center()))
             .children(action.map(|action| {
-                quiet_link(&paper, "meeting-setup-slow-device", action.label())
-                    .text_color(paper.accent)
-                    .on_click(cx.listener(move |this, _, _, cx| this.run_cloud_action(action, cx)))
+                let label = match action {
+                    CloudAction::SignIn if pending => tr::main::sign_in::open_browser_again(),
+                    CloudAction::SignIn => tr::meeting_setup::transcription::sign_in(),
+                    _ => action.label(),
+                };
+                let revision = self.step_revision;
+                let id = match action {
+                    CloudAction::SignIn => "meeting-setup-sign-in",
+                    CloudAction::UseCloud => "meeting-setup-use-cloud",
+                    CloudAction::Upgrade => "meeting-setup-upgrade",
+                };
+                small_button(&paper, (id, revision), label, true, true)
+                    .debug_selector(|| "meeting-setup-cloud-action".into())
+                    .h(px(40.))
+                    .px(px(22.))
+                    .text_size(px(14.))
+                    .on_click(
+                        cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                            if !this.accepts_transcription_action(revision)
+                                || this.local_setup
+                                || event.click_count() != 1
+                                || shared::cloud_action(this.cloud) != Some(action)
+                            {
+                                return;
+                            }
+                            this.run_cloud_action(action, cx);
+                            if action == CloudAction::UseCloud
+                                && this.accepts_transcription_action(revision)
+                                && this.settings.transcription.engine == Engine::Cloud
+                            {
+                                this.next(window, cx);
+                            }
+                        }),
+                    )
             }))
+            .when(self.cloud == CloudState::Offline, |el| {
+                el.child(
+                    small_button(
+                        &paper,
+                        "meeting-setup-cloud-retry",
+                        tr::settings::meetings::transcription::retry(),
+                        false,
+                        true,
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| shared::retry_capabilities(cx))),
+                )
+            })
             .into_any_element()
     }
 
-    /// The slow computer note's action: switch to Cap Cloud (sign in and
-    /// upgrade are on the Cap Cloud card).
     pub(crate) fn run_cloud_action(&mut self, action: shared::CloudAction, cx: &mut Context<Self>) {
         match action {
-            shared::CloudAction::SignIn => cx.defer(crate::meetings_ui::cap_ai::sign_in),
+            shared::CloudAction::SignIn => cx.defer(shared::sign_in),
             shared::CloudAction::Upgrade => cx.defer(|cx| {
                 crate::meetings_ui::cap_ai::open_upgrade(
                     None,
@@ -660,37 +473,227 @@ impl SetupWindow {
                     cx,
                 )
             }),
-            shared::CloudAction::UseCloud => {
+            shared::CloudAction::UseCloud if self.cloud.selectable() => {
+                self.local_setup = false;
                 self.update_settings(cx, |s| s.transcription.engine = Engine::Cloud)
             }
+            shared::CloudAction::UseCloud => {}
         }
     }
 
-    fn render_transcription(&self, cx: &mut Context<Self>) -> AnyElement {
-        let engine = self.settings.transcription.engine;
-        let cloud_footer = self.engine_footer_cloud(cx);
-        let local_footer = self.engine_footer_local(engine == Engine::Local, cx);
-        let cloud = self.engine_card(
-            0,
-            &doodles::CLOUD,
-            tr::settings::meetings::transcription::cloud(),
-            tr::meeting_setup::transcription::cloud_body(),
-            engine == Engine::Cloud,
-            self.cloud.selectable(),
-            cloud_footer,
-            cx,
-        );
-        let local = self.engine_card(
-            1,
-            &doodles::LAPTOP,
-            shared::local_label(),
-            tr::meeting_setup::transcription::local_body(),
-            engine == Engine::Local,
-            true,
-            local_footer,
-            cx,
-        );
+    fn local_disclosure(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let paper = self.paper();
+        let (label, icon) = if self.local_details {
+            (
+                tr::meeting_setup::transcription::show_less(),
+                "icons/chevron-up.svg",
+            )
+        } else {
+            (
+                tr::meeting_setup::transcription::learn_more(),
+                "icons/chevron-down.svg",
+            )
+        };
+        div()
+            .id("meeting-local-info")
+            .debug_selector(|| "meeting-local-info".into())
+            .role(gpui::Role::Button)
+            .aria_label(label)
+            .aria_expanded(self.local_details)
+            .when(paper.keyboard, crate::ui::keyboard_nav::stop)
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .px(px(10.))
+            .py(px(8.))
+            .rounded_full()
+            .text_size(px(13.))
+            .text_color(paper.soft)
+            .cursor_pointer()
+            .hover(move |el| el.text_color(paper.ink).bg(paper.card))
+            .child(label)
+            .child(glyph(icon, 12., paper.soft))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.local_details = !this.local_details;
+                cx.notify();
+            }))
+    }
+
+    fn local_explanation(&self, notes: &shared::NotesModel) -> gpui::Stateful<Div> {
+        let paper = self.paper();
+        let size = shared::mega_size(notes.model.size);
+        let rows: [(&str, SharedString); 3] = [
+            (
+                "icons/download.svg",
+                tr::meeting_setup::transcription::local_download(size).into(),
+            ),
+            (
+                "icons/lock.svg",
+                tr::meeting_setup::transcription::local_device().into(),
+            ),
+            (
+                "icons/cloud-upload.svg",
+                tr::meeting_setup::transcription::local_ai().into(),
+            ),
+        ];
+        div()
+            .id("meeting-local-explanation")
+            .debug_selector(|| "meeting-local-explanation".into())
+            .role(gpui::Role::Group)
+            .aria_label(shared::local_label())
+            .aria_description(format!("{} {} {}", rows[0].1, rows[1].1, rows[2].1))
+            .aria_live(gpui::Live::Polite)
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .pt(px(6.))
+            .children(rows.into_iter().map(|(icon, body)| {
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .pt(px(2.))
+                            .child(glyph(icon, 16., paper.soft)),
+                    )
+                    .child(
+                        text(body, 13., 19., paper.ink)
+                            .font_weight(FontWeight::NORMAL)
+                            .flex_1()
+                            .min_w_0(),
+                    )
+            }))
+    }
+
+    fn render_transcription(
+        &self,
+        local_model: Option<&shared::NotesModel>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let paper = self.paper();
+        let (art, title, body, footer, switch_label, switch_icon) =
+            if let Some(notes) = local_model.filter(|_| self.local_setup) {
+                (
+                    &doodles::LAPTOP,
+                    shared::local_label(),
+                    tr::meeting_setup::transcription::local_body(),
+                    self.engine_footer_local(notes, cx),
+                    tr::settings::meetings::transcription::cloud(),
+                    "icons/cloud.svg",
+                )
+            } else {
+                (
+                    &doodles::CLOUD,
+                    tr::settings::meetings::transcription::cloud(),
+                    tr::meeting_setup::transcription::cloud_body(),
+                    self.engine_footer_cloud(cx),
+                    tr::meeting_setup::transcription::use_local(),
+                    "icons/laptop.svg",
+                )
+            };
+        let card = paper_card(&paper)
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .px(px(28.))
+            .py(px(22.))
+            .when(!self.local_details, |el| {
+                el.child(self.doodle(art, 0, 100., 84., cx))
+            })
+            .child(
+                div()
+                    .text_size(px(18.))
+                    .line_height(px(24.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(paper.ink)
+                    .child(if self.local_details {
+                        shared::local_label()
+                    } else {
+                        title
+                    }),
+            )
+            .when_some(local_model.filter(|_| self.local_details), |el, notes| {
+                el.child(self.local_explanation(notes))
+            })
+            .when(!self.local_details, |el| {
+                el.child(
+                    text(body, 14., 20., paper.soft)
+                        .max_w(px(368.))
+                        .text_center(),
+                )
+            })
+            .when(
+                self.local_setup
+                    && !self.local_details
+                    && self.cloud != CloudState::SignedOut
+                    && self.settings.notes.auto_generate,
+                |el| {
+                    el.child(
+                        text(
+                            tr::meeting_setup::transcription::local_summary(),
+                            13.,
+                            18.,
+                            paper.soft,
+                        )
+                        .max_w(px(356.))
+                        .text_center(),
+                    )
+                },
+            )
+            .when(self.local_setup, |el| el.child(self.local_disclosure(cx)))
+            .when(self.local_setup || !self.local_details, |el| {
+                el.child(
+                    div()
+                        .mt(px(8.))
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .child(footer),
+                )
+            });
+        let revision = self.step_revision;
+        let was_local = self.local_setup;
+        let switch = div()
+            .id("meeting-setup-switch-engine")
+            .debug_selector(|| "meeting-setup-switch-engine".into())
+            .role(gpui::Role::Button)
+            .aria_label(switch_label)
+            .when(paper.keyboard, crate::ui::keyboard_nav::stop)
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded_full()
+            .text_size(px(13.))
+            .text_color(paper.ink)
+            .cursor_pointer()
+            .hover(move |el| el.bg(paper.card))
+            .child(glyph(switch_icon, 15., paper.soft))
+            .child(switch_label)
+            .when(self.local_setup, |el| {
+                el.child(glyph("icons/chevron-right.svg", 12., paper.soft))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.accepts_transcription_action(revision) || was_local != this.local_setup {
+                    return;
+                }
+                if this.local_setup {
+                    this.local_setup = false;
+                    this.local_details = false;
+                    cx.notify();
+                } else {
+                    this.choose_local(cx);
+                }
+            }));
         self.page()
+            .id(("meeting-setup-transcription", revision))
+            .gap(px(24.))
             .child(self.heading(
                 tr::meeting_setup::transcription::title(),
                 tr::meeting_setup::transcription::subtitle(),
@@ -699,15 +702,33 @@ impl SetupWindow {
             .child(
                 div()
                     .flex()
-                    .gap(px(16.))
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.))
                     .w_full()
-                    .max_w(px(580.))
-                    .child(cloud)
-                    .child(local),
+                    .max_w(px(474.))
+                    .child(card_slot(card))
+                    .when(crate::meetings::device::slow(), |el| {
+                        let note = if self.local_setup {
+                            tr::settings::meetings::transcription::slow_model()
+                        } else {
+                            tr::settings::meetings::transcription::slow_device()
+                        };
+                        el.child(text(note, 12., 17., paper.soft).text_center())
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_center()
+                            .child(switch)
+                            .when(!self.local_setup, |el| {
+                                el.child(div().w(px(1.)).h(px(13.)).bg(paper.track))
+                                    .child(self.local_disclosure(cx))
+                            }),
+                    ),
             )
-            .when(crate::meetings::device::slow(), |page| {
-                page.child(self.slow_device_note(cx))
-            })
             .into_any_element()
     }
 
@@ -719,9 +740,15 @@ impl SetupWindow {
         detail: SharedString,
         detail_color: Hsla,
         trailing: AnyElement,
-    ) -> Div {
+    ) -> gpui::Stateful<Div> {
         let paper = self.paper();
         div()
+            .id(SharedString::from(format!(
+                "meeting-setup-calendar-row-{icon}"
+            )))
+            .role(gpui::Role::Group)
+            .aria_label(title.clone())
+            .aria_description(detail.clone())
             .flex()
             .flex_row()
             .items_center()
@@ -739,7 +766,7 @@ impl SetupWindow {
                     .rounded_full()
                     .border(px(1.5))
                     .border_color(paper.track)
-                    .child(glyph(icon, 16., paper.ink)),
+                    .child(shared::calendar_icon(icon, 17., paper.ink)),
             )
             .child(
                 div()
@@ -779,9 +806,184 @@ impl SetupWindow {
             .into_any_element()
     }
 
+    fn calendar_link_form(&self, cx: &mut Context<Self>) -> Div {
+        let paper = self.paper();
+        self.url_input.update(cx, |i, _| {
+            i.set_placeholder(tr::settings::meetings::calendars::link_placeholder())
+        });
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .w_full()
+            .child(text(
+                tr::meeting_setup::calendar::link_body(),
+                12.,
+                17.,
+                paper.soft,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w_0().child(ui::TextInput::settings(
+                        &self.theme,
+                        "meeting-setup-link",
+                        &self.url_input,
+                    )))
+                    .child({
+                        let enabled = !self.url_draft.trim().is_empty();
+                        small_button(
+                            &paper,
+                            "meeting-setup-link-connect",
+                            tr::settings::meetings::calendars::connect(),
+                            true,
+                            enabled,
+                        )
+                        .debug_selector(|| "meeting-setup-link-connect".into())
+                        .when(enabled, |el| {
+                            el.on_click(
+                                cx.listener(|this, _, window, cx| this.add_link(window, cx)),
+                            )
+                        })
+                    }),
+            )
+            .children(
+                self.add_error
+                    .as_ref()
+                    .map(|error| text(shared::add_error_text(error), 12., 16., paper.red)),
+            )
+    }
+
+    fn render_account_picker(&self, source: &CalendarSource, cx: &mut Context<Self>) -> AnyElement {
+        let paper = self.paper();
+        let palette = Palette {
+            text: paper.ink,
+            muted: paper.soft,
+            border: paper.track,
+            inverse: paper.bg,
+            ..Palette::new(&self.theme)
+        };
+        let SourceConfig::Account { provider, .. } = source.config else {
+            return div().into_any_element();
+        };
+        let meetings = Meetings::global(cx);
+        let m = meetings.read(cx);
+        let phase = shared::source_phase(source, m.calendar_syncing());
+        let busy = m.calendar_connect_state().busy() == Some(provider);
+        let id = source.id.clone();
+        let disconnect = quiet_link(
+            &paper,
+            "meeting-setup-account-disconnect",
+            tr::settings::meetings::calendars::disconnect(),
+        )
+        .on_click(cx.listener(move |_, _, _, cx| {
+            Meetings::global(cx).update(cx, |m, cx| {
+                if let Err(error) = m.remove_calendar(&id, cx) {
+                    tracing::warn!(%error, "could not disconnect the calendar account");
+                }
+            });
+        }));
+        let header = self.calendar_row(
+            true,
+            accounts::icon(provider),
+            accounts::name(provider).into(),
+            shared::source_title(source).into(),
+            paper.soft,
+            disconnect.into_any_element(),
+        );
+        let body = if phase == SourcePhase::Synced && !source.status.calendars.is_empty() {
+            self.pickers.render(
+                source,
+                palette,
+                paper.keyboard.then_some(self.focus_handle()),
+                |this| &mut this.pickers,
+                cx,
+            )
+        } else {
+            let retry_sign_in = phase == SourcePhase::Failed(SyncErrorKind::AccessDenied);
+            let (message, color) = match phase {
+                _ if busy => (tr::settings::meetings::accounts::waiting(), paper.soft),
+                SourcePhase::Syncing => (tr::settings::meetings::calendars::syncing(), paper.soft),
+                SourcePhase::Failed(SyncErrorKind::AccessDenied) => {
+                    (tr::settings::meetings::accounts::sign_in_again(), paper.red)
+                }
+                SourcePhase::Failed(SyncErrorKind::Unsupported) => (
+                    tr::settings::meetings::accounts::error_not_configured(),
+                    paper.red,
+                ),
+                SourcePhase::Failed(kind) => (shared::sync_error_text(kind), paper.red),
+                SourcePhase::Synced => (tr::settings::meetings::accounts::none_found(), paper.soft),
+            };
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(text(message, 13., 18., color))
+                .when(phase != SourcePhase::Syncing, |el| {
+                    let label = if busy {
+                        tr::common::cancel()
+                    } else if retry_sign_in {
+                        tr::settings::meetings::accounts::reconnect()
+                    } else {
+                        tr::settings::meetings::calendars::retry()
+                    };
+                    el.child(
+                        small_button(&paper, "meeting-setup-account-retry", label, false, true)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                if busy {
+                                    accounts::cancel(cx);
+                                } else if retry_sign_in {
+                                    accounts::connect(provider, cx);
+                                } else {
+                                    Meetings::global(cx).update(cx, |m, cx| m.sync_calendars(cx));
+                                }
+                            })),
+                    )
+                })
+        };
+        self.page()
+            .gap(px(20.))
+            .child(self.heading(
+                tr::meeting_setup::calendar::title(),
+                tr::settings::meetings::accounts::choose_body(),
+                cx,
+            ))
+            .child(
+                div().w_full().max_w(px(504.)).child(
+                    paper_card(&paper)
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .child(header)
+                        .child(
+                            body.border_t_1()
+                                .border_color(paper.track)
+                                .pt(px(10.))
+                                .mx(px(18.))
+                                .pb(px(16.)),
+                        ),
+                ),
+            )
+            .into_any_element()
+    }
+
     fn render_calendar(&self, cx: &mut Context<Self>) -> AnyElement {
         let paper = self.paper();
         let meetings = Meetings::global(cx);
+        if let Some(source) = meetings
+            .read(cx)
+            .calendar_sources()
+            .iter()
+            .find(|s| s.needs_calendar_selection())
+            .cloned()
+        {
+            return self.render_account_picker(&source, cx);
+        }
         let (links, syncing, total, has_system) = {
             let m = meetings.read(cx);
             let syncing = m.calendar_syncing();
@@ -807,7 +1009,7 @@ impl SetupWindow {
             (links, syncing, total, has_system)
         };
         let account_rows = accounts::rows(cx);
-        let mut rows: Vec<Div> = Vec::new();
+        let mut rows = Vec::new();
         for row in account_rows {
             let provider = row.provider;
             let detail = accounts::detail(&row);
@@ -824,11 +1026,28 @@ impl SetupWindow {
                         format!("meeting-setup-account-{}", accounts::slug(provider)).into(),
                     ),
                     accounts::action_label(action),
-                    action != accounts::Action::Cancel,
-                    row.phase != Phase::Blocked,
+                    matches!(
+                        action,
+                        accounts::Action::Connect | accounts::Action::TryAgain
+                    ),
+                    row.phase.action_enabled(),
                 )
-                .when(row.phase != Phase::Blocked, |el| {
-                    el.on_click(cx.listener(move |_, _, _, cx| {
+                .aria_label(format!(
+                    "{}, {}",
+                    accounts::name(provider),
+                    accounts::action_label(action)
+                ))
+                .when(!row.phase.action_enabled(), |button| {
+                    button.role(gpui::Role::Status).aria_label(detail.clone())
+                })
+                .debug_selector(move || {
+                    format!("meeting-setup-account-{}", accounts::slug(provider))
+                })
+                .when(row.phase.action_enabled(), |el| {
+                    el.on_click(cx.listener(move |this, _, window, cx| {
+                        if this.link_form != LinkForm::Closed {
+                            this.close_link(window, cx);
+                        }
                         accounts::run(action, provider, cx);
                     }))
                 })
@@ -876,6 +1095,11 @@ impl SetupWindow {
                     true,
                     true,
                 )
+                .aria_label(format!(
+                    "{}, {}",
+                    tr::settings::meetings::calendars::system(),
+                    tr::meeting_setup::calendar::connect()
+                ))
                 .on_click(cx.listener(|this, _, window, cx| this.connect_system(window, cx)))
                 .into_any_element()
             };
@@ -899,7 +1123,7 @@ impl SetupWindow {
         .items_center()
         .gap(px(4.))
         .child(glyph(
-            if self.link_open {
+            if self.link_form == LinkForm::Other {
                 "icons/chevron-down.svg"
             } else {
                 "icons/chevron-right.svg"
@@ -908,59 +1132,9 @@ impl SetupWindow {
             paper.soft,
         ))
         .on_click(cx.listener(|this, _, window, cx| {
-            this.link_open = !this.link_open;
-            if this.link_open {
-                let input = this.url_input.clone();
-                input.update(cx, |i, cx| i.focus_and_select_all(window, cx));
-            }
-            cx.notify();
+            this.toggle_link(LinkForm::Other, window, cx);
         }));
-        self.url_input.update(cx, |i, _| {
-            i.set_placeholder(tr::settings::meetings::calendars::link_placeholder())
-        });
-        let link_form = self.link_open.then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .w_full()
-                .child(text(
-                    tr::meeting_setup::calendar::link_body(),
-                    12.,
-                    17.,
-                    paper.soft,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(div().flex_1().min_w_0().child(ui::TextInput::settings(
-                            &self.theme,
-                            "meeting-setup-link",
-                            &self.url_input,
-                        )))
-                        .child({
-                            let enabled = !self.url_draft.trim().is_empty();
-                            small_button(
-                                &paper,
-                                "meeting-setup-link-connect",
-                                tr::settings::meetings::calendars::connect(),
-                                true,
-                                enabled,
-                            )
-                            .when(enabled, |el| {
-                                el.on_click(cx.listener(|this, _, _, cx| this.add_link(cx)))
-                            })
-                        }),
-                )
-                .children(
-                    self.add_error
-                        .as_ref()
-                        .map(|error| text(shared::add_error_text(error), 12., 16., paper.red)),
-                )
-        });
+        let link_form = (self.link_form == LinkForm::Other).then(|| self.calendar_link_form(cx));
 
         let links_list = (!links.is_empty()).then(|| {
             div()
@@ -988,10 +1162,10 @@ impl SetupWindow {
                         .items_center()
                         .gap(px(8.))
                         .child(self.mark(
-                            if matches!(phase, SourcePhase::Failed(_)) {
-                                Mark::Pending
-                            } else {
+                            if matches!(phase, SourcePhase::Synced) {
                                 Mark::Granted
+                            } else {
+                                Mark::Pending
                             },
                             self.step_at,
                             20.,
@@ -1039,7 +1213,7 @@ impl SetupWindow {
         };
 
         self.page()
-            .gap(px(28.))
+            .gap(px(22.))
             .child(self.heading(
                 tr::meeting_setup::calendar::title(),
                 tr::meeting_setup::calendar::subtitle(),
@@ -1053,11 +1227,13 @@ impl SetupWindow {
                     .gap(px(16.))
                     .w_full()
                     .max_w(px(540.))
-                    .child(self.rise(
-                        paper_card(&paper).w_full().overflow_hidden().children(rows),
-                        "meeting-calendar-card",
-                        0,
-                        cx,
+                    .child(card_slot(
+                        paper_card(&paper)
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .children(rows),
                     ))
                     .children(links_list)
                     .child(
@@ -1076,419 +1252,84 @@ impl SetupWindow {
             .into_any_element()
     }
 
-    fn behavior_card(
+    fn render_navigation(
         &self,
-        index: usize,
-        art: &'static Doodle,
-        title: &'static str,
-        body: SharedString,
-        control: AnyElement,
+        local_model: Option<&shared::NotesModel>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let paper = self.paper();
-        let card = paper_card(&paper)
-            .rounded(px(18.))
-            .w_full()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(16.))
-            .pl(px(14.))
-            .pr(px(20.))
-            .py(px(12.))
-            .child(self.doodle(art, index as u64 * 160, 64., 56., cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .line_height(px(20.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(paper.ink)
-                            .child(title),
-                    )
-                    .child(text(body, 13., 18., paper.soft)),
-            )
-            .child(div().flex_none().child(control));
-        self.rise(card, "meeting-behavior-card", index, cx)
-    }
-
-    fn render_behavior(&self, cx: &mut Context<Self>) -> AnyElement {
-        let notifications = self.settings.notifications.clone();
-        let auto = self.settings.automation.auto_record;
-        let scheduled_control = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(10.))
-            .when(notifications.scheduled, |el| {
-                el.child(
-                    ui::Select::settings(
-                        &self.theme,
-                        "meeting-setup-lead",
-                        lead_label(notifications.lead_secs),
-                    )
-                    .on_click(cx.listener(
-                        |this, event: &gpui::ClickEvent, window, cx| {
-                            this.open_menu(SetupMenu::Lead, event.position(), window, cx)
-                        },
-                    )),
-                )
-            })
-            .child(
-                ui::Toggle::settings(
-                    &self.theme,
-                    "meeting-setup-scheduled",
-                    notifications.scheduled,
-                )
-                .label(tr::meeting_setup::behavior::remind_title())
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.update_settings(cx, |s| {
-                        s.notifications.scheduled = !s.notifications.scheduled
-                    })
-                })),
-            )
-            .into_any_element();
-        let detected_control = ui::Toggle::settings(
-            &self.theme,
-            "meeting-setup-detected",
-            notifications.detected,
-        )
-        .label(tr::meeting_setup::behavior::detect_title())
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.update_settings(cx, |s| s.notifications.detected = !s.notifications.detected)
-        }))
-        .into_any_element();
-        let auto_control =
-            ui::Select::settings(&self.theme, "meeting-setup-auto", auto_record_label(auto))
-                .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
-                    this.open_menu(SetupMenu::AutoRecord, event.position(), window, cx)
-                }))
-                .into_any_element();
-        let auto_body: SharedString = if auto == AutoRecord::Off {
-            tr::meeting_setup::behavior::auto_off().into()
-        } else {
-            tr::meeting_setup::behavior::auto_on(self.settings.automation.countdown_secs as usize)
-                .into()
-        };
-        self.page()
-            .child(self.heading(
-                tr::meeting_setup::behavior::title(),
-                tr::meeting_setup::behavior::subtitle(),
-                cx,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .w_full()
-                    .max_w(px(560.))
-                    .child(self.behavior_card(
-                        0,
-                        &doodles::BELL,
-                        tr::meeting_setup::behavior::remind_title(),
-                        tr::meeting_setup::behavior::remind_body().into(),
-                        scheduled_control,
-                        cx,
-                    ))
-                    .child(self.behavior_card(
-                        1,
-                        &doodles::CALL,
-                        tr::meeting_setup::behavior::detect_title(),
-                        tr::meeting_setup::behavior::detect_body().into(),
-                        detected_control,
-                        cx,
-                    ))
-                    .child(self.behavior_card(
-                        2,
-                        &doodles::RECORD,
-                        tr::meeting_setup::behavior::auto_title(),
-                        auto_body,
-                        auto_control,
-                        cx,
-                    )),
-            )
-            .into_any_element()
-    }
-
-    /// Says up front whether Cap AI will write the notes, so nobody finds
-    /// out only after their first meeting.
-    fn cap_ai_row(&self, index: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let meetings = Meetings::try_global(cx)?;
-        let (access, trial) = {
-            let m = meetings.read(cx);
-            (m.ai_access(), m.trial_remaining())
-        };
-        let (status, action) = crate::meetings_ui::cap_ai::status_line(access, trial);
-        Some(self.summary_row(
-            index,
-            tr::meeting_setup::ready::cap_ai(),
-            status.into(),
-            access.writes_notes(),
-            action.map(|(label, sign_in)| Fix::CapAi(label, sign_in)),
-            cx,
-        ))
-    }
-
-    fn summary_row(
-        &self,
-        index: usize,
-        title: &'static str,
-        status: SharedString,
-        ok: bool,
-        fix: Option<Fix>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let paper = self.paper();
-        let mark = if ok { Mark::Granted } else { Mark::Skipped };
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(12.))
-            .h(px(52.))
-            .px(px(12.))
-            .child(self.mark(
-                mark,
-                self.step_at + Duration::from_millis(200 + index as u64 * 140),
-                30.,
-                cx,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(1.))
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .line_height(px(18.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(paper.ink)
-                            .truncate()
-                            .child(title),
-                    )
-                    .child(
-                        text(status, 12., 16., if ok { paper.green } else { paper.soft })
-                            .truncate(),
-                    ),
-            )
-            .children(fix.filter(|_| !ok).map(|fix| {
-                let label = match fix {
-                    Fix::Go(_) => tr::meeting_setup::ready::fix(),
-                    Fix::CapAi(label, _) => label,
-                };
-                quiet_link(&paper, ("meeting-setup-fix", index), label)
-                    .text_color(paper.accent)
-                    .on_click(cx.listener(move |this, _, window, cx| match fix {
-                        Fix::Go(step) => this.go_to(step, window, cx),
-                        Fix::CapAi(_, true) => cx.defer(crate::meetings_ui::cap_ai::sign_in),
-                        Fix::CapAi(_, false) => cx.defer(|cx| {
-                            crate::meetings_ui::cap_ai::open_upgrade(
-                                None,
-                                crate::meetings_ui::cap_ai::Host::Window,
-                                cx,
-                            )
-                        }),
-                    }))
-            }))
-            .into_any_element()
-    }
-
-    fn render_ready(&self, cx: &mut Context<Self>) -> AnyElement {
-        let paper = self.paper();
-        let calendars = Meetings::global(cx).read(cx).calendar_sources().len();
-        let audio_status: SharedString = match self.audio {
-            Access::Granted | Access::NotNeeded => tr::meeting_setup::ready::allowed().into(),
-            Access::Unsupported => tr::meeting_setup::ready::not_available().into(),
-            _ => tr::meeting_setup::ready::only_you().into(),
-        };
-        let engine = shared::effective_engine(&self.settings, self.cloud);
-        let (engine_status, engine_ok): (SharedString, bool) = match engine {
-            Engine::Cloud => (tr::settings::meetings::transcription::cloud().into(), true),
-            Engine::Local if shared::local_ready(&self.settings) => {
-                (shared::local_label().into(), true)
-            }
-            Engine::Local if shared::download_running() => {
-                (tr::meeting_setup::ready::downloading().into(), true)
-            }
-            Engine::Local => (
-                tr::settings::meetings::overview::engine_no_model().into(),
-                false,
-            ),
-        };
-        let items = vec![
-            self.summary_row(
-                0,
-                tr::meeting_setup::permissions::mic(),
-                if self.mic.ready() {
-                    tr::meeting_setup::ready::allowed().into()
-                } else {
-                    tr::meeting_setup::ready::not_allowed().into()
-                },
-                self.mic.ready(),
-                Some(Fix::Go(Step::Permissions)),
-                cx,
-            ),
-            self.summary_row(
-                1,
-                tr::meeting_setup::permissions::audio(),
-                audio_status,
-                self.audio.ready(),
-                (self.audio != Access::Unsupported).then_some(Fix::Go(Step::Permissions)),
-                cx,
-            ),
-            self.summary_row(
-                2,
-                tr::settings::meetings::transcription::title(),
-                engine_status,
-                engine_ok,
-                Some(Fix::Go(Step::Transcription)),
-                cx,
-            ),
-            self.summary_row(
-                3,
-                tr::settings::meetings::calendars::title(),
-                if calendars == 0 {
-                    tr::meeting_setup::ready::no_calendar().into()
-                } else {
-                    tr::settings::meetings::overview::calendars(calendars).into()
-                },
-                calendars > 0,
-                Some(Fix::Go(Step::Calendar)),
-                cx,
-            ),
-        ];
-        let items = items.into_iter().chain(self.cap_ai_row(4, cx));
-        let still = self.still(cx);
-        let left = div()
-            .flex()
-            .flex_col()
-            .w(px(296.))
-            .flex_none()
-            .child(left_heading(
-                &paper,
-                tr::meeting_setup::ready::title(),
-                self.step_at,
-                still,
-            ))
-            .child(text(tr::meeting_setup::ready::subtitle(), 14., 21., paper.soft).mt(px(10.)))
-            .child(
-                div()
-                    .mt(px(22.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .children(items),
-            );
-        let stage = div()
-            .id("meeting-setup-try-card")
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .w(px(420.))
-            .flex_none()
-            .min_h(px(420.))
-            .px(px(36.))
-            .py(px(30.))
-            .rounded(px(24.))
-            .border(px(1.5))
-            .border_color(paper.track)
-            .bg(paper.card)
-            .child(self.doodle(&doodles::NOTES, 0, 168., 146., cx))
-            .child(
-                div()
-                    .mt(px(22.))
-                    .text_size(px(22.))
-                    .line_height(px(28.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(paper.ink)
-                    .text_center()
-                    .child(tr::meeting_setup::ready::try_title()),
-            )
-            .child(
-                text(tr::meeting_setup::ready::try_body(), 14., 21., paper.soft)
-                    .mt(px(8.))
-                    .max_w(px(320.))
-                    .text_center(),
-            )
-            .child(
-                div().mt(px(24.)).child(
-                    crate::onboarding_window::paper_button(
-                        &paper,
-                        "meeting-setup-try",
-                        tr::meeting_setup::ready::try_it(),
-                        false,
-                        true,
-                        cx.listener(|this, _, _, cx| this.try_it(cx)),
-                    )
-                    .gap(px(8.))
-                    .child(glyph("icons/microphone.svg", 14., paper.ink)),
-                ),
-            )
-            .when(self.try_error, |el| {
-                el.child(
-                    text(tr::meeting_setup::ready::try_failed(), 12., 17., paper.red)
-                        .mt(px(14.))
-                        .max_w(px(320.))
-                        .text_center(),
-                )
-            });
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .min_h_full()
-            .px(px(40.))
-            .py(px(24.))
-            .gap(px(44.))
-            .child(left)
-            .child(div().flex_none().w(px(420.)).child(self.rise(
-                stage,
-                "meeting-ready-card",
-                0,
-                cx,
-            )))
-            .into_any_element()
-    }
-
-    fn render_navigation(&self, cx: &mut Context<Self>) -> AnyElement {
-        let paper = self.paper();
-        let current = self.step.index();
+        let steps = self.steps();
+        let current = steps
+            .iter()
+            .position(|step| *step == self.step)
+            .unwrap_or(0);
         let disabled = !self.can_continue();
-        let has_calendar = !Meetings::global(cx).read(cx).calendar_sources().is_empty();
+        let mic_only = self.step == Step::Permissions
+            && !disabled
+            && !self.audio.ready()
+            && self.audio != Access::Unsupported;
+        let selecting_calendars = self.selecting_calendars(cx);
+        let skip = match self.step {
+            Step::Calendar => {
+                let meetings = Meetings::global(cx);
+                let sources = meetings.read(cx).calendar_sources();
+                sources.is_empty() || selecting_calendars
+            }
+            Step::Transcription => self.skipping_transcription(local_model),
+            _ => false,
+        };
         let (label, icon): (&'static str, &'static str) = match self.step {
-            Step::Welcome => (
-                tr::meeting_setup::nav::get_started(),
+            Step::Transcription if skip => (
+                tr::meeting_setup::nav::later_transcription(),
                 "icons/move-right.svg",
             ),
-            Step::Calendar if !has_calendar => {
-                (tr::meeting_setup::nav::skip(), "icons/move-right.svg")
+            _ if skip => (tr::meeting_setup::nav::skip(), "icons/move-right.svg"),
+            Step::Calendar => (tr::meeting_setup::nav::done(), "icons/check.svg"),
+            Step::Permissions if self.confirming_recording() => {
+                use crate::meetings::StartSource;
+                let label = match self.recording {
+                    Some(
+                        StartSource::Resume(_)
+                        | StartSource::Into {
+                            new_plain_note: false,
+                            ..
+                        },
+                    ) => tr::documents::bar::record_more(),
+                    _ => tr::documents::home::start_notes(),
+                };
+                (label, "icons/microphone.svg")
             }
-            Step::Ready => (tr::meeting_setup::nav::done(), "icons/check.svg"),
+            Step::Permissions if mic_only => {
+                (tr::meeting_setup::nav::mic_only(), "icons/move-right.svg")
+            }
             _ => (tr::meeting_setup::nav::next(), "icons/move-right.svg"),
         };
-        let hint: &'static str = if disabled {
+        let hint: &'static str = if self.step == Step::Permissions && !self.mic.ready() {
             tr::meeting_setup::nav::mic_needed()
         } else if self.step == Step::Permissions
             && !self.audio.ready()
             && self.audio != Access::Unsupported
         {
             tr::meeting_setup::nav::audio_missing()
-        } else if self.step == Step::Behavior {
-            tr::meeting_setup::nav::later()
+        } else if self.confirming_recording()
+            || self.local_details
+            || selecting_calendars
+            || (self.step == Step::Transcription && skip)
+        {
+            ""
         } else {
             tr::onboarding::nav::keyboard_hint()
+        };
+        let revision = self.step_revision;
+        let advance_id = ("meeting-setup-continue", revision);
+        let quiet = skip || (mic_only && !self.confirming_recording());
+        let advance = if quiet {
+            quiet_link(&paper, advance_id, label)
+                .h(px(46.))
+                .flex()
+                .items_center()
+        } else {
+            primary_pill(&paper, advance_id, label, icon, disabled)
         };
         div()
             .flex()
@@ -1511,43 +1352,30 @@ impl SetupWindow {
                                 .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
                         )
                     }))
-                    .child(pager(&paper, Step::ALL.len(), current))
-                    .child(div().flex_1().flex().justify_end().child(
-                        primary_pill(&paper, "meeting-setup-continue", label, icon, disabled).when(
-                            !disabled,
-                            |el| {
-                                el.on_click(cx.listener(|this, _, window, cx| {
-                                    if this.step == Step::Ready {
-                                        this.finish(cx)
-                                    } else {
-                                        this.next(window, cx)
-                                    }
-                                }))
-                            },
-                        ),
+                    .child(pager(&paper, steps.len(), current))
+                    .child(div().flex_1().h(px(46.)).flex().justify_end().when(
+                        !self.previewing_local(),
+                        |el| {
+                            el.child(
+                                advance
+                                    .debug_selector(|| "meeting-setup-continue".into())
+                                    .when(!disabled, |el| {
+                                        el.on_click(cx.listener(
+                                            move |this, event: &gpui::ClickEvent, window, cx| {
+                                                if this
+                                                    .accepts_advance(revision, event.click_count())
+                                                {
+                                                    this.next(window, cx);
+                                                }
+                                            },
+                                        ))
+                                    }),
+                            )
+                        },
                     )),
             )
             .child(text(hint, 11., 14., paper.soft))
             .into_any_element()
-    }
-
-    fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let menu = self.menu.as_ref()?;
-        let kind = menu.kind;
-        Some(
-            ui::Menu::settings(
-                &self.theme,
-                "meeting-setup-menu",
-                self.menu_items(kind),
-                &menu.state,
-            )
-            .on_select(cx.listener(move |this, index: &usize, _, cx| this.choose(kind, *index, cx)))
-            .on_dismiss(cx.listener(|this, _, _, cx| {
-                this.menu = None;
-                cx.notify();
-            }))
-            .into_any_element(),
-        )
     }
 }
 
@@ -1556,36 +1384,27 @@ impl Render for SetupWindow {
         self.keyboard = crate::ui::keyboard_nav::active(window, cx);
         #[cfg(not(test))]
         self.theme.refresh(window, cx, true);
-        if self.step == Step::Permissions {
-            self.sync_stage(window, cx);
-        }
         #[cfg(target_os = "windows")]
         let theme = self.theme;
         let paper = self.paper();
+        let local_model = (self.step == Step::Transcription
+            && (self.local_setup || self.local_details))
+            .then(|| shared::notes_model(&self.settings));
         let content = match self.step {
-            Step::Welcome => self.render_welcome(cx),
             Step::Permissions => self.render_permissions(cx),
-            Step::Transcription => self.render_transcription(cx),
+            Step::Transcription => self.render_transcription(local_model.as_ref(), cx),
             Step::Calendar => self.render_calendar(cx),
-            Step::Behavior => self.render_behavior(cx),
-            Step::Ready => self.render_ready(cx),
         };
-        let content = div().relative().min_h_full().w_full().child(content);
-        let content = if self.still(cx) {
-            content.into_any_element()
-        } else {
-            let direction = self.direction;
-            content
-                .with_animation(
-                    ("meeting-setup-step", self.step_revision),
-                    Animation::new(Duration::from_millis(500)),
-                    move |el, t| {
-                        let t = ease(t);
-                        el.left(px(direction * 24. * (1. - t))).opacity(t)
-                    },
-                )
-                .into_any_element()
-        };
+        let offset = self.step_offset(self.step_at.elapsed(), cx);
+        if offset != 0. {
+            window.request_animation_frame();
+        }
+        let content = div()
+            .relative()
+            .left(px(offset))
+            .min_h_full()
+            .w_full()
+            .child(content);
         let header = div()
             .id("meeting-setup-header")
             .h(px(HEADER_H))
@@ -1633,14 +1452,13 @@ impl Render for SetupWindow {
             .child(header)
             .child(
                 div()
-                    .id("meeting-setup-scroll")
+                    .id(("meeting-setup-scroll", self.step.index()))
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .overflow_y_scroll()
                     .child(content),
             )
-            .child(self.render_navigation(cx))
-            .children(self.render_menu(cx))
+            .child(self.render_navigation(local_model.as_ref(), cx))
     }
 }

@@ -605,6 +605,7 @@ struct Worker {
     policy: RetryPolicy,
     /// Live captions per track.
     live: [Option<LiveSegment>; 2],
+    last_closed: [Option<u64>; 2],
     /// Segments with a live caption on screen, by (track, start sample),
     /// until their final words come back.
     captioned: HashSet<(usize, u64)>,
@@ -634,12 +635,8 @@ struct Provisional {
     words: Vec<Word>,
 }
 
-/// Live captions of one open segment. Words two passes in a row heard the
-/// same way, and that are not the last second of the audio, are kept as
-/// shown; the next pass hears only the audio after them. A caption then
-/// costs about the same 2 s and 18 s into a segment, so captions can come
-/// every second for what re-hearing the whole segment every 2 s cost. The
-/// segment's final line is still one pass over all of it.
+// A word boundary inside continuous speech can cut off the next word's
+// onset. Prefer a pause, but bound the extra audio each pass has to hear.
 struct LiveSegment {
     start_sample: u64,
     kept: Vec<Word>,
@@ -647,11 +644,15 @@ struct LiveSegment {
     from: usize,
     /// The last pass's words after `kept`.
     last: Vec<Word>,
+    shown: Vec<Word>,
+    held_deletion: bool,
 }
 
 /// Words ending this close to the newest audio are never kept yet: the
 /// model may still change them once it hears what follows.
 const LIVE_HOLD_MS: u64 = 1_000;
+const LIVE_PAUSE_MS: u64 = 240;
+const LIVE_CONTEXT_MS: u64 = 2_000;
 /// A pass this long keeps its words up to `LIVE_FORCE_MS` before the end
 /// even when they changed, so a pass never grows without bound.
 const LIVE_MAX_WINDOW_MS: u64 = 8_000;
@@ -685,6 +686,8 @@ impl LiveSegment {
             kept: Vec::new(),
             from: 0,
             last: Vec::new(),
+            shown: Vec::new(),
+            held_deletion: false,
         }
     }
 
@@ -697,11 +700,24 @@ impl LiveSegment {
             .last
             .iter()
             .zip(&words)
-            .take_while(|(a, b)| same_word(a, b))
+            .take_while(|(a, b)| {
+                if a.text.chars().chain(b.text.chars()).any(char::is_numeric) {
+                    a.text == b.text
+                } else {
+                    same_word(a, b)
+                }
+            })
             .count();
         let mut keep = 0;
-        while keep < agreed && words[keep].end_ms + LIVE_HOLD_MS <= end_ms {
-            keep += 1;
+        for (index, pair) in words.windows(2).take(agreed).enumerate() {
+            let age = end_ms.saturating_sub(pair[0].end_ms);
+            if age < LIVE_HOLD_MS {
+                break;
+            }
+            let gap = pair[1].start_ms.saturating_sub(pair[0].end_ms);
+            if gap >= LIVE_PAUSE_MS || age >= LIVE_CONTEXT_MS {
+                keep = index + 1;
+            }
         }
         if window_ms > LIVE_MAX_WINDOW_MS {
             while keep < words.len() && words[keep].end_ms + LIVE_FORCE_MS <= end_ms {
@@ -720,10 +736,19 @@ impl LiveSegment {
         let mut words = words;
         let rest = words.split_off(keep);
         self.kept.extend(words);
-        self.last = rest.clone();
-        let mut shown = self.kept.clone();
-        shown.extend(rest);
-        shown
+        self.last = rest;
+        let pass = self.kept.iter().chain(&self.last);
+        if !self.held_deletion
+            && self.kept.len() + self.last.len() < self.shown.len()
+            && pass.clone().zip(&self.shown).all(|(a, b)| a.text == b.text)
+        {
+            self.held_deletion = true;
+            return self.shown.clone();
+        }
+        self.held_deletion = false;
+        self.shown.clear();
+        self.shown.extend(pass.cloned());
+        self.shown.clone()
     }
 }
 
@@ -935,6 +960,7 @@ impl Worker {
             unwritten: Vec::new(),
             policy: RetryPolicy::default(),
             live: [None, None],
+            last_closed: [None, None],
             captioned: HashSet::new(),
             live_meeting: crate::transcription::LiveMeeting::start(),
             #[cfg(test)]
@@ -1431,6 +1457,7 @@ impl Worker {
 
     fn final_segment(&mut self, job: SegmentJob) {
         let index = source_index(job.source);
+        self.last_closed[index] = self.last_closed[index].max(Some(job.start_sample));
         if self.live[index]
             .as_ref()
             .is_some_and(|live| live.start_sample == job.start_sample)
@@ -1736,6 +1763,7 @@ impl Worker {
                 .into_iter()
                 .collect(),
         };
+        self.caption_answered(job.source, job.start_sample, lines.is_empty());
         let ids = lines.iter().map(|u| u.id.clone()).collect();
         for line in lines {
             self.emit_final(line);
@@ -1807,6 +1835,10 @@ impl Worker {
     }
 
     fn partial_segment(&mut self, job: SegmentJob) {
+        let index = source_index(job.source);
+        if self.last_closed[index].is_some_and(|start| start >= job.start_sample) {
+            return;
+        }
         let Some(local) = self.live_model() else {
             return;
         };
@@ -1815,7 +1847,6 @@ impl Worker {
             voices.peek(job.source, job.start_sample, &job.samples);
         }
         let words = if live_window() {
-            let index = source_index(job.source);
             let mut live = match self.live[index].take() {
                 Some(live)
                     if live.start_sample == job.start_sample && live.from < job.samples.len() =>
@@ -1844,6 +1875,10 @@ impl Worker {
             };
             words
         };
+        if words.is_empty() {
+            self.caption_answered(job.source, job.start_sample, true);
+            return;
+        }
         for utterance in self.utterances(job.source, job.start_sample, words, false) {
             self.captioned
                 .insert((source_index(job.source), job.start_sample));

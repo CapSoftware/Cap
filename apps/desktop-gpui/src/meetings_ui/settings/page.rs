@@ -28,18 +28,22 @@ const MODEL_LICENSES_URL: &str =
 impl SettingsWindow {
     pub(crate) fn render_meetings(
         &self,
-        _window: &Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        vec![
+        let mut sections = vec![
             self.meetings_overview(cx),
             self.meetings_notifications(cx),
             self.meetings_automation(cx),
             self.meetings_recording(cx),
             self.meetings_transcription(cx),
             self.meetings_notes(cx),
-            self.meetings_calendars(cx),
-        ]
+        ];
+        if self.pages.meetings.scroll_to_calendars.replace(false) {
+            self.page_scroll.scroll_to_top_of_item(sections.len());
+        }
+        sections.push(self.meetings_calendars(ui::keyboard_nav::active(window, cx), cx));
+        sections
     }
 
     fn meetings_select(

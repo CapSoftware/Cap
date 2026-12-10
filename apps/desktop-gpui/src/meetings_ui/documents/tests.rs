@@ -606,6 +606,142 @@ fn open_empty_meeting(f: &Fixture, cx: &mut VisualTestContext) -> String {
 }
 
 #[gpui::test]
+fn manual_recording_requires_setup_but_not_call_detection(cx: &mut TestAppContext) {
+    use crate::{meetings::Meetings, meetings_ui::live};
+    use cap_meetings::settings::MeetingSettings;
+
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        for (enabled, setup_completed) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let settings = MeetingSettings {
+                enabled,
+                setup_completed,
+                ..Default::default()
+            };
+            Meetings::install_for_tests(settings, dir.path().join("calendar"), cx);
+            assert_eq!(live::can_record(cx), setup_completed);
+            assert_eq!(live::ready(cx), enabled && setup_completed);
+        }
+    });
+}
+
+#[gpui::test]
+fn first_manual_and_scheduled_starts_pass_the_request_to_setup(cx: &mut TestAppContext) {
+    use crate::{
+        meetings::{Meetings, StartSource},
+        meetings_ui::{live, setup::RECORDING_REQUEST},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        let meetings =
+            Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx);
+        super::start_listening(StartSource::Manual, cx);
+        assert_eq!(RECORDING_REQUEST.take(), Some(StartSource::Manual));
+        let event = StartSource::Event("work|standup".into());
+        live::start_or_set_up(event.clone(), cx);
+        assert_eq!(RECORDING_REQUEST.take(), Some(event));
+        assert!(meetings.read(cx).active().is_none());
+        assert!(!meetings.read(cx).settings().setup_completed);
+    });
+}
+
+#[gpui::test]
+fn first_recording_in_an_open_note_keeps_the_note_and_event_through_setup(cx: &mut TestAppContext) {
+    use crate::{
+        meetings::{Meetings, StartSource},
+        meetings_ui::setup::RECORDING_REQUEST,
+    };
+
+    let (f, cx) = fixture(cx);
+    let meetings = cx.update(|_, cx| {
+        Meetings::install_for_tests(Default::default(), f._dir.path().join("calendar"), cx)
+    });
+    let id = f.store.read_with(cx, |s, _| s.open.clone().unwrap());
+    let before = notes_markdown(&f.library, &id);
+    f.pane.update(cx, |pane, cx| pane.toggle_recording(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        RECORDING_REQUEST.take(),
+        Some(StartSource::Into {
+            doc_id: id.clone(),
+            event_id: None,
+            new_plain_note: false,
+        })
+    );
+    assert_eq!(
+        f.store.read_with(cx, |s, _| s.open.clone()),
+        Some(id.clone())
+    );
+    assert_eq!(notes_markdown(&f.library, &id), before);
+
+    f.store
+        .update(cx, |s, cx| s.create(DocKind::Note, None, cx));
+    cx.run_until_parked();
+    let blank = f.store.read_with(cx, |s, _| s.open.clone().unwrap());
+    let scheduled = StartSource::Into {
+        doc_id: blank.clone(),
+        event_id: Some("work|standup".into()),
+        new_plain_note: true,
+    };
+    f.pane
+        .update(cx, |pane, cx| pane.start_recording(scheduled.clone(), cx));
+    cx.run_until_parked();
+    assert_eq!(RECORDING_REQUEST.take(), Some(scheduled));
+    assert_eq!(f.store.read_with(cx, |s, _| s.open.clone()), Some(blank));
+
+    let meeting = open_empty_meeting(&f, cx);
+    let resume = StartSource::Resume(meeting.clone());
+    f.pane
+        .update(cx, |pane, cx| pane.start_recording(resume.clone(), cx));
+    cx.run_until_parked();
+    assert_eq!(RECORDING_REQUEST.take(), Some(resume));
+    assert_eq!(f.store.read_with(cx, |s, _| s.open.clone()), Some(meeting));
+    assert!(meetings.read_with(cx, |m, _| m.active().is_none()));
+}
+
+#[gpui::test]
+fn a_recording_request_sees_trash_and_deletion_before_the_writer_catches_up(
+    cx: &mut TestAppContext,
+) {
+    use crate::meetings::StartSource;
+
+    let (f, cx) = fixture(cx);
+    let id = f
+        .store
+        .read_with(cx, |store, _| store.open.clone().unwrap());
+    let sources = [
+        StartSource::Resume(id.clone()),
+        StartSource::Into {
+            doc_id: id.clone(),
+            event_id: None,
+            new_plain_note: false,
+        },
+    ];
+    let missing = |cx: &mut VisualTestContext| {
+        f.store.read_with(cx, |store, _| {
+            sources
+                .each_ref()
+                .map(|source| super::recording_note_missing(source, store))
+        })
+    };
+    assert_eq!(missing(cx), [false, false]);
+    super::writer::hold();
+    f.store
+        .update(cx, |store, cx| store.trash(vec![id.clone()], cx));
+    assert_eq!(missing(cx), [true, true]);
+    f.store.update(cx, |store, cx| {
+        store.delete_permanently(vec![id.clone()], cx)
+    });
+    assert_eq!(missing(cx), [true, true]);
+    assert!(!f.library.load(&id).unwrap().is_trashed());
+    super::writer::release();
+    assert!(f.library.load(&id).is_err());
+}
+
+#[gpui::test]
 fn switching_notes_rechecks_pending_repairs_after_queued_saves(cx: &mut TestAppContext) {
     let (f, cx) = fixture(cx);
     let id = open_empty_meeting(&f, cx);

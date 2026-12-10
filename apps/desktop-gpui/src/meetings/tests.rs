@@ -18,6 +18,83 @@ use super::{
     timeline::{self, Aligner, RATE, decode_interleaved},
 };
 
+#[gpui::test]
+fn disconnecting_an_account_cancels_its_queued_reconnect(cx: &mut gpui::TestAppContext) {
+    use super::accounts::{Cancel, ConnectState, Connected, Provider};
+    use gpui::AppContext as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    let owner = cx.new(|_| ());
+    let (send, receive) = flume::bounded(1);
+    let account = meetings.update(cx, |m, cx| {
+        let account = m.add_calendar_account_for_tests(Provider::Google, "one@example.invalid");
+        let other = m.add_calendar_account_for_tests(Provider::Microsoft, "two@example.invalid");
+        m.wait_for_calendar_connection(
+            Provider::Google,
+            &owner,
+            Cancel::default(),
+            async move { Ok(receive.recv_async().await.unwrap()) },
+            cx,
+        );
+        m.remove_calendar(&other, cx).unwrap();
+        assert_eq!(m.calendar_connect_state().busy(), Some(Provider::Google));
+        account
+    });
+    cx.run_until_parked();
+    meetings.update(cx, |m, cx| {
+        send.send(Connected {
+            provider: Provider::Google,
+            email: "one@example.invalid".into(),
+            refresh_token: "for-tests".into(),
+        })
+        .unwrap();
+        m.remove_calendar(&account, cx).unwrap();
+    });
+    cx.run_until_parked();
+    meetings.read_with(cx, |m, _| {
+        assert_eq!(m.calendar_connect_state(), ConnectState::Idle);
+        assert!(m.calendar_sources().is_empty());
+    });
+}
+
+#[gpui::test]
+fn closing_only_the_initiating_window_cancels_calendar_sign_in(cx: &mut gpui::TestAppContext) {
+    use super::accounts::{Cancel, ConnectState, Provider};
+    use gpui::AppContext as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    let owner = cx.new(|_| ());
+    let unrelated = cx.new(|_| ());
+    meetings.update(cx, |m, cx| {
+        m.wait_for_calendar_connection(
+            Provider::Microsoft,
+            &owner,
+            Cancel::default(),
+            std::future::pending(),
+            cx,
+        );
+    });
+    drop(unrelated);
+    cx.run_until_parked();
+    meetings.read_with(cx, |m, _| {
+        assert_eq!(m.calendar_connect_state().busy(), Some(Provider::Microsoft));
+    });
+    drop(owner);
+    cx.update(|_| {});
+    cx.run_until_parked();
+    meetings.read_with(cx, |m, _| {
+        assert_eq!(m.calendar_connect_state(), ConnectState::Idle);
+        assert!(m.calendar_connect_task.is_none());
+        assert!(m.calendar_connect_cancel.is_none());
+    });
+}
+
 #[test]
 fn only_an_untouched_new_plain_note_can_start_automatic_notes() {
     let dir = tempfile::tempdir().unwrap();

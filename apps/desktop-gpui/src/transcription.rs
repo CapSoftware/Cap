@@ -332,6 +332,9 @@ fn transcription_model<'a>(
 /// *not* the roaming dir [`store::app_data_dir`] uses), on Linux
 /// `$XDG_DATA_HOME`/`~/.local/share`.
 fn app_local_data_dir() -> PathBuf {
+    if let Some(dir) = store::app_data_override() {
+        return dir;
+    }
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("so.cap.desktop")
@@ -4263,7 +4266,11 @@ mod tests {
     #[test]
     fn model_paths_match_the_tauri_layout() {
         let base = models_dir();
-        assert!(base.ends_with("so.cap.desktop/transcription_models"));
+        if let Some(dir) = store::app_data_override() {
+            assert_eq!(base, dir.join("transcription_models"));
+        } else {
+            assert!(base.ends_with("so.cap.desktop/transcription_models"));
+        }
         assert_eq!(model_path(NANO_MODEL), base.join("cohere-nano-metal-v1"));
         assert_eq!(model_path("best"), base.join("parakeet-best"));
         assert_eq!(model_path("best-max"), base.join("parakeet-best-max"));

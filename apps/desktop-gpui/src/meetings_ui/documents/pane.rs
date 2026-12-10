@@ -2698,11 +2698,17 @@ impl Pane {
             return;
         };
         if !crate::meetings_ui::live::can_record(cx) {
-            cx.defer(crate::meetings_ui::setup::open);
+            cx.defer(move |cx| crate::meetings_ui::setup::open_for_recording(source, cx));
             return;
         }
         let fresh = !matches!(source, StartSource::Resume(_) | StartSource::Into { .. });
-        let result = meetings.update(cx, |m, cx| m.start_recording(source, cx));
+        let result = if super::recording_note_missing(&source, self.store.read(cx)) {
+            Err(MeetingError::NotFound)
+        } else {
+            meetings.update(cx, |m, cx| {
+                crate::meetings_ui::live::start_requested(m, source, cx)
+            })
+        };
         match result {
             Ok(doc_id) => {
                 self.focus_body_on_load =

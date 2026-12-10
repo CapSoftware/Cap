@@ -289,6 +289,14 @@ pub struct NotesModel {
 }
 
 impl NotesModel {
+    fn ready(&self) -> bool {
+        self.state == ModelState::Ready || self.ready_alternative.is_some()
+    }
+
+    pub fn ready_or_downloading(&self) -> bool {
+        self.ready() || matches!(self.state, ModelState::Downloading(_))
+    }
+
     pub fn preference(&self, index: usize) -> Option<&'static str> {
         self.choices.get(index).map(|model| {
             if index == 0 {
@@ -445,8 +453,33 @@ pub fn notes_model(settings: &MeetingSettings) -> NotesModel {
 }
 
 pub fn local_ready(settings: &MeetingSettings) -> bool {
-    let notes = notes_model(settings);
-    notes.state == ModelState::Ready || notes.ready_alternative.is_some()
+    notes_model(settings).ready()
+}
+
+#[test]
+fn local_setup_shows_next_during_download_or_with_a_ready_fallback() {
+    let nano = notes_catalogue_entry(transcription::NANO_MODEL);
+    let fallback = notes_catalogue_entry("best");
+    let mut notes = NotesModel {
+        model: nano,
+        choices: vec![nano, fallback],
+        state: ModelState::Missing,
+        why: NotesModelWhy::Tuned,
+        ready_alternative: None,
+    };
+    for state in [ModelState::Missing, ModelState::Failed] {
+        notes.state = state;
+        assert!(!notes.ready_or_downloading());
+        notes.ready_alternative = Some(fallback);
+        assert!(notes.ready());
+        assert!(notes.ready_or_downloading());
+        notes.ready_alternative = None;
+    }
+    notes.state = ModelState::Downloading(50.);
+    assert!(!notes.ready());
+    assert!(notes.ready_or_downloading());
+    notes.state = ModelState::Ready;
+    assert!(notes.ready_or_downloading());
 }
 
 pub fn mega_size(size: &str) -> String {
@@ -536,7 +569,9 @@ pub fn add_error_text(error: &CalendarError) -> &'static str {
     match error {
         CalendarError::InvalidUrl(_) => tr::settings::meetings::calendars::invalid_link(),
         CalendarError::Duplicate => tr::settings::meetings::calendars::duplicate(),
-        CalendarError::NotFound => tr::settings::meetings::calendars::error_other(),
+        CalendarError::NotFound | CalendarError::SaveFailed => {
+            tr::settings::meetings::calendars::error_other()
+        }
     }
 }
 
@@ -613,7 +648,7 @@ pub struct Palette {
     pub border: Hsla,
     pub fill: Hsla,
     pub hover: Hsla,
-    pub card: Hsla,
+    pub inverse: Hsla,
     pub accent: Hsla,
     pub accent_soft: Hsla,
     pub green: Hsla,
@@ -631,7 +666,7 @@ impl Palette {
             border: theme.settings_border(),
             fill: theme.settings_fill(),
             hover: theme.settings_hover(),
-            card: theme.settings_card_bg(),
+            inverse: theme.gray_1.into(),
             accent,
             accent_soft: Theme::with_alpha(
                 gpui::rgb(Theme::SETTINGS_ACCENT),
@@ -645,6 +680,16 @@ impl Palette {
             amber: Hsla::from(theme.amber_11),
             red: Hsla::from(theme.red_11),
         }
+    }
+}
+
+pub fn calendar_icon(path: &'static str, size: f32, color: Hsla) -> AnyElement {
+    match path {
+        "icons/google.svg" | "icons/microsoft.svg" => gpui::img(path)
+            .size(px(size))
+            .flex_shrink_0()
+            .into_any_element(),
+        _ => glyph(path, size, color).into_any_element(),
     }
 }
 

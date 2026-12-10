@@ -1,4 +1,9 @@
-use std::{collections::BTreeMap, fs, path::PathBuf, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::PathBuf,
+    time::Duration,
+};
 
 use cap_calendar::{
     Agenda, CalendarEvent, EventStatus, Filter, Response, Tz,
@@ -18,6 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     accounts,
+    accounts::CalendarSelection,
     persist::{self, CALENDAR_CACHE_FILE, CALENDARS_FILE},
 };
 
@@ -37,6 +43,8 @@ pub enum SourceConfig {
         provider: accounts::Provider,
         #[serde(default)]
         email: String,
+        #[serde(default)]
+        selection: CalendarSelection,
     },
 }
 
@@ -128,11 +136,55 @@ pub struct CalendarSource {
     pub status: SourceStatus,
 }
 
+impl CalendarSource {
+    pub fn needs_calendar_selection(&self) -> bool {
+        matches!(
+            self.config,
+            SourceConfig::Account {
+                selection: CalendarSelection::Pending,
+                ..
+            }
+        )
+    }
+
+    fn reconcile_account(&mut self, events: Option<&mut Vec<CalendarEvent>>) {
+        let SourceConfig::Account { selection, .. } = &mut self.config else {
+            return;
+        };
+        let calendars = &mut self.status.calendars;
+        if *selection == CalendarSelection::Legacy && !calendars.is_empty() {
+            *selection = CalendarSelection::Selected(
+                calendars
+                    .iter()
+                    .filter(|calendar| calendar.subscribed)
+                    .map(|calendar| calendar.id.clone())
+                    .collect(),
+            );
+        }
+        if let CalendarSelection::Selected(ids) = selection {
+            for calendar in calendars {
+                calendar.subscribed = ids.contains(&calendar.id);
+            }
+        }
+        if let Some(events) = events {
+            match selection {
+                CalendarSelection::Legacy => {}
+                CalendarSelection::Pending => events.clear(),
+                CalendarSelection::Selected(ids) => {
+                    events.retain(|event| ids.contains(&event.calendar_id));
+                }
+            }
+            self.status.event_count = events.len();
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CalendarError {
     InvalidUrl(String),
     Duplicate,
     NotFound,
+    SaveFailed,
 }
 
 impl std::error::Error for CalendarError {}
@@ -145,6 +197,7 @@ impl std::fmt::Display for CalendarError {
             }
             CalendarError::Duplicate => f.write_str("That calendar is already added"),
             CalendarError::NotFound => f.write_str("That calendar is not connected"),
+            CalendarError::SaveFailed => f.write_str("Could not save the selected calendars"),
         }
     }
 }
@@ -449,9 +502,10 @@ impl CalendarState {
     ) -> std::io::Result<String> {
         let email = email.trim().to_ascii_lowercase();
         let existing = self.sources.iter().find(|s| {
-            matches!(&s.config, SourceConfig::Account { provider: p, email: e }
-                if *p == provider && *e == email)
+            matches!(&s.config, SourceConfig::Account { provider: p, email: e, .. }
+                if !email.is_empty() && *p == provider && *e == email)
         });
+        let is_new = existing.is_none();
         let id = match existing {
             Some(source) => source.id.clone(),
             None => format!("account-{:x}", persist::entropy() & 0xffff_ffff_ffff),
@@ -465,12 +519,61 @@ impl CalendarState {
             None => self.sources.push(CalendarSource {
                 id: id.clone(),
                 name: email.clone(),
-                config: SourceConfig::Account { provider, email },
+                config: SourceConfig::Account {
+                    provider,
+                    email,
+                    selection: CalendarSelection::Pending,
+                },
                 status: SourceStatus::default(),
             }),
         }
-        self.save_sources();
+        if let Err(error) = self.write_sources(&self.sources) {
+            if is_new {
+                self.sources.retain(|source| source.id != id);
+                accounts::forget(&self.dir(), &id);
+            }
+            return Err(error);
+        }
         Ok(id)
+    }
+
+    pub fn set_account_calendars(
+        &mut self,
+        source_id: &str,
+        calendar_ids: Vec<String>,
+    ) -> Result<(), CalendarError> {
+        let mut sources = self.sources.clone();
+        let source = sources
+            .iter_mut()
+            .find(|source| source.id == source_id)
+            .ok_or(CalendarError::NotFound)?;
+        let SourceConfig::Account { selection, .. } = &mut source.config else {
+            return Err(CalendarError::NotFound);
+        };
+        let selected: BTreeSet<_> = calendar_ids.into_iter().collect();
+        let mut found = 0;
+        for calendar in &mut source.status.calendars {
+            calendar.subscribed = selected.contains(&calendar.id);
+            found += usize::from(calendar.subscribed);
+        }
+        if found != selected.len() {
+            return Err(CalendarError::NotFound);
+        }
+        source.status.event_count = self.per_source.get(source_id).map_or(0, |events| {
+            events
+                .iter()
+                .filter(|event| selected.contains(&event.calendar_id))
+                .count()
+        });
+        *selection = CalendarSelection::Selected(selected);
+        self.write_sources(&sources).map_err(|error| {
+            tracing::warn!(%error, "could not save selected calendars");
+            CalendarError::SaveFailed
+        })?;
+        self.sources = sources;
+        self.merge();
+        self.save_cache();
+        Ok(())
     }
 
     pub fn remove(&mut self, id: &str) -> Result<(), CalendarError> {
@@ -539,26 +642,29 @@ impl CalendarState {
     }
 
     fn merge(&mut self) {
+        for source in &mut self.sources {
+            source.reconcile_account(self.per_source.get_mut(&source.id));
+        }
         self.merged = dedupe(self.per_source.values().flatten().cloned().collect());
     }
 
     fn save_sources(&self) {
-        let Ok(mut sources) = self
-            .sources
-            .iter()
-            .map(serde_json::to_value)
-            .collect::<Result<Vec<_>, _>>()
-        else {
-            return;
-        };
-        sources.extend(self.unreadable_sources.iter().cloned());
-        let file = SourcesFile { sources };
-        if let Ok(bytes) = serde_json::to_vec_pretty(&file)
-            && let Err(error) =
-                persist::atomic_write_private(&self.dir().join(CALENDARS_FILE), &bytes)
-        {
+        if let Err(error) = self.write_sources(&self.sources) {
             tracing::warn!(%error, "could not save calendar sources");
         }
+    }
+
+    fn write_sources(&self, sources: &[CalendarSource]) -> std::io::Result<()> {
+        let mut sources = sources
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<Vec<_>, _>>()?;
+        sources.extend(self.unreadable_sources.iter().cloned());
+        let file = SourcesFile { sources };
+        persist::atomic_write_private(
+            &self.dir().join(CALENDARS_FILE),
+            &serde_json::to_vec_pretty(&file)?,
+        )
     }
 
     fn save_cache(&self) {
@@ -606,9 +712,11 @@ pub async fn refresh_in(dir: PathBuf, sources: Vec<CalendarSource>) -> Vec<Refre
         let at = Utc::now();
         let outcome = match &source.config {
             SourceConfig::Ics { url } => refresh_ics(&dir, &source, url).await,
-            SourceConfig::Account { provider, email } => {
-                refresh_account(&dir, &source.id, *provider, email).await
-            }
+            SourceConfig::Account {
+                provider,
+                email,
+                selection,
+            } => refresh_account(&dir, &source.id, *provider, email, selection).await,
             SourceConfig::System => {
                 tokio::task::spawn_blocking(|| system_fetch(Utc::now(), read_system_store))
                     .await
@@ -630,10 +738,11 @@ async fn refresh_account(
     id: &str,
     provider: accounts::Provider,
     email: &str,
+    selection: &CalendarSelection,
 ) -> Result<Fetched, SyncError> {
     let now = Utc::now();
     let window = (now - WINDOW_BEFORE)..(now + WINDOW_AFTER);
-    let fetched = accounts::fetch(dir, id, provider, email, window)
+    let fetched = accounts::fetch(dir, id, provider, email, selection, window)
         .await
         .map_err(|error| match error {
             accounts::FetchError::SignInAgain => SyncError::new(
@@ -736,15 +845,14 @@ fn feed_redirect_policy() -> reqwest::redirect::Policy {
 }
 
 fn request_error(error: reqwest::Error) -> SyncError {
-    if error.is_redirect() {
-        return SyncError::new(SyncErrorKind::NotCalendar, error.to_string());
-    }
-    let kind = if error.is_timeout() || error.is_connect() || error.is_request() {
+    let kind = if error.is_redirect() {
+        SyncErrorKind::NotCalendar
+    } else if error.is_timeout() || error.is_connect() || error.is_request() {
         SyncErrorKind::Offline
     } else {
         SyncErrorKind::Other
     };
-    SyncError::new(kind, error.to_string())
+    SyncError::new(kind, error.without_url().to_string())
 }
 
 async fn refresh_ics(
