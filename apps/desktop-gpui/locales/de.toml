@@ -1543,6 +1543,7 @@ source_lost_title = "Aufnahme beendet"
 stopped_updating = "Ihr Grafiktreiber wurde während dieser Aufnahme beendet oder neu gestartet, daher ändert sich das Bild ab {time} nicht mehr. Der Ton wurde bis zum Ende aufgenommen."
 stopped_updating_title = "Bildschirm wurde nicht mehr aktualisiert"
 tray_stop_hint = "Aktivieren Sie das Cap-Stopp-Symbol in der Taskleiste, um zu starten. Aktivieren Sie es erneut, um zu beenden. Die Aufnahme beginnt erst, wenn Sie dieses Steuerelement verwenden."
+window_closed = "Das aufgenommene Fenster wurde geschlossen. Alles bis dahin Aufgenommene wurde gespeichert."
 window_unavailable = "Das ausgewählte Fenster ist nicht mehr verfügbar. Wählen Sie es erneut aus."
 
 [dialog.clipboard]

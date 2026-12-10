@@ -4150,6 +4150,108 @@ pub enum CreateSegmentPipelineError {
     Media(#[from] MediaError),
 }
 
+/// Where a recorded window was when its recording's first segments were
+/// built. A window that closed or was put away during a pause cannot be
+/// asked any more, and the segment after the resume records the same region.
+#[cfg(target_os = "macos")]
+mod window_region {
+    use crate::ScreenCaptureTarget;
+    use cap_cursor_capture::CursorCropBounds;
+    use scap_targets::{Display, DisplayId, WindowId, bounds::LogicalBounds};
+    use std::sync::Mutex;
+
+    type Region = (WindowId, DisplayId, Option<LogicalBounds>);
+
+    static REGION: Mutex<Option<Region>> = Mutex::new(None);
+    static CURSOR_CROP: Mutex<Option<(WindowId, CursorCropBounds)>> = Mutex::new(None);
+
+    pub(super) fn or_last(
+        target: &ScreenCaptureTarget,
+        segment: u32,
+        located: anyhow::Result<(Display, Option<LogicalBounds>)>,
+    ) -> anyhow::Result<(Display, Option<LogicalBounds>)> {
+        let ScreenCaptureTarget::Window { id } = target else {
+            return located;
+        };
+        let Ok(mut last) = REGION.lock() else {
+            return located;
+        };
+        match located {
+            Ok((display, crop)) => {
+                *last = Some((id.clone(), display.id(), crop));
+                Ok((display, crop))
+            }
+            Err(error) if segment > 0 => last
+                .as_ref()
+                .filter(|(window, ..)| window == id)
+                .and_then(|(_, display, crop)| Some((Display::from_id(display)?, *crop)))
+                .ok_or(error),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn cursor_crop_or_last(
+        target: &ScreenCaptureTarget,
+        segment: u32,
+        located: Option<CursorCropBounds>,
+    ) -> Option<CursorCropBounds> {
+        let ScreenCaptureTarget::Window { id } = target else {
+            return located;
+        };
+        let Ok(mut last) = CURSOR_CROP.lock() else {
+            return located;
+        };
+        match located {
+            Some(crop) => {
+                *last = Some((id.clone(), crop));
+                Some(crop)
+            }
+            None if segment > 0 => last
+                .as_ref()
+                .filter(|(window, _)| window == id)
+                .map(|(_, crop)| *crop),
+            None => None,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use scap_targets::bounds::{LogicalPosition, LogicalSize};
+
+        #[test]
+        fn a_resume_records_the_region_of_a_window_that_went_away_in_the_pause() {
+            let window = |id: &str| ScreenCaptureTarget::Window {
+                id: id.parse().unwrap(),
+            };
+            let gone = || Err(anyhow::anyhow!("Window not found"));
+            let crop = Some(LogicalBounds::new(
+                LogicalPosition::new(300.0, 168.0),
+                LogicalSize::new(900.0, 632.0),
+            ));
+
+            assert!(or_last(&window("4294967001"), 0, gone()).is_err());
+            assert!(or_last(&window("4294967001"), 1, gone()).is_err());
+
+            let (display, _) =
+                or_last(&window("4294967001"), 0, Ok((Display::primary(), crop))).unwrap();
+            let (resumed_on, resumed_crop) = or_last(&window("4294967001"), 1, gone()).unwrap();
+            assert_eq!(resumed_on.id(), display.id());
+            assert_eq!(
+                resumed_crop.map(|crop| (crop.position().x(), crop.size().width())),
+                Some((300.0, 900.0))
+            );
+
+            assert!(or_last(&window("4294967001"), 0, gone()).is_err());
+            assert!(or_last(&window("4294967002"), 1, gone()).is_err());
+            let display_target = ScreenCaptureTarget::Display {
+                id: Display::primary().id(),
+            };
+            assert!(or_last(&display_target, 1, gone()).is_err());
+        }
+    }
+}
+
 #[tracing::instrument(skip_all, name = "segment", fields(index = index))]
 #[allow(clippy::too_many_arguments)]
 async fn create_segment_pipeline(
@@ -4319,8 +4421,10 @@ async fn create_segment_pipeline(
         #[cfg(windows)]
         let d3d_device = d3d_device;
 
-        let (display, crop) =
-            target_to_display_and_crop(&capture_target).context("target_display_crop")?;
+        let located = target_to_display_and_crop(&capture_target);
+        #[cfg(target_os = "macos")]
+        let located = window_region::or_last(&capture_target, index, located);
+        let (display, crop) = located.context("target_display_crop")?;
         let compatibility_quality = matches!(quality, crate::StudioQuality::Compatibility);
         let max_capture_size = studio_max_capture_size(quality, camera_active);
         let effective_max_fps = if compatibility_quality && camera_active {
@@ -4355,6 +4459,11 @@ async fn create_segment_pipeline(
         )
         .await
         .context("screen capture init")?;
+        #[cfg(target_os = "macos")]
+        let screen_config = screen_config.with_region_window(crate::region_window_target(
+            &capture_target,
+            crate::window_only_target(&capture_target, base_inputs.window_only).as_ref(),
+        ));
 
         let screen_info = screen_config.info();
         let output_size = calculate_gpu_compatible_size(
@@ -4583,10 +4692,15 @@ async fn create_segment_pipeline(
     } else {
         (custom_cursor_capture || keyboard_capture)
             .then(move || {
-                let cursor_crop_bounds = base_inputs
-                    .capture_target
-                    .cursor_crop()
-                    .ok_or(CreateSegmentPipelineError::NoBounds)?;
+                let cursor_crop_bounds = base_inputs.capture_target.cursor_crop();
+                #[cfg(target_os = "macos")]
+                let cursor_crop_bounds = window_region::cursor_crop_or_last(
+                    &base_inputs.capture_target,
+                    index,
+                    cursor_crop_bounds,
+                );
+                let cursor_crop_bounds =
+                    cursor_crop_bounds.ok_or(CreateSegmentPipelineError::NoBounds)?;
 
                 let cursor_output_path = dir.join("cursor.json");
                 let keyboard_output_path = dir.join(cap_project::KEYBOARD_EVENTS_FILE_NAME);

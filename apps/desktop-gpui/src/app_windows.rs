@@ -627,8 +627,16 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
     .detach();
 
     let mut last_phase = Phase::Idle;
+    #[cfg(target_os = "macos")]
+    let mut ended_notice = crate::session::EndedNoticeOnce::default();
     cx.observe(&session, move |session, cx| {
         let phase = session.read(cx).phase;
+        // Shown from here on macOS: the main window's own session observer
+        // does not run there for a recording of a window.
+        #[cfg(target_os = "macos")]
+        if ended_notice.due(phase, last_phase) {
+            crate::main_window::show_recording_ended_notice(&session, cx);
+        }
         let recording = matches!(phase, Phase::Recording { .. });
         if recording != matches!(last_phase, Phase::Recording { .. }) {
             // `RecordingStarted` / `RecordingStopped` in `create_tray`: the

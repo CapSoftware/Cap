@@ -1,4 +1,5 @@
 use super::frame_accounting::{CaptureGapCounter, FrameLossCarry, ScreenFrameAccounting};
+use super::window_presence::{self, Picture, WindowGate, WindowSighting, WindowWatch};
 use super::*;
 use crate::{
     ChannelAudioSourceConfig,
@@ -73,6 +74,334 @@ fn capturable_window<'a>(
 /// An excluded window is recorded as a display crop, which keeps capturing.
 fn window_to_watch(config: &Config, excluded_windows: &[WindowId]) -> Option<WindowId> {
     capturable_window(config, excluded_windows, "watch").cloned()
+}
+
+/// A closing window fades out over about a quarter of a second, still
+/// shown. Below this share of its usual alpha nothing of it can be seen.
+const FADED_OUT_ALPHA: f64 = 0.1;
+
+/// Below this share of its usual alpha a window counts as in a fade for as
+/// long as its alpha keeps moving from one check to the next: falling as it
+/// closes, rising as it comes back. A window that dims and stays is shown
+/// again at the check after it stopped.
+const FADING_ALPHA: f64 = 0.9;
+
+/// A window being minimized shrinks toward the Dock, still shown. Below this
+/// share of its usual area it is on its way there.
+const MINIMIZING_AREA: f64 = 0.25;
+
+/// The window a region recording watches, with what it looked like shown.
+#[derive(Clone, Copy)]
+struct WatchedWindow {
+    window: scap_targets::WindowImpl,
+    owner_pid: Option<i32>,
+    alpha: f64,
+    last_alpha: f64,
+    /// Its size at rest: the last size it kept from one check to the next.
+    area: f64,
+    last_area: f64,
+    /// It was last shown shrinking toward the Dock. The window server lists
+    /// a minimized window exactly as one its app closed and kept.
+    minimizing: bool,
+}
+
+impl WatchedWindow {
+    fn of(window: scap_targets::WindowImpl) -> Self {
+        use scap_targets::platform::WindowListing;
+
+        let (alpha, area) = match window.listing() {
+            Some(WindowListing::Shown { alpha, area }) => (alpha, area),
+            _ => (0.0, 0.0),
+        };
+        Self {
+            window,
+            owner_pid: window.owner_pid(),
+            alpha,
+            last_alpha: alpha,
+            area,
+            last_area: area,
+            minimizing: false,
+        }
+    }
+
+    /// `None` when the window server gave no answer.
+    fn sighting(&mut self) -> Option<WindowSighting> {
+        use scap_targets::platform::{WindowListing, app_is_hidden};
+
+        let listing = self.window.listing()?;
+        let mut fading = false;
+        if let WindowListing::Shown { alpha, area } = listing {
+            self.minimizing = minimizing(&mut self.area, &mut self.last_area, area);
+            // Watching can start on a window that is not shown or still fading in.
+            self.alpha = self.alpha.max(alpha);
+            fading = in_a_fade(self.alpha, self.last_alpha, alpha);
+            self.last_alpha = alpha;
+        }
+        // Only a window that is not shown is asked about further: these are
+        // more calls, and a shown window is checked many times a second.
+        let not_shown = listing == WindowListing::NotShown;
+        let put_away = not_shown && (self.minimizing || self.owner_pid.is_some_and(app_is_hidden));
+        let space = (not_shown && !put_away)
+            .then(|| self.window.space())
+            .flatten();
+        window_sighting(listing, fading, put_away, space)
+    }
+}
+
+/// Whether a window shown at `area` is shrinking toward the Dock. A window
+/// resized comes to rest at its new size, which then counts as usual; one on
+/// its way to the Dock has a new size at every check.
+fn minimizing(usual: &mut f64, last: &mut f64, area: f64) -> bool {
+    if area == *last {
+        *usual = area;
+    }
+    *last = area;
+    area < *usual * MINIMIZING_AREA
+}
+
+/// Whether a window shown at `alpha` is in a fade: nothing of it can be
+/// seen, or it is under [`FADING_ALPHA`] and its alpha has moved since the
+/// last check.
+fn in_a_fade(usual: f64, last: f64, alpha: f64) -> bool {
+    alpha < usual * FADED_OUT_ALPHA || (alpha < usual * FADING_ALPHA && alpha != last)
+}
+
+/// `space` is `None` when the window server does not say which Space a
+/// window that is not shown is on. That is no answer, and changes nothing.
+fn window_sighting(
+    listing: scap_targets::platform::WindowListing,
+    fading: bool,
+    put_away: bool,
+    space: Option<scap_targets::platform::WindowSpace>,
+) -> Option<WindowSighting> {
+    use scap_targets::platform::{WindowListing, WindowSpace};
+
+    Some(match listing {
+        WindowListing::Closed => WindowSighting::Closed,
+        WindowListing::Shown { .. } if fading => WindowSighting::PutAway,
+        WindowListing::Shown { .. } => WindowSighting::Present,
+        WindowListing::NotShown if put_away => WindowSighting::PutAway,
+        WindowListing::NotShown => match space? {
+            WindowSpace::Showing => WindowSighting::Unshown,
+            WindowSpace::Elsewhere | WindowSpace::Between => WindowSighting::Present,
+        },
+    })
+}
+
+/// Whether a window is gone for good. The list the Focused watcher asks
+/// leaves out a minimized or hidden window too, and those have not closed.
+fn window_is_gone(window: &WindowId) -> bool {
+    scap_targets::Window::from_id_direct(window).and_then(|window| window.raw_handle().listing())
+        == Some(scap_targets::platform::WindowListing::Closed)
+}
+
+struct BlackFrame {
+    pixel_buf: arc::R<cv::PixelBuf>,
+    format_desc: arc::R<cm::VideoFormatDesc>,
+}
+
+// Written once, then only read.
+unsafe impl Send for BlackFrame {}
+unsafe impl Sync for BlackFrame {}
+
+impl BlackFrame {
+    fn new(width: usize, height: usize) -> Option<Self> {
+        let mut pixel_buf = create_pixel_buffer_pool(width, height, 1)?
+            .pixel_buf()
+            .ok()?;
+        let flags = cv::pixel_buffer::LockFlags::DEFAULT;
+        unsafe {
+            pixel_buf.lock_base_addr(flags).result().ok()?;
+            // Video-range black for the two planes of a 420v buffer.
+            for (plane, value) in [(0, 16u8), (1, 128u8)] {
+                ptr::write_bytes(
+                    pixel_buf.plane_base_address(plane).cast_mut(),
+                    value,
+                    pixel_buf.plane_bytes_per_row(plane) * pixel_buf.plane_height(plane),
+                );
+            }
+            pixel_buf.unlock_lock_base_addr(flags).result().ok()?;
+        }
+        let format_desc = cm::VideoFormatDesc::with_image_buf(&pixel_buf).ok()?;
+        Some(Self {
+            pixel_buf,
+            format_desc,
+        })
+    }
+
+    fn at(&self, pts: cm::Time) -> Option<arc::R<cm::SampleBuf>> {
+        let timing = cm::SampleTimingInfo {
+            duration: cm::Time::invalid(),
+            pts,
+            dts: cm::Time::invalid(),
+        };
+        cm::SampleBuf::with_image_buf(
+            &self.pixel_buf,
+            true,
+            None,
+            ptr::null(),
+            &self.format_desc,
+            &timing,
+        )
+        .ok()
+    }
+}
+
+/// How long after the window was last found away the picture comes back. A
+/// frame captured sooner can still be of what was behind the window. It is a
+/// little under one check, so the check that finds the window back is past it.
+const RETURN_MARGIN: Duration = Duration::from_millis(40);
+
+/// A window recorded as a region of its display. While the window is closed
+/// or put away the region shows whatever is behind it, so black frames are
+/// recorded in place of the captured ones.
+struct RegionWindow {
+    window: WatchedWindow,
+    frame_size: (usize, usize),
+    gate: Arc<WindowGate>,
+    black: std::sync::OnceLock<Option<BlackFrame>>,
+    /// The host time, in seconds, of the last check that found the window
+    /// away, and the time from which captured frames are recorded again.
+    last_away: AtomicU64,
+    screen_from: AtomicU64,
+    /// The last frame captured while black ones were recorded in its place.
+    held_back: Mutex<Option<arc::R<cm::SampleBuf>>>,
+    holding: AtomicBool,
+}
+
+impl RegionWindow {
+    /// An excluded window is not in the picture, so its region is left as it
+    /// is. A segment that starts after a pause can find the window away.
+    fn new(config: &Config, excluded_windows: &[WindowId], video_info: &VideoInfo) -> Option<Self> {
+        let window_id = config
+            .region_window
+            .as_ref()
+            .filter(|window| !excluded_windows.contains(window))?;
+        let mut window =
+            WatchedWindow::of(*scap_targets::Window::from_id_direct(window_id)?.raw_handle());
+        Some(Self::watching(
+            window,
+            WindowGate::starting(window.sighting()),
+            (video_info.width as usize, video_info.height as usize),
+        ))
+    }
+
+    fn watching(window: WatchedWindow, gate: WindowGate, frame_size: (usize, usize)) -> Self {
+        Self {
+            window,
+            frame_size,
+            gate: Arc::new(gate),
+            black: std::sync::OnceLock::new(),
+            last_away: AtomicU64::new(0),
+            screen_from: AtomicU64::new(0),
+            held_back: Mutex::new(None),
+            holding: AtomicBool::new(false),
+        }
+    }
+
+    fn black(&self) -> Option<&BlackFrame> {
+        self.black
+            .get_or_init(|| BlackFrame::new(self.frame_size.0, self.frame_size.1))
+            .as_ref()
+    }
+
+    fn secs(of: &AtomicU64) -> f64 {
+        f64::from_bits(of.load(atomic::Ordering::Acquire))
+    }
+
+    /// The watcher found the window still away at `host_secs`.
+    fn away_at(&self, host_secs: f64) {
+        self.last_away
+            .store(host_secs.to_bits(), atomic::Ordering::Release);
+        self.screen_from.store(
+            (host_secs + RETURN_MARGIN.as_secs_f64()).to_bits(),
+            atomic::Ordering::Release,
+        );
+    }
+
+    /// What to record for a captured frame: the frame, or a black one while
+    /// the window is away and for a margin after, with the frame held for
+    /// [`Self::show_held`]. `None` when no black frame could be made: the
+    /// frame is then dropped, never shown.
+    fn frame(&self, sample_buf: arc::R<cm::SampleBuf>) -> Option<arc::R<cm::SampleBuf>> {
+        let pts = sample_buf.pts();
+        if self.gate.frame() == Picture::Screen && pts.as_secs() >= Self::secs(&self.screen_from) {
+            if self.holding.load(atomic::Ordering::Acquire)
+                && let Ok(mut held_back) = self.held_back.lock()
+            {
+                *held_back = None;
+                self.holding.store(false, atomic::Ordering::Release);
+            }
+            return Some(sample_buf);
+        }
+        let black = self.black().and_then(|black| black.at(pts));
+        if let Ok(mut held_back) = self.held_back.lock() {
+            *held_back = Some(sample_buf);
+            self.holding.store(true, atomic::Ordering::Release);
+        }
+        black
+    }
+
+    /// Records a black frame now: capture only delivers a frame when the
+    /// screen changes. False when the pipeline had no room for it; the
+    /// watcher then tries again.
+    fn record_black(&self, video_tx: &flume::Sender<VideoFrame>) -> bool {
+        let Some(black) = self.black() else {
+            return true;
+        };
+        let now = cidre::mach::abs_time();
+        black
+            .at(cm::Clock::make_host_time_from_sys_units(now))
+            .is_none_or(|sample_buf| record_now(sample_buf, now, video_tx).is_ok())
+    }
+
+    /// The window is back and the margin is over at `host_secs`: records the
+    /// frame held, which is what the screen shows if nothing on it has
+    /// changed since. One captured before the window was last found away
+    /// shows what was behind it, and is let go.
+    fn show_held(&self, host_secs: f64, video_tx: &flume::Sender<VideoFrame>) {
+        if self.gate.away()
+            || host_secs < Self::secs(&self.screen_from)
+            || !self.holding.load(atomic::Ordering::Acquire)
+        {
+            return;
+        }
+        let Ok(mut held_back) = self.held_back.lock() else {
+            return;
+        };
+        self.holding.store(false, atomic::Ordering::Release);
+        let Some(sample_buf) = held_back.take() else {
+            return;
+        };
+        if sample_buf.pts().as_secs() < Self::secs(&self.last_away) {
+            return;
+        }
+        // A frame captured before now and delivered after it waits its turn.
+        self.screen_from
+            .store(host_secs.to_bits(), atomic::Ordering::Release);
+        if let Err(sample_buf) = record_now(sample_buf, cidre::mach::abs_time(), video_tx) {
+            *held_back = Some(sample_buf);
+            self.holding.store(true, atomic::Ordering::Release);
+        }
+    }
+}
+
+/// Sends a frame the watcher records itself, stamped `now`. Gives the frame
+/// back when the pipeline had no room for it.
+fn record_now(
+    sample_buf: arc::R<cm::SampleBuf>,
+    now: u64,
+    video_tx: &flume::Sender<VideoFrame>,
+) -> Result<(), arc::R<cm::SampleBuf>> {
+    let frame = VideoFrame {
+        sample_buf,
+        timestamp: Timestamp::MachAbsoluteTime(cap_timestamp::MachAbsoluteTimestamp::new(now)),
+        capture: None,
+    };
+    match video_tx.try_send(frame) {
+        Ok(()) | Err(flume::TrySendError::Disconnected(_)) => Ok(()),
+        Err(flume::TrySendError::Full(frame)) => Err(frame.sample_buf),
+    }
 }
 
 fn window_content_filter(
@@ -470,6 +799,10 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
             })
             .transpose()?;
         let captures_window = window_filter.is_some();
+        let region_window = (!captures_window)
+            .then(|| RegionWindow::new(&self.config, &self.excluded_windows, &self.video_info))
+            .flatten()
+            .map(Arc::new);
 
         let mut hidden_sink = HiddenSinkExclusion::default();
         let content_filter = match window_filter {
@@ -554,6 +887,7 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
             scaled_frame_count: scaled_frame_count.clone(),
             stall_health_tx: stall_health_tx.clone(),
             frame_accounting: frame_accounting.clone(),
+            region_window: region_window.clone(),
         });
 
         let builder = scap_screencapturekit::Capturer::builder(content_filter, settings)
@@ -657,6 +991,18 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
 
                                     sample_buffer.retained()
                                 };
+
+                            let final_sample_buf = match &region_window {
+                                Some(region) => {
+                                    let Some(frame) = region.frame(final_sample_buf) else {
+                                        drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
+                                        loss.dropped(carry);
+                                        return;
+                                    };
+                                    frame
+                                }
+                                None => final_sample_buf,
+                            };
 
                             cap_fail::fail_ret!("screen_capture video frame skip");
 
@@ -939,6 +1285,7 @@ impl output_pipeline::VideoSource for VideoSource {
         let monitor_cancel = cancel_token.clone();
         let pipeline_cancel = ctx.stop_token();
         let stop_signal = ctx.stop_signal();
+        let paused = ctx.paused();
         let health_tx = ctx.health_tx().clone();
 
         if let Some(mut stall_rx) = stall_health_rx {
@@ -1037,6 +1384,14 @@ impl output_pipeline::VideoSource for VideoSource {
             let mut window_watch =
                 window_to_watch(&rebuild_params.config, &rebuild_params.excluded_windows)
                     .map(|window| (window, tokio::time::interval(WINDOW_WATCH_INTERVAL), 0u32));
+            let mut region_watch = rebuild_params.region_window.clone().map(|region| {
+                (
+                    WindowWatch::new(region.gate.clone()),
+                    region.window,
+                    0u8,
+                    region,
+                )
+            });
             let mut hidden_sink_watch = hidden_sink.watch();
 
             loop {
@@ -1117,6 +1472,63 @@ impl output_pipeline::VideoSource for VideoSource {
                             %window,
                             "Screen capture source disappeared (recorded window closed); keeping what was recorded"
                         );
+                        if window_is_gone(window) {
+                            window_presence::note_window_closed_end();
+                        }
+                        output_pipeline::emit_health(
+                            &health_tx,
+                            output_pipeline::PipelineHealthEvent::CaptureTargetLost {
+                                target: "window".to_string(),
+                            },
+                        );
+                        stop_signal.mark_user_stopped();
+                        pipeline_cancel.cancel();
+                        break Ok(());
+                    }
+                    _ = async {
+                        match region_watch.as_mut() {
+                            Some((watch, ..)) => watch.wake().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        let Some((watch, window, black_owed, region)) = region_watch.as_mut()
+                        else {
+                            continue;
+                        };
+                        // The wait for a closed window runs only while this
+                        // stream is recording: not before its start or in a pause.
+                        let recording = !paused.load(atomic::Ordering::Relaxed)
+                            && active_capturer
+                                .lock()
+                                .ok()
+                                .and_then(|active| active.clone())
+                                .unwrap_or_else(|| original_capturer.clone())
+                                .started
+                                .load(atomic::Ordering::Relaxed);
+                        let now = cm::Clock::make_host_time_from_sys_units(cidre::mach::abs_time())
+                            .as_secs();
+                        if region.gate.away() {
+                            region.away_at(now);
+                        }
+                        let watched = watch.sighted(window.sighting(), recording);
+                        // Owed at the turn and at the check after it: a frame
+                        // captured before the turn can still arrive after the first.
+                        if let Some(picture) = watched.turned {
+                            *black_owed = if picture == Picture::Black { 2 } else { 0 };
+                        }
+                        if recording {
+                            if *black_owed > 0 && region.record_black(&rebuild_params.video_tx) {
+                                *black_owed -= 1;
+                            }
+                            region.show_held(now, &rebuild_params.video_tx);
+                        }
+                        if !watched.stop {
+                            continue;
+                        }
+                        warn!(
+                            "Screen capture source disappeared (recorded window stayed closed); keeping what was recorded"
+                        );
+                        window_presence::note_window_closed_end();
                         output_pipeline::emit_health(
                             &health_tx,
                             output_pipeline::PipelineHealthEvent::CaptureTargetLost {
@@ -1159,6 +1571,11 @@ impl output_pipeline::VideoSource for VideoSource {
                                     captures_window = rebuild_params.config.window.is_some(),
                                     "Screen capture source disappeared (window closed or display unavailable); keeping what was recorded"
                                 );
+                                // A quit app ends its window's stream with this
+                                // error before the watcher has missed it twice.
+                                if rebuild_params.config.window.as_ref().is_some_and(window_is_gone) {
+                                    window_presence::note_window_closed_end();
+                                }
                                 output_pipeline::emit_health(
                                     &health_tx,
                                     output_pipeline::PipelineHealthEvent::CaptureTargetLost {
@@ -1444,6 +1861,7 @@ struct CapturerRebuildParams {
     scaled_frame_count: Arc<AtomicU64>,
     stall_health_tx: output_pipeline::HealthSender,
     frame_accounting: Arc<ScreenFrameAccounting>,
+    region_window: Option<Arc<RegionWindow>>,
 }
 
 unsafe impl Send for CapturerRebuildParams {}
@@ -1659,6 +2077,7 @@ async fn rebuild_capturer(
             let sys_audio_drop_counter = params.system_audio_drop_counter.clone();
             let sys_audio_frame_counter = params.system_audio_frame_counter.clone();
             let stall_health_tx = params.stall_health_tx.clone();
+            let region_window = params.region_window.clone();
             let mut loss =
                 CaptureLossTracker::new(params.config.fps, display, params.frame_accounting.clone());
             move |frame| {
@@ -1750,6 +2169,18 @@ async fn rebuild_capturer(
 
                                     sample_buffer.retained()
                             };
+
+                        let final_sample_buf = match &region_window {
+                            Some(region) => {
+                                let Some(frame) = region.frame(final_sample_buf) else {
+                                    drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
+                                    loss.dropped(carry);
+                                    return;
+                                };
+                                frame
+                            }
+                            None => final_sample_buf,
+                        };
 
                         cap_fail::fail_ret!("screen_capture video frame skip");
 
@@ -2039,6 +2470,7 @@ mod tests {
             fps: 60,
             show_cursor: true,
             window,
+            region_window: None,
         }
     }
 
@@ -2150,6 +2582,289 @@ mod tests {
         );
         assert_eq!(window_to_watch(&config, &[window_id("247")]), None);
         assert_eq!(window_to_watch(&window_config(None), &[]), None);
+    }
+
+    #[test]
+    fn a_window_the_window_server_does_not_know_is_gone() {
+        let unknown = window_id("4294967294");
+        assert!(window_is_gone(&unknown));
+        let window = scap_targets::Window::from_id_direct(&unknown).unwrap();
+        assert_eq!(
+            WatchedWindow::of(*window.raw_handle()).sighting(),
+            Some(WindowSighting::Closed)
+        );
+        if let Some(shown) = scap_targets::Window::list().into_iter().next() {
+            assert!(!window_is_gone(&shown.id()));
+        }
+    }
+
+    #[test]
+    fn a_window_not_shown_is_sighted_by_why_it_is_not() {
+        use scap_targets::platform::{WindowListing, WindowSpace};
+        let sighted =
+            |put_away, space| window_sighting(WindowListing::NotShown, false, put_away, space);
+
+        assert_eq!(sighted(true, None), Some(WindowSighting::PutAway));
+        assert_eq!(
+            sighted(false, Some(WindowSpace::Showing)),
+            Some(WindowSighting::Unshown)
+        );
+        assert_eq!(
+            sighted(false, Some(WindowSpace::Elsewhere)),
+            Some(WindowSighting::Present)
+        );
+        assert_eq!(
+            sighted(false, Some(WindowSpace::Between)),
+            Some(WindowSighting::Present)
+        );
+        assert_eq!(sighted(false, None), None);
+    }
+
+    #[test]
+    fn a_window_resized_is_not_one_being_minimized() {
+        let (mut usual, mut last) = (1000.0, 1000.0);
+        let mut shown = |area| minimizing(&mut usual, &mut last, area);
+
+        for area in [1000.0, 800.0, 500.0, 300.0, 300.0] {
+            assert!(!shown(area), "resized to {area}");
+        }
+        for area in [60.0, 20.0, 5.0] {
+            assert!(shown(area), "minimizing at {area}");
+        }
+        assert!(!shown(100.0));
+        assert!(!shown(4000.0));
+        assert!(!shown(4000.0));
+        assert!(shown(900.0));
+        assert!(
+            !shown(900.0),
+            "a window that jumped to a small size and stays"
+        );
+        assert!(!shown(300.0));
+    }
+
+    /// A window is sighted by its alpha at one check after another.
+    fn sighted_at(usual: f64, alphas: &[f64]) -> Vec<WindowSighting> {
+        use scap_targets::platform::WindowListing;
+        let mut last = usual;
+        alphas
+            .iter()
+            .map(|&alpha| {
+                let fading = in_a_fade(usual, last, alpha);
+                last = alpha;
+                window_sighting(
+                    WindowListing::Shown { alpha, area: 1.0 },
+                    fading,
+                    false,
+                    None,
+                )
+                .unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_window_fading_out_is_away_from_the_check_that_sees_it_under_nine_tenths() {
+        use WindowSighting::{Present, PutAway};
+        assert_eq!(
+            sighted_at(1.0, &[1.0, 0.95, 0.84, 0.45, 0.13, 0.05, 0.0, 0.0]),
+            [
+                Present, Present, PutAway, PutAway, PutAway, PutAway, PutAway, PutAway
+            ]
+        );
+        assert_eq!(sighted_at(1.0, &[1.0, 0.57]), [Present, PutAway]);
+        assert_eq!(
+            sighted_at(0.8, &[0.8, 0.73, 0.7]),
+            [Present, Present, PutAway]
+        );
+    }
+
+    #[test]
+    fn a_window_that_dims_and_stays_is_shown_again_at_the_second_check() {
+        use WindowSighting::{Present, PutAway};
+        assert_eq!(
+            sighted_at(1.0, &[1.0, 0.7, 0.7, 0.7, 0.7]),
+            [Present, PutAway, Present, Present, Present]
+        );
+        assert_eq!(
+            sighted_at(1.0, &[1.0, 0.8, 0.7, 0.7, 1.0]),
+            [Present, PutAway, PutAway, Present, Present]
+        );
+        assert_eq!(
+            sighted_at(1.0, &[0.7, 0.7, 0.3, 0.05, 0.05]),
+            [PutAway, Present, PutAway, PutAway, PutAway]
+        );
+    }
+
+    #[test]
+    fn a_window_fading_back_in_is_away_until_it_is_nearly_whole_or_stops_rising() {
+        use WindowSighting::{Present, PutAway};
+        assert_eq!(
+            sighted_at(1.0, &[0.0, 0.2, 0.6, 0.95, 1.0]),
+            [PutAway, PutAway, PutAway, Present, Present]
+        );
+        assert_eq!(
+            sighted_at(1.0, &[0.0, 0.3, 0.5, 0.5]),
+            [PutAway, PutAway, PutAway, Present]
+        );
+    }
+
+    #[test]
+    fn a_window_at_its_usual_alpha_is_never_away() {
+        use scap_targets::platform::WindowListing;
+        assert!(
+            sighted_at(1.0, &[1.0; 2400])
+                .iter()
+                .all(|sighting| *sighting == WindowSighting::Present)
+        );
+        assert!(
+            sighted_at(0.6, &[0.6, 0.6, 0.58, 0.6, 0.55, 0.6])
+                .iter()
+                .all(|sighting| *sighting == WindowSighting::Present)
+        );
+        assert_eq!(
+            window_sighting(WindowListing::Closed, false, false, None),
+            Some(WindowSighting::Closed)
+        );
+    }
+
+    fn region_window(frame_size: (usize, usize)) -> RegionWindow {
+        let window = scap_targets::Window::from_id_direct(&window_id("4294967294")).unwrap();
+        RegionWindow::watching(
+            WatchedWindow::of(*window.raw_handle()),
+            WindowGate::default(),
+            frame_size,
+        )
+    }
+
+    fn luma_of(sample_buf: &cm::SampleBuf) -> u8 {
+        let mut pixel_buf = sample_buf.image_buf().unwrap().retained();
+        let flags = cv::pixel_buffer::LockFlags::READ_ONLY;
+        unsafe {
+            pixel_buf.lock_base_addr(flags).result().unwrap();
+            let luma = *pixel_buf.plane_base_address(0);
+            pixel_buf.unlock_lock_base_addr(flags).result().unwrap();
+            luma
+        }
+    }
+
+    /// Capture delivers no frame on a still screen, so the watcher records
+    /// the black frame when the window goes. When the window is seen again
+    /// the picture comes back a margin later, with the last frame captured
+    /// since the window was last found away.
+    #[tokio::test]
+    async fn a_returning_window_shows_the_last_frame_captured_a_margin_after_it_was_seen() {
+        let region = region_window((320, 180));
+        let mut watch = WindowWatch::new(region.gate.clone());
+        let (video_tx, video_rx) = flume::bounded(4);
+        let source = BlackFrame::new(320, 180).unwrap();
+        let captured = |value: u8, host_secs: f64| {
+            let mut pixel_buf = source.pixel_buf.retained();
+            let flags = cv::pixel_buffer::LockFlags::DEFAULT;
+            unsafe {
+                pixel_buf.lock_base_addr(flags).result().unwrap();
+                *pixel_buf.plane_base_address(0).cast_mut() = value;
+                pixel_buf.unlock_lock_base_addr(flags).result().unwrap();
+            }
+            source.at(cm::Time::with_secs(host_secs, 1000)).unwrap()
+        };
+        let recorded = |value: u8, host_secs: f64| {
+            region
+                .frame(captured(value, host_secs))
+                .map(|frame| luma_of(&frame))
+        };
+        let watcher_recorded = || {
+            let frame: Option<VideoFrame> = video_rx.try_recv().ok();
+            frame.map(|frame| {
+                assert!(frame.capture.is_none());
+                luma_of(&frame.sample_buf)
+            })
+        };
+
+        assert_eq!(recorded(200, 10.0), Some(200));
+        region.show_held(10.1, &video_tx);
+        assert_eq!(watcher_recorded(), None);
+
+        let gone = watch.sighted(Some(WindowSighting::PutAway), true);
+        assert_eq!(gone.turned, Some(Picture::Black));
+        assert!(region.record_black(&video_tx));
+        assert_eq!(watcher_recorded(), Some(16));
+        assert_eq!(recorded(90, 19.9), Some(16));
+        region.show_held(19.95, &video_tx);
+        assert_eq!(watcher_recorded(), None);
+
+        region.away_at(20.0);
+        let back = watch.sighted(Some(WindowSighting::Present), true);
+        assert_eq!(back.turned, Some(Picture::Screen));
+        assert_eq!(recorded(91, 20.01), Some(16));
+        region.show_held(20.02, &video_tx);
+        assert_eq!(watcher_recorded(), None);
+        region.show_held(20.05, &video_tx);
+        assert_eq!(watcher_recorded(), Some(91));
+        region.show_held(20.1, &video_tx);
+        assert_eq!(watcher_recorded(), None);
+
+        assert_eq!(recorded(92, 20.045), Some(16));
+        region.show_held(20.1, &video_tx);
+        assert_eq!(watcher_recorded(), Some(92));
+
+        assert_eq!(recorded(120, 20.2), Some(120));
+        region.show_held(20.25, &video_tx);
+        assert_eq!(watcher_recorded(), None);
+    }
+
+    /// The last frame captured while the window was away shows what was
+    /// behind it. It is never recorded when the window comes back.
+    #[tokio::test]
+    async fn a_frame_held_from_while_the_window_was_away_is_never_shown() {
+        let region = region_window((320, 180));
+        let mut watch = WindowWatch::new(region.gate.clone());
+        let (video_tx, video_rx) = flume::bounded(4);
+        let source = BlackFrame::new(320, 180).unwrap();
+        let captured = |host_secs: f64| source.at(cm::Time::with_secs(host_secs, 1000)).unwrap();
+
+        watch.sighted(Some(WindowSighting::PutAway), true);
+        assert!(region.frame(captured(19.99)).is_some());
+        assert!(region.holding.load(atomic::Ordering::Acquire));
+        region.away_at(20.0);
+        watch.sighted(Some(WindowSighting::Present), true);
+        region.show_held(20.05, &video_tx);
+        assert!(video_rx.try_recv().is_err());
+        assert!(!region.holding.load(atomic::Ordering::Acquire));
+        region.show_held(20.1, &video_tx);
+        assert!(video_rx.try_recv().is_err());
+
+        let shown = region.frame(captured(21.0)).unwrap();
+        assert_eq!(shown.pts().as_secs(), 21.0);
+    }
+
+    #[test]
+    fn a_black_frame_is_black_all_over_at_the_time_it_is_given() {
+        let black = BlackFrame::new(320, 180)
+            .unwrap()
+            .at(cm::Time::new(42, 60))
+            .unwrap();
+        assert_eq!((black.pts().value, black.pts().scale), (42, 60));
+
+        let mut pixel_buf = black.image_buf().unwrap().retained();
+        assert_eq!((pixel_buf.width(), pixel_buf.height()), (320, 180));
+        let flags = cv::pixel_buffer::LockFlags::READ_ONLY;
+        unsafe {
+            pixel_buf.lock_base_addr(flags).result().unwrap();
+            for (plane, value, row_bytes) in [(0, 16u8, 320), (1, 128u8, 320)] {
+                let stride = pixel_buf.plane_bytes_per_row(plane);
+                for row in 0..pixel_buf.plane_height(plane) {
+                    let bytes = std::slice::from_raw_parts(
+                        pixel_buf.plane_base_address(plane).add(row * stride),
+                        row_bytes,
+                    );
+                    assert!(
+                        bytes.iter().all(|byte| *byte == value),
+                        "plane {plane} row {row}"
+                    );
+                }
+            }
+            pixel_buf.unlock_lock_base_addr(flags).result().unwrap();
+        }
     }
 
     /// A window filter never reports that its window closed, so the monitor

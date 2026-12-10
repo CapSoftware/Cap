@@ -1545,6 +1545,7 @@ source_lost_title = "Recording stopped"
 stopped_updating = { text = "Your graphics driver stopped or restarted during this recording, so the picture stops changing at {time}. Sound was recorded to the end.", context = "{time} is a position in the recording such as 0:20." }
 stopped_updating_title = "Screen stopped updating"
 tray_stop_hint = "Activate the Cap Stop tray icon to start. Activate the same icon again to stop. Recording will not start until you use that control."
+window_closed = "The window you were recording closed. Everything recorded up to then was saved."
 window_unavailable = "The selected window is no longer available. Select it again."
 
 [dialog.clipboard]

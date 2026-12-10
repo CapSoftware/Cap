@@ -1301,86 +1301,10 @@ impl MainWindow {
             if phase == Phase::Idle && previous_phase != Phase::Idle {
                 this.end_capture_mode(cx);
                 this.scan_incomplete_recordings(window, cx, std::time::Duration::ZERO);
-                let notice = {
-                    let session = session.read(cx);
-                    session
-                        .storage_notice
-                        .clone()
-                        .map(|notice| (tr::main::storage::title(), notice))
-                        .or_else(|| {
-                            session.capture_source_lost.then(|| {
-                                (
-                                    tr::dialog::capture::source_lost_title(),
-                                    tr::dialog::capture::source_lost().into(),
-                                )
-                            })
-                        })
-                        .or_else(|| {
-                            session.screen_stopped_updating.map(|at| {
-                                (
-                                    tr::dialog::capture::stopped_updating_title(),
-                                    tr::dialog::capture::stopped_updating(
-                                        crate::editor_timeline::format_time(at.as_secs_f64()),
-                                    ),
-                                )
-                            })
-                        })
-                };
-                let still_saving = notice.is_none() && session.read(cx).recording_still_saving;
-                #[cfg(not(windows))]
-                debug_assert!(!still_saving);
-                #[cfg(windows)]
-                if still_saving {
-                    let (title, message) = if session.read(cx).recording_save_stalled {
-                        (
-                            tr::dialog::saving::stalled_title(),
-                            tr::dialog::saving::stalled(),
-                        )
-                    } else {
-                        (
-                            tr::dialog::saving::title(),
-                            tr::dialog::saving::in_background(),
-                        )
-                    };
-                    // Shown in the window: a native dialog can stall the
-                    // window while the earlier recording is still being written.
-                    let main = cx.global::<app_windows::AppWindows>().main;
-                    cx.spawn(async move |_, cx| {
-                        let response = cx.update(|cx| {
-                            app_windows::show_main_window(cx);
-                            cx.activate(true);
-                            main.update(cx, |_, window, cx| {
-                                crate::editor_modal::informational_alert(title, message, window, cx)
-                            })
-                        });
-                        if let Ok(response) = response {
-                            let _ = response.await;
-                        }
-                    })
-                    .detach();
-                }
-                if let Some((title, notice)) = notice {
-                    let main = cx.global::<app_windows::AppWindows>().main;
-                    cx.spawn(async move |_, cx| {
-                        let receiver = cx.update(|cx| {
-                            app_windows::show_main_window(cx);
-                            cx.activate(true);
-                            main.update(cx, |_, window, cx| {
-                                window.prompt(
-                                    gpui::PromptLevel::Warning,
-                                    title,
-                                    Some(&notice),
-                                    &[gpui::PromptButton::cancel(tr::common::ok())],
-                                    cx,
-                                )
-                            })
-                        });
-                        if let Ok(receiver) = receiver {
-                            let _ = receiver.await;
-                        }
-                    })
-                    .detach();
-                }
+                // On macOS this observer does not run for a recording of a
+                // window, so the app's own session observer shows the notice.
+                #[cfg(not(target_os = "macos"))]
+                show_recording_ended_notice(&session, cx);
             }
             previous_phase = phase;
             cx.notify();
@@ -8408,6 +8332,101 @@ pub fn auto_overlay_kind() -> Option<TargetType> {
         "camera" => Some(TargetType::CameraOnly),
         "audio" => Some(TargetType::AudioOnly),
         _ => None,
+    }
+}
+
+/// Tells the person how the last recording ended when it was not their own
+/// Stop: storage ran out, what was captured went away, the screen stopped
+/// updating, or the recording is still being saved.
+pub(crate) fn show_recording_ended_notice(session: &Entity<RecordingSession>, cx: &mut gpui::App) {
+    let notice = {
+        let session = session.read(cx);
+        session
+            .storage_notice
+            .clone()
+            .map(|notice| (tr::main::storage::title(), notice))
+            .or_else(|| {
+                session.capture_end_notice().map(|notice| {
+                    (
+                        tr::dialog::capture::source_lost_title(),
+                        match notice {
+                            crate::session::CaptureEndNotice::WindowClosed => {
+                                tr::dialog::capture::window_closed()
+                            }
+                            crate::session::CaptureEndNotice::SourceLost => {
+                                tr::dialog::capture::source_lost()
+                            }
+                        }
+                        .into(),
+                    )
+                })
+            })
+            .or_else(|| {
+                session.screen_stopped_updating.map(|at| {
+                    (
+                        tr::dialog::capture::stopped_updating_title(),
+                        tr::dialog::capture::stopped_updating(
+                            crate::editor_timeline::format_time(at.as_secs_f64()),
+                        ),
+                    )
+                })
+            })
+    };
+    let still_saving = notice.is_none() && session.read(cx).recording_still_saving;
+    #[cfg(not(windows))]
+    debug_assert!(!still_saving);
+    #[cfg(windows)]
+    if still_saving {
+        let (title, message) = if session.read(cx).recording_save_stalled {
+            (
+                tr::dialog::saving::stalled_title(),
+                tr::dialog::saving::stalled(),
+            )
+        } else {
+            (
+                tr::dialog::saving::title(),
+                tr::dialog::saving::in_background(),
+            )
+        };
+        // Shown in the window: a native dialog can stall the
+        // window while the earlier recording is still being written.
+        let main = cx.global::<app_windows::AppWindows>().main;
+        cx.spawn(async move |cx| {
+            let response = cx.update(|cx| {
+                app_windows::show_main_window(cx);
+                cx.activate(true);
+                main.update(cx, |_, window, cx| {
+                    crate::editor_modal::informational_alert(title, message, window, cx)
+                })
+            });
+            if let Ok(response) = response {
+                let _ = response.await;
+            }
+        })
+        .detach();
+    }
+    if let Some((title, notice)) = notice {
+        tracing::info!(%title, "showing the recording ended notice");
+        let main = cx.global::<app_windows::AppWindows>().main;
+        cx.spawn(async move |cx| {
+            let receiver = cx.update(|cx| {
+                app_windows::show_main_window(cx);
+                cx.activate(true);
+                main.update(cx, |_, window, cx| {
+                    window.prompt(
+                        gpui::PromptLevel::Warning,
+                        title,
+                        Some(&notice),
+                        &[gpui::PromptButton::cancel(tr::common::ok())],
+                        cx,
+                    )
+                })
+            });
+            if let Ok(receiver) = receiver {
+                let _ = receiver.await;
+            }
+        })
+        .detach();
     }
 }
 

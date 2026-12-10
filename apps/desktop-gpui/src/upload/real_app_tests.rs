@@ -1165,11 +1165,14 @@ async fn real_app_start_cue_waits_for_a_slow_server_video() {
 /// with its media on disk instead of failing it and leaving Stop and Quit
 /// waiting on a capture that can never confirm cleanup. The app then stops
 /// and saves the recording itself, well before the auto-record driver would
-/// press Stop.
+/// press Stop. `stops_after` is how long the recording waits for its source
+/// to come back first, and `logs` what it has to log on the way.
 #[cfg(target_os = "macos")]
 async fn losing_the_capture_source_stops_and_saves(
     case: &str,
     settings: &[(&str, Value)],
+    stops_after: Duration,
+    logs: &[&str],
     env: impl Fn(&str) -> Vec<(String, String)>,
     lose: impl Fn(&str),
 ) {
@@ -1180,13 +1183,9 @@ async fn losing_the_capture_source_stops_and_saves(
             sandbox.set_general(key, value.clone());
         }
         let name = format!("{case}-{mode}");
-        let auto = if mode == "studio" {
-            "studio:30"
-        } else {
-            "instant:90"
-        };
+        let take = stops_after.as_secs() + if mode == "studio" { 30 } else { 90 };
         let mut vars = env(mode);
-        vars.push(("CAP_GPUI_AUTO_RECORD".into(), auto.into()));
+        vars.push(("CAP_GPUI_AUTO_RECORD".into(), format!("{mode}:{take}")));
         let vars = vars
             .iter()
             .map(|(key, value)| (key.as_str(), value.as_str()))
@@ -1202,6 +1201,7 @@ async fn losing_the_capture_source_stops_and_saves(
         .await;
         tokio::time::sleep(Duration::from_secs(6)).await;
         lose(mode);
+        let lost = Instant::now();
         let ended = |log: &str| {
             log.contains("Capture cleanup is unconfirmed")
                 || log.contains("recording failed to stop cleanly")
@@ -1212,13 +1212,24 @@ async fn losing_the_capture_source_stops_and_saves(
             &sandbox,
             &app,
             "the recording to end",
-            Duration::from_secs(60),
+            Duration::from_secs(60) + stops_after,
             || ended(&sandbox.log(&name)),
         )
         .await;
+        let took = lost.elapsed();
         tokio::time::sleep(Duration::from_secs(2)).await;
         kill(app);
         let log = without_ansi(&sandbox.log(&name));
+        assert!(
+            took >= stops_after,
+            "{case} {mode}: stopped {took:?} after losing its source, before {stops_after:?}:\n{log}"
+        );
+        for line in logs {
+            assert!(
+                log.contains(line),
+                "{case} {mode}: never logged {line:?}:\n{log}"
+            );
+        }
         assert!(
             log.contains("Screen capture source disappeared"),
             "{case} {mode}: losing the source never reached the capture source:\n{log}"
@@ -1272,6 +1283,8 @@ async fn real_app_display_sleep_ends_the_recording_with_its_media() {
     losing_the_capture_source_stops_and_saves(
         "display-sleep",
         &[],
+        Duration::ZERO,
+        &[],
         |_| Vec::new(),
         |_| {
             assert!(
@@ -1288,16 +1301,17 @@ async fn real_app_display_sleep_ends_the_recording_with_its_media() {
     .await;
 }
 
-/// The recorded window goes away. Only a focused-window capture loses its
-/// source; a screen-region capture of a window keeps recording that region of
-/// the screen. The document opens in a TextEdit instance of its own, and only
-/// that instance is ended: scripting a close would need Automation consent,
-/// which a fresh Mac asks for with a prompt nobody answers, and quitting
-/// TextEdit would close every other document too.
+/// The recorded window goes away. The document opens in a TextEdit instance
+/// of its own, and only that instance is ended: scripting a close would need
+/// Automation consent, which a fresh Mac asks for with a prompt nobody
+/// answers, and quitting TextEdit would close every other document too.
 #[cfg(target_os = "macos")]
-#[ignore]
-#[tokio::test(flavor = "multi_thread")]
-async fn real_app_recorded_window_closing_ends_the_recording_with_its_media() {
+async fn closing_the_recorded_window_stops_and_saves(
+    case: &str,
+    settings: &[(&str, Value)],
+    stops_after: Duration,
+    logs: &[&str],
+) {
     fn text_edit_pids() -> Vec<String> {
         let out = Command::new("pgrep")
             .args(["-x", "TextEdit"])
@@ -1311,8 +1325,10 @@ async fn real_app_recorded_window_closing_ends_the_recording_with_its_media() {
     let documents = tempfile::tempdir().unwrap();
     let opened = std::sync::Mutex::new(Vec::<String>::new());
     losing_the_capture_source_stops_and_saves(
-        "window-closed",
-        &[("windowCaptureStyle", json!("focusedWindow"))],
+        case,
+        settings,
+        stops_after,
+        logs,
         |mode| {
             let title = format!("cap-capture-target-{mode}-{}", std::process::id());
             let document = documents.path().join(&title);
@@ -1343,6 +1359,39 @@ async fn real_app_recorded_window_closing_ends_the_recording_with_its_media() {
                 let _ = Command::new("kill").arg(&pid).status();
             }
         },
+    )
+    .await;
+}
+
+/// A focused-window capture loses its source when its window closes.
+#[cfg(target_os = "macos")]
+#[ignore]
+#[tokio::test(flavor = "multi_thread")]
+async fn real_app_recorded_window_closing_ends_the_recording_with_its_media() {
+    closing_the_recorded_window_stops_and_saves(
+        "window-closed",
+        &[("windowCaptureStyle", json!("focusedWindow"))],
+        Duration::ZERO,
+        &["window_closed=true", "showing the recording ended notice"],
+    )
+    .await;
+}
+
+/// A screen-region capture of a window keeps its source, so its region goes
+/// black, and the recording ends once the window has been gone for the wait.
+#[cfg(target_os = "macos")]
+#[ignore]
+#[tokio::test(flavor = "multi_thread")]
+async fn real_app_region_window_closing_goes_black_then_ends_the_recording() {
+    closing_the_recorded_window_stops_and_saves(
+        "region-window-closed",
+        &[],
+        cap_recording::screen_capture::window_presence::WINDOW_CLOSED_STOP_AFTER,
+        &[
+            "its region is black",
+            "window_closed=true",
+            "showing the recording ended notice",
+        ],
     )
     .await;
 }

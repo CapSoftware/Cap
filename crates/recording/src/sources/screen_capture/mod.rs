@@ -10,6 +10,7 @@ use tracing::*;
 
 pub mod cadence;
 pub mod frame_accounting;
+pub mod window_presence;
 
 #[cfg(target_os = "windows")]
 mod windows;
@@ -402,6 +403,10 @@ pub struct Config {
     /// Capture this window itself rather than a crop of its display.
     #[cfg(any(target_os = "macos", windows))]
     window: Option<WindowId>,
+    /// A window recorded as a region of its display. The region goes black
+    /// while this window is closed or put away.
+    #[cfg(target_os = "macos")]
+    region_window: Option<WindowId>,
 }
 
 #[cfg(target_os = "macos")]
@@ -632,6 +637,8 @@ impl<TCaptureFormat: ScreenCaptureFormat> ScreenCaptureConfig<TCaptureFormat> {
                 linux_source,
                 #[cfg(any(target_os = "macos", windows))]
                 window,
+                #[cfg(target_os = "macos")]
+                region_window: None,
             },
             video_info: VideoInfo::from_raw_ffmpeg(
                 TCaptureFormat::pixel_format(),
@@ -656,6 +663,13 @@ impl<TCaptureFormat: ScreenCaptureFormat> ScreenCaptureConfig<TCaptureFormat> {
     #[cfg(windows)]
     pub fn d3d_device(&self) -> &::windows::Win32::Graphics::Direct3D11::ID3D11Device {
         &self.d3d_device
+    }
+
+    /// The window this capture records as a region of its display, if any.
+    #[cfg(target_os = "macos")]
+    pub fn with_region_window(mut self, window: Option<WindowId>) -> Self {
+        self.config.region_window = window;
+        self
     }
 
     pub fn config(&self) -> &Config {

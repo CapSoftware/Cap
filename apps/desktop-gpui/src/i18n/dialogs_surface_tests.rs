@@ -300,6 +300,10 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             "Recording stopped",
         ),
         (
+            tr::dialog::capture::window_closed(),
+            "The window you were recording closed. Everything recorded up to then was saved.",
+        ),
+        (
             tr::dialog::capture::stopped_updating_title(),
             "Screen stopped updating",
         ),
