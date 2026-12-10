@@ -2347,7 +2347,7 @@ const STOP_CONFIRMED_BY_JOINED_TASKS: bool = cfg!(any(test, target_os = "macos",
 /// its tasks has exited and its sources stopped. Stop can then confirm
 /// capture ended and report the failure as unusable media.
 #[derive(Default)]
-struct CaptureExit {
+pub(crate) struct CaptureExit {
     source_stop_failed: AtomicBool,
     joined: AtomicBool,
     #[cfg(windows)]
@@ -5449,7 +5449,18 @@ impl PipelineDoneError {
     }
 }
 
+impl CaptureExit {
+    pub(crate) fn joined(&self) -> bool {
+        STOP_CONFIRMED_BY_JOINED_TASKS && self.joined.load(Ordering::Acquire)
+    }
+}
+
 impl OutputPipeline {
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn capture_exit(&self) -> Arc<CaptureExit> {
+        self.capture_exit.clone()
+    }
+
     pub fn path(&self) -> &PathBuf {
         &self.path
     }
@@ -5576,7 +5587,7 @@ impl OutputPipeline {
     /// The pipeline ended with an error, but every task exited and its
     /// sources stopped, so nothing of it is still capturing.
     fn capture_exited(&self) -> bool {
-        STOP_CONFIRMED_BY_JOINED_TASKS && self.capture_exit.joined.load(Ordering::Acquire)
+        self.capture_exit.joined()
     }
 
     pub fn pause(&self) {
