@@ -308,6 +308,7 @@ fn submit_action_url(raw: &str) {
 /// a clean borrow. Called once from [`crate::app_windows::init`], after the
 /// window registry the actions dispatch into exists.
 pub fn init(cx: &mut App) {
+    stop::observe(cx);
     for argument in std::env::args().skip(1) {
         if argument.starts_with("cap-desktop://") || argument.starts_with("cap://") {
             submit_action_url(&argument);

@@ -3952,8 +3952,15 @@ fn defer_window_until_capture_safe(cx: &mut App) -> bool {
     if session.read(cx).clean_capture_controls_safe() {
         return false;
     }
-    session.update(cx, |session, cx| session.show_clean_capture_controls(cx));
+    if window_can_request_capture_pause(session.read(cx).mode(), session.read(cx).phase) {
+        session.update(cx, |session, cx| session.show_clean_capture_controls(cx));
+    }
     true
+}
+
+#[cfg(target_os = "linux")]
+fn window_can_request_capture_pause(mode: Option<RecordingMode>, phase: Phase) -> bool {
+    mode == Some(RecordingMode::Studio) && matches!(phase, Phase::Recording { .. })
 }
 
 #[cfg(target_os = "linux")]
@@ -9174,6 +9181,28 @@ mod tests {
         .await;
         assert_eq!(result, Err("cleanup failed".into()));
         assert_eq!(std::fs::read(source).unwrap(), b"retained recording bytes");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn opening_a_window_never_stops_clean_capture_or_arms_a_later_stop() {
+        for phase in [
+            Phase::Idle,
+            Phase::Starting,
+            Phase::Recording { paused: false },
+            Phase::Recording { paused: true },
+            Phase::Stopping,
+        ] {
+            assert!(!window_can_request_capture_pause(
+                Some(RecordingMode::Instant),
+                phase
+            ));
+            assert!(!window_can_request_capture_pause(None, phase));
+            assert_eq!(
+                window_can_request_capture_pause(Some(RecordingMode::Studio), phase),
+                matches!(phase, Phase::Recording { .. })
+            );
+        }
     }
 
     #[cfg(target_os = "linux")]
