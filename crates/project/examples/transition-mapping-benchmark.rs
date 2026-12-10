@@ -1,4 +1,6 @@
-use cap_project::{ClipTransition, ClipTransitionType, TimelineConfiguration};
+use cap_project::{
+    ClipTransition, ClipTransitionType, TimelineConfiguration, TimelineFrameMapping,
+};
 use std::{
     collections::hash_map::DefaultHasher,
     error::Error,
@@ -56,6 +58,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                     "end": 2.0,
                     "layout": "fullscreen",
                 }))?);
+            assert!(matches!(
+                timeline.get_frame_mapping(1.5),
+                Some(TimelineFrameMapping::Hold { output_end, .. }) if output_end == 2.0
+            ));
         }
         let duration = timeline.duration();
         let times: Vec<_> = (0..1_024)
