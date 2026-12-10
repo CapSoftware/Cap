@@ -52,7 +52,7 @@ mod tests {
     fn accepts_the_private_directory_on_its_pinned_handle() {
         let root = tempfile::tempdir().unwrap();
         let stage = Stage::create(root.path(), "mp4").unwrap();
-        verify(&stage.directory.file).unwrap();
+        verify(&stage.pins.directory.file).unwrap();
         assert!(stage.path().is_file());
         drop(stage);
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);

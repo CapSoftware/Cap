@@ -1,3 +1,4 @@
+mod inheritance;
 mod parent;
 mod private;
 mod streams;
@@ -12,6 +13,7 @@ use std::{
     },
     path::{Path, PathBuf},
     ptr,
+    sync::Arc,
 };
 
 use ::windows::{
@@ -41,7 +43,7 @@ use ::windows::{
     },
     core::HSTRING,
 };
-use parent::{Parent, recovery_path};
+use parent::{EncoderRoot, Parent, recovery_path};
 use uuid::Uuid;
 
 const PIN_SHARE: u32 = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0;
@@ -247,7 +249,11 @@ impl Access {
     }
 
     fn verify_pair(original: &File, replacement: &File) -> io::Result<()> {
-        if !Self::read(original)?.matches(&Self::read(replacement)?) {
+        Self::read(original)?.verify(replacement)
+    }
+
+    fn verify(&self, replacement: &File) -> io::Result<()> {
+        if !self.matches(&Self::read(replacement)?) {
             return Err(io::Error::other("Export destination permissions changed"));
         }
         Ok(())
@@ -385,24 +391,81 @@ impl Original {
     }
 }
 
-struct Directory {
-    file: File,
-    owner: bool,
+struct DirectoryCleanup {
+    path: PathBuf,
+    witness: File,
 }
 
-impl Drop for Directory {
+impl Drop for DirectoryCleanup {
     fn drop(&mut self) {
-        if self.owner {
-            let _ = delete(&self.file);
+        let directory = File::options()
+            .access_mode((DELETE | FILE_READ_ATTRIBUTES).0)
+            .share_mode(FILE_SHARE_READ.0)
+            .custom_flags(OPEN_DIRECTORY)
+            .open(&self.path);
+        if let Ok(directory) = directory
+            && let (Ok(actual), Ok(expected)) = (id(&directory), id(&self.witness))
+            && actual == expected
+        {
+            let _ = delete(&directory);
+        }
+    }
+}
+
+struct Directory {
+    // Both processes deny delete sharing. Release this pin before the
+    // identity-checked cleanup opens the directory for DELETE.
+    file: File,
+    cleanup: Option<DirectoryCleanup>,
+    _root: EncoderRoot,
+}
+
+impl Directory {
+    fn open(root: EncoderRoot, path: &Path, owner: bool) -> io::Result<Self> {
+        let file = File::options()
+            .access_mode((FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL).0)
+            .share_mode(PIN_SHARE)
+            .custom_flags(OPEN_DIRECTORY)
+            .open(path)?;
+        check_type(&file, true)?;
+        private::verify(&file)?;
+        let cleanup = if owner {
+            let witness = observe(path, true)?;
+            if id(&file)? != id(&witness)? {
+                return Err(changed());
+            }
+            Some(DirectoryCleanup {
+                path: path.to_owned(),
+                witness,
+            })
+        } else {
+            None
+        };
+        Ok(Self {
+            file,
+            cleanup,
+            _root: root,
+        })
+    }
+}
+
+struct EncoderPins {
+    path: PathBuf,
+    pin: Option<File>,
+    witness: File,
+    directory: Directory,
+}
+
+impl EncoderPins {
+    fn discard_render(&self) {
+        if let Ok(file) = take_for_delete(&self.path, &self.witness, false) {
+            let _ = delete(&file);
         }
     }
 }
 
 pub(super) struct Stage {
-    path: PathBuf,
-    pin: Option<File>,
-    witness: File,
-    directory: Directory,
+    pins: Arc<EncoderPins>,
     original: Option<Original>,
 }
 
@@ -419,17 +482,11 @@ impl Stage {
         if extension.is_empty() || !extension.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
             return Err(changed());
         }
-        let root = std::path::absolute(parent)?.join(format!(".cap-export-{}", Uuid::new_v4()));
+        let parent = EncoderRoot::pin(parent)?;
+        let root = parent.path.join(format!(".cap-export-{}", Uuid::new_v4()));
         private_directory(&root)?;
         after_creation(&root);
-        let file = File::options()
-            .access_mode(FILE_LIST_DIRECTORY.0 | FILE_READ_ATTRIBUTES.0 | DELETE.0 | READ_CONTROL.0)
-            .share_mode(PIN_SHARE)
-            .custom_flags(OPEN_DIRECTORY)
-            .open(&root)?;
-        check_type(&file, true)?;
-        private::verify(&file)?;
-        let directory = Directory { file, owner: true };
+        let directory = Directory::open(parent, &root, true)?;
         let path = root.join(format!("render.{extension}"));
         Self::pin(path, directory)
     }
@@ -443,11 +500,11 @@ impl Stage {
         {
             return Err(changed());
         }
-        let directory = Directory {
-            file: observe(path.parent().ok_or_else(changed)?, true)?,
-            owner: false,
-        };
-        let stage = Self::pin(path.to_owned(), directory)?;
+        let directory = path.parent().ok_or_else(changed)?;
+        let parent = EncoderRoot::pin(directory.parent().ok_or_else(changed)?)?;
+        let root = parent.path.join(directory.file_name().ok_or_else(changed)?);
+        let directory = Directory::open(parent, &root, false)?;
+        let stage = Self::pin(root.join(path.file_name().ok_or_else(changed)?), directory)?;
         if stage.identity()? != expected || stage.validate()? != 0 {
             return Err(changed());
         }
@@ -458,7 +515,7 @@ impl Stage {
         let pin = File::options()
             .read(true)
             .write(true)
-            .create_new(directory.owner)
+            .create_new(directory.cleanup.is_some())
             .share_mode(PIN_SHARE)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
             .open(&path)?;
@@ -468,16 +525,18 @@ impl Stage {
             return Err(changed());
         }
         Ok(Self {
-            path,
-            pin: Some(pin),
-            witness,
-            directory,
+            pins: Arc::new(EncoderPins {
+                path,
+                pin: Some(pin),
+                witness,
+                directory,
+            }),
             original: None,
         })
     }
 
     pub(super) fn path(&self) -> &Path {
-        &self.path
+        &self.pins.path
     }
 
     pub(super) fn identity(&self) -> io::Result<String> {
@@ -491,27 +550,27 @@ impl Stage {
         };
         Ok(format!(
             "{}:{}",
-            component(&self.directory.file)?,
-            component(&self.witness)?
+            component(&self.pins.directory.file)?,
+            component(&self.pins.witness)?
         ))
     }
 
     pub(super) fn encoder_path(&self) -> io::Result<PathBuf> {
         self.validate()?;
-        Ok(self.path.clone())
+        Ok(self.pins.path.clone())
     }
 
     pub(super) fn validate(&self) -> io::Result<u64> {
-        let root = self.path.parent().ok_or_else(changed)?;
-        if id(&self.directory.file)? != id(&observe(root, true)?)?
-            || id(&self.witness)? != id(&observe(&self.path, false)?)?
+        let root = self.pins.path.parent().ok_or_else(changed)?;
+        if id(&self.pins.directory.file)? != id(&observe(root, true)?)?
+            || id(&self.pins.witness)? != id(&observe(&self.pins.path, false)?)?
         {
             return Err(changed());
         }
         let mut info = FILE_STANDARD_INFO::default();
         unsafe {
             GetFileInformationByHandleEx(
-                handle(&self.witness),
+                handle(&self.pins.witness),
                 FileStandardInfo,
                 ptr::from_mut(&mut info).cast(),
                 size_of::<FILE_STANDARD_INFO>() as u32,
@@ -521,6 +580,10 @@ impl Stage {
             return Err(changed());
         }
         Ok(info.EndOfFile as u64)
+    }
+
+    pub(super) fn encoder_guard(&self) -> Arc<dyn Send + Sync> {
+        self.pins.clone()
     }
 
     pub(super) fn expect_existing(
@@ -537,12 +600,6 @@ impl Stage {
         self.expect_existing(file, &file.metadata()?)
     }
 
-    fn discard_render(&self) {
-        if let Ok(file) = take_for_delete(&self.path, &self.witness, false) {
-            let _ = delete(&file);
-        }
-    }
-
     pub(super) fn publish(self, destination: &Path, replace: bool) -> io::Result<()> {
         self.publish_with(destination, replace, |_| Ok(()))
     }
@@ -557,51 +614,64 @@ impl Stage {
     }
 
     fn publish_with_hooks(
-        mut self,
+        self,
         destination: &Path,
         replace: bool,
         before_publish: impl FnOnce(&Path) -> io::Result<()>,
         after_publish: impl FnOnce(),
     ) -> io::Result<()> {
-        if !self.directory.owner || self.validate()? == 0 || self.original.is_some() != replace {
+        if self.pins.directory.cleanup.is_none()
+            || self.validate()? == 0
+            || self.original.is_some() != replace
+        {
             return Err(changed());
         }
+        let mut pins = Arc::try_unwrap(self.pins).map_err(|_| {
+            io::Error::other("The export encoder is still using the reserved output")
+        })?;
         let destination = std::path::absolute(destination)?;
         let parent = Parent::pin(&destination)?;
         parent.verify(
-            self.path.parent().ok_or_else(changed)?,
-            &self.directory.file,
+            pins.path.parent().ok_or_else(changed)?,
+            &pins.directory.file,
             true,
         )?;
-        self.pin.as_ref().ok_or_else(changed)?.sync_all()?;
+        pins.pin.as_ref().ok_or_else(changed)?.sync_all()?;
         // Keep a share-delete witness across the handoff. FFmpeg opens its
         // output without sharing DELETE, so the render pin cannot request it.
-        drop(self.pin.take());
-        let file = take_for_delete(&self.path, &self.witness, replace).inspect_err(|_| {
-            if replace {
-                self.discard_render();
-            }
-        })?;
+        drop(pins.pin.take());
+        let file = take_for_delete(&pins.path, &pins.witness, true)
+            .inspect_err(|_| pins.discard_render())?;
         let mut published = false;
         let publish = |original: Option<&File>| {
             before_publish(&destination)?;
             parent.check_current(&destination)?;
-            if let Some(original) = original {
+            let expected = if let Some(original) = original {
                 Access::verify_pair(original, &file)?;
                 streams::check(original, &file)?;
-            }
+                None
+            } else {
+                let template = inheritance::template(parent.as_file())?;
+                let access = Access::read(&template)?;
+                access.apply(&file)?;
+                Access::verify_pair(&template, &file)?;
+                Some(access)
+            };
             parent.rename_exclusive(&file, &destination)?;
             published = true;
             after_publish();
+            if let Some(expected) = expected {
+                parent.verify(&destination, &file, false)?;
+                parent.check_current(&destination)?;
+                expected.verify(&file)?;
+            }
             Ok(())
         };
         let result = match &self.original {
             Some(original) => {
                 original.replace(&parent, &destination, &file, |pinned| publish(Some(pinned)))
             }
-            None => publish(None)
-                .and_then(|()| parent.verify(&destination, &file, false))
-                .and_then(|()| parent.check_current(&destination)),
+            None => publish(None),
         };
         result.map_err(|error| {
             if published {
@@ -617,9 +687,9 @@ impl Stage {
     }
 }
 
-impl Drop for Stage {
+impl Drop for EncoderPins {
     fn drop(&mut self) {
-        if !self.directory.owner || self.pin.is_none() {
+        if self.directory.cleanup.is_none() || self.pin.is_none() {
             return;
         }
         drop(self.pin.take());
@@ -630,8 +700,17 @@ impl Drop for Stage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ::windows::Win32::Security::{
-        Authorization::SetSecurityInfo, PROTECTED_DACL_SECURITY_INFORMATION,
+    use ::windows::Win32::{
+        Foundation::STATUS_ACCESS_DENIED,
+        Security::{
+            ACE_HEADER, AddAccessDeniedAceEx, Authorization::SetSecurityInfo, GetAce,
+            INHERIT_ONLY_ACE, INHERITED_ACE, IsValidAcl, PROTECTED_DACL_SECURITY_INFORMATION,
+            UNPROTECTED_DACL_SECURITY_INFORMATION,
+        },
+        Storage::FileSystem::{
+            CREATE_NEW, CreateFileW, FILE_ACCESS_RIGHTS, FILE_ATTRIBUTE_NORMAL, FILE_EXECUTE,
+            FILE_TRAVERSE, FILE_WRITE_DATA, FILE_WRITE_EA, SYNCHRONIZE,
+        },
     };
     use std::{fs, io::Write, process::Command};
 
@@ -840,6 +919,91 @@ mod tests {
     }
 
     #[test]
+    fn cached_owner_and_worker_encoder_paths_survive_a_junction_redirect() {
+        for extension in ["gif", "mp4", "mov"] {
+            let root = tempfile::tempdir().unwrap();
+            let first = root.path().join("first");
+            let foreign = root.path().join("foreign");
+            fs::create_dir(&first).unwrap();
+            fs::create_dir(&foreign).unwrap();
+            junction(root.path(), "first");
+            let alias = root.path().join("alias");
+            let stage = Stage::create(&alias, extension).unwrap();
+            let identity = stage.identity().unwrap();
+            let directory_name = stage.path().parent().unwrap().file_name().unwrap();
+            let leaf = stage.path().file_name().unwrap();
+            let relative = Path::new(directory_name).join(leaf);
+            let worker = Stage::reopen(stage.path(), &identity).unwrap();
+            let via_alias = Stage::reopen(&alias.join(&relative), &identity).unwrap();
+            let cached = [
+                stage.encoder_path().unwrap(),
+                worker.encoder_path().unwrap(),
+                via_alias.encoder_path().unwrap(),
+            ];
+            let worker_guard = worker.encoder_guard();
+            drop(worker);
+            drop(via_alias);
+            let victim = root.path().join("unrelated");
+            fs::write(&victim, b"private").unwrap();
+            fs::create_dir(foreign.join(directory_name)).unwrap();
+            let decoy = foreign.join(&relative);
+            fs::hard_link(&victim, &decoy).unwrap();
+            let redirected = redirect(root.path());
+            if redirected {
+                assert!(Stage::reopen(&alias.join(&relative), &identity).is_err());
+            }
+            let late_worker = Stage::reopen(stage.path(), &identity).unwrap();
+            for path in cached
+                .into_iter()
+                .chain([late_worker.encoder_path().unwrap()])
+            {
+                File::create(path).unwrap().write_all(b"render").unwrap();
+                assert_eq!(fs::read(&victim).unwrap(), b"private");
+                assert_eq!(fs::read(first.join(&relative)).unwrap(), b"render");
+            }
+            drop(late_worker);
+            drop(worker_guard);
+            if redirected {
+                assert!(stage.publish(&alias.join("out.mp4"), false).is_err());
+            } else {
+                drop(stage);
+            }
+            assert_eq!(fs::read_dir(&first).unwrap().count(), 0);
+            assert_eq!(fs::read(&decoy).unwrap(), b"private");
+            assert_eq!(fs::read(&victim).unwrap(), b"private");
+            fs::remove_dir(alias).unwrap();
+        }
+    }
+
+    #[test]
+    fn cancelled_caller_keeps_the_whole_encoder_path_pinned_until_the_last_writer_exits() {
+        let root = tempfile::tempdir().unwrap();
+        let ancestor = root.path().join("ancestor");
+        let parent = ancestor.join("parent");
+        fs::create_dir_all(&parent).unwrap();
+        let stage = Stage::create(&parent, "mp4").unwrap();
+        let path = stage.encoder_path().unwrap();
+        let guard = stage.encoder_guard();
+        drop(stage);
+        let moved = root.path().join("moved");
+        for pinned in [&ancestor, &parent, path.parent().unwrap(), &path] {
+            assert!(fs::rename(pinned, &moved).is_err(), "{pinned:?}");
+        }
+        let mut encoder = File::options()
+            .write(true)
+            .truncate(true)
+            .share_mode(PIN_SHARE)
+            .open(&path)
+            .unwrap();
+        encoder.write_all(b"final frame").unwrap();
+        drop(encoder);
+        assert_eq!(fs::read(&path).unwrap(), b"final frame");
+        drop(guard);
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
+        fs::rename(ancestor, moved).unwrap();
+    }
+
+    #[test]
     fn retarget_after_backup_cannot_publish_or_restore_in_another_directory() {
         for fail_publish in [false, true] {
             let root = tempfile::tempdir().unwrap();
@@ -914,8 +1078,8 @@ mod tests {
         let alias = root.path().join("alias");
         let (mut stage, output) = existing(&alias);
         let parent = Parent::pin(&output).unwrap();
-        drop(stage.pin.take());
-        let replacement = take_for_delete(&stage.path, &stage.witness, true).unwrap();
+        drop(Arc::get_mut(&mut stage.pins).unwrap().pin.take());
+        let replacement = take_for_delete(&stage.pins.path, &stage.pins.witness, true).unwrap();
         let mut redirected = false;
         let result =
             stage
@@ -1033,6 +1197,54 @@ mod tests {
     }
 
     #[test]
+    fn new_export_rechecks_permissions_after_rename_and_keeps_the_render_on_change() {
+        for change_access in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let sibling = root.path().join("ordinary.mp4");
+            fs::write(&sibling, b"ordinary").unwrap();
+            let expected = Access::read(&File::open(&sibling).unwrap()).unwrap();
+            assert!(!expected.protected);
+
+            let stage = Stage::create(root.path(), "mp4").unwrap();
+            fs::write(stage.path(), b"replacement").unwrap();
+            let editor = File::options()
+                .access_mode((READ_CONTROL | WRITE_DAC).0)
+                .open(stage.path())
+                .unwrap();
+            let output = root.path().join("final.mp4");
+            let result = stage.publish_with_hooks(
+                &output,
+                false,
+                |_| Ok(()),
+                || {
+                    assert!(output.is_file());
+                    assert!(expected.matches(&Access::read(&editor).unwrap()));
+                    if change_access {
+                        protect_owner(&editor);
+                        assert!(!expected.matches(&Access::read(&editor).unwrap()));
+                    }
+                },
+            );
+            drop(editor);
+
+            let actual = Access::read(&File::open(&output).unwrap()).unwrap();
+            if change_access {
+                let error = result.unwrap_err();
+                assert!(error.to_string().contains("permissions changed"), "{error}");
+                assert_export_retained(&error, &output);
+                assert!(actual.protected);
+                assert!(!expected.matches(&actual));
+            } else {
+                result.unwrap();
+                assert!(expected.matches(&actual));
+            }
+            assert_eq!(fs::read(&output).unwrap(), b"replacement");
+            assert_eq!(fs::read(&sibling).unwrap(), b"ordinary");
+            assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+        }
+    }
+
+    #[test]
     fn acl_only_change_rolls_back_before_publish_or_preserves_both_files_afterward() {
         for after_publish in [false, true] {
             let root = tempfile::tempdir().unwrap();
@@ -1106,6 +1318,571 @@ mod tests {
             assert!(before.matches(&after));
             assert_eq!(fs::read(output).unwrap(), b"replacement");
             assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct AceCounts {
+        explicit: u16,
+        inherited: u16,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct AccessState {
+        protected: bool,
+        inherited: Option<bool>,
+        aces: AceCounts,
+        deny_write_ea: bool,
+        deny_execute: bool,
+    }
+
+    fn ace_counts(access: &Access) -> AceCounts {
+        unsafe {
+            assert!(IsValidAcl(access.dacl).as_bool());
+            let total = (*access.dacl).AceCount;
+            let mut explicit = 0;
+            let mut inherited = 0;
+            for index in 0..total {
+                let mut ace = ptr::null_mut();
+                GetAce(access.dacl, u32::from(index), &mut ace).unwrap();
+                let header = &*ace.cast::<ACE_HEADER>();
+                if u32::from(header.AceFlags) & INHERITED_ACE.0 != 0 {
+                    inherited += 1;
+                } else {
+                    explicit += 1;
+                }
+            }
+            AceCounts {
+                explicit,
+                inherited,
+            }
+        }
+    }
+
+    fn open_access(path: &Path, rights: FILE_ACCESS_RIGHTS) -> io::Result<File> {
+        File::options().access_mode(rights.0).open(path)
+    }
+
+    fn read_access(path: &Path) -> Access {
+        Access::read(&open_access(path, READ_CONTROL | FILE_READ_ATTRIBUTES).unwrap()).unwrap()
+    }
+
+    fn assert_access_rights(path: &Path, deny_write_ea: bool, deny_execute: bool) {
+        for (rights, denied) in [(FILE_WRITE_EA, deny_write_ea), (FILE_EXECUTE, deny_execute)] {
+            let result = open_access(path, rights);
+            if denied {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+
+    fn assert_access_state(path: &Path, access: &Access, expected: AccessState) {
+        assert_eq!(access.protected, expected.protected);
+        if let Some(inherited) = expected.inherited {
+            assert_eq!(access.inherited, inherited);
+        }
+        assert_eq!(ace_counts(access), expected.aces);
+        assert_access_rights(path, expected.deny_write_ea, expected.deny_execute);
+    }
+
+    fn configure_inheriting_parent(root: &Path) -> PathBuf {
+        let parent = root.join("parent");
+        fs::create_dir(&parent).unwrap();
+        let dir = File::options()
+            .access_mode((FILE_TRAVERSE | READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES).0)
+            .custom_flags(OPEN_DIRECTORY)
+            .open(&parent)
+            .unwrap();
+        with_current_user(|sid| unsafe {
+            let mut storage = [0u32; 64];
+            let acl = storage.as_mut_ptr().cast::<ACL>();
+            InitializeAcl(acl, size_of_val(&storage) as u32, ACL_REVISION)?;
+            AddAccessDeniedAceEx(
+                acl,
+                ACL_REVISION,
+                OBJECT_INHERIT_ACE | INHERIT_ONLY_ACE,
+                FILE_EXECUTE.0,
+                sid,
+            )?;
+            AddAccessAllowedAceEx(
+                acl,
+                ACL_REVISION,
+                OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+                FILE_ALL_ACCESS.0,
+                sid,
+            )?;
+            SetSecurityInfo(
+                handle(&dir),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                Some(acl),
+                None,
+            )
+            .ok()?;
+            Ok(())
+        })
+        .unwrap();
+        let access = Access::read(&dir).unwrap();
+        assert!(access.protected);
+        assert_eq!(
+            ace_counts(&access),
+            AceCounts {
+                explicit: 2,
+                inherited: 0,
+            }
+        );
+        parent
+    }
+
+    fn create_explicit_file(
+        path: &Path,
+        contents: &[u8],
+        denied: FILE_ACCESS_RIGHTS,
+        protected: bool,
+    ) {
+        let mut storage = [0u32; 64];
+        let acl = storage.as_mut_ptr().cast::<ACL>();
+        let mut descriptor = SECURITY_DESCRIPTOR::default();
+        let security = PSECURITY_DESCRIPTOR(ptr::from_mut(&mut descriptor).cast());
+        let mut created = None;
+        with_current_user(|sid| unsafe {
+            InitializeAcl(acl, size_of_val(&storage) as u32, ACL_REVISION)?;
+            AddAccessDeniedAceEx(acl, ACL_REVISION, Default::default(), denied.0, sid)?;
+            AddAccessAllowedAceEx(
+                acl,
+                ACL_REVISION,
+                Default::default(),
+                FILE_ALL_ACCESS.0,
+                sid,
+            )?;
+            InitializeSecurityDescriptor(security, 1)?;
+            SetSecurityDescriptorDacl(security, true, Some(acl), false)?;
+            if protected {
+                SetSecurityDescriptorControl(security, SE_DACL_PROTECTED, SE_DACL_PROTECTED)?;
+            }
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: security.0,
+                ..Default::default()
+            };
+            let raw = CreateFileW(
+                &HSTRING::from(path),
+                (FILE_WRITE_DATA
+                    | READ_CONTROL
+                    | WRITE_DAC
+                    | FILE_READ_ATTRIBUTES
+                    | DELETE
+                    | SYNCHRONIZE)
+                    .0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                Some(&attributes),
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )?;
+            created = Some(File::from_raw_handle(raw.0));
+            Ok(())
+        })
+        .unwrap();
+        let mut file = created.unwrap();
+        file.write_all(contents).unwrap();
+        file.sync_all().unwrap();
+    }
+
+    fn set_explicit_dacl(
+        file: &File,
+        denied: FILE_ACCESS_RIGHTS,
+        allow_all: bool,
+        protected: bool,
+    ) {
+        let flag = if protected {
+            PROTECTED_DACL_SECURITY_INFORMATION
+        } else {
+            UNPROTECTED_DACL_SECURITY_INFORMATION
+        };
+        with_current_user(|sid| unsafe {
+            let mut storage = [0u32; 64];
+            let acl = storage.as_mut_ptr().cast::<ACL>();
+            InitializeAcl(acl, size_of_val(&storage) as u32, ACL_REVISION)?;
+            AddAccessDeniedAceEx(acl, ACL_REVISION, Default::default(), denied.0, sid)?;
+            if allow_all {
+                AddAccessAllowedAceEx(
+                    acl,
+                    ACL_REVISION,
+                    Default::default(),
+                    FILE_ALL_ACCESS.0,
+                    sid,
+                )?;
+            }
+            SetSecurityInfo(
+                handle(file),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | flag,
+                None,
+                None,
+                Some(acl),
+                None,
+            )
+            .ok()?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn explicit_state(protected: bool) -> AccessState {
+        AccessState {
+            protected,
+            inherited: Some(false),
+            aces: AceCounts {
+                explicit: 2,
+                inherited: 0,
+            },
+            deny_write_ea: true,
+            deny_execute: protected,
+        }
+    }
+
+    #[test]
+    fn access_apply_transitions_protection_and_inheritance_controls_and_aces() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = configure_inheriting_parent(root.path());
+
+        let inherited_state = AccessState {
+            protected: false,
+            inherited: Some(true),
+            aces: AceCounts {
+                explicit: 0,
+                inherited: 2,
+            },
+            deny_write_ea: false,
+            deny_execute: true,
+        };
+        let explicit_unprotected_state = explicit_state(false);
+        let protected_plain_state = explicit_state(true);
+        let protected_api_state = AccessState {
+            protected: true,
+            inherited: None,
+            aces: AceCounts {
+                explicit: 2,
+                inherited: 0,
+            },
+            deny_write_ea: true,
+            deny_execute: true,
+        };
+
+        let inherited_path = parent.join("inherited.mp4");
+        fs::write(&inherited_path, b"inherited").unwrap();
+        let inherited_src = read_access(&inherited_path);
+        assert_access_state(&inherited_path, &inherited_src, inherited_state);
+
+        let explicit_path = parent.join("explicit.mp4");
+        create_explicit_file(&explicit_path, b"explicit", FILE_WRITE_EA, false);
+        let explicit_src = read_access(&explicit_path);
+        assert_access_state(&explicit_path, &explicit_src, explicit_unprotected_state);
+
+        let protected_plain_path = parent.join("protected-plain.mp4");
+        create_explicit_file(
+            &protected_plain_path,
+            b"protected-plain",
+            FILE_WRITE_EA | FILE_EXECUTE,
+            true,
+        );
+        let protected_plain_src = read_access(&protected_plain_path);
+        assert_access_state(
+            &protected_plain_path,
+            &protected_plain_src,
+            protected_plain_state,
+        );
+
+        let protected_api_path = parent.join("protected-api.mp4");
+        fs::write(&protected_api_path, b"protected-api").unwrap();
+        let protected_api_file = open_access(
+            &protected_api_path,
+            READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES,
+        )
+        .unwrap();
+        set_explicit_dacl(
+            &protected_api_file,
+            FILE_WRITE_EA | FILE_EXECUTE,
+            true,
+            true,
+        );
+        let protected_api_src = Access::read(&protected_api_file).unwrap();
+        drop(protected_api_file);
+        assert_access_state(&protected_api_path, &protected_api_src, protected_api_state);
+
+        let target_path = parent.join("target.mp4");
+        fs::write(&target_path, b"target").unwrap();
+        let target = open_access(
+            &target_path,
+            READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES,
+        )
+        .unwrap();
+        assert_access_state(
+            &target_path,
+            &Access::read(&target).unwrap(),
+            inherited_state,
+        );
+
+        for (source, expected) in [
+            (&explicit_src, explicit_unprotected_state),
+            (&protected_plain_src, protected_plain_state),
+            (&inherited_src, inherited_state),
+            (&protected_api_src, protected_api_state),
+            (&explicit_src, explicit_unprotected_state),
+        ] {
+            let before = Access::read(&target).unwrap();
+            assert!(!source.matches(&before));
+            source.apply(&target).unwrap();
+            let after = Access::read(&target).unwrap();
+            assert!(source.matches(&after));
+            assert_eq!(after.inherited, source.inherited);
+            assert_access_state(&target_path, &after, expected);
+        }
+    }
+
+    #[test]
+    fn existing_replacement_preserves_explicit_protected_and_inherited_controls() {
+        #[derive(Clone, Copy)]
+        enum Case {
+            ExplicitUnprotected,
+            ProtectedExplicit,
+            ProtectedSetSecurityInfo,
+            InheritedOnly,
+            MixedExplicitAndInherited,
+        }
+
+        for case in [
+            Case::ExplicitUnprotected,
+            Case::ProtectedExplicit,
+            Case::ProtectedSetSecurityInfo,
+            Case::InheritedOnly,
+            Case::MixedExplicitAndInherited,
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let parent = configure_inheriting_parent(root.path());
+            let output = parent.join("final.mp4");
+
+            let expected = match case {
+                Case::ExplicitUnprotected => {
+                    create_explicit_file(&output, b"original", FILE_WRITE_EA, false);
+                    explicit_state(false)
+                }
+                Case::ProtectedExplicit => {
+                    create_explicit_file(&output, b"original", FILE_WRITE_EA | FILE_EXECUTE, true);
+                    explicit_state(true)
+                }
+                Case::ProtectedSetSecurityInfo => {
+                    fs::write(&output, b"original").unwrap();
+                    let file =
+                        open_access(&output, READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES)
+                            .unwrap();
+                    set_explicit_dacl(&file, FILE_WRITE_EA | FILE_EXECUTE, true, true);
+                    AccessState {
+                        protected: true,
+                        inherited: None,
+                        aces: AceCounts {
+                            explicit: 2,
+                            inherited: 0,
+                        },
+                        deny_write_ea: true,
+                        deny_execute: true,
+                    }
+                }
+                Case::InheritedOnly => {
+                    fs::write(&output, b"original").unwrap();
+                    AccessState {
+                        protected: false,
+                        inherited: Some(true),
+                        aces: AceCounts {
+                            explicit: 0,
+                            inherited: 2,
+                        },
+                        deny_write_ea: false,
+                        deny_execute: true,
+                    }
+                }
+                Case::MixedExplicitAndInherited => {
+                    fs::write(&output, b"original").unwrap();
+                    let file =
+                        open_access(&output, READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES)
+                            .unwrap();
+                    set_explicit_dacl(&file, FILE_WRITE_EA, false, false);
+                    AccessState {
+                        protected: false,
+                        inherited: Some(true),
+                        aces: AceCounts {
+                            explicit: 1,
+                            inherited: 2,
+                        },
+                        deny_write_ea: true,
+                        deny_execute: true,
+                    }
+                }
+            };
+
+            let original = open_access(&output, READ_CONTROL | FILE_READ_ATTRIBUTES).unwrap();
+            let before = Access::read(&original).unwrap();
+            assert_access_state(&output, &before, expected);
+
+            let mut stage = Stage::create(&parent, "mp4").unwrap();
+            stage.expect_original(&original).unwrap();
+            drop(original);
+            fs::write(stage.path(), b"replacement").unwrap();
+
+            let render_before = read_access(stage.path());
+            assert!(!render_before.protected);
+            assert!(!before.matches(&render_before));
+            assert_access_rights(stage.path(), false, false);
+
+            stage.publish(&output, true).unwrap();
+
+            let after = read_access(&output);
+            assert!(before.matches(&after));
+            assert_eq!(after.inherited, before.inherited);
+            assert_eq!(after.acl(), before.acl());
+            assert_access_state(&output, &after, expected);
+            assert_eq!(fs::read(&output).unwrap(), b"replacement");
+            assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn rejected_access_apply_keeps_original_and_render_intact() {
+        for protected in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let parent = configure_inheriting_parent(root.path());
+            let output = parent.join("final.mp4");
+            let denied = if protected {
+                FILE_WRITE_EA | FILE_EXECUTE
+            } else {
+                FILE_WRITE_EA
+            };
+            let expected = explicit_state(protected);
+            create_explicit_file(&output, b"original", denied, protected);
+            let original = open_access(&output, READ_CONTROL | FILE_READ_ATTRIBUTES).unwrap();
+            let before = Access::read(&original).unwrap();
+            assert_access_state(&output, &before, expected);
+
+            let mut stage = Stage::create(&parent, "mp4").unwrap();
+            stage.expect_original(&original).unwrap();
+            drop(original);
+            fs::write(stage.path(), b"replacement").unwrap();
+
+            let render_before = read_access(stage.path());
+            assert!(!render_before.protected);
+            assert!(!before.matches(&render_before));
+
+            let pinned_parent = Parent::pin(&output).unwrap();
+            let replacement =
+                open_access(stage.path(), READ_CONTROL | FILE_READ_ATTRIBUTES).unwrap();
+            let mut publish_called = false;
+            let error = stage
+                .original
+                .as_ref()
+                .unwrap()
+                .replace(&pinned_parent, &output, &replacement, |_| {
+                    publish_called = true;
+                    Ok(())
+                })
+                .unwrap_err();
+            drop(replacement);
+            drop(pinned_parent);
+
+            assert!(!publish_called);
+            assert_eq!(
+                error.raw_os_error(),
+                Some(STATUS_ACCESS_DENIED.to_hresult().0)
+            );
+            let after_original = read_access(&output);
+            assert!(before.matches(&after_original));
+            assert_access_state(&output, &after_original, expected);
+            assert_eq!(fs::read(&output).unwrap(), b"original");
+
+            let after_render = read_access(stage.path());
+            assert!(render_before.matches(&after_render));
+            assert_eq!(fs::read(stage.path()).unwrap(), b"replacement");
+            assert_eq!(fs::read_dir(&parent).unwrap().count(), 2);
+
+            drop(stage);
+            assert_eq!(fs::read(&output).unwrap(), b"original");
+            assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn rejected_publication_of_explicit_or_protected_original_keeps_original_and_recovers_render() {
+        for protected in [false, true] {
+            for after_publish in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                let parent = configure_inheriting_parent(root.path());
+                let output = parent.join("final.mp4");
+                let denied = if protected {
+                    FILE_WRITE_EA | FILE_EXECUTE
+                } else {
+                    FILE_WRITE_EA
+                };
+                let expected = explicit_state(protected);
+                create_explicit_file(&output, b"original", denied, protected);
+                let original = open_access(&output, READ_CONTROL | FILE_READ_ATTRIBUTES).unwrap();
+                let before = Access::read(&original).unwrap();
+                assert_access_state(&output, &before, expected);
+
+                let mut stage = Stage::create(&parent, "mp4").unwrap();
+                stage.expect_original(&original).unwrap();
+                drop(original);
+                fs::write(stage.path(), b"replacement").unwrap();
+
+                let render_before = read_access(stage.path());
+                assert!(!render_before.protected);
+                assert!(!before.matches(&render_before));
+
+                let editor = open_access(&output, READ_CONTROL | WRITE_DAC).unwrap();
+                let error = stage
+                    .publish_with_hooks(
+                        &output,
+                        true,
+                        |_| {
+                            if !after_publish {
+                                return Err(io::Error::other("rejected before rename"));
+                            }
+                            Ok(())
+                        },
+                        || {
+                            if after_publish {
+                                protect_owner(&editor);
+                            }
+                        },
+                    )
+                    .unwrap_err();
+                drop(editor);
+
+                if after_publish {
+                    assert!(error.to_string().contains("permissions changed"), "{error}");
+                    assert_export_retained(&error, &output);
+                    let retained_render = read_access(&output);
+                    assert!(before.matches(&retained_render));
+                    assert_access_state(&output, &retained_render, expected);
+                    assert_eq!(fs::read(&output).unwrap(), b"replacement");
+
+                    let saved = backup(&parent);
+                    assert_recovery(&error, &saved);
+                    assert_eq!(fs::read(&saved).unwrap(), b"original");
+                    assert!(read_access(&saved).protected);
+                    assert_eq!(fs::read_dir(&parent).unwrap().count(), 2);
+                } else {
+                    assert_eq!(error.to_string(), "rejected before rename");
+                    let preserved = read_access(&output);
+                    assert!(before.matches(&preserved));
+                    assert_access_state(&output, &preserved, expected);
+                    assert_eq!(fs::read(&output).unwrap(), b"original");
+                    assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+                }
+            }
         }
     }
 }

@@ -121,13 +121,14 @@ impl StudioOutput {
             .stage
             .encoder_path()
             .map_err(|e| format!("Cannot open reserved export file: {e}"))?;
-        Ok(
-            cap_export::ExporterBase::builder(project).with_reserved_output(
-                self.stage.path().to_owned(),
-                encoder_path,
-                self.allow_streaming,
-            ),
-        )
+        let builder = cap_export::ExporterBase::builder(project).with_reserved_output(
+            self.stage.path().to_owned(),
+            encoder_path,
+            self.allow_streaming,
+        );
+        #[cfg(windows)]
+        let builder = builder.with_reserved_output_guard(self.stage.encoder_guard());
+        Ok(builder)
     }
 
     pub(super) fn publish(

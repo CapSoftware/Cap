@@ -8,7 +8,7 @@ use std::{
         fs::OpenOptionsExt,
         io::FromRawHandle,
     },
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf, Prefix},
     ptr,
 };
 
@@ -28,15 +28,15 @@ use ::windows::{
         Storage::FileSystem::{
             DELETE, FILE_ACCESS_RIGHTS, FILE_FLAG_BACKUP_SEMANTICS, FILE_NAME_NORMALIZED,
             FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ,
-            FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_DATA, GetFinalPathNameByHandleW,
-            READ_CONTROL, SYNCHRONIZE,
+            FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_DATA, GETFINALPATHNAMEBYHANDLE_FLAGS,
+            GetFinalPathNameByHandleW, READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_GUID,
         },
         System::IO::IO_STATUS_BLOCK,
     },
     core::PWSTR,
 };
 
-use super::{PIN_SHARE, changed, check_type, handle, id};
+use super::{OPEN_DIRECTORY, PIN_SHARE, changed, check_type, handle, id};
 
 fn checked(status: NTSTATUS) -> io::Result<()> {
     if status.is_err() {
@@ -59,32 +59,85 @@ fn leaf(path: &Path) -> io::Result<Vec<u16>> {
     Ok(name)
 }
 
-pub(super) fn recovery_path(file: &File, backup: &Path) -> PathBuf {
+fn resolved_path(file: &File, flags: GETFINALPATHNAMEBYHANDLE_FLAGS) -> io::Result<PathBuf> {
     let mut buffer = vec![0u16; 32_768];
-    let length =
-        unsafe { GetFinalPathNameByHandleW(handle(file), &mut buffer, FILE_NAME_NORMALIZED) }
-            as usize;
-    if length == 0 || length >= buffer.len() {
-        return backup.to_owned();
+    let length = unsafe { GetFinalPathNameByHandleW(handle(file), &mut buffer, flags) } as usize;
+    if length == 0 {
+        return Err(io::Error::last_os_error());
     }
-    PathBuf::from(OsString::from_wide(&buffer[..length]))
+    if length >= buffer.len() {
+        return Err(io::Error::other("Export directory path is too long"));
+    }
+    Ok(PathBuf::from(OsString::from_wide(&buffer[..length])))
+}
+
+pub(super) fn recovery_path(file: &File, backup: &Path) -> PathBuf {
+    resolved_path(file, FILE_NAME_NORMALIZED).unwrap_or_else(|_| backup.to_owned())
+}
+
+pub(super) struct EncoderRoot {
+    pub(super) path: PathBuf,
+    _pins: Vec<File>,
+}
+
+impl EncoderRoot {
+    pub(super) fn pin(path: &Path) -> io::Result<Self> {
+        let resolved = open_directory(path, FILE_FLAG_BACKUP_SEMANTICS.0)?;
+        let path = resolved_path(&resolved, VOLUME_NAME_GUID).or_else(|error| {
+            let unc = resolved_path(&resolved, FILE_NAME_NORMALIZED)?;
+            if let Some(Component::Prefix(prefix)) = unc.components().next()
+                && matches!(prefix.kind(), Prefix::VerbatimUNC(..))
+            {
+                return Ok(unc);
+            }
+            Err(error)
+        })?;
+
+        // Encoders reopen this name, including during faststart. A final path
+        // alone would still let another process move one of its ancestors.
+        let mut pins = Vec::new();
+        let ancestors: Vec<_> = path.ancestors().collect();
+        for ancestor in ancestors.into_iter().rev() {
+            if ancestor.file_name().is_some() {
+                pins.push(open_directory(ancestor, OPEN_DIRECTORY)?);
+            }
+        }
+        if let Some(parent) = pins.last()
+            && id(parent)? != id(&resolved)?
+        {
+            return Err(changed());
+        }
+        Ok(Self { path, _pins: pins })
+    }
+}
+
+fn open_directory(path: &Path, flags: u32) -> io::Result<File> {
+    let file = File::options()
+        .access_mode((FILE_TRAVERSE | FILE_READ_ATTRIBUTES).0)
+        .share_mode(PIN_SHARE)
+        .custom_flags(flags)
+        .open(path)?;
+    check_type(&file, true)?;
+    Ok(file)
 }
 
 pub(super) struct Parent(File);
 
 impl Parent {
+    pub(super) fn as_file(&self) -> &File {
+        &self.0
+    }
+
     pub(super) fn pin(destination: &Path) -> io::Result<Self> {
-        let file = File::options()
-            .access_mode((FILE_TRAVERSE | FILE_READ_ATTRIBUTES).0)
-            .share_mode(PIN_SHARE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
-            .open(destination.parent().ok_or_else(changed)?)?;
-        check_type(&file, true)?;
-        Ok(Self(file))
+        open_directory(
+            destination.parent().ok_or_else(changed)?,
+            FILE_FLAG_BACKUP_SEMANTICS.0,
+        )
+        .map(Self)
     }
 
     pub(super) fn check_current(&self, destination: &Path) -> io::Result<()> {
-        if id(&self.0)? != id(&Self::pin(destination)?.0)? {
+        if id(self.as_file())? != id(Self::pin(destination)?.as_file())? {
             return Err(io::Error::other("Export destination directory changed"));
         }
         Ok(())
@@ -106,7 +159,7 @@ impl Parent {
         };
         let attributes = OBJECT_ATTRIBUTES {
             Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
-            RootDirectory: handle(&self.0),
+            RootDirectory: handle(self.as_file()),
             ObjectName: &name,
             Attributes: OBJ_CASE_INSENSITIVE,
             ..Default::default()
@@ -166,7 +219,7 @@ impl Parent {
         let mut status = IO_STATUS_BLOCK::default();
         unsafe {
             (*info).Anonymous.ReplaceIfExists = false;
-            (*info).RootDirectory = handle(&self.0);
+            (*info).RootDirectory = handle(self.as_file());
             (*info).FileNameLength = bytes as u32;
             ptr::copy_nonoverlapping(
                 name.as_ptr(),

@@ -112,6 +112,40 @@ pub(super) fn check_metadata(original: &File, replacement: &File) -> io::Result<
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn inherit_file_access(folder: &Path, render: &File) -> io::Result<File> {
+    // A private staging folder cannot pass on file-only rules from the
+    // destination. Let macOS calculate them on an empty sibling instead.
+    let reference = File::options()
+        .write(true)
+        .create_new(true)
+        .open(folder.join(format!(".cap-permissions-{}", uuid::Uuid::new_v4())))?;
+    fs::remove_file(pinned_path(&reference)?)?;
+    super::mac_acl::apply(render, Some(&reference))?;
+    if !same_access(&reference.metadata()?, &render.metadata()?)
+        || !super::mac_acl::matches(&reference, render)?
+    {
+        return Err(io::Error::other(
+            "Cannot preserve the destination folder's file permissions",
+        ));
+    }
+    Ok(reference)
+}
+
+fn same_access(before: &Metadata, after: &Metadata) -> bool {
+    before.uid() == after.uid() && before.gid() == after.gid() && before.mode() == after.mode()
+}
+
+fn unchanged_file(before: &Metadata, after: &Metadata) -> bool {
+    before.dev() == after.dev()
+        && before.ino() == after.ino()
+        && same_access(before, after)
+        && before.nlink() == after.nlink()
+        && before.mtime() == after.mtime()
+        && before.mtime_nsec() == after.mtime_nsec()
+        && before.len() == after.len()
+}
+
 fn save_new(source: &Path, destination: &Path) -> io::Result<()> {
     let mut path = tempfile::TempPath::from_path(source);
     path.disable_cleanup(true);
@@ -328,9 +362,19 @@ impl Stage {
         let source = entry.clone();
         self.validate()?;
         let Some(original) = &self.original else {
+            #[cfg(target_os = "macos")]
+            let reference = inherit_file_access(&folder, &self.file)?;
             let render = self.file.metadata()?;
             publish(&source, &target)?;
-            if !matches(destination, &render) {
+            let verified = matches(destination, &render)
+                && self
+                    .file
+                    .metadata()
+                    .is_ok_and(|current| unchanged_file(&render, &current));
+            #[cfg(target_os = "macos")]
+            let verified =
+                verified && super::mac_acl::matches(&reference, &self.file).unwrap_or(false);
+            if !verified {
                 return Err(io::Error::other(format!(
                     "Export destination changed during publication. Check the render at {}.",
                     Self::location(&self.file)
@@ -350,6 +394,11 @@ impl Stage {
         // Rename cannot require a particular destination inode. Exchange keeps
         // the displaced entry recoverable until we know which file it was.
         let render = self.file.metadata()?;
+        let old = &original.metadata;
+        if !same_access(old, &render) || render.nlink() != 1 {
+            return Err(changed());
+        }
+        original.verify_access(&self.file)?;
         publish(&source, &target)?;
         let retained = || {
             io::Error::other(format!(
@@ -358,15 +407,11 @@ impl Stage {
             ))
         };
         let displaced = entry.symlink_metadata().map_err(|_| retained())?;
-        let old = &original.metadata;
-        let expected = old.dev() == displaced.dev()
-            && old.ino() == displaced.ino()
-            && old.uid() == displaced.uid()
-            && old.gid() == displaced.gid()
-            && old.mode() == displaced.mode()
-            && old.mtime() == displaced.mtime()
-            && old.mtime_nsec() == displaced.mtime_nsec()
-            && old.len() == displaced.len()
+        let expected = unchanged_file(old, &displaced)
+            && self
+                .file
+                .metadata()
+                .is_ok_and(|current| unchanged_file(&render, &current))
             && original.verify_access(&self.file).is_ok();
         if !matches(&target, &render) {
             return Err(retained());
@@ -425,6 +470,119 @@ mod tests {
         fs::write(stage.path(), b"render").unwrap();
         stage.expect_existing(original).unwrap();
         (stage, path)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_new_export_inherits_file_only_restrictions_from_the_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path();
+        let status = std::process::Command::new("/bin/chmod")
+            .args(["+a", "everyone deny read,file_inherit,only_inherit"])
+            .arg(parent)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let normal = parent.join("normal.mp4");
+        fs::write(&normal, b"control").unwrap();
+        assert!(fs::read(&normal).is_err());
+        let stage = Stage::create(parent, "mp4").unwrap();
+        fs::write(stage.path(), b"render").unwrap();
+        let output = parent.join("new.mp4");
+        stage.publish(&output, false).unwrap();
+        assert!(fs::read(&output).is_err());
+        assert_eq!(fs::metadata(output).unwrap().len(), 6);
+        assert_eq!(fs::read_dir(parent).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_late_change_to_render_permissions_restores_the_private_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.mp4");
+        fs::write(&path, b"original").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let before = path.metadata().unwrap();
+        let (stage, path) = replacement(dir.path());
+        let entry = stage.path().to_owned();
+        let result = stage.publish_with(&path, true, |source, target| {
+            assert_eq!(entry.metadata()?.mode() & 0o777, 0o600);
+            fs::set_permissions(&entry, fs::Permissions::from_mode(0o644))?;
+            exchange(source, target)
+        });
+        assert!(result.is_err());
+        assert!(matches(&path, &before));
+        assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+    }
+
+    #[test]
+    fn a_changed_render_is_rejected_before_exchanging_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let (stage, path) = replacement(dir.path());
+        let before = path.metadata().unwrap();
+        let mode = before.mode() ^ 0o004;
+        fs::set_permissions(stage.path(), fs::Permissions::from_mode(mode)).unwrap();
+        let result = stage.publish_with(&path, true, |_, _| {
+            panic!("A render with different permissions reached the exchange")
+        });
+        assert!(result.is_err());
+        assert!(matches(&path, &before));
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+    }
+
+    #[test]
+    fn new_export_detects_a_mode_change_during_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("new.mp4");
+        let stage = Stage::create(dir.path(), "mp4").unwrap();
+        fs::write(stage.path(), b"render").unwrap();
+        let error = stage
+            .publish_with(&output, false, |source, target| {
+                save_new(source, target)?;
+                let mode = output.metadata()?.mode() ^ 0o004;
+                fs::set_permissions(&output, fs::Permissions::from_mode(mode))
+            })
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&output.canonicalize().unwrap().display().to_string())
+        );
+        assert_eq!(fs::read(&output).unwrap(), b"render");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn new_export_detects_an_acl_only_change_after_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("new.mp4");
+        let stage = Stage::create(dir.path(), "mp4").unwrap();
+        fs::write(stage.path(), b"render").unwrap();
+        let mode = stage.path().metadata().unwrap().mode();
+        let error = stage
+            .publish_with(&output, false, |source, target| {
+                save_new(source, target)?;
+                let status = std::process::Command::new("/bin/chmod")
+                    .args(["+a", "everyone deny read"])
+                    .arg(&output)
+                    .status()?;
+                assert!(status.success());
+                assert_eq!(output.metadata()?.mode(), mode);
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&output.canonicalize().unwrap().display().to_string())
+        );
+        assert_eq!(
+            fs::read(&output).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(output.metadata().unwrap().len(), 6);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

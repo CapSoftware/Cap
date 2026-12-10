@@ -70,6 +70,8 @@ pub enum ExporterBuildError {
 struct ReservedOutput {
     encoder_path: PathBuf,
     allow_streaming: bool,
+    #[cfg(windows)]
+    guard: Option<Arc<dyn Send + Sync>>,
 }
 
 pub struct ExporterBuilder {
@@ -106,7 +108,17 @@ impl ExporterBuilder {
         self.reserved_output = Some(ReservedOutput {
             encoder_path,
             allow_streaming,
+            #[cfg(windows)]
+            guard: None,
         });
+        self
+    }
+
+    #[cfg(windows)]
+    pub fn with_reserved_output_guard(mut self, guard: Arc<dyn Send + Sync>) -> Self {
+        if let Some(output) = &mut self.reserved_output {
+            output.guard = Some(guard);
+        }
         self
     }
 
@@ -503,10 +515,16 @@ fn check_reserved_path(path: &std::path::Path) -> std::io::Result<()> {
 struct ReservedEncoderPath {
     path: PathBuf,
     _file: Arc<std::fs::File>,
+    // Close the last encoder file before the Windows reservation cleans up.
+    #[cfg(windows)]
+    _guard: Option<Arc<dyn Send + Sync>>,
 }
 
 impl ReservedEncoderPath {
-    fn open(path: PathBuf) -> std::io::Result<Self> {
+    fn open(
+        path: PathBuf,
+        #[cfg(windows)] guard: Option<Arc<dyn Send + Sync>>,
+    ) -> std::io::Result<Self> {
         check_reserved_path(&path)?;
         let file = std::fs::File::options()
             .read(true)
@@ -522,6 +540,8 @@ impl ReservedEncoderPath {
         Ok(Self {
             path,
             _file: Arc::new(file),
+            #[cfg(windows)]
+            _guard: guard,
         })
     }
 }
@@ -546,8 +566,12 @@ fn prepare_output(
     eligible: bool,
 ) -> Result<PreparedOutput, ExporterBuildError> {
     if let Some(reserved) = reserved {
-        let pinned = ReservedEncoderPath::open(reserved.encoder_path.clone())
-            .map_err(|error| ExporterBuildError::IO(reserved.encoder_path, error))?;
+        let pinned = ReservedEncoderPath::open(
+            reserved.encoder_path.clone(),
+            #[cfg(windows)]
+            reserved.guard,
+        )
+        .map_err(|error| ExporterBuildError::IO(reserved.encoder_path, error))?;
         let stream_audio = eligible
             && reserved.allow_streaming
             && path.extension().is_some_and(|extension| extension == "mp4");
@@ -955,10 +979,31 @@ mod cancellation_tests {
             let reserved = ReservedOutput {
                 encoder_path,
                 allow_streaming: true,
+                #[cfg(windows)]
+                guard: None,
             };
             assert!(prepare_output(&output, Some(reserved), true).is_err());
         }
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn blocking_encoder_keeps_the_windows_reservation_after_cancellation() {
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("render.mp4");
+        std::fs::write(&output, b"").unwrap();
+        let guard = Arc::new(());
+        let guard_ref = Arc::downgrade(&guard);
+        let builder = ExporterBase::builder(PathBuf::new())
+            .with_reserved_output(output.clone(), output.clone(), true)
+            .with_reserved_output_guard(guard);
+        let prepared = prepare_output(&output, builder.reserved_output, true).unwrap();
+        let encoder = prepared.reserved_encoder_path.clone().unwrap();
+        drop(prepared);
+        assert!(guard_ref.upgrade().is_some());
+        drop(encoder);
+        assert!(guard_ref.upgrade().is_none());
     }
 
     #[cfg(target_os = "linux")]
