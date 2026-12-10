@@ -1641,6 +1641,8 @@ pub struct MainWindow {
     microphone_warning: Option<MicrophoneWarning>,
     sign_in_prompt: Option<SignInPrompt>,
     copied_error: Option<String>,
+    #[cfg(target_os = "linux")]
+    screenshot_retry: Option<ScreenshotRetry>,
     /// Header recordings / screenshots panel. Scanned only while that panel
     /// is open so a large library is not walked on every home paint.
     library: Option<LibraryItems>,
@@ -2047,6 +2049,8 @@ impl MainWindow {
             microphone_warning: None,
             sign_in_prompt: None,
             copied_error: None,
+            #[cfg(target_os = "linux")]
+            screenshot_retry: None,
             library: None,
             library_kind: LibraryKind::remembered(&crate::store::load()),
             library_task: None,
@@ -4228,9 +4232,204 @@ fn activate_on_click() -> impl IntoElement {
     .inset_0()
 }
 
+#[cfg(target_os = "linux")]
+struct ScreenshotRetry {
+    bundle: std::path::PathBuf,
+    turn: app_windows::CaptureTurn,
+    copy: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl ScreenshotRetry {
+    fn take_for_action(
+        pending: &mut Option<Self>,
+        copy: u64,
+        retry: bool,
+        focused: bool,
+    ) -> Option<Self> {
+        if retry && !focused {
+            return None;
+        }
+        pending
+            .take_if(|shown| shown.copy == copy)
+            .filter(|_| retry)
+    }
+
+    fn current(&self, cx: &gpui::App) -> bool {
+        self.turn.is_current(cx) && crate::screenshot_output::clipboard::is_latest(self.copy)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn screenshot_retry_only_takes_the_shown_copy_on_a_focused_click() {
+    let request = || {
+        Some(ScreenshotRetry {
+            bundle: "shot.cap".into(),
+            turn: app_windows::CaptureTurn::default(),
+            copy: 8,
+        })
+    };
+    let mut pending = request();
+    assert!(ScreenshotRetry::take_for_action(&mut pending, 8, true, false).is_none());
+    for action in [true, false] {
+        assert!(ScreenshotRetry::take_for_action(&mut pending, 7, action, true).is_none());
+    }
+    assert_eq!(
+        ScreenshotRetry::take_for_action(&mut pending, 8, true, true)
+            .unwrap()
+            .copy,
+        8
+    );
+    assert!(pending.is_none());
+    let mut pending = request();
+    assert!(ScreenshotRetry::take_for_action(&mut pending, 8, false, true).is_none());
+    assert!(pending.is_none());
+}
+
+#[cfg(target_os = "linux")]
+fn can_offer_copy(phase: Phase, controls: bool, cleanup_safe: bool, clean_capture: bool) -> bool {
+    phase == Phase::Idle && !controls && cleanup_safe && !clean_capture
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn a_copy_retry_stays_out_of_capture_and_stop_controls() {
+    assert!(can_offer_copy(Phase::Idle, false, true, false));
+    for phase in [
+        Phase::Starting,
+        Phase::Recording { paused: false },
+        Phase::Recording { paused: true },
+        Phase::Stopping,
+    ] {
+        assert!(!can_offer_copy(phase, false, true, false));
+    }
+    assert!(!can_offer_copy(Phase::Idle, true, true, false));
+    assert!(!can_offer_copy(Phase::Idle, false, false, false));
+    assert!(!can_offer_copy(Phase::Idle, false, true, true));
+}
+
+#[cfg(target_os = "linux")]
+impl MainWindow {
+    fn can_offer_screenshot_copy(&self, cx: &gpui::App) -> bool {
+        let session = self.session.read(cx);
+        can_offer_copy(
+            session.phase,
+            session.controls_open,
+            session.instant_cleanup_safe(),
+            app_windows::clean_capture_owned(cx),
+        )
+    }
+
+    // A Wayland portal can leave the captured app focused. Even a new
+    // non-activating popup can take its keyboard on Mutter.
+    pub(crate) fn offer_screenshot_copy(
+        &mut self,
+        bundle: std::path::PathBuf,
+        turn: app_windows::CaptureTurn,
+        copy: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_offer_screenshot_copy(cx) {
+            return;
+        }
+        self.screenshot_retry = Some(ScreenshotRetry { bundle, turn, copy });
+        tracing::info!("screenshot copy retry offered in the main window");
+        cx.notify();
+    }
+
+    fn render_screenshot_retry(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let retry = self.screenshot_retry.as_ref()?;
+        if !retry.current(cx)
+            || !self.can_offer_screenshot_copy(cx)
+            || self.keyboard_nav_blocked(cx)
+            || self.incomplete_recording.is_some()
+        {
+            return None;
+        }
+        let copy = retry.copy;
+        let theme = self.theme;
+        let action = |id: &'static str, label: &'static str, variant, retry: bool| {
+            ui::Button::plain(&theme, id, variant, ui::ButtonSize::Sm)
+                .label(label)
+                .exposed()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    if let Some(shown) = ScreenshotRetry::take_for_action(
+                        &mut this.screenshot_retry,
+                        copy,
+                        retry,
+                        window.is_window_active(),
+                    ) && shown.current(cx)
+                        && this.can_offer_screenshot_copy(cx)
+                    {
+                        tracing::info!("retrying screenshot copy from the focused main window");
+                        let copied = crate::screenshot_output::copy_after_capture(
+                            shown.bundle,
+                            shown.turn,
+                            true,
+                            cx,
+                        );
+                        cx.spawn(async move |_, _| {
+                            if let Err(error) = copied.await {
+                                tracing::warn!("screenshot copy retry failed: {error}");
+                            }
+                        })
+                        .detach();
+                    }
+                    cx.notify();
+                }))
+        };
+        Some(
+            div()
+                .id("screenshot-copy-retry")
+                .absolute()
+                .bottom(px(12.))
+                .left(px(12.))
+                .right(px(12.))
+                .rounded(px(12.))
+                .border_1()
+                .border_color(theme.body_border(6))
+                .bg(theme.gray_1)
+                .p(px(12.))
+                .shadow_lg()
+                .occlude()
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .text_size(px(13.))
+                .text_color(theme.gray_12)
+                .child(tr::main::library::copy_screenshot_failed())
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.))
+                        .child(action(
+                            "retry-screenshot-copy",
+                            tr::menu::edit::copy(),
+                            ui::ButtonVariant::Primary,
+                            true,
+                        ))
+                        .child(action(
+                            "dismiss-screenshot-copy",
+                            tr::common::dismiss(),
+                            ui::ButtonVariant::Gray,
+                            false,
+                        )),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_appearance(window, cx);
+        #[cfg(target_os = "linux")]
+        let screenshot_retry = self.render_screenshot_retry(cx);
+        #[cfg(not(target_os = "linux"))]
+        let screenshot_retry = None::<gpui::AnyElement>;
         if self.keyboard_nav_blocked(cx) {
             ui::keyboard_nav::leave(window, cx);
         }
@@ -4324,6 +4523,7 @@ impl Render for MainWindow {
                     .filter(|_| self.session.read(cx).phase == Phase::Idle),
                 |this, recording| this.child(self.render_recovery_toast(recording, cx)),
             )
+            .children(screenshot_retry)
             .children(self.render_recording_options(cx))
             .when(app_windows::clean_capture_pending(cx), |this| {
                 this.child(self.render_clean_capture_preflight(cx))

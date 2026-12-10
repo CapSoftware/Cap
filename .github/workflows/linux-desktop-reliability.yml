@@ -510,6 +510,13 @@ jobs:
             shortcut_approved=yes shortcut_capture=yes shortcut_after_relaunch=yes capture_failed=0 panics=0; do
             grep -qx "$line" "$RUNNER_TEMP/out/gnome-wayland-shots/result.txt"
           done
+          result="$RUNNER_TEMP/out/gnome-wayland-shots/result.txt"
+          grep -Fxq 'window_copy_focus_after="Harness target"' "$result"
+          if ! grep -Fxq window_copy_pixels=exact "$result"; then
+            for line in window_copy_placeholder=intact window_copy_refocus=unchanged window_copy_retry=clicked window_copy_retry_pixels=exact; do
+              grep -Fxq "$line" "$result"
+            done
+          fi
 
       - name: GNOME 50 picker features on two displays (freeze, magnifier, text, self-timer, pins, scrolling, copy)
         env:

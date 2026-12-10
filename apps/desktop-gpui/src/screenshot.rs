@@ -295,6 +295,7 @@ fn capture_without_overlays(
             Vec::new(),
         )
     };
+    let copy_turn = app_windows::CaptureTurn::current(cx);
     // As the overlays leave, not after the capture: the shutter follows the
     // picker's exit by a frame or two, before the settle pause below. A
     // Wayland window is still to be picked in the desktop's own picker, so
@@ -390,6 +391,7 @@ fn capture_without_overlays(
             options: finish,
             pending: None,
             turn: None,
+            copy_turn,
             ends_icon_capture: true,
             held_picker,
             bar_hold,
@@ -438,6 +440,7 @@ pub(crate) fn deliver_scrolling(
             options: CaptureOptions::default(),
             pending,
             turn: Some(turn),
+            copy_turn: turn,
             ends_icon_capture: false,
             held_picker: Vec::new(),
             bar_hold: Default::default(),
@@ -465,6 +468,7 @@ fn portal_cancelled(error: &anyhow::Error) -> bool {
 struct Finish {
     pending: Option<crate::screenshot_card::PendingCapture>,
     turn: Option<app_windows::CaptureTurn>,
+    copy_turn: app_windows::CaptureTurn,
     after: Option<crate::screenshot_entry::AfterCapture>,
     options: CaptureOptions,
     /// Pairs the desktop-icons `begin_capture` this capture made.
@@ -485,6 +489,7 @@ pub(crate) struct Delivery {
     pub png: Option<PathBuf>,
     pub arrival: crate::screenshot_card::Arrival,
     pub turn: Option<app_windows::CaptureTurn>,
+    pub copy_turn: app_windows::CaptureTurn,
 }
 
 fn deliver(
@@ -554,6 +559,7 @@ fn deliver(
                     png: captured,
                     arrival,
                     turn: finish.turn,
+                    copy_turn: finish.copy_turn,
                 },
                 editor_choice,
                 rule_deletes,

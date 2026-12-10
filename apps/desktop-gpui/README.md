@@ -759,10 +759,18 @@ its path in place of `Cap`. Enter the eight-digit code, then type `STOP` or
 Cap’s regular tray menu shows when a request is pending. The menu cannot
 approve a request.
 
-You can always use the local Stop button, tray icon or shortcut. A change
-to the recording or the Automation setting cancels a pending request.
-When Studio is already paused, Cap can show its usual confirmation window.
-Instant keeps capturing while paused.
+Use the Stop button or the shortcut Cap showed you if the tray is unavailable.
+If the desktop panel restarts during recording, its new tray icon can control
+the next recording. A change to the current recording or to Automation cancels
+a pending request. When Studio is already paused, Cap can show its usual
+confirmation window. Instant keeps capturing while paused.
+
+### Copying a window screenshot on Wayland
+
+Some desktops only let the focused app update the clipboard. If the captured
+window keeps focus and Cap cannot copy the screenshot, return to Cap and
+select **Copy**. Select **Dismiss** to leave the clipboard alone. Returning to
+Cap by itself does not replace the clipboard.
 
 ## Recents and the recordings library
 

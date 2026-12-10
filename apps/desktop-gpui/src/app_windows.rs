@@ -11161,6 +11161,7 @@ pub(crate) fn screenshot_finished(
     let crate::screenshot::Delivery {
         png: captured,
         arrival,
+        copy_turn,
         ..
     } = delivery;
     if !picker_held && current {
@@ -11214,7 +11215,14 @@ pub(crate) fn screenshot_finished(
                     .timer(std::time::Duration::from_millis(16))
                     .await;
             }
-            let copied = cx.update(|cx| crate::screenshot_output::copy_bundle(bundle, cx));
+            let copied = cx.update(|cx| {
+                crate::screenshot_output::copy_after_capture(
+                    bundle,
+                    copy_turn,
+                    current && !rule_deletes,
+                    cx,
+                )
+            });
             let limit = cx.background_executor().timer(HELD_PICKER_LIMIT);
             let mut copied = std::pin::pin!(copied);
             let written =
@@ -11233,7 +11241,7 @@ pub(crate) fn screenshot_finished(
                     after_capture,
                     editor_choice,
                     rule_deletes,
-                    false,
+                    None,
                     main_still_away,
                     current,
                     cx,
@@ -11259,7 +11267,7 @@ pub(crate) fn screenshot_finished(
         after_capture,
         editor_choice,
         rule_deletes,
-        copies,
+        copies.then_some(copy_turn),
         main_still_away,
         current,
         cx,
@@ -11278,7 +11286,7 @@ fn release_held_picker(held: Vec<gpui::AnyWindowHandle>, cx: &mut App) {
 }
 
 /// The rest of [`screenshot_finished`] once the screenshot has landed: the
-/// lists refresh, the card and the editor open, and `copy` copies it.
+/// lists refresh, the card and the editor open, and `copy_turn` requests a copy.
 /// `main_still_away`: a picker-less capture keeps the main window away.
 #[allow(clippy::too_many_arguments)]
 fn screenshot_landed(
@@ -11287,16 +11295,21 @@ fn screenshot_landed(
     after_capture: Option<crate::screenshot_entry::AfterCapture>,
     editor_choice: Option<bool>,
     rule_deletes: bool,
-    copy: bool,
+    copy_turn: Option<CaptureTurn>,
     main_still_away: bool,
     current: bool,
     cx: &mut App,
 ) {
     // First, so the clipboard does not wait on the card and the other
     // follow-up work below.
-    if copy {
+    if let Some(turn) = copy_turn {
         let bundle = png.parent().map_or_else(|| png.clone(), Path::to_path_buf);
-        let copied = crate::screenshot_output::copy_bundle(bundle, cx);
+        let copied = crate::screenshot_output::copy_after_capture(
+            bundle,
+            turn,
+            current && !rule_deletes,
+            cx,
+        );
         cx.spawn(async move |_| {
             if let Err(error) = copied.await {
                 tracing::error!("copying the screenshot to the clipboard failed: {error}");
@@ -11861,6 +11874,34 @@ fn close_controls(session: &Entity<RecordingSession>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    #[gpui::test]
+    fn a_late_pickerless_capture_releases_its_hold_without_claiming_a_copy(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use futures_util::FutureExt as _;
+
+        cx.update(|cx| {
+            cx.set_global(super::PickerlessCaptures(2));
+            let late = crate::screenshot::Delivery {
+                copy_turn: super::CaptureTurn::current(cx),
+                ..Default::default()
+            };
+            super::CaptureTurn::advance(cx);
+            assert!(super::pickerless_capture_finished(cx));
+            assert!(late.turn.is_none());
+            assert!(!super::pickerless_capture_finished(cx));
+            for retry in [false, true] {
+                let copied = crate::screenshot_output::copy_after_capture(
+                    "late.cap".into(),
+                    late.copy_turn,
+                    retry,
+                    cx,
+                );
+                assert_eq!(copied.now_or_never(), Some(Ok(())));
+            }
+        });
+    }
+
     #[gpui::test]
     fn an_old_text_grab_cannot_take_a_new_pickers_history(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {

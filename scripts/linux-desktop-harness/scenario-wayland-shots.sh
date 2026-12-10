@@ -72,6 +72,56 @@ clip_save_png() { # clip_save_png <path>
     cp "$HOME/clip.png" "$1" 2>/dev/null
   fi
 }
+window_copy_pixels() {
+  python3 - "$1" "$out/shots/window.png" <<'PY'
+import sys
+from PIL import Image, ImageChops
+try:
+    a, b = Image.open(sys.argv[1]).convert("RGB"), Image.open(sys.argv[2]).convert("RGB")
+except Exception as error:
+    print(f"no-image ({type(error).__name__})")
+    raise SystemExit
+if a.size != b.size:
+    print(f"size {a.size} vs {b.size}")
+else:
+    print("exact" if ImageChops.difference(a, b).getbbox() is None else "differs")
+PY
+}
+
+gnome_placeholder_intact() {
+  gdbus call --timeout 10 --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+    --method org.gnome.Shell.Eval "global._capPlaceholder = null; imports.gi.St.Clipboard.get_default().get_text(imports.gi.St.ClipboardType.CLIPBOARD, (_, text) => { global._capPlaceholder = text === 'placeholder'; })" \
+    >/dev/null 2>&1 || return 1
+  for _ in $(seq 10); do
+    [[ $(shell_json 'global._capPlaceholder === true ? 1 : 0') == 1 ]] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+gnome_retry_window_copy() {
+  local response
+  gnome_placeholder_intact || return 1
+  result window_copy_placeholder intact
+  activate_title Cap
+  sleep 1
+  [[ $(focused_title) == '"Cap"' ]] && gnome_placeholder_intact || return 1
+  result window_copy_refocus unchanged
+  # The retry button is inset 25 px from the bottom and left, and 28 px high.
+  [[ -n ${POINTER_PID:-} ]] || return 1
+  echo 'click ^Cap$ 0 1 49 -39' >&"${POINTER[1]}"
+  read -r -t 5 response <&"${POINTER[0]}" || return 1
+  note "window copy retry: $response"
+  wait_log "retrying screenshot copy from the focused main window" 5 || return 1
+  result window_copy_retry clicked
+  for _ in $(seq 20); do
+    [[ $(clip_types) == *image/png* ]] && break
+    sleep 0.25
+  done
+  clip_save_png "$out/shots/window-retry.png" || return 1
+  result window_copy_retry_pixels "$(window_copy_pixels "$out/shots/window-retry.png")"
+}
+
 focused_title() {
   if [[ $kde == yes ]]; then
     kwin_json "workspace.activeWindow ? workspace.activeWindow.caption : ''"
@@ -467,22 +517,12 @@ if wait_log "screenshot captured" 30 "$before"; then
   sleep 1.5
   result window_copy_types "$(clip_types | tr -d ' ')"
   clip_save_png "$out/shots/window-clip.png"
-  result window_copy_pixels "$(python3 - "$out/shots/window-clip.png" "$out/shots/window.png" <<'PY'
-import sys
-from PIL import Image, ImageChops
-try:
-    a, b = Image.open(sys.argv[1]).convert("RGB"), Image.open(sys.argv[2]).convert("RGB")
-except Exception as error:
-    print(f"no-image ({type(error).__name__})")
-    raise SystemExit
-if a.size != b.size:
-    print(f"size {a.size} vs {b.size}")
-else:
-    print("exact" if ImageChops.difference(a, b).getbbox() is None else "differs")
-PY
-)"
+  result window_copy_pixels "$(window_copy_pixels "$out/shots/window-clip.png")"
   result window_copy_focus_after "$(focused_title)"
   result window_copy_data_control "$(count "clipboard written through the desktop's data control")"
+  if [[ $kde == no && $(count "screenshot copy retry offered in the main window") -gt 0 ]]; then
+    gnome_retry_window_copy || note "GNOME window copy retry did not finish"
+  fi
   note "window copy log: $(grep -a 'clipboard\|held windows' "$log" | tail -4 | cut -c1-200 | tr '\n' ' ')"
 else
   result window "no-capture"

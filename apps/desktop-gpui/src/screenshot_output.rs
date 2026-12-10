@@ -1039,6 +1039,56 @@ pub fn copy_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<(), String>> {
     cx.spawn(async move |_| copied.await.map(drop))
 }
 
+pub(crate) fn copy_after_capture(
+    bundle: PathBuf,
+    turn: crate::app_windows::CaptureTurn,
+    offer_retry: bool,
+    cx: &mut App,
+) -> Task<Result<(), String>> {
+    if !turn.is_current(cx) {
+        return Task::ready(Ok(()));
+    }
+    #[cfg(target_os = "linux")]
+    if offer_retry && cap_recording::screenshot::uses_wayland_portal() {
+        return copy_with_retry(bundle, cx, move |bundle, copy, cx| {
+            if turn.is_current(cx)
+                && clipboard::is_latest(copy)
+                && let Some(main) = cx
+                    .try_global::<crate::app_windows::AppWindows>()
+                    .map(|app| app.main)
+            {
+                main.update(cx, |view, _, cx| {
+                    view.offer_screenshot_copy(bundle, turn, copy, cx);
+                })
+                .ok();
+            }
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = offer_retry;
+    copy_bundle(bundle, cx)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn copy_with_retry(
+    bundle: PathBuf,
+    cx: &mut App,
+    failed: impl FnOnce(PathBuf, u64, &mut App) + 'static,
+) -> Task<Result<(), String>> {
+    let copy = clipboard::begin_copy();
+    let open = editor_open(&bundle, cx);
+    let copied = after_open_edits(open, bundle.clone(), cx, move |bundle, cx| {
+        copy_bundle_now(bundle, copy, cx)
+    });
+    cx.spawn(async move |cx| {
+        let result = copied.await;
+        if result.is_err() {
+            cx.update(|cx| failed(bundle, copy, cx));
+        }
+        result.map(drop)
+    })
+}
+
 pub(crate) fn try_copy_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<bool, String>> {
     let open = editor_open(&bundle, cx);
     claimed_copy(open, bundle, cx, copy_bundle_now)
@@ -1318,12 +1368,25 @@ mod tests {
             let saved = save_bundle(bundle.clone(), cx);
             let saved_to = save_bundle_to(bundle.clone(), PathBuf::from("/nowhere/Busy.png"), cx);
             let copied = copy_bundle(bundle.clone(), cx);
+            let expected = bundle.clone();
+            let (retry, offered) = flume::bounded(1);
+            let retried = copy_with_retry(bundle.clone(), cx, move |path, copy, _| {
+                assert_eq!(path, expected);
+                retry.send(copy).unwrap();
+            });
+            let later = clipboard::begin_copy();
             let answers = answers.clone();
             cx.spawn(async move |_| {
                 let saved = saved.await.map(|_| ());
                 let saved_to = saved_to.await.map(|_| ());
                 let copied = copied.await;
-                answers.borrow_mut().extend([saved, saved_to, copied]);
+                let retried = retried.await;
+                let offered = offered.try_recv().unwrap();
+                assert!(offered < later);
+                assert!(!clipboard::is_latest(offered));
+                answers
+                    .borrow_mut()
+                    .extend([saved, saved_to, copied, retried]);
             })
             .detach();
         });
@@ -1331,8 +1394,8 @@ mod tests {
         TEST_EDITORS.with(|editors| editors.borrow_mut().remove(&bundle));
         assert_eq!(
             *answers.borrow(),
-            vec![Err("busy".to_string()); 3],
-            "save, save as and copy"
+            vec![Err("busy".to_string()); 4],
+            "save, save as, copy and retry"
         );
     }
 
