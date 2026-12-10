@@ -399,6 +399,18 @@ fn a_still_under_a_live_picker_is_grabbed_only_where_something_reads_it() {
 }
 
 #[test]
+fn a_gnome_picker_goes_live_once_it_has_landed_on_its_display() {
+    // While its display checks run it could still move, and a moving picker
+    // shows what is under it as black.
+    assert!(gnome_picker_shows_still(false, false));
+    assert!(gnome_picker_shows_still(false, true));
+    // Checked, but its window is still landing on its own display.
+    assert!(gnome_picker_shows_still(true, true));
+    // Checked and landed: the live screen.
+    assert!(!gnome_picker_shows_still(true, false));
+}
+
+#[test]
 fn freeze_and_magnifier_follow_the_still_grab() {
     let on = CaptureSettings {
         crosshair: CrosshairMode::Always,

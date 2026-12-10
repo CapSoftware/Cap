@@ -4090,6 +4090,9 @@ fn open_overlay(
                             tracing::info!("picker overlay moved to its own output");
                         }
                     }
+                    handle
+                        .update(cx, |view, window, cx| view.display_checks_done(window, cx))
+                        .ok();
                 }
                 raise_camera_above_overlays(cx);
             })

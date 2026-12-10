@@ -1808,6 +1808,10 @@ pub struct OverlayWindow {
     /// A ⌃-click on the window picker, which gpui reports as a secondary
     /// press, is under way.
     control_press: bool,
+    /// The checks that move a GNOME picker to its own display are over
+    /// (`app_windows::open_overlay`).
+    #[cfg(target_os = "linux")]
+    display_checks_done: bool,
     _main_subscription: Option<gpui::Subscription>,
 }
 
@@ -2039,6 +2043,8 @@ impl OverlayWindow {
             drag_generation: 0,
             axis_lock: None,
             control_press: false,
+            #[cfg(target_os = "linux")]
+            display_checks_done: false,
             _main_subscription: main_subscription,
         };
         overlay.seed_all_in_one(cx);
@@ -2704,7 +2710,7 @@ impl Render for OverlayWindow {
             .text_color(gpui::white())
             .children(
                 self.frozen_frame(cx)
-                    .or_else(|| self.still_under_gnome_picker(cx))
+                    .or_else(|| self.still_under_gnome_picker(window, cx))
                     .map(crate::capture_overlay::frozen_layer),
             )
             .child(self.backdrop.layer());
@@ -6954,14 +6960,34 @@ impl OverlayWindow {
     }
 
     /// See `capture_overlay::stills_under_gnome_picker`.
-    fn still_under_gnome_picker(&self, cx: &App) -> Option<Arc<gpui::RenderImage>> {
+    fn still_under_gnome_picker(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Arc<gpui::RenderImage>> {
         if self.select.read(cx).recording_mode != Mode::Screenshot
             || cx.global::<app_windows::AppWindows>().overlays.len() < 2
             || !crate::capture_overlay::stills_under_gnome_picker()
         {
             return None;
         }
+        #[cfg(target_os = "linux")]
+        if !crate::capture_overlay::gnome_picker_shows_still(
+            self.display_checks_done,
+            window.output_settling(),
+        ) {
+            return None;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = window;
         crate::capture_overlay::opening_backdrop(&self.display_id, cx)
+    }
+
+    /// The display checks in `app_windows::open_overlay` are over.
+    #[cfg(target_os = "linux")]
+    pub fn display_checks_done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.display_checks_done = true;
+        repaint(window, cx);
     }
 
     fn frozen_frame(&self, cx: &App) -> Option<Arc<gpui::RenderImage>> {

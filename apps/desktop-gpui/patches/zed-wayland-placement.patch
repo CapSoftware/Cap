@@ -1,7 +1,18 @@
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -7859,6 +7859,7 @@ dependencies = [
+  "uuid",
+  "waker-fn",
+  "wasm-bindgen",
++ "wayland-client",
+  "web-time",
+  "windows 0.61.3",
+  "zed-font-kit",
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
-@@ -852,6 +852,19 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+@@ -852,6 +852,25 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
          let _ = token;
          self.activate();
      }
@@ -18,13 +29,19 @@ diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
 +        false
 +    }
 +
++    /// True while a window moved by `fullscreen_on_preferred_output` has not
++    /// yet been drawn on that output. False everywhere else.
++    fn output_settling(&self) -> bool {
++        false
++    }
++
      /// Requests that the operating system draw attention to this window.
      fn request_attention(&self) {}
      fn is_active(&self) -> bool;
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
-@@ -5816,6 +5816,18 @@ impl Window {
+@@ -5957,6 +5957,23 @@ impl Window {
          self.platform_window.activate_with_token(token);
      }
  
@@ -40,13 +57,133 @@ diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
 +        self.platform_window.fullscreen_on_preferred_output()
 +    }
 +
++    /// See [`PlatformWindow::output_settling`].
++    pub fn output_settling(&self) -> bool {
++        self.platform_window.output_settling()
++    }
++
      /// Requests that the operating system draw attention to this window.
      pub fn request_attention(&self) {
          self.platform_window.request_attention();
 diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
 --- a/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/crates/gpui_linux/src/linux/wayland/window.rs
-@@ -2143,6 +2143,38 @@ impl PlatformWindow for WaylandWindow {
+@@ -106,6 +106,64 @@ const UNMAPPED_FRAME_RETRY: std::time::Duration = std::time::Duration::from_mill
+ /// the frame that would have attached the first buffer finds the GPU device
+ /// lost, or is spent recovering from that, nothing else asks for the next one
+ /// and the window stays invisible for good (GitHub #3946).
++/// A fullscreen window moving to the output it was opened for. Mutter puts a
++/// black background behind a fullscreen window that is moved once it is on
++/// screen, unless its surface is opaque and covers the output at that moment.
++/// So the surface says it is opaque from the move until it has been drawn on
++/// the new output, then draws once more without the opaque region.
++#[derive(Clone, Debug, PartialEq)]
++struct OutputMove<T> {
++    target: T,
++    frames_after_ack: Option<u32>,
++    frames: u32,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum OutputMoveStep {
++    Waiting,
++    Landed,
++    GaveUp,
++}
++
++impl<T: PartialEq> OutputMove<T> {
++    /// Frames drawn after the fullscreen configure is acked: the first one
++    /// carries the ack, and the move lands with it.
++    const FRAMES_AFTER_ACK: u32 = 2;
++    /// A move that never lands stops claiming to be opaque.
++    const MAX_FRAMES: u32 = 120;
++
++    fn new(target: T) -> Self {
++        Self {
++            target,
++            frames_after_ack: None,
++            frames: 0,
++        }
++    }
++
++    fn configure_acked(&mut self, fullscreen: bool) {
++        if fullscreen && self.frames_after_ack.is_none() {
++            self.frames_after_ack = Some(0);
++        }
++    }
++
++    fn frame(&mut self, on_target: bool) -> OutputMoveStep {
++        self.frames += 1;
++        if let Some(frames) = self.frames_after_ack.as_mut() {
++            *frames += 1;
++        }
++        let drawn = self
++            .frames_after_ack
++            .is_some_and(|frames| frames >= Self::FRAMES_AFTER_ACK);
++        if drawn && on_target {
++            OutputMoveStep::Landed
++        } else if self.frames >= Self::MAX_FRAMES {
++            OutputMoveStep::GaveUp
++        } else {
++            OutputMoveStep::Waiting
++        }
++    }
++}
++
+ fn unmapped_frame_needs_retry(presented: bool, buffer_attached: bool, render_owed: bool) -> bool {
+     !presented && !buffer_attached && render_owed
+ }
+@@ -249,6 +307,7 @@ pub struct WaylandWindowState {
+     blur: Option<org_kde_kwin_blur::OrgKdeKwinBlur>,
+     viewport: Option<wp_viewport::WpViewport>,
+     outputs: HashMap<ObjectId, Output>,
++    output_move: Option<OutputMove<ObjectId>>,
+     display: Option<(ObjectId, Output)>,
+     preferred_output: Option<wl_output::WlOutput>,
+     globals: Globals,
+@@ -818,6 +877,7 @@ impl WaylandWindowState {
+             viewport,
+             globals,
+             outputs: HashMap::default(),
++            output_move: None,
+             display: None,
+             preferred_output,
+             renderer,
+@@ -1323,6 +1383,22 @@ impl WaylandWindowStatePtr {
+         }
+         state.surface.frame(&state.globals.qh, state.surface.id());
+         state.resize_throttle = false;
++        if let Some(mut output_move) = state.output_move.take() {
++            let on_target = state.outputs.contains_key(&output_move.target);
++            let step = output_move.frame(on_target);
++            if step == OutputMoveStep::Waiting {
++                state.output_move = Some(output_move);
++            } else {
++                if step == OutputMoveStep::GaveUp {
++                    log::warn!("fullscreen window did not land on its output");
++                }
++                update_window(state);
++                state = self.state.borrow_mut();
++                // Nothing else changed, so without a new frame the compositor
++                // keeps what it drew while the surface was opaque.
++                state.force_render_after_recovery = true;
++            }
++        }
+         let force_render = state.force_render_after_recovery;
+         state.force_render_after_recovery = false;
+         drop(state);
+@@ -1422,6 +1498,10 @@ impl WaylandWindowStatePtr {
+             }
+             let mut state = self.state.borrow_mut();
+             state.surface_state.ack_configure(serial);
++            let fullscreen = state.fullscreen;
++            if let Some(output_move) = state.output_move.as_mut() {
++                output_move.configure_acked(fullscreen);
++            }
+ 
+             let window_geometry = inset_by_tiling(
+                 state.bounds.map_origin(|_| px(0.0)),
+@@ -2163,6 +2243,48 @@ impl PlatformWindow for WaylandWindow {
          self.activate();
      }
  
@@ -77,11 +214,97 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
 +        if state.outputs.is_empty() || state.outputs.contains_key(&output.id()) {
 +            return false;
 +        }
++        let toplevel = toplevel.clone();
++        let output = output.clone();
++        drop(state);
++        let mut state = self.borrow_mut();
++        state.output_move = Some(OutputMove::new(output.id()));
++        update_window(state);
 +        toplevel.unset_fullscreen();
-+        toplevel.set_fullscreen(Some(output));
++        toplevel.set_fullscreen(Some(&output));
 +        true
++    }
++
++    fn output_settling(&self) -> bool {
++        self.borrow().output_move.is_some()
 +    }
 +
      fn request_attention(&self) {}
  
      fn is_active(&self) -> bool {
+@@ -2619,7 +2741,17 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
+ 
+     // Note that rounded corners make this rectangle API hard to work with.
+     // As this is common when using CSD, let's just disable this API.
+-    if state.background_appearance == WindowBackgroundAppearance::Opaque
++    if state.output_move.is_some() {
++        // See `OutputMove`. Larger than any output, so it still covers the
++        // surface once it takes the new output's size.
++        let moving = state
++            .globals
++            .compositor
++            .create_region(&state.globals.qh, ());
++        moving.add(0, 0, i32::MAX / 2, i32::MAX / 2);
++        state.surface.set_opaque_region(Some(&moving));
++        moving.destroy();
++    } else if state.background_appearance == WindowBackgroundAppearance::Opaque
+         && state.decorations == WindowDecorations::Server
+     {
+         // Promise the compositor that this region of the window surface
+@@ -2747,6 +2879,56 @@ fn fixed_window_geometry_size(
+     .map(|value| (f32::from(value) as i32).max(1))
+ }
+ 
++#[cfg(test)]
++mod output_move_tests {
++    use super::{OutputMove, OutputMoveStep};
++
++    #[test]
++    fn a_move_lands_two_frames_after_the_fullscreen_ack_on_its_output() {
++        let mut output_move = OutputMove::new(1);
++        assert_eq!(output_move.frame(true), OutputMoveStep::Waiting);
++        output_move.configure_acked(true);
++        assert_eq!(output_move.frame(true), OutputMoveStep::Waiting);
++        assert_eq!(output_move.frame(true), OutputMoveStep::Landed);
++    }
++
++    #[test]
++    fn a_move_waits_for_the_surface_to_enter_its_output() {
++        let mut output_move = OutputMove::new(1);
++        output_move.configure_acked(true);
++        for _ in 0..5 {
++            assert_eq!(output_move.frame(false), OutputMoveStep::Waiting);
++        }
++        assert_eq!(output_move.frame(true), OutputMoveStep::Landed);
++    }
++
++    #[test]
++    fn the_unfullscreen_configure_does_not_count_as_landing() {
++        let mut output_move = OutputMove::new(1);
++        output_move.configure_acked(false);
++        for _ in 0..5 {
++            assert_eq!(output_move.frame(true), OutputMoveStep::Waiting);
++        }
++        output_move.configure_acked(true);
++        output_move.frame(true);
++        assert_eq!(output_move.frame(true), OutputMoveStep::Landed);
++    }
++
++    #[test]
++    fn a_move_that_never_lands_gives_up() {
++        let mut output_move = OutputMove::new(1);
++        let steps = (0..OutputMove::<i32>::MAX_FRAMES)
++            .map(|_| output_move.frame(false))
++            .collect::<Vec<_>>();
++        assert!(
++            steps[..steps.len() - 1]
++                .iter()
++                .all(|step| *step == OutputMoveStep::Waiting)
++        );
++        assert_eq!(steps.last(), Some(&OutputMoveStep::GaveUp));
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;

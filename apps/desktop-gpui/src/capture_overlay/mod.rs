@@ -799,9 +799,19 @@ pub fn opening_grab_needed(grab: OpeningGrab, magnifier: bool) -> bool {
         || (stills_under_gnome_picker() && scap_targets::Display::list().len() > 1)
 }
 
+/// Whether a picker under `stills_under_gnome_picker` still shows the still.
+/// GNOME paints the black only behind a picker that moves to its own display
+/// after it is shown, and gpui keeps that picker opaque until it has landed.
+/// So the still stays until the picker's display checks are over and its
+/// window has landed, then the live screen shows through.
+pub fn gnome_picker_shows_still(checks_done: bool, settling: bool) -> bool {
+    !checks_done || settling
+}
+
 /// GNOME paints black behind a see-through fullscreen window, and with more
 /// than one display the picker's displays showed it: there they show the
-/// still grabbed as the picker opened.
+/// still grabbed as the picker opened, until `gnome_picker_shows_still` says
+/// they can go live.
 pub fn stills_under_gnome_picker() -> bool {
     #[cfg(target_os = "linux")]
     {
