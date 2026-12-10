@@ -189,6 +189,7 @@ function clientNetwork(address: string): string {
  * corresponding protection to take effect (see `isRateLimited`).
  */
 export const RATE_LIMIT_IDS = {
+	DESKTOP_UPLOAD_HEALTH: "rl_desktop_upload_health",
 	AGENT_TOKEN_EXCHANGE: "rl_agent_token_exchange",
 	AGENT_AUTHORIZATION: "rl_agent_authorization",
 	AGENT_UNLOCK: "rl_agent_unlock",
@@ -293,6 +294,7 @@ type FallbackRateLimit = { limit: number; windowMs: number };
 const MINUTE_MS = 60_000;
 
 const FALLBACK_RATE_LIMITS: Record<string, FallbackRateLimit> = {
+	[RATE_LIMIT_IDS.DESKTOP_UPLOAD_HEALTH]: { limit: 6, windowMs: MINUTE_MS },
 	[RATE_LIMIT_IDS.AGENT_TOKEN_EXCHANGE]: { limit: 120, windowMs: MINUTE_MS },
 	[RATE_LIMIT_IDS.AGENT_AUTHORIZATION]: { limit: 10, windowMs: 10 * MINUTE_MS },
 	[RATE_LIMIT_IDS.AGENT_UNLOCK]: { limit: 30, windowMs: 10 * MINUTE_MS },

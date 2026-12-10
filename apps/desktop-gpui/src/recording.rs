@@ -66,6 +66,7 @@ pub struct StartConfig {
     /// When set, the pipeline is primed behind this gate and records nothing
     /// until the session arms it at the end of the start cue.
     pub start_gate: Option<cap_recording::RecordingStartGate>,
+    pub upload_resolution_cap: Option<u32>,
 }
 
 #[cfg(target_os = "linux")]
@@ -3103,6 +3104,10 @@ async fn start_attempt_with_upload(
     } else {
         cap_recording::FREE_INSTANT_MODE_MAX_RESOLUTION
     };
+    let instant_max_resolution = crate::upload_health::quality::apply_cap(
+        instant_max_resolution,
+        config.upload_resolution_cap,
+    );
 
     #[cfg(target_os = "macos")]
     let excluded_windows = {

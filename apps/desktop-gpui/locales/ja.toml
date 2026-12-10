@@ -1,3 +1,9 @@
+[main.upload_health]
+contact_support = "アップロードのテストに失敗しました。問題が続く場合は Cap サポートにお問い合わせください。"
+unknown = "アップロード未測定"
+failed = "アップロード測定失敗"
+probe_description = "Cap API へのアップロード速度です。保存先の正常性は未確認です。"
+
 [common]
 add = "追加"
 back = "戻る"

@@ -1,3 +1,9 @@
+[main.upload_health]
+contact_support = "La prueba de subida falló. Contacta con el soporte de Cap si el problema persiste."
+unknown = "Subida sin probar"
+failed = "Falló la prueba de subida"
+probe_description = "Velocidad de subida a la API de Cap; destino de almacenamiento sin verificar."
+
 [common]
 add = "Añadir"
 back = "Atrás"

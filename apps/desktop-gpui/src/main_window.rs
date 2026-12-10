@@ -1217,6 +1217,7 @@ pub struct MainWindow {
     recovery_error: Option<String>,
     recovery_pending: bool,
     recovery_scan_task: Option<Task<()>>,
+    upload_health_refresh_task: Option<Task<()>>,
     recovery_action_task: Option<Task<()>>,
     plan: PlanBadge,
     /// Display/window thumbnails and app icons for the target cards. See
@@ -1491,6 +1492,10 @@ impl MainWindow {
         let sign_in = SignIn::global(cx);
         cx.observe(&sign_in, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&sign_in, |this, _, event, cx| {
+            if matches!(event, SignInEvent::Finished { outcome: SignInOutcome::SignedIn, .. }) {
+                this.session.read(cx).upload_health_service.invalidate();
+                this.refresh_upload_health(cx);
+            }
             let SignInEvent::Finished { origin, outcome } = event else {
                 return;
             };
@@ -1575,6 +1580,7 @@ impl MainWindow {
             recovery_error: None,
             recovery_pending: false,
             recovery_scan_task: None,
+            upload_health_refresh_task: None,
             recovery_action_task: None,
             plan: PlanBadge::current(),
             thumbnails: target_thumbnails::ThumbnailCache::default(),
@@ -1609,6 +1615,40 @@ impl MainWindow {
     /// some unrelated event forces a redraw. Calling this once the window
     /// handle exists is what makes the refresh land.
     pub fn start_enumeration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_upload_health(cx);
+        self.upload_health_refresh_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(30))
+                    .await;
+                if this
+                    .update(cx, |this, cx| {
+                        if this.session.read(cx).phase == Phase::Idle {
+                            this.refresh_upload_health(cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+        self.enumerate_devices(window, cx);
+    }
+
+    pub(crate) fn refresh_upload_health(&mut self, cx: &mut Context<Self>) {
+        let service = self.session.read(cx).upload_health_service.clone();
+        let probe = gpui_tokio::Tokio::spawn(cx, async move {
+            crate::upload_health::refresh_authenticated(service).await;
+        });
+        cx.spawn(async move |this, cx| {
+            let _ = probe.await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
+    fn enumerate_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             let snapshot = cx
                 .background_executor()
@@ -2914,6 +2954,7 @@ impl MainWindow {
             #[cfg(target_os = "linux")]
             linux_instant_picture: None,
             start_gate: None,
+            upload_resolution_cap: None,
         };
 
         // `RecordingSettingsStore.target`: what the Start shortcuts fall back
@@ -4863,6 +4904,9 @@ impl MainWindow {
                     .child(self.render_base_controls(cx)),
             ),
         }
+        .when(self.panel.is_none() && self.effective_mode(cx) == Mode::Instant, |this| {
+            this.child(self.render_upload_status(cx))
+        })
     }
 
     /// The recording takeover, from index.tsx 3510-3529: an absolute overlay
@@ -7476,6 +7520,37 @@ impl MainWindow {
                 )
             })
             .on_click(on_click)
+    }
+
+    fn render_upload_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let result = crate::upload_health::current_scope().and_then(|scope| {
+            self.session.read(cx).upload_health_service.snapshot(&scope, std::time::Instant::now())
+        });
+        let theme = self.theme;
+        let (label, color) = match result {
+            Some(Ok(speed)) => (format!("{speed:.1} Mbps"), theme.gray_11),
+            Some(Err(_)) => (tr::main::upload_health::failed().to_string(), theme.amber_11),
+            None => (tr::main::upload_health::unknown().to_string(), theme.gray_11),
+        };
+        div()
+            .id("upload-health-status")
+            .flex_shrink_0()
+            .w(px(94.))
+            .h(px(14.))
+            .truncate()
+            .overflow_hidden()
+            .text_size(px(10.))
+            .text_color(color)
+            .child(label)
+            .tooltip(move |_, cx| {
+                let description = if result.is_some_and(|result| result.is_err()) {
+                    tr::main::upload_health::contact_support()
+                } else {
+                    tr::main::upload_health::probe_description()
+                };
+                ui::Tooltip::new(&theme, description).view(cx)
+            })
+            .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
     }
 
     fn render_logo_row(&self, cx: &mut Context<Self>) -> impl IntoElement {

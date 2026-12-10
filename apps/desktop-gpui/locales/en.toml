@@ -1,3 +1,9 @@
+[main.upload_health]
+contact_support = "The upload test failed. Contact Cap support if the problem persists."
+unknown = "Upload untested"
+failed = "Upload test failed"
+probe_description = "Upload speed to the Cap API; storage destination health is not verified."
+
 [common]
 add = "Add"
 back = "Back"

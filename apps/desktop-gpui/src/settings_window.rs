@@ -2422,6 +2422,10 @@ impl SettingsWindow {
             tracing::error!("failed to clear the auth session");
             return false;
         }
+        if let Some(session) = crate::session::RecordingSession::try_global(cx) {
+            session.read(cx).upload_health_service.invalidate();
+        }
+        cx.defer(crate::app_windows::refresh_upload_status);
         crate::meetings_ui::cap_ai::account_changed(cx);
         self.has_cap_pro = store::auth_snapshot().is_upgraded();
         self.instant_quality_notice = None;

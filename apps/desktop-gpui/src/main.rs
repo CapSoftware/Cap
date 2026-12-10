@@ -133,6 +133,7 @@ mod ui;
 mod unused_media;
 mod updates;
 mod upload;
+mod upload_health;
 mod window_arrange;
 
 use gpui::{App, AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
