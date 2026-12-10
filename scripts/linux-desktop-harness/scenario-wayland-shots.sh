@@ -438,8 +438,12 @@ fi
 target_rect=$(python3 -c 'import json, sys; print(",".join(map(str, json.loads(sys.argv[1] or "[]"))))' "$target_rect")
 # One virtual pointer for the whole run (see mutter-pointer.py).
 if [[ $kde == no ]]; then
-  coproc POINTER { python3 "$here/mutter-pointer.py" 2>>"$out/actions.log"; }
-  read -r -t 10 ready <&"${POINTER[0]}" && note "$ready"
+  coproc POINTER { python3 "$here/mutter-pointer.py" --with-keyboard 2>>"$out/actions.log"; }
+  if ! read -r -t 10 ready <&"${POINTER[0]}" || [[ $ready != "pointer ready" ]]; then
+    note "GNOME input session did not start"
+    exit 1
+  fi
+  note "$ready"
 fi
 # After-capture Copy on (no card), with another app's window in front: the
 # copy must land without leaving that window's keyboard focus with Cap.
