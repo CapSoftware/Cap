@@ -2501,8 +2501,16 @@ impl SettingsWindow {
     }
 
     #[cfg(target_os = "linux")]
+    fn can_prepare_stop_code(cx: &gpui::App) -> bool {
+        cx.has_global::<crate::app_windows::AppWindows>()
+            && crate::session::RecordingSession::try_global(cx).is_some()
+            && !crate::app_windows::capture_busy(cx)
+            && !crate::scrolling_capture::capture_pending(cx)
+    }
+
+    #[cfg(target_os = "linux")]
     fn show_stop_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::app_windows::capture_busy(cx) || crate::scrolling_capture::capture_pending(cx) {
+        if !Self::can_prepare_stop_code(cx) {
             return;
         }
         let Ok(privacy) = crate::screenshot::CAPTURE_VISIBILITY.try_write() else {
@@ -2531,10 +2539,9 @@ impl SettingsWindow {
 
     #[cfg(target_os = "linux")]
     fn prepare_stop_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::session::{Phase, RecordingSession};
         use crate::url_api::{self, Gate};
 
-        if RecordingSession::global(cx).read(cx).phase != Phase::Idle {
+        if !Self::can_prepare_stop_code(cx) {
             return;
         }
         match url_api::current_gate() {
@@ -2560,7 +2567,7 @@ impl SettingsWindow {
             this.update_in(cx, |this, window, cx| {
                 if revision == url_api::switch_revision()
                     && url_api::current_gate() == Gate::Ask
-                    && RecordingSession::global(cx).read(cx).phase == Phase::Idle
+                    && Self::can_prepare_stop_code(cx)
                 {
                     url_api::remember_answer(true);
                     this.show_stop_code(window, cx);
@@ -2604,11 +2611,7 @@ impl SettingsWindow {
                     ui::ButtonSize::Md,
                 )
                 .label(tr::url_api::settings::linux_stop_code())
-                .disabled(
-                    !crate::url_api::allowed()
-                        || crate::session::RecordingSession::global(cx).read(cx).phase
-                            != crate::session::Phase::Idle,
-                )
+                .disabled(!crate::url_api::allowed() || !Self::can_prepare_stop_code(cx))
                 .on_click(cx.listener(|this, _, window, cx| this.prepare_stop_code(window, cx)))
                 .into_any_element(),
             ],
