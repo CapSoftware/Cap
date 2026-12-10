@@ -222,6 +222,7 @@ fn frame_mapping_uses_last_transition_and_skips_invalid_boundaries() {
             if source.segment_index == 2 && source.source_time == 9.0 && output_end == 11.0
     ));
     assert!(timeline.get_frame_mapping(11.0).is_none());
+    assert_eq!(timeline.duration(), 11.0);
 }
 
 #[test]
