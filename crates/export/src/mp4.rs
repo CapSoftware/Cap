@@ -843,7 +843,6 @@ impl Mp4ExportSettings {
             base.sample_windows.clone(),
             stop_after_frames_sent,
             nv12_render_startup_breakdown_ms,
-            audio_cancellation.is_some(),
             on_progress,
             base.sample_windows
                 .is_none()
@@ -1719,7 +1718,6 @@ async fn export_render_to_channel(
     frame_windows: Option<cap_rendering::FrameWindows>,
     stop_after_frames_sent: Option<u32>,
     startup_breakdown_ms: Option<Arc<Mutex<Option<cap_rendering::Nv12RenderStartupBreakdownMs>>>>,
-    stop_on_encoder_drop: bool,
     mut on_progress: impl FnMut(u32) -> bool + Send + 'static,
     screenshot_project_path: Option<PathBuf>,
 ) -> Result<(), cap_rendering::RenderingError> {
@@ -1815,12 +1813,11 @@ async fn export_render_to_channel(
                 encoder_blocked += send_started.elapsed();
                 if sent.is_err() {
                     warn!("Encoder dropped, stopping render forwarding");
-                    if stop_on_encoder_drop {
-                        return Err(cap_rendering::RenderingError::ImageLoadError(
-                            "Export cancelled".to_string(),
-                        ));
-                    }
-                    break;
+                    // Returning an error drops the producer in try_join! before its
+                    // bounded queue can fill with no one left to drain it.
+                    return Err(cap_rendering::RenderingError::ImageLoadError(
+                        "Export cancelled".to_string(),
+                    ));
                 }
 
                 frame_count += 1;
