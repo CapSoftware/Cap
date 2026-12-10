@@ -132,7 +132,7 @@ pub enum StatusItemEvent {
     /// A menu row was clicked.
     Clicked { id: i32, host: String },
     /// Whether a host shows the item now.
-    HostChanged { host: TrayHost },
+    HostChanged { host: TrayHost, owners: Vec<String> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -706,8 +706,8 @@ impl StatusItem {
         })
     }
 
-    pub fn registered_hosts(&self) -> Vec<String> {
-        lock(&self.shared).hosts.clone()
+    pub fn has_registered_host(&self, sender: &str) -> bool {
+        lock(&self.shared).hosts.iter().any(|host| host == sender)
     }
 
     pub fn events(&self) -> flume::Receiver<StatusItemEvent> {
@@ -970,7 +970,8 @@ async fn watch_hosts(
         if host != TrayHost::Shown {
             lock(&shared).hosts.clear();
         }
-        let _ = events.send(StatusItemEvent::HostChanged { host });
+        let owners = lock(&shared).hosts.clone();
+        let _ = events.send(StatusItemEvent::HostChanged { host, owners });
     };
     let dbus = match zbus::fdo::DBusProxy::new(&connection).await {
         Ok(dbus) => dbus,
