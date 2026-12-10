@@ -1,7 +1,6 @@
 import { updateIfDefined } from "@cap/database";
 import * as Db from "@cap/database/schema";
 import { serverEnv } from "@cap/env";
-import { userIsPro } from "@cap/utils";
 import {
 	Database,
 	makeCurrentUserLayer,
@@ -29,6 +28,7 @@ import { startFaststartRemux } from "@/lib/faststart-remux";
 import {
 	FREE_PLAN_DURATION_GRACE_SECONDS,
 	getFreePlanDurationLimit,
+	ownerOrOrganizationHasPro,
 } from "@/lib/free-plan-duration";
 import {
 	measureFreePlanObject,
@@ -583,8 +583,8 @@ app.post(
 			// over the limit is rejected regardless of subpath — renaming the
 			// subpath alone does not skip the gate. The duration is still
 			// client-reported, so raw recorder uploads are measured again when
-			// they are processed (lib/free-plan-duration.ts). Gated on the org
-			// owner's plan to match the recorder bootstrap.
+			// they are processed (lib/free-plan-duration.ts). Gated on the
+			// owner's or the org owner's plan to match the recorder bootstrap.
 			const reportedDuration =
 				typeof body.durationInSecs === "number" ? body.durationInSecs : null;
 			const missingRequiredDuration =
@@ -596,20 +596,11 @@ app.post(
 						FREE_PLAN_DURATION_GRACE_SECONDS;
 
 			if (missingRequiredDuration || exceedsFreePlanLimit) {
-				const [orgOwner] = yield* db.use((db) =>
-					db
-						.select({
-							stripeSubscriptionStatus: Db.users.stripeSubscriptionStatus,
-							thirdPartyStripeSubscriptionId:
-								Db.users.thirdPartyStripeSubscriptionId,
-						})
-						.from(Db.organizations)
-						.innerJoin(Db.users, eq(Db.organizations.ownerId, Db.users.id))
-						.where(eq(Db.organizations.id, video.orgId))
-						.limit(1),
+				const hasPro = yield* Effect.tryPromise(() =>
+					ownerOrOrganizationHasPro(video.ownerId, video.orgId),
 				);
 
-				if (!userIsPro(orgOwner)) {
+				if (!hasPro) {
 					// The uploaded parts must not linger as incomplete-MPU storage
 					// (S3 bills them until the upload is aborted), and the stale
 					// videoUploads row would otherwise keep the video in a phantom
