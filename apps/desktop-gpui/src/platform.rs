@@ -905,7 +905,11 @@ pub struct PanelBehavior {
 }
 
 #[cfg(target_os = "macos")]
+mod macos_lid;
+#[cfg(target_os = "macos")]
 pub use mac::*;
+#[cfg(target_os = "macos")]
+pub(crate) use macos_lid::macos_lid_closed;
 
 /// The app in front when it is not Cap, so focus can go back to it later.
 /// macOS only; elsewhere there is nothing to hand back.
@@ -950,6 +954,63 @@ pub fn follow_system_reduce_motion(cx: &mut gpui::App) {
 pub fn use_antialiased_text() {
     #[cfg(target_os = "macos")]
     mac::use_antialiased_text();
+}
+
+pub fn macos_major_version() -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        static VERSION: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+        *VERSION.get_or_init(read_macos_major_version)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn read_macos_major_version() -> Option<u32> {
+    let mut buffer = [0u8; 32];
+    let mut len = buffer.len();
+    let result = unsafe {
+        libc::sysctlbyname(
+            c"kern.osproductversion".as_ptr(),
+            buffer.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if result != 0 {
+        return None;
+    }
+    let version = std::str::from_utf8(buffer.get(..len)?).ok()?;
+    parse_macos_major_version(version)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_major_version(version: &str) -> Option<u32> {
+    version
+        .trim_end_matches('\0')
+        .split('.')
+        .next()?
+        .parse()
+        .ok()
+}
+
+#[cfg(test)]
+mod macos_version_tests {
+    use super::parse_macos_major_version;
+
+    #[test]
+    fn parses_macos_major_versions() {
+        assert_eq!(parse_macos_major_version("26.0.1\0"), Some(26));
+        assert_eq!(parse_macos_major_version("27.0\0"), Some(27));
+        assert_eq!(parse_macos_major_version("15.7.2\0"), Some(15));
+        assert_eq!(parse_macos_major_version("14.6"), Some(14));
+        assert_eq!(parse_macos_major_version(""), None);
+        assert_eq!(parse_macos_major_version("beta"), None);
+    }
 }
 
 #[cfg(target_os = "macos")]

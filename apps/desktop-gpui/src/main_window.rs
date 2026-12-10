@@ -1405,22 +1405,36 @@ struct LibraryRow<T> {
     thumbnail_stale: bool,
 }
 
+#[derive(Default)]
+struct RecordingStartState {
+    cancelled: Cell<bool>,
+    resolution_prompt: std::cell::OnceCell<crate::upload::bandwidth::Suggestion>,
+    dismiss_prompt: Cell<Option<tokio::sync::oneshot::Sender<()>>>,
+}
+
 #[derive(Clone)]
-pub(crate) struct RecordingStartPermit(std::rc::Rc<std::cell::Cell<bool>>);
+pub(crate) struct RecordingStartPermit(Rc<RecordingStartState>);
 
 impl RecordingStartPermit {
     fn prepare(phase: Phase, clean_capture_owned: bool, preparing: bool) -> Result<Self, String> {
         if phase != Phase::Idle || clean_capture_owned || preparing {
             return Err("Another recording or recording preparation owns the inputs".into());
         }
-        Ok(Self(std::rc::Rc::new(std::cell::Cell::new(true))))
+        Ok(Self(Rc::default()))
     }
 
     fn allows(&self, phase: Phase, clean_capture_owned: bool) -> bool {
-        if phase != Phase::Idle || clean_capture_owned {
+        if phase != Phase::Idle
+            || clean_capture_owned
+            || self
+                .0
+                .resolution_prompt
+                .get()
+                .is_some_and(|prompt| !prompt.matches_account(&crate::store::auth_snapshot()))
+        {
             self.cancel();
         }
-        self.0.get()
+        !self.0.cancelled.get()
     }
 
     pub(crate) fn is_current(&self, cx: &gpui::App) -> bool {
@@ -1430,12 +1444,25 @@ impl RecordingStartPermit {
         )
     }
 
+    fn prompt_cancellation(&self) -> tokio::sync::oneshot::Receiver<()> {
+        let (dismiss, cancelled) = tokio::sync::oneshot::channel();
+        if self.0.cancelled.get() {
+            let _ = dismiss.send(());
+        } else {
+            self.0.dismiss_prompt.set(Some(dismiss));
+        }
+        cancelled
+    }
+
     pub(crate) fn cancel(&self) {
-        self.0.set(false);
+        self.0.cancelled.set(true);
+        if let Some(dismiss) = self.0.dismiss_prompt.take() {
+            let _ = dismiss.send(());
+        }
     }
 
     fn same(&self, other: &Self) -> bool {
-        std::rc::Rc::ptr_eq(&self.0, &other.0)
+        Rc::ptr_eq(&self.0, &other.0)
     }
 
     fn cancel_current(current: &mut Option<Self>) -> bool {
@@ -3474,6 +3501,8 @@ impl MainWindow {
         };
         let config = recording::StartConfig {
             mode,
+            instant_account: mode.instant_account(),
+            instant_resolution_choice: None,
             target,
             device_settings,
             input_readiness,
@@ -3549,7 +3578,7 @@ impl MainWindow {
             cx.notify();
             return;
         }
-        self.check_storage_before_start(config, false, permit, cx);
+        self.check_upload_before_start(config, permit, cx);
     }
 
     pub(crate) fn prepare_deep_link_start(
@@ -3660,13 +3689,25 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn recording_start_is_current(&self, permit: &RecordingStartPermit, cx: &gpui::App) -> bool {
-        self.session.read(cx).phase == Phase::Idle
-            && self
+    fn recording_start_is_current(
+        &self,
+        permit: &RecordingStartPermit,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.session.read(cx).phase != Phase::Idle
+            || self
                 .deep_link_start
                 .as_ref()
-                .is_some_and(|current| current.same(permit))
-            && permit.is_current(cx)
+                .is_none_or(|current| !current.same(permit))
+        {
+            return false;
+        }
+        let current = permit.is_current(cx);
+        if !current && permit.0.resolution_prompt.get().is_some() {
+            cx.defer(app_windows::restore_arranged_windows_if_idle);
+            cx.notify();
+        }
+        current
     }
 
     fn finish_recording_start(&mut self, permit: &RecordingStartPermit) {
@@ -3696,7 +3737,7 @@ impl MainWindow {
         }
         warning.config.microphone = None;
         warning.config.mic_feed = None;
-        self.check_storage_before_start(warning.config, false, warning.permit, cx);
+        self.check_upload_before_start(warning.config, warning.permit, cx);
         cx.notify();
     }
 
@@ -3704,6 +3745,90 @@ impl MainWindow {
         self.cancel_deep_link_start();
         cx.defer(app_windows::restore_arranged_windows_if_idle);
         cx.notify();
+    }
+
+    fn check_upload_before_start(
+        &mut self,
+        mut config: recording::StartConfig,
+        permit: RecordingStartPermit,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::settings_window::instant_resolution_label;
+        let suggestion = config.instant_resolution_check().and_then(|check| {
+            Some((
+                instant_resolution_label(check.prompt.resolution)?,
+                instant_resolution_label(check.maximum)?,
+                check,
+            ))
+        });
+        let Some((suggested, current, check)) = suggestion else {
+            self.check_storage_before_start(config, false, permit, cx);
+            return;
+        };
+        let prompt = permit
+            .0
+            .resolution_prompt
+            .get_or_init(|| check.prompt.clone())
+            .clone();
+        let main = cx.global::<app_windows::AppWindows>().main;
+        cx.spawn(async move |this, cx| {
+            let lookup = cx
+                .background_executor()
+                .spawn(async move { check.reduces_output() });
+            let limit = cx
+                .background_executor()
+                .timer(std::time::Duration::from_millis(250));
+            let reduces_output = matches!(
+                futures_util::future::select(lookup, limit).await,
+                futures_util::future::Either::Left((true, _))
+            );
+            if !reduces_output || !prompt.still_recommended() {
+                this.update(cx, |this, cx| {
+                    this.check_storage_before_start(config, false, permit, cx);
+                })
+                .ok();
+                return;
+            }
+            let receiver = cx.update(|cx| {
+                if !permit.is_current(cx) {
+                    return None;
+                }
+                app_windows::show_main_window(cx);
+                cx.activate(true);
+                main.update(cx, |_, window, cx| {
+                    crate::editor_modal::choose_action(
+                        tr::main::slow_upload::title(),
+                        tr::main::slow_upload::body(),
+                        &tr::main::slow_upload::use_resolution(suggested),
+                        &tr::main::slow_upload::keep_resolution(current),
+                        permit.prompt_cancellation(),
+                        window,
+                        cx,
+                    )
+                })
+                .ok()
+            });
+            let choice = match receiver {
+                Some(receiver) => receiver.await,
+                None => None,
+            };
+            this.update(cx, |this, cx| {
+                if !this.recording_start_is_current(&permit, cx) {
+                    this.finish_recording_start(&permit);
+                    return;
+                }
+                let Some(answer @ (0 | 1)) = choice else {
+                    this.finish_recording_start(&permit);
+                    cx.defer(app_windows::restore_arranged_windows_if_idle);
+                    cx.notify();
+                    return;
+                };
+                config.instant_resolution_choice = Some(prompt.choose(answer == 0));
+                this.check_storage_before_start(config, false, permit, cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn check_storage_before_start(
@@ -4747,7 +4872,14 @@ impl MainWindow {
         let theme = self.theme;
         let pending = self.recovery_pending;
         let duration = recording.estimated_duration_secs.round() as u64;
-        let segments = recovery_segments_label(recording.segment_count as usize, duration);
+        use crate::instant_integrity::Loss;
+        let segments = match recording.loss {
+            Some(Loss::Audio) => tr::main::recovery::incomplete_audio().to_string(),
+            Some(Loss::Video) => tr::main::recovery::incomplete_video().to_string(),
+            Some(Loss::Both) => tr::main::recovery::incomplete_both().to_string(),
+            Some(Loss::Unverified) => tr::main::recovery::unverified().to_string(),
+            None => recovery_segments_label(recording.segment_count, duration),
+        };
 
         div()
             .id("recovery-toast")
@@ -6795,7 +6927,15 @@ impl MainWindow {
             .map(std::path::Path::to_path_buf);
         let opens_editor = item.opens_editor(active.as_deref());
         let subtitle = item.upload.as_ref().map_or_else(
-            || item.mode.label().to_string(),
+            || {
+                item.status
+                    .error()
+                    .and_then(crate::instant_integrity::Loss::from_message)
+                    .map_or_else(
+                        || item.mode.label().to_string(),
+                        crate::instant_integrity::Loss::local_warning,
+                    )
+            },
             |upload| {
                 upload.last_error.as_deref().map_or_else(
                     || upload.label().to_string(),
@@ -6825,7 +6965,7 @@ impl MainWindow {
                     let path = path.clone();
                     cx.defer(move |cx| app_windows::open_editor(path, cx));
                 } else if !studio && let Some(url) = &sharing {
-                    cx.open_url(url);
+                    crate::instant_integrity::open_link(&path, url, cx);
                 } else if !studio {
                     library::open_recording_folder(&path, mode, cx);
                 }
@@ -6867,11 +7007,12 @@ impl MainWindow {
             ));
         }
         if let Some(url) = sharing {
+            let link_project = path.clone();
             row = row.child(self.library_action(
                 "lib-rec-link",
                 "icons/link.svg",
                 tr::settings::recordings::open_link(),
-                move |_, _, cx| cx.open_url(&url),
+                move |_, _, cx| crate::instant_integrity::open_link(&link_project, &url, cx),
             ));
         }
         if item
@@ -10621,6 +10762,50 @@ mod recording_start_permit_tests {
         assert!(!completion.same(&current));
         completion.cancel();
         assert!(current.allows(Phase::Idle, false));
+    }
+
+    #[gpui::test]
+    fn stopping_preflight_dismisses_only_its_own_resolution_prompt(cx: &mut gpui::TestAppContext) {
+        use futures_util::FutureExt as _;
+
+        let cx = cx.add_empty_window();
+        let prompt = |permit: &RecordingStartPermit, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                crate::editor_modal::choose_action(
+                    "Upload fell behind",
+                    "Reduce resolution?",
+                    "Use 720p",
+                    "Keep 1080p",
+                    permit.prompt_cancellation(),
+                    window,
+                    cx,
+                )
+            })
+        };
+        let first = link_permit();
+        let response = prompt(&first, cx);
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| window.has_active_prompt()));
+        let unrelated = link_permit();
+        assert_eq!(prompt(&unrelated, cx).now_or_never(), Some(None));
+        unrelated.cancel();
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| window.has_active_prompt()));
+
+        let mut retained = Some(first.clone());
+        assert!(RecordingStartPermit::cancel_current(&mut retained));
+        cx.run_until_parked();
+        assert!(!cx.update(|window, _| window.has_active_prompt()));
+        assert_eq!(response.now_or_never(), Some(Some(2)));
+
+        let second = link_permit();
+        let response = prompt(&second, cx);
+        first.cancel();
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| window.has_active_prompt()));
+        second.cancel();
+        cx.run_until_parked();
+        assert_eq!(response.now_or_never(), Some(Some(2)));
     }
 
     #[test]

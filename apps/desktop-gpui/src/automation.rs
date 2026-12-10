@@ -19,7 +19,7 @@ pub(crate) const EDITOR_LOADING: &str = "The editor is still opening this record
 enum UiRequest {
     CopyImage(PathBuf, u64),
     CopyText(String),
-    CopyRecognized(crate::text_capture::Clip),
+    CopyRecognized(crate::text_capture::FileClip),
     OpenUrl(String),
     Reveal(PathBuf),
     Open(PathBuf),
@@ -81,9 +81,7 @@ fn handle_ui_request(request: UiRequest, cx: &mut App) -> UiOutcome {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             UiOutcome::Done(Ok(()))
         }
-        UiRequest::CopyRecognized(clip) => {
-            UiOutcome::Done(crate::text_capture::write_clip(&clip, cx))
-        }
+        UiRequest::CopyRecognized(clip) => UiOutcome::Done(clip.write(cx)),
         UiRequest::OpenUrl(url) => {
             cx.open_url(&url);
             UiOutcome::Done(Ok(()))
@@ -267,6 +265,10 @@ fn spawn_run(
 
 async fn run_trigger(store: &AutomationsStore, trigger: Trigger, ctx: TriggerContext) {
     let host = GpuiAutomationHost::for_trigger(trigger);
+    if let Err(error) = host.check_recording_share(&ctx) {
+        tracing::warn!(%error, "Recording automations skipped");
+        return;
+    }
     let results = cap_automation::run(&host, store, &trigger, &ctx).await;
     for result in &results {
         for action in &result.action_results {
@@ -542,6 +544,7 @@ fn upload_context(
 pub fn instant_share(project_dir: &Path, video_id: &str) -> Option<(String, String)> {
     cap_project::RecordingMeta::load_for_project(project_dir)
         .ok()
+        .filter(|meta| crate::upload::require_recording_uploadable(project_dir, meta).is_ok())
         .and_then(|meta| meta.sharing)
         .filter(|sharing| sharing.id == video_id)
         .map(|sharing| (sharing.link, sharing.id))
@@ -798,6 +801,18 @@ impl GpuiAutomationHost {
         }
     }
 
+    fn check_recording_share(&self, ctx: &TriggerContext) -> Result<(), String> {
+        if matches!(
+            self.trigger,
+            Some(Trigger::InstantRecordingFinished | Trigger::UploadCompleted)
+        ) && ctx.image_path.is_none()
+            && let Some(project) = &ctx.project_path
+        {
+            crate::upload::require_project_uploadable(project)?;
+        }
+        Ok(())
+    }
+
     fn set_last_output(&self, output: Option<Output>) {
         *self
             .last_output
@@ -916,6 +931,7 @@ impl AutomationHost for GpuiAutomationHost {
         copy_link: bool,
         open_in_browser: bool,
     ) -> Result<(), String> {
+        self.check_recording_share(ctx)?;
         let link = if let Some(existing) = ctx.share_link.as_ref() {
             tracing::info!(link = %existing, "automation: already uploaded, reusing its link");
             existing.clone()
@@ -961,9 +977,11 @@ impl AutomationHost for GpuiAutomationHost {
         };
 
         if copy_link {
+            self.check_recording_share(ctx)?;
             ui(UiRequest::CopyText(link.clone())).await?;
         }
         if open_in_browser {
+            self.check_recording_share(ctx)?;
             ui(UiRequest::OpenUrl(link)).await?;
         }
         Ok(())
@@ -997,6 +1015,7 @@ impl AutomationHost for GpuiAutomationHost {
         env: &HashMap<String, String>,
         use_shell: bool,
     ) -> Result<(), String> {
+        self.check_recording_share(ctx)?;
         tracing::info!(program, "automation: running command");
         let mut cmd = if use_shell {
             let shell_line = cap_automation::shell_command_line(program, args);
@@ -1046,6 +1065,7 @@ impl AutomationHost for GpuiAutomationHost {
         headers: &HashMap<String, String>,
         body_template: Option<&str>,
     ) -> Result<(), String> {
+        self.check_recording_share(ctx)?;
         tracing::info!(url, method, "automation: sending webhook");
         let client = reqwest::Client::builder()
             .timeout(WEBHOOK_TIMEOUT)
@@ -1098,6 +1118,7 @@ impl AutomationHost for GpuiAutomationHost {
             tracing::info!("automation: notifications are turned off in settings");
             return Ok(());
         }
+        self.check_recording_share(ctx)?;
         let (title, body) = notification_text(ctx, title_template, body_template);
         tokio::task::spawn_blocking(move || crate::notifications::show(&title, &body))
             .await
@@ -1531,7 +1552,9 @@ async fn upload_screenshot(
     Ok((project, uploaded))
 }
 
-async fn recognize_text(ctx: &TriggerContext) -> Result<Option<crate::text_capture::Clip>, String> {
+async fn recognize_text(
+    ctx: &TriggerContext,
+) -> Result<Option<crate::text_capture::FileClip>, String> {
     if !crate::text_capture::SUPPORTED {
         return Err("Recognizing text is not available on this platform".to_string());
     }

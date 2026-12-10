@@ -22,7 +22,12 @@ use std::{
     time::Duration,
 };
 
-use cap_cli_install as cli_install;
+mod agents;
+
+use cap_cli_install::{
+    self as cli_install,
+    mcp::{Access, Target as AgentTarget},
+};
 use gpui::{
     AppContext as _, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
@@ -292,6 +297,36 @@ enum AutoField {
     ActionExportDir(usize),
 }
 
+#[derive(Clone, Copy)]
+enum AgentAction {
+    Check,
+    Set(Access),
+}
+
+#[derive(Default)]
+enum AgentAccess {
+    #[default]
+    Unchecked,
+    Pending(AgentAction),
+    Ready(Option<Access>),
+    Failed(String),
+}
+
+impl AgentAccess {
+    fn begin(&mut self, action: AgentAction) -> bool {
+        let allowed = match action {
+            AgentAction::Check => !matches!(self, Self::Pending(_)),
+            AgentAction::Set(enabled) => {
+                matches!(self, Self::Ready(current) if Some(enabled) != *current)
+            }
+        };
+        if allowed {
+            *self = Self::Pending(action);
+        }
+        allowed
+    }
+}
+
 /// Everything the pages here own. Lives on [`SettingsWindow`] as one field so
 /// the shell's struct stays readable.
 pub(crate) struct PagesState {
@@ -306,6 +341,8 @@ pub(crate) struct PagesState {
     system_defaults_running: bool,
 
     // CLI (cli.tsx). `None` while the status fetch is in flight.
+    connections: agents::Connections,
+    agent_access: [AgentAccess; AgentTarget::ALL.len()],
     cli_status: Option<Result<cli_install::CliInstallStatus, String>>,
     cli_installing: bool,
     cli_uninstalling: bool,
@@ -434,6 +471,8 @@ impl PagesState {
             shortcut_search,
             shortcut_query: String::new(),
             system_defaults_running: false,
+            connections: Default::default(),
+            agent_access: Default::default(),
             cli_status: None,
             cli_installing: false,
             cli_uninstalling: false,
@@ -521,7 +560,15 @@ impl SettingsWindow {
                 self.pages.shortcut_blocked = None;
                 crate::screenshot_shortcuts::refresh_macos_owned(cx).detach();
             }
-            Page::Cli => self.cli_refresh(window, cx),
+            Page::Cli => {
+                if cli_install::require_user_profile().is_err() {
+                    return;
+                }
+                for index in 0..AgentTarget::ALL.len() {
+                    self.agent_run(index, AgentAction::Check, window, cx);
+                }
+                self.cli_refresh(window, cx);
+            }
             Page::Transcription => {
                 // The one dictionary lives in the meetings settings.
                 if let Some(meetings) = crate::meetings::Meetings::try_global(cx) {
@@ -590,6 +637,7 @@ impl SettingsWindow {
     /// Option lists for the [`MenuKind`] variants owned by these pages.
     pub(crate) fn pages_menu_items(&self, kind: MenuKind) -> Vec<ui::MenuItem> {
         match kind {
+            MenuKind::AgentTools(agent) => self.agent_tools_menu(agent),
             MenuKind::S3Provider => S3_PROVIDERS
                 .iter()
                 .map(|(value, label)| ui::MenuItem::new(label(), *value == self.pages.s3.provider))
@@ -743,6 +791,7 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) {
         match kind {
+            MenuKind::AgentTools(agent) => self.choose_agent_tools(agent, index, window, cx),
             MenuKind::S3Provider => {
                 if let Some((value, _)) = S3_PROVIDERS.get(index) {
                     self.pages.s3.provider = (*value).to_string();
@@ -2953,6 +3002,44 @@ impl SettingsWindow {
 // ---------------------------------------------------------------------------
 
 impl SettingsWindow {
+    fn agent_run(
+        &mut self,
+        index: usize,
+        action: AgentAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.pages.agent_access[index].begin(action) {
+            return;
+        }
+        cx.notify();
+        let target = AgentTarget::ALL[index];
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    if let AgentAction::Set(enabled) = action {
+                        target.set_access(enabled)?;
+                    }
+                    target.configured()
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.pages.agent_access[index] = match result {
+                    Ok(access) => {
+                        this.pages.connections.remember(index, access);
+                        AgentAccess::Ready(access)
+                    }
+                    Err(error) => AgentAccess::Failed(error),
+                };
+                cx.notify();
+                window.refresh();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn cli_refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pages.cli_status = None;
         cx.spawn_in(window, async move |this, cx| {
@@ -3009,6 +3096,12 @@ impl SettingsWindow {
     }
 
     pub(crate) fn render_cli(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        if let Err(reason) = cli_install::require_user_profile() {
+            return vec![
+                self.section(tr::settings::nav::cli(), Some(reason), None, vec![])
+                    .into_any_element(),
+            ];
+        }
         let theme = self.theme;
 
         let body: gpui::AnyElement = match &self.pages.cli_status {
@@ -3047,6 +3140,7 @@ impl SettingsWindow {
         };
 
         vec![
+            self.render_agents(cx),
             self.section(
                 tr::settings::cli::title(),
                 Some(tr::settings::cli::description()),
@@ -8837,6 +8931,27 @@ fn license_expiry_label(expiry_ms: Option<f64>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_access_requires_a_fresh_status_before_changing_permissions() {
+        let mut state = AgentAccess::default();
+        assert!(!state.begin(AgentAction::Set(Access::All)));
+        assert!(state.begin(AgentAction::Check));
+        assert!(!state.begin(AgentAction::Check));
+        assert!(!state.begin(AgentAction::Set(Access::All)));
+
+        state = AgentAccess::Ready(Some(Access::Cloud));
+        assert!(!state.begin(AgentAction::Set(Access::Cloud)));
+        assert!(state.begin(AgentAction::Set(Access::All)));
+        assert!(!state.begin(AgentAction::Check));
+        assert!(!state.begin(AgentAction::Set(Access::All)));
+
+        state = AgentAccess::Failed(cli_install::mcp::CONFLICT.into());
+        assert!(!state.begin(AgentAction::Set(Access::Cloud)));
+        assert!(state.begin(AgentAction::Check));
+        state = AgentAccess::Ready(Some(Access::All));
+        assert!(state.begin(AgentAction::Set(Access::Cloud)));
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

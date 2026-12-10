@@ -36,11 +36,12 @@
 //! scripts can call them without JSON. Both forms pass the same URL scheme
 //! API gate ([`crate::url_api`]) and the same queue.
 //!
-//! Execution mirrors `DeepLinkActionExecutor` (`deeplink_actions.rs:69-105`):
-//! a single queue, actions run strictly in arrival order. Over there the
-//! consumer is a dedicated thread `block_on`-ing each action; here it is one
-//! foreground task draining into `cx.update`, the same channel discipline the
-//! tray and the global hotkeys use.
+//! URL commands run in order. Local opens can proceed while a link awaits consent.
+
+#[cfg(target_os = "macos")]
+pub(crate) mod consent;
+mod stop;
+pub(crate) use stop::invalidate as invalidate_stop;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -309,6 +310,7 @@ pub fn parse_url(url: &Url) -> Result<UrlAction, ActionParseFromUrlError> {
 #[derive(Debug, PartialEq)]
 enum QueuedAction {
     DeepLink(DeepLinkAction),
+    Stop(stop::Request),
     /// A file Cap was asked to open (Finder, Open Recent, the Dock icon,
     /// `open -a`): the user's own choice, never a command from another app.
     FileOpen(DeepLinkAction),
@@ -330,6 +332,7 @@ impl QueuedAction {
             Self::FileOpen(_) | Self::ImageOpen(_) => None,
             #[cfg(target_os = "macos")]
             Self::Service(..) => None,
+            Self::Stop(_) => Self::DeepLink(DeepLinkAction::StopRecording).gated_command(),
             Self::DeepLink(link) => Some(format!(
                 "cap-desktop://action?value={}",
                 serde_json::to_string(link).unwrap_or_default()
@@ -352,9 +355,17 @@ impl QueuedAction {
         )
     }
 
+    fn dispatch(self, cx: &mut App) {
+        tracing::info!("executing Cap action");
+        if let Err(error) = self.execute(cx) {
+            tracing::error!(%error, "failed to handle deep link action");
+        }
+    }
+
     fn execute(self, cx: &mut App) -> Result<(), String> {
         match self {
             Self::DeepLink(action) | Self::FileOpen(action) => action.execute(cx),
+            Self::Stop(_) => Err("An external stop requires confirmation".into()),
             Self::Screenshot(action) => {
                 action.execute(cx);
                 Ok(())
@@ -401,19 +412,37 @@ pub fn screenshot_entries_ready() {
     let _ = screenshot_entries_ready_signal().0.send(());
 }
 
+type Submission = (QueuedAction, u64);
+
 /// The action queue. Unbounded and created on first touch, so URLs submitted
 /// before [`init`] runs (the launch AppleEvent, argv) wait for the drain task
 /// instead of being dropped -- the buffering the Tauri app gets from its
 /// executor being managed before `on_open_url` is wired.
-fn channel() -> &'static (flume::Sender<QueuedAction>, flume::Receiver<QueuedAction>) {
-    static CHANNEL: OnceLock<(flume::Sender<QueuedAction>, flume::Receiver<QueuedAction>)> =
+fn channel() -> &'static (flume::Sender<Submission>, flume::Receiver<Submission>) {
+    static CHANNEL: OnceLock<(flume::Sender<Submission>, flume::Receiver<Submission>)> =
         OnceLock::new();
     CHANNEL.get_or_init(flume::unbounded)
 }
 
+fn enqueue(action: QueuedAction) -> bool {
+    channel()
+        .0
+        .send((action, crate::url_api::switch_revision()))
+        .is_ok()
+}
+
 pub(crate) fn submit_action(action: DeepLinkAction) {
     tracing::info!("queueing deep link action");
-    if channel().0.send(QueuedAction::DeepLink(action)).is_err() {
+    let queued = match action {
+        DeepLinkAction::StopRecording => {
+            let Some(request) = stop::Request::new() else {
+                return;
+            };
+            QueuedAction::Stop(request)
+        }
+        other => QueuedAction::DeepLink(other),
+    };
+    if !enqueue(queued) {
         tracing::error!("failed to queue deep link action");
     }
 }
@@ -423,19 +452,19 @@ pub(crate) fn submit_url_action(action: UrlAction) {
         UrlAction::Action(action) => submit_action(action),
         UrlAction::Screenshot(action) => {
             tracing::info!(action = action.name(), "queueing screenshot URL action");
-            if channel().0.send(QueuedAction::Screenshot(action)).is_err() {
+            if !enqueue(QueuedAction::Screenshot(action)) {
                 tracing::error!("failed to queue screenshot URL action");
             }
         }
         UrlAction::Command(command) => {
             tracing::info!("queueing a Cap URL command");
-            if channel().0.send(QueuedAction::Command(command)).is_err() {
+            if !enqueue(QueuedAction::Command(command)) {
                 tracing::error!("failed to queue a Cap URL command");
             }
         }
         UrlAction::OpenImage(path) => {
             tracing::info!("queueing a file open");
-            if channel().0.send(QueuedAction::ImageOpen(path)).is_err() {
+            if !enqueue(QueuedAction::ImageOpen(path)) {
                 tracing::error!("failed to queue a file open");
             }
         }
@@ -470,17 +499,15 @@ fn file_open(url: &Url) -> Option<QueuedAction> {
     if url.scheme() != "file" {
         return None;
     }
-    if let Ok(path) = url.to_file_path()
-        && crate::image_open::has_image_extension(&path)
-    {
-        return Some(QueuedAction::ImageOpen(path));
-    }
-    match DeepLinkAction::try_from(url) {
-        Ok(action) => Some(QueuedAction::FileOpen(action)),
-        Err(_) => {
-            tracing::debug!("file URL Cap cannot open; ignored");
-            None
-        }
+    let path = url.to_file_path().ok()?;
+    if crate::image_open::has_image_extension(&path) {
+        Some(QueuedAction::ImageOpen(path))
+    } else if cfg!(target_os = "macos") {
+        Some(QueuedAction::FileOpen(DeepLinkAction::OpenEditor {
+            project_path: path,
+        }))
+    } else {
+        None
     }
 }
 
@@ -495,14 +522,14 @@ pub(crate) enum ServiceItem {
 #[cfg(target_os = "macos")]
 pub(crate) fn submit_service(item: ServiceItem, then: crate::image_open::Then) {
     tracing::info!(then = then.name(), "queueing a Services menu open");
-    if channel().0.send(QueuedAction::Service(item, then)).is_err() {
+    if !enqueue(QueuedAction::Service(item, then)) {
         tracing::error!("failed to queue a Services menu open");
     }
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn submit_reopen() -> bool {
-    channel().0.send(QueuedAction::Reopen).is_ok()
+    enqueue(QueuedAction::Reopen)
 }
 
 /// The one entry point for a URL handed over by the OS -- what
@@ -535,9 +562,10 @@ fn submit_action_url(raw: &str) {
         tracing::debug!("deep link is not a URL; ignored");
         return;
     };
-    if let Some(open) = file_open(&url) {
-        tracing::info!("queueing a file open");
-        if channel().0.send(open).is_err() {
+    if url.scheme() == "file" {
+        if let Some(open) = file_open(&url)
+            && !enqueue(open)
+        {
             tracing::error!("failed to queue a file open");
         }
         return;
@@ -569,6 +597,7 @@ fn submit_action_url(raw: &str) {
 /// a clean borrow. Called once from [`crate::app_windows::init`], after the
 /// window registry the actions dispatch into exists.
 pub fn init(cx: &mut App) {
+    stop::observe(cx);
     #[cfg(target_os = "macos")]
     crate::mac_services::install();
     for argument in std::env::args().skip(1) {
@@ -583,51 +612,157 @@ pub fn init(cx: &mut App) {
     }
 
     let rx = channel().1.clone();
+    let (gate, gated) = flume::unbounded();
     cx.spawn(async move |cx| {
-        while let Ok(action) = rx.recv_async().await {
+        while let Ok((action, revision)) = rx.recv_async().await {
             if action.needs_screenshot_entries()
                 && !SCREENSHOT_ENTRIES_READY.load(Ordering::Acquire)
             {
                 let _ = screenshot_entries_ready_signal().1.recv_async().await;
             }
             if let Some(command) = action.gated_command() {
-                match crate::url_api::current_gate() {
-                    crate::url_api::Gate::Run => {}
-                    crate::url_api::Gate::Drop => {
-                        tracing::info!("URL scheme API is off; action dropped");
-                        continue;
-                    }
-                    crate::url_api::Gate::Ask => {
-                        #[cfg(target_os = "linux")]
-                        let allow = {
-                            let answer = cx
-                                .background_executor()
-                                .spawn(async move { crate::url_api::ask(&command) })
-                                .await;
-                            if crate::url_api::current_gate() != crate::url_api::Gate::Ask {
-                                continue;
-                            }
-                            answer
-                        };
-                        #[cfg(not(target_os = "linux"))]
-                        let allow = crate::url_api::ask(&command);
-                        crate::url_api::remember_answer(allow);
-                        if !allow {
-                            tracing::info!("URL scheme API turned off from its prompt");
-                            continue;
-                        }
-                    }
+                if gate.send((action, command, revision)).is_err() {
+                    tracing::error!("failed to queue a Cap URL command");
                 }
+            } else {
+                cx.update(|cx| action.dispatch(cx));
             }
-            cx.update(|cx| {
-                tracing::info!("executing Cap action");
-                if let Err(error) = action.execute(cx) {
-                    tracing::error!(%error, "failed to handle deep link action");
-                }
-            });
         }
     })
     .detach();
+    cx.spawn(async move |cx| {
+        while let Ok((action, command, submitted_revision)) = gated.recv_async().await {
+            if submitted_revision != crate::url_api::switch_revision() {
+                continue;
+            }
+            let stop_target = if let QueuedAction::Stop(request) = &action {
+                if request.switch_revision != crate::url_api::switch_revision() {
+                    continue;
+                }
+                let Some(ticket) = cx.update(|cx| request.target(cx)) else {
+                    continue;
+                };
+                Some((ticket, request))
+            } else {
+                None
+            };
+            match crate::url_api::current_gate() {
+                crate::url_api::Gate::Run => {}
+                crate::url_api::Gate::Drop => {
+                    tracing::info!("URL scheme API is off; action dropped");
+                    continue;
+                }
+                crate::url_api::Gate::Ask => {
+                    let revision = crate::url_api::switch_revision();
+                    #[cfg(not(target_os = "macos"))]
+                    let allow = if let Some((_, request)) = &stop_target {
+                        let Some(allow) = request.ask(&command, cx).await else {
+                            continue;
+                        };
+                        allow
+                    } else {
+                        cx.background_executor()
+                            .spawn(async move { crate::url_api::ask(&command) })
+                            .await
+                    };
+                    #[cfg(target_os = "macos")]
+                    let Some(allow) = consent::ask(
+                        &command,
+                        stop_target.as_ref().map(|(ticket, _)| ticket.as_ref()),
+                        cx,
+                    )
+                    .await
+                    else {
+                        continue;
+                    };
+                    if revision != crate::url_api::switch_revision()
+                        || crate::url_api::current_gate() != crate::url_api::Gate::Ask
+                        || stop_target.as_ref().is_some_and(|(ticket, _)| {
+                            !cx.update(|cx| {
+                                RecordingSession::global(cx)
+                                    .read(cx)
+                                    .confirmation_is_current(ticket)
+                            })
+                        })
+                    {
+                        continue;
+                    }
+                    crate::url_api::remember_answer(allow);
+                    if !allow {
+                        tracing::info!("URL scheme API turned off from its prompt");
+                        continue;
+                    }
+                }
+            }
+            if let Some((target, request)) = stop_target {
+                let revision = request.switch_revision;
+                if !cx.update(|cx| link_stop_is_current(&target, revision, cx)) {
+                    continue;
+                }
+                #[cfg(not(target_os = "macos"))]
+                let confirmed = request.confirm_stop(cx).await;
+                #[cfg(target_os = "macos")]
+                let confirmed = consent::confirm_stop(&target, cx).await;
+                if confirmed {
+                    cx.update(|cx| {
+                        if link_stop_is_current(&target, revision, cx) {
+                            RecordingSession::global(cx).update(cx, |session, cx| session.stop(cx));
+                        }
+                    });
+                }
+                continue;
+            }
+            cx.update(|cx| action.dispatch(cx));
+        }
+    })
+    .detach();
+}
+
+fn link_stop_is_current(
+    target: &crate::session::RecordingConfirmationTicket,
+    revision: u64,
+    cx: &App,
+) -> bool {
+    link_stop_allowed(
+        RecordingSession::global(cx)
+            .read(cx)
+            .confirmation_is_current(target),
+        crate::url_api::current_gate(),
+        revision,
+        crate::url_api::switch_revision(),
+    )
+}
+
+fn link_stop_allowed(
+    current: bool,
+    permission: crate::url_api::Gate,
+    revision: u64,
+    current_revision: u64,
+) -> bool {
+    current && permission == crate::url_api::Gate::Run && revision == current_revision
+}
+
+pub(crate) fn stop_recording(cx: &mut App) {
+    let main = cx.global::<app_windows::AppWindows>().main;
+    let _ = main.update(cx, |view, _, cx| {
+        view.cancel_deep_link_start();
+        cx.notify();
+    });
+    let session = RecordingSession::global(cx);
+    dispatch_recording_stop(
+        session.read(cx).phase,
+        app_windows::clean_capture_owned(cx),
+        cx,
+        app_windows::cancel_clean_capture,
+        |cx| {
+            if session.read(cx).phase == Phase::Idle {
+                app_windows::abort_editor_recording_flow(cx);
+                app_windows::dismiss_cancelled_recording_area(cx);
+            } else {
+                session.update(cx, |session, cx| session.stop(cx));
+            }
+        },
+    );
 }
 
 fn dispatch_recording_stop<C>(
@@ -769,28 +904,7 @@ impl DeepLinkAction {
                 .detach();
                 Ok(())
             }
-            DeepLinkAction::StopRecording => {
-                let main = cx.global::<app_windows::AppWindows>().main;
-                let _ = main.update(cx, |view, _, cx| {
-                    view.cancel_deep_link_start();
-                    cx.notify();
-                });
-                let session = RecordingSession::global(cx);
-                dispatch_recording_stop(
-                    session.read(cx).phase,
-                    app_windows::clean_capture_owned(cx),
-                    cx,
-                    app_windows::cancel_clean_capture,
-                    |cx| {
-                        if session.read(cx).phase == crate::session::Phase::Idle {
-                            app_windows::abort_editor_recording_flow(cx);
-                        } else {
-                            session.update(cx, |session, cx| session.stop(cx));
-                        }
-                    },
-                );
-                Ok(())
-            }
+            DeepLinkAction::StopRecording => Err("An external stop requires confirmation".into()),
             // `pause_recording` / `resume_recording`
             // (`src-tauri/src/recording.rs:2421-2444`) are directional and
             // no-ops without a live recording; the session only exposes the
@@ -880,7 +994,9 @@ impl DeepLinkAction {
                 }
 
                 if crate::library::is_screenshot_bundle(&project_path) {
-                    cx.defer(move |cx| app_windows::open_screenshot_editor_without_done(project_path, cx));
+                    cx.defer(move |cx| {
+                        app_windows::open_screenshot_editor_without_done(project_path, cx)
+                    });
                     return Ok(());
                 }
 
@@ -979,6 +1095,8 @@ fn start_confirmed_link_recording(
             .update(cx, |view, _, cx| {
                 view.start_recording_config_with_permit(
                     recording::StartConfig {
+                        instant_account: mode.instant_account(),
+                        instant_resolution_choice: None,
                         mode,
                         target,
                         device_settings,
@@ -1231,6 +1349,13 @@ mod tests {
     }
 
     #[test]
+    fn a_file_authority_cannot_supply_actions() {
+        let url =
+            Url::parse_with_params("file://action/", &[("value", "\"stop_recording\"")]).unwrap();
+        assert!(file_open(&url).is_none());
+    }
+
+    #[test]
     fn image_files_open_as_images() {
         let root = if cfg!(windows) {
             "file:///C:/"
@@ -1357,6 +1482,16 @@ mod tests {
     }
 
     #[test]
+    fn external_stop_requires_current_recording_and_url_permission() {
+        use crate::url_api::Gate;
+        assert!(link_stop_allowed(true, Gate::Run, 3, 3));
+        assert!(!link_stop_allowed(false, Gate::Run, 3, 3));
+        assert!(!link_stop_allowed(true, Gate::Ask, 3, 3));
+        assert!(!link_stop_allowed(true, Gate::Drop, 3, 3));
+        assert!(!link_stop_allowed(true, Gate::Run, 3, 5));
+    }
+
+    #[test]
     fn stop_dispatch_cancels_idle_preflight_and_preserves_live_session_stop() {
         for phase in [
             Phase::Idle,
@@ -1401,12 +1536,12 @@ mod tests {
         assert!(submit_reopen());
         for action in expected {
             assert_eq!(
-                channel().1.try_recv().unwrap(),
+                channel().1.try_recv().unwrap().0,
                 QueuedAction::DeepLink(action)
             );
         }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        assert_eq!(channel().1.try_recv().unwrap(), QueuedAction::Reopen);
+        assert_eq!(channel().1.try_recv().unwrap().0, QueuedAction::Reopen);
         assert!(channel().1.is_empty());
     }
 

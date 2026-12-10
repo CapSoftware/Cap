@@ -371,6 +371,7 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         (tr::upload::status::paused(), "Upload paused"),
         (tr::upload::status::prepared(), "Upload prepared"),
         (tr::upload::status::processing(), "Processing upload"),
+        (tr::upload::status::queued(), "Upload queued"),
         (tr::upload::status::replaced(), "Replaced on the web"),
         (tr::upload::status::retrying(), "Upload will retry"),
         (tr::upload::status::sign_in(), "Sign in to retry upload"),
@@ -517,9 +518,9 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::overlay::start::instant_sign_in(),
-            "Instant mode · Sign in to record instantly",
+            "Instant mode · Share with a link",
         ),
-        (tr::overlay::start::sign_in(), "Sign in to use"),
+        (tr::overlay::start::sign_in(), "Sign in to Cap"),
         (tr::overlay::start::start_recording(), "Start recording"),
         (
             tr::overlay::start::studio(),
@@ -978,7 +979,6 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         ),
         (tr::screenshot_editor::style::opacity(), "Opacity"),
         (tr::screenshot_editor::style::padding(), "Padding"),
-        (tr::screenshot_editor::style::rounding(), "Rounding"),
         (tr::screenshot_editor::style::shadow(), "Shadow"),
         (tr::screenshot_editor::style::size_label(), "Size"),
         (tr::screenshot_editor::style::width(), "Width"),

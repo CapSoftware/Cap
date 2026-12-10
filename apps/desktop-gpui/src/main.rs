@@ -45,7 +45,6 @@ mod editor_export;
 mod editor_hover_bench;
 mod editor_latency;
 mod editor_latency_bench;
-#[cfg(any(target_os = "linux", windows))]
 #[cfg_attr(windows, allow(dead_code))]
 mod editor_modal;
 mod editor_panels;
@@ -69,6 +68,7 @@ mod i18n;
 mod image_open;
 mod import;
 mod installer;
+mod instant_integrity;
 mod jpeg_thumbnail;
 mod keylat;
 mod library;
@@ -442,6 +442,7 @@ fn capture_startup(cx: &mut gpui::App) {
     pinned_screenshots::drive_from_env(cx);
     #[cfg(debug_assertions)]
     capture_history::drive_from_env(cx);
+    #[cfg(debug_assertions)]
     scrolling_capture::drive_from_env(cx);
 }
 

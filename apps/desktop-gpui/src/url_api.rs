@@ -5,10 +5,11 @@
 //! install is asked once, existing ones too. Sign-in callbacks are not
 //! actions and never reach this gate.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use serde_json::{Map, Value};
 
+#[cfg(not(target_os = "macos"))]
 use crate::i18n::tr;
 use crate::store::{self, GENERAL_SETTINGS};
 
@@ -18,6 +19,22 @@ const ASKED_KEY: &str = "didAskAboutUrlSchemeApi";
 /// A denial holds for the rest of the session even if saving it failed, so
 /// a failed write can never leave the API open.
 static DENIED: AtomicBool = AtomicBool::new(false);
+static SWITCH_REVISION: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn switch_revision() -> u64 {
+    SWITCH_REVISION.load(Ordering::Acquire)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn interrupt_first_use(revision: u64) {
+    // Invalidate both queues at Hide, before a fresh link can arrive during sheet teardown.
+    let _ = SWITCH_REVISION.compare_exchange(
+        revision,
+        revision.wrapping_add(1),
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    );
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gate {
@@ -60,6 +77,10 @@ pub fn current_gate() -> Gate {
 }
 
 pub fn set_allowed(on: bool) -> bool {
+    crate::deeplink::invalidate_stop();
+    SWITCH_REVISION.fetch_add(1, Ordering::AcqRel);
+    #[cfg(target_os = "macos")]
+    crate::deeplink::consent::invalidate();
     DENIED.store(!on, Ordering::Release);
     store::set_store_setting(GENERAL_SETTINGS, ALLOW_KEY, Value::Bool(on))
 }
@@ -82,75 +103,35 @@ pub fn remember_answer(allow: bool) {
 
 /// Only an explicit "Allow" allows; closing the prompt or a dialog
 /// failure is a denial. Modal, so it runs from a task with no borrow held.
+#[cfg(not(target_os = "macos"))]
 pub fn ask(command: &str) -> bool {
     crate::platform::activate_app();
-    explicitly_allowed(&tr::url_api::prompt::message(command))
-}
-
-/// "Don't Allow" is the default (first) button, as in the reference; the
-/// critical style draws the caution icon with Cap's badge.
-#[cfg(target_os = "macos")]
-fn explicitly_allowed(message: &str) -> bool {
-    use objc2::rc::Retained;
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
-    use objc2_foundation::NSString;
-
-    /// `NSAlertStyleCritical`, an `NSUInteger`.
-    const CRITICAL: usize = 2;
-    /// `NSAlertSecondButtonReturn`: "Allow".
-    const SECOND: isize = 1001;
-
-    unsafe {
-        let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
-        let title = NSString::from_str(tr::url_api::prompt::title());
-        let message = NSString::from_str(message);
-        let _: () = msg_send![&*alert, setMessageText: &*title];
-        let _: () = msg_send![&*alert, setInformativeText: &*message];
-        let _: () = msg_send![&*alert, setAlertStyle: CRITICAL];
-        for label in [tr::url_api::prompt::deny(), tr::url_api::prompt::allow()] {
-            let _: *mut AnyObject =
-                msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(label)];
-        }
-        let response: isize = msg_send![&*alert, runModal];
-        response == SECOND
-    }
-}
-
-/// Cap's own prompt, above Cap's windows and in the foreground, with
-/// "Don't Allow" as the default button.
-#[cfg(target_os = "windows")]
-fn explicitly_allowed(message: &str) -> bool {
-    crate::platform::url_scheme_prompt(
+    explicitly_allowed(
         tr::url_api::prompt::title(),
-        message,
+        &tr::url_api::prompt::message(command),
         tr::url_api::prompt::allow(),
         tr::url_api::prompt::deny(),
     )
 }
 
+#[cfg(target_os = "windows")]
+fn explicitly_allowed(title: &str, message: &str, accept: &str, cancel: &str) -> bool {
+    crate::platform::url_scheme_prompt(title, message, accept, cancel)
+}
+
 /// Cap's own dialog window even where zenity is installed: zenity's question
-/// makes the accept button the default, Cap's dialog makes "Don't Allow" the
-/// default and fills it. `confirm_dialog` is only the fallback when that window cannot
-/// open; it is true only for its accept button.
+/// makes the accept button the default.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn explicitly_allowed(message: &str) -> bool {
+fn explicitly_allowed(title: &str, message: &str, accept: &str, cancel: &str) -> bool {
     let request = crate::linux_dialog::Request {
-        title: tr::url_api::prompt::title().to_string(),
+        title: title.to_string(),
         message: message.to_string(),
-        accept: tr::url_api::prompt::allow().to_string(),
-        cancel: Some(tr::url_api::prompt::deny().to_string()),
+        accept: accept.to_string(),
+        cancel: Some(cancel.to_string()),
         cancel_filled: true,
     };
-    crate::linux_dialog::show(&request).unwrap_or_else(|| {
-        crate::platform::confirm_dialog(
-            tr::url_api::prompt::title(),
-            message,
-            tr::url_api::prompt::allow(),
-            tr::url_api::prompt::deny(),
-            true,
-        )
-    })
+    crate::linux_dialog::show(&request)
+        .unwrap_or_else(|| crate::platform::confirm_dialog(title, message, accept, cancel, true))
 }
 
 #[cfg(test)]

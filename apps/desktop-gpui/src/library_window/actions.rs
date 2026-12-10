@@ -179,13 +179,15 @@ pub fn run_plain(action: Action, target: Target, cx: &mut App) {
         }
         (Action::OpenLink, Target::Recording { item, .. }) => {
             if let Some(url) = item.sharing {
-                cx.open_url(&url);
+                crate::instant_integrity::open_link(&item.path, &url, cx);
             }
         }
         #[cfg(target_os = "linux")]
         (Action::CopyLink, Target::Recording { item, .. }) => {
             if let Some(url) = item.sharing {
-                crate::wayland_clipboard::copy_link(url, None, cx);
+                crate::instant_integrity::with_current_link(item.path, url, cx, |url, cx| {
+                    crate::wayland_clipboard::copy_link(url, None, cx);
+                });
             }
         }
         (Action::OpenFolder, Target::Recording { item, .. }) => {

@@ -1285,7 +1285,12 @@ pub(crate) fn show_main_window_after_capture_pause(cx: &mut App) {
             let windows = cx.global::<AppWindows>();
             windows.main_hidden_for_picker || !windows.overlays.is_empty()
         };
-        if picker_open {
+        if let Some(handle) = committed_area_overlay(cx)
+            && preparing_recording(cx)
+        {
+            platform::unregister_escape_hotkey();
+            make_recording_area_passive(handle, cx);
+        } else if picker_open {
             restore_arranged_windows(cx);
             close_target_overlays(cx);
         }
@@ -2387,6 +2392,7 @@ pub fn area_picker_mode_changed(before: Mode, cx: &mut App) {
         crate::screenshot_output::prime_shutter();
     } else {
         if before == Mode::Screenshot {
+            CaptureTurn::advance(cx);
             crate::capture_overlay::clear_frozen(cx);
             crate::desktop_icons::picker_left_screenshot(cx);
             restore_cards_for_recording_picker(cx);
@@ -2690,8 +2696,14 @@ fn pinned_window_resolution_matches(
 /// Area picker (the Screenshot Area hotkey or tray item while a recording-mode
 /// area is drawn) reopens the overlays empty instead of keeping that crop.
 /// https://github.com/CapSoftware/Cap/issues/2432
-fn reopens_overlays(armed: Option<TargetType>, mode: TargetType, recording_mode: Mode) -> bool {
-    armed != Some(mode) || (mode == TargetType::Area && recording_mode == Mode::Screenshot)
+fn reopens_overlays(
+    armed: Option<TargetType>,
+    mode: TargetType,
+    recording_mode: Mode,
+    committed_area: bool,
+) -> bool {
+    armed != Some(mode)
+        || (mode == TargetType::Area && (recording_mode == Mode::Screenshot || committed_area))
 }
 
 /// Overlays kept across a re-arm keep the level they opened at; switching
@@ -2729,6 +2741,7 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
     let prepared = if screenshot {
         prepare_screen_for_picker(cx)
     } else {
+        CaptureTurn::advance(cx);
         PreparedScreen::default()
     };
     if crate::capture_overlay::freeze_first(
@@ -2788,6 +2801,7 @@ struct PreparedScreen {
 /// so they stay hidden through the freeze grab. Pins stay. A picker that
 /// re-enters after its freeze finds this already done.
 fn prepare_screen_for_picker(cx: &mut App) -> PreparedScreen {
+    CaptureTurn::advance(cx);
     captures_taken_over(cx);
     if cx.try_global::<PickerIconsHeld>().is_some_and(|held| held.0) {
         return PreparedScreen::default();
@@ -2898,10 +2912,47 @@ fn clear_captures_for_picker(cx: &mut App) -> bool {
     studio || cards || history
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct CaptureTurn(u64);
+
+impl Global for CaptureTurn {}
+
+impl CaptureTurn {
+    fn advance(cx: &mut App) {
+        let turn = cx.default_global::<Self>();
+        turn.0 = turn.0.wrapping_add(1);
+        crate::text_capture::close_reading(cx);
+    }
+
+    pub(crate) fn current(cx: &App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or_default()
+    }
+
+    pub(crate) fn is_current(self, cx: &App) -> bool {
+        self == Self::current(cx)
+    }
+
+    pub(crate) fn restore_after_text_grab(self, pickerless: bool, cx: &mut App) {
+        let main_still_away = pickerless && pickerless_capture_finished(cx);
+        if !self.is_current(cx) || !cx.global::<AppWindows>().overlays.is_empty() {
+            return;
+        }
+        restore_captures_after_capture(cx);
+        if main_still_away {
+            return;
+        }
+        let windows = cx.global_mut::<AppWindows>();
+        let hidden = std::mem::take(&mut windows.main_hidden_for_picker);
+        let was_visible = std::mem::take(&mut windows.main_visible_before_picker);
+        if hidden && was_visible && RecordingSession::global(cx).read(cx).phase == Phase::Idle {
+            show_main_window(cx);
+        }
+    }
+}
+
 /// A picker capture that another feature finishes itself (Capture Text) puts
 /// back what the picker cleared, as `screenshot_finished` does.
 pub fn restore_captures_after_capture(cx: &mut App) {
-    crate::pinned_screenshots::release_chrome_after_capture(cx);
     crate::recordings_overlay::screenshot_captured(None, cx);
     crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
     take_picker_cleared_history(cx);
@@ -3095,7 +3146,15 @@ fn open_overlays_core(request: OverlayRequest, cx: &mut App) -> bool {
     }
 
     let select = TargetSelect::global(cx);
-    let reopen = reopens_overlays(select.read(cx).mode, request.mode, request.recording_mode);
+    let committed_area = request.mode == TargetType::Area
+        && RecordingSession::global(cx).read(cx).phase == Phase::Idle
+        && committed_area_overlay(cx).is_some();
+    let reopen = reopens_overlays(
+        select.read(cx).mode,
+        request.mode,
+        request.recording_mode,
+        committed_area,
+    );
     let relevel =
         !reopen && rearm_changes_level(select.read(cx).recording_mode, request.recording_mode);
     if reopen {
@@ -3199,8 +3258,20 @@ fn restore_arranged_windows(cx: &mut App) {
 /// windows the picker shaped go back. Never while a capture runs, which may be
 /// recording them.
 pub(crate) fn restore_arranged_windows_if_idle(cx: &mut App) {
-    if RecordingSession::global(cx).read(cx).phase == Phase::Idle {
+    if RecordingSession::global(cx).read(cx).phase == Phase::Idle && !preparing_recording(cx) {
         restore_arranged_windows(cx);
+        if committed_area_overlay(cx).is_some() {
+            close_target_overlays(cx);
+        }
+    }
+}
+
+pub(crate) fn dismiss_cancelled_recording_area(cx: &mut App) {
+    if RecordingSession::global(cx).read(cx).phase == Phase::Idle
+        && committed_area_overlay(cx).is_some()
+        && !preparing_recording(cx)
+    {
+        dismiss_target_overlays(cx);
     }
 }
 
@@ -3488,6 +3559,9 @@ pub fn lower_target_overlays(lowered: bool, cx: &mut App) {
 /// Close the overlays and disarm the cursor probe, leaving the main window's
 /// selection alone.
 pub fn close_target_overlays(cx: &mut App) {
+    if !cx.global::<AppWindows>().overlays.is_empty() {
+        CaptureTurn::advance(cx);
+    }
     // A text capture the picker was opened for ends with the picker.
     crate::text_capture::cancel_pending();
     close_overlay_windows(cx);
@@ -3604,36 +3678,48 @@ fn retain_recording_area(
     Some(handle)
 }
 
+fn committed_area_overlay(cx: &App) -> Option<WindowHandle<OverlayWindow>> {
+    let [(_, handle)] = cx.global::<AppWindows>().overlays.as_slice() else {
+        return None;
+    };
+    handle.read(cx).ok()?.is_recording_area().then_some(*handle)
+}
+
+pub(crate) fn preparing_recording(cx: &App) -> bool {
+    cx.global::<AppWindows>()
+        .main
+        .read(cx)
+        .is_ok_and(MainWindow::is_preparing_recording)
+}
+
+fn recording_outline_level(phase: Phase, preparing: impl FnOnce() -> bool) -> Option<isize> {
+    if phase == Phase::Idle {
+        return preparing().then_some(0);
+    }
+    Some(platform::recording_area_level())
+}
+
 fn make_recording_area_passive(handle: WindowHandle<OverlayWindow>, cx: &mut App) {
     cx.spawn(async move |cx| {
-        let native = cx.update(|cx| {
-            if RecordingSession::global(cx).read(cx).phase == Phase::Idle
-                || !cx
-                    .global::<AppWindows>()
-                    .overlays
-                    .iter()
-                    .any(|(_, current)| *current == handle)
-            {
+        let outline = cx.update(|cx| {
+            let phase = RecordingSession::global(cx).read(cx).phase;
+            let level = recording_outline_level(phase, || preparing_recording(cx))?;
+            if committed_area_overlay(cx) != Some(handle) {
                 return None;
             }
-            Some(
-                handle
-                    .update(cx, |view, window, _| {
-                        view.is_recording_area()
-                            .then(|| platform::native_window(window))
-                            .flatten()
-                    })
-                    .ok()
-                    .flatten(),
-            )
+            let native = handle
+                .update(cx, |_, window, _| platform::native_window(window))
+                .ok()
+                .flatten();
+            Some((native, level))
         });
-        let Some(native) = native else {
+        let Some((native, level)) = outline else {
             return;
         };
         let passive = native.is_some_and(|native| {
             let passive = platform::set_window_click_through(&native, true);
             if passive {
-                platform::set_panel_level(&native, platform::recording_area_level());
+                platform::set_panel_level(&native, level);
             }
             passive
         });
@@ -3704,23 +3790,38 @@ fn overlay_handles(cx: &App) -> Vec<gpui::AnyWindowHandle> {
         .collect()
 }
 
-fn overlay_window_ids(cx: &mut App) -> Vec<scap_targets::WindowId> {
+fn overlay_window_numbers(cx: &mut App) -> impl Iterator<Item = isize> + '_ {
     let handles: Vec<_> = cx
         .global::<AppWindows>()
         .overlays
         .iter()
         .map(|(_, handle)| *handle)
         .collect();
-    handles
-        .into_iter()
-        .filter_map(|handle| {
-            handle
-                .update(cx, |_, window, _| platform::window_number(window))
-                .ok()
-                .flatten()
-        })
+    handles.into_iter().filter_map(move |handle| {
+        handle
+            .update(cx, |_, window, _| platform::window_number(window))
+            .ok()
+            .flatten()
+    })
+}
+
+fn overlay_window_ids(cx: &mut App) -> Vec<scap_targets::WindowId> {
+    overlay_window_numbers(cx)
         .filter_map(|number| number.to_string().parse().ok())
         .collect()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn picker_window_numbers(cx: &mut App) -> Vec<u32> {
+    let count = cx.global::<AppWindows>().overlays.len();
+    let numbers: Vec<_> = overlay_window_numbers(cx)
+        .filter_map(|number| u32::try_from(number).ok().filter(|id| *id != 0))
+        .collect();
+    if numbers.len() == count {
+        numbers
+    } else {
+        Vec::new()
+    }
 }
 
 /// The overlay's "Sign In To Use": close the picker and put the sign-in
@@ -5298,8 +5399,15 @@ fn defer_window_until_capture_safe(cx: &mut App) -> bool {
     if session.read(cx).clean_capture_controls_safe() {
         return false;
     }
-    session.update(cx, |session, cx| session.show_clean_capture_controls(cx));
+    if window_can_request_capture_pause(session.read(cx).mode(), session.read(cx).phase) {
+        session.update(cx, |session, cx| session.show_clean_capture_controls(cx));
+    }
     true
+}
+
+#[cfg(target_os = "linux")]
+fn window_can_request_capture_pause(mode: Option<RecordingMode>, phase: Phase) -> bool {
+    mode == Some(RecordingMode::Studio) && matches!(phase, Phase::Recording { .. })
 }
 
 #[cfg(target_os = "linux")]
@@ -8190,7 +8298,8 @@ fn open_editor_window(
     let (bounds, display_id) = opening_window_placement(preferred, cx);
 
     let Some(open_project) = crate::library::ProjectOpenInEditor::begin(&key) else {
-        tracing::info!(path = %key.display(), "recording is being deleted; editor remains closed");
+        crate::library::release_fresh_blank(&key, cx);
+        tracing::info!(path = %key.display(), "project is being edited or deleted; editor remains closed");
         return None;
     };
 
@@ -10834,13 +10943,19 @@ fn open_controls(
 /// was up -- the caller's cue to wait the same 150ms the Tauri command waits.
 pub fn prepare_for_screenshot_capture(cx: &mut App) -> bool {
     let overlay_was_visible = hide_cards_for_screenshot(cx);
+    hide_target_for_screenshot(cx) || overlay_was_visible
+}
+
+pub(crate) fn hide_target_for_screenshot(cx: &mut App) -> bool {
     if cx.global::<AppWindows>().overlays.is_empty() {
-        return hide_main_for_pickerless_capture(cx) || overlay_was_visible;
+        hide_main_for_pickerless_capture(cx)
+    } else {
+        close_picker_for_screenshot(cx)
     }
-    close_picker_for_screenshot(cx) || overlay_was_visible
 }
 
 pub fn hide_cards_for_screenshot(cx: &mut App) -> bool {
+    CaptureTurn::advance(cx);
     // Recent closes when a new capture starts, so it is never in the shot.
     let history_was_open = crate::capture_history::close_now(cx);
     let overlay_was_visible =
@@ -10970,8 +11085,8 @@ pub fn empty_overlays_for_screenshot(cx: &mut App) -> Option<impl Future<Output 
 /// `automationShouldOpenScreenshotEditor` default. A failure reveals the main
 /// window if the picker had hidden it, since nothing else will. A capture an
 /// automation rule can delete gets no recordings overlay card.
-pub fn screenshot_finished(
-    captured: Option<PathBuf>,
+pub(crate) fn screenshot_finished(
+    delivery: crate::screenshot::Delivery,
     editor_choice: Option<bool>,
     rule_deletes: bool,
     after_capture: Option<crate::screenshot_entry::AfterCapture>,
@@ -10984,8 +11099,12 @@ pub fn screenshot_finished(
         skip_preset = options.skip_preset,
         "screenshot finished"
     );
-    crate::pinned_screenshots::release_chrome_after_capture(cx);
-    captures_taken_over(cx);
+    let current = delivery.turn.is_none_or(|turn| turn.is_current(cx));
+    if current {
+        crate::pinned_screenshots::release_chrome_after_capture(cx);
+        captures_taken_over(cx);
+        take_picker_cleared_history(cx);
+    }
     // A "Capture Area & ..." shortcut adds its action to the after-capture
     // settings for this one capture.
     let mut card_settings = crate::screenshot_card::settings::Settings::load();
@@ -10997,12 +11116,16 @@ pub fn screenshot_finished(
     let copies = card_settings.after.copy || options.copy_to_clipboard;
     let held_picker: Vec<gpui::AnyWindowHandle> = held_picker.into_iter().map(Into::into).collect();
     let picker_held = !held_picker.is_empty();
-    if !picker_held {
+    let crate::screenshot::Delivery {
+        png: captured,
+        arrival,
+        ..
+    } = delivery;
+    if !picker_held && current {
         crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
     }
-    take_picker_cleared_history(cx);
-    let main_still_away = pickerless_capture_finished(cx);
-    if crate::screenshot_canvas::combine::claim_capture(captured.as_deref(), cx) {
+    let main_still_away = !current || pickerless_capture_finished(cx);
+    if current && crate::screenshot_canvas::combine::claim_capture(captured.as_deref(), cx) {
         if picker_held {
             release_held_picker(held_picker, cx);
         }
@@ -11012,7 +11135,9 @@ pub fn screenshot_finished(
         if picker_held {
             release_held_picker(held_picker, cx);
         }
-        crate::recordings_overlay::screenshot_captured(None, cx);
+        if current {
+            crate::recordings_overlay::screenshot_captured(None, cx);
+        }
         if main_still_away {
             return;
         }
@@ -11061,13 +11186,14 @@ pub fn screenshot_finished(
             let _ = cx.update(|cx| {
                 release_held_picker(held_picker, cx);
                 screenshot_landed(
-                    png,
+                    (png, arrival),
                     card_settings,
                     after_capture,
                     editor_choice,
                     rule_deletes,
                     false,
                     main_still_away,
+                    current,
                     cx,
                 );
             });
@@ -11086,13 +11212,14 @@ pub fn screenshot_finished(
         release_held_picker(held_picker, cx);
     }
     screenshot_landed(
-        png,
+        (png, arrival),
         card_settings,
         after_capture,
         editor_choice,
         rule_deletes,
         copies,
         main_still_away,
+        current,
         cx,
     );
 }
@@ -11113,13 +11240,14 @@ fn release_held_picker(held: Vec<gpui::AnyWindowHandle>, cx: &mut App) {
 /// `main_still_away`: a picker-less capture keeps the main window away.
 #[allow(clippy::too_many_arguments)]
 fn screenshot_landed(
-    png: PathBuf,
+    (png, arrival): (PathBuf, crate::screenshot_card::Arrival),
     card_settings: crate::screenshot_card::settings::Settings,
     after_capture: Option<crate::screenshot_entry::AfterCapture>,
     editor_choice: Option<bool>,
     rule_deletes: bool,
     copy: bool,
     main_still_away: bool,
+    current: bool,
     cx: &mut App,
 ) {
     // First, so the clipboard does not wait on the card and the other
@@ -11137,7 +11265,9 @@ fn screenshot_landed(
     // With its own card on, a screenshot no longer joins the Studio stack,
     // and a "Screenshot an area and ..." shortcut does only its one thing.
     let studio_card = !rule_deletes && !card_settings.after.show_card && after_capture.is_none();
-    crate::recordings_overlay::screenshot_captured(studio_card.then_some(png.as_path()), cx);
+    if current {
+        crate::recordings_overlay::screenshot_captured(studio_card.then_some(png.as_path()), cx);
+    }
     if !rule_deletes {
         crate::pinned_screenshots::remember_screenshot(&png, cx);
     }
@@ -11160,7 +11290,7 @@ fn screenshot_landed(
         crate::screenshot_entry::after_capture_extras(after, &png, cx);
     }
     if !rule_deletes {
-        crate::screenshot_card::captured(&png, &card_settings, cx);
+        crate::screenshot_card::captured(&png, &card_settings, arrival, cx);
     }
 
     if editor_choice.unwrap_or(card_settings.after.open_editor) {
@@ -11689,6 +11819,20 @@ fn close_controls(session: &Entity<RecordingSession>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    #[gpui::test]
+    fn an_old_text_grab_cannot_take_a_new_pickers_history(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let old = super::CaptureTurn::current(cx);
+            super::CaptureTurn::advance(cx);
+            let next = super::CaptureTurn::current(cx);
+            cx.set_global(super::PickerClearedHistory(true));
+            assert!(!old.is_current(cx));
+            assert!(next.is_current(cx));
+            old.restore_after_text_grab(false, cx);
+            assert!(super::take_picker_cleared_history(cx));
+        });
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn wayland_unplug_closes_the_overlay_of_the_output_that_went() {
@@ -11978,6 +12122,18 @@ mod tests {
                 scap_targets::bounds::LogicalPosition::new(x, y),
                 scap_targets::bounds::LogicalSize::new(width, height),
             ),
+        }
+    }
+
+    #[test]
+    fn committed_area_sits_below_start_prompts_until_recording_or_cancel() {
+        assert_eq!(recording_outline_level(Phase::Idle, || true), Some(0));
+        assert_eq!(recording_outline_level(Phase::Idle, || false), None);
+        for phase in [Phase::Starting, Phase::Recording { paused: false }] {
+            assert_eq!(
+                recording_outline_level(phase, || unreachable!()),
+                Some(platform::recording_area_level())
+            );
         }
     }
 
@@ -12546,11 +12702,35 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[test]
+    fn opening_a_window_never_stops_clean_capture_or_arms_a_later_stop() {
+        for phase in [
+            Phase::Idle,
+            Phase::Starting,
+            Phase::Recording { paused: false },
+            Phase::Recording { paused: true },
+            Phase::Stopping,
+        ] {
+            assert!(!window_can_request_capture_pause(
+                Some(RecordingMode::Instant),
+                phase
+            ));
+            assert!(!window_can_request_capture_pause(None, phase));
+            assert_eq!(
+                window_can_request_capture_pause(Some(RecordingMode::Studio), phase),
+                matches!(phase, Phase::Recording { .. })
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     fn pending_clean_capture(mode: RecordingMode, wayland: bool) -> CleanCaptureUi {
         CleanCaptureUi {
             generation: 7,
             config: Some(StartConfig {
                 mode,
+                instant_account: mode.instant_account(),
+                instant_resolution_choice: None,
                 target: ScreenCaptureTarget::Display {
                     id: "1".parse().unwrap(),
                 },
@@ -13729,38 +13909,61 @@ mod tests {
 
     #[test]
     fn area_screenshots_reopen_the_overlays_instead_of_inheriting_a_selection() {
-        assert!(reopens_overlays(None, TargetType::Area, Mode::Screenshot));
+        assert!(reopens_overlays(
+            None,
+            TargetType::Area,
+            Mode::Screenshot,
+            false
+        ));
         assert!(reopens_overlays(
             Some(TargetType::Display),
             TargetType::Area,
-            Mode::Studio
+            Mode::Studio,
+            false,
         ));
         assert!(reopens_overlays(
             Some(TargetType::Area),
             TargetType::Area,
-            Mode::Screenshot
+            Mode::Screenshot,
+            false,
         ));
 
         assert!(!reopens_overlays(
             Some(TargetType::Area),
             TargetType::Area,
-            Mode::Studio
+            Mode::Studio,
+            false,
         ));
         assert!(!reopens_overlays(
             Some(TargetType::Area),
             TargetType::Area,
-            Mode::Instant
+            Mode::Instant,
+            false,
         ));
         assert!(!reopens_overlays(
             Some(TargetType::Display),
             TargetType::Display,
-            Mode::Screenshot
+            Mode::Screenshot,
+            false,
         ));
         assert!(!reopens_overlays(
             Some(TargetType::Window),
             TargetType::Window,
-            Mode::Screenshot
+            Mode::Screenshot,
+            false,
         ));
+    }
+
+    #[test]
+    fn rearming_an_area_replaces_the_committed_outline_but_keeps_an_editable_crop() {
+        for mode in [Mode::Studio, Mode::Instant] {
+            for committed in [false, true] {
+                assert_eq!(
+                    reopens_overlays(Some(TargetType::Area), TargetType::Area, mode, committed),
+                    committed
+                );
+            }
+        }
     }
 
     fn title_rule(title: &str) -> WindowExclusion {

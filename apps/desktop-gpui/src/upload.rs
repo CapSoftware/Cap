@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::auth::{self, AuthApiError};
 
+pub(crate) mod bandwidth;
 pub(crate) mod instant_cleanup;
 #[cfg(test)]
 mod multipart_tests;
@@ -29,6 +30,8 @@ const MAX_CHUNK_SIZE: u64 = 15 * 1024 * 1024;
 const DRIVE_CHUNK_ALIGNMENT: u64 = 256 * 1024;
 const MAX_SEGMENT_UPLOADS: usize = 6;
 const SEGMENT_URL_PREFETCH: u32 = 20;
+const SEGMENT_URL_FALLBACK_DELAY: Duration = Duration::from_secs(12);
+const SEGMENT_URL_BATCH_COOLDOWN: Duration = Duration::from_secs(4);
 const SEGMENT_UPLOAD_ATTEMPTS: u32 = 3;
 const SEGMENT_RETRY_WINDOW: Duration = Duration::from_secs(5 * 60);
 const SEGMENT_RETRY_MIN_DELAY: Duration = Duration::from_secs(2);
@@ -69,7 +72,7 @@ pub struct InstantUpload {
     metadata_lock: Arc<Mutex<()>>,
     completion_permit: Option<tokio::sync::oneshot::Sender<()>>,
     completion_control: Option<CompletionControl>,
-    bridge: Option<std::thread::JoinHandle<()>>,
+    bridge: Option<SegmentBridge>,
     ownership: Option<cap_recording::upload_resume::UploadLock>,
     prior_attempts: u32,
     request_context: Option<auth::UploadRequestContext>,
@@ -78,6 +81,7 @@ pub struct InstantUpload {
 
 #[derive(Default)]
 struct UploadReads {
+    instant_content: Option<PathBuf>,
     active: std::sync::atomic::AtomicUsize,
     finished: tokio::sync::Notify,
 }
@@ -102,6 +106,31 @@ impl UploadReads {
 
 tokio::task_local! {
     static UPLOAD_READS: Arc<UploadReads>;
+}
+
+pub(crate) fn require_recording_uploadable(
+    project: &Path,
+    meta: &RecordingMeta,
+) -> Result<(), String> {
+    if matches!(meta.inner, cap_project::RecordingMetaInner::Instant(_)) {
+        queue::status(project, meta).map_err(|loss| loss.message().to_string())?;
+        cap_recording::instant_video::ensure_finished(&project.join("content"))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn require_project_uploadable(project: &Path) -> Result<(), String> {
+    let meta = RecordingMeta::load_for_project(project).map_err(|error| error.to_string())?;
+    require_recording_uploadable(project, &meta)
+}
+
+fn check_instant_upload() -> Result<(), String> {
+    UPLOAD_READS
+        .try_with(|reads| match &reads.instant_content {
+            Some(content) => crate::instant_integrity::require_uploadable(content),
+            None => Ok(()),
+        })
+        .unwrap_or(Ok(()))
 }
 
 async fn tracked_upload_read<T: Send + 'static>(
@@ -240,6 +269,12 @@ impl SegmentUploadManifest {
     fn has_video_content(&self) -> bool {
         self.video_init_uploaded && !self.video_segments.is_empty()
     }
+
+    fn encoded(&self) -> Result<bytes::Bytes, String> {
+        serde_json::to_vec(self)
+            .map(bytes::Bytes::from)
+            .map_err(|error| format!("Failed to serialize instant upload manifest: {error}"))
+    }
 }
 
 // Only the share page's early playback reads this; the complete manifest stays
@@ -337,6 +372,16 @@ pub async fn prepare_instant_upload(
     })
 }
 
+struct SegmentSource {
+    events: std::sync::mpsc::Receiver<SegmentCompletedEvent>,
+    monitor: Option<Arc<bandwidth::Monitor>>,
+}
+
+struct SegmentBridge {
+    worker: std::thread::JoinHandle<()>,
+    monitor: Option<Arc<bandwidth::Monitor>>,
+}
+
 pub(crate) fn start_instant_upload(
     video: VideoUploadInfo,
     project_path: PathBuf,
@@ -348,30 +393,47 @@ pub(crate) fn start_instant_upload(
         .map_err(|error| error.to_string())?;
     let state =
         queue::read_state(&project_path)?.ok_or("The recording has no saved upload identity")?;
+    if let Some(error) = state.incomplete_error() {
+        return Err(error.to_string());
+    }
     let request_context = state.request_context()?;
     start_instant_upload_with_ownership(
         video,
         project_path,
-        segment_rx,
+        segment_rx.map(|events| SegmentSource {
+            events,
+            monitor: bandwidth::Monitor::new(&state).map(Arc::new),
+        }),
         metadata_lock,
         authorization,
         ownership,
         state.attempt_count(),
-        Some(request_context),
+        UploadStart::Recording(Some(request_context)),
     )
+}
+
+enum UploadStart {
+    Recording(Option<auth::UploadRequestContext>),
+    Resume(auth::UploadRequestContext),
 }
 
 #[allow(clippy::too_many_arguments)]
 fn start_instant_upload_with_ownership(
     video: VideoUploadInfo,
     project_path: PathBuf,
-    segment_rx: Option<std::sync::mpsc::Receiver<SegmentCompletedEvent>>,
+    source: Option<SegmentSource>,
     metadata_lock: Arc<Mutex<()>>,
     authorization: Option<CompletionAuthorization>,
     ownership: cap_recording::upload_resume::UploadLock,
     prior_attempts: u32,
-    request_context: Option<auth::UploadRequestContext>,
+    start: UploadStart,
 ) -> Result<InstantUpload, String> {
+    let content = project_path.join("content");
+    crate::instant_integrity::require_uploadable(&content)?;
+    let request_context = match start {
+        UploadStart::Recording(context) => context,
+        UploadStart::Resume(context) => Some(context),
+    };
     let (completion_permit, required, completion_control) = match authorization {
         Some(authorization) => (
             Some(authorization.permit),
@@ -384,30 +446,43 @@ fn start_instant_upload_with_ownership(
         || Arc::new(AtomicBool::new(false)),
         |control| control.cancel.clone(),
     );
-    let reads = Arc::new(UploadReads::default());
+    let reads = Arc::new(UploadReads {
+        instant_content: Some(content),
+        ..Default::default()
+    });
     let mut bridge = None;
-    let segment_upload = if let Some(segment_rx) = segment_rx {
+    let segment_upload = if let Some(SegmentSource {
+        events: segment_rx,
+        monitor,
+    }) = source
+    {
+        let bridge_monitor = monitor.clone();
         let (events_tx, events_rx) = flume::unbounded();
         let bridge_cancel = cancel.clone();
-        bridge = Some(
-            std::thread::Builder::new()
-                .name("gpui-instant-segments".to_string())
-                .stack_size(crate::MEDIA_THREAD_STACK_SIZE)
-                .spawn(move || {
-                    while !bridge_cancel.load(Ordering::Acquire) && !events_tx.is_disconnected() {
-                        match segment_rx.recv_timeout(Duration::from_millis(20)) {
-                            Ok(event) => {
-                                if events_tx.send(event).is_err() {
-                                    break;
-                                }
+        let worker = std::thread::Builder::new()
+            .name("gpui-instant-segments".to_string())
+            .stack_size(crate::MEDIA_THREAD_STACK_SIZE)
+            .spawn(move || {
+                while !bridge_cancel.load(Ordering::Acquire) && !events_tx.is_disconnected() {
+                    match segment_rx.recv_timeout(Duration::from_millis(20)) {
+                        Ok(event) => {
+                            if let Some(meter) = &bridge_monitor {
+                                meter.produced(&event);
                             }
-                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                            if events_tx.send(event).is_err() {
+                                break;
+                            }
                         }
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                     }
-                })
-                .map_err(|error| format!("Failed to start instant upload: {error}"))?,
-        );
+                }
+            })
+            .map_err(|error| format!("Failed to start instant upload: {error}"))?;
+        bridge = Some(SegmentBridge {
+            worker,
+            monitor: monitor.clone(),
+        });
 
         let upload_video = video.clone();
         let upload_cancel = cancel.clone();
@@ -425,6 +500,7 @@ fn start_instant_upload_with_ownership(
                     upload_cancel,
                     upload_metadata_lock,
                     required,
+                    monitor,
                 )
                 .await
             },
@@ -449,12 +525,35 @@ fn start_instant_upload_with_ownership(
 }
 
 impl InstantUpload {
+    pub(crate) fn upload_speed_at_stop(&self) -> Option<bandwidth::Reading> {
+        self.bridge.as_ref()?.monitor.as_ref()?.reading()
+    }
+
+    pub(crate) fn remember_upload_speed(
+        &self,
+        output_size: (u32, u32),
+        reading: bandwidth::Reading,
+    ) {
+        if !self.cancel.load(Ordering::Acquire)
+            && let Some(monitor) = self
+                .bridge
+                .as_ref()
+                .and_then(|bridge| bridge.monitor.as_ref())
+        {
+            monitor.remember(output_size, reading);
+        }
+    }
+
     pub fn video(&self) -> &VideoUploadInfo {
         &self.video
     }
 
     pub(crate) fn metadata_lock(&self) -> &Mutex<()> {
         &self.metadata_lock
+    }
+
+    pub(crate) fn shared_metadata_lock(&self) -> Arc<Mutex<()>> {
+        self.metadata_lock.clone()
     }
 
     #[cfg(test)]
@@ -508,6 +607,7 @@ impl InstantUpload {
     fn join_bridge(&mut self) -> Result<(), String> {
         if let Some(bridge) = self.bridge.take() {
             bridge
+                .worker
                 .join()
                 .map_err(|_| "Instant upload event bridge failed".to_string())?;
         }
@@ -517,17 +617,14 @@ impl InstantUpload {
     fn screenshot_upload(
         &self,
         project_path: &Path,
-    ) -> impl Future<Output = Result<(), String>> + Send + use<> {
+    ) -> impl Future<Output = Result<ThumbnailUpload, String>> + Send + use<> {
         let video_id = self.video.id.clone();
         let path = project_path.join("screenshots/display.jpg");
-        #[cfg(target_os = "linux")]
         let cancel = self.cancel.clone();
         async move {
-            #[cfg(target_os = "linux")]
-            let result = upload_screenshot_with_cancel(&video_id, &path, &cancel).await;
-            #[cfg(not(target_os = "linux"))]
-            let result = upload_screenshot(&video_id, &path).await;
-            result.map_err(|error| format!("Instant recording thumbnail upload failed: {error}"))
+            upload_instant_thumbnail(&video_id, &path, &cancel)
+                .await
+                .map_err(|error| format!("Instant recording thumbnail upload failed: {error}"))
         }
     }
 
@@ -542,14 +639,44 @@ impl InstantUpload {
             return Err(error);
         }
         let (screenshot, segments) = tokio::join!(screenshot, self.finish_segments());
-        screenshot?;
-        segments
+        let screenshot = screenshot?;
+        segments?;
+        if let ThumbnailUpload::Deferred {
+            bytes,
+            deadline,
+            reserve,
+        } = screenshot
+        {
+            // A long wait for media can outlast the deadline. Only unspent request time is reserved.
+            thumbnail_step(
+                deadline.max(tokio::time::Instant::now() + reserve),
+                presigned_put_bytes_inner(
+                    &self.video.id,
+                    SCREENSHOT_SUBPATH,
+                    bytes,
+                    Some(&self.cancel),
+                ),
+            )
+            .await
+            .map_err(|error| format!("Instant recording thumbnail upload failed: {error}"))?;
+        }
+        Ok(())
     }
 
-    pub async fn cancel(&mut self, query: Option<&str>) -> Result<(), String> {
+    pub async fn cancel(
+        &mut self,
+        query: Option<&str>,
+        superseded: Option<&Path>,
+    ) -> Result<(), String> {
         self.abort_segments().await;
+        if let Some(project) = superseded {
+            require_project_uploadable(project)?;
+        }
         if let Some(ownership) = &self.ownership {
             queue::record_cancelled(ownership.project_path())?;
+        }
+        if let Some(project) = superseded {
+            require_project_uploadable(project)?;
         }
         with_upload_context(
             self.request_context.clone(),
@@ -607,9 +734,14 @@ async fn run_segment_upload(
     cancel: Arc<AtomicBool>,
     metadata_lock: Arc<Mutex<()>>,
     authorization: Option<CompletionRequirement>,
+    monitor: Option<Arc<bandwidth::Monitor>>,
 ) -> Result<(), String> {
     let result = upload_segments(
-        &LiveSegmentTransport::default(),
+        &LiveSegmentTransport {
+            content: Some(project_path.join("content")),
+            monitor,
+            ..Default::default()
+        },
         &video.id,
         events,
         cancel.clone(),
@@ -679,6 +811,51 @@ fn segment_retry_backoff(round: u32) -> Duration {
         .min(SEGMENT_RETRY_MAX_DELAY)
 }
 
+#[derive(Default)]
+struct SegmentUrls {
+    urls: Mutex<HashMap<String, String>>,
+    updated: tokio::sync::Notify,
+}
+
+impl SegmentUrls {
+    fn extend(&self, urls: HashMap<String, String>) {
+        self.urls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .extend(urls);
+        self.updated.notify_waiters();
+    }
+
+    async fn target(
+        &self,
+        video_id: &str,
+        subpath: &str,
+        cancel: &AtomicBool,
+    ) -> Result<SignedUploadTarget, AuthApiError> {
+        let individual = presign_put_target(video_id, subpath, Some(cancel));
+        tokio::pin!(individual);
+        loop {
+            let updated = self.updated.notified();
+            if let Some(url) = self
+                .urls
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(subpath)
+            {
+                return Ok(SignedUploadTarget {
+                    url,
+                    headers: HashMap::new(),
+                });
+            }
+
+            tokio::select! {
+                target = &mut individual => return target,
+                _ = updated => {}
+            }
+        }
+    }
+}
+
 trait SegmentTransport: Send + Sync {
     fn prepare(
         &self,
@@ -697,13 +874,14 @@ trait SegmentTransport: Send + Sync {
         &self,
         video_id: String,
         event: SegmentCompletedEvent,
-        signed_urls: Arc<Mutex<HashMap<String, String>>>,
+        signed_urls: Arc<SegmentUrls>,
         cancel: Arc<AtomicBool>,
     ) -> impl Future<Output = Result<SegmentCompletedEvent, SegmentUploadError>> + Send;
     fn manifest(
         &self,
         video_id: &str,
-        manifest: &SegmentUploadManifest,
+        manifest: bytes::Bytes,
+        complete: bool,
         cancel: &Arc<AtomicBool>,
     ) -> impl Future<Output = Result<(), String>> + Send;
     fn complete(
@@ -729,24 +907,38 @@ impl ReusableUploadTarget {
 }
 
 #[derive(Default)]
+struct ManifestSigning {
+    pending: bool,
+    target: Option<ReusableUploadTarget>,
+}
+
+#[derive(Default)]
 struct LiveSegmentTransport {
-    manifest_target: Mutex<Option<ReusableUploadTarget>>,
+    content: Option<PathBuf>,
+    manifest_signing: Mutex<ManifestSigning>,
+    manifest_ready: tokio::sync::Notify,
+    monitor: Option<Arc<bandwidth::Monitor>>,
 }
 
 impl LiveSegmentTransport {
-    fn reusable_manifest_target(&self) -> Option<ReusableUploadTarget> {
-        self.manifest_target
+    fn manifest_signing(&self) -> std::sync::MutexGuard<'_, ManifestSigning> {
+        self.manifest_signing
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .take()
-            .filter(ReusableUploadTarget::is_fresh)
     }
 
-    fn keep_manifest_target(&self, target: Option<ReusableUploadTarget>) {
-        *self
-            .manifest_target
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = target;
+    async fn reusable_manifest_target(&self) -> Option<ReusableUploadTarget> {
+        loop {
+            let ready = self.manifest_ready.notified();
+            {
+                let mut signing = self.manifest_signing();
+                let target = signing.target.take().filter(ReusableUploadTarget::is_fresh);
+                if target.is_some() || !signing.pending {
+                    return target;
+                }
+            }
+            ready.await;
+        }
     }
 }
 
@@ -762,6 +954,7 @@ impl SegmentTransport for LiveSegmentTransport {
                 version: u32,
                 prepared: Vec<Segment>,
             }
+            check_instant_upload()?;
             let response = auth::authed_request(
                 reqwest::Method::POST,
                 "/api/recording/prepare",
@@ -792,37 +985,62 @@ impl SegmentTransport for LiveSegmentTransport {
         start: u32,
         count: u32,
     ) -> Result<HashMap<String, String>, String> {
+        check_instant_upload()?;
         let signed_at = tokio::time::Instant::now();
-        let mut urls = prefetch_segment_urls(video_id, start, count)
-            .await
-            .map_err(|error| error.to_string())?;
-        if let Some(url) = urls.remove(MANIFEST_SUBPATH) {
-            self.keep_manifest_target(ReusableUploadTarget::new(
-                SignedUploadTarget {
-                    url,
-                    headers: HashMap::new(),
-                },
-                signed_at,
-            ));
+        if start == 1 {
+            self.manifest_signing().pending = true;
         }
-        Ok(urls)
+        let mut result = prefetch_segment_urls(video_id, start, count).await;
+        if start == 1 {
+            let target = result
+                .as_mut()
+                .ok()
+                .and_then(|urls| urls.remove(MANIFEST_SUBPATH))
+                .and_then(|url| {
+                    ReusableUploadTarget::new(
+                        SignedUploadTarget {
+                            url,
+                            headers: HashMap::new(),
+                        },
+                        signed_at,
+                    )
+                });
+            {
+                let mut signing = self.manifest_signing();
+                signing.pending = false;
+                if target.is_some() {
+                    signing.target = target;
+                }
+            }
+            self.manifest_ready.notify_waiters();
+        }
+        result.map_err(|error| error.to_string())
     }
     async fn segment(
         &self,
         video_id: String,
         event: SegmentCompletedEvent,
-        signed_urls: Arc<Mutex<HashMap<String, String>>>,
+        signed_urls: Arc<SegmentUrls>,
         cancel: Arc<AtomicBool>,
     ) -> Result<SegmentCompletedEvent, SegmentUploadError> {
-        upload_segment_with_retry(video_id, event, signed_urls, cancel).await
+        upload_segment_with_retry(
+            video_id,
+            event,
+            signed_urls,
+            cancel,
+            self.monitor.as_deref(),
+        )
+        .await
     }
     async fn manifest(
         &self,
         video_id: &str,
-        manifest: &SegmentUploadManifest,
+        manifest: bytes::Bytes,
+        complete: bool,
         cancel: &Arc<AtomicBool>,
     ) -> Result<(), String> {
-        upload_segment_manifest_with_retry(self, video_id, manifest, cancel).await
+        let content = self.content.as_deref().filter(|_| complete);
+        upload_segment_manifest_with_retry(self, video_id, manifest, content, cancel).await
     }
     async fn complete(&self, video_id: &str, cancel: &Arc<AtomicBool>) -> Result<(), String> {
         signal_recording_complete_with_retry(video_id, cancel).await
@@ -841,6 +1059,7 @@ async fn upload_segments(
     let mut uploads = FuturesUnordered::new();
     let mut events_closed = false;
     let mut last_manifest_upload: Option<tokio::time::Instant> = None;
+    let mut progress_request = None;
     let mut preparation = Preparation::default();
     let mut preparation_enabled = true;
     let mut preparation_batch = Vec::new();
@@ -848,41 +1067,58 @@ async fn upload_segments(
     preparation_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut preparation_request = None;
     let mut next_preparation_request = tokio::time::Instant::now();
-    let mut next_prefetch = SEGMENT_URL_PREFETCH + 1;
+    let signed_urls = Arc::new(SegmentUrls::default());
+    let mut next_prefetch = 1;
+    let mut refill = Some(Box::pin(transport.prefetch(
+        video_id,
+        next_prefetch,
+        SEGMENT_URL_PREFETCH,
+    )));
+    let mut fallback_at = Some(tokio::time::Instant::now() + SEGMENT_URL_FALLBACK_DELAY);
+    let mut waiting_for_refill = None;
+    let mut refill_retry_at = None;
     let mut deferred = VecDeque::new();
     let mut first_failures: HashMap<String, (tokio::time::Instant, String)> = HashMap::new();
     let mut retry_round = 0u32;
     let mut retry_at = tokio::time::Instant::now();
-    let prefetched = checked_segment_step(&cancel, || async {
-        Ok(transport.prefetch(video_id, 1, SEGMENT_URL_PREFETCH).await)
-    })
-    .await?;
-    let prefetched = match prefetched {
-        Err(error) if error == GOOGLE_DRIVE_FULL => return Err(error),
-        prefetched => prefetched,
-    };
-    let signed_urls = Arc::new(Mutex::new(prefetched.unwrap_or_else(|error| {
-        tracing::warn!("Failed to prefetch instant upload URLs: {error}");
-        HashMap::new()
-    })));
 
     loop {
         if cancel.load(Ordering::Acquire) {
             return Err("Instant recording upload cancelled".into());
         }
-        if events_closed && uploads.is_empty() && deferred.is_empty() && authorized {
+        if events_closed
+            && uploads.is_empty()
+            && deferred.is_empty()
+            && authorized
+            && progress_request.is_none()
+        {
             break;
         }
         let retry_deadline = first_failures
             .values()
             .map(|(first_failure, _)| *first_failure + SEGMENT_RETRY_WINDOW)
-            .min();
+            .min()
+            .filter(|_| authorized);
+        let retry_limit = if !authorized && first_failures.len() >= MAX_SEGMENT_UPLOADS {
+            1
+        } else {
+            MAX_SEGMENT_UPLOADS
+        };
         let guarded = authorization.is_some();
         let (permission, denial) = match authorization.as_mut() {
             Some(required) => (Some(&mut required.permission), Some(&mut required.denied)),
             None => (None, None),
         };
         tokio::select! {
+            uploaded = async { progress_request.as_mut().unwrap().await }, if progress_request.is_some() => {
+                progress_request = None;
+                check_segment_cancelled(&cancel)?;
+                if let Err(error) = uploaded {
+                    if error == GOOGLE_DRIVE_FULL { return Err(error); }
+                    tracing::warn!("Instant progress manifest upload failed; retrying at the next interval: {error}");
+                }
+                last_manifest_upload = Some(tokio::time::Instant::now());
+            }
             _ = preparation_interval.tick(), if preparation_enabled && preparation_request.is_none() => {
                 if tokio::time::Instant::now() < next_preparation_request { continue; }
                 preparation_batch = preparation.next_batch(manifest.video_segments.iter().map(|segment| segment.index), manifest.audio_segments.iter().map(|segment| segment.index));
@@ -905,33 +1141,69 @@ async fn upload_segments(
             permission = async { permission.unwrap().await }, if !authorized => {
                 permission.map_err(|_| "Instant completion was not authorized".to_string())?;
                 authorized = true;
+                // Don't spend the post-Stop retry budget while capture is still writing to disk.
+                retry_round = 0;
+                retry_at = tokio::time::Instant::now();
+                for (since, _) in first_failures.values_mut() {
+                    *since = retry_at;
+                }
             }
             _ = async {
                 let denial = denial.unwrap();
                 let denied = *denial.borrow_and_update();
                 if !denied { let _ = denial.changed().await; }
             }, if guarded => {
+                check_segment_cancelled(&cancel)?;
                 return Err("Instant completion authorization was revoked".into());
             }
-            next_event = events.recv_async(), if !events_closed && uploads.len() < MAX_SEGMENT_UPLOADS => {
+            // Keep the batch alive so a late response can still supply the fallback signers.
+            _ = async { tokio::time::sleep_until(fallback_at.unwrap()).await }, if fallback_at.is_some() => {
+                fallback_at = None;
+            }
+            response = async { refill.as_mut().unwrap().await }, if refill.is_some() => {
+                refill = None;
+                fallback_at = None;
+                check_segment_cancelled(&cancel)?;
+                match response {
+                    Ok(urls) => {
+                        signed_urls.extend(urls);
+                        next_prefetch = next_prefetch.saturating_add(SEGMENT_URL_PREFETCH);
+                        refill_retry_at = None;
+                    }
+                    Err(error) if error == GOOGLE_DRIVE_FULL => return Err(error),
+                    Err(error) => {
+                        if next_prefetch == 1 {
+                            next_prefetch = SEGMENT_URL_PREFETCH + 1;
+                        }
+                        refill_retry_at = Some(tokio::time::Instant::now() + SEGMENT_URL_BATCH_COOLDOWN);
+                        tracing::warn!("Failed to extend instant upload URLs: {error}");
+                    }
+                }
+            }
+            next_event = async {
+                match waiting_for_refill.take() {
+                    Some(event) => Ok(event),
+                    None => events.recv_async().await,
+                }
+            }, if !events_closed && deferred.len() + uploads.len() < MAX_SEGMENT_UPLOADS
+                && (waiting_for_refill.is_none() || fallback_at.is_none()) => {
                 match next_event {
                     Ok(event) => {
                         if cancel.load(Ordering::Acquire) {
                             return Err("Instant recording upload cancelled".to_string());
                         }
-                        if event.media_type == SegmentMediaType::Video
-                            && event.index.saturating_add(5) >= next_prefetch
+                        if refill.is_none()
+                            && (event.index >= next_prefetch || (event.media_type == SegmentMediaType::Video
+                                && event.index.saturating_add(5) >= next_prefetch))
+                            && refill_retry_at.is_none_or(|at| tokio::time::Instant::now() >= at)
                         {
-                            match checked_segment_step(&cancel, || async {
-                                Ok(transport.prefetch(video_id, next_prefetch, SEGMENT_URL_PREFETCH).await)
-                            }).await? {
-                                Ok(urls) => {
-                                    signed_urls.lock().unwrap_or_else(|error| error.into_inner()).extend(urls);
-                                    next_prefetch = next_prefetch.saturating_add(SEGMENT_URL_PREFETCH);
-                                }
-                                Err(error) if error == GOOGLE_DRIVE_FULL => return Err(error),
-                                Err(error) => tracing::warn!("Failed to extend instant upload URLs: {error}"),
-                            }
+                            next_prefetch = next_prefetch.max(event.index);
+                            refill = Some(Box::pin(transport.prefetch(video_id, next_prefetch, SEGMENT_URL_PREFETCH)));
+                            fallback_at = Some(tokio::time::Instant::now() + SEGMENT_URL_FALLBACK_DELAY);
+                        }
+                        if event.index.max(1) >= next_prefetch && fallback_at.is_some() {
+                            waiting_for_refill = Some(event);
+                            continue;
                         }
                         uploads.push(transport.segment(
                             video_id.to_string(),
@@ -951,8 +1223,9 @@ async fn upload_segments(
                     .unwrap_or_default();
                 return Err(error);
             }
-            _ = tokio::time::sleep_until(retry_at), if !deferred.is_empty() && uploads.len() < MAX_SEGMENT_UPLOADS => {
-                while uploads.len() < MAX_SEGMENT_UPLOADS {
+            _ = tokio::time::sleep_until(retry_at), if !deferred.is_empty()
+                && uploads.len() < retry_limit => {
+                while uploads.len() < retry_limit {
                     let Some(event) = deferred.pop_front() else { break };
                     uploads.push(transport.segment(
                         video_id.to_string(),
@@ -972,7 +1245,7 @@ async fn upload_segments(
                         let (first_failure, last_error) = first_failures
                             .entry(segment_subpath(&event))
                             .or_insert_with(|| (now, String::new()));
-                        if now.duration_since(*first_failure) >= SEGMENT_RETRY_WINDOW {
+                        if authorized && now.duration_since(*first_failure) >= SEGMENT_RETRY_WINDOW {
                             return Err(error);
                         }
                         last_error.clone_from(&error);
@@ -986,24 +1259,23 @@ async fn upload_segments(
                     }
                 };
                 if !first_failures.is_empty() {
-                    first_failures.remove(&segment_subpath(&event));
-                    retry_round = 0;
-                    retry_at = tokio::time::Instant::now();
+                    if first_failures.remove(&segment_subpath(&event)).is_some() {
+                        retry_round = 0;
+                        retry_at = tokio::time::Instant::now();
+                    } else if retry_round == 1 {
+                        retry_at = tokio::time::Instant::now();
+                    }
                 }
                 manifest.record(&event);
-                if manifest.has_video_content()
+                let ready_to_finalize = authorized && uploads.is_empty() && deferred.is_empty()
+                    && waiting_for_refill.is_none()
+                    && (events_closed || (events.is_disconnected() && events.is_empty()));
+                if !ready_to_finalize && progress_request.is_none() && manifest.has_video_content()
                     && last_manifest_upload.is_none_or(|last| last.elapsed() >= MANIFEST_UPLOAD_INTERVAL)
                 {
                     check_segment_cancelled(&cancel)?;
-                    let uploaded = transport.manifest(video_id, &manifest, &cancel).await;
-                    check_segment_cancelled(&cancel)?;
-                    if let Err(error) = uploaded {
-                        if error == GOOGLE_DRIVE_FULL {
-                            return Err(error);
-                        }
-                        tracing::warn!("Instant progress manifest upload failed; retrying at the next interval: {error}");
-                    }
-                    last_manifest_upload = Some(tokio::time::Instant::now());
+                    // Media can keep moving, but progress and final writes share one object key.
+                    progress_request = Some(Box::pin(transport.manifest(video_id, manifest.encoded()?, manifest.is_complete, &cancel)));
                 }
             }
             else => break,
@@ -1034,7 +1306,18 @@ async fn upload_segments(
     {
         return Err("Uploaded segments do not match the complete local recording".into());
     }
-    checked_segment_step(&cancel, || transport.manifest(video_id, &manifest, &cancel)).await?;
+    let final_manifest = manifest.encoded()?;
+    let publish = checked_segment_step(&cancel, || {
+        transport.manifest(video_id, final_manifest, manifest.is_complete, &cancel)
+    });
+    if let Some(initial_batch) = refill.filter(|_| next_prefetch == 1) {
+        alongside(publish, async {
+            let _ = initial_batch.await;
+        })
+        .await?;
+    } else {
+        publish.await?;
+    }
     if expected.is_some() {
         return Ok(());
     }
@@ -1123,16 +1406,12 @@ async fn prefetch_segment_urls(
 async fn upload_segment_with_retry(
     video_id: String,
     event: SegmentCompletedEvent,
-    signed_urls: Arc<Mutex<HashMap<String, String>>>,
+    signed_urls: Arc<SegmentUrls>,
     cancel: Arc<AtomicBool>,
+    monitor: Option<&bandwidth::Monitor>,
 ) -> Result<SegmentCompletedEvent, SegmentUploadError> {
     let subpath = segment_subpath(&event);
-    let bytes = read_completed_segment(&event, &subpath, &cancel).await?;
-    let mut cached_url = signed_urls
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .remove(&subpath);
-
+    let bytes = bytes::Bytes::from(read_completed_segment(&event, &subpath, &cancel).await?);
     for attempt in 0..SEGMENT_UPLOAD_ATTEMPTS {
         if cancel.load(Ordering::Acquire) {
             return Err("Instant recording upload cancelled".to_string().into());
@@ -1141,23 +1420,27 @@ async fn upload_segment_with_retry(
             segment_retry_delay(&cancel, Duration::from_millis(250u64 << attempt)).await?;
         }
 
-        let result = if let Some(url) = cached_url.take() {
-            upload_signed_bytes_inner(
-                SignedUploadTarget {
-                    url,
-                    headers: HashMap::new(),
-                },
-                &subpath,
-                bytes.clone(),
-                Some(&cancel),
-            )
-            .await
-        } else {
-            presigned_put_bytes_inner(&video_id, &subpath, bytes.clone(), Some(&cancel)).await
+        let target = signed_urls.target(&video_id, &subpath, &cancel).await;
+        let started = monitor.map(|_| tokio::time::Instant::now());
+        let result = match target {
+            Ok(target) => {
+                upload_signed_bytes_inner(target, &subpath, bytes.clone(), Some(&cancel)).await
+            }
+            Err(error) => Err(error),
         };
 
         check_segment_cancelled(&cancel)?;
+        if result.is_err() {
+            check_instant_upload()?;
+        }
 
+        if let (Some(meter), Some(started)) = (monitor, started) {
+            if result.is_ok() {
+                meter.transferred(&event, started.elapsed());
+            } else {
+                meter.interrupted();
+            }
+        }
         match result {
             Ok(()) => return Ok(event),
             Err(AuthApiError::InvalidAuthentication) => {
@@ -1239,62 +1522,109 @@ fn segment_subpath(event: &SegmentCompletedEvent) -> String {
 async fn upload_segment_manifest(
     transport: &LiveSegmentTransport,
     video_id: &str,
-    manifest: &SegmentUploadManifest,
+    bytes: bytes::Bytes,
+    content: Option<&Path>,
     cancel: &AtomicBool,
+    last_attempt: bool,
 ) -> Result<(), String> {
-    let bytes = serde_json::to_vec(manifest)
-        .map_err(|error| format!("Failed to serialize instant upload manifest: {error}"))?;
-    if let Some(reusable) = transport.reusable_manifest_target() {
-        match upload_signed_bytes_inner(
-            reusable.target.clone(),
-            MANIFEST_SUBPATH,
-            bytes.clone(),
-            Some(cancel),
-        )
-        .await
-        {
-            Ok(()) => {
-                transport.keep_manifest_target(Some(reusable));
-                return Ok(());
+    let signed_at = tokio::time::Instant::now();
+    let individual = presign_put_target(video_id, MANIFEST_SUBPATH, Some(cancel));
+    tokio::pin!(individual);
+    let target = tokio::select! {
+        biased;
+        Some(reusable) = transport.reusable_manifest_target() => {
+            if let Some(content) = content {
+                crate::instant_integrity::require_finished(content)?;
             }
-            Err(error) if is_google_drive_full(&error) => return Err(GOOGLE_DRIVE_FULL.into()),
-            Err(error @ AuthApiError::Status(..)) => {
-                check_segment_cancelled(cancel)?;
-                tracing::debug!(
-                    "Reused instant manifest URL was rejected; signing a new one: {error}"
-                );
-            }
-            Err(error) => {
-                return Err(format!(
-                    "Failed to upload instant recording manifest: {error}"
-                ));
+            match upload_signed_bytes_inner(
+                reusable.target.clone(),
+                MANIFEST_SUBPATH,
+                bytes.clone(),
+                Some(cancel),
+            ).await {
+                Ok(()) => {
+                    transport.manifest_signing().target = Some(reusable);
+                    return Ok(());
+                }
+                Err(error) if is_google_drive_full(&error) => return Err(GOOGLE_DRIVE_FULL.into()),
+                Err(error @ AuthApiError::Status(..)) => {
+                    check_segment_cancelled(cancel)?;
+                    tracing::debug!(
+                        "Reused instant manifest URL was rejected; signing a new one: {error}"
+                    );
+                    individual.await
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "Failed to upload instant recording manifest: {error}"
+                    ));
+                }
             }
         }
+        signed = &mut individual => signed,
+    };
+    let mut result = match target {
+        Ok(target) => {
+            let reusable = ReusableUploadTarget::new(target.clone(), signed_at);
+            if let Some(content) = content {
+                crate::instant_integrity::require_finished(content)?;
+            }
+            upload_signed_bytes_inner(target, MANIFEST_SUBPATH, bytes.clone(), Some(cancel))
+                .await
+                .map(|()| reusable)
+        }
+        Err(error) => Err(error),
+    };
+    if last_attempt
+        && let Err(error) = &result
+        && segment_error_is_retryable(error)
+        && !is_google_drive_full(error)
+    {
+        check_segment_cancelled(cancel)?;
+        if let Some(late) = transport.reusable_manifest_target().await {
+            check_segment_cancelled(cancel)?;
+            if let Some(content) = content {
+                crate::instant_integrity::require_finished(content)?;
+            }
+            result = upload_signed_bytes_inner(
+                late.target.clone(),
+                MANIFEST_SUBPATH,
+                bytes,
+                Some(cancel),
+            )
+            .await
+            .map(|()| Some(late));
+        }
     }
-    let signed_at = tokio::time::Instant::now();
-    let target = presign_put_target(video_id, MANIFEST_SUBPATH, Some(cancel))
-        .await
-        .map_err(|error| format!("Failed to upload instant recording manifest: {error}"))?;
-    let reusable = ReusableUploadTarget::new(target.clone(), signed_at);
-    upload_signed_bytes_inner(target, MANIFEST_SUBPATH, bytes, Some(cancel))
-        .await
-        .map_err(|error| format!("Failed to upload instant recording manifest: {error}"))?;
-    transport.keep_manifest_target(reusable);
+    let reusable =
+        result.map_err(|error| format!("Failed to upload instant recording manifest: {error}"))?;
+    transport.manifest_signing().target = reusable;
     Ok(())
 }
 
 async fn upload_segment_manifest_with_retry(
     transport: &LiveSegmentTransport,
     video_id: &str,
-    manifest: &SegmentUploadManifest,
+    manifest: bytes::Bytes,
+    content: Option<&Path>,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     for attempt in 0..SEGMENT_UPLOAD_ATTEMPTS {
         if cancel.load(Ordering::Acquire) {
             return Err("Instant recording upload cancelled".to_string());
         }
+        if let Some(content) = content {
+            crate::instant_integrity::require_finished(content)?;
+        }
         match checked_segment_step(cancel, || {
-            upload_segment_manifest(transport, video_id, manifest, cancel)
+            upload_segment_manifest(
+                transport,
+                video_id,
+                manifest.clone(),
+                content,
+                cancel,
+                attempt + 1 == SEGMENT_UPLOAD_ATTEMPTS,
+            )
         })
         .await
         {
@@ -1323,6 +1653,12 @@ async fn signal_recording_complete_with_retry(
         if cancel.load(Ordering::Acquire) {
             return Err("Instant recording upload cancelled".to_string());
         }
+        UPLOAD_READS
+            .try_with(|reads| match &reads.instant_content {
+                Some(content) => crate::instant_integrity::require_finished(content),
+                None => Ok(()),
+            })
+            .unwrap_or(Ok(()))?;
         match checked_segment_step(cancel, || signal_recording_complete(video_id)).await {
             Ok(()) => return Ok(()),
             Err(error) if attempt + 1 == SEGMENT_UPLOAD_ATTEMPTS => return Err(error),
@@ -1392,8 +1728,10 @@ where
     F: Future<Output = Result<T, AuthApiError>>,
 {
     check_export_cancelled(cancel)?;
+    check_instant_upload().map_err(AuthApiError::Other)?;
     let result = step().await;
     check_export_cancelled(cancel)?;
+    check_instant_upload().map_err(AuthApiError::Other)?;
     result
 }
 
@@ -1411,8 +1749,18 @@ pub async fn upload_exported_video(
     ) else {
         return Ok(UploadResult::NotAuthenticated);
     };
-    let result = context
-        .run(upload_exported_video_inner(
+    let meta = RecordingMeta::load_for_project(&project_path)
+        .map_err(|error| format!("Failed to load recording metadata: {error}"))?;
+    require_recording_uploadable(&project_path, &meta)?;
+    let instant = matches!(meta.inner, cap_project::RecordingMetaInner::Instant(_));
+    let reads = Arc::new(UploadReads {
+        instant_content: instant.then(|| project_path.join("content")),
+        ..Default::default()
+    });
+    let result = with_upload_context(
+        Some(context),
+        reads,
+        upload_exported_video_inner(
             project_path.clone(),
             organization_id,
             progress,
@@ -1420,10 +1768,14 @@ pub async fn upload_exported_video(
             false,
             true,
             None,
-        ))
-        .await
-        .map(|(result, _)| result);
+        ),
+    )
+    .await
+    .map(|(result, _)| result);
     if matches!(result, Ok(UploadResult::Success(_))) {
+        if instant {
+            require_project_uploadable(&project_path)?;
+        }
         crate::automation::upload_completed(&project_path, None, None);
     }
     result
@@ -1449,6 +1801,25 @@ async fn upload_exported_video_inner(
 
     let mut meta = RecordingMeta::load_for_project(&project_path)
         .map_err(|error| format!("Failed to load recording metadata: {error}"))?;
+    require_recording_uploadable(&project_path, &meta)?;
+    let instant = matches!(meta.inner, cap_project::RecordingMetaInner::Instant(_));
+    let save_upload = |meta: &RecordingMeta| {
+        if instant {
+            require_project_uploadable(&project_path)?;
+            crate::recording::save_instant_metadata(meta).map_err(|error| error.to_string())
+        } else {
+            meta.save_for_project().map_err(|error| error.to_string())
+        }
+    };
+    if matches!(
+        meta.inner,
+        cap_project::RecordingMetaInner::Instant(
+            cap_project::InstantRecordingMeta::InProgress { .. }
+                | cap_project::InstantRecordingMeta::Failed { .. }
+        )
+    ) {
+        return Err("Recording must be saved locally before uploading".into());
+    }
     let file_path = meta.output_path();
     if !file_path.exists() {
         if !defer_completion {
@@ -1496,7 +1867,7 @@ async fn upload_exported_video_inner(
                 screenshot_path: screenshot_path.clone(),
                 recording_dir: project_path.clone(),
             });
-            meta.save_for_project()
+            save_upload(&meta)
                 .map_err(|error| format!("Failed to persist upload identity: {error}"))?;
             video_id
         }
@@ -1538,8 +1909,7 @@ async fn upload_exported_video_inner(
         screenshot_path: screenshot_path.clone(),
         recording_dir: project_path.clone(),
     });
-    meta.save_for_project()
-        .map_err(|error| format!("Failed to persist upload state: {error}"))?;
+    save_upload(&meta).map_err(|error| format!("Failed to persist upload state: {error}"))?;
 
     match checked_upload_step(&cancel, || {
         upload_video(
@@ -1565,7 +1935,7 @@ async fn upload_exported_video_inner(
                 id: s3_config.id.clone(),
                 content_hash: None,
             });
-            meta.save_for_project()
+            save_upload(&meta)
                 .map_err(|error| format!("Failed to persist sharing state: {error}"))?;
 
             if let Err(error) = checked_upload_step(&cancel, || {
@@ -1579,7 +1949,7 @@ async fn upload_exported_video_inner(
             check_export_cancelled(&cancel).map_err(|error| error.to_string())?;
             if !defer_completion {
                 meta.upload = Some(UploadMeta::Complete);
-                meta.save_for_project()
+                save_upload(&meta)
                     .map_err(|error| format!("Failed to persist completed upload: {error}"))?;
             }
             check_export_cancelled(&cancel).map_err(|error| error.to_string())?;
@@ -1723,7 +2093,7 @@ impl CreatedVideo {
     fn link(&self) -> String {
         self.share_url
             .clone()
-            .unwrap_or_else(|| format!("{}/s/{}", auth::server_url(), self.config.id))
+            .unwrap_or_else(|| format!("{}/s/{}", auth::upload_identity().0, self.config.id))
     }
 }
 
@@ -2569,13 +2939,90 @@ async fn upload_screenshot_with_cancel(
     upload_signed_bytes_inner(target, SCREENSHOT_SUBPATH, bytes, Some(cancel)).await
 }
 
-#[cfg(not(target_os = "linux"))]
-async fn upload_screenshot(video_id: &str, path: &Path) -> Result<(), AuthApiError> {
-    let (bytes, target) = tokio::try_join!(
-        compress_screenshot(path),
-        presign_put_target(video_id, SCREENSHOT_SUBPATH, None),
-    )?;
-    upload_signed_bytes_inner(target, SCREENSHOT_SUBPATH, bytes, None).await
+const THUMBNAIL_UPLOAD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const THUMBNAIL_RETRY_RESERVE: Duration = Duration::from_secs(45);
+
+#[derive(Debug)]
+enum ThumbnailUpload {
+    Uploaded,
+    Deferred {
+        bytes: bytes::Bytes,
+        deadline: tokio::time::Instant,
+        reserve: Duration,
+    },
+}
+
+async fn thumbnail_step<T>(
+    deadline: tokio::time::Instant,
+    request: impl Future<Output = Result<T, AuthApiError>>,
+) -> Result<T, AuthApiError> {
+    if tokio::time::Instant::now() >= deadline {
+        return Err(AuthApiError::Timeout);
+    }
+    tokio::time::timeout_at(deadline, request)
+        .await
+        .unwrap_or(Err(AuthApiError::Timeout))
+}
+
+async fn upload_instant_thumbnail(
+    video_id: &str,
+    path: &Path,
+    cancel: &AtomicBool,
+) -> Result<ThumbnailUpload, AuthApiError> {
+    check_export_cancelled(cancel)?;
+    let presign = || presign_put_target(video_id, SCREENSHOT_SUBPATH, Some(cancel));
+    let (bytes, mut target) = tokio::try_join!(compress_screenshot(path), async {
+        Ok::<_, AuthApiError>(presign().await)
+    })?;
+    let bytes = bytes::Bytes::from(bytes);
+    // Keep the original five minutes for the first PUT. Only retries share what it leaves.
+    let started = tokio::time::Instant::now();
+    let deadline = started + THUMBNAIL_UPLOAD_TIMEOUT;
+    let mut attempt_deadline = deadline;
+    let mut attempt = 1;
+    loop {
+        check_export_cancelled(cancel)?;
+        let result = match target {
+            Ok(target) => {
+                thumbnail_step(
+                    attempt_deadline,
+                    upload_signed_bytes_inner(
+                        target,
+                        SCREENSHOT_SUBPATH,
+                        bytes.clone(),
+                        Some(cancel),
+                    ),
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        let Err(error) = result else {
+            return Ok(ThumbnailUpload::Uploaded);
+        };
+        check_export_cancelled(cancel)?;
+        check_instant_upload().map_err(AuthApiError::Other)?;
+        if !segment_error_is_retryable(&error) || is_google_drive_full(&error) {
+            return Err(error);
+        }
+        let backoff = Duration::from_millis(250u64 << attempt);
+        if started.elapsed() + backoff >= THUMBNAIL_UPLOAD_TIMEOUT {
+            return Err(error);
+        }
+        tokio::time::sleep(backoff).await;
+        attempt += 1;
+        attempt_deadline =
+            started + THUMBNAIL_UPLOAD_TIMEOUT.saturating_sub(THUMBNAIL_RETRY_RESERVE);
+        if attempt >= SEGMENT_UPLOAD_ATTEMPTS || tokio::time::Instant::now() >= attempt_deadline {
+            return Ok(ThumbnailUpload::Deferred {
+                bytes,
+                deadline,
+                reserve: THUMBNAIL_RETRY_RESERVE
+                    .min(THUMBNAIL_UPLOAD_TIMEOUT.saturating_sub(started.elapsed())),
+            });
+        }
+        target = thumbnail_step(attempt_deadline, presign()).await;
+    }
 }
 
 async fn compress_screenshot(path: &Path) -> Result<Vec<u8>, AuthApiError> {
@@ -2613,7 +3060,7 @@ where
 async fn presigned_put_bytes_inner(
     video_id: &str,
     subpath: &str,
-    bytes: Vec<u8>,
+    bytes: impl Into<bytes::Bytes>,
     cancel: Option<&AtomicBool>,
 ) -> Result<(), AuthApiError> {
     let target = presign_put_target(video_id, subpath, cancel).await?;
@@ -2665,8 +3112,9 @@ fn signed_upload_request(
     client: &reqwest::Client,
     target: SignedUploadTarget,
     subpath: &str,
-    bytes: Vec<u8>,
+    bytes: impl Into<bytes::Bytes>,
 ) -> reqwest::RequestBuilder {
+    let bytes = bytes.into();
     let length = bytes.len() as u64;
     let mut request = client
         .put(&target.url)
@@ -2696,7 +3144,7 @@ fn signed_upload_request(
 async fn upload_signed_bytes_inner(
     target: SignedUploadTarget,
     subpath: &str,
-    bytes: Vec<u8>,
+    bytes: impl Into<bytes::Bytes>,
     cancel: Option<&AtomicBool>,
 ) -> Result<(), AuthApiError> {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
@@ -3507,6 +3955,92 @@ mod tests {
         }
     }
 
+    #[test]
+    fn hung_thumbnail_retries_share_one_deadline_including_retry_presigns() {
+        use super::verify_tests::{
+            Fault, MockCap, Route, Scratch, rule, virtual_time, write_thumbnail,
+        };
+
+        let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+        let scratch = Scratch::new("instant-thumbnail-timeout");
+        write_thumbnail(&scratch.0.join("screenshots/display.jpg"));
+        virtual_time(async {
+            let mock = MockCap::start(vec![
+                rule(
+                    Route::Api("upload/signed"),
+                    Fault::Delay(Duration::from_secs(8)),
+                )
+                .times(SEGMENT_UPLOAD_ATTEMPTS),
+                rule(Route::Object(SCREENSHOT_SUBPATH), Fault::Status(503)),
+                rule(Route::Object(SCREENSHOT_SUBPATH), Fault::Hang).times(2),
+            ])
+            .await;
+            scratch.sign_in(&mock.url);
+            let authorization = CompletionAuthorization::new();
+            let task = tokio::spawn(async move {
+                authorization.required.permission.await.unwrap();
+                Ok(())
+            });
+            let mut upload = upload_with_task(task, Some(authorization.control));
+            upload.completion_permit = Some(authorization.permit);
+            let started = tokio::time::Instant::now();
+            let error = upload
+                .finish_with_screenshot(&scratch.0, SegmentUploadManifest::default())
+                .await
+                .unwrap_err();
+            assert!(error.contains("timed out"), "{error}");
+            assert_eq!(mock.count("POST", "upload/signed"), 3);
+            assert_eq!(mock.count("PUT", SCREENSHOT_SUBPATH), 3);
+            let expected = Duration::from_secs(8) + THUMBNAIL_UPLOAD_TIMEOUT;
+            assert!(
+                started.elapsed() >= expected
+                    && started.elapsed() < expected + Duration::from_secs(1),
+                "{}",
+                mock.timeline()
+            );
+            mock.assert_clean();
+        });
+    }
+
+    #[test]
+    fn last_thumbnail_attempt_waits_for_segment_recovery() {
+        use super::verify_tests::{
+            Fault, MockCap, Route, Scratch, rule, virtual_time, write_thumbnail,
+        };
+
+        let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+        let scratch = Scratch::new("instant-thumbnail-recovery");
+        write_thumbnail(&scratch.0.join("screenshots/display.jpg"));
+        virtual_time(async {
+            let mock = MockCap::start(vec![
+                rule(Route::Object(SCREENSHOT_SUBPATH), Fault::Status(503)).times(2),
+            ])
+            .await;
+            scratch.sign_in(&mock.url);
+            let authorization = CompletionAuthorization::new();
+            let recovery = THUMBNAIL_UPLOAD_TIMEOUT + Duration::from_secs(60);
+            let task = tokio::spawn(async move {
+                authorization.required.permission.await.unwrap();
+                tokio::time::sleep(recovery).await;
+                Ok(())
+            });
+            let mut upload = upload_with_task(task, Some(authorization.control));
+            upload.completion_permit = Some(authorization.permit);
+            upload
+                .finish_with_screenshot(&scratch.0, SegmentUploadManifest::default())
+                .await
+                .unwrap();
+            let responses = mock.responses("PUT", SCREENSHOT_SUBPATH);
+            assert_eq!(responses.len(), 3);
+            assert!(responses[2].1 >= recovery, "{}", mock.timeline());
+            assert!(
+                mock.object("owned-upload/screenshot/screen-capture.jpg")
+                    .is_some()
+            );
+            mock.assert_clean();
+        });
+    }
+
     #[tokio::test]
     async fn lost_completion_authorization_cannot_accept_a_successful_worker() {
         let authorization = CompletionAuthorization::new();
@@ -3950,6 +4484,7 @@ mod tests {
         status_failure: Mutex<Option<StatusCode>>,
         retryable_failures: std::sync::atomic::AtomicUsize,
         stall_retries: AtomicBool,
+        successful_segment_delay: Duration,
         segment_calls: std::sync::atomic::AtomicUsize,
         segment_call_limit: std::sync::atomic::AtomicUsize,
         segment_failed: tokio::sync::Notify,
@@ -3996,7 +4531,7 @@ mod tests {
             &self,
             _: String,
             event: SegmentCompletedEvent,
-            _: Arc<Mutex<HashMap<String, String>>>,
+            _: Arc<SegmentUrls>,
             _: Arc<AtomicBool>,
         ) -> Result<SegmentCompletedEvent, SegmentUploadError> {
             let calls = self.segment_calls.fetch_add(1, Ordering::AcqRel) + 1;
@@ -4035,15 +4570,21 @@ mod tests {
                 tokio::time::sleep(Duration::from_secs(5 * 60) * SEGMENT_UPLOAD_ATTEMPTS).await;
                 return Err(exhausted_segment_error(event, AuthApiError::Timeout));
             }
+            if !self.successful_segment_delay.is_zero() {
+                tokio::time::sleep(self.successful_segment_delay).await;
+            }
             self.uploaded.fetch_add(1, Ordering::AcqRel);
             Ok(event)
         }
         async fn manifest(
             &self,
             _: &str,
-            manifest: &SegmentUploadManifest,
+            manifest: bytes::Bytes,
+            complete: bool,
             _: &Arc<AtomicBool>,
         ) -> Result<(), String> {
+            let manifest: SegmentUploadManifest = serde_json::from_slice(&manifest).unwrap();
+            assert_eq!(complete, manifest.is_complete);
             self.manifest_attempts.fetch_add(1, Ordering::AcqRel);
             if !manifest.is_complete
                 && self
@@ -4056,7 +4597,7 @@ mod tests {
                 return Err("manifest upload failed".into());
             }
             self.manifests.lock().unwrap().push(manifest.is_complete);
-            *self.last_manifest.lock().unwrap() = Some(manifest.clone());
+            *self.last_manifest.lock().unwrap() = Some(manifest);
             Ok(())
         }
         async fn complete(&self, _: &str, _: &Arc<AtomicBool>) -> Result<(), String> {
@@ -4177,7 +4718,6 @@ mod tests {
             sender
                 .send(segment_event(20, 1.0, false, SegmentMediaType::Video))
                 .unwrap();
-            drop(sender);
             let future = upload_segments(
                 &transport,
                 "revoked-prefetch",
@@ -4592,23 +5132,158 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn progress_manifest_failure_does_not_end_the_live_upload() {
+    async fn last_segment_skips_redundant_progress_when_the_final_manifest_is_ready() {
         let transport = FakeSegmentTransport::default();
-        transport
-            .manifest_failures
-            .store(usize::MAX, Ordering::Release);
         upload_segments(
             &transport,
-            "manifest-blip",
+            "complete-batch",
             closed_segment_events(),
             Arc::new(AtomicBool::new(false)),
             None,
         )
         .await
         .unwrap();
+        assert_eq!(*transport.manifests.lock().unwrap(), vec![true]);
+        assert_eq!(transport.completed.load(Ordering::Acquire), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn progress_manifest_failure_does_not_end_the_live_upload() {
+        let transport = FakeSegmentTransport::default();
+        transport
+            .manifest_failures
+            .store(usize::MAX, Ordering::Release);
+        let authorization = CompletionAuthorization::new();
+        let upload = upload_segments(
+            &transport,
+            "manifest-blip",
+            closed_segment_events(),
+            authorization.control.cancel.clone(),
+            Some(authorization.required),
+        );
+        tokio::pin!(upload);
+        tokio::select! {
+            result = &mut upload => panic!("Upload ended before Stop: {result:?}"),
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+        }
+        assert_eq!(transport.manifest_attempts.load(Ordering::Acquire), 1);
+        authorization.permit.send(()).unwrap();
+        upload.await.unwrap();
         assert_eq!(transport.manifest_attempts.load(Ordering::Acquire), 2);
         assert_eq!(*transport.manifests.lock().unwrap(), vec![true]);
         assert_eq!(transport.completed.load(Ordering::Acquire), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_retries_deferred_segments_without_waiting_for_live_backoff() {
+        for still_offline in [false, true] {
+            let transport = FakeSegmentTransport::default();
+            transport.fail_segment.store(true, Ordering::Release);
+            let authorization = CompletionAuthorization::new();
+            let future = upload_segments(
+                &transport,
+                "reconnected-at-stop",
+                closed_segment_events(),
+                authorization.control.cancel.clone(),
+                Some(authorization.required),
+            );
+            tokio::pin!(future);
+            tokio::select! {
+                result = &mut future => panic!("Upload ended before Stop: {result:?}"),
+                _ = tokio::time::sleep(Duration::from_secs(31)) => {}
+            }
+            assert!(transport.segment_calls.load(Ordering::Acquire) > 2);
+            transport.fail_segment.store(false, Ordering::Release);
+            if still_offline {
+                transport.retryable_failures.store(2, Ordering::Release);
+            }
+            let stopped = tokio::time::Instant::now();
+            authorization.permit.send(()).unwrap();
+            future.await.unwrap();
+            let delay = if still_offline {
+                SEGMENT_RETRY_MIN_DELAY
+            } else {
+                Duration::ZERO
+            };
+            assert_eq!(stopped.elapsed(), delay);
+            assert_eq!(transport.uploaded.load(Ordering::Acquire), 2);
+            assert_eq!(transport.completed.load(Ordering::Acquire), 1);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_retries_a_full_batch_in_parallel_after_a_live_outage() {
+        let transport = FakeSegmentTransport {
+            successful_segment_delay: Duration::from_secs(160),
+            ..Default::default()
+        };
+        transport.fail_segment.store(true, Ordering::Release);
+        let authorization = CompletionAuthorization::new();
+        let (events, expected) = audio_video_segment_events();
+        *authorization.control.expected_manifest.lock().unwrap() = Some(expected.clone());
+        let future = upload_segments(
+            &transport,
+            "slow-recovery",
+            events,
+            authorization.control.cancel.clone(),
+            Some(authorization.required),
+        );
+        tokio::pin!(future);
+        tokio::select! {
+            result = &mut future => panic!("Upload ended before Stop: {result:?}"),
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+        }
+        assert_eq!(
+            transport.segment_calls.load(Ordering::Acquire),
+            MAX_SEGMENT_UPLOADS
+        );
+        transport.fail_segment.store(false, Ordering::Release);
+        let stopped = tokio::time::Instant::now();
+        authorization.permit.send(()).unwrap();
+        future.await.unwrap();
+        assert_eq!(stopped.elapsed(), transport.successful_segment_delay);
+        assert_eq!(
+            transport.last_manifest.lock().unwrap().as_ref(),
+            Some(&expected)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn live_outage_limits_requests_and_preserves_the_post_stop_retry_window() {
+        let transport = FakeSegmentTransport::default();
+        transport.fail_segment.store(true, Ordering::Release);
+        let authorization = CompletionAuthorization::new();
+        let (sender, events) = flume::unbounded();
+        for index in 0..100 {
+            sender
+                .send(segment_event(
+                    index,
+                    2.0,
+                    index == 0,
+                    SegmentMediaType::Video,
+                ))
+                .unwrap();
+        }
+        let future = upload_segments(
+            &transport,
+            "live-outage",
+            events,
+            authorization.control.cancel.clone(),
+            Some(authorization.required),
+        );
+        tokio::pin!(future);
+        tokio::select! {
+            result = &mut future => panic!("Upload ended before Stop: {result:?}"),
+            _ = tokio::time::sleep(SEGMENT_RETRY_WINDOW + Duration::from_secs(60)) => {}
+        }
+        assert!(sender.len() >= 100 - 2 * MAX_SEGMENT_UPLOADS);
+        assert!(transport.segment_calls.load(Ordering::Acquire) < 40);
+        let stopped = tokio::time::Instant::now();
+        authorization.permit.send(()).unwrap();
+        drop(sender);
+        assert!(future.await.unwrap_err().contains("segment upload failed"));
+        assert_eq!(stopped.elapsed(), SEGMENT_RETRY_WINDOW);
+        assert_eq!(transport.completed.load(Ordering::Acquire), 0);
     }
 
     #[tokio::test(start_paused = true)]

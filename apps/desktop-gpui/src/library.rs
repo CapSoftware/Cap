@@ -27,10 +27,11 @@ use cap_project::{
     InstantRecordingMeta, RecordingMeta, RecordingMetaInner, StudioRecordingMeta,
     StudioRecordingStatus,
 };
-use cap_recording::{recovery::RecoveryManager, upload_resume::UploadLock};
+use cap_recording::{ProjectEditLock, recovery::RecoveryManager, upload_resume::UploadLock};
 use gpui::{App, RenderImage};
 
 use crate::i18n::tr;
+use crate::instant_integrity::Loss;
 
 /// `RECENT_MEDIA_LIMIT` in `new-main/index.tsx:129`.
 pub const RECENT_MEDIA_LIMIT: usize = 9;
@@ -98,10 +99,8 @@ fn metadata_sort_time_millis(metadata: &std::fs::Metadata) -> f64 {
 /// The override exists so a verification run stays out of the user's library,
 /// and a scan that still walked the real one would defeat it.
 pub fn known_recordings_dirs() -> Vec<PathBuf> {
-    if let Ok(dir) = std::env::var("CAP_GPUI_RECORDINGS_DIR")
-        && !dir.trim().is_empty()
-    {
-        return dedupe_existing_dirs(vec![PathBuf::from(dir)]);
+    if let Some(dir) = cap_cli_install::recordings_override() {
+        return dedupe_existing_dirs(vec![dir]);
     }
 
     let mut dirs = vec![
@@ -261,6 +260,7 @@ pub struct RecordingItem {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct IncompleteRecordingItem {
+    pub(crate) loss: Option<Loss>,
     pub project_path: PathBuf,
     pub pretty_name: String,
     pub segment_count: usize,
@@ -361,14 +361,41 @@ fn recording_item(path: PathBuf, meta: RecordingMeta, sort_time_millis: f64) -> 
     let thumbnail = (!audio_only)
         .then_some(thumbnail)
         .filter(|thumbnail| thumbnail.is_file());
-    let upload = crate::upload::queue::status(&path, &meta);
+    let (status, upload, sharing) = match crate::upload::queue::status(&path, &meta) {
+        Ok(_)
+            if mode == RecordingMode::Instant
+                && cap_recording::instant_video::ensure_finished(&path.join("content"))
+                    .is_err() =>
+        {
+            (RecordingStatus::InProgress, None, None)
+        }
+        Ok(upload) => {
+            let upload = if mode == RecordingMode::Instant {
+                upload.or_else(|| crate::upload::queue::legacy_state(&meta))
+            } else {
+                None
+            };
+            (status, upload, meta.sharing.map(|sharing| sharing.link))
+        }
+        Err(loss) => {
+            let status = match status {
+                RecordingStatus::Complete | RecordingStatus::Failed { .. } => {
+                    RecordingStatus::Failed {
+                        error: loss.message().into(),
+                    }
+                }
+                status => status,
+            };
+            (status, None, None)
+        }
+    };
     RecordingItem {
         upload,
         mode,
         status,
         clip_count,
         pretty_name: meta.pretty_name,
-        sharing: meta.sharing.map(|sharing| sharing.link),
+        sharing,
         sort_time_millis,
         thumbnail_version: thumbnail.as_deref().and_then(source_mtime_nanos),
         thumbnail,
@@ -481,7 +508,13 @@ pub fn find_incomplete_recordings_in(
                 status,
                 RecordingStatus::InProgress | RecordingStatus::NeedsRemux
             ) || (matches!(status, RecordingStatus::Failed { .. })
-                && recording_mode(&recording.meta) == RecordingMode::Studio))
+                && (recording_mode(&recording.meta) == RecordingMode::Studio
+                    || (Loss::salvage_reason(&recording.meta).is_some()
+                        && recording
+                            .path
+                            .join("content/output.mp4")
+                            .symlink_metadata()
+                            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)))))
                 && active_recording != Some(recording.path.as_path())
                 && is_recording_after_recovery_cutoff(
                     &recording.meta.pretty_name,
@@ -492,6 +525,7 @@ pub fn find_incomplete_recordings_in(
         .filter_map(|recording| {
             let ScannedRecording { path, meta, .. } = recording;
             if recording_mode(&meta) == RecordingMode::Instant {
+                cap_recording::instant_video::ensure_finished(&path.join("content")).ok()?;
                 let display = path.join("content/display");
                 if !display.join("init.mp4").is_file() {
                     return None;
@@ -502,6 +536,7 @@ pub fn find_incomplete_recordings_in(
                     .filter(|entry| RecoveryManager::is_m4s_complete(&entry.path()))
                     .count();
                 return (segment_count > 0).then_some(IncompleteRecordingItem {
+                    loss: Loss::for_recovery(&path, &meta),
                     project_path: path,
                     pretty_name: meta.pretty_name,
                     segment_count,
@@ -510,6 +545,7 @@ pub fn find_incomplete_recordings_in(
             }
             let incomplete = RecoveryManager::inspect_recording(&path)?;
             (!incomplete.recoverable_segments.is_empty()).then_some(IncompleteRecordingItem {
+                loss: None,
                 project_path: path,
                 pretty_name: meta.pretty_name,
                 segment_count: incomplete.recoverable_segments.len(),
@@ -930,21 +966,35 @@ pub fn ensure_not_recording_in_progress(path: &Path) -> Result<(), String> {
 /// folder, so the library refuses to delete it from under the window. The
 /// editor's own Delete and a delete from the Settings recordings row or a
 /// library card close the window, which lets go, before they delete.
-pub struct ProjectOpenInEditor(u64);
+pub struct ProjectOpenInEditor {
+    id: u64,
+    _edit_lock: Option<ProjectEditLock>,
+}
 
 impl ProjectOpenInEditor {
-    /// `None` while the library is deleting the folder: the editor must not
-    /// open on a project that is on its way out.
     pub fn begin(project_dir: &Path) -> Option<Self> {
         let _claim = editor_or_delete();
-        (!DELETING_PROJECTS.holds_resolved(project_dir))
-            .then(|| Self(EDITOR_PROJECTS.hold(project_dir)))
+        if DELETING_PROJECTS.holds_resolved(project_dir) {
+            return None;
+        }
+        let edit_lock = match ProjectEditLock::try_acquire(project_dir) {
+            Ok(guard) => Some(guard),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return None,
+            Err(error) => {
+                tracing::warn!(path = %project_dir.display(), %error, "Opening editor without a project edit lock");
+                None
+            }
+        };
+        Some(Self {
+            id: EDITOR_PROJECTS.hold(project_dir),
+            _edit_lock: edit_lock,
+        })
     }
 }
 
 impl Drop for ProjectOpenInEditor {
     fn drop(&mut self) {
-        EDITOR_PROJECTS.release(self.0);
+        EDITOR_PROJECTS.release(self.id);
     }
 }
 
@@ -1031,6 +1081,23 @@ pub fn delete_fresh_blank_directory(path: &Path) -> Result<bool, String> {
 /// editor paths whose canonical form has a `\\?\` prefix. A missing strict child
 /// of an allowed root remains a no-op success.
 pub fn delete_recording_directory_in(dirs: &[PathBuf], path: &Path) -> Result<(), String> {
+    delete_recording_after_check(dirs, path, |_| Ok(()))
+}
+
+pub(crate) fn delete_recording_directory_for_automation(path: &Path) -> Result<(), String> {
+    crate::transcription::cancel_refinement(path);
+    delete_recording_after_check(
+        &known_recordings_dirs(),
+        path,
+        crate::upload::require_project_uploadable,
+    )
+}
+
+fn delete_recording_after_check(
+    dirs: &[PathBuf],
+    path: &Path,
+    before_removal: impl Fn(&Path) -> Result<(), String>,
+) -> Result<(), String> {
     if path
         .components()
         .any(|component| matches!(component, std::path::Component::ParentDir))
@@ -1082,7 +1149,8 @@ pub fn delete_recording_directory_in(dirs: &[PathBuf], path: &Path) -> Result<()
         let _thumbnails = crate::recording::hold_studio_thumbnail_writes().ok_or_else(|| {
             "Timed out waiting for the recording's thumbnail to finish writing".to_string()
         })?;
-        remove_recording_directory(&canonical_path)
+        before_removal(&canonical_path)?;
+        remove_recording_directory(&canonical_path, &before_removal)
             .map_err(|error| format!("Failed to delete recording: {error}"))?;
     }
 
@@ -1097,17 +1165,23 @@ const DELETING_DIR: &str = ".cap-deleting";
 /// removed. Removing it in place stops at the first file something still has
 /// open, which on Windows left a recording with half its files (the cursor
 /// data gone, the video and metadata still there).
-fn remove_recording_directory(path: &Path) -> std::io::Result<()> {
-    match move_recording_aside(path) {
+fn remove_recording_directory(
+    path: &Path,
+    before_removal: &impl Fn(&Path) -> Result<(), String>,
+) -> std::io::Result<()> {
+    match move_recording_aside(path, before_removal) {
         Ok(aside) => {
             discard_moved_recording(&aside);
             Ok(())
         }
-        Err(error) => remove_unmoved_recording(path, error),
+        Err(error) => remove_unmoved_recording(path, error, before_removal),
     }
 }
 
-fn move_recording_aside(path: &Path) -> std::io::Result<PathBuf> {
+fn move_recording_aside(
+    path: &Path,
+    before_removal: &impl Fn(&Path) -> Result<(), String>,
+) -> std::io::Result<PathBuf> {
     static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let holding = path
         .parent()
@@ -1132,7 +1206,10 @@ fn move_recording_aside(path: &Path) -> std::io::Result<PathBuf> {
         NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     debug_assert!(aside.file_name().is_some_and(is_staged_recording));
-    match std::fs::rename(path, &aside) {
+    match before_removal(path)
+        .map_err(std::io::Error::other)
+        .and_then(|()| std::fs::rename(path, &aside))
+    {
         Ok(()) => Ok(aside),
         Err(error) => {
             let _ = std::fs::remove_dir(&holding);
@@ -1220,20 +1297,29 @@ fn retry_while_in_use<T>(mut attempt: impl FnMut() -> std::io::Result<T>) -> std
 /// moment after its last handle is dropped) is waited on for a few seconds,
 /// and if it stays open nothing has been removed.
 #[cfg(windows)]
-fn remove_unmoved_recording(path: &Path, mut error: std::io::Error) -> std::io::Result<()> {
+fn remove_unmoved_recording(
+    path: &Path,
+    mut error: std::io::Error,
+    before_removal: &impl Fn(&Path) -> Result<(), String>,
+) -> std::io::Result<()> {
     let deadline = std::time::Instant::now() + IN_USE_RETRY;
     loop {
         if !is_in_use(&error) {
             return Err(error);
         }
         match ensure_deletable(path) {
-            Ok(()) => return retry_while_in_use(|| std::fs::remove_dir_all(path)),
+            Ok(()) => {
+                return retry_while_in_use(|| {
+                    before_removal(path).map_err(std::io::Error::other)?;
+                    std::fs::remove_dir_all(path)
+                });
+            }
             Err(busy) if !is_in_use(&busy) || std::time::Instant::now() >= deadline => {
                 return Err(busy);
             }
             Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
         }
-        match move_recording_aside(path) {
+        match move_recording_aside(path, before_removal) {
             Ok(aside) => {
                 discard_moved_recording(&aside);
                 return Ok(());
@@ -1275,8 +1361,13 @@ fn ensure_deletable(path: &Path) -> std::io::Result<()> {
 /// A folder cannot be moved off a mount point of its own. Open files do not
 /// block removal here, so it is removed in place as before.
 #[cfg(not(windows))]
-fn remove_unmoved_recording(path: &Path, error: std::io::Error) -> std::io::Result<()> {
+fn remove_unmoved_recording(
+    path: &Path,
+    error: std::io::Error,
+    before_removal: &impl Fn(&Path) -> Result<(), String>,
+) -> std::io::Result<()> {
     if error.kind() == std::io::ErrorKind::CrossesDevices {
+        before_removal(path).map_err(std::io::Error::other)?;
         std::fs::remove_dir_all(path)
     } else {
         Err(error)
@@ -1825,8 +1916,8 @@ fn drain_decode_jobs<J, R>(
 pub(crate) fn thumbnail_cache_dir() -> PathBuf {
     // Verification runs point CAP_GPUI_APP_DATA_DIR at a sandbox; a cache that
     // still wrote to the user's real one would leak state across runs.
-    if std::env::var("CAP_GPUI_APP_DATA_DIR").is_ok_and(|dir| !dir.trim().is_empty()) {
-        return crate::store::app_data_dir().join("thumbnail-cache");
+    if let Some(dir) = cap_cli_install::app_data_override() {
+        return dir.join("thumbnail-cache");
     }
     dirs::cache_dir().map_or_else(
         || crate::store::app_data_dir().join("thumbnail-cache"),
@@ -3807,6 +3898,10 @@ mod tests {
                         .filter(|entry| RecoveryManager::is_m4s_complete(&entry.path()))
                         .count();
                     return (segment_count > 0).then_some(IncompleteRecordingItem {
+                        loss: RecordingMeta::load_for_project(&item.path)
+                            .map_or(Some(Loss::Unverified), |meta| {
+                                Loss::for_recovery(&item.path, &meta)
+                            }),
                         project_path: item.path,
                         pretty_name: item.pretty_name,
                         segment_count,
@@ -3815,6 +3910,7 @@ mod tests {
                 }
                 let incomplete = RecoveryManager::inspect_recording(&item.path)?;
                 (!incomplete.recoverable_segments.is_empty()).then_some(IncompleteRecordingItem {
+                    loss: None,
                     project_path: item.path,
                     pretty_name: item.pretty_name,
                     segment_count: incomplete.recoverable_segments.len(),
@@ -4412,6 +4508,202 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    fn shared_instant_bundle(root: &Path) -> PathBuf {
+        write_bundle(
+            root,
+            "instant",
+            r#"{"pretty_name":"Instant","fps":30,"sharing":{"id":"video","link":"https://example.invalid/s/video"},"upload":{"state":"Failed","error":"retry"}}"#,
+        )
+    }
+
+    #[test]
+    fn automated_removal_rechecks_the_marker_but_explicit_deletion_is_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = shared_instant_bundle(dir.path());
+        let dirs = [dir.path().to_path_buf()];
+        let content = project.join("content");
+        std::fs::create_dir(&content).unwrap();
+        crate::upload::require_project_uploadable(&project).unwrap();
+        let result = delete_recording_after_check(&dirs, &project, |current| {
+            std::fs::write(current.join("content/.instant-video-incomplete"), []).unwrap();
+            crate::upload::require_project_uploadable(current)
+        });
+        assert_eq!(result.unwrap_err(), Loss::Video.message());
+        assert!(project.join("recording-meta.json").is_file());
+        delete_recording_directory_in(&dirs, &project).unwrap();
+        assert!(!project.exists());
+    }
+
+    #[test]
+    fn late_loss_blocks_staging_and_in_place_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = shared_instant_bundle(dir.path());
+        let content = project.join("content");
+        std::fs::create_dir(&content).unwrap();
+        let media = content.join("output.mp4");
+        std::fs::write(&media, b"local recording").unwrap();
+        crate::upload::require_project_uploadable(&project).unwrap();
+        let marker = content.join(".instant-video-incomplete");
+        std::fs::write(&marker, b"late").unwrap();
+        let before = &crate::upload::require_project_uploadable;
+        let error = move_recording_aside(&project, before).unwrap_err();
+        assert_eq!(error.to_string(), Loss::Video.message());
+        #[cfg(windows)]
+        let unavailable = std::io::Error::from_raw_os_error(32);
+        #[cfg(not(windows))]
+        let unavailable = std::io::Error::from(std::io::ErrorKind::CrossesDevices);
+        let error = remove_unmoved_recording(&project, unavailable, before).unwrap_err();
+        assert_eq!(error.to_string(), Loss::Video.message());
+        assert_eq!(std::fs::read(&marker).unwrap(), b"late");
+        assert_eq!(std::fs::read(&media).unwrap(), b"local recording");
+        delete_recording_directory_in(&[dir.path().to_path_buf()], &project).unwrap();
+        assert!(!project.exists());
+    }
+
+    #[test]
+    fn damaged_journal_and_saved_upload_failure_hide_cached_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = shared_instant_bundle(dir.path());
+        let journal = project.join("instant-upload.json");
+        std::fs::write(&journal, b"{").unwrap();
+        let item = recording_at(&project).unwrap();
+        assert_eq!(item.status.error(), Some(Loss::Unverified.message()));
+        assert!(item.sharing.is_none() && item.upload.is_none());
+        std::fs::remove_file(journal).unwrap();
+        let mut meta = RecordingMeta::load_for_project(&project).unwrap();
+        meta.upload = Some(cap_project::UploadMeta::Failed {
+            error: Loss::Video.message().into(),
+        });
+        meta.save_for_project().unwrap();
+        assert_eq!(
+            crate::upload::require_project_uploadable(&project).unwrap_err(),
+            Loss::Video.message()
+        );
+        let item = recording_at(&project).unwrap();
+        assert_eq!(item.status.error(), Some(Loss::Video.message()));
+        assert!(item.sharing.is_none() && item.upload.is_none());
+    }
+
+    #[test]
+    fn mixed_persisted_and_late_track_warnings_are_both_visible() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = shared_instant_bundle(dir.path());
+        let content = project.join("content");
+        std::fs::create_dir(&content).unwrap();
+        let mut meta = RecordingMeta::load_for_project(&project).unwrap();
+        meta.inner = RecordingMetaInner::Instant(InstantRecordingMeta::Failed {
+            error: Loss::Audio.message().into(),
+        });
+        meta.save_for_project().unwrap();
+        std::fs::write(content.join(".instant-video-incomplete"), []).unwrap();
+        let item = recording_at(&project).unwrap();
+        assert_eq!(item.status.error(), Some(Loss::Both.message()));
+        assert!(item.upload.is_none() && item.sharing.is_none());
+    }
+
+    #[test]
+    fn video_marker_blocks_a_cached_link_and_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = shared_instant_bundle(dir.path());
+        let link = recording_at(&project).unwrap().sharing.unwrap();
+        let content = project.join("content");
+        std::fs::create_dir(&content).unwrap();
+        let marker = content.join(".instant-video-incomplete");
+        std::fs::write(&marker, []).unwrap();
+        let saved = std::fs::read(project.join("recording-meta.json")).unwrap();
+        for _ in 0..2 {
+            let item = recording_at(&project).unwrap();
+            assert_eq!(item.status.error(), Some(Loss::Video.message()));
+            assert!(item.sharing.is_none() && item.upload.is_none());
+            assert_ne!(item.sharing.as_ref(), Some(&link));
+            assert_eq!(
+                std::fs::read(project.join("recording-meta.json")).unwrap(),
+                saved
+            );
+        }
+        std::fs::write(content.join(".instant-audio-incomplete"), []).unwrap();
+        assert_eq!(
+            recording_at(&project).unwrap().status.error(),
+            Some(Loss::Both.message())
+        );
+    }
+
+    #[test]
+    fn incomplete_audio_overrides_stale_complete_library_rows_without_changing_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = shared_instant_bundle(dir.path());
+        let content = bundle.join("content");
+        std::fs::create_dir(&content).unwrap();
+        std::fs::write(content.join(".instant-audio-incomplete"), []).unwrap();
+        let mut meta = RecordingMeta::load_for_project(&bundle).unwrap();
+        for upload in [
+            meta.upload.take(),
+            None,
+            Some(cap_project::UploadMeta::Complete),
+        ] {
+            meta.upload = upload;
+            meta.save_for_project().unwrap();
+            let saved = std::fs::read(bundle.join("recording-meta.json")).unwrap();
+            let item = recording_at(&bundle).unwrap();
+            assert_eq!(
+                item.status.error(),
+                Some(cap_recording::instant_audio::INCOMPLETE_MESSAGE)
+            );
+            assert!(item.sharing.is_none() && item.upload.is_none());
+            assert_eq!(
+                std::fs::read(bundle.join("recording-meta.json")).unwrap(),
+                saved
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_instant_audio_marker_hides_remote_actions_until_the_next_good_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = shared_instant_bundle(dir.path());
+        let content = bundle.join("content");
+        std::fs::write(&content, []).unwrap();
+        assert!(cap_recording::instant_audio::is_incomplete(&bundle).is_err());
+        let item = recording_at(&bundle).unwrap();
+        assert_eq!(
+            item.status.error(),
+            Some(crate::instant_integrity::Loss::Unverified.message())
+        );
+        assert!(item.sharing.is_none() && item.upload.is_none());
+        std::fs::remove_file(&content).unwrap();
+        std::fs::create_dir(&content).unwrap();
+        let item = recording_at(&bundle).unwrap();
+        assert!(item.status.is_complete());
+        assert!(item.sharing.is_some() && item.upload.is_some());
+    }
+
+    #[test]
+    fn incomplete_audio_keeps_interrupted_instant_recordings_recoverable() {
+        for recording in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let bundle = write_incomplete_instant_bundle(
+                dir.path(),
+                "instant",
+                "Cap 2026-01-02 at 10.00",
+                recording,
+            );
+            std::fs::write(bundle.join("content/.instant-audio-incomplete"), []).unwrap();
+            let item = recording_at(&bundle).unwrap();
+            assert_eq!(
+                item.status,
+                if recording {
+                    RecordingStatus::InProgress
+                } else {
+                    RecordingStatus::NeedsRemux
+                }
+            );
+            let pending = find_incomplete_recordings_in(&[dir.path().to_path_buf()], None);
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].loss, Some(Loss::Audio));
+        }
+    }
+
     #[test]
     fn interrupted_instant_recordings_are_recoverable_but_active_recordings_are_excluded() {
         for recording in [false, true] {
@@ -4949,6 +5241,35 @@ mod tests {
         assert!(!marked.exists());
         assert!(!is_fresh_blank(&marked));
         assert!(unmarked.exists());
+    }
+
+    #[test]
+    fn editor_and_external_edits_exclude_each_other_until_released() {
+        let root = tempfile::tempdir().unwrap();
+        let project = write_blank_bundle(root.path(), "blank");
+        let writer = ProjectEditLock::try_acquire(&project).unwrap();
+        assert!(ProjectOpenInEditor::begin(&project).is_none());
+        drop(writer);
+        let editor = ProjectOpenInEditor::begin(&project).unwrap();
+        assert_eq!(
+            ProjectEditLock::try_acquire(&project.canonicalize().unwrap())
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        drop(editor);
+        assert!(ProjectEditLock::try_acquire(&project).is_ok());
+    }
+
+    #[test]
+    fn unavailable_filesystem_lock_keeps_the_desktop_editor_guard() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("blank.cap");
+        let editor = ProjectOpenInEditor::begin(&project).unwrap();
+        assert!(ensure_not_open_in_editor(&project).is_err());
+        assert!(!project.exists());
+        drop(editor);
+        assert!(ensure_not_open_in_editor(&project).is_ok());
     }
 
     /// A recording an editor window has open is not deletable through any

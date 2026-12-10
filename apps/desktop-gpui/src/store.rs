@@ -214,16 +214,16 @@ pub struct ExportPrefs {
     pub link_custom_bpp: Option<f32>,
 }
 
+pub(crate) use cap_cli_install::app_data_override;
+
 /// `so.cap.desktop`'s app-data dir -- where both stores live.
 ///
 /// The identifier every Cap release has used (`so.cap.desktop`), resolved
 /// the way each OS's app-data convention spells it, so recordings and
 /// settings from 0.6.0 and earlier are found where those builds left them.
 pub fn app_data_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("CAP_GPUI_APP_DATA_DIR")
-        && !dir.trim().is_empty()
-    {
-        return PathBuf::from(dir);
+    if let Some(dir) = app_data_override() {
+        return dir;
     }
     // A test that never redirects the store or a data folder must not write
     // into the developer's own Cap profile (the Notes dictionary mirror did).
@@ -970,6 +970,16 @@ impl From<StudioQuality> for cap_recording::StudioQuality {
     }
 }
 
+type InstantResolutionTier = (u32, &'static str, fn() -> &'static str);
+
+pub(crate) const INSTANT_RESOLUTION_TIERS: &[InstantResolutionTier] = &[
+    (854, "480p", tr::settings::quality::instant::res_480p),
+    (1280, "720p", tr::settings::quality::instant::res_720p),
+    (1920, "1080p", tr::settings::quality::instant::res_1080p),
+    (2560, "1440p", tr::settings::quality::instant::res_1440p),
+    (3840, "4K", tr::settings::quality::instant::res_4k),
+];
+
 settings_enum! {
     /// `MainWindowRecordingStartBehaviour`. British spelling in both the JSON
     /// and the label, as shipped.
@@ -1254,6 +1264,7 @@ pub struct GeneralSettings {
     pub hide_menu_bar_icon: bool,
     pub enable_notifications: bool,
     pub instant_mode_max_resolution: u32,
+    pub instant_mode_auto_resolution: bool,
     pub disable_auto_open_links: bool,
     /// GPUI-only `showMainWindowAfterInstantRecording`: whether the main
     /// window comes back after an Instant recording whose link did not open.
@@ -1332,6 +1343,7 @@ pub struct GeneralSettings {
 
 pub const HIDE_DESKTOP_ICONS_KEY: &str = "hideDesktopIcons";
 pub const CAPTURE_HDR_SCREENSHOTS_KEY: &str = "captureHdrScreenshots";
+pub const INSTANT_MODE_AUTO_RESOLUTION_KEY: &str = "instantModeAutoResolution";
 pub const SHOW_MAIN_WINDOW_AFTER_INSTANT_KEY: &str = "showMainWindowAfterInstantRecording";
 pub const EDITOR_PREVIEW_SPEED_KEY: &str = "editorPreviewSpeed";
 pub const EDITOR_PREVIEW_QUALITY_CHOSEN_KEY: &str = "editorPreviewQualityChosen";
@@ -1787,6 +1799,15 @@ impl Default for GeneralSettings {
 }
 
 impl GeneralSettings {
+    pub(crate) fn instant_resolution_limit(&self, upgraded: bool) -> u32 {
+        if upgraded {
+            self.instant_mode_max_resolution
+        } else {
+            self.instant_mode_max_resolution
+                .min(cap_recording::FREE_INSTANT_MODE_MAX_RESOLUTION)
+        }
+    }
+
     pub fn studio_frame_rate(&self) -> StudioFrameRate {
         if self.max_fps_match_display && self.max_fps == MATCH_DISPLAY_STORED_FPS {
             StudioFrameRate::MatchDisplay
@@ -1878,7 +1899,16 @@ impl GeneralSettings {
             hide_dock_icon: bool_at(general, "hideDockIcon", false),
             hide_menu_bar_icon: bool_at(general, HIDE_MENU_BAR_ICON_KEY, false),
             enable_notifications: bool_at(general, "enableNotifications", true),
-            instant_mode_max_resolution: u32_at(general, "instantModeMaxResolution", 1920),
+            instant_mode_max_resolution: general
+                .get("instantModeMaxResolution")
+                .and_then(Value::as_u64)
+                .and_then(|saved| {
+                    INSTANT_RESOLUTION_TIERS
+                        .iter()
+                        .find_map(|&(width, _, _)| (u64::from(width) == saved).then_some(width))
+                })
+                .unwrap_or(cap_recording::DEFAULT_INSTANT_MODE_MAX_RESOLUTION),
+            instant_mode_auto_resolution: bool_at(general, INSTANT_MODE_AUTO_RESOLUTION_KEY, false),
             disable_auto_open_links: bool_at(general, "disableAutoOpenLinks", false),
             show_main_window_after_instant: general
                 .get(SHOW_MAIN_WINDOW_AFTER_INSTANT_KEY)
@@ -3679,6 +3709,52 @@ mod tests {
             store.read()["general_settings"]["hasCompletedStartup"],
             Value::Bool(true)
         );
+    }
+
+    #[test]
+    fn instant_resolution_limit_preserves_lower_caps_on_both_plans() {
+        let settings = GeneralSettings::default();
+        assert_eq!(settings.instant_resolution_limit(false), 1280);
+        assert_eq!(settings.instant_resolution_limit(true), 1920);
+        for (saved, free, pro) in [
+            (854_u64, 854, 854),
+            (1280, 1280, 1280),
+            (1920, 1280, 1920),
+            (2560, 1280, 2560),
+            (3840, 1280, 3840),
+            (0, 1280, 1920),
+            (1080, 1280, 1920),
+            ((1_u64 << 32) + 3840, 1280, 1920),
+        ] {
+            let mut general = Map::new();
+            general.insert("instantModeMaxResolution".into(), Value::from(saved));
+            let settings = GeneralSettings::from_sections(&general, &Map::new(), &Map::new());
+            assert_eq!(settings.instant_resolution_limit(false), free);
+            assert_eq!(settings.instant_resolution_limit(true), pro);
+        }
+    }
+
+    #[test]
+    fn instant_auto_resolution_is_opt_in_and_preserves_the_maximum() {
+        let store = TempStore::new(
+            "instant-auto-resolution",
+            Some(r#"{"general_settings":{"instantModeMaxResolution":2560}}"#),
+        );
+        assert!(!GeneralSettings::load().instant_mode_auto_resolution);
+        for enabled in [true, false] {
+            assert!(set_store_setting(
+                GENERAL_SETTINGS,
+                INSTANT_MODE_AUTO_RESOLUTION_KEY,
+                Value::Bool(enabled)
+            ));
+            let reloaded = GeneralSettings::load();
+            assert_eq!(reloaded.instant_mode_auto_resolution, enabled);
+            assert_eq!(reloaded.instant_mode_max_resolution, 2560);
+            assert_eq!(
+                store.read()[GENERAL_SETTINGS]["instantModeAutoResolution"],
+                enabled
+            );
+        }
     }
 
     #[test]
