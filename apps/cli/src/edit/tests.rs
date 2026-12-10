@@ -619,6 +619,20 @@ fn sparse_changes_preserve_other_settings_and_untouched_track_items() {
 }
 
 #[test]
+fn overlay_text_can_extend_output_without_stretching_the_recording() {
+    let edited = change(
+        &config(),
+        json!({"append":{"textSegments":[{"start":0,"end":20}]}}),
+    );
+    let timeline = edited.timeline.unwrap();
+    assert_eq!(timeline.text_segments.len(), 1);
+    assert_eq!(timeline.text_segments[0].end, 20.0);
+    assert_eq!(timeline.video_duration(), 8.0);
+    assert_eq!(timeline.duration(), 20.0);
+    assert!(timeline.get_frame_mapping(12.0).is_none());
+}
+
+#[test]
 fn invalid_edits_cannot_silently_disappear_or_damage_the_timeline() {
     for bad in [
         json!({}),
@@ -628,7 +642,8 @@ fn invalid_edits_cannot_silently_disappear_or_damage_the_timeline() {
         json!({"set":{"background":{"crop":{"position":{"x":0,"y":0},"size":{"x":0,"y":4}}}}}),
         json!({"append":{"zoomSegments":[{"start":1,"end":3,"amount":1.5,"mode":"missing"}]}}),
         json!({"append":{"maskSegments":[{"start":2,"end":1}]}}),
-        json!({"append":{"textSegments":[{"start":0,"end":20}]}}),
+        json!({"append":{"textSegments":[{"start":0,"end":1_000_000_000}]}}),
+        json!({"append":{"zoomSegments":[{"start":0,"end":20,"amount":1.5,"mode":"auto"}]}}),
         json!({"append":{"markers":[{"time":1}]}}),
         json!({"append":{"transitions":[{"type":"typo","segmentIndex":1,"duration":0.25}]}}),
         json!({"update":{"segments":[{"index":0,"set":{"recordingSegment":1}}]}}),

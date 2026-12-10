@@ -1691,12 +1691,22 @@ mod tests {
             true,
             Some(&unmounted),
         ));
-        assert!(!locally_protected(
-            std::slice::from_ref(&recordings),
-            "video",
-            false,
-            Some(&unmounted),
-        ));
+        // macOS must resolve the project to check for a writer in another process.
+        assert_eq!(
+            locally_protected(&[recordings], "video", false, Some(&unmounted)),
+            cfg!(target_os = "macos")
+        );
+    }
+
+    #[test]
+    fn a_failed_start_is_kept_when_its_content_cannot_be_checked() {
+        let fixture = Fixture::new();
+        let project = fixture.0.path().join("start.cap");
+        std::fs::create_dir(&project).unwrap();
+        assert!(!locally_protected(&[], "video", false, Some(&project)));
+
+        std::fs::write(project.join("content"), b"not a directory").unwrap();
+        assert!(locally_protected(&[], "video", false, Some(&project)));
     }
 
     #[test]
