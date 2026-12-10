@@ -2187,7 +2187,6 @@ mod input_epoch_tests {
 mod incremental_writer_tests {
     use super::*;
     use cap_project::CursorEvents;
-    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
     fn delta(events: std::ops::Range<usize>) -> IncrementalDelta {
@@ -2386,6 +2385,7 @@ mod incremental_writer_tests {
         use std::io::Read;
         use std::os::unix::ffi::OsStrExt;
         use std::os::unix::fs::OpenOptionsExt;
+        use std::sync::atomic::AtomicBool;
 
         let dir = tempfile::tempdir().unwrap();
         let outputs = IncrementalCaptureOutputs {
@@ -2433,7 +2433,7 @@ mod incremental_writer_tests {
         // for that rename before the last flush, so the last write always
         // replaces it with a regular file.
         let deadline = Instant::now() + Duration::from_secs(30);
-        while !(outputs.cursor.as_ref().unwrap().exists() && !fifo.exists()) {
+        while !outputs.cursor.as_ref().unwrap().exists() || fifo.exists() {
             assert!(
                 Instant::now() < deadline,
                 "the stalled write never completed"

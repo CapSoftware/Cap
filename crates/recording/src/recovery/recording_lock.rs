@@ -1129,7 +1129,7 @@ mod tests {
             assert!(!recordings.path().join(super::LOCK_DIR).exists());
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, b"").unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
             assert!(!is_recording_elsewhere(&project));
         }
         assert!(RecoveryManager::remux_if_needed(&project).unwrap());
