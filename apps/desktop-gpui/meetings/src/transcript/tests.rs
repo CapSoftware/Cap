@@ -1316,3 +1316,78 @@ fn speaker_count_is_the_voices_heard() {
     t.apply(LogLine::SpeakerNames { names });
     assert_eq!(t.speaker_count(), 2);
 }
+
+#[test]
+fn typed_line_reading_agrees_with_reading_through_a_value() {
+    let lines = [
+        r#"{"op":"upsert","utterance":{"id":"a","source":"mic","startMs":5,"endMs":9,"text":"hi \"there\"","isFinal":true,"words":[{"text":"hi","startMs":5,"endMs":7}]}}"#,
+        r#"{"op":"upsert","extra":[1,{"x":2}],"utterance":{"id":"a","source":"loud","speakerId":"7","startMs":5,"endMs":1}}"#,
+        r#"{"op":"upsert"}"#,
+        r#"{"op":"upsert","utterance":null}"#,
+        r#"{"op":"upsert","utterance":{"id":"a"},"utterance":{"id":"b"}}"#,
+        r#"{"op":"upsert","op":"delete","ids":["a"]}"#,
+        r#"{"op":"delete","ids":["a","b"]}"#,
+        r#"{"op":"renameSpeaker","from":"Speaker 1","to":"Dana"}"#,
+        r#"{"op":"noSuchOp"}"#,
+        r#"{"op":null,"id":"a"}"#,
+        r#"{"op":7}"#,
+        r#"{"id":"a","source":"system","startMs":1,"endMs":2,"text":"bare","isFinal":true}"#,
+        r#"{"id":"a","id":"b","text":"twice"}"#,
+        r#"{"id":"","text":"no id"}"#,
+        r#"{"id":null,"text":"null id"}"#,
+        r#"{"id":4,"text":"number id"}"#,
+        r#"{"text":"no id at all"}"#,
+        r#"{"id":"a","startMs":-1}"#,
+        r#"["upsert",{"id":"a"}]"#,
+        r#"{"id":"a""#,
+        "null",
+    ];
+    for line in lines {
+        assert_eq!(parse_line(line), parse_line_value(line), "{line}");
+    }
+}
+
+#[test]
+fn loading_matches_applying_every_line_in_turn() {
+    let moved = |start| utt("a", Source::Mic, start, start + 500, "moved", true);
+    let lines = vec![
+        LogLine::Upsert {
+            utterance: utt("a", Source::Mic, 1_000, 1_500, "first", false),
+        },
+        LogLine::Upsert {
+            utterance: utt("b", Source::System, 500, 900, "earlier", true),
+        },
+        LogLine::Upsert {
+            utterance: moved(3_000),
+        },
+        LogLine::Upsert {
+            utterance: utt("a", Source::Mic, 3_000, 3_500, "partial after final", false),
+        },
+        LogLine::Delete {
+            ids: vec!["a".into()],
+        },
+        LogLine::Upsert {
+            utterance: utt("a", Source::Mic, 200, 300, "back again", false),
+        },
+        LogLine::Upsert {
+            utterance: moved(4_000),
+        },
+        LogLine::Upsert {
+            utterance: utt("", Source::Mic, 0, 0, "no id", true),
+        },
+        LogLine::Speakers {
+            assign: vec![("b".into(), 2)],
+        },
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transcript.jsonl");
+    append_jsonl(&path, &lines).unwrap();
+    let (loaded, _) = Transcript::load_jsonl(&path).unwrap();
+    let mut applied = Transcript::new();
+    for line in lines {
+        applied.apply(line);
+    }
+    assert_eq!(loaded, applied);
+    assert_eq!(ids(&loaded), vec!["b", "a"]);
+    assert_eq!(loaded.get("a").unwrap().start_ms, 4_000);
+}
