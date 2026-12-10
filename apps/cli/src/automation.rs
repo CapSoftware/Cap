@@ -20,11 +20,17 @@ const WEBHOOK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 fn load_desktop_store_value() -> Option<Value> {
-    let data_dir = dirs::data_dir()?;
-    DESKTOP_BUNDLE_IDS.into_iter().find_map(|id| {
-        let bytes = std::fs::read(data_dir.join(id).join("store")).ok()?;
+    let read = |profile: PathBuf| {
+        let bytes = std::fs::read(profile.join("store")).ok()?;
         serde_json::from_slice::<Value>(&bytes).ok()
-    })
+    };
+    if let Some(profile) = cap_cli_install::app_data_override() {
+        return read(profile);
+    }
+    let data_dir = dirs::data_dir()?;
+    DESKTOP_BUNDLE_IDS
+        .into_iter()
+        .find_map(|id| read(data_dir.join(id)))
 }
 
 pub fn load_store() -> Option<AutomationsStore> {

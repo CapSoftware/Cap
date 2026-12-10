@@ -3460,10 +3460,8 @@ async fn read_shareable_content() -> anyhow::Result<cap_recording::SendableShare
 /// (used by the automated end-to-end check so test recordings stay out of the
 /// user's library).
 pub fn recordings_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("CAP_GPUI_RECORDINGS_DIR")
-        && !dir.trim().is_empty()
-    {
-        return PathBuf::from(dir);
+    if let Some(dir) = cap_cli_install::recordings_override() {
+        return dir;
     }
 
     let custom = crate::store::GeneralSettings::load()

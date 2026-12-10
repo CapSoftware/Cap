@@ -872,6 +872,188 @@ fn recordings_list_follows_desktop_storage_unless_dir_is_explicit() {
     );
 }
 
+#[cfg(unix)]
+fn isolated_cap(home: &Path) -> Command {
+    let mut command = cap();
+    command
+        .env("HOME", home)
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("CODEX_HOME", home.join("external-codex"))
+        .env("CAP_GPUI_APP_DATA_DIR", home.join("isolated"))
+        .env_remove("CAP_GPUI_RECORDINGS_DIR")
+        .env_remove("CAP_GPUI_TAURI_STORE")
+        .env_remove("CAP_DISABLE_STORED_AUTH");
+    command
+}
+
+#[cfg(unix)]
+#[test]
+fn isolated_profile_limits_cli_and_studio_discovery_but_keeps_explicit_directories() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let profile = home.join("isolated");
+    let project = profile.join("recordings/local.cap");
+    let external = home.join("external");
+    let redirected = home.join("redirected");
+    for path in [
+        &project,
+        &external.join("explicit.cap"),
+        &redirected.join("redirected.cap"),
+        &home.join("data/so.cap.desktop/recordings/installed.cap"),
+        &home.join("Library/Application Support/so.cap.desktop/recordings/installed.cap"),
+    ] {
+        write_single_segment_meta(path);
+    }
+    std::fs::write(
+        profile.join("store"),
+        serde_json::json!({"general_settings": {
+            "recordingsPath": external, "previousRecordingsPaths": [redirected]
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let list = |command: &mut Command| {
+        let output = command
+            .args(["recordings", "list", "--json"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", stderr(&output));
+        parse_json(&output)
+    };
+    let rows = list(&mut isolated_cap(home));
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["path"], project.to_str().unwrap());
+    let rows = list(isolated_cap(home).env("CAP_GPUI_RECORDINGS_DIR", &redirected));
+    assert_eq!(
+        rows[0]["path"],
+        redirected.join("redirected.cap").to_str().unwrap()
+    );
+    let rows = list(isolated_cap(home).env("CAP_GPUI_APP_DATA_DIR", home.join("missing")));
+    assert_eq!(rows, serde_json::json!([]));
+
+    let (mut session, _) =
+        McpSession::start_command(isolated_cap(home).args(["mcp", "serve", "--studio=edit"]));
+    for (args, expected) in [
+        (serde_json::json!({}), project),
+        (
+            serde_json::json!({"directory": external}),
+            external.join("explicit.cap"),
+        ),
+    ] {
+        let (result, _) = session.call("studio_projects", args);
+        assert_eq!(result["structuredContent"]["total"], 1);
+        assert_eq!(
+            result["structuredContent"]["projects"][0]["path"],
+            expected.to_str().unwrap()
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn isolated_profile_ignores_saved_auth_and_accepts_explicit_keys() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    for dir in [
+        "data/so.cap.desktop",
+        "Library/Application Support/so.cap.desktop",
+        "isolated",
+    ] {
+        std::fs::create_dir_all(home.join(dir)).unwrap();
+        std::fs::write(
+            home.join(dir).join("store"),
+            serde_json::json!({
+                "auth": {"secret": {"api_key": "fake-saved-key"}},
+                "general_settings": {"serverUrl": "https://saved.invalid"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    let login = isolated_cap(home)
+        .args(["auth", "login", "--no-open", "--timeout", "1", "--json"])
+        .output()
+        .unwrap();
+    assert!(!login.status.success());
+    assert!(
+        parse_json(&login)["error"]
+            .as_str()
+            .unwrap()
+            .contains("CAP_GPUI_APP_DATA_DIR")
+    );
+    let mut command = isolated_cap(home);
+    command
+        .env_remove("CAP_SERVER_URL")
+        .args(["auth", "status", "--json"]);
+    let status = parse_json(&command.output().unwrap());
+    assert_eq!(status["credentialPresent"], false);
+    assert_eq!(status["server"], "https://cap.so");
+    let status = parse_json(
+        &command
+            .env("CAP_API_KEY", "explicit-fake-key")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(status["source"], "env");
+    assert_eq!(status["server"], "https://cap.so");
+}
+
+#[cfg(unix)]
+#[test]
+fn isolated_profile_keeps_sessions_and_automations_local_and_skips_agent_setup() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    for (root, id) in [(".cap", "other"), ("isolated", "local")] {
+        let sessions = home.join(root).join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(
+            sessions.join(format!("{id}.json")),
+            serde_json::json!({
+                "recordingId": id, "pid": 1, "path": home.join(id), "status": "stopped"
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        home.join("isolated/store"),
+        r#"{"automations":{"version":42,"rules":[]}}"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        parse_json(
+            &isolated_cap(home)
+                .args(args)
+                .arg("--json")
+                .output()
+                .unwrap(),
+        )
+    };
+    let sessions = run(&["record", "status"]);
+    assert_eq!(sessions.as_array().unwrap().len(), 1);
+    assert_eq!(sessions[0]["recordingId"], "local");
+    assert_eq!(run(&["automations", "list"])["version"], 42);
+    for component in ["skill", "mcp"] {
+        let result = run(&[
+            "agents",
+            "install",
+            "--target",
+            "codex",
+            "--component",
+            component,
+            "--dry-run",
+        ]);
+        assert!(
+            result["error"]
+                .as_str()
+                .unwrap()
+                .contains("CAP_GPUI_APP_DATA_DIR")
+        );
+    }
+    assert!(!home.join("external-codex").exists());
+}
+
 #[test]
 fn project_config_set_then_get_roundtrips() {
     let dir = tempfile::tempdir().unwrap();
@@ -3553,11 +3735,17 @@ impl McpSession {
     }
 
     fn start_profile(server_url: &str, flag: Option<&str>) -> (Self, Value) {
-        let mut child = cap()
-            .args(["mcp", "serve"])
-            .args(flag)
-            .env("CAP_AGENT_TOKEN", "cap_cli_synthetic_test_token")
-            .env("CAP_SERVER_URL", server_url)
+        Self::start_command(
+            cap()
+                .args(["mcp", "serve"])
+                .args(flag)
+                .env("CAP_AGENT_TOKEN", "cap_cli_synthetic_test_token")
+                .env("CAP_SERVER_URL", server_url),
+        )
+    }
+
+    fn start_command(command: &mut Command) -> (Self, Value) {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

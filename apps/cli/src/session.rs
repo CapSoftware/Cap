@@ -54,6 +54,9 @@ pub fn now_unix() -> Option<u64> {
 }
 
 pub fn sessions_dir() -> Result<PathBuf, String> {
+    if let Some(profile) = cap_cli_install::app_data_override() {
+        return Ok(profile.join("sessions"));
+    }
     dirs::home_dir()
         .ok_or_else(|| "Could not determine home directory".to_string())
         .map(|home| home.join(".cap").join("sessions"))

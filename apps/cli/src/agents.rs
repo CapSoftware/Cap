@@ -213,6 +213,7 @@ impl InstallArgs {
     }
 
     fn plan(&self) -> Result<Vec<PlannedChange>, String> {
+        cap_cli_install::require_user_profile()?;
         if self.studio && !self.includes_mcp() {
             return Err("--studio requires --component mcp or all".to_string());
         }

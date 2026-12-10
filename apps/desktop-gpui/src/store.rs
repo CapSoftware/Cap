@@ -220,10 +220,8 @@ pub struct ExportPrefs {
 /// the way each OS's app-data convention spells it, so recordings and
 /// settings from 0.6.0 and earlier are found where those builds left them.
 pub fn app_data_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("CAP_GPUI_APP_DATA_DIR")
-        && !dir.trim().is_empty()
-    {
-        return PathBuf::from(dir);
+    if let Some(dir) = cap_cli_install::app_data_override() {
+        return dir;
     }
     // A test that never redirects the store or a data folder must not write
     // into the developer's own Cap profile (the Notes dictionary mirror did).

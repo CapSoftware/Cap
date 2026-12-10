@@ -37,19 +37,20 @@ pub struct Credentials {
     pub user_id: Option<String>,
 }
 
-fn stored_auth_disabled() -> bool {
-    std::env::var_os("CAP_DISABLE_STORED_AUTH").is_some_and(|value| value == "1")
-}
-
-fn require_stored_auth() -> Result<(), String> {
-    if stored_auth_disabled() {
-        return Err("Stored credentials are disabled by CAP_DISABLE_STORED_AUTH=1".into());
+pub fn require_stored_auth() -> Result<(), &'static str> {
+    if cap_cli_install::app_data_override().is_some() {
+        return Err(
+            "Stored credentials are disabled while CAP_GPUI_APP_DATA_DIR is set. Use CAP_AGENT_TOKEN or CAP_API_KEY.",
+        );
+    }
+    if std::env::var_os("CAP_DISABLE_STORED_AUTH").is_some_and(|value| value == "1") {
+        return Err("Stored credentials are disabled by CAP_DISABLE_STORED_AUTH=1");
     }
     Ok(())
 }
 
 fn load_desktop_store() -> Option<Value> {
-    if stored_auth_disabled() {
+    if require_stored_auth().is_err() {
         return None;
     }
     let data_dir = dirs::data_dir()?;
@@ -345,7 +346,7 @@ fn write_restricted_file(_path: &std::path::Path, _bytes: &[u8]) -> Result<(), S
 }
 
 fn load_agent_access_grants() -> StoredAgentAccessGrants {
-    if stored_auth_disabled() {
+    if require_stored_auth().is_err() {
         return StoredAgentAccessGrants::default();
     }
     let keyring = with_keyring(|| {
@@ -455,7 +456,7 @@ pub fn store_agent(
 }
 
 fn load_stored_agent() -> Option<(StoredAgentCredential, AgentCredentialSource)> {
-    if stored_auth_disabled() {
+    if require_stored_auth().is_err() {
         return None;
     }
     load_agent_keyring()
@@ -536,11 +537,13 @@ pub fn delete_agent() -> Result<(), String> {
 /// Resolve the upload credential and target server. Returns a clear, actionable error when neither an
 /// env var nor a desktop login is available.
 pub fn resolve() -> Result<Credentials, String> {
-    resolve_from(
-        server_override(),
-        env_var("CAP_API_KEY"),
-        load_desktop_store().as_ref(),
-    )
+    let api_key = env_var("CAP_API_KEY");
+    if api_key.is_none() && cap_cli_install::app_data_override().is_some() {
+        return Err(
+            "Not signed in. Set CAP_AGENT_TOKEN or CAP_API_KEY for this isolated profile.".into(),
+        );
+    }
+    resolve_from(server_override(), api_key, load_desktop_store().as_ref())
 }
 
 fn resolve_from(

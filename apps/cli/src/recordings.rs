@@ -119,14 +119,13 @@ fn collect_rows(
 }
 
 pub fn list(dir: Option<PathBuf>, format: OutputFormat) -> Result<(), String> {
-    let dirs = match &dir {
-        Some(dir) => vec![dir.clone()],
-        None => {
-            let app_data = dirs::data_dir()
-                .ok_or_else(|| "Could not determine the OS application-data directory".to_string())?
-                .join(DESKTOP_BUNDLE_IDENTIFIER);
-            library_dirs(&app_data)
-        }
+    let dirs = if let Some(path) = dir.clone().or_else(cap_cli_install::recordings_override) {
+        vec![path]
+    } else {
+        let app_data = dirs::data_dir()
+            .ok_or_else(|| "Could not determine the OS application-data directory".to_string())?
+            .join(DESKTOP_BUNDLE_IDENTIFIER);
+        library_dirs(&app_data)
     };
 
     let rows = collect_rows(&dirs, dir.is_some(), |path| path.metadata()?.created())?;

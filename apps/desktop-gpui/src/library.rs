@@ -98,10 +98,8 @@ fn metadata_sort_time_millis(metadata: &std::fs::Metadata) -> f64 {
 /// The override exists so a verification run stays out of the user's library,
 /// and a scan that still walked the real one would defeat it.
 pub fn known_recordings_dirs() -> Vec<PathBuf> {
-    if let Ok(dir) = std::env::var("CAP_GPUI_RECORDINGS_DIR")
-        && !dir.trim().is_empty()
-    {
-        return dedupe_existing_dirs(vec![PathBuf::from(dir)]);
+    if let Some(dir) = cap_cli_install::recordings_override() {
+        return dedupe_existing_dirs(vec![dir]);
     }
 
     let mut dirs = vec![
@@ -1839,8 +1837,8 @@ fn drain_decode_jobs<J, R>(
 pub(crate) fn thumbnail_cache_dir() -> PathBuf {
     // Verification runs point CAP_GPUI_APP_DATA_DIR at a sandbox; a cache that
     // still wrote to the user's real one would leak state across runs.
-    if std::env::var("CAP_GPUI_APP_DATA_DIR").is_ok_and(|dir| !dir.trim().is_empty()) {
-        return crate::store::app_data_dir().join("thumbnail-cache");
+    if let Some(dir) = cap_cli_install::app_data_override() {
+        return dir.join("thumbnail-cache");
     }
     dirs::cache_dir().map_or_else(
         || crate::store::app_data_dir().join("thumbnail-cache"),

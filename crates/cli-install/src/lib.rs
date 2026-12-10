@@ -48,7 +48,32 @@ pub struct CliInstallStatus {
     pub path_configured: bool,
 }
 
+pub fn app_data_override() -> Option<PathBuf> {
+    directory_override("CAP_GPUI_APP_DATA_DIR")
+}
+
+pub fn recordings_override() -> Option<PathBuf> {
+    directory_override("CAP_GPUI_RECORDINGS_DIR")
+        .or_else(|| app_data_override().map(|profile| profile.join("recordings")))
+}
+
+fn directory_override(name: &str) -> Option<PathBuf> {
+    env::var_os(name)
+        .filter(|dir| dir.to_str().is_none_or(|dir| !dir.trim().is_empty()))
+        .map(PathBuf::from)
+}
+
+pub fn require_user_profile() -> Result<(), &'static str> {
+    if app_data_override().is_some() {
+        return Err(
+            "Agent setup and CLI installation are disabled while CAP_GPUI_APP_DATA_DIR is set.",
+        );
+    }
+    Ok(())
+}
+
 fn home_dir() -> Result<PathBuf, String> {
+    require_user_profile()?;
     dirs::home_dir().ok_or_else(|| "Could not determine home directory".to_string())
 }
 

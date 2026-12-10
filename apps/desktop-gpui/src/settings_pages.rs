@@ -553,6 +553,9 @@ impl SettingsWindow {
                 crate::screenshot_shortcuts::refresh_macos_owned(cx).detach();
             }
             Page::Cli => {
+                if cli_install::require_user_profile().is_err() {
+                    return;
+                }
                 for index in 0..AgentTarget::ALL.len() {
                     self.agent_run(index, AgentAction::Check, window, cx);
                 }
@@ -3084,6 +3087,12 @@ impl SettingsWindow {
     }
 
     pub(crate) fn render_cli(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        if let Err(reason) = cli_install::require_user_profile() {
+            return vec![
+                self.section(tr::settings::nav::cli(), Some(reason), None, vec![])
+                    .into_any_element(),
+            ];
+        }
         let theme = self.theme;
 
         let body: gpui::AnyElement = match &self.pages.cli_status {

@@ -29,6 +29,7 @@ pub struct ManualConfig {
 
 impl ManualConfig {
     pub fn bundled(access: Access) -> Result<Self, String> {
+        super::require_user_profile()?;
         Self::for_launcher(Launcher::bundled()?, access)
     }
 
@@ -448,6 +449,46 @@ mod tests {
             .into(),
             appimage,
         }
+    }
+
+    #[test]
+    fn isolated_profile_refuses_agent_and_shell_configuration() {
+        const CHILD: &str = "CAP_TEST_ISOLATED_HOME";
+        if let Some(home) = std::env::var_os(CHILD) {
+            let home = PathBuf::from(home);
+            assert_eq!(crate::app_data_override(), Some(home.join("profile")));
+            assert_eq!(
+                crate::recordings_override(),
+                Some(home.join("profile/recordings"))
+            );
+            let reason = crate::require_user_profile().unwrap_err();
+            for target in Target::ALL {
+                assert_eq!(target.path().unwrap_err(), reason);
+                assert_eq!(target.configured().unwrap_err(), reason);
+                assert_eq!(target.set_access(Access::All).unwrap_err(), reason);
+            }
+            assert_eq!(ManualConfig::bundled(Access::All).unwrap_err(), reason);
+            assert_eq!(crate::status().err().as_deref(), Some(reason));
+            assert_eq!(crate::install().err().as_deref(), Some(reason));
+            assert_eq!(crate::uninstall().err().as_deref(), Some(reason));
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "mcp::tests::isolated_profile_refuses_agent_and_shell_configuration",
+            ])
+            .env(CHILD, home.path())
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("CODEX_HOME", home.path().join("external-codex"))
+            .env("CAP_GPUI_APP_DATA_DIR", home.path().join("profile"))
+            .env_remove("CAP_GPUI_RECORDINGS_DIR")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
     }
 
     #[test]
