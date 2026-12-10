@@ -181,7 +181,11 @@ def find_app_pid(explicit_pid):
 			raise RuntimeError(f"Cap process {explicit_pid} is not running")
 		return explicit_pid
 	result = run(["pgrep", "-x", "cap-desktop"], check=False)
-	pids = [int(value) for value in result.stdout.split() if value.isdigit()]
+	return select_app_pid(result.stdout)
+
+
+def select_app_pid(output):
+	pids = [int(value) for value in output.split() if value.isdigit()]
 	if not pids:
 		raise RuntimeError(
 			"cap-desktop is not running. Start the existing desktop build, then rerun the harness."
