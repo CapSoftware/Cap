@@ -11,6 +11,7 @@ const mockDb = {
 };
 
 const mockStripe = {
+	invoices: { retrieve: vi.fn(), retrieveUpcoming: vi.fn() },
 	subscriptions: {
 		retrieve: vi.fn(),
 		update: vi.fn(),
@@ -118,6 +119,24 @@ function mockSeatLookup({
 	});
 }
 
+const seatItem = { id: "si_1", quantity: 4, price: { id: "price_pro" } };
+const pendingSubscription = {
+	id: "sub_1",
+	customer: "cus_1",
+	cancel_at_period_end: false,
+	items: { data: [seatItem] },
+	pending_update: { subscription_items: [{ ...seatItem, quantity: 5 }] },
+	latest_invoice: "in_1",
+};
+const openInvoice = {
+	id: "in_1",
+	customer: "cus_1",
+	subscription: "sub_1",
+	status: "open",
+	billing_reason: "subscription_update",
+	hosted_invoice_url: "https://invoice.stripe.com/i/example",
+};
+
 describe("updateSeatQuantity", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
@@ -146,9 +165,12 @@ describe("updateSeatQuantity", () => {
 			const { updateSeatQuantity } = await import(
 				"@/actions/organization/update-seat-quantity"
 			);
-			await expect(updateSeatQuantity("org-1" as never, 2)).rejects.toThrow(
-				"No matching Cap Pro subscription",
-			);
+			await expect(
+				updateSeatQuantity("org-1" as never, 2),
+			).resolves.toMatchObject({
+				success: false,
+				message: expect.stringContaining("No matching Cap Pro subscription"),
+			});
 			expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
 			expect(mockDb.set).not.toHaveBeenCalled();
 		},
@@ -166,11 +188,48 @@ describe("updateSeatQuantity", () => {
 		const { updateSeatQuantity } = await import(
 			"@/actions/organization/update-seat-quantity"
 		);
-		await expect(updateSeatQuantity("org-1" as never, 2)).rejects.toThrow(
-			"No matching Cap Pro subscription",
-		);
+		await expect(
+			updateSeatQuantity("org-1" as never, 2),
+		).resolves.toMatchObject({
+			success: false,
+			message: expect.stringContaining("No matching Cap Pro subscription"),
+		});
 		expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
 		expect(mockDb.set).not.toHaveBeenCalled();
+	});
+
+	it.each(["previewSeatChange", "updateSeatQuantity"] as const)(
+		"does not expose a pending invoice to a non-owner on %s",
+		async (action) => {
+			mockGetCurrentUser.mockResolvedValueOnce({ id: "member" });
+			mockDb.limit.mockResolvedValueOnce([{ id: "org-1", ownerId: "owner" }]);
+			const actions = await import(
+				"@/actions/organization/update-seat-quantity"
+			);
+			expect(await actions[action]("org-1" as never, 5)).toEqual({
+				success: false,
+				message: expect.stringContaining("organization owner"),
+			});
+			expect(mockStripe.subscriptions.retrieve).not.toHaveBeenCalled();
+			expect(mockStripe.invoices.retrieve).not.toHaveBeenCalled();
+		},
+	);
+
+	it("returns guidance before asking Stripe for a canceled plan preview", async () => {
+		mockSeatLookup({ currentQuantity: 4 });
+		mockStripe.subscriptions.retrieve.mockResolvedValueOnce({
+			...pendingSubscription,
+			status: "canceled",
+			pending_update: null,
+		});
+		const { previewSeatChange } = await import(
+			"@/actions/organization/update-seat-quantity"
+		);
+		expect(await previewSeatChange("org-1" as never, 5)).toEqual({
+			success: false,
+			message: expect.stringContaining("plan has ended"),
+		});
+		expect(mockStripe.invoices.retrieveUpcoming).not.toHaveBeenCalled();
 	});
 
 	it("immediately invoices seat increases and only stores the quota after Stripe applies the update", async () => {
@@ -204,8 +263,113 @@ describe("updateSeatQuantity", () => {
 			"@/actions/organization/update-seat-quantity"
 		);
 
-		await expect(updateSeatQuantity("org-1" as never, 2)).rejects.toThrow(
-			"Payment for the added seats could not be completed.",
+		await expect(
+			updateSeatQuantity("org-1" as never, 2),
+		).resolves.toMatchObject({
+			success: false,
+			message: expect.stringContaining("awaiting payment"),
+		});
+		expect(mockDb.set).not.toHaveBeenCalled();
+	});
+
+	it("lets the owner complete payment on Stripe without granting the extra seat", async () => {
+		mockSeatLookup({ currentQuantity: 4 });
+		mockStripe.subscriptions.retrieve.mockResolvedValue({
+			...pendingSubscription,
+			pending_update: null,
+		});
+		mockStripe.subscriptions.update.mockResolvedValueOnce(pendingSubscription);
+		mockStripe.invoices.retrieve.mockResolvedValueOnce(openInvoice);
+		const { updateSeatQuantity } = await import(
+			"@/actions/organization/update-seat-quantity"
+		);
+
+		const result = await updateSeatQuantity("org-1" as never, 5);
+		expect(result).toEqual({
+			success: false,
+			message: expect.stringContaining("5 seats"),
+			paymentUrl: openInvoice.hosted_invoice_url,
+		});
+		expect(mockStripe.invoices.retrieve).toHaveBeenCalledWith("in_1");
+		expect(mockStripe.subscriptions.update).toHaveBeenCalledTimes(1);
+		expect(mockDb.set).not.toHaveBeenCalled();
+	});
+
+	it.each(["previewSeatChange", "updateSeatQuantity"] as const)(
+		"reuses an unpaid invoice on %s instead of replacing it",
+		async (action) => {
+			mockSeatLookup({ currentQuantity: 4 });
+			mockStripe.subscriptions.retrieve.mockResolvedValue(pendingSubscription);
+			mockStripe.invoices.retrieve.mockResolvedValueOnce(openInvoice);
+			const actions = await import(
+				"@/actions/organization/update-seat-quantity"
+			);
+
+			await expect(actions[action]("org-1" as never, 5)).resolves.toMatchObject(
+				{
+					success: false,
+					paymentUrl: openInvoice.hosted_invoice_url,
+				},
+			);
+			expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
+			expect(mockStripe.invoices.retrieveUpcoming).not.toHaveBeenCalled();
+			expect(mockDb.set).not.toHaveBeenCalled();
+		},
+	);
+
+	it.each([
+		{ status: "void" },
+		{ status: "paid" },
+		{ billing_reason: "subscription_cycle" },
+		{ subscription: "sub_other" },
+		{ customer: "cus_other" },
+		{ hosted_invoice_url: "https://invoice.stripe.com.invalid/example" },
+		{ hosted_invoice_url: null },
+	])("withholds an invalid payment link for %o", async (overrides) => {
+		mockSeatLookup({ currentQuantity: 4 });
+		mockStripe.subscriptions.retrieve.mockResolvedValue({
+			...pendingSubscription,
+			latest_invoice: { ...openInvoice, ...overrides },
+		});
+		const { updateSeatQuantity } = await import(
+			"@/actions/organization/update-seat-quantity"
+		);
+
+		const result = await updateSeatQuantity("org-1" as never, 5);
+		expect(result).toEqual({
+			success: false,
+			message: expect.stringContaining("Billing"),
+		});
+		expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
+		expect(mockDb.set).not.toHaveBeenCalled();
+	});
+
+	it("does not replace or offer payment for a different pending change", async () => {
+		mockSeatLookup({ currentQuantity: 4 });
+		mockStripe.subscriptions.retrieve.mockResolvedValue(pendingSubscription);
+		const { updateSeatQuantity } = await import(
+			"@/actions/organization/update-seat-quantity"
+		);
+		const result = await updateSeatQuantity("org-1" as never, 6);
+		expect(result).toEqual({
+			success: false,
+			message: expect.stringContaining("Another plan change"),
+		});
+		expect(mockStripe.invoices.retrieve).not.toHaveBeenCalled();
+		expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
+		expect(mockDb.set).not.toHaveBeenCalled();
+	});
+
+	it("keeps unexpected Stripe errors out of public results", async () => {
+		mockSeatLookup({ currentQuantity: 4 });
+		mockStripe.subscriptions.retrieve.mockRejectedValueOnce(
+			new Error("private diagnostics"),
+		);
+		const { previewSeatChange } = await import(
+			"@/actions/organization/update-seat-quantity"
+		);
+		await expect(previewSeatChange("org-1" as never, 5)).rejects.toThrow(
+			"private diagnostics",
 		);
 		expect(mockDb.set).not.toHaveBeenCalled();
 	});
@@ -319,9 +483,14 @@ describe("updateSeatQuantity", () => {
 			"@/actions/organization/update-seat-quantity"
 		);
 
-		await expect(updateSeatQuantity("org-1" as never, 2)).rejects.toThrow(
-			"Billing was updated to 2 seats, but saving it locally failed.",
-		);
+		await expect(
+			updateSeatQuantity("org-1" as never, 2),
+		).resolves.toMatchObject({
+			success: false,
+			message: expect.stringContaining(
+				"Stripe updated your plan to 2 seats. Cap is still syncing.",
+			),
+		});
 		expect(mockStripe.subscriptions.update).toHaveBeenCalledTimes(1);
 		expect(mockStripe.subscriptions.update).toHaveBeenCalledWith("sub_1", {
 			items: [{ id: "si_1", quantity: 2 }],
@@ -424,9 +593,12 @@ describe("updateSeatQuantity", () => {
 			"@/actions/organization/update-seat-quantity"
 		);
 
-		await expect(updateSeatQuantity("org-1" as never, 2)).rejects.toThrow(
-			"Payment for the added seats could not be completed.",
-		);
+		await expect(
+			updateSeatQuantity("org-1" as never, 2),
+		).resolves.toMatchObject({
+			success: false,
+			message: expect.stringContaining("awaiting payment"),
+		});
 		expect(mockStripe.subscriptions.update).toHaveBeenNthCalledWith(
 			3,
 			"sub_1",
@@ -453,9 +625,12 @@ describe("updateSeatQuantity", () => {
 			"@/actions/organization/update-seat-quantity"
 		);
 
-		await expect(updateSeatQuantity("org-1" as never, 2)).rejects.toThrow(
-			"your scheduled cancellation was kept",
-		);
+		await expect(
+			updateSeatQuantity("org-1" as never, 2),
+		).resolves.toMatchObject({
+			success: false,
+			message: expect.stringContaining("your scheduled cancellation was kept"),
+		});
 		expect(mockStripe.subscriptions.update).toHaveBeenCalledTimes(3);
 		expect(mockStripe.subscriptions.update).toHaveBeenNthCalledWith(
 			3,
@@ -487,9 +662,14 @@ describe("updateSeatQuantity", () => {
 			"@/actions/organization/update-seat-quantity"
 		);
 
-		await expect(updateSeatQuantity("org-1" as never, 2)).rejects.toThrow(
-			"couldn't save it locally or keep your scheduled cancellation",
-		);
+		await expect(
+			updateSeatQuantity("org-1" as never, 2),
+		).resolves.toMatchObject({
+			success: false,
+			message: expect.stringContaining(
+				"couldn't sync the change or keep your scheduled cancellation",
+			),
+		});
 	});
 
 	it("does not claim cancellation remains when restore fails", async () => {
@@ -510,8 +690,11 @@ describe("updateSeatQuantity", () => {
 			"@/actions/organization/update-seat-quantity"
 		);
 
-		await expect(updateSeatQuantity("org-1" as never, 2)).rejects.toThrow(
-			"keep your scheduled cancellation",
-		);
+		await expect(
+			updateSeatQuantity("org-1" as never, 2),
+		).resolves.toMatchObject({
+			success: false,
+			message: expect.stringContaining("keep your scheduled cancellation"),
+		});
 	});
 });

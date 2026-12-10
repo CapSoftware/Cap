@@ -430,6 +430,7 @@ export type ApproveSeatRequestResult =
 			ok: false;
 			reason: "unavailable" | "needs_seat" | "quantity_changed" | "billing";
 			message?: string;
+			paymentUrl?: string;
 	  };
 
 class ApprovalStop extends Error {
@@ -645,16 +646,24 @@ async function buySeatForApproval(
 	if (confirmedQuantity !== currentQuantity + 1)
 		throw new ApprovalStop({ ok: false, reason: "quantity_changed" });
 
-	try {
-		await updateSeatQuantity(organizationId, confirmedQuantity);
-	} catch (error) {
+	const change = await updateSeatQuantity(
+		organizationId,
+		confirmedQuantity,
+	).catch((error: unknown) => {
+		console.error("Couldn't confirm the seat purchase during approval", error);
 		throw new ApprovalStop({
 			ok: false,
 			reason: "billing",
 			message:
-				error instanceof Error
-					? error.message
-					: "The seat couldn't be added. Try again.",
+				"We couldn't confirm the seat change. Refresh and check your seats before trying again.",
+		});
+	});
+	if (!change.success) {
+		throw new ApprovalStop({
+			ok: false,
+			reason: "billing",
+			message: change.message,
+			paymentUrl: change.paymentUrl,
 		});
 	}
 	trackServerEvent(actorId, "seat_request_seat_added", {

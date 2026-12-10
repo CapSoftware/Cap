@@ -21,6 +21,8 @@ export type CurrentPlan =
 	| { type: "development" }
 	| { type: "unavailable" };
 
+type SeatFailure = { ok: false; message: string; paymentUrl?: string };
+
 export type SeatPreviewResult =
 	| {
 			ok: true;
@@ -29,14 +31,9 @@ export type SeatPreviewResult =
 			nextPaymentDate: number;
 			currency: string;
 	  }
-	| { ok: false; message: string };
+	| SeatFailure;
 
-export type AddSeatsResult =
-	| { ok: true; quantity: number }
-	| { ok: false; message: string };
-
-const errorMessage = (error: unknown, fallback: string) =>
-	error instanceof Error && error.message ? error.message : fallback;
+export type AddSeatsResult = { ok: true; quantity: number } | SeatFailure;
 
 // Seat changes live on the organization the subscriber owns; the active
 // organization may be one they were only invited to.
@@ -107,6 +104,13 @@ export async function previewAddSeats(
 			return { ok: false, message: "Choose more seats than you have now." };
 		}
 		const preview = await previewSeatChange(organizationId, quantity);
+		if (!preview.success) {
+			return {
+				ok: false,
+				message: preview.message,
+				paymentUrl: preview.paymentUrl,
+			};
+		}
 		return {
 			ok: true,
 			proratedAmount: preview.proratedAmount,
@@ -115,10 +119,8 @@ export async function previewAddSeats(
 			currency: preview.currency,
 		};
 	} catch (error) {
-		return {
-			ok: false,
-			message: errorMessage(error, "Couldn't price the extra seats."),
-		};
+		console.error("Couldn't price the extra seats", error);
+		return { ok: false, message: "Couldn't price the extra seats." };
 	}
 }
 
@@ -132,11 +134,20 @@ export async function addSeats(quantity: number): Promise<AddSeatsResult> {
 			return { ok: false, message: "Choose more seats than you have now." };
 		}
 		const result = await updateSeatQuantity(organizationId, quantity);
+		if (!result.success) {
+			return {
+				ok: false,
+				message: result.message,
+				paymentUrl: result.paymentUrl,
+			};
+		}
 		return { ok: true, quantity: result.newQuantity };
 	} catch (error) {
+		console.error("Couldn't confirm the seat change", error);
 		return {
 			ok: false,
-			message: errorMessage(error, "Couldn't add the seats."),
+			message:
+				"We couldn't confirm the seat change. Refresh and check your seats before trying again.",
 		};
 	}
 }

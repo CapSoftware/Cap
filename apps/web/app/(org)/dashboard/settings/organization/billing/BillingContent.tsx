@@ -55,7 +55,7 @@ export function BillingContent({
 						pauseReminders={pauseReminders}
 					/>
 					{activeOrganization?.hasActiveProSeatProvider && (
-						<SeatManagementCard />
+						<SeatManagementCard key={activeOrganization.organization.id} />
 					)}
 				</SettingsCard>
 			</SettingsSection>

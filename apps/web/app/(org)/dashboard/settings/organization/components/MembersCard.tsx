@@ -277,7 +277,7 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 				<SettingsCard>
 					{!buildEnv.NEXT_PUBLIC_IS_CAP ? null : canManageBilling &&
 						activeOrganization?.hasActiveProSeatProvider ? (
-						<SeatManagementCard />
+						<SeatManagementCard key={activeOrganization.organization.id} />
 					) : (
 						<div className="flex flex-wrap gap-x-6 gap-y-3 justify-between items-center px-4 py-3.5 sm:px-5">
 							<div className="flex flex-wrap gap-x-4 gap-y-2 items-center">
