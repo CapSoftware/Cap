@@ -227,16 +227,56 @@ fn unchanged_file(before: &Metadata, after: &Metadata) -> bool {
 }
 
 fn save_new(source: &Path, destination: &Path) -> io::Result<()> {
-    let mut path = tempfile::TempPath::from_path(source);
-    path.disable_cleanup(true);
-    path.persist_noclobber(destination).map_err(|error| {
-        if error.error.raw_os_error() == Some(libc::ENOTSUP) {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let from = CString::new(source.as_os_str().as_bytes())?;
+        let to = CString::new(destination.as_os_str().as_bytes())?;
+        #[cfg(target_os = "macos")]
+        let result = unsafe {
+            libc::renameatx_np(
+                libc::AT_FDCWD,
+                from.as_ptr(),
+                libc::AT_FDCWD,
+                to.as_ptr(),
+                libc::RENAME_EXCL,
+            )
+        };
+        #[cfg(target_os = "linux")]
+        let result = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                from.as_ptr(),
+                libc::AT_FDCWD,
+                to.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if result == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if !unsupported_publish(&error)
+            && !matches!(error.raw_os_error(), Some(libc::ENOSYS | libc::EINVAL))
+        {
+            return Err(error);
+        }
+    }
+    link_new(source, destination)
+}
+
+fn unsupported_publish(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(libc::ENOTSUP) || error.kind() == io::ErrorKind::Unsupported
+}
+
+fn link_new(source: &Path, destination: &Path) -> io::Result<()> {
+    fs::hard_link(source, destination).map_err(|error| {
+        if unsupported_publish(&error) {
             io::Error::new(
                 io::ErrorKind::Unsupported,
                 "This volume cannot safely publish an export without overwriting. Choose another export location.",
             )
         } else {
-            error.error
+            error
         }
     })
 }
@@ -452,21 +492,29 @@ impl Stage {
         self.validate()?;
         let Some(original) = &self.original else {
             let reference = inherit_file_access(&folder, &self.file)?;
-            let render = self.file.metadata()?;
+            let file = self.file.try_clone()?;
+            let render = file.metadata()?;
             publish(&source, &target)?;
+            // After a hard link, /.vol can resolve to either name. Let Stage remove
+            // only its checked private entry before verifying the final link count.
+            drop(self);
             let verified = matches(destination, &render)
-                && self
-                    .file
+                && file
                     .metadata()
                     .is_ok_and(|current| unchanged_file(&render, &current))
-                && same_file_access(&reference, &self.file).unwrap_or(false);
+                && same_file_access(&reference, &file).unwrap_or(false);
             if !verified {
+                let Some(location) = Self::location(&file)
+                    .filter(|path| matches(path, &render))
+                    .or_else(|| matches(destination, &render).then(|| destination.to_owned()))
+                else {
+                    return Err(io::Error::other(
+                        "Export destination changed during publication. Cannot verify the current location of the render.",
+                    ));
+                };
                 return Err(io::Error::other(format!(
                     "Export destination changed during publication. Check the render at {}.",
-                    Self::location(&self.file)
-                        .as_deref()
-                        .unwrap_or(&target)
-                        .display()
+                    location.display()
                 )));
             }
             return Ok(());
@@ -573,6 +621,52 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(output).unwrap(), b"late arrival");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn link_publication_preserves_new_and_competing_files() {
+        for concurrent in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let output = dir.path().join("out.mp4");
+            let stage = Stage::create(dir.path(), "mp4").unwrap();
+            fs::write(stage.encoder_path().unwrap(), b"render").unwrap();
+            let render = stage.file.metadata().unwrap();
+            let result = stage.publish_with(&output, false, |source, target| {
+                if concurrent {
+                    fs::write(target, b"concurrent")?;
+                }
+                link_new(source, target)
+            });
+            if concurrent {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+                assert_eq!(fs::read(&output).unwrap(), b"concurrent");
+            } else {
+                result.unwrap();
+                assert!(matches(&output, &render));
+                assert_eq!(fs::read(&output).unwrap(), b"render");
+            }
+            assert_eq!(output.metadata().unwrap().nlink(), 1);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_moved_link_survives_when_another_file_takes_its_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.mp4");
+        let moved = dir.path().join("moved.mp4");
+        let stage = Stage::create(dir.path(), "mp4").unwrap();
+        fs::write(stage.encoder_path().unwrap(), b"render").unwrap();
+        let result = stage.publish_with(&output, false, |source, target| {
+            link_new(source, target)?;
+            fs::rename(target, &moved)?;
+            fs::write(target, b"concurrent")
+        });
+        let error = result.unwrap_err();
+        assert!(!error.to_string().contains("out.mp4"), "{error}");
+        assert_eq!(fs::read(output).unwrap(), b"concurrent");
+        assert_eq!(fs::read(moved).unwrap(), b"render");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[cfg(target_os = "linux")]
