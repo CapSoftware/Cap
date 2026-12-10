@@ -745,6 +745,14 @@ drawn (synthetic drags are dropped without Accessibility). The area variant
 was verified end to end: a seeded 800×500 crop recorded a 1600×1000 (2×)
 display track.
 
+### Stop links on Linux
+
+When recording a display or area, Cap ignores Stop links so the confirmation
+stays out of the video. Use the recording bar, tray icon or shortcut Cap showed
+before recording. In Studio, you can also pause the recording yourself and
+open the link again. Instant keeps capturing while paused, so use a local
+Stop control.
+
 ## Recents and the recordings library
 
 The expanded window's carousel reads the same library the shipping app does,
