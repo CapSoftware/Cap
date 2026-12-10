@@ -37,6 +37,8 @@ pub(crate) struct RetiredEncoder {
     pub(crate) encoder: encoder::Video,
     pub(crate) hardware_session: Option<HardwareEncoderSession>,
     pub(crate) hw_upload: HwUpload,
+    #[cfg(windows)]
+    pub(crate) d3d11_hw: Option<std::sync::Arc<crate::video::d3d11_hw::D3d11HwFrames>>,
     #[cfg(test)]
     pub(crate) hold: Option<&'static DropHold>,
 }
@@ -49,6 +51,8 @@ impl RetiredEncoder {
             encoder,
             hardware_session,
             hw_upload,
+            #[cfg(windows)]
+            d3d11_hw,
             #[cfg(test)]
             hold,
         } = self;
@@ -59,6 +63,8 @@ impl RetiredEncoder {
             hold.block();
         }
         drop((encoder, hardware_session, hw_upload));
+        #[cfg(windows)]
+        drop(d3d11_hw);
         PENDING.fetch_sub(1, Ordering::SeqCst);
         info!(
             encoder = %codec,
