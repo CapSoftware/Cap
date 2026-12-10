@@ -90,7 +90,27 @@ struct Open {
     worker: tokio::task::JoinHandle<()>,
 }
 
+#[derive(Default)]
+struct RecordingHosts(Option<(u64, Vec<String>)>);
+
+impl RecordingHosts {
+    fn update(&mut self, active: bool, session: u64, hosts: impl FnOnce() -> Vec<String>) {
+        if !active {
+            self.0 = None;
+        } else if self.0.is_none() {
+            self.0 = Some((session, hosts()));
+        }
+    }
+
+    fn allows(&self, session: u64, sender: &str) -> bool {
+        self.0.as_ref().is_none_or(|(pinned, names)| {
+            *pinned == session && names.iter().any(|host| host == sender)
+        })
+    }
+}
+
 struct Tray {
+    recording_hosts: RecordingHosts,
     link_review: bool,
     open: Option<Open>,
     opening: bool,
@@ -121,8 +141,19 @@ struct Tray {
 impl Global for Tray {}
 
 impl Tray {
+    fn sync_recording_hosts(&mut self) {
+        self.recording_hosts
+            .update(self.recording || self.notes_recording, self.session, || {
+                self.open
+                    .as_ref()
+                    .map(|open| open.item.registered_hosts())
+                    .unwrap_or_default()
+            });
+    }
+
     fn new(mode: Mode) -> Self {
         Self {
+            recording_hosts: RecordingHosts::default(),
             link_review: false,
             open: None,
             opening: false,
@@ -503,6 +534,12 @@ fn tell(done: impl IntoIterator<Item = flume::Sender<()>>) {
 }
 
 fn handle_event(event: StatusItemEvent, cx: &mut App) {
+    let tray = cx.global::<Tray>();
+    if let StatusItemEvent::Clicked { host, .. } | StatusItemEvent::Activated { host, .. } = &event
+        && !tray.recording_hosts.allows(tray.session, host)
+    {
+        return;
+    }
     match event {
         StatusItemEvent::Clicked { id, .. } => {
             let action = cx.global::<Tray>().actions.get(&id).cloned();
@@ -903,6 +940,7 @@ pub fn set_recording(recording: bool, cx: &mut App) {
     }
     let tray = cx.global_mut::<Tray>();
     tray.recording = recording;
+    tray.sync_recording_hosts();
     if !recording {
         tray.paused = false;
     }
@@ -923,7 +961,9 @@ pub fn set_notes_recording(on: bool, cx: &mut App) {
     if !cx.has_global::<Tray>() || cx.global::<Tray>().notes_recording == on {
         return;
     }
-    cx.global_mut::<Tray>().notes_recording = on;
+    let tray = cx.global_mut::<Tray>();
+    tray.notes_recording = on;
+    tray.sync_recording_hosts();
     push(cx);
 }
 
@@ -990,6 +1030,24 @@ pub fn menu_snapshot(cx: &App) -> Vec<Entry> {
 mod tests {
     use super::*;
     use global_hotkey::hotkey::{Code, Modifiers};
+
+    #[test]
+    fn recording_controls_stay_with_the_original_registration() {
+        let mut hosts = RecordingHosts::default();
+        assert!(hosts.allows(1, ":1.99"));
+        hosts.update(true, 1, || vec![":1.42".into(), ":1.43".into()]);
+        assert!(hosts.allows(1, ":1.42"));
+        assert!(hosts.allows(1, ":1.43"));
+        assert!(!hosts.allows(1, ":1.99"));
+        hosts.update(true, 1, || vec![":1.99".into()]);
+        assert!(!hosts.allows(1, ":1.99"));
+        assert!(!hosts.allows(2, ":1.42"));
+        hosts.update(false, 1, Vec::new);
+        assert!(hosts.allows(1, ":1.99"));
+        hosts.update(true, 2, || vec![":1.99".into()]);
+        assert!(hosts.allows(2, ":1.99"));
+        assert!(!hosts.allows(2, ":1.42"));
+    }
 
     #[gpui::test]
     fn a_login_reveal_leaves_a_recording_alone(cx: &mut gpui::TestAppContext) {

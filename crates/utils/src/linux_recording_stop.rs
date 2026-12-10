@@ -106,6 +106,7 @@ pub struct StopTrayLabels {
 }
 
 struct ActivationState {
+    hosts: Vec<String>,
     available: bool,
     activated_host: Option<String>,
     /// The first activation started the recording.
@@ -253,10 +254,11 @@ fn activate(
             "This recording has already ended".into(),
         ));
     }
-    if state
-        .activated_host
-        .as_deref()
-        .is_some_and(|host| host != sender)
+    if !state.hosts.iter().any(|host| host == sender)
+        || state
+            .activated_host
+            .as_deref()
+            .is_some_and(|host| host != sender)
     {
         return Err(zbus::fdo::Error::AccessDenied(
             "The recording Stop activation came from a different tray host".into(),
@@ -635,6 +637,7 @@ impl StopTray {
     ) -> Result<Self, StopTrayOpenError> {
         let (sender, receiver) = flume::bounded(8);
         let state = Arc::new(Mutex::new(ActivationState {
+            hosts: Vec::new(),
             available: true,
             activated_host: None,
             recording: false,
@@ -691,9 +694,16 @@ impl StopTray {
                     "No system tray host is available for the recording Stop control".into(),
                 ));
             }
+            let hosts = crate::linux_status_item::panel_owners(&connection, &owner).await?;
             watcher
                 .call::<_, _, ()>("RegisterStatusNotifierItem", &ITEM_PATH)
                 .await?;
+            if bus.call::<_, _, String>("GetNameOwner", &WATCHER).await? != owner {
+                return Err(zbus::Error::Failure(
+                    "The tray watcher changed during registration".into(),
+                ));
+            }
+            state.lock().unwrap_or_else(|err| err.into_inner()).hosts = hosts;
             Ok::<_, zbus::Error>((watcher, bus, owner))
         })
         .await;
@@ -884,6 +894,7 @@ mod tests {
                 labels: Arc::new(labels()),
                 events,
                 state: Arc::new(Mutex::new(ActivationState {
+                    hosts: vec![":1.42".into(), ":1.43".into()],
                     available: true,
                     activated_host: None,
                     recording: false,
@@ -949,6 +960,33 @@ mod tests {
 
     fn activate_at(item: &StopItem, sender: &str, at: Instant) -> zbus::fdo::Result<()> {
         activate(item.generation, &item.events, &item.state, Some(sender), at)
+    }
+
+    #[test]
+    fn a_stranger_cannot_claim_the_start_or_stop_control() {
+        let (item, receiver) = item();
+        let menu = menu_for(&item);
+        assert!(item.start_or_stop(Some(":1.99")).is_err());
+        assert!(
+            menu.handle_event(MENU_ENTRY, "clicked", Some(":1.99"))
+                .is_err()
+        );
+        assert!(item.state.lock().unwrap().activated_host.is_none());
+        assert!(receiver.is_empty());
+        assert!(
+            menu.handle_event(MENU_ENTRY, "clicked", Some(":1.43"))
+                .is_ok()
+        );
+        assert!(item.activate_for(Some(":1.99")).is_err());
+        assert_eq!(receiver.len(), 1);
+    }
+
+    #[test]
+    fn the_unpublished_control_rejects_every_sender() {
+        let (item, receiver) = item();
+        item.state.lock().unwrap().hosts.clear();
+        assert!(item.start_or_stop(Some(":1.42")).is_err());
+        assert!(receiver.is_empty());
     }
 
     #[test]

@@ -16,6 +16,8 @@ import time
 
 from gi.repository import Gio, GLib
 
+from sni_host import own_host_name
+
 
 def items(bus):
     try:
@@ -80,6 +82,7 @@ def main() -> int:
     if sys.argv[1] == "--count":
         print(sum(1 for item in items(bus) if item_id(bus, item) not in ("", "cap")))
         return 0
+    own_host_name(bus)
     out = sys.argv[1]
     log = open(f"{out}/actions.log", "a")
     for line in sys.stdin:
