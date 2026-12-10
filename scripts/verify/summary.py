@@ -162,6 +162,9 @@ def render(records, title, junit, flaky, text, retries=None):
     ]
     if rerecorded:
         head += f"; {len(rerecorded)} case(s) recorded their fixture again after a late test emitter"
+        with_drift = sum(1 for _, n in rerecorded if str(n).startswith("re-recorded fixture (stall with timing drift)"))
+        if with_drift:
+            head += f" ({with_drift} of them a stall with timing drift)"
     service = 0
     for r in records:
         for n in r.get("notes") or []:

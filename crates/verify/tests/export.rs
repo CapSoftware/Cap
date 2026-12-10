@@ -792,14 +792,21 @@ fn instant_case(spec: cap_verify::pipeline::InstantSpec) -> Option<String> {
     // machine while the fixture was recorded, and every later read of that
     // fixture would fail the same way: record it once more. Content missing
     // with the emitter on time is the recorder's and is reported.
-    if let Some((slot, late)) = stall {
+    if let Some(stall) = stall {
         let first = case.problems[start.problems()..].join("; ");
         case.rollback(start);
         fixture::discard_keyed(&spec.cache_key());
-        case.note(format!(
-            "{RERECORDED}: slot {slot} missing, test emitter {:.2} ms late there; first recording: {first}",
-            late * 1e3
-        ));
+        case.note(match stall {
+            Stall::Lost { slot, late } => format!(
+                "{RERECORDED}: slot {slot} missing, test emitter {:.2} ms late there; first recording: {first}",
+                late * 1e3
+            ),
+            Stall::WithDrift { slot, late, spread } => format!(
+                "{RERECORDED} ({WITH_DRIFT}): slot {slot} missing, test emitter {:.2} ms late there, video timing spread {:.2} ms; first recording: {first}",
+                late * 1e3,
+                spread * 1e3
+            ),
+        });
         // One re-record only: the second recording reports whatever it shows.
         let _ = check_instant_output(&mut case, &record());
     }
@@ -809,6 +816,233 @@ fn instant_case(spec: cap_verify::pipeline::InstantSpec) -> Option<String> {
 /// Note prefix of a case that passed or failed on a second recording of its
 /// fixture; the job summary counts them.
 const RERECORDED: &str = "re-recorded fixture";
+
+/// Reason added to [`RERECORDED`] when the stall also brought a timing drift.
+const WITH_DRIFT: &str = "stall with timing drift";
+
+/// Frames before the first missing slot needed to show the timing agreed
+/// before the stall.
+const MIN_FRAMES_BEFORE_HOLE: usize = 3;
+
+/// Why an Instant fixture may be recorded once more.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stall {
+    /// Lost content was all the first check found.
+    Lost { slot: u32, late: f64 },
+    /// Lost content plus a timing drift the same stall explains.
+    WithDrift { slot: u32, late: f64, spread: f64 },
+}
+
+/// Besides lost content, what the first check of a recording found.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum OtherProblems {
+    None,
+    TimestampsOnly,
+    More,
+}
+
+/// Whether a recording may be put down to a stalled test emitter: every
+/// missing screen slot is explained by the stall ([`stalled_slot`]), and the
+/// only other problem, if any, is a timing drift that (a) sits on frames at
+/// or after the first missing slot (frames before it agree within half a
+/// frame) and (b) is smaller than the emitter's own lateness there.
+fn stall_decision(
+    emitted: &cap_verify::pipeline::Emitted,
+    missing: &[u32],
+    timed: &[(u32, f64)],
+    other: OtherProblems,
+) -> Option<Stall> {
+    let (slot, late) = stalled_slot(emitted, missing)?;
+    match other {
+        OtherProblems::None => Some(Stall::Lost { slot, late }),
+        OtherProblems::More => None,
+        OtherProblems::TimestampsOnly => {
+            let spread = |v: &mut dyn Iterator<Item = f64>| {
+                let (lo, hi) = v.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                    (lo.min(x), hi.max(x))
+                });
+                hi - lo
+            };
+            let before: Vec<f64> = timed
+                .iter()
+                .filter(|(s, _)| *s < slot)
+                .map(|(_, o)| *o)
+                .collect();
+            if before.len() < MIN_FRAMES_BEFORE_HOLE {
+                return None;
+            }
+            let half_frame = 0.5 / f64::from(emitted.fps);
+            let before_spread = spread(&mut before.iter().copied());
+            let before_lo = before.iter().copied().fold(f64::INFINITY, f64::min);
+            // A late emitter can only push later frames later; a frame timed
+            // earlier than the ones before the hole is the recorder's.
+            let none_early = timed
+                .iter()
+                .filter(|(s, _)| *s >= slot)
+                .all(|(_, o)| *o >= before_lo - half_frame);
+            let all_spread = spread(&mut timed.iter().map(|(_, o)| *o));
+            (before_spread <= half_frame && none_early && all_spread < late).then_some(
+                Stall::WithDrift {
+                    slot,
+                    late,
+                    spread: all_spread,
+                },
+            )
+        }
+    }
+}
+
+#[test]
+fn instant_fixture_records_again_after_a_stall_with_timing_drift() {
+    use cap_verify::pipeline::Emitted;
+    let emitted = |late_slot: Option<u32>, late: f64| Emitted {
+        screen: (0..120).map(|i| (i, f64::from(i) / 30.0)).collect(),
+        fps: 30,
+        screen_ready: (0..120)
+            .map(|i| {
+                let delay = if Some(i) == late_slot { late } else { 0.001 };
+                (i, f64::from(i) / 30.0 + delay)
+            })
+            .collect(),
+        screen_sent: (0..120).map(|i| (i, f64::from(i) / 30.0 + 0.002)).collect(),
+        ..Default::default()
+    };
+    // Frames 18..=26 lost; frames from 27 on timed 28.9 ms late.
+    let missing: Vec<u32> = (18..=26).collect();
+    let drift_after = |shift_from: u32, by: f64| -> Vec<(u32, f64)> {
+        (0..120)
+            .filter(|s| !missing.contains(s))
+            .map(|s| (s, if s >= shift_from { by } else { 0.0 }))
+            .collect()
+    };
+    let stalled = |s: u32| {
+        let mut e = emitted(None, 0.0);
+        for slot in &missing {
+            e.screen_ready[*slot as usize].1 += if *slot == s { 0.273 } else { 0.020 };
+        }
+        e
+    };
+    let decide =
+        |e: &Emitted, timed: &[(u32, f64)], other| stall_decision(e, &missing, timed, other);
+    // A proven stall with a drift after the hole, smaller than its lateness.
+    assert!(matches!(
+        decide(
+            &stalled(18),
+            &drift_after(27, 0.0289),
+            OtherProblems::TimestampsOnly
+        ),
+        Some(Stall::WithDrift { slot: 18, .. })
+    ));
+    // The same drift with the emitter on time reports.
+    assert_eq!(
+        decide(
+            &emitted(None, 0.0),
+            &drift_after(27, 0.0289),
+            OtherProblems::TimestampsOnly
+        ),
+        None
+    );
+    // A drift larger than the emitter's lateness reports.
+    assert_eq!(
+        decide(
+            &stalled(18),
+            &drift_after(27, 0.300),
+            OtherProblems::TimestampsOnly
+        ),
+        None
+    );
+    // A drift that starts before the hole reports.
+    assert_eq!(
+        decide(
+            &stalled(18),
+            &drift_after(5, 0.0289),
+            OtherProblems::TimestampsOnly
+        ),
+        None
+    );
+    // Frames after the hole timed early: a late emitter cannot do that.
+    assert_eq!(
+        decide(
+            &stalled(18),
+            &drift_after(27, -0.0333),
+            OtherProblems::TimestampsOnly
+        ),
+        None
+    );
+    // A drift exactly as large as the emitter's lateness reports.
+    let (_, late) = stalled_slot(&stalled(18), &missing).expect("stall");
+    assert_eq!(
+        decide(
+            &stalled(18),
+            &drift_after(27, late),
+            OtherProblems::TimestampsOnly
+        ),
+        None
+    );
+    // Too few frames before the hole to show they agreed: reports.
+    let early_missing: Vec<u32> = (2..=10).collect();
+    let mut early = emitted(None, 0.0);
+    for slot in &early_missing {
+        early.screen_ready[*slot as usize].1 += 0.273;
+    }
+    let early_timed: Vec<(u32, f64)> = (0..120)
+        .filter(|s| !early_missing.contains(s))
+        .map(|s| (s, if s > 10 { 0.0289 } else { 0.0 }))
+        .collect();
+    assert_eq!(
+        stall_decision(
+            &early,
+            &early_missing,
+            &early_timed,
+            OtherProblems::TimestampsOnly
+        ),
+        None
+    );
+    // Two stalled holes with the drift after the first still record again.
+    let two_holes: Vec<u32> = (18..=20).chain(40..=42).collect();
+    let mut both = emitted(None, 0.0);
+    for slot in &two_holes {
+        both.screen_ready[*slot as usize].1 += 0.273;
+    }
+    let both_timed: Vec<(u32, f64)> = (0..120)
+        .filter(|s| !two_holes.contains(s))
+        .map(|s| (s, if s > 20 { 0.0289 } else { 0.0 }))
+        .collect();
+    assert!(matches!(
+        stall_decision(
+            &both,
+            &two_holes,
+            &both_timed,
+            OtherProblems::TimestampsOnly
+        ),
+        Some(Stall::WithDrift { slot: 18, .. })
+    ));
+    // Lost content alone keeps the plain stall; any other problem reports.
+    assert!(matches!(
+        decide(&stalled(18), &drift_after(27, 0.0), OtherProblems::None),
+        Some(Stall::Lost { slot: 18, .. })
+    ));
+    assert_eq!(
+        decide(&stalled(18), &drift_after(27, 0.0289), OtherProblems::More),
+        None
+    );
+    // A hole at the very start leaves no frame before it to compare: reports.
+    let start_missing: Vec<u32> = (0..=8).collect();
+    let mut at_start = emitted(None, 0.0);
+    for slot in &start_missing {
+        at_start.screen_ready[*slot as usize].1 += 0.273;
+    }
+    let timed_after: Vec<(u32, f64)> = (9..120).map(|s| (s, 0.0289)).collect();
+    assert_eq!(
+        stall_decision(
+            &at_start,
+            &start_missing,
+            &timed_after,
+            OtherProblems::TimestampsOnly
+        ),
+        None
+    );
+}
 
 /// When every missing screen slot sits at or next to a slot whose frame the
 /// test emitter had ready more than half a frame late (a starved test
@@ -884,9 +1118,9 @@ fn instant_fixture_records_again_only_after_a_late_emitter() {
     assert_eq!(slot(&emitted(0, 0.026), &[0]), Some(0));
 }
 
-/// Checks an Instant fixture's output and returns the missing screen slot a
-/// stalled test emitter explains, if any, when lost content is all it found.
-fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<(u32, f64)> {
+/// Checks an Instant fixture's output and returns the stall that explains what
+/// it found, if any (see [`stall_decision`]).
+fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<Stall> {
     use cap_verify::{
         audio_code::{self, AudioSource},
         media,
@@ -965,16 +1199,17 @@ fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<(u32, 
     }
     // Frames within the start gate's margin have no recorded emit time and
     // are not timed.
-    let video_offsets: Vec<f64> = shown
+    let timed: Vec<(u32, f64)> = shown
         .iter()
         .filter_map(|&(pts, slot)| {
             emitted
                 .screen
                 .iter()
                 .find(|e| e.0 == slot)
-                .map(|e| pts - e.1)
+                .map(|e| (slot, pts - e.1))
         })
         .collect();
+    let video_offsets: Vec<f64> = timed.iter().map(|(_, offset)| *offset).collect();
     let spread = |v: &[f64]| {
         let lo = v.iter().copied().fold(f64::INFINITY, f64::min);
         let hi = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -1013,7 +1248,9 @@ fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<(u32, 
             late * 1e3
         ));
     }
+    let mut timestamps_problems = 0;
     if !video_offsets.is_empty() && video_spread > frame / 2.0 {
+        timestamps_problems += 1;
         case.measure(
             "timestamps",
             "spread-ms",
@@ -1181,10 +1418,12 @@ fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<(u32, 
             );
         }
     }
-    if case.problems.len() - first_problem != lost_only {
-        return None;
-    }
-    stalled_slot(&emitted, &missing)
+    let other = match case.problems.len() - first_problem - lost_only {
+        0 => OtherProblems::None,
+        n if n == timestamps_problems => OtherProblems::TimestampsOnly,
+        _ => OtherProblems::More,
+    };
+    stall_decision(&emitted, &missing, &timed, other)
 }
 
 /// ProRes MOV export.
