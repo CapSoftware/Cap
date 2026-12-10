@@ -142,6 +142,11 @@ impl Request {
         }
         let handle = cx
             .update(|cx| {
+                #[cfg(target_os = "linux")]
+                anyhow::ensure!(
+                    crate::app_windows::link_stop_prompt_safe(cx),
+                    "The Stop confirmation could appear in the recording"
+                );
                 let bounds = Bounds::centered(None, size(px(460.), px(240.)), cx);
                 cx.open_window(
                     WindowOptions {
