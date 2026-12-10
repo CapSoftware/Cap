@@ -2,6 +2,7 @@ use super::*;
 use cap_recording::feeds::microphone::MicrophoneFeed;
 
 mod capture;
+mod take_file;
 
 pub(super) struct Voiceover {
     start: f64,
@@ -282,10 +283,9 @@ impl EditorWindow {
                             Ok(Err(error)) => {
                                 tracing::warn!(%error, "Could not record voiceover");
                                 this.cancel_voiceover(cx);
-                                if let Some(storage) = error.downcast_ref::<capture::StorageError>()
-                                {
-                                    if let Some(path) = &storage.recovery_path {
-                                        this.show_voiceover_recovery(path, window, cx);
+                                if let Ok(storage) = error.downcast::<capture::StorageError>() {
+                                    if let Some(file) = storage.recovery {
+                                        this.show_voiceover_recovery(file, window, cx);
                                     } else {
                                         this.show_notice(
                                             tr::editor::voiceover::storage_failed(),
@@ -449,16 +449,16 @@ impl EditorWindow {
 
     fn show_voiceover_recovery(
         &mut self,
-        path: &std::path::Path,
+        file: take_file::TakeFile,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !capture::recovery_file_exists(path) {
+        if !capture::recovery_file_exists(&file, &self.project_path) {
             self.show_notice(tr::editor::voiceover::storage_failed(), window, cx);
             return;
         }
-        let path = path.to_owned();
-        let location = path.strip_prefix(&self.project_path).unwrap_or(&path);
+        let path = file.path();
+        let location = path.strip_prefix(&self.project_path).unwrap_or(path);
         let message = format!(
             "{}\n\n{}",
             tr::editor::voiceover::recovery(),
@@ -477,8 +477,14 @@ impl EditorWindow {
             let confirmed =
                 crate::platform::confirm_dialog(title, &message, show_file, close, false);
             if confirmed {
-                this.update(cx, |_, cx| crate::library::reveal_path(&path, cx))
-                    .ok();
+                this.update_in(cx, |this, window, cx| {
+                    if capture::recovery_file_exists(&file, &this.project_path) {
+                        crate::library::reveal_path(file.path(), cx);
+                    } else {
+                        this.show_notice(tr::editor::voiceover::storage_failed(), window, cx);
+                    }
+                })
+                .ok();
             }
         })
         .detach();
@@ -491,28 +497,26 @@ impl EditorWindow {
         cx: &mut Context<Self>,
     ) {
         let position = self.close_voiceover(cx);
-        let saved = match take.file.keep() {
-            Ok((_, path)) => path,
-            Err(error) => {
-                tracing::error!(error = %error.error, "Could not save voiceover");
-                let path = capture::keep_for_recovery(error.file);
-                self.show_voiceover_recovery(&path, window, cx);
-                return;
-            }
-        };
+        let mut saved = take.file;
+        saved.retain();
+        if !saved.belongs_to(&self.project_path) {
+            self.show_notice(tr::editor::voiceover::storage_failed(), window, cx);
+            return;
+        }
         let Some((start, lane)) = position else {
-            self.show_voiceover_recovery(&saved, window, cx);
+            self.show_voiceover_recovery(saved, window, cx);
             return;
         };
-        let Some(filename) = saved.file_name().and_then(|name| name.to_str()) else {
-            self.show_voiceover_recovery(&saved, window, cx);
+        let Some(filename) = saved.path().file_name().and_then(|name| name.to_str()) else {
+            self.show_voiceover_recovery(saved, window, cx);
             return;
         };
         if !edits::ensure_timeline(&mut self.project, &self.clip_display_durations) {
-            self.show_voiceover_recovery(&saved, window, cx);
+            self.show_voiceover_recovery(saved, window, cx);
             return;
         }
         let path = format!("assets/audio/{filename}");
+        drop(saved);
         self.commit_audio_import(
             lane,
             start,

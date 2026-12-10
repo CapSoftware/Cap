@@ -2,7 +2,7 @@ use std::{
     fmt,
     fs::File,
     io::{self, Seek, SeekFrom, Write},
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -10,11 +10,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::take_file::{Directory, TakeFile};
 use anyhow::{Context as _, Result, ensure};
 use cap_recording::{DISK_SPACE_POLL_INTERVAL, feeds::microphone::MicrophoneFeed};
-use cap_utils::disk_space::{
-    RECORDING_DISK_RESERVE_BYTES, RECORDING_DISK_WARN_BYTES, free_bytes_for_path,
-};
+use cap_utils::disk_space::{RECORDING_DISK_RESERVE_BYTES, RECORDING_DISK_WARN_BYTES};
 use cpal::{
     SampleFormat,
     traits::{DeviceTrait, StreamTrait},
@@ -92,7 +91,7 @@ impl Signal {
 
 #[derive(Debug)]
 pub(super) struct Take {
-    pub file: tempfile::NamedTempFile,
+    pub file: TakeFile,
     pub duration: f64,
     pub end: TakeEnd,
 }
@@ -106,38 +105,30 @@ pub(super) enum TakeEnd {
 
 #[derive(Debug, Default)]
 pub(super) struct StorageError {
-    pub(super) recovery_path: Option<PathBuf>,
+    pub(super) recovery: Option<TakeFile>,
 }
 
 impl fmt::Display for StorageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Voiceover storage failed")?;
-        if let Some(path) = &self.recovery_path {
-            write!(f, ", partial audio at {}", path.display())?;
+        if let Some(file) = &self.recovery {
+            write!(f, ", partial audio at {}", file.path().display())?;
         }
         Ok(())
     }
 }
 
-pub(super) fn recovery_file_exists(path: &Path) -> bool {
-    path.metadata()
-        .is_ok_and(|info| info.is_file() && info.len() >= PCM_HEADER_BYTES + 2)
-}
-
-pub(super) fn keep_for_recovery(file: tempfile::NamedTempFile) -> PathBuf {
-    match file.keep() {
-        Ok((_, path)) => path,
-        Err(mut error) => {
-            tracing::warn!(error = %error.error, "Could not clear temporary file attributes");
-            error.file.disable_cleanup(true);
-            error.file.path().to_owned()
-        }
-    }
+pub(super) fn recovery_file_exists(file: &TakeFile, project: &Path) -> bool {
+    file.belongs_to(project)
+        && file
+            .as_file()
+            .metadata()
+            .is_ok_and(|info| info.len() >= PCM_HEADER_BYTES + 2)
 }
 
 trait TakeStorage {
-    fn free_bytes(&self, path: &Path) -> io::Result<u64> {
-        free_bytes_for_path(path)
+    fn free_bytes(&self, dir: &Directory) -> io::Result<u64> {
+        dir.free_bytes()
     }
 
     fn writer<'a>(&self, file: &'a File) -> impl Write + Seek + 'a {
@@ -153,8 +144,8 @@ struct Disk;
 
 impl TakeStorage for Disk {}
 
-fn check_space(storage: &impl TakeStorage, path: &Path) -> Result<u64> {
-    let available = storage.free_bytes(path)?;
+fn check_space(storage: &impl TakeStorage, dir: &Directory) -> Result<u64> {
+    let available = storage.free_bytes(dir)?;
     ensure!(
         available > RECORDING_DISK_RESERVE_BYTES,
         "Insufficient storage for voiceover ({available} bytes free)"
@@ -162,18 +153,15 @@ fn check_space(storage: &impl TakeStorage, path: &Path) -> Result<u64> {
     Ok(available)
 }
 
-fn prepare_take(project: &Path, storage: &impl TakeStorage) -> Result<tempfile::NamedTempFile> {
-    let directory = project.join("assets").join("audio");
-    let available = check_space(storage, &directory).context(StorageError::default())?;
+fn prepare_take(project: &Path, storage: &impl TakeStorage) -> Result<TakeFile> {
+    let project = Directory::project(project).context(StorageError::default())?;
+    check_space(storage, &project).context(StorageError::default())?;
+    let file = TakeFile::create(project).context(StorageError::default())?;
+    let available = check_space(storage, &file.audio).context(StorageError::default())?;
     if available <= RECORDING_DISK_WARN_BYTES {
         tracing::warn!(available, "Starting voiceover with low disk space");
     }
-    std::fs::create_dir_all(&directory).context(StorageError::default())?;
-    tempfile::Builder::new()
-        .prefix("voiceover-")
-        .suffix(".wav")
-        .tempfile_in(directory)
-        .context(StorageError::default())
+    Ok(file)
 }
 
 fn mono<T: cpal::Sample>(samples: &[T], channels: usize) -> Vec<i16>
@@ -239,34 +227,38 @@ pub(super) fn record(project: &Path, mic: Option<&str>, signal: &Arc<Signal>) ->
 }
 
 fn write_take(
-    mut file: tempfile::NamedTempFile,
+    mut file: TakeFile,
     rate: u32,
     signal: &Signal,
     packets: &flume::Receiver<Vec<i16>>,
     storage: &impl TakeStorage,
 ) -> Result<Take> {
+    file.validate().context(StorageError::default())?;
     let result = write_packets(
         storage.writer(file.as_file()),
         rate,
         signal,
         packets,
-        || check_space(storage, file.path()),
+        || {
+            file.validate()?;
+            check_space(storage, &file.audio)
+        },
     );
     let (frames, end) = match result {
         Ok(stats) => stats,
         Err(error) => {
             signal.stop.store(true, Ordering::Release);
-            let recovery_path = recover_audio(file, signal);
-            return Err(error.context(StorageError { recovery_path }));
+            let recovery = recover_audio(file, signal);
+            return Err(error.context(StorageError { recovery }));
         }
     };
     ensure!(frames > 0, "Microphone returned no samples");
     if let Err(error) = storage.sync(file.as_file()) {
-        let recovery_path = retain_unless_discarded(file, signal);
-        return Err(anyhow::Error::new(error).context(StorageError { recovery_path }));
+        let recovery = retain_unless_discarded(file, signal);
+        return Err(anyhow::Error::new(error).context(StorageError { recovery }));
     }
     if end == TakeEnd::Storage && !signal.discard.load(Ordering::Acquire) {
-        file.disable_cleanup(true);
+        file.retain();
     }
     Ok(Take {
         file,
@@ -275,7 +267,7 @@ fn write_take(
     })
 }
 
-fn recover_audio(file: tempfile::NamedTempFile, signal: &Signal) -> Option<PathBuf> {
+fn recover_audio(file: TakeFile, signal: &Signal) -> Option<TakeFile> {
     if signal.discard.load(Ordering::Acquire) {
         return None;
     }
@@ -294,8 +286,13 @@ fn recover_audio(file: tempfile::NamedTempFile, signal: &Signal) -> Option<PathB
     retain_unless_discarded(file, signal)
 }
 
-fn retain_unless_discarded(file: tempfile::NamedTempFile, signal: &Signal) -> Option<PathBuf> {
-    (!signal.discard.load(Ordering::Acquire)).then(|| keep_for_recovery(file))
+fn retain_unless_discarded(mut file: TakeFile, signal: &Signal) -> Option<TakeFile> {
+    if signal.discard.load(Ordering::Acquire) {
+        return None;
+    }
+    file.retain();
+    file.validate().ok()?;
+    Some(file)
 }
 
 fn repair_header(mut file: &File, len: u64) -> io::Result<()> {
@@ -428,6 +425,7 @@ fn write_packet(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[derive(Clone, Copy)]
     enum Fault {
@@ -441,7 +439,7 @@ mod tests {
     }
 
     impl TakeStorage for Fault {
-        fn free_bytes(&self, _: &Path) -> io::Result<u64> {
+        fn free_bytes(&self, _: &Directory) -> io::Result<u64> {
             match self {
                 Self::Reserve => Ok(RECORDING_DISK_RESERVE_BYTES),
                 Self::Probe => Err(io::Error::other("Volume unavailable")),
@@ -505,6 +503,150 @@ mod tests {
         write_take(file, rate, signal, packets, &Fault::None)
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn rejects_linked_project_assets_and_audio_before_creating_a_take() {
+        use std::os::unix::fs::symlink;
+
+        for relative in ["project", "project/assets", "project/assets/audio"] {
+            for dangling in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                let link = root.path().join(relative);
+                let external = root.path().join("external");
+                std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+                if !dangling {
+                    std::fs::create_dir(&external).unwrap();
+                }
+                symlink(&external, &link).unwrap();
+                let error = prepare_take(&root.path().join("project"), &Fault::None).unwrap_err();
+                assert!(error.is::<StorageError>());
+                assert!(link.is_symlink());
+                if dangling {
+                    assert!(!external.exists());
+                } else {
+                    assert_eq!(std::fs::read_dir(external).unwrap().count(), 0);
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_junctions_before_creating_a_take() {
+        for relative in ["project", "project/assets", "project/assets/audio"] {
+            let root = tempfile::tempdir().unwrap();
+            let link = root.path().join(relative);
+            let external = root.path().join("external");
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::fs::create_dir(&external).unwrap();
+            let result = std::process::Command::new("cmd")
+                .current_dir(root.path())
+                .args([
+                    "/D",
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &relative.replace('/', "\\"),
+                    "external",
+                ])
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+            assert!(prepare_take(&root.path().join("project"), &Fault::None).is_err());
+            assert_eq!(std::fs::read_dir(external).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn refuses_non_directories_and_missing_projects() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("missing");
+        assert!(prepare_take(&missing, &Fault::None).is_err());
+        assert!(!missing.exists());
+        for relative in ["assets", "assets/audio"] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"original").unwrap();
+            assert!(prepare_take(root.path(), &Fault::None).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_during_preflight_cannot_redirect_creation() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        let external = root.path().join("external");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::create_dir(&external).unwrap();
+        let swap = Poll(|_: &Directory| {
+            std::fs::rename(&project, root.path().join("moved"))?;
+            std::os::unix::fs::symlink(&external, &project)?;
+            Ok(u64::MAX)
+        });
+        assert!(prepare_take(&project, &swap).is_err());
+        assert_eq!(std::fs::read_dir(external).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn redirected_audio_cannot_be_imported_revealed_or_cleaned_up_by_path() {
+        let root = tempfile::tempdir().unwrap();
+        let (send, packets) = flume::bounded(1);
+        send.send(vec![123; 512]).unwrap();
+        drop(send);
+        let take = write_test_take(root.path(), 48_000, &Signal::default(), &packets).unwrap();
+        assert!(take.file.belongs_to(root.path()));
+        let audio = root.path().join("assets/audio");
+        let external = root.path().join("external");
+        std::fs::create_dir(&external).unwrap();
+        let decoy = external.join(take.file.path().file_name().unwrap());
+        std::fs::write(&decoy, [42; 96]).unwrap();
+        std::fs::rename(&audio, root.path().join("moved")).unwrap();
+        std::os::unix::fs::symlink(&external, &audio).unwrap();
+        assert!(!take.file.belongs_to(root.path()));
+        assert!(!recovery_file_exists(&take.file, root.path()));
+        drop(take);
+        assert_eq!(std::fs::read(decoy).unwrap(), [42; 96]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replaced_take_is_never_written_imported_recovered_or_removed() {
+        for link in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let file = prepare_take(root.path(), &Fault::None).unwrap();
+            let path = file.path().to_owned();
+            let moved = root.path().join("moved.wav");
+            std::fs::rename(&path, &moved).unwrap();
+            if link {
+                let external = root.path().join("external.wav");
+                std::fs::write(&external, [42; 96]).unwrap();
+                std::os::unix::fs::symlink(external, &path).unwrap();
+            } else {
+                std::fs::write(&path, [42; 96]).unwrap();
+            }
+            assert!(!file.belongs_to(root.path()));
+            assert!(!recovery_file_exists(&file, root.path()));
+            let (send, packets) = flume::bounded(1);
+            send.send(vec![123; 512]).unwrap();
+            drop(send);
+            let error =
+                write_take(file, 48_000, &Signal::default(), &packets, &Fault::None).unwrap_err();
+            assert!(
+                error
+                    .downcast_ref::<StorageError>()
+                    .unwrap()
+                    .recovery
+                    .is_none()
+            );
+            assert_eq!(std::fs::read(path).unwrap(), [42; 96]);
+            assert_eq!(moved.metadata().unwrap().len(), 0);
+        }
+    }
+
     #[test]
     fn refuses_to_open_a_take_without_confirmed_free_space() {
         let root = tempfile::tempdir().unwrap();
@@ -514,7 +656,7 @@ mod tests {
                 error
                     .downcast_ref::<StorageError>()
                     .unwrap()
-                    .recovery_path
+                    .recovery
                     .is_none()
             );
         }
@@ -587,9 +729,9 @@ mod tests {
 
     struct Poll<F>(F);
 
-    impl<F: Fn() -> io::Result<u64>> TakeStorage for Poll<F> {
-        fn free_bytes(&self, _: &Path) -> io::Result<u64> {
-            (self.0)()
+    impl<F: Fn(&Directory) -> io::Result<u64>> TakeStorage for Poll<F> {
+        fn free_bytes(&self, dir: &Directory) -> io::Result<u64> {
+            (self.0)(dir)
         }
     }
 
@@ -608,10 +750,10 @@ mod tests {
                 let (polling, poll_started) = flume::bounded(1);
                 let (converting, conversion_started) = flume::bounded(1);
                 let timeout = Duration::from_secs(5);
-                let storage = Poll(|| {
+                let storage = Poll(|dir: &Directory| {
                     polling.send(()).unwrap();
                     conversion_started.recv_timeout(timeout).unwrap();
-                    fault.free_bytes(root.path())
+                    fault.free_bytes(dir)
                 });
                 let take = std::thread::scope(|scope| {
                     scope.spawn(|| {
@@ -650,7 +792,7 @@ mod tests {
                     .unwrap();
                 let tail = &pcm[frames as usize..];
                 assert_eq!(tail.len(), PACKET_CAPACITY * 512 + 100);
-                for (i, packet) in tail.chunks_exact(512).enumerate() {
+                for (i, packet) in tail.as_chunks::<512>().0.iter().enumerate() {
                     assert!(packet.iter().all(|sample| *sample == i as i16));
                 }
                 assert_eq!(&tail[PACKET_CAPACITY * 512..], &[-456; 100]);
@@ -679,9 +821,10 @@ mod tests {
             let path = error
                 .downcast_ref::<StorageError>()
                 .unwrap()
-                .recovery_path
+                .recovery
                 .as_ref()
-                .unwrap();
+                .unwrap()
+                .path();
             let wav = hound::WavReader::open(path).unwrap();
             let short_write = matches!(fault, Fault::WriteLimit(_));
             assert_eq!(u64::from(wav.duration()), frames + u64::from(short_write));
@@ -703,8 +846,9 @@ mod tests {
         error
             .downcast_ref::<StorageError>()
             .unwrap()
-            .recovery_path
-            .clone()
+            .recovery
+            .as_ref()
+            .map(|file| file.path().to_owned())
     }
 
     #[test]
@@ -741,18 +885,12 @@ mod tests {
     #[test]
     fn recovery_requires_a_surviving_file_with_audio_bytes() {
         let root = tempfile::tempdir().unwrap();
-        let path = failed_take(root.path(), &Signal::default(), Fault::Finalize).unwrap();
-        assert!(recovery_file_exists(&path));
-        assert!(!recovery_file_exists(root.path()));
-        File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_len(PCM_HEADER_BYTES)
-            .unwrap();
-        assert!(!recovery_file_exists(&path));
-        std::fs::remove_file(&path).unwrap();
-        assert!(!recovery_file_exists(&path));
+        let file = prepare_take(root.path(), &Fault::None).unwrap();
+        file.as_file().set_len(PCM_HEADER_BYTES + 2).unwrap();
+        assert!(recovery_file_exists(&file, root.path()));
+        assert!(!recovery_file_exists(&file, &root.path().join("elsewhere")));
+        file.as_file().set_len(PCM_HEADER_BYTES).unwrap();
+        assert!(!recovery_file_exists(&file, root.path()));
     }
 
     #[test]
@@ -764,8 +902,10 @@ mod tests {
         let (send, packets) = flume::bounded(1);
         send.send(vec![321; 48_000]).unwrap();
         signal.stop.store(true, Ordering::Release);
-        let retry = write_test_take(root.path(), 48_000, &signal, &packets).unwrap();
-        let (_, saved) = retry.file.keep().unwrap();
+        let mut retry = write_test_take(root.path(), 48_000, &signal, &packets).unwrap();
+        retry.file.retain();
+        let saved = retry.file.path().to_owned();
+        drop(retry);
         assert_ne!(previous, saved);
         assert_eq!(std::fs::read(previous).unwrap(), original);
         assert_eq!(hound::WavReader::open(saved).unwrap().duration(), 48_000);
