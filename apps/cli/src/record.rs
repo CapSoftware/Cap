@@ -3211,10 +3211,12 @@ mod tests {
     #[test]
     fn a_detached_recording_that_recovered_a_failed_capture_reports_it() {
         let directory = tempfile::tempdir().unwrap();
+        let project = studio_fixture(directory.path(), failed());
+        assert_eq!(salvage_failed_studio(&project), Ok(true));
         let session = Session {
-            recording_id: "detached-capture-failed".to_string(),
+            recording_id: Uuid::new_v4().to_string(),
             pid: 1,
-            path: directory.path().join("recording.cap"),
+            path: project,
             status: SessionStatus::Stopped,
             started_at: Some(1),
             recording_meta_exists: Some(true),
@@ -3222,6 +3224,19 @@ mod tests {
             stop_reason: Some(StopReason::CaptureFailed),
             storage_low: false,
         };
+        #[cfg(target_os = "macos")]
+        {
+            let missing = Session {
+                path: directory.path().join("missing.cap"),
+                ..session.clone()
+            };
+            let error = finish_stopped_session(OutputFormat::Json, &missing).unwrap_err();
+            assert!(
+                error.starts_with("Could not check the video writer:"),
+                "{error}"
+            );
+            assert!(!missing.path.exists());
+        }
         let error = finish_stopped_session(OutputFormat::Json, &session).unwrap_err();
         assert!(error.contains("capture failed"), "{error}");
         assert_eq!(failure_exit_code(), CAPTURE_FAILED_EXIT_CODE);
