@@ -1,15 +1,24 @@
-use std::{fs::File, io, mem::offset_of, os::windows::fs::MetadataExt};
+use std::{fs::File, io, mem::offset_of, os::windows::fs::MetadataExt, ptr};
 
+use ::windows::Wdk::Storage::FileSystem::{
+    FILE_EA_INFORMATION, FileEaInformation, NtQueryInformationFile,
+};
 use ::windows::Win32::{
     Foundation::{
         ERROR_CALL_NOT_IMPLEMENTED, ERROR_HANDLE_EOF, ERROR_INVALID_FUNCTION,
-        ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, WIN32_ERROR,
+        ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, NTSTATUS, STATUS_EAS_NOT_SUPPORTED,
+        STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER,
+        STATUS_NO_EAS_ON_FILE, STATUS_NOT_IMPLEMENTED, STATUS_NOT_SUPPORTED, STATUS_SUCCESS,
+        WIN32_ERROR,
     },
     Storage::FileSystem::{
         FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_NORMAL, FILE_STREAM_INFO,
         FileStreamInfo, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
     },
-    System::SystemServices::FILE_NAMED_STREAMS,
+    System::{
+        IO::IO_STATUS_BLOCK,
+        SystemServices::{FILE_NAMED_STREAMS, FILE_SUPPORTS_EXTENDED_ATTRIBUTES},
+    },
 };
 
 use super::handle;
@@ -35,6 +44,56 @@ fn no_streams(error: Option<WIN32_ERROR>, volume: impl FnOnce() -> io::Result<u3
     }
 }
 
+fn check_ea_result(
+    status: NTSTATUS,
+    bytes: usize,
+    size: u32,
+    volume: impl Fn() -> io::Result<u32>,
+) -> io::Result<()> {
+    match status {
+        STATUS_SUCCESS if bytes == size_of::<FILE_EA_INFORMATION>() => {
+            if size != 0 {
+                return Err(io::Error::other(
+                    "Existing file has extended attributes. Choose a new export path.",
+                ));
+            }
+            Ok(())
+        }
+        STATUS_NO_EAS_ON_FILE => Ok(()),
+        STATUS_EAS_NOT_SUPPORTED
+        | STATUS_INVALID_DEVICE_REQUEST
+        | STATUS_INVALID_INFO_CLASS
+        | STATUS_INVALID_PARAMETER
+        | STATUS_NOT_IMPLEMENTED
+        | STATUS_NOT_SUPPORTED
+            if volume().is_ok_and(|flags| flags & FILE_SUPPORTS_EXTENDED_ATTRIBUTES == 0) =>
+        {
+            Ok(())
+        }
+        _ => Err(io::Error::other(format!(
+            "Cannot verify extended attributes. Choose a new export path. {status:?} ({bytes} bytes)"
+        ))),
+    }
+}
+
+fn check_extended_attributes(original: &File) -> io::Result<()> {
+    // FileStreamInfo omits NTFS extended attributes, including WSL metadata.
+    let mut info = FILE_EA_INFORMATION::default();
+    let mut io_status = IO_STATUS_BLOCK::default();
+    let status = unsafe {
+        NtQueryInformationFile(
+            handle(original),
+            &mut io_status,
+            ptr::from_mut(&mut info).cast(),
+            size_of_val(&info) as u32,
+            FileEaInformation,
+        )
+    };
+    check_ea_result(status, io_status.Information, info.EaSize, || {
+        volume_flags(original)
+    })
+}
+
 pub(super) fn check(original: &File, replacement: &File) -> io::Result<()> {
     let changed =
         original.metadata()?.file_attributes() ^ replacement.metadata()?.file_attributes();
@@ -49,6 +108,8 @@ pub(super) fn check(original: &File, replacement: &File) -> io::Result<()> {
             "Cannot preserve file attributes. Choose a new export path.",
         ));
     }
+
+    check_extended_attributes(original)?;
 
     // FileStreamInfo works over SMB. Only consult volume capabilities if the
     // provider cannot enumerate streams, since SMB may not support that query.
@@ -93,10 +154,128 @@ pub(super) fn check(original: &File, replacement: &File) -> io::Result<()> {
 mod tests {
     use super::super::Stage;
     use super::*;
+    use ::windows::Wdk::Storage::FileSystem::{NtQueryEaFile, NtSetEaFile};
     use ::windows::Win32::{
-        Foundation::ERROR_MORE_DATA, System::SystemServices::FILE_FILE_COMPRESSION,
+        Foundation::{
+            ERROR_MORE_DATA, STATUS_ACCESS_DENIED, STATUS_BUFFER_OVERFLOW, STATUS_EA_CORRUPT_ERROR,
+            STATUS_PENDING,
+        },
+        System::SystemServices::FILE_FILE_COMPRESSION,
     };
     use std::{fs, path::Path, process::Command};
+
+    #[test]
+    fn extended_attribute_query_errors_fail_closed() {
+        let bytes = size_of::<FILE_EA_INFORMATION>();
+        check_ea_result(STATUS_SUCCESS, bytes, 0, || unreachable!()).unwrap();
+        check_ea_result(STATUS_NO_EAS_ON_FILE, 0, 0, || unreachable!()).unwrap();
+        assert!(check_ea_result(STATUS_SUCCESS, bytes, 1, || unreachable!()).is_err());
+        for incomplete in [0, bytes - 1, bytes + 1] {
+            assert!(check_ea_result(STATUS_SUCCESS, incomplete, 0, || unreachable!()).is_err());
+        }
+        for status in [
+            STATUS_ACCESS_DENIED,
+            STATUS_BUFFER_OVERFLOW,
+            STATUS_EA_CORRUPT_ERROR,
+            STATUS_PENDING,
+        ] {
+            assert!(check_ea_result(status, bytes, 0, || unreachable!()).is_err());
+        }
+        for status in [
+            STATUS_EAS_NOT_SUPPORTED,
+            STATUS_INVALID_DEVICE_REQUEST,
+            STATUS_INVALID_INFO_CLASS,
+            STATUS_INVALID_PARAMETER,
+            STATUS_NOT_IMPLEMENTED,
+            STATUS_NOT_SUPPORTED,
+        ] {
+            check_ea_result(status, 0, 0, || Ok(FILE_NAMED_STREAMS)).unwrap();
+            assert!(
+                check_ea_result(status, 0, 0, || Ok(FILE_SUPPORTS_EXTENDED_ATTRIBUTES)).is_err()
+            );
+            assert!(
+                check_ea_result(status, 0, 0, || Err(io::Error::other("unknown volume"))).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn clean_files_allow_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("clean.mp4");
+        fs::write(&output, b"original").unwrap();
+        let mut stage = Stage::create(root.path(), "mp4").unwrap();
+        stage
+            .expect_original(&File::open(&output).unwrap())
+            .unwrap();
+        fs::write(stage.path(), b"replacement").unwrap();
+        stage.publish(&output, true).unwrap();
+        assert_eq!(fs::read(output).unwrap(), b"replacement");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn replacement_refuses_ntfs_extended_attributes() {
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("metadata.mp4");
+        fs::write(&output, b"original").unwrap();
+        let original = File::options()
+            .read(true)
+            .write(true)
+            .open(&output)
+            .unwrap();
+        if volume_flags(&original).unwrap() & FILE_SUPPORTS_EXTENDED_ATTRIBUTES == 0 {
+            eprintln!("Skipping extended attribute test on an unsupported volume");
+            return;
+        }
+
+        #[repr(align(4))]
+        struct Ea([u8; 20]);
+        let attribute = Ea(*b"\0\0\0\0\0\x07\x04\0CAPTEST\0\x01\0\x02\0");
+        let mut io_status = IO_STATUS_BLOCK::default();
+        let status = unsafe {
+            NtSetEaFile(
+                handle(&original),
+                &mut io_status,
+                attribute.0.as_ptr().cast(),
+                attribute.0.len() as u32,
+            )
+        };
+        assert_eq!(status, STATUS_SUCCESS);
+        drop(original);
+
+        let mut stage = Stage::create(root.path(), "mp4").unwrap();
+        stage
+            .expect_original(&File::open(&output).unwrap())
+            .unwrap();
+        fs::write(stage.path(), b"replacement").unwrap();
+        let error = stage.publish(&output, true).unwrap_err();
+        assert!(
+            error.to_string().contains("has extended attributes"),
+            "{error}"
+        );
+        assert_eq!(fs::read(&output).unwrap(), b"original");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+
+        let original = File::open(&output).unwrap();
+        let mut readback = Ea([0; 20]);
+        let status = unsafe {
+            NtQueryEaFile(
+                handle(&original),
+                &mut io_status,
+                readback.0.as_mut_ptr().cast(),
+                readback.0.len() as u32,
+                true,
+                None,
+                0,
+                None,
+                true,
+            )
+        };
+        assert_eq!(status, STATUS_SUCCESS);
+        assert_eq!(io_status.Information, attribute.0.len());
+        assert_eq!(readback.0, attribute.0);
+    }
 
     #[test]
     fn unsupported_queries_require_a_volume_without_named_streams() {
