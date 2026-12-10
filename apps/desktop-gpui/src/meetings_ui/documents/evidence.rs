@@ -96,12 +96,25 @@ fn condition(text: &str) -> Option<(&str, &str)> {
         .unicode_word_indices()
         .find(|(_, word)| word.eq_ignore_ascii_case("if") || word.eq_ignore_ascii_case("unless"))?;
     let tail = &text[start + marker.len()..];
-    let clause = if start == 0 {
+    let leading = text[..start].unicode_words().all(|word| {
+        matches!(
+            word.to_ascii_lowercase().as_str(),
+            "well" | "so" | "uh" | "um"
+        )
+    });
+    let clause = if leading {
         tail.split_once(',').map_or(tail, |(first, _)| first)
     } else {
         tail
     };
     Some((marker, clause))
+}
+
+fn condition_words(clause: &str) -> impl Iterator<Item = String> {
+    clause
+        .unicode_words()
+        .map(str::to_lowercase)
+        .filter(|word| !matches!(word.as_str(), "the" | "uh" | "um"))
 }
 
 fn free_of_charge(text: &str) -> bool {
@@ -190,7 +203,7 @@ pub(super) fn consistent(point: &str, said: &str) -> bool {
     }
     let free = free_of_charge(point);
     let guard = condition(point);
-    if !free && guard.is_none() && !negated(point) && !negated(said) {
+    if !free && guard.is_none() && condition(said).is_none() && !negated(point) && !negated(said) {
         return true;
     }
     let words = stems(point);
@@ -206,17 +219,15 @@ pub(super) fn consistent(point: &str, said: &str) -> bool {
     if negated(point) != negated(sentence) || (free && !free_of_charge(sentence)) {
         return false;
     }
-    if let Some((marker, clause)) = guard {
-        let Some((spoken, spoken_clause)) = condition(sentence) else {
-            return false;
-        };
-        let required = stems(clause);
-        let said_words = stems(spoken_clause);
-        return marker.eq_ignore_ascii_case(spoken)
-            && !required.is_empty()
-            && required.iter().all(|word| said_words.contains(word));
+    match (guard, condition(sentence)) {
+        (None, None) => true,
+        (Some((marker, clause)), Some((spoken, spoken_clause))) => {
+            marker.eq_ignore_ascii_case(spoken)
+                && !stems(clause).is_empty()
+                && condition_words(clause).eq(condition_words(spoken_clause))
+        }
+        _ => false,
     }
-    true
 }
 
 fn claims(text: &str) -> Vec<Range<usize>> {
@@ -547,6 +558,56 @@ mod tests {
         };
         assert_eq!(&point[first.range.clone()], rate);
         assert_eq!(&list[second.range.clone()], list);
+    }
+
+    #[test]
+    fn neither_audio_nor_transcript_links_can_drop_a_condition() {
+        let point = "Reserve the conference hall downtown";
+        let parts = [part(Source::System)];
+        for (said, supported) in [
+            (
+                "Reserve the conference hall downtown if the client signs.",
+                "If the client signs, reserve the conference hall downtown.",
+            ),
+            (
+                "Unless funding falls through, reserve the conference hall downtown.",
+                "Reserve the conference hall downtown unless funding falls through.",
+            ),
+        ] {
+            let lines = collect(vec![line("offer", said)]);
+            let hits = matches(&[point, supported], &lines, &parts);
+            assert!(hits[0].is_none());
+            assert!(hits[1].is_some());
+            let turns = vec![(said.into(), "Guest".into(), 10_050, "offer".into())];
+            let points = vec![(0, point.into()), (1, supported.into())];
+            let links = super::super::pane::link_points(points, turns, None);
+            assert_eq!(links.len(), 1);
+            assert_eq!(links[0].block, 1);
+        }
+    }
+
+    #[test]
+    fn source_links_keep_the_terms_of_the_matched_condition() {
+        assert!(!consistent(
+            "Reserve the conference hall downtown if the client signs.",
+            "Reserve the conference hall downtown if the client signs and funding clears."
+        ));
+        assert!(!consistent(
+            "Reserve the hall if the client signs or funding clears.",
+            "Reserve the hall if the client signs and funding clears."
+        ));
+        assert!(!consistent(
+            "Reserve the hall if directors sign.",
+            "Reserve the hall if 5 directors sign."
+        ));
+        assert!(consistent(
+            "Reserve the hall if the client signs.",
+            "Well, if the client signs, reserve the hall."
+        ));
+        assert!(consistent(
+            "Reserve the conference hall downtown",
+            "If the weather changes, call a taxi. Reserve the conference hall downtown."
+        ));
     }
 
     #[test]
