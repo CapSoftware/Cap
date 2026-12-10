@@ -1202,6 +1202,16 @@ fn screenshot_area(
     Ok(cg::Rect::new(x, y, width, height))
 }
 
+#[cfg(target_os = "linux")]
+pub static CAPTURE_VISIBILITY: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+#[cfg(target_os = "linux")]
+fn screenshot_permit() -> anyhow::Result<tokio::sync::RwLockReadGuard<'static, ()>> {
+    CAPTURE_VISIBILITY
+        .try_read()
+        .map_err(|_| anyhow!("A private dialog is open"))
+}
+
 pub async fn capture_screenshot(target: ScreenCaptureTarget) -> anyhow::Result<DynamicImage> {
     capture_screenshot_with_options(target, ScreenshotOptions::default()).await
 }
@@ -1211,6 +1221,7 @@ pub async fn capture_screenshot_with_options(
     target: ScreenCaptureTarget,
     _options: ScreenshotOptions,
 ) -> anyhow::Result<DynamicImage> {
+    let _permit = screenshot_permit()?;
     if uses_wayland_portal() {
         let image = capture_screenshot_wayland(&target, false).await?;
         return Ok(finalize_screenshot(image, &target));
@@ -1271,6 +1282,7 @@ pub enum WaylandCursor {
 pub async fn capture_screenshot_with_cursor(
     target: ScreenCaptureTarget,
 ) -> anyhow::Result<(DynamicImage, WaylandCursor)> {
+    let _permit = screenshot_permit()?;
     if !uses_wayland_portal() || matches!(target, ScreenCaptureTarget::Window { .. }) {
         return Ok((capture_screenshot(target).await?, WaylandCursor::NoGrant));
     }
@@ -1461,6 +1473,7 @@ async fn capture_wayland_layout_display(
 #[cfg(target_os = "linux")]
 pub async fn capture_wayland_displays() -> anyhow::Result<Vec<(scap_targets::DisplayId, RgbImage)>>
 {
+    let _permit = screenshot_permit()?;
     cut_wayland_displays(take_wayland_desktop_screenshot(false)).await
 }
 
@@ -1469,6 +1482,7 @@ pub async fn capture_wayland_displays() -> anyhow::Result<Vec<(scap_targets::Dis
 /// screenshots too, as one there does.
 #[cfg(target_os = "linux")]
 pub async fn capture_kwin_displays() -> anyhow::Result<Vec<(scap_targets::DisplayId, RgbImage)>> {
+    let _permit = screenshot_permit()?;
     anyhow::ensure!(kwin_screenshots_wanted(), "KWin screenshots are not in use");
     cut_wayland_displays(async {
         let shot = tokio::time::timeout(KWIN_SCREENSHOT_TIMEOUT, kwin_workspace_screenshot(false))
@@ -2853,6 +2867,7 @@ async fn capture_screenshot_x11(target: &ScreenCaptureTarget) -> anyhow::Result<
 
 #[cfg(target_os = "linux")]
 fn capture_screenshot_x11_blocking(target: &ScreenCaptureTarget) -> anyhow::Result<RgbImage> {
+    let _permit = screenshot_permit()?;
     let (display_name, x, y, width, height) = linux_capture_geometry(target)?;
     let config = X11InputConfig {
         display_name,
@@ -2991,6 +3006,28 @@ mod x11_screenshot_tests {
 mod wayland_screenshot_tests {
     use super::*;
     use scap_targets::bounds::{LogicalBounds, LogicalPosition, LogicalSize};
+
+    #[tokio::test]
+    async fn a_private_dialog_and_captures_exclude_each_other() {
+        let reading = screenshot_permit().unwrap();
+        assert!(CAPTURE_VISIBILITY.try_write().is_err());
+        drop(reading);
+        let private = CAPTURE_VISIBILITY.try_write().unwrap();
+        assert!(screenshot_permit().is_err());
+        assert_eq!(
+            capture_screenshot(ScreenCaptureTarget::AudioOnly)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "A private dialog is open"
+        );
+        assert_eq!(
+            capture_wayland_displays().await.unwrap_err().to_string(),
+            "A private dialog is open"
+        );
+        drop(private);
+        assert!(screenshot_permit().is_ok());
+    }
 
     #[test]
     fn show_cursor_is_offered_on_plasma_only() {

@@ -73,7 +73,7 @@ fn save_original_to_path(src: &Path, dest: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) static CAPTURE_VISIBILITY: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+pub(crate) use cap_recording::screenshot::CAPTURE_VISIBILITY;
 
 pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
     take_screenshot_with(target, CaptureOptions::default(), cx);
@@ -576,10 +576,6 @@ fn deliver(
 pub(crate) async fn capture_screen(
     target: ScreenCaptureTarget,
 ) -> anyhow::Result<image::DynamicImage> {
-    #[cfg(target_os = "linux")]
-    let _visible = CAPTURE_VISIBILITY
-        .try_read()
-        .map_err(|_| anyhow::anyhow!("A private dialog is open"))?;
     #[cfg(target_os = "macos")]
     if let Some(image) = without_controls(&target) {
         return Ok(image);
@@ -635,10 +631,6 @@ async fn capture_and_write(
     window_shot: Option<WindowShotPlan>,
     notch: Option<crate::notch_crop::Band>,
 ) -> anyhow::Result<PathBuf> {
-    #[cfg(target_os = "linux")]
-    let _visible = CAPTURE_VISIBILITY
-        .try_read()
-        .map_err(|_| anyhow::anyhow!("A private dialog is open"))?;
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     if capture::can_capture_hdr(
         &target,

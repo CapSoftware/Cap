@@ -2502,7 +2502,7 @@ impl SettingsWindow {
 
     #[cfg(target_os = "linux")]
     fn show_stop_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::app_windows::capture_busy(cx) {
+        if crate::app_windows::capture_busy(cx) || crate::scrolling_capture::capture_pending(cx) {
             return;
         }
         let Ok(privacy) = crate::screenshot::CAPTURE_VISIBILITY.try_write() else {
