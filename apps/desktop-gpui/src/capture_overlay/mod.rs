@@ -789,10 +789,18 @@ pub fn opening_grab(mode: TargetType, recording_mode: Mode, freeze: bool) -> Opt
     }
 }
 
-/// Whether a picker needs `grab` taken: where there is no glass (Linux) the
-/// still under a live picker feeds the magnifier, and on GNOME with more than
-/// one display it is what the picker shows.
+/// Whether a picker needs `grab` taken: what [`still_read_besides_glass`]
+/// says, and on Linux also for the glass alone where that grab is silent
+/// ([`crate::overlay_backdrop::glass_grab_silent`]).
 pub fn opening_grab_needed(grab: OpeningGrab, magnifier: bool) -> bool {
+    still_read_besides_glass(grab, magnifier)
+        || (grab == OpeningGrab::Backdrop && crate::overlay_backdrop::glass_grab_silent())
+}
+
+/// Whether something other than Linux's glass reads `grab`: a freeze, the
+/// live glass (macOS, Windows), the magnifier, and on GNOME with more than
+/// one display the picker itself, which shows the still.
+fn still_read_besides_glass(grab: OpeningGrab, magnifier: bool) -> bool {
     grab == OpeningGrab::Freeze
         || crate::overlay_backdrop::SUPPORTED
         || magnifier
@@ -855,8 +863,14 @@ pub fn freeze_first(
     entry_mark("grab starting", cx);
     // Waiting for Cap's own windows to leave only pays for a freeze: the
     // glass takes its own capture instead, and the picker opens at once.
-    // Linux has no such capture, so its magnifier's still waits too.
-    if settle && grab == OpeningGrab::Backdrop && crate::overlay_backdrop::SUPPORTED {
+    // Linux has no such capture, so its magnifier's still waits too; a
+    // still for Linux's glass alone is not worth the wait, and the glass
+    // keeps its plain fill.
+    if settle
+        && grab == OpeningGrab::Backdrop
+        && (crate::overlay_backdrop::SUPPORTED
+            || !still_read_besides_glass(grab, settings.magnifier_enabled()))
+    {
         state(cx).freezing = false;
         return false;
     }

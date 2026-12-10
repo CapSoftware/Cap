@@ -389,13 +389,45 @@ fn a_still_under_a_live_picker_is_grabbed_only_where_something_reads_it() {
     // A freeze is always grabbed.
     assert!(opening_grab_needed(OpeningGrab::Freeze, false));
     assert!(opening_grab_needed(OpeningGrab::Freeze, true));
-    // With the glass (macOS, Windows) the still feeds it; without (Linux)
-    // only the magnifier reads it.
+    // With the live glass (macOS, Windows) the still feeds it; on Linux the
+    // magnifier reads it, and the glass where grabbing it is silent.
     assert!(opening_grab_needed(OpeningGrab::Backdrop, true));
     assert_eq!(
         opening_grab_needed(OpeningGrab::Backdrop, false),
-        crate::overlay_backdrop::SUPPORTED
+        crate::overlay_backdrop::SUPPORTED || crate::overlay_backdrop::glass_grab_silent()
     );
+}
+
+#[test]
+fn the_glass_is_drawn_only_on_a_gpu_on_linux() {
+    let specs = |software: bool, name: &str| gpui::GpuSpecs {
+        is_software_emulated: software,
+        device_name: name.into(),
+        driver_name: String::new(),
+        driver_info: String::new(),
+    };
+    let llvmpipe = specs(true, "llvmpipe (LLVM 22.1.2, 256 bits)");
+    let nvidia = specs(false, "Tesla T4");
+    let linux = cfg!(target_os = "linux");
+    assert_eq!(crate::overlay_backdrop::glass_drawn(Some(&llvmpipe)), !linux);
+    assert!(crate::overlay_backdrop::glass_drawn(Some(&nvidia)));
+    assert_eq!(crate::overlay_backdrop::glass_drawn(None), !linux);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_glass_reads_the_opening_still_and_grabs_one_only_on_x11() {
+    // The panes take the still; nothing captures under the live picker.
+    assert!(crate::overlay_backdrop::enabled());
+    assert!(!crate::overlay_backdrop::SUPPORTED);
+    // X11 grabs for the glass alone; Wayland never does (GNOME's screenshot
+    // portal flashes, sounds and saves a file).
+    let wayland = crate::app_windows::uses_wayland();
+    assert_eq!(crate::overlay_backdrop::glass_grab_silent(), !wayland);
+    assert_eq!(opening_grab_needed(OpeningGrab::Backdrop, false), !wayland);
+    // A freeze or the magnifier still grabs on either.
+    assert!(opening_grab_needed(OpeningGrab::Freeze, false));
+    assert!(opening_grab_needed(OpeningGrab::Backdrop, true));
 }
 
 #[test]
