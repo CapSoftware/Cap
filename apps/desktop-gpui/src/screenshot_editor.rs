@@ -109,7 +109,7 @@ pub fn resolve_bundle(path: &Path) -> Option<PathBuf> {
 
 /// Everything the window and the renderer need off disk.
 pub struct LoadedSource {
-    pub rgba: Vec<u8>,
+    pub rgba: Arc<Vec<u8>>,
     pub width: u32,
     pub height: u32,
     pub config: ProjectConfiguration,
@@ -227,7 +227,7 @@ pub(crate) fn load_canvas_source(
     let (width, height) = (image.width(), image.height());
 
     Ok(LoadedSource {
-        rgba: image.to_rgba8().into_raw(),
+        rgba: Arc::new(image.into_rgba8().into_raw()),
         width,
         height,
         config,
@@ -299,7 +299,7 @@ pub async fn run_still_renderer(
     };
     let _ = setup_tx.send(Ok(()));
 
-    let decoded = DecodedFrame::new_with_arc(Arc::new(source.rgba), source.width, source.height);
+    let decoded = DecodedFrame::new_with_arc(source.rgba, source.width, source.height);
 
     let mut frame_renderer = FrameRenderer::new(&constants);
     let mut layers = RendererLayers::new_with_options(
@@ -688,86 +688,48 @@ impl BgTab {
     }
 }
 
-/// `activePopover` (`context.tsx:198-200`) -- the five styling popovers on the
-/// header's right-hand cluster. One at a time, by construction.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Popover {
     Background,
-    Padding,
-    Rounding,
     Shadow,
+    Rounding,
     Border,
 }
 
 impl Popover {
-    fn anchor(self) -> Anchor {
-        match self {
-            Self::Background => Anchor::Background,
-            Self::Padding => Anchor::Padding,
-            Self::Rounding => Anchor::Rounding,
-            Self::Shadow => Anchor::Shadow,
-            Self::Border => Anchor::Border,
-        }
-    }
+    const STYLE_OPTIONS: [Self; 4] = [Self::Background, Self::Shadow, Self::Rounding, Self::Border];
 
-    /// `Popover.Content`'s `w-[...]` per popover.
     fn width(self) -> f32 {
         match self {
             Self::Background => 400.,
-            Self::Padding => 200.,
             Self::Rounding => 240.,
             Self::Shadow | Self::Border => 280.,
         }
     }
 
-    pub(crate) fn tooltip(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
             Self::Background => tr::screenshot_editor::style::background(),
-            Self::Padding => tr::screenshot_editor::style::padding(),
+            Self::Shadow => tr::screenshot_editor::style::advanced_shadow(),
             Self::Rounding => tr::screenshot_editor::style::corner_rounding(),
-            Self::Shadow => tr::screenshot_editor::style::shadow(),
             Self::Border => tr::screenshot_editor::style::border(),
-        }
-    }
-
-    pub(crate) fn id(self) -> &'static str {
-        match self {
-            Self::Background => "screenshot-popover-background",
-            Self::Padding => "screenshot-popover-padding",
-            Self::Rounding => "screenshot-popover-rounding",
-            Self::Shadow => "screenshot-popover-shadow",
-            Self::Border => "screenshot-popover-border",
         }
     }
 }
 
-/// Every element whose painted rect a popover or menu is positioned against.
-/// gpui has no `getBoundingClientRect`; each one writes its prepaint bounds
-/// into a shared cell, the way `ui::Slider` does with its track.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Anchor {
-    Background,
-    Padding,
-    Rounding,
-    Shadow,
-    Border,
+    Style,
     CornerStyle,
 }
 
 impl Anchor {
-    const ALL: [Anchor; 6] = [
-        Anchor::Background,
-        Anchor::Padding,
-        Anchor::Rounding,
-        Anchor::Shadow,
-        Anchor::Border,
-        Anchor::CornerStyle,
-    ];
+    const ALL: [Anchor; 2] = [Anchor::Style, Anchor::CornerStyle];
 }
 
-/// The three `KSelect` / `KDropdownMenu` popups on the chrome.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MenuKind {
+    Style,
     CornerStyle,
 }
 
@@ -1128,7 +1090,6 @@ pub struct ScreenshotEditorWindow {
     /// The Image tab's `h-48` preview, decoded off-thread and keyed by path.
     bg_image: Option<(String, Arc<RenderImage>)>,
     bg_image_task: Option<gpui::Task<()>>,
-    shadow_advanced: ui::CollapsibleState,
     border_body: ui::CollapsibleState,
     hex_inputs: HashMap<HexTarget, Entity<ui::TextInputState>>,
     pub(crate) text_subscriptions: Vec<gpui::Subscription>,
@@ -1224,7 +1185,6 @@ impl ScreenshotEditorWindow {
             wallpaper_task: None,
             bg_image: None,
             bg_image_task: None,
-            shadow_advanced: ui::CollapsibleState::new(false),
             border_body: ui::CollapsibleState::new(false),
             hex_inputs: HashMap::new(),
             text_subscriptions: Vec::new(),
@@ -2802,6 +2762,10 @@ impl ScreenshotEditorWindow {
 
     fn menu_items(&self, kind: MenuKind) -> Vec<ui::MenuItem> {
         match kind {
+            MenuKind::Style => Popover::STYLE_OPTIONS
+                .into_iter()
+                .map(|option| ui::MenuItem::new(option.label(), false))
+                .collect(),
             MenuKind::CornerStyle => Self::CORNER_STYLES
                 .iter()
                 .map(|style| {
@@ -2819,6 +2783,11 @@ impl ScreenshotEditorWindow {
             return;
         };
         match kind {
+            MenuKind::Style => {
+                if let Some(&option) = Popover::STYLE_OPTIONS.get(index) {
+                    self.toggle_popover(option, window, cx);
+                }
+            }
             MenuKind::CornerStyle => {
                 self.menu = None;
                 let Some(style) = Self::CORNER_STYLES.get(index) else {
@@ -2841,7 +2810,7 @@ impl ScreenshotEditorWindow {
     }
 
     /// Open a menu under `anchor`, or close it if it is already the open one.
-    fn toggle_menu(
+    pub(crate) fn toggle_menu(
         &mut self,
         kind: MenuKind,
         anchor: Anchor,
@@ -2854,14 +2823,11 @@ impl ScreenshotEditorWindow {
             return;
         }
         let items = self.menu_items(kind);
-        let origin = self
-            .anchor(anchor)
-            .get()
-            .map(|bounds| {
-                gpui::point(bounds.origin.x.max(px(8.)), bounds.origin.y + bounds.size.height + px(4.))
-            })
-            .unwrap_or_else(|| gpui::point(px(16.), px(HEADER_HEIGHT)));
-        self.menu = Some((kind, ui::MenuState::new(origin, &items)));
+        let state = match self.anchor(anchor).get() {
+            Some(bounds) => ui::MenuState::anchored(bounds, &items),
+            None => ui::MenuState::new(gpui::point(px(16.), px(HEADER_HEIGHT)), &items),
+        };
+        self.menu = Some((kind, state));
         // The corner-style select lives *inside* the rounding popover, so it
         // is the one menu that must not close what it is standing on.
         if kind != MenuKind::CornerStyle {
@@ -2883,6 +2849,13 @@ impl ScreenshotEditorWindow {
             None
         } else {
             self.menu = None;
+            if popover == Popover::Background {
+                self.bg_tab = BgTab::for_source(&self.project.background.source);
+                if self.bg_tab == BgTab::Wallpaper {
+                    self.ensure_wallpapers(cx);
+                }
+                self.ensure_background_image(window, cx);
+            }
             window.focus(&self.focus, cx);
             Some(popover)
         };
@@ -3473,6 +3446,7 @@ impl ScreenshotEditorWindow {
             return;
         }
         self.bg_tab = tab;
+        self.canvas.panel.tab = None;
         if tab == BgTab::Wallpaper {
             self.ensure_wallpapers(cx);
         }
@@ -3874,9 +3848,6 @@ impl ScreenshotEditorWindow {
         };
 
         div()
-            .id("screenshot-background-scroll")
-            .max_h(px(600.))
-            .overflow_y_scroll()
             .p(px(16.))
             .flex()
             .flex_col()
@@ -3910,31 +3881,10 @@ impl ScreenshotEditorWindow {
             .into_any_element()
     }
 
-    fn render_padding_popover(&self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .p(px(16.))
-            .child(self.slider_row(
-                tr::screenshot_editor::style::padding(),
-                StyleSlider::Padding,
-                "px",
-                cx,
-            ))
-            .into_any_element()
-    }
-
     fn render_rounding_popover(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         div()
             .p(px(16.))
-            .flex()
-            .flex_col()
-            .gap(px(16.))
-            .child(self.slider_row(
-                tr::screenshot_editor::style::rounding(),
-                StyleSlider::Rounding,
-                "px",
-                cx,
-            ))
             .child(
                 div()
                     .flex()
@@ -3942,7 +3892,7 @@ impl ScreenshotEditorWindow {
                     .gap(px(6.))
                     .child(
                         div()
-                            .text_size(px(10.4))
+                            .text_size(px(12.))
                             .text_color(theme.gray_11)
                             .child(tr::screenshot_editor::corner::style()),
                     )
@@ -3993,76 +3943,29 @@ impl ScreenshotEditorWindow {
     }
 
     fn render_shadow_popover(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = self.theme;
-        let open = self.shadow_advanced.is_open();
-        let body =
-            div()
-                .mt(px(16.))
-                .flex()
-                .flex_col()
-                .gap(px(24.))
-                .font_weight(FontWeight::MEDIUM)
-                .child(
-                    ui::Field::plain(&theme, tr::screenshot_editor::style::size_label())
-                        .child(self.slider(StyleSlider::ShadowSize, None, cx)),
-                )
-                .child(
-                    ui::Field::plain(&theme, tr::screenshot_editor::style::opacity())
-                        .child(self.slider(StyleSlider::ShadowOpacity, None, cx)),
-                )
-                .child(
-                    ui::Field::plain(&theme, tr::screenshot_editor::style::blur())
-                        .child(self.slider(StyleSlider::ShadowBlur, None, cx)),
-                )
-                .into_any_element();
-
         div()
             .p(px(16.))
             .flex()
             .flex_col()
             .gap(px(16.))
             .child(self.slider_row(
-                tr::screenshot_editor::style::shadow(),
-                StyleSlider::Shadow,
+                tr::screenshot_editor::style::size_label(),
+                StyleSlider::ShadowSize,
                 "%",
                 cx,
             ))
-            .child(
-                div()
-                    .w_full()
-                    .child(
-                        div()
-                            .id("screenshot-shadow-advanced")
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(4.))
-                            .w_full()
-                            .cursor_pointer()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.gray_12)
-                            .hover(|style| style.text_color(theme.gray_10))
-                            .child(tr::screenshot_editor::style::advanced_shadow())
-                            .child(
-                                svg()
-                                    .path("icons/chevron-down.svg")
-                                    .size(px(20.))
-                                    .text_color(theme.gray_12)
-                                    .when(open, |this| {
-                                        this.with_transformation(gpui::Transformation::rotate(
-                                            gpui::radians(std::f32::consts::PI),
-                                        ))
-                                    }),
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.shadow_advanced.toggle();
-                                this.animate_collapsibles(window, cx);
-                            })),
-                    )
-                    .child(editor_sidebar::collapsible(&self.shadow_advanced, body)),
-            )
+            .child(self.slider_row(
+                tr::screenshot_editor::style::opacity(),
+                StyleSlider::ShadowOpacity,
+                "%",
+                cx,
+            ))
+            .child(self.slider_row(
+                tr::screenshot_editor::style::blur(),
+                StyleSlider::ShadowBlur,
+                "%",
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -4149,30 +4052,21 @@ impl ScreenshotEditorWindow {
             .into_any_element()
     }
 
-    /// The popover shell: a full-window click-away backdrop and the panel
-    /// itself, anchored under its trigger and clamped inside the window.
     fn render_popover(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let popover = self.active_popover?;
         let theme = self.theme;
-        let width = popover.width();
         let viewport = window.viewport_size();
-        let anchor = self.anchor(popover.anchor()).get();
-        let left = anchor
-            .map(|bounds| f32::from(bounds.origin.x))
-            .unwrap_or(16.)
-            .clamp(8., (f32::from(viewport.width) - width - 8.).max(8.));
-        let top = anchor
-            .map(|bounds| f32::from(bounds.origin.y + bounds.size.height) + 8.)
-            .unwrap_or(HEADER_HEIGHT + 8.);
-        // A trigger in the lower half (the background panel's extras row)
-        // opens its popover above itself, so it stays in the window.
-        let above = anchor
-            .filter(|bounds| bounds.origin.y + bounds.size.height > viewport.height / 2.)
-            .map(|bounds| f32::from(viewport.height - bounds.origin.y) + 8.);
+        let anchor = self
+            .canvas
+            .background_open
+            .then(|| self.anchor(Anchor::Style).get())
+            .flatten();
+        let origin = anchor.map_or(gpui::point(px(16.), px(HEADER_HEIGHT + 8.)), |bounds| {
+            gpui::point(bounds.right() + px(22.), bounds.top())
+        });
 
         let body = match popover {
             Popover::Background => self.render_background_popover(cx),
-            Popover::Padding => self.render_padding_popover(cx),
             Popover::Rounding => self.render_rounding_popover(cx),
             Popover::Shadow => self.render_shadow_popover(cx),
             Popover::Border => self.render_border_popover(cx),
@@ -4198,28 +4092,29 @@ impl ScreenshotEditorWindow {
                         })),
                 )
                 .child(
-                    div()
-                        .occlude()
-                        .absolute()
-                        .left(px(left))
-                        .map(|popover| match above {
-                            Some(bottom) => popover.bottom(px(bottom)),
-                            None => popover.top(px(top)),
-                        })
-                        .w(px(width))
-                        .overflow_hidden()
-                        .rounded(px(12.))
-                        .border_1()
-                        .border_color(theme.gray_3)
-                        .bg(theme.gray_1)
-                        .shadow(vec![gpui::BoxShadow {
-                            color: Theme::with_alpha(gpui::rgb(0x000000), 0.18),
-                            offset: gpui::point(px(0.), px(10.)),
-                            blur_radius: px(30.),
-                            spread_radius: px(0.),
-                            inset: false,
-                        }])
-                        .child(body),
+                    gpui::anchored()
+                        .position(origin)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(
+                            div()
+                                .id("screenshot-style-popover")
+                                .occlude()
+                                .w(px(popover.width()))
+                                .max_h((viewport.height - px(16.)).max(px(0.)))
+                                .overflow_y_scroll()
+                                .rounded(px(12.))
+                                .border_1()
+                                .border_color(theme.gray_3)
+                                .bg(theme.gray_1)
+                                .shadow(vec![gpui::BoxShadow {
+                                    color: Theme::with_alpha(gpui::rgb(0x000000), 0.18),
+                                    offset: gpui::point(px(0.), px(10.)),
+                                    blur_radius: px(30.),
+                                    spread_radius: px(0.),
+                                    inset: false,
+                                }])
+                                .child(body),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -5102,13 +4997,25 @@ pub fn start_source_load(bundle: PathBuf, cx: &App) -> gpui::Task<Result<LoadedS
 
 /// The decoded source to show as a new editor's first frame, when the
 /// still's render is that image itself.
-pub fn first_frame_source(source: &LoadedSource) -> Option<(Vec<u8>, (u32, u32))> {
+pub fn first_frame_source(source: &LoadedSource) -> Option<(Arc<Vec<u8>>, (u32, u32))> {
     renders_as_source(&source.config).then(|| (source.rgba.clone(), (source.width, source.height)))
 }
 
 /// [`first_frame_source`] as a displayable image (BGRA, as frames are).
-pub fn first_frame_image(rgba: Vec<u8>, size: (u32, u32)) -> Option<Arc<RenderImage>> {
-    source_image(rgba, size.0, size.1)
+pub fn first_frame_image(
+    rgba: Arc<Vec<u8>>,
+    (width, height): (u32, u32),
+) -> Option<Arc<RenderImage>> {
+    let bgra = cap_gpui_kernels::frame::unpad_rgba_to_bgra(
+        &rgba,
+        width as usize,
+        (width as usize).checked_mul(4)?,
+        height as usize,
+    )?;
+    let buffer = image::RgbaImage::from_raw(width, height, bgra)?;
+    Some(Arc::new(RenderImage::new(smallvec::smallvec![
+        image::Frame::new(buffer)
+    ])))
 }
 
 pub fn load_screenshot_project(
@@ -5147,15 +5054,6 @@ fn renders_as_source(config: &ProjectConfiguration) -> bool {
         && !background.border.as_ref().is_some_and(|border| border.enabled)
         && !background.frame.as_ref().is_some_and(|frame| frame.is_active())
         && !background.notch.as_ref().is_some_and(|notch| notch.enabled)
-}
-
-/// The decoded source as a displayable image (BGRA, as frames are).
-fn source_image(mut rgba: Vec<u8>, width: u32, height: u32) -> Option<Arc<RenderImage>> {
-    for pixel in rgba.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
-    let buffer = image::RgbaImage::from_raw(width, height, rgba)?;
-    Some(Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buffer)])))
 }
 
 /// `restart` keeps the window's project and history (a canvas edit changed
@@ -5212,8 +5110,11 @@ pub(crate) async fn run_renderer(
         return;
     }
 
-    let placeholder = (!restart && !has_frame && renders_as_source(&source.config))
-        .then(|| (source.rgba.clone(), source.width, source.height));
+    let placeholder = if restart || has_frame {
+        None
+    } else {
+        first_frame_source(&source)
+    };
     cx.update(|cx| {
         gpui_tokio::Tokio::spawn(
             cx,
@@ -5226,17 +5127,17 @@ pub(crate) async fn run_renderer(
     // window). Where that frame is the source image itself, the decoded
     // source shows first, so the editor appears with its final layout at
     // once; the rendered frame then replaces it at the same size.
-    if let Some((rgba, width, height)) = placeholder {
+    if let Some((rgba, size)) = placeholder {
         let image = cx
             .background_executor()
-            .spawn(async move { source_image(rgba, width, height) })
+            .spawn(async move { first_frame_image(rgba, size) })
             .await;
         if let Some(image) = image {
             handle
                 .update(cx, |view, window, cx| {
                     if view.canvas.renderer_generation == generation && view.frame.is_none() {
                         tracing::info!("screenshot editor showing the source while it renders");
-                        view.frame_arrived(image, (width, height), 0, window, cx);
+                        view.frame_arrived(image, size, 0, window, cx);
                     } else {
                         let _ = window.drop_image(image);
                     }
@@ -5366,10 +5267,23 @@ mod tests {
 
     #[test]
     fn the_source_placeholder_is_bgra_at_the_source_size() {
-        let image = source_image(vec![10, 20, 30, 255, 40, 50, 60, 128], 2, 1).unwrap();
-        assert_eq!(image.size(0), gpui::size(gpui::DevicePixels::from(2), gpui::DevicePixels::from(1)));
-        assert_eq!(image.as_bytes(0).unwrap(), &[30, 20, 10, 255, 60, 50, 40, 128]);
-        assert!(source_image(vec![0; 4], 2, 1).is_none());
+        let mut source = synthetic_source(2, 1);
+        assert!(first_frame_source(&source).is_none());
+        source.config.annotations.clear();
+        source.rgba = Arc::new(vec![10, 20, 30, 255, 40, 50, 60, 128]);
+        let (rgba, size) = first_frame_source(&source).unwrap();
+        assert!(Arc::ptr_eq(&rgba, &source.rgba));
+        let image = first_frame_image(rgba, size).unwrap();
+        assert_eq!(
+            image.size(0),
+            gpui::size(gpui::DevicePixels::from(2), gpui::DevicePixels::from(1))
+        );
+        assert_eq!(
+            image.as_bytes(0).unwrap(),
+            &[30, 20, 10, 255, 60, 50, 40, 128]
+        );
+        assert_eq!(source.rgba.as_slice(), &[10, 20, 30, 255, 40, 50, 60, 128]);
+        assert!(first_frame_image(Arc::new(vec![0; 4]), size).is_none());
     }
 
     #[test]
@@ -5836,7 +5750,7 @@ mod tests {
         let mut config = new_screenshot_config();
         config.annotations.push(arrow("a", 4.));
         LoadedSource {
-            rgba,
+            rgba: Arc::new(rgba),
             width,
             height,
             config,
@@ -6026,7 +5940,7 @@ mod tests {
         );
 
         let raw = crate::screenshot_export::RawFrame {
-            rgba: reopened.rgba.clone(),
+            rgba: Arc::unwrap_or_clone(reopened.rgba),
             width,
             height,
             base_width: width,

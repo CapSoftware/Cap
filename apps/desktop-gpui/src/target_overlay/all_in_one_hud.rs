@@ -15,7 +15,7 @@ const PICKER_RADIUS: f32 = PILL_RADIUS - PILL_PADDING;
 const SEGMENT_RADIUS: f32 = PICKER_RADIUS - MODE_PICKER_INSET;
 const FIELD_WIDTH: f32 = 42.;
 const FIELD_HEIGHT: f32 = 24.;
-const HELP_HEIGHT: f32 = 30.;
+const HELP_HEIGHT: f32 = 32.;
 const HELP_BOTTOM: f32 = 24.;
 
 #[derive(Default)]
@@ -452,32 +452,34 @@ impl OverlayWindow {
             }
         };
         let work = self.hud_work_area.clamped(self.display_size);
-        let top = all_in_one::help_top(work, HELP_HEIGHT, HELP_BOTTOM, self.hud.area)?;
+        let height = if work.width < 640. {
+            HELP_HEIGHT + 36.
+        } else {
+            HELP_HEIGHT
+        };
+        let top = all_in_one::help_top(work, height, HELP_BOTTOM, self.hud.area)?;
+        let above = top < work.y + work.height * 0.5;
         Some(
             div()
                 .absolute()
                 .left(px(work.x))
                 .w(px(work.width))
-                .top(px(top))
+                .when(above, |hint| hint.top(px(top)))
+                .when(!above, |hint| {
+                    hint.bottom(px(self.display_size.1 - work.y - work.height + HELP_BOTTOM))
+                })
                 .flex()
                 .justify_center()
                 .child(
-                    div()
-                        .h(px(HELP_HEIGHT))
-                        .px(px(14.))
-                        .flex()
-                        .items_center()
-                        .rounded_full()
-                        .bg(gpui::rgba(0x141416d9))
-                        .when(too_small, |pill| {
-                            pill.border_1()
-                                .border_color(Theme::with_alpha(Theme::dark().red_9, 0.6))
-                        })
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(gpui::rgb(0xe4e4e7))
-                        .whitespace_nowrap()
-                        .child(line),
+                    crate::capture_overlay::picker_tip(
+                        self.theme.is_dark(),
+                        work.width,
+                        "icons/area.svg",
+                        line,
+                    )
+                    .when(too_small, |pill| {
+                        pill.border_color(Theme::with_alpha(self.theme.red_9, 0.7))
+                    }),
                 )
                 .into_any_element(),
         )

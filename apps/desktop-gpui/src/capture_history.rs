@@ -626,17 +626,34 @@ pub fn restore(item: &HistoryItem, cx: &mut App) {
 /// so a link made before a redaction is never handed out.
 fn get_link(item: &HistoryItem, cx: &mut App) {
     tracing::info!(path = %item.bundle.display(), kind = ?item.kind, "capture history get link");
-    if item.kind != Kind::Screenshot {
-        let existing = cap_project::RecordingMeta::load_for_project(&item.bundle)
-            .ok()
-            .and_then(|meta| meta.sharing)
-            .map(|sharing| sharing.link);
-        if let Some(link) = existing {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
-            crate::app_sounds::play_notification();
-            return;
-        }
+    if item.kind == Kind::Screenshot {
+        get_link_via_card(item, cx);
+        return;
     }
+    let item = item.clone();
+    let bundle = item.bundle.clone();
+    let claimed = crate::screenshot_output::clipboard::begin_copy();
+    cx.spawn(async move |cx| {
+        let existing = cx
+            .background_executor()
+            .spawn(async move { crate::recordings_overlay::saved_recording_link(&bundle) })
+            .await;
+        cx.update(|cx| {
+            if !crate::screenshot_output::clipboard::is_latest(claimed) {
+                return;
+            }
+            if let Ok(Some(link)) = existing {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
+                crate::app_sounds::play_notification();
+            } else {
+                get_link_via_card(&item, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+fn get_link_via_card(item: &HistoryItem, cx: &mut App) {
     if let Some(handler) = cx.try_global::<LinkHook>().map(|hook| hook.0.clone()) {
         handler(item, cx);
         return;

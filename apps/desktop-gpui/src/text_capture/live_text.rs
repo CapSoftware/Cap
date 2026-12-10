@@ -9,9 +9,8 @@ use std::time::{Duration, Instant};
 
 use super::format::{Recognized, TextLine};
 
-/// Measured 0.05-0.4 s, the first read in a fresh process included; once in
-/// 16 reads the service did not answer, and Vision reads instead.
-const TIMEOUT: Duration = Duration::from_secs(4);
+const IN_PROCESS_TIMEOUT: Duration = Duration::from_millis(350);
+pub(super) const HELPER_TIMEOUT: Duration = Duration::from_millis(3_500);
 
 unsafe extern "C" {
     fn cap_live_text_available() -> bool;
@@ -23,18 +22,84 @@ unsafe extern "C" {
     fn cap_live_text_free(text: *mut c_char);
 }
 
-pub fn available() -> bool {
-    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+pub fn known_unavailable() -> bool {
+    AVAILABLE.get() == Some(&false)
+}
+
+pub fn prepare() {
+    static PROBE: std::sync::Once = std::sync::Once::new();
+    PROBE.call_once(|| {
+        if let Err(error) = std::thread::Builder::new()
+            .name("live-text-support".into())
+            .spawn(|| {
+                let _ = available();
+            })
+        {
+            tracing::warn!("could not check Live Text support: {error}");
+        }
+    });
+}
+
+pub(super) fn prime() {
+    if cfg!(test) {
+        return;
+    }
+    static START: std::sync::Once = std::sync::Once::new();
+    START.call_once(|| {
+        if let Err(error) = std::thread::Builder::new()
+            .name("live-text-prime".into())
+            .spawn(|| {
+                if available()
+                    && let Ok(image) = super::warmup_image()
+                {
+                    let started = Instant::now();
+                    let result = read_with_timeout(image.path(), None, HELPER_TIMEOUT);
+                    tracing::info!(
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        ready = result.is_some_and(|found| !found.lines.is_empty()),
+                        "text capture Live Text preparation"
+                    );
+                }
+            })
+        {
+            tracing::warn!(%error, "could not prepare Live Text");
+        }
+    });
+}
+
+fn available() -> bool {
     // SAFETY: takes nothing and only asks VisionKit whether it can analyse.
     *AVAILABLE.get_or_init(|| unsafe { cap_live_text_available() })
 }
 
-/// The text in the image at `path`, or `None` when Live Text is not available
-/// or fails. The analysis finishes on the main thread: never call this on it.
-pub fn read(path: &Path, language: Option<&str>) -> Option<Recognized> {
+pub(super) fn read(path: &Path, language: Option<&str>) -> Option<Recognized> {
+    // The native support check runs outside VisionKit's analysis deadline.
+    // Until it finishes, use the helper with its own process deadline.
+    if AVAILABLE.get() != Some(&true) {
+        return None;
+    }
+    let started = Instant::now();
+    let found = read_with_timeout(path, language, IN_PROCESS_TIMEOUT);
+    tracing::info!(
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        read = found.is_some(),
+        "text capture live text"
+    );
+    found
+}
+
+pub(super) fn read_with_timeout(
+    path: &Path,
+    language: Option<&str>,
+    timeout: Duration,
+) -> Option<Recognized> {
+    if !available() {
+        return None;
+    }
     let path = CString::new(path.as_os_str().as_bytes()).ok()?;
     let language = language.map(CString::new).transpose().ok()?;
-    let started = Instant::now();
     // SAFETY: both strings are NUL-terminated and outlive the call; the
     // returned string is ours until handed back to `cap_live_text_free`.
     let text = unsafe {
@@ -43,7 +108,7 @@ pub fn read(path: &Path, language: Option<&str>) -> Option<Recognized> {
             language
                 .as_ref()
                 .map_or(std::ptr::null(), |code| code.as_ptr()),
-            TIMEOUT.as_millis() as u32,
+            timeout.as_millis() as u32,
         );
         if text.is_null() {
             None
@@ -53,11 +118,6 @@ pub fn read(path: &Path, language: Option<&str>) -> Option<Recognized> {
             Some(owned)
         }
     };
-    tracing::info!(
-        elapsed_ms = started.elapsed().as_millis() as u64,
-        read = text.is_some(),
-        "text capture live text"
-    );
     text.map(|text| from_transcript(&text))
 }
 

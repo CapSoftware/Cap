@@ -721,14 +721,12 @@ pub fn write_sidecar(bundle: &Path, sidecar: Sidecar) -> Option<PendingWallpaper
         let (width, height) = window.dimensions();
         let image_part = bundle.join(format!("{SIDECAR_IMAGE}.part"));
         let file = std::fs::File::create(&image_part)?;
-        cap_gpui_kernels::codec::write_png_file(
-            file,
+        cap_gpui_kernels::png::write_fast(
+            std::io::BufWriter::new(file),
             window.as_raw(),
             width,
             height,
             image::ColorType::Rgba8.into(),
-            image::codecs::png::CompressionType::Fast,
-            image::codecs::png::FilterType::Adaptive,
         )?;
         std::fs::rename(&image_part, bundle.join(SIDECAR_IMAGE))?;
         Ok(())

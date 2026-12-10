@@ -436,22 +436,12 @@ pub fn pixel_rect(
 
 pub fn crop_frozen(crop: &FrozenCrop) -> Option<image::DynamicImage> {
     let size = crop.image.size(0);
-    let (width, height) = (size.width.0 as u32, size.height.0 as u32);
-    let bytes = crop.image.as_bytes(0)?;
     let rect = crop.rect;
-    if rect.x + rect.width > width || rect.y + rect.height > height {
-        return None;
-    }
-    let stride = width as usize * 4;
-    let mut out = Vec::with_capacity(rect.width as usize * rect.height as usize * 3);
-    for row in rect.y..rect.y + rect.height {
-        let start = row as usize * stride + rect.x as usize * 4;
-        let line = bytes.get(start..start + rect.width as usize * 4)?;
-        for pixel in line.chunks_exact(4) {
-            // gpui keeps images BGRA.
-            out.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
-        }
-    }
+    let out = cap_gpui_kernels::frame::crop_bgra_to_rgb(
+        crop.image.as_bytes(0)?,
+        (size.width.0 as u32, size.height.0 as u32),
+        (rect.x, rect.y, rect.width, rect.height),
+    )?;
     image::RgbImage::from_raw(rect.width, rect.height, out).map(image::DynamicImage::ImageRgb8)
 }
 
@@ -2054,12 +2044,48 @@ fn pill(label: String) -> gpui::Div {
         .child(label)
 }
 
-const KEY_HINT_FILL: gpui::Rgba = gpui::Rgba {
-    r: 20. / 255.,
-    g: 20. / 255.,
-    b: 22. / 255.,
-    a: 0.82,
-};
+pub(crate) fn picker_fill(dark: bool) -> gpui::Rgba {
+    gpui::rgba(if dark { 0x202126fa } else { 0xfffffffa })
+}
+
+pub fn picker_surface(dark: bool) -> gpui::Div {
+    let border = if dark { 0xffffff26 } else { 0x15151b20 };
+    div()
+        .rounded(px(14.))
+        .border_1()
+        .border_color(gpui::rgba(border))
+        .bg(picker_fill(dark))
+        .shadow_md()
+}
+
+pub fn picker_tip(
+    dark: bool,
+    width: f32,
+    icon: &'static str,
+    label: impl IntoElement,
+) -> gpui::Div {
+    let ink = if dark { 0xf4f4f5 } else { 0x27272a };
+    picker_surface(dark)
+        .max_w(px((width - 24.).max(0.)))
+        .min_h(px(32.))
+        .px(px(12.))
+        .py(px(6.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .text_size(px(12.))
+        .line_height(px(18.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(gpui::rgb(ink))
+        .child(
+            gpui::svg()
+                .path(icon)
+                .size(px(15.))
+                .flex_shrink_0()
+                .text_color(gpui::rgb(ink)),
+        )
+        .child(div().min_w_0().child(label))
+}
 
 /// How far above the display's bottom edge the key hint strip sits: just
 /// clear of whatever covers the bottom (the Dock, a taskbar), given as the
@@ -2121,12 +2147,11 @@ impl PickerMode {
     }
 }
 
-/// The keys the screenshot picker answers to in `mode`, one line just above
-/// the bottom of the display's usable area, text only.
 pub fn key_hint_strip(
     display: (f32, f32),
     usable_bottom: f32,
     mode: PickerMode,
+    dark: bool,
 ) -> impl IntoElement {
     let keys = mode.keys(cfg!(target_os = "macos"));
     div()
@@ -2136,19 +2161,7 @@ pub fn key_hint_strip(
         .bottom(px(key_hint_bottom(display.1, usable_bottom)))
         .flex()
         .justify_center()
-        .child(
-            div()
-                .h(px(28.))
-                .px(px(14.))
-                .flex()
-                .items_center()
-                .rounded(px(14.))
-                .bg(KEY_HINT_FILL)
-                .text_size(px(12.))
-                .text_color(gpui::rgb(0xe4e4e7))
-                .whitespace_nowrap()
-                .child(keys),
-        )
+        .child(picker_tip(dark, display.0, "icons/keyboard.svg", keys))
 }
 
 /// A selection being drawn: a light wash over it and nothing around it, so
@@ -2698,7 +2711,7 @@ pub fn countdown_view(
                             .flex()
                             .items_center()
                             .rounded(px(RING_KEYS_HEIGHT / 2.))
-                            .bg(KEY_HINT_FILL)
+                            .bg(gpui::rgba(0x141416d1))
                             .text_size(px(12.))
                             .text_color(gpui::rgb(0xe4e4e7))
                             .whitespace_nowrap()

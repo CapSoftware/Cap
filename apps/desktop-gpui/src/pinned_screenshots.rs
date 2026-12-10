@@ -514,7 +514,7 @@ struct Pins {
     settings: Option<PinSettings>,
     /// One per capture that has taken the pins' hover controls off screen
     /// and not yet reported back; they return when none is left.
-    capture_holds: Vec<u64>,
+    capture_holds: Vec<ChromeHoldId>,
     next_capture_hold: u64,
     /// The hold a picker's freeze grab took, ended once the picker is up.
     picker_hold: Option<u64>,
@@ -1064,19 +1064,47 @@ fn open_bar(pin: WindowHandle<PinView>, cx: &mut App) -> Option<WindowHandle<bar
 /// only for one that never reports back.
 const CAPTURE_HOLD: Duration = Duration::from_secs(5);
 
+struct ChromeHoldId {
+    id: u64,
+    named: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct ChromeHold {
+    id: Option<u64>,
+    pub was_up: bool,
+}
+
+impl ChromeHold {
+    pub(crate) fn release(self, cx: &mut App) {
+        if let Some(id) = self.id {
+            end_capture_hold(Some(id), cx);
+        }
+    }
+}
+
 /// Before a capture grab. The zoom label, Drag me and the corner marks are
 /// drawn in the pin's own window, which captures keep (the image belongs in
 /// them), so they leave the screen for the grab. Returns whether any were
 /// up: the caller's cue to let a frame land before grabbing.
 pub fn hide_chrome_for_capture(cx: &mut App) -> bool {
+    begin_chrome_hold(false, cx).was_up
+}
+
+pub(crate) fn hold_chrome_for_capture(cx: &mut App) -> ChromeHold {
+    begin_chrome_hold(true, cx)
+}
+
+fn begin_chrome_hold(named: bool, cx: &mut App) -> ChromeHold {
     if !cx.has_global::<Pins>() {
-        return false;
+        return ChromeHold::default();
     }
     let hold = {
         let pins = pins(cx);
-        pins.next_capture_hold += 1;
-        pins.capture_holds.push(pins.next_capture_hold);
-        pins.next_capture_hold
+        pins.next_capture_hold = pins.next_capture_hold.wrapping_add(1);
+        let id = pins.next_capture_hold;
+        pins.capture_holds.push(ChromeHoldId { id, named });
+        id
     };
     // A capture that never reports back lets go of its own hold, no other.
     cx.spawn(async move |cx| {
@@ -1091,7 +1119,10 @@ pub fn hide_chrome_for_capture(cx: &mut App) -> bool {
             .update(cx, |view, window, cx| view.hold_chrome_for_capture(window, cx))
             .unwrap_or(false);
     }
-    showing
+    ChromeHold {
+        id: Some(hold),
+        was_up: showing,
+    }
 }
 
 /// [`hide_chrome_for_capture`] for a picker's freeze grab. Its hold ends
@@ -1099,12 +1130,11 @@ pub fn hide_chrome_for_capture(cx: &mut App) -> bool {
 /// controls off from there), not with the capture taken from the picker,
 /// which holds them on its own.
 pub fn hide_chrome_for_picker(cx: &mut App) -> bool {
-    let showing = hide_chrome_for_capture(cx);
-    if cx.has_global::<Pins>() {
-        let pins = pins(cx);
-        pins.picker_hold = pins.capture_holds.last().copied();
+    let hold = hold_chrome_for_capture(cx);
+    if let Some(id) = hold.id {
+        pins(cx).picker_hold = Some(id);
     }
-    showing
+    hold.was_up
 }
 
 /// The picker is up, or could not open: its freeze grab is done.
@@ -1118,8 +1148,8 @@ pub fn release_picker_hold(cx: &mut App) {
 }
 
 /// A capture that [`hide_chrome_for_capture`] made room for has its pixels.
-/// Captures finish in the order they started, so the oldest hold goes; the
-/// hover controls come back once no capture holds them.
+/// Only unnamed holds finish in order. A text capture or a picker's freeze
+/// grab may finish later, even after the watchdog released its own hold.
 pub fn release_chrome_after_capture(cx: &mut App) {
     end_capture_hold(None, cx);
 }
@@ -1129,19 +1159,14 @@ fn end_capture_hold(hold: Option<u64>, cx: &mut App) {
         return;
     }
     let pins = pins(cx);
-    let ended = match hold {
-        Some(hold) => {
-            let before = pins.capture_holds.len();
-            pins.capture_holds.retain(|held| *held != hold);
-            pins.capture_holds.len() != before
-        }
-        None if pins.capture_holds.is_empty() => false,
-        None => {
-            pins.capture_holds.remove(0);
-            true
-        }
+    let Some(index) = pins.capture_holds.iter().position(|held| match hold {
+        Some(id) => held.id == id,
+        None => !held.named,
+    }) else {
+        return;
     };
-    if !ended || !pins.capture_holds.is_empty() {
+    pins.capture_holds.remove(index);
+    if !pins.capture_holds.is_empty() {
         return;
     }
     let handles: Vec<_> = pins.entries.iter().map(|entry| entry.handle).collect();

@@ -852,7 +852,7 @@ fn a_few_points_of_jitter_is_a_click_and_more_is_a_drag() {
     assert_eq!(CLICK_SLOP, 4.);
     assert_eq!(
         tr::capture_overlay::picker::idle(),
-        "Drag for an area · click a window"
+        "Drag to select an area or click a window"
     );
 }
 

@@ -342,6 +342,16 @@ fn capture_without_overlays(
     let icons_hiding = crate::desktop_icons::begin_capture(cx);
     // The settle is for a live grab only: pixels cut from the frozen frame
     // were taken before anything here was on screen.
+    #[cfg(target_os = "macos")]
+    let settle = settle
+        && (chrome_was_up
+            || !matches!(
+                &target,
+                ScreenCaptureTarget::Window { id }
+                    if scap_targets::Window::from_id(id)
+                        .and_then(|window| window.raw_handle().owner_pid())
+                        .is_some_and(|pid| pid > 0 && pid as u32 != std::process::id())
+            ));
     let settle = (settle && frozen.is_none()) || icons_hiding.is_some();
 
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
@@ -371,6 +381,8 @@ fn capture_without_overlays(
         Finish {
             after,
             options: finish,
+            pending: None,
+            turn: None,
             ends_icon_capture: true,
             held_picker,
             bar_hold,
@@ -381,14 +393,12 @@ fn capture_without_overlays(
     );
 }
 
-pub(crate) fn save_captured(
+pub(crate) fn write_scrolling(
     image: image::DynamicImage,
     target: ScreenCaptureTarget,
-    after: Option<crate::screenshot_entry::AfterCapture>,
     cx: &mut App,
-) {
-    let automation_target = crate::automation::screenshot_target(&target);
-    let task = gpui_tokio::Tokio::spawn_result(cx, async move {
+) -> gpui::Task<anyhow::Result<PathBuf>> {
+    gpui_tokio::Tokio::spawn_result(cx, async move {
         crate::screenshot_output::play_screenshot_sound(
             crate::screenshot_output::ScreenshotSound::Shutter,
         );
@@ -401,13 +411,26 @@ pub(crate) fn save_captured(
             None,
         )
         .await
-    });
+    })
+}
+
+pub(crate) fn deliver_scrolling(
+    task: gpui::Task<anyhow::Result<PathBuf>>,
+    target: ScreenCaptureTarget,
+    after: Option<crate::screenshot_entry::AfterCapture>,
+    pending: Option<crate::screenshot_card::PendingCapture>,
+    turn: app_windows::CaptureTurn,
+    cx: &mut App,
+) {
+    let automation_target = crate::automation::screenshot_target(&target);
     deliver(
         task,
         automation_target,
         Finish {
             after,
             options: CaptureOptions::default(),
+            pending,
+            turn: Some(turn),
             ends_icon_capture: false,
             held_picker: Vec::new(),
             bar_hold: Default::default(),
@@ -433,6 +456,8 @@ fn portal_cancelled(error: &anyhow::Error) -> bool {
 
 /// How a finished capture is handed on.
 struct Finish {
+    pending: Option<crate::screenshot_card::PendingCapture>,
+    turn: Option<app_windows::CaptureTurn>,
     after: Option<crate::screenshot_entry::AfterCapture>,
     options: CaptureOptions,
     /// Pairs the desktop-icons `begin_capture` this capture made.
@@ -448,6 +473,13 @@ struct Finish {
     says_failure: bool,
 }
 
+#[derive(Default)]
+pub(crate) struct Delivery {
+    pub png: Option<PathBuf>,
+    pub arrival: crate::screenshot_card::Arrival,
+    pub turn: Option<app_windows::CaptureTurn>,
+}
+
 fn deliver(
     task: gpui::Task<anyhow::Result<PathBuf>>,
     automation_target: Option<crate::automation::ScreenshotTarget>,
@@ -459,6 +491,7 @@ fn deliver(
     let says_failure = finish.says_failure;
     cx.spawn(async move |cx| {
         let captured = task.await;
+        let failed = captured.is_err();
         cx.update(|cx| crate::controls_window::show_after_capture(bar_hold, cx));
         let captured = match captured {
             Ok(png) => {
@@ -501,8 +534,20 @@ fn deliver(
             if ends_icon_capture {
                 crate::desktop_icons::end_capture(cx);
             }
+            let arrival = match finish.pending {
+                Some(row) if failed => {
+                    row.fail(cx);
+                    Default::default()
+                }
+                Some(row) => row.resolve(cx),
+                None => Default::default(),
+            };
             app_windows::screenshot_finished(
-                captured,
+                Delivery {
+                    png: captured,
+                    arrival,
+                    turn: finish.turn,
+                },
                 editor_choice,
                 rule_deletes,
                 after,
@@ -828,43 +873,61 @@ async fn write_image_and_sidecar(
     Ok(png)
 }
 
-/// The Tauri encode settings (`recording.rs:2987-3016`): RGB stays RGB, a
-/// capture past 8MP trades compression for speed, adaptive filtering either
-/// way. Blocking work, so off the runtime workers.
 async fn write_png(
     path: PathBuf,
     image: image::DynamicImage,
     meta: cap_gpui_kernels::image_meta::ImageMeta,
 ) -> anyhow::Result<()> {
     tokio::task::spawn_blocking(move || {
-        let width = image.width();
-        let height = image.height();
-        let color_type = match &image {
-            image::DynamicImage::ImageRgba8(_) => image::ColorType::Rgba8,
-            _ => image::ColorType::Rgb8,
+        let color = match image {
+            image::DynamicImage::ImageRgb8(_) => image::ExtendedColorType::Rgb8,
+            image::DynamicImage::ImageRgba8(_) => image::ExtendedColorType::Rgba8,
+            _ => return Err(anyhow!("Unsupported screenshot pixel format")),
         };
-        let compression = if (width as u64).saturating_mul(height as u64) > 8_000_000 {
-            image::codecs::png::CompressionType::Fast
-        } else {
-            image::codecs::png::CompressionType::Default
-        };
-        let data = image.into_bytes();
-
-        let file =
-            std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
-        cap_gpui_kernels::codec::write_png(
+        #[cfg(windows)]
+        let dir = &crate::library::screenshot_staging_dir(&path)?;
+        #[cfg(not(windows))]
+        let dir = path.parent().context("missing screenshot directory")?;
+        let destination = dir.join(path.file_name().context("missing screenshot filename")?);
+        let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+        let mut out = crate::screenshot_output::original::Writer::new(staged.as_file_mut());
+        cap_gpui_kernels::png::write_capture(
             cap_gpui_kernels::image_meta::PngChunkWriter::new(
-                std::io::BufWriter::new(file),
+                std::io::BufWriter::new(&mut out),
                 cap_gpui_kernels::image_meta::png_chunks(&meta),
             ),
-            &data,
-            width,
-            height,
-            color_type.into(),
-            compression,
-            image::codecs::png::FilterType::Adaptive,
+            image.as_bytes(),
+            image.width(),
+            image.height(),
+            color,
         )
-        .context("encoding the screenshot PNG")
+        .context("encoding the screenshot PNG")?;
+        let stamp = out.finish();
+        if let Err(error) = staged.persist_noclobber(&destination) {
+            #[cfg(unix)]
+            if matches!(
+                error.error.kind(),
+                std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+            ) {
+                use std::io::{Seek as _, Write as _};
+                use std::os::unix::fs::OpenOptionsExt as _;
+
+                let mut staged = error.file;
+                staged.rewind()?;
+                let mut output = std::fs::File::options()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&destination)?;
+                std::io::copy(&mut staged, &mut output)?;
+                output.flush()?;
+                stamp.remember(&path);
+                return Ok(());
+            }
+            return Err(error.error).with_context(|| format!("saving {}", path.display()));
+        }
+        stamp.remember(&path);
+        Ok(())
     })
     .await
     .context("the PNG encode task died")?
@@ -873,6 +936,111 @@ async fn write_png(
 #[cfg(test)]
 mod write_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn fresh_png_is_reused_only_with_its_own_unedited_pixels() {
+        use crate::screenshot_output::{CaptureInfo, FileFormat, OutputSettings, original};
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path();
+        let path = bundle.join("original.png");
+        let settings = OutputSettings::default();
+        let info = CaptureInfo::default();
+        let read = || original::reusable(bundle, &settings, &info);
+        crate::screenshot_output::capture_config()
+            .write(bundle)
+            .unwrap();
+        let rgba = image::RgbaImage::from_pixel(45, 61, image::Rgba([17, 22, 191, 255]));
+        write_png(
+            path.clone(),
+            image::DynamicImage::ImageRgba8(rgba.clone()),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(bytes[25], 2);
+        assert_eq!(image::load_from_memory(&bytes).unwrap().into_rgba8(), rgba);
+        assert_eq!(read().as_ref(), Some(&bytes));
+        let backup = bundle.join("project-config.json.unreadable-1");
+        std::fs::write(&backup, b"{").unwrap();
+        assert!(read().is_none());
+        std::fs::remove_file(&backup).unwrap();
+        for other in [
+            OutputSettings {
+                file_format: FileFormat::Jpeg,
+                ..Default::default()
+            },
+            OutputSettings {
+                add_border: true,
+                ..Default::default()
+            },
+            OutputSettings {
+                convert_to_srgb: true,
+                ..Default::default()
+            },
+        ] {
+            assert!(original::reusable(bundle, &other, &info).is_none());
+        }
+        let mut changed = bytes.clone();
+        changed[45] ^= 1;
+        std::fs::write(&path, &changed).unwrap();
+        assert!(read().is_none());
+        assert!(
+            write_png(
+                path.clone(),
+                image::DynamicImage::ImageRgba8(rgba),
+                Default::default()
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), changed);
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(read().as_ref(), Some(&bytes));
+        let edited = crate::screenshot_canvas::output::edited_path(bundle);
+        std::fs::write(&edited, b"redacted").unwrap();
+        assert!(read().is_none());
+        std::fs::remove_file(edited).unwrap();
+        let canvas = crate::screenshot_canvas::model::CanvasEdit::path(bundle);
+        std::fs::write(&canvas, b"broken").unwrap();
+        assert!(read().is_none());
+        crate::screenshot_canvas::model::CanvasEdit {
+            quarter_turns: 1,
+            ..Default::default()
+        }
+        .save(bundle)
+        .unwrap();
+        assert!(read().is_none());
+    }
+
+    #[tokio::test]
+    async fn large_capture_and_export_match_including_profile_and_scale() {
+        use cap_gpui_kernels::image_meta::{self, Colour, ImageMeta};
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("original.png");
+        let pixels = image::RgbaImage::from_pixel(1001, 8000, image::Rgba([21, 33, 55, 255]));
+        let meta = ImageMeta {
+            dpi: Some(144.),
+            colour: Colour::Profile(vec![23; 300].into()),
+        };
+        write_png(
+            path.clone(),
+            image::DynamicImage::ImageRgba8(pixels.clone()),
+            meta.clone(),
+        )
+        .await
+        .unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        assert_eq!(bytes[25], 2);
+        assert_eq!(image_meta::read_png(&bytes).colour, meta.colour);
+        assert_eq!(
+            image::load_from_memory(&bytes).unwrap().into_rgba8(),
+            pixels
+        );
+        let saved =
+            crate::screenshot_output::encode_file(&pixels, &Default::default(), &meta).unwrap();
+        assert_eq!(saved, bytes);
+    }
 
     #[test]
     fn hdr_export_preserves_both_originals_and_their_aliases() {

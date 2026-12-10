@@ -59,6 +59,8 @@ pub enum Kind {
     /// A capture waiting for Vision's model to compile (macOS 12, which has
     /// no Live Text to read in its place).
     Initializing,
+    #[cfg(target_os = "macos")]
+    NotReady,
     /// Recognition ran and found no text in the selection.
     NothingFound,
     /// The capture or the recognition itself failed.
@@ -66,12 +68,16 @@ pub enum Kind {
     /// Linux, the first time recognition needs Tesseract and it is missing:
     /// how to install it, with the distribution's command when Cap knows it.
     #[cfg(target_os = "linux")]
-    NeedsTesseract { command: Option<String> },
+    NeedsTesseract {
+        command: Option<String>,
+    },
     /// Linux: the install command was copied.
     #[cfg(target_os = "linux")]
     CommandCopied,
     /// The clipboard would not take the result.
-    ClipboardFailed,
+    ClipboardFailed {
+        before: Option<ClipboardItem>,
+    },
     Copied(Copied),
     CopiedLink {
         before: Option<ClipboardItem>,
@@ -135,7 +141,9 @@ impl Kind {
             // Until the result replaces it.
             Self::Reading => Duration::from_secs(60),
             Self::Initializing => Duration::from_secs(3),
-            Self::NothingFound | Self::Failed | Self::ClipboardFailed => {
+            #[cfg(target_os = "macos")]
+            Self::NotReady => Duration::from_secs(4),
+            Self::NothingFound | Self::Failed | Self::ClipboardFailed { before: None } => {
                 Duration::from_millis(1800)
             }
             Self::DisplayDisconnected => Duration::from_secs(3),
@@ -146,7 +154,7 @@ impl Kind {
             Self::CommandCopied => Duration::from_secs(2),
             #[cfg(target_os = "linux")]
             Self::ScreenshotFailed | Self::PickerUnavailable => Duration::from_secs(4),
-            Self::Copied(_) => Duration::from_secs(4),
+            Self::Copied(_) | Self::ClipboardFailed { before: Some(_) } => Duration::from_secs(4),
             Self::CopiedLink { .. } => Duration::from_secs(3),
             Self::FoundLink { .. } => Duration::from_secs(6),
             Self::Link(_)
@@ -159,6 +167,8 @@ impl Kind {
     fn message(&self) -> String {
         match self {
             Self::Reading => tr::text_capture::toast::reading().to_string(),
+            #[cfg(target_os = "macos")]
+            Self::NotReady => tr::text_capture::toast::not_ready().to_string(),
             Self::Initializing => tr::text_capture::toast::initializing().to_string(),
             Self::NothingFound => tr::text_capture::toast::failed().to_string(),
             Self::Failed => tr::text_capture::toast::unreadable().to_string(),
@@ -172,7 +182,7 @@ impl Kind {
             }
             #[cfg(target_os = "linux")]
             Self::CommandCopied => tr::common::copied().to_string(),
-            Self::ClipboardFailed => tr::dialog::clipboard::unavailable().to_string(),
+            Self::ClipboardFailed { .. } => tr::dialog::clipboard::unavailable().to_string(),
             Self::Copied(copied) => tr::text_capture::toast::copied_words(copied.words()),
             Self::CopiedLink { .. } => tr::text_capture::toast::copied_link().to_string(),
             Self::FoundLink { .. } => tr::text_capture::link::title().to_string(),
@@ -193,10 +203,12 @@ impl Kind {
 
     fn icon(&self, theme: &Theme) -> (&'static str, Hsla) {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::NotReady => ("icons/scan-text.svg", theme.gray_11.into()),
             Self::Reading | Self::Initializing | Self::NothingFound => {
                 ("icons/scan-text.svg", theme.gray_11.into())
             }
-            Self::Failed | Self::ClipboardFailed => ("icons/x.svg", theme.red_11.into()),
+            Self::Failed | Self::ClipboardFailed { .. } => ("icons/x.svg", theme.red_11.into()),
             #[cfg(target_os = "linux")]
             Self::NeedsTesseract { .. } => ("icons/scan-text.svg", theme.gray_11.into()),
             #[cfg(target_os = "linux")]
@@ -225,14 +237,21 @@ impl Kind {
         }
         matches!(
             self,
-            Self::Copied(_) | Self::CopiedLink { .. } | Self::FoundLink { .. } | Self::Link(_)
+            Self::Copied(_)
+                | Self::CopiedLink { .. }
+                | Self::FoundLink { .. }
+                | Self::Link(_)
+                | Self::ClipboardFailed { before: Some(_) }
         )
     }
 
     fn before(&self) -> Option<Option<ClipboardItem>> {
         match self {
             Self::Copied(copied) => Some(copied.before.clone()),
-            Self::CopiedLink { before } => Some(before.clone()),
+            Self::CopiedLink { before }
+            | Self::ClipboardFailed {
+                before: before @ Some(_),
+            } => Some(before.clone()),
             _ => None,
         }
     }
@@ -240,17 +259,24 @@ impl Kind {
 
 /// Lays the copied text out again with or without its line breaks and puts
 /// that on the clipboard.
-pub(super) fn switch_layout(copied: &mut Copied, keep_line_breaks: bool, cx: &mut App) {
+pub(super) fn switch_layout(
+    copied: &mut Copied,
+    keep_line_breaks: bool,
+    cx: &mut App,
+) -> Result<(), String> {
     if copied.found.keep_line_breaks == keep_line_breaks {
-        return;
+        return Ok(());
     }
-    copied.found.keep_line_breaks = keep_line_breaks;
-    if let Some(clip) = copied.found.clip()
-        && let Err(error) = super::write_clip(&clip, cx)
-    {
-        tracing::warn!("re-copying the recognised text failed: {error}");
+    if let Some(clip) = super::clip_for(
+        &copied.found.recognized,
+        keep_line_breaks,
+        copied.found.detect_links,
+    ) {
+        super::write_clip(&clip, cx)?;
+        copied.found.keep_line_breaks = keep_line_breaks;
+        tracing::info!(keep_line_breaks, "text capture layout switched");
     }
-    tracing::info!(keep_line_breaks, "text capture layout switched");
+    Ok(())
 }
 
 /// Puts back what the clipboard held before the capture (nothing, if it was
@@ -441,7 +467,13 @@ impl Toast {
 
     fn set_layout(&mut self, keep_line_breaks: bool, cx: &mut Context<Self>) {
         if let Kind::Copied(copied) = &mut self.kind {
-            switch_layout(copied, keep_line_breaks, cx);
+            if let Err(error) = switch_layout(copied, keep_line_breaks, cx) {
+                tracing::warn!("re-copying the recognised text failed: {error}");
+                let before = copied.before.take();
+                let anchor = self.anchor;
+                cx.defer(move |cx| show(Kind::ClipboardFailed { before }, anchor, cx));
+                return;
+            }
             self.schedule_dismiss(cx);
             cx.notify();
         }
@@ -474,7 +506,7 @@ impl Toast {
             Ok(()) => Kind::CopiedLink { before },
             Err(error) => {
                 tracing::error!("copying the found link failed: {error}");
-                Kind::ClipboardFailed
+                Kind::ClipboardFailed { before }
             }
         };
         let anchor = self.anchor;
@@ -593,17 +625,17 @@ impl Toast {
         else {
             return;
         };
-        let kind = match crate::wayland_clipboard::write(ClipboardItem::new_string(command.clone()), cx)
-        {
-            Ok(()) => {
-                tracing::info!("tesseract install command copied");
-                Kind::CommandCopied
-            }
-            Err(error) => {
-                tracing::error!("copying the install command failed: {error}");
-                Kind::ClipboardFailed
-            }
-        };
+        let kind =
+            match crate::wayland_clipboard::write(ClipboardItem::new_string(command.clone()), cx) {
+                Ok(()) => {
+                    tracing::info!("tesseract install command copied");
+                    Kind::CommandCopied
+                }
+                Err(error) => {
+                    tracing::error!("copying the install command failed: {error}");
+                    Kind::ClipboardFailed { before: None }
+                }
+            };
         let anchor = self.anchor;
         cx.defer(move |cx| show(kind, anchor, cx));
     }
@@ -840,7 +872,12 @@ fn log_controls(kind: &Kind, bounds: Bounds<Pixels>, pill: Size<Pixels>, cx: &Ap
     }
     #[cfg(target_os = "linux")]
     if let Kind::NeedsTesseract { command: Some(_) } = kind {
-        take(&mut right, "copy_command", tr::text_capture::link::copy(), GAP);
+        take(
+            &mut right,
+            "copy_command",
+            tr::text_capture::link::copy(),
+            GAP,
+        );
     }
     tracing::info!(controls = %controls.join(" "), "text capture toast controls");
 }
@@ -850,13 +887,15 @@ fn kind_name(kind: &Kind) -> &'static str {
     match kind {
         Kind::Reading => "reading",
         Kind::Initializing => "initializing",
+        #[cfg(target_os = "macos")]
+        Kind::NotReady => "not ready",
         Kind::NothingFound => "nothing found",
         Kind::Failed => "failed",
         #[cfg(target_os = "linux")]
         Kind::NeedsTesseract { .. } => "needs tesseract",
         #[cfg(target_os = "linux")]
         Kind::CommandCopied => "command copied",
-        Kind::ClipboardFailed => "clipboard failed",
+        Kind::ClipboardFailed { .. } => "clipboard failed",
         Kind::Copied(_) => "copied",
         Kind::CopiedLink { .. } => "copied link",
         Kind::FoundLink { .. } => "found link",
@@ -878,6 +917,17 @@ fn close_generation(generation: u64, cx: &mut App) {
         .try_global::<ToastWindow>()
         .is_some_and(|toast| toast.generation == generation)
     {
+        close(cx);
+    }
+}
+
+pub(crate) fn close_reading(cx: &mut App) {
+    if cx.try_global::<ToastWindow>().is_some_and(|toast| {
+        toast
+            .handle
+            .read(cx)
+            .is_ok_and(|toast| matches!(toast.kind, Kind::Reading | Kind::Initializing))
+    }) {
         close(cx);
     }
 }
@@ -942,5 +992,25 @@ mod failure_notice_tests {
         assert!(!is_failure(&Kind::DisplayDisconnected));
         assert!(!is_failure(&Kind::NothingFound));
         assert!(!is_failure(&Kind::Reading));
+    }
+}
+
+#[cfg(test)]
+mod clipboard_failure_tests {
+    use super::{ClipboardItem, Kind};
+
+    #[test]
+    fn a_failed_copy_still_offers_undo_for_the_previous_clipboard() {
+        let notice = Kind::ClipboardFailed {
+            before: Some(ClipboardItem::new_string("before".into())),
+        };
+        assert!(notice.interactive());
+        assert_eq!(
+            notice.before().flatten().unwrap().text().as_deref(),
+            Some("before")
+        );
+        let empty = Kind::ClipboardFailed { before: None };
+        assert!(!empty.interactive());
+        assert!(empty.before().is_none());
     }
 }

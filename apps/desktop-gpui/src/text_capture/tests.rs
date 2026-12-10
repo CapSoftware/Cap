@@ -525,7 +525,7 @@ fn vision_reads_rendered_text_from_an_image_file() {
         keep_line_breaks: true,
         ..Settings::default()
     };
-    let clip = clip_from_file_with(&path, &settings).unwrap().unwrap();
+    let clip = clip_from_file_with(&path, &settings).unwrap().unwrap().clip;
     let copied = clip.text().to_lowercase();
     assert!(copied.contains("records your screen"), "{copied:?}");
     assert!(copied.contains("every frame sharp"), "{copied:?}");
@@ -542,7 +542,8 @@ fn vision_reads_rendered_text_from_an_image_file() {
         },
     )
     .unwrap()
-    .unwrap();
+    .unwrap()
+    .clip;
     assert!(
         joined.text().lines().count() < clip.text().lines().count(),
         "{:?} vs {:?}",
@@ -624,12 +625,12 @@ fn the_switch_recopies_the_text_and_undo_puts_back_the_clipboard(cx: &mut gpui::
         Some("first line second line")
     );
 
-    cx.update(|cx| switch_layout(&mut copied, true, cx));
+    cx.update(|cx| switch_layout(&mut copied, true, cx).unwrap());
     assert_eq!(
         clipboard_text(cx).as_deref(),
         Some("first line\nsecond line")
     );
-    cx.update(|cx| switch_layout(&mut copied, false, cx));
+    cx.update(|cx| switch_layout(&mut copied, false, cx).unwrap());
     assert_eq!(
         clipboard_text(cx).as_deref(),
         Some("first line second line")
@@ -777,12 +778,11 @@ fn a_transcript_survives_the_trip_from_the_recognition_process() {
     assert!(!serde_json::from_str::<Recognized>(json).unwrap().transcript);
 }
 
-/// The bundled warm-up image has real text: a blank image warms only Vision's
-/// text detector and leaves the recogniser to compile on the first capture.
 #[cfg(target_os = "macos")]
 #[test]
-fn the_warm_up_image_runs_the_text_recogniser() {
-    warm_up().unwrap();
+fn vision_reads_the_bundled_text_fixture() {
+    let (reader, _writer) = std::io::pipe().unwrap();
+    warm_up(reader).unwrap();
     let file = tempfile::Builder::new().suffix(".png").tempfile().unwrap();
     std::fs::write(file.path(), include_bytes!("warmup.png")).unwrap();
     let found = engine::recognize_file(file.path(), None).unwrap();
@@ -826,7 +826,7 @@ fn a_held_read_closes_only_its_own_picker(cx: &mut gpui::TestAppContext) {
     let newer = cx.add_window(|_, _| Blank);
     let result: anyhow::Result<Found> = Err(anyhow::anyhow!("nothing read"));
     cx.update(|cx| {
-        assert!(finish_held_read(&result, vec![held.into()], cx).is_none());
+        assert!(finish_held_read(Some(&result), vec![held.into()], cx).is_none());
     });
     cx.run_until_parked();
     let open: Vec<_> = cx.update(|cx| cx.windows().iter().map(|w| w.window_id()).collect());
@@ -835,6 +835,26 @@ fn a_held_read_closes_only_its_own_picker(cx: &mut gpui::TestAppContext) {
         open.contains(&newer.window_id()),
         "the newer picker stays up"
     );
+}
+
+#[gpui::test]
+fn stale_wayland_text_drops_its_picker_without_writing(cx: &mut gpui::TestAppContext) {
+    let held = cx.add_window(|_, _| Blank);
+    let newer = cx.add_window(|_, _| Blank);
+    cx.update(|cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("newer copy".into()));
+        assert!(finish_held_read(None, vec![held.into()], cx).is_none());
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("newer copy")
+        );
+    });
+    cx.run_until_parked();
+    let open: Vec<_> = cx.update(|cx| cx.windows().iter().map(|w| w.window_id()).collect());
+    assert!(!open.contains(&held.window_id()));
+    assert!(open.contains(&newer.window_id()));
 }
 
 fn sample_frozen_crop(
@@ -1008,4 +1028,56 @@ fn the_tesseract_hint_shows_once() {
     let (later, remember) = tesseract_hint(true, Some("sudo apt install tesseract-ocr"));
     assert!(!remember);
     assert!(matches!(later, toast::Kind::Failed));
+}
+
+#[test]
+fn a_late_recognition_cannot_replace_a_newer_copy() {
+    let reads = AtomicU64::new(1);
+    let current = reads.fetch_add(1, Ordering::Relaxed) + 1;
+    assert!(!finish_current_read(&reads, 1));
+    assert!(finish_current_read(&reads, current));
+    assert!(!finish_current_read(&reads, 1));
+    assert!(!finish_current_read(&reads, current));
+}
+
+#[gpui::test]
+fn a_new_picker_invalidates_a_pending_file_read(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let file = begin_read(None, None, cx);
+        close_reading(cx);
+        assert!(!finish_current_read(&READS, file));
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn live_copy_needs_the_picker_ids_and_an_area_target() {
+    let id: scap_targets::DisplayId = "1".parse().unwrap();
+    let area = ScreenCaptureTarget::Area {
+        screen: id.clone(),
+        bounds: scap_targets::bounds::LogicalBounds::new(
+            scap_targets::bounds::LogicalPosition::new(1., 2.),
+            scap_targets::bounds::LogicalSize::new(8., 8.),
+        ),
+    };
+    assert!(live_area_without_picker(&area, &[]).is_none());
+    assert!(live_area_without_picker(&ScreenCaptureTarget::Display { id }, &[12]).is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_newer_clipboard_write_or_request_supersedes_slow_recognition() {
+    let pending = PendingCopy {
+        order: 1,
+        change: Some(3),
+    };
+    assert!(pending.unchanged(true, Some(3)));
+    assert!(!pending.unchanged(false, Some(3)));
+    assert!(!pending.unchanged(true, Some(4)));
+    assert!(!pending.unchanged(true, None));
+    let missing = PendingCopy {
+        order: 2,
+        change: None,
+    };
+    assert!(!missing.unchanged(true, None));
 }
