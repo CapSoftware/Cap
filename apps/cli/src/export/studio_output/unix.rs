@@ -50,6 +50,16 @@ fn pinned_path(file: &File) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+#[cfg(target_os = "linux")]
+fn file_flags(file: &File) -> io::Result<libc::c_int> {
+    use std::os::fd::AsRawFd;
+    let mut flags = 0;
+    if unsafe { libc::ioctl(file.as_raw_fd(), libc::FS_IOC_GETFLAGS, &mut flags) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(flags)
+}
+
 pub(super) fn check_metadata(original: &File, replacement: &File) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     let refuse = || {
@@ -61,6 +71,13 @@ pub(super) fn check_metadata(original: &File, replacement: &File) -> io::Result<
         if original.metadata()?.st_flags() != replacement.metadata()?.st_flags() {
             return Err(refuse());
         }
+    }
+    #[cfg(target_os = "linux")]
+    if replacement.metadata()?.mode() & 0o400 == 0
+        || file_flags(original).map_err(|_| refuse())?
+            != file_flags(replacement).map_err(|_| refuse())?
+    {
+        return Err(refuse());
     }
     // A volume can label every new file. Only accept the same label assigned
     // independently to the render. Never transplant security or content metadata.
@@ -112,8 +129,56 @@ pub(super) fn check_metadata(original: &File, replacement: &File) -> io::Result<
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn access_acl(file: &File) -> io::Result<Option<Vec<u8>>> {
+    use std::os::fd::AsRawFd;
+
+    const XATTR_SIZE_MAX: usize = 65_536;
+    let mut acl = vec![0u8; XATTR_SIZE_MAX];
+    let size = unsafe {
+        libc::fgetxattr(
+            file.as_raw_fd(),
+            c"system.posix_acl_access".as_ptr(),
+            acl.as_mut_ptr().cast(),
+            acl.len(),
+        )
+    };
+    if size < 0 {
+        let error = io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::ENODATA | libc::ENOTSUP) => Ok(None),
+            _ => Err(error),
+        };
+    }
+    acl.truncate(size as usize);
+    Ok(Some(acl))
+}
+
+#[cfg(target_os = "linux")]
+fn reference_file(folder: &Path) -> io::Result<File> {
+    match File::options()
+        .write(true)
+        .mode(0o666)
+        .custom_flags(libc::O_TMPFILE | libc::O_EXCL)
+        .open(folder)
+    {
+        Ok(file) => Ok(file),
+        Err(error)
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::ENOTSUP | libc::EISDIR | libc::ENOENT | libc::EINVAL)
+            ) =>
+        {
+            // Linux passes a directory's default ACL on to subdirectories unchanged.
+            // Avoid unlinking a replaceable probe name in a shared destination.
+            Stage::create(folder, "probe")?.file.try_clone()
+        }
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(target_os = "macos")]
-fn inherit_file_access(folder: &Path, render: &File) -> io::Result<File> {
+fn reference_file(folder: &Path) -> io::Result<File> {
     // A private staging folder cannot pass on file-only rules from the
     // destination. Let macOS calculate them on an empty sibling instead.
     let reference = File::options()
@@ -121,10 +186,25 @@ fn inherit_file_access(folder: &Path, render: &File) -> io::Result<File> {
         .create_new(true)
         .open(folder.join(format!(".cap-permissions-{}", uuid::Uuid::new_v4())))?;
     fs::remove_file(pinned_path(&reference)?)?;
+    Ok(reference)
+}
+
+fn same_file_access(reference: &File, render: &File) -> io::Result<bool> {
+    let expected = reference.metadata()?;
+    if !same_access(&expected, &render.metadata()?) {
+        return Ok(false);
+    }
+    #[cfg(target_os = "macos")]
+    return super::mac_acl::matches(reference, render);
+    #[cfg(target_os = "linux")]
+    return Ok(expected.mode() & 0o400 != 0 && access_acl(reference)? == access_acl(render)?);
+}
+
+fn inherit_file_access(folder: &Path, render: &File) -> io::Result<File> {
+    let reference = reference_file(folder)?;
+    #[cfg(target_os = "macos")]
     super::mac_acl::apply(render, Some(&reference))?;
-    if !same_access(&reference.metadata()?, &render.metadata()?)
-        || !super::mac_acl::matches(&reference, render)?
-    {
+    if !same_file_access(&reference, render)? {
         return Err(io::Error::other(
             "Cannot preserve the destination folder's file permissions",
         ));
@@ -149,7 +229,16 @@ fn unchanged_file(before: &Metadata, after: &Metadata) -> bool {
 fn save_new(source: &Path, destination: &Path) -> io::Result<()> {
     let mut path = tempfile::TempPath::from_path(source);
     path.disable_cleanup(true);
-    cap_export::mp4::persist_without_replacing(path, destination).map_err(|e| e.error)
+    path.persist_noclobber(destination).map_err(|error| {
+        if error.error.raw_os_error() == Some(libc::ENOTSUP) {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "This volume cannot safely publish an export without overwriting. Choose another export location.",
+            )
+        } else {
+            error.error
+        }
+    })
 }
 
 fn exchange(source: &Path, destination: &Path) -> io::Result<()> {
@@ -362,7 +451,6 @@ impl Stage {
         let source = entry.clone();
         self.validate()?;
         let Some(original) = &self.original else {
-            #[cfg(target_os = "macos")]
             let reference = inherit_file_access(&folder, &self.file)?;
             let render = self.file.metadata()?;
             publish(&source, &target)?;
@@ -370,10 +458,8 @@ impl Stage {
                 && self
                     .file
                     .metadata()
-                    .is_ok_and(|current| unchanged_file(&render, &current));
-            #[cfg(target_os = "macos")]
-            let verified =
-                verified && super::mac_acl::matches(&reference, &self.file).unwrap_or(false);
+                    .is_ok_and(|current| unchanged_file(&render, &current))
+                && same_file_access(&reference, &self.file).unwrap_or(false);
             if !verified {
                 return Err(io::Error::other(format!(
                     "Export destination changed during publication. Check the render at {}.",
@@ -470,6 +556,195 @@ mod tests {
         fs::write(stage.path(), b"render").unwrap();
         stage.expect_existing(original).unwrap();
         (stage, path)
+    }
+
+    #[test]
+    fn a_new_export_never_replaces_a_late_arrival() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.mp4");
+        let stage = Stage::create(dir.path(), "mp4").unwrap();
+        fs::write(stage.encoder_path().unwrap(), b"render").unwrap();
+        let error = stage
+            .publish_with(&output, false, |source, target| {
+                fs::write(target, b"late arrival")?;
+                save_new(source, target)
+            })
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(output).unwrap(), b"late arrival");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn set_named_access(file: &File, permissions: u16) {
+        use std::os::fd::AsRawFd;
+
+        let (name, owner) = if file.metadata().unwrap().is_dir() {
+            (c"system.posix_acl_default", 7u16)
+        } else {
+            (c"system.posix_acl_access", 6u16)
+        };
+        let mut acl = 2u32.to_le_bytes().to_vec();
+        for (tag, rights, id) in [
+            (1u16, owner, u32::MAX),
+            (2, permissions, 65534),
+            (4, 0, u32::MAX),
+            (16, 4, u32::MAX),
+            (32, 0, u32::MAX),
+        ] {
+            acl.extend(tag.to_le_bytes());
+            acl.extend(rights.to_le_bytes());
+            acl.extend(id.to_le_bytes());
+        }
+        let result = unsafe {
+            libc::fsetxattr(
+                file.as_raw_fd(),
+                name.as_ptr(),
+                acl.as_ptr().cast(),
+                acl.len(),
+                0,
+            )
+        };
+        assert_eq!(result, 0, "{}", io::Error::last_os_error());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn new_exports_match_direct_creation_in_acl_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        set_named_access(&File::open(dir.path()).unwrap(), 0);
+        let control = File::create(dir.path().join("control")).unwrap();
+        let expected = access_acl(&control).unwrap().unwrap();
+        let output = dir.path().join("out.mp4");
+        let stage = Stage::create(dir.path(), "mp4").unwrap();
+        fs::write(stage.encoder_path().unwrap(), b"render").unwrap();
+        stage.publish(&output, false).unwrap();
+        let actual = File::open(&output).unwrap();
+        assert!(same_access(
+            &control.metadata().unwrap(),
+            &actual.metadata().unwrap()
+        ));
+        assert_eq!(access_acl(&actual).unwrap().unwrap(), expected);
+        assert_eq!(fs::read(output).unwrap(), b"render");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn new_exports_reject_wider_access_after_encoding() {
+        let dir = tempfile::tempdir().unwrap();
+        set_named_access(&File::open(dir.path()).unwrap(), 0);
+        let output = dir.path().join("out.mp4");
+        for acl_only in [false, true] {
+            let stage = Stage::create(dir.path(), "mp4").unwrap();
+            fs::write(stage.encoder_path().unwrap(), b"render").unwrap();
+            assert_eq!(stage.file.metadata().unwrap().mode() & 0o777, 0o640);
+            if acl_only {
+                set_named_access(&stage.file, 4);
+                assert_eq!(stage.file.metadata().unwrap().mode() & 0o777, 0o640);
+            } else {
+                stage
+                    .file
+                    .set_permissions(fs::Permissions::from_mode(0o644))
+                    .unwrap();
+            }
+            let error = stage
+                .publish_with(&output, false, |_, _| {
+                    panic!("A render with wider access reached publication")
+                })
+                .unwrap_err();
+            assert!(error.to_string().contains("permissions"), "{error}");
+            assert!(!output.exists());
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn new_export_detects_an_acl_only_change_after_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        set_named_access(&File::open(dir.path()).unwrap(), 0);
+        let output = dir.path().join("out.mp4");
+        let stage = Stage::create(dir.path(), "mp4").unwrap();
+        fs::write(stage.encoder_path().unwrap(), b"render").unwrap();
+        let mode = stage.file.metadata().unwrap().mode();
+        let error = stage
+            .publish_with(&output, false, |source, target| {
+                save_new(source, target)?;
+                set_named_access(&File::open(target)?, 4);
+                assert_eq!(target.metadata()?.mode(), mode);
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&output.canonicalize().unwrap().display().to_string())
+        );
+        assert_eq!(fs::read(output).unwrap(), b"render");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_write_only_destination_cannot_make_a_render_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.mp4");
+        fs::write(&output, b"original").unwrap();
+        fs::set_permissions(&output, fs::Permissions::from_mode(0o200)).unwrap();
+        let before = output.metadata().unwrap();
+        let mut stage = Stage::create(dir.path(), "mp4").unwrap();
+        fs::write(stage.encoder_path().unwrap(), b"render").unwrap();
+        let error = stage
+            .expect_existing(Existing::open(&output).unwrap().unwrap())
+            .unwrap_err();
+        assert!(error.to_string().contains("new export path"), "{error}");
+        assert!(unchanged_file(&before, &output.metadata().unwrap()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn replacement_preserves_nodump_even_if_set_during_exchange() {
+        use std::os::fd::AsRawFd;
+        const FS_NODUMP_FL: libc::c_int = 0x40;
+
+        for late in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let output = dir.path().join("out.mp4");
+            fs::write(&output, b"original").unwrap();
+            let original = File::open(&output).unwrap();
+            let set_nodump = || {
+                let flags = file_flags(&original).unwrap() | FS_NODUMP_FL;
+                let result =
+                    unsafe { libc::ioctl(original.as_raw_fd(), libc::FS_IOC_SETFLAGS, &flags) };
+                assert_eq!(result, 0, "{}", io::Error::last_os_error());
+            };
+            if !late {
+                set_nodump();
+            }
+            let mut stage = Stage::create(dir.path(), "mp4").unwrap();
+            fs::write(stage.encoder_path().unwrap(), b"render").unwrap();
+            let prepared = stage.expect_existing(Existing::open(&output).unwrap().unwrap());
+            if late {
+                prepared.unwrap();
+                let result = stage.publish_with(&output, true, |source, target| {
+                    exchange(source, target)?;
+                    set_nodump();
+                    Ok(())
+                });
+                assert!(result.is_err());
+            } else {
+                assert!(
+                    prepared
+                        .unwrap_err()
+                        .to_string()
+                        .contains("new export path")
+                );
+            }
+            assert!(matches(&output, &original.metadata().unwrap()));
+            assert_ne!(file_flags(&original).unwrap() & FS_NODUMP_FL, 0);
+            assert_eq!(fs::read(output).unwrap(), b"original");
+        }
     }
 
     #[cfg(target_os = "macos")]
