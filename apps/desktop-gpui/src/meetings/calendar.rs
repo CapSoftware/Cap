@@ -725,10 +725,10 @@ async fn refresh_ics(
     source: &CalendarSource,
     url: &str,
 ) -> Result<Fetched, SyncError> {
-    let client = reqwest::Client::builder()
+    let client = cap_http::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(45))
-        .redirect(feed_redirect_policy())
+        .redirect(feed_redirect_policy)
         .build()
         .map_err(|e| SyncError::new(SyncErrorKind::Other, e.to_string()))?;
     let raw = raw_path(dir, &source.id);

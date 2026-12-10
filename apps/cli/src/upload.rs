@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 
+use cap_http::Client;
 use cap_project::RecordingMeta;
 use clap::Args;
-use reqwest::{Client, Method};
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio_util::io::ReaderStream;
@@ -339,20 +340,21 @@ async fn upload_agent_target(
             return Err("Cap returned an unsupported S3 POST upload target".to_string());
         }
     };
-    let file = tokio::fs::File::open(path)
-        .await
-        .map_err(|error| format!("Failed to open {}: {error}", path.display()))?;
-    let mut request = http
-        .put(url)
-        .header(reqwest::header::CONTENT_LENGTH, content_length)
-        .body(reqwest::Body::wrap_stream(ReaderStream::new(file)));
-    for (name, value) in headers {
-        request = request.header(name, value);
-    }
-    let response = request
-        .send()
-        .await
-        .map_err(|error| format!("Upload failed: {error}"))?;
+    let response = cap_http::send_rebuilt(move || async move {
+        let file = tokio::fs::File::open(path)
+            .await
+            .map_err(|error| format!("Failed to open {}: {error}", path.display()))?;
+        let mut request = http
+            .put(url)
+            .header(reqwest::header::CONTENT_LENGTH, content_length)
+            .body(reqwest::Body::wrap_stream(ReaderStream::new(file)));
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        Ok::<_, String>(request)
+    })
+    .await?
+    .map_err(|error| format!("Upload failed: {error}"))?;
     if response.status().is_success() {
         Ok(())
     } else {
@@ -523,23 +525,24 @@ async fn upload_file(http: &Client, put_url: &str, path: &Path) -> Result<(), St
     // `tokio::fs::read` would OOM on exactly the long unattended recordings agents produce. S3 PUT
     // needs an explicit Content-Length for a streamed body (it rejects chunked transfer encoding),
     // mirroring the desktop's singlepart uploader.
-    let file = tokio::fs::File::open(path)
-        .await
-        .map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
-    let total_size = file
-        .metadata()
-        .await
-        .map_err(|e| format!("Failed to read {}: {e}", path.display()))?
-        .len();
-    let body = reqwest::Body::wrap_stream(ReaderStream::new(file));
-
-    let response = http
-        .put(put_url)
-        .header(reqwest::header::CONTENT_LENGTH, total_size)
-        .body(body)
-        .send()
-        .await
-        .map_err(|e| format!("Upload failed: {e}"))?;
+    let response = cap_http::send_rebuilt(move || async move {
+        let file = tokio::fs::File::open(path)
+            .await
+            .map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+        let total_size = file
+            .metadata()
+            .await
+            .map_err(|e| format!("Failed to read {}: {e}", path.display()))?
+            .len();
+        let body = reqwest::Body::wrap_stream(ReaderStream::new(file));
+        Ok::<_, String>(
+            http.put(put_url)
+                .header(reqwest::header::CONTENT_LENGTH, total_size)
+                .body(body),
+        )
+    })
+    .await?
+    .map_err(|e| format!("Upload failed: {e}"))?;
 
     if !response.status().is_success() {
         let status = response.status();
@@ -625,7 +628,7 @@ mod tests {
             });
 
             let id = create_video(
-                &reqwest::Client::new(),
+                &cap_http::Client::new(),
                 &format!("http://{address}"),
                 "Bearer test-key",
                 &None,

@@ -124,8 +124,8 @@ fn api_error(status: reqwest::StatusCode, body: &str) -> String {
     }
 }
 
-fn auth_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+fn auth_client() -> Result<cap_http::Client, String> {
+    cap_http::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .build()

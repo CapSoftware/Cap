@@ -2057,7 +2057,7 @@ async fn multipart_initiate(
 }
 
 async fn multipart_presign(
-    client: &reqwest::Client,
+    client: &cap_http::Client,
     video_id: &str,
     upload_id: &str,
     part_number: u32,
@@ -2184,7 +2184,7 @@ async fn upload_parts(
         is_drive,
         use_md5: auth::is_server_url_custom(),
         api: auth::api_client()?,
-        storage: reqwest::Client::new(),
+        storage: cap_http::Client::new(),
     };
     upload_file_parts(
         &transport,
@@ -2241,8 +2241,8 @@ struct LivePartTransport<'a> {
     upload_id: &'a str,
     is_drive: bool,
     use_md5: bool,
-    api: reqwest::Client,
-    storage: reqwest::Client,
+    api: cap_http::Client,
+    storage: cap_http::Client,
 }
 
 impl PartTransport for LivePartTransport<'_> {
@@ -2459,7 +2459,7 @@ async fn upload_file_parts(
 }
 
 async fn put_presigned_part(
-    client: &reqwest::Client,
+    client: &cap_http::Client,
     url: &str,
     chunk: &PartChunk,
     total_size: u64,
@@ -2662,11 +2662,11 @@ async fn presign_put_target(
 }
 
 fn signed_upload_request(
-    client: &reqwest::Client,
+    client: &cap_http::Client,
     target: SignedUploadTarget,
     subpath: &str,
     bytes: Vec<u8>,
-) -> reqwest::RequestBuilder {
+) -> cap_http::RequestBuilder {
     let length = bytes.len() as u64;
     let mut request = client
         .put(&target.url)
@@ -2699,7 +2699,7 @@ async fn upload_signed_bytes_inner(
     bytes: Vec<u8>,
     cancel: Option<&AtomicBool>,
 ) -> Result<(), AuthApiError> {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    static CLIENT: OnceLock<cap_http::Client> = OnceLock::new();
 
     let google_drive = is_google_drive_resumable_url(&target.url);
     let request = signed_upload_request(CLIENT.get_or_init(upload_client), target, subpath, bytes);
@@ -2755,20 +2755,20 @@ fn google_drive_storage_quota_exceeded(body: &str) -> bool {
     })
 }
 
-fn upload_client() -> reqwest::Client {
-    reqwest::Client::builder()
+fn upload_client() -> cap_http::Client {
+    cap_http::Client::builder()
         .connect_timeout(UPLOAD_CONNECT_TIMEOUT)
         .tcp_keepalive(UPLOAD_TCP_KEEPALIVE)
         .pool_idle_timeout(UPLOAD_POOL_IDLE_TIMEOUT)
         .build()
         .unwrap_or_else(|error| {
             tracing::warn!("Falling back to the default upload client: {error}");
-            reqwest::Client::new()
+            cap_http::Client::new()
         })
 }
 
 async fn send_upload_request(
-    request: reqwest::RequestBuilder,
+    request: cap_http::RequestBuilder,
 ) -> Result<reqwest::Response, reqwest::Error> {
     request.send().await.map_err(reqwest::Error::without_url)
 }
@@ -3142,7 +3142,7 @@ mod tests {
 
     #[test]
     fn signed_upload_request_sends_one_content_type() {
-        let client = reqwest::Client::new();
+        let client = cap_http::Client::new();
         for (subpath, supplied_name, expected) in [
             ("segments/manifest.json", None, "application/json"),
             ("screenshot/screen-capture.jpg", None, "image/jpeg"),
@@ -3193,7 +3193,7 @@ mod tests {
     #[test]
     fn signed_upload_request_preserves_drive_content_range() {
         let request = signed_upload_request(
-            &reqwest::Client::new(),
+            &cap_http::Client::new(),
             SignedUploadTarget {
                 url: "https://www.googleapis.com/upload/drive/v3/files?upload_id=test".into(),
                 headers: HashMap::from([("Content-Type".into(), "image/png".into())]),
@@ -3210,7 +3210,7 @@ mod tests {
 
     #[tokio::test]
     async fn presigned_transfer_errors_never_expose_secret_urls() {
-        let client = reqwest::Client::new();
+        let client = cap_http::Client::new();
         for url in [
             "cap-test://upload.invalid/private-object?X-Amz-Signature=fake-s3-secret",
             "cap-test://upload.invalid/private-object?upload_id=fake-drive-secret",

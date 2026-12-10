@@ -135,10 +135,10 @@ pub fn credentials() -> Result<(String, String), CloudError> {
     Ok((crate::auth::server_url(), token))
 }
 
-pub fn client(total: Option<Duration>) -> Result<reqwest::Client, CloudError> {
+pub fn client(total: Option<Duration>) -> Result<cap_http::Client, CloudError> {
     // A long request waits for its answer as long as it may take in all.
     let read = total.map_or(Duration::from_secs(60), |t| t.max(Duration::from_secs(60)));
-    let mut builder = reqwest::Client::builder()
+    let mut builder = cap_http::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(read);
     if let Some(total) = total {

@@ -132,8 +132,8 @@ fn endpoint(platform: &str, channel: UpdateChannel, current: &Version) -> String
     }
 }
 
-fn client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+fn client() -> Result<cap_http::Client, String> {
+    cap_http::Client::builder()
         .user_agent(concat!("Cap/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(CONNECT_TIMEOUT)
         .build()

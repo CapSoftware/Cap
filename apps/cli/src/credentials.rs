@@ -631,7 +631,7 @@ struct AgentVerification {
 }
 
 async fn verify_agent_status(credentials: &AgentCredentials) -> AgentVerification {
-    let client = match reqwest::Client::builder()
+    let client = match cap_http::Client::builder()
         .timeout(std::time::Duration::from_secs(5))
         .build()
     {

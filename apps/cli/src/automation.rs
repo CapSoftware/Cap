@@ -307,7 +307,7 @@ impl AutomationHost for CliAutomationHost {
         headers: &HashMap<String, String>,
         body_template: Option<&str>,
     ) -> Result<(), String> {
-        let client = reqwest::Client::builder()
+        let client = cap_http::Client::builder()
             .timeout(WEBHOOK_TIMEOUT)
             .build()
             .map_err(|e| format!("Failed to build HTTP client: {e}"))?;

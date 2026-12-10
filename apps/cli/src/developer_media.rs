@@ -138,24 +138,29 @@ async fn put_file(target: &Value, path: &Path, content_length: u64) -> Result<()
     if target.get("method").and_then(Value::as_str) != Some("PUT") {
         return Err(invalid("Cap returned an unsupported upload target"));
     }
-    let file = tokio::fs::File::open(path)
-        .await
-        .map_err(|error| invalid(format!("Could not open {}: {error}", path.display())))?;
-    let mut request = reqwest::Client::new()
-        .put(url)
-        .header(reqwest::header::CONTENT_LENGTH, content_length)
-        .body(reqwest::Body::wrap_stream(ReaderStream::new(file)));
-    if let Some(headers) = target.get("headers").and_then(Value::as_object) {
-        for (name, value) in headers {
-            if name.eq_ignore_ascii_case("content-length") {
-                continue;
-            }
-            if let Some(value) = value.as_str() {
-                request = request.header(name, value);
+    let http = &cap_http::Client::new();
+    let response = cap_http::send_rebuilt(move || async move {
+        let file = tokio::fs::File::open(path)
+            .await
+            .map_err(|error| invalid(format!("Could not open {}: {error}", path.display())))?;
+        let mut request = http
+            .put(url)
+            .header(reqwest::header::CONTENT_LENGTH, content_length)
+            .body(reqwest::Body::wrap_stream(ReaderStream::new(file)));
+        if let Some(headers) = target.get("headers").and_then(Value::as_object) {
+            for (name, value) in headers {
+                if name.eq_ignore_ascii_case("content-length") {
+                    continue;
+                }
+                if let Some(value) = value.as_str() {
+                    request = request.header(name, value);
+                }
             }
         }
-    }
-    let response = request.send().await.map_err(|error| AgentApiError {
+        Ok::<_, AgentApiError>(request)
+    })
+    .await?
+    .map_err(|error| AgentApiError {
         code: "TEMPORARY_UNAVAILABLE".to_string(),
         message: format!("File upload failed: {}", error.without_url()),
         retryable: true,

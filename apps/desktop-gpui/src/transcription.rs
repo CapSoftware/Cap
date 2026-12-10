@@ -631,7 +631,7 @@ const REFINEMENT_THREADS: usize = 2;
 // Downloads
 // ---------------------------------------------------------------------------
 
-static HTTP: LazyLock<reqwest::Client> = LazyLock::new(reqwest::Client::new);
+static HTTP: LazyLock<cap_http::Client> = LazyLock::new(cap_http::Client::new);
 
 /// `download_whisper_model_to_path` (`captions.rs:2105-2196`), restricted to
 /// the two Whisper entries the catalogue offers, and Cap Notes' Whisper base

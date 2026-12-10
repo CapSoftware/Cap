@@ -1021,7 +1021,7 @@ impl AutomationHost for GpuiAutomationHost {
         body_template: Option<&str>,
     ) -> Result<(), String> {
         tracing::info!(url, method, "automation: sending webhook");
-        let client = reqwest::Client::builder()
+        let client = cap_http::Client::builder()
             .timeout(WEBHOOK_TIMEOUT)
             .build()
             .map_err(|error| format!("Failed to build HTTP client: {error}"))?;

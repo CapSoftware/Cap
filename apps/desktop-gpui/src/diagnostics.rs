@@ -927,29 +927,31 @@ pub async fn upload_report(
         report.as_deref(),
         scrub_log_text,
     );
-    let mut form = reqwest::multipart::Form::new()
-        .text("log", upload.log)
-        .text("os", std::env::consts::OS)
-        .text("version", env!("CARGO_PKG_VERSION"))
-        .text("context", upload.context);
-    if let Some(report) = upload.report {
-        form = form.text("report", report);
-    }
-    if let Some(diagnostics) = upload.diagnostics {
-        form = form.text("diagnostics", diagnostics);
-    }
-
-    let mut request = reqwest::Client::new()
-        .post(format!("{server_url}/api/desktop/logs"))
-        .multipart(form);
-    if let Some(token) = token {
-        request = request.bearer_auth(token);
-    }
-
-    let response = request
-        .send()
-        .await
-        .map_err(tr::diagnostics::error::upload_logs)?;
+    // A multipart body is streamed, so it is built again for a second attempt.
+    let (client, upload) = (&cap_http::Client::new(), &upload);
+    let (server_url, token) = (&server_url, &token);
+    let response = cap_http::send_rebuilt(move || async move {
+        let mut form = reqwest::multipart::Form::new()
+            .text("log", upload.log.clone())
+            .text("os", std::env::consts::OS)
+            .text("version", env!("CARGO_PKG_VERSION"))
+            .text("context", upload.context.clone());
+        if let Some(report) = &upload.report {
+            form = form.text("report", report.clone());
+        }
+        if let Some(diagnostics) = &upload.diagnostics {
+            form = form.text("diagnostics", diagnostics.clone());
+        }
+        let mut request = client
+            .post(format!("{server_url}/api/desktop/logs"))
+            .multipart(form);
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        Ok::<_, String>(request)
+    })
+    .await?
+    .map_err(tr::diagnostics::error::upload_logs)?;
     if !response.status().is_success() {
         return Err(tr::diagnostics::error::upload_status(response.status()));
     }

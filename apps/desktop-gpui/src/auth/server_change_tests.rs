@@ -48,7 +48,7 @@ async fn server_change_keeps_an_in_flight_requests_token_on_its_original_server(
             ));
         }));
     });
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = cap_http::Client::builder().no_proxy().build().unwrap();
     let receive = async {
         let (accepted, destination) = tokio::select! {
             accepted = original.accept() => (accepted, "original"),
