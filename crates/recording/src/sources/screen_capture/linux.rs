@@ -394,6 +394,7 @@ struct PipewireCaptureState {
     /// Reads frames with a GPU-tiled modifier; `None` without a usable EGL.
     importer: Option<linux_dmabuf_import::DmaBufImporter>,
     imported: Vec<u8>,
+    frames: CaptureFramePool,
 }
 
 impl PipewireCaptureState {
@@ -646,6 +647,7 @@ fn capture_pipewire_node(
         cadence_gate: FrameCadenceGate::new(1_000_000_000 / i64::from(input.fps.max(1))),
         importer,
         imported: Vec::new(),
+        frames: CaptureFramePool::default(),
     };
 
     let stream = pw::stream::StreamBox::new(
@@ -970,9 +972,15 @@ fn process_pipewire_frame(
             state.crop_bounds,
             importer,
             &mut state.imported,
+            &mut state.frames,
         )?
     } else {
-        frame_from_pipewire_data(&mut datas[0], state.format, state.crop_bounds)?
+        frame_from_pipewire_data(
+            &mut datas[0],
+            state.format,
+            state.crop_bounds,
+            &mut state.frames,
+        )?
     };
     let Some(raw_frame) = raw_frame else {
         return Ok(Some(StallSendOutcome::StalledAndDropped { waited_ms: 0 }));
@@ -1022,6 +1030,7 @@ fn frame_from_pipewire_data(
     data: &mut spa::buffer::Data,
     format: spa::param::video::VideoInfoRaw,
     crop_bounds: Option<CropBounds>,
+    frames: &mut CaptureFramePool,
 ) -> anyhow::Result<Option<ffmpeg::frame::Video>> {
     let (pixel_format, bytes_per_pixel) =
         pipewire_pixel_format(format.format()).ok_or_else(|| {
@@ -1081,7 +1090,7 @@ fn frame_from_pipewire_data(
     };
     let row_bytes = crop_width * bytes_per_pixel;
 
-    let mut frame = ffmpeg::frame::Video::new(pixel_format, crop_width as u32, crop_height as u32);
+    let mut frame = frames.frame(pixel_format, crop_width as u32, crop_height as u32);
     let target_stride = frame.stride(0);
     if target_stride < row_bytes {
         bail!(
@@ -1109,7 +1118,7 @@ fn frame_from_pipewire_data(
             .copy_from_slice(&source[source_start..source_end]);
     }
 
-    Ok(Some(frame))
+    Ok(Some(frame.publish()))
 }
 
 /// A frame with a GPU-tiled modifier, read back through EGL as RGBA.
@@ -1119,6 +1128,7 @@ fn imported_pipewire_frame(
     crop_bounds: Option<CropBounds>,
     importer: &mut linux_dmabuf_import::DmaBufImporter,
     scratch: &mut Vec<u8>,
+    frames: &mut CaptureFramePool,
 ) -> anyhow::Result<Option<ffmpeg::frame::Video>> {
     if data
         .chunk()
@@ -1152,7 +1162,7 @@ fn imported_pipewire_frame(
         scratch,
     )?;
     let (crop_x, crop_y, crop_width, crop_height) = pipewire_crop(width, height, crop_bounds)?;
-    let mut frame = ffmpeg::frame::Video::new(
+    let mut frame = frames.frame(
         ffmpeg::format::Pixel::RGBA,
         crop_width as u32,
         crop_height as u32,
@@ -1164,7 +1174,91 @@ fn imported_pipewire_frame(
         frame.data_mut(0)[y * target_stride..y * target_stride + row_bytes]
             .copy_from_slice(&scratch[source..source + row_bytes]);
     }
-    Ok(Some(frame))
+    Ok(Some(frame.publish()))
+}
+
+const CAPTURE_FRAME_POOL_CAPACITY: usize = 4;
+
+/// Frames sent downstream are references to these, so one is filled again
+/// only after the encoder has released it. Allocating every frame instead got
+/// fresh pages from the kernel at 1440p and above, and faulting them in cost
+/// several times the copy itself.
+#[derive(Default)]
+struct CaptureFramePool {
+    frames: Vec<ffmpeg::frame::Video>,
+}
+
+enum CaptureFrame<'a> {
+    Pooled(&'a mut ffmpeg::frame::Video),
+    Fresh(ffmpeg::frame::Video),
+}
+
+impl CaptureFramePool {
+    fn frame(
+        &mut self,
+        format: ffmpeg::format::Pixel,
+        width: u32,
+        height: u32,
+    ) -> CaptureFrame<'_> {
+        let index = if let Some(index) = self.frames.iter().position(|frame| {
+            frame.format() == format
+                && frame.width() == width
+                && frame.height() == height
+                && frame_is_writable(frame)
+        }) {
+            index
+        } else if let Some(index) = self.frames.iter().position(frame_is_writable) {
+            self.frames[index] = ffmpeg::frame::Video::new(format, width, height);
+            index
+        } else if self.frames.len() < CAPTURE_FRAME_POOL_CAPACITY {
+            self.frames
+                .push(ffmpeg::frame::Video::new(format, width, height));
+            self.frames.len() - 1
+        } else {
+            return CaptureFrame::Fresh(ffmpeg::frame::Video::new(format, width, height));
+        };
+        CaptureFrame::Pooled(&mut self.frames[index])
+    }
+}
+
+impl CaptureFrame<'_> {
+    fn publish(self) -> ffmpeg::frame::Video {
+        match self {
+            Self::Pooled(frame) => {
+                let mut referenced = ffmpeg::frame::Video::empty();
+                if unsafe { ffmpeg::ffi::av_frame_ref(referenced.as_mut_ptr(), frame.as_ptr()) } < 0
+                {
+                    return frame.clone();
+                }
+                referenced
+            }
+            Self::Fresh(frame) => frame,
+        }
+    }
+}
+
+impl std::ops::Deref for CaptureFrame<'_> {
+    type Target = ffmpeg::frame::Video;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Pooled(frame) => frame,
+            Self::Fresh(frame) => frame,
+        }
+    }
+}
+
+impl std::ops::DerefMut for CaptureFrame<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Pooled(frame) => frame,
+            Self::Fresh(frame) => frame,
+        }
+    }
+}
+
+fn frame_is_writable(frame: &ffmpeg::frame::Video) -> bool {
+    unsafe { ffmpeg::ffi::av_frame_is_writable(frame.as_ptr().cast_mut()) != 0 }
 }
 
 fn pipewire_crop(
@@ -4896,10 +4990,10 @@ mod system_audio_tests {
 #[cfg(test)]
 mod pipewire_frame_tests {
     use super::{
-        FrameScaler, LinuxCaptureSource, PipewireNodeInput, VideoInfo, capture_pipewire_node,
-        frame_from_pipewire_data, pipewire_dmabuf_format_param, pipewire_format_param,
-        prefers_wayland_environment, prepare_pipewire_frame, spa, wayland_area_matches_display,
-        wayland_video_info,
+        CAPTURE_FRAME_POOL_CAPACITY, CaptureFramePool, FrameScaler, LinuxCaptureSource,
+        PipewireNodeInput, VideoInfo, capture_pipewire_node, frame_from_pipewire_data,
+        pipewire_dmabuf_format_param, pipewire_format_param, prefers_wayland_environment,
+        prepare_pipewire_frame, spa, wayland_area_matches_display, wayland_video_info,
     };
     use std::os::fd::AsRawFd;
 
@@ -5042,7 +5136,7 @@ mod pipewire_frame_tests {
             height: height as u32,
         });
         format.set_modifier(0);
-        let frame = frame_from_pipewire_data(data, format, None)
+        let frame = frame_from_pipewire_data(data, format, None, &mut CaptureFramePool::default())
             .unwrap()
             .expect("a frame");
         assert_eq!((frame.width(), frame.height()), (4, 3));
@@ -5154,6 +5248,48 @@ mod pipewire_frame_tests {
         assert!(!prefers_wayland_environment(true, true, Some("x11")));
         assert!(!prefers_wayland_environment(true, true, None));
         assert!(!prefers_wayland_environment(false, true, Some("wayland")));
+    }
+
+    #[test]
+    fn pooled_capture_frames_are_refilled_only_after_downstream_releases_them() {
+        use ffmpeg::format::Pixel;
+
+        let mut pool = CaptureFramePool::default();
+        let fill = |pool: &mut CaptureFramePool, value: u8| {
+            let mut frame = pool.frame(Pixel::BGRZ, 16, 12);
+            frame.data_mut(0).fill(value);
+            frame.publish()
+        };
+
+        let first = fill(&mut pool, 1);
+        let second = fill(&mut pool, 2);
+        assert_ne!(first.data(0).as_ptr(), second.data(0).as_ptr());
+        assert!(first.data(0).iter().all(|&byte| byte == 1));
+
+        let reused = first.data(0).as_ptr();
+        drop(first);
+        let third = fill(&mut pool, 3);
+        assert_eq!(third.data(0).as_ptr(), reused);
+        assert!(second.data(0).iter().all(|&byte| byte == 2));
+
+        let mut held = vec![second, third];
+        while held.len() < CAPTURE_FRAME_POOL_CAPACITY {
+            held.push(fill(&mut pool, 4));
+        }
+        let overflow = fill(&mut pool, 5);
+        assert_eq!(pool.frames.len(), CAPTURE_FRAME_POOL_CAPACITY);
+        assert!(
+            held.iter()
+                .all(|frame| frame.data(0).as_ptr() != overflow.data(0).as_ptr())
+        );
+
+        held.clear();
+        let resized = pool.frame(Pixel::RGBA, 32, 24).publish();
+        assert_eq!(
+            (resized.format(), resized.width(), resized.height()),
+            (Pixel::RGBA, 32, 24)
+        );
+        assert_eq!(pool.frames.len(), CAPTURE_FRAME_POOL_CAPACITY);
     }
 
     #[test]
