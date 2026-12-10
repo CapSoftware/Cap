@@ -2094,6 +2094,7 @@ pub fn mirror_transcription_hints(spellings: &[String]) {
 /// the bearer token `protectedHeaders()` sends, and `plan.upgraded`.
 #[derive(Debug, Clone, Default)]
 pub struct AuthSnapshot {
+    pub user_id: Option<String>,
     pub server_url: String,
     pub user_id: Option<String>,
     pub token: Option<String>,
@@ -2137,6 +2138,11 @@ pub fn auth_snapshot() -> AuthSnapshot {
         "serverUrl",
         DEFAULT_SERVER_URL,
     );
+    let user_id = auth
+        .get("user_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string);
     let token = auth
         .get("secret")
         .and_then(Value::as_object)
@@ -2188,6 +2194,7 @@ pub fn auth_snapshot() -> AuthSnapshot {
         after_snapshot();
     }
     AuthSnapshot {
+        user_id,
         server_url,
         user_id,
         token,
