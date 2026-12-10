@@ -790,18 +790,24 @@ pub fn opening_grab(mode: TargetType, recording_mode: Mode, freeze: bool) -> Opt
 }
 
 /// Whether a picker needs `grab` taken: where there is no glass (Linux) the
-/// still under a live picker feeds the magnifier, and on GNOME with more than
-/// one display it is what the picker shows.
+/// still under a live picker feeds the magnifier, and on GNOME it is what the
+/// picker shows.
 pub fn opening_grab_needed(grab: OpeningGrab, magnifier: bool) -> bool {
     grab == OpeningGrab::Freeze
         || crate::overlay_backdrop::SUPPORTED
         || magnifier
-        || (stills_under_gnome_picker() && scap_targets::Display::list().len() > 1)
+        || (stills_under_gnome_picker()
+            && gnome_picker_shows_still(scap_targets::Display::list().len()))
 }
 
-/// GNOME paints black behind a see-through fullscreen window, and with more
-/// than one display the picker's displays showed it: there they show the
-/// still grabbed as the picker opened.
+/// GNOME paints black behind a see-through fullscreen window, so a picker
+/// there shows the still grabbed as it opened, on one display or more.
+pub fn gnome_picker_shows_still(displays: usize) -> bool {
+    displays > 0
+}
+
+/// GNOME on Wayland, where a picker shows the still grabbed as it opened
+/// (`gnome_picker_shows_still`).
 pub fn stills_under_gnome_picker() -> bool {
     #[cfg(target_os = "linux")]
     {

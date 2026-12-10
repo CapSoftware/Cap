@@ -6956,8 +6956,10 @@ impl OverlayWindow {
     /// See `capture_overlay::stills_under_gnome_picker`.
     fn still_under_gnome_picker(&self, cx: &App) -> Option<Arc<gpui::RenderImage>> {
         if self.select.read(cx).recording_mode != Mode::Screenshot
-            || cx.global::<app_windows::AppWindows>().overlays.len() < 2
             || !crate::capture_overlay::stills_under_gnome_picker()
+            || !crate::capture_overlay::gnome_picker_shows_still(
+                cx.global::<app_windows::AppWindows>().overlays.len(),
+            )
         {
             return None;
         }

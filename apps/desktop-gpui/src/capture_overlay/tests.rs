@@ -399,6 +399,15 @@ fn a_still_under_a_live_picker_is_grabbed_only_where_something_reads_it() {
 }
 
 #[test]
+fn a_gnome_picker_shows_the_still_on_one_display_too() {
+    // Mutter paints black behind a see-through fullscreen window whatever the
+    // number of displays.
+    assert!(gnome_picker_shows_still(1));
+    assert!(gnome_picker_shows_still(2));
+    assert!(gnome_picker_shows_still(3));
+}
+
+#[test]
 fn freeze_and_magnifier_follow_the_still_grab() {
     let on = CaptureSettings {
         crosshair: CrosshairMode::Always,
