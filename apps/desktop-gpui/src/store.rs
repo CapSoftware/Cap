@@ -339,6 +339,7 @@ thread_local! {
 #[cfg(test)]
 thread_local! {
     static TEST_STORE_FILE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TEST_STORE_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static TEST_AFTER_AUTH_SNAPSHOT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const {
         std::cell::RefCell::new(None)
     };
@@ -376,20 +377,29 @@ static STORE_UPDATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// is returned as `None` so no write path can silently replace
 /// someone's settings with a fresh object.
 fn read_store(path: &std::path::Path) -> Option<Map<String, Value>> {
+    parse_store(&read_store_bytes(path)?)
+}
+
+fn read_store_bytes(path: &Path) -> Option<Vec<u8>> {
     #[cfg(test)]
     TEST_STORE_FILE_READS.with(|reads| reads.set(reads.get() + 1));
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(Map::new()),
+    match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
         Err(error) => {
             tracing::warn!("reading the Tauri store: {error}");
-            return None;
+            None
         }
-    };
+    }
+}
+
+fn parse_store(bytes: &[u8]) -> Option<Map<String, Value>> {
+    #[cfg(test)]
+    TEST_STORE_PARSES.with(|parses| parses.set(parses.get() + 1));
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return Some(Map::new());
     }
-    match serde_json::from_slice::<Value>(&bytes) {
+    match serde_json::from_slice::<Value>(bytes) {
         Ok(Value::Object(map)) => Some(map),
         Ok(_) => {
             tracing::error!("the Tauri store is not a JSON object; refusing to write to it");
@@ -445,6 +455,7 @@ impl StoreFileStamp {
 struct CachedStore {
     stamp: StoreFileStamp,
     read_at: SystemTime,
+    bytes: Arc<[u8]>,
     store: Arc<Map<String, Value>>,
 }
 
@@ -460,6 +471,11 @@ fn store_cache() -> MutexGuard<'static, HashMap<PathBuf, CachedStore>> {
 /// Tauri app, which can rewrite it at any time, so every call still stats it
 /// and re-reads when anything about the file changed; only the read and parse
 /// are skipped. Writers keep reading the disk directly.
+///
+/// Every settings write leaves a file too fresh for its stamp to be trusted
+/// for [`STORE_MTIME_SETTLE`], and a settings page reads the store several
+/// times per frame, so in that window the bytes are read and compared, and the
+/// previous parse is kept when they have not changed.
 fn cached_store(path: &Path) -> Option<Arc<Map<String, Value>>> {
     let read_at = SystemTime::now();
     let stamp = match std::fs::metadata(path) {
@@ -470,22 +486,34 @@ fn cached_store(path: &Path) -> Option<Arc<Map<String, Value>>> {
         }
     };
 
-    if let Some(cached) = store_cache().get(path)
-        && cached.stamp == stamp
-        && cached.stamp.settled_before(cached.read_at)
-    {
-        return Some(cached.store.clone());
-    }
+    let previous = match store_cache().get(path) {
+        Some(cached) if cached.stamp == stamp && cached.stamp.settled_before(cached.read_at) => {
+            return Some(cached.store.clone());
+        }
+        Some(cached) => Some((cached.bytes.clone(), cached.store.clone())),
+        None => None,
+    };
 
-    let Some(store) = read_store(path).map(Arc::new) else {
+    let Some(bytes) = read_store_bytes(path) else {
         store_cache().remove(path);
         return None;
+    };
+    let store = match previous {
+        Some((previous_bytes, store)) if *previous_bytes == *bytes => store,
+        _ => match parse_store(&bytes) {
+            Some(store) => Arc::new(store),
+            None => {
+                store_cache().remove(path);
+                return None;
+            }
+        },
     };
     store_cache().insert(
         path.to_path_buf(),
         CachedStore {
             stamp,
             read_at,
+            bytes: bytes.into(),
             store: store.clone(),
         },
     );
@@ -2662,6 +2690,10 @@ mod tests {
         TEST_STORE_FILE_READS.with(std::cell::Cell::get)
     }
 
+    fn store_parses() -> usize {
+        TEST_STORE_PARSES.with(std::cell::Cell::get)
+    }
+
     #[test]
     fn render_reads_parse_the_store_once_until_the_file_changes() {
         let store = TempStore::new(
@@ -2688,6 +2720,29 @@ mod tests {
         assert_eq!(auth_snapshot().token.as_deref(), Some("bbbb"));
         assert_eq!(auth_snapshot().token.as_deref(), Some("bbbb"));
         assert_eq!(store_file_reads() - before, 2);
+    }
+
+    #[test]
+    fn reads_right_after_a_write_parse_the_new_store_once() {
+        let _store = TempStore::new(
+            "cache-after-write",
+            Some(r#"{"general_settings":{"maxFps":60}}"#),
+        );
+        assert!(set_store_setting(
+            GENERAL_SETTINGS,
+            "maxFps",
+            Value::from(30)
+        ));
+        let reads_before = store_file_reads();
+        let parses_before = store_parses();
+        for _ in 0..100 {
+            assert_eq!(
+                store_section(GENERAL_SETTINGS).get("maxFps"),
+                Some(&Value::from(30))
+            );
+        }
+        assert_eq!(store_file_reads() - reads_before, 100);
+        assert_eq!(store_parses() - parses_before, 1);
     }
 
     #[test]
@@ -2832,13 +2887,9 @@ mod tests {
         assert!(!notification_sounds_enabled());
     }
 
-    #[test]
-    #[ignore]
-    fn benchmark_cached_store_section_reads() {
-        use std::{hint::black_box, time::Instant};
-
+    fn benchmark_store_contents() -> String {
         let config = crate::presets::preset_config(&cap_project::ProjectConfiguration::default());
-        let contents = serde_json::to_string_pretty(&serde_json::json!({
+        serde_json::to_string_pretty(&serde_json::json!({
             "general_settings": {"theme": "dark", "maxFps": 60, "hasCompletedStartup": true},
             "recording_start_safety": {"confirmBeforeRecordingWithoutMicrophone": false},
             "audio_enhancement": {"enabledByDefault": true},
@@ -2850,7 +2901,15 @@ mod tests {
             "presets": {"presets": [{"name": "Preset", "config": config}], "default": null},
             "teleprompter": {"script": "A recording script. ".repeat(60)}
         }))
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_cached_store_section_reads() {
+        use std::{hint::black_box, time::Instant};
+
+        let contents = benchmark_store_contents();
         let store = TempStore::new("cache-benchmark", Some(&contents));
         backdate(&store.path, seconds_ago(60));
         let uncached = || {
@@ -2883,6 +2942,39 @@ mod tests {
             contents.len(),
             before[4],
             after[4]
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_store_section_reads_after_a_write() {
+        use std::{hint::black_box, time::Instant};
+
+        let contents = benchmark_store_contents();
+        let _store = TempStore::new("write-benchmark", Some(&contents));
+        let mut runs = Vec::new();
+        let mut parses = Vec::new();
+        for round in 0..9 {
+            assert!(set_store_setting(
+                GENERAL_SETTINGS,
+                "maxFps",
+                Value::from(30 + round)
+            ));
+            let parsed_before = store_parses();
+            let start = Instant::now();
+            for _ in 0..1000 {
+                black_box(store_section("auth"));
+            }
+            runs.push(start.elapsed().as_secs_f64() * 1_000_000.0 / 1000.0);
+            parses.push(store_parses() - parsed_before);
+        }
+        let mut sorted = runs.clone();
+        sorted.sort_by(f64::total_cmp);
+        eprintln!(
+            "store_bytes={} median_us_per_read={:.3} p95_us_per_read={:.3} store_parses_per_1000_reads={parses:?} runs_us={runs:?}",
+            contents.len(),
+            sorted[4],
+            sorted[8]
         );
     }
 
