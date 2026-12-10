@@ -78,6 +78,9 @@ pub fn logs_dir() -> PathBuf {
     {
         return PathBuf::from(directory);
     }
+    if let Some(profile) = cap_cli_install::app_data_override() {
+        return profile.join("logs");
+    }
     #[cfg(target_os = "macos")]
     {
         dirs::home_dir()
