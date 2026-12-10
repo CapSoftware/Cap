@@ -5406,6 +5406,44 @@ fn defer_window_until_capture_safe(cx: &mut App) -> bool {
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) fn link_stop_prompt_safe(cx: &App) -> bool {
+    let session = RecordingSession::global(cx);
+    let session = session.read(cx);
+    let controls_safe = !clean_capture_owned(cx) || session.clean_capture_controls_safe();
+    !session.pause_unavailable()
+        && link_stop_prompt_allowed(
+            session.capture_target(),
+            session.mode(),
+            session.phase,
+            controls_safe,
+        )
+}
+
+#[cfg(target_os = "linux")]
+fn link_stop_prompt_allowed(
+    target: Option<&ScreenCaptureTarget>,
+    mode: Option<RecordingMode>,
+    phase: Phase,
+    controls_safe: bool,
+) -> bool {
+    let Phase::Recording { paused } = phase else {
+        return false;
+    };
+    controls_safe
+        && match target {
+            Some(ScreenCaptureTarget::Display { .. } | ScreenCaptureTarget::Area { .. }) => {
+                paused && mode == Some(RecordingMode::Studio)
+            }
+            Some(
+                ScreenCaptureTarget::Window { .. }
+                | ScreenCaptureTarget::CameraOnly
+                | ScreenCaptureTarget::AudioOnly,
+            ) => true,
+            None => false,
+        }
+}
+
+#[cfg(target_os = "linux")]
 fn window_can_request_capture_pause(mode: Option<RecordingMode>, phase: Phase) -> bool {
     mode == Some(RecordingMode::Studio) && matches!(phase, Phase::Recording { .. })
 }
@@ -12699,6 +12737,49 @@ mod tests {
         .await;
         assert_eq!(result, Err("cleanup failed".into()));
         assert_eq!(std::fs::read(source).unwrap(), b"retained recording bytes");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn link_stop_prompts_stay_out_of_the_recording() {
+        let recording = Phase::Recording { paused: false };
+        let paused = Phase::Recording { paused: true };
+        let studio = Some(RecordingMode::Studio);
+        let instant = Some(RecordingMode::Instant);
+        for target in [
+            ScreenCaptureTarget::Display {
+                id: "1".parse().unwrap(),
+            },
+            area_target("1", 0., 0., 100., 100.),
+        ] {
+            let target = Some(&target);
+            assert!(!link_stop_prompt_allowed(target, studio, recording, true));
+            assert!(!link_stop_prompt_allowed(target, instant, recording, true));
+            assert!(!link_stop_prompt_allowed(target, instant, paused, true));
+            assert!(!link_stop_prompt_allowed(target, studio, paused, false));
+            assert!(link_stop_prompt_allowed(target, studio, paused, true));
+        }
+        assert!(!link_stop_prompt_allowed(None, studio, paused, true));
+        for target in [
+            ScreenCaptureTarget::Window {
+                id: "1".parse().unwrap(),
+            },
+            ScreenCaptureTarget::CameraOnly,
+            ScreenCaptureTarget::AudioOnly,
+        ] {
+            assert!(link_stop_prompt_allowed(
+                Some(&target),
+                instant,
+                recording,
+                true
+            ));
+            assert!(!link_stop_prompt_allowed(
+                Some(&target),
+                studio,
+                Phase::Stopping,
+                true
+            ));
+        }
     }
 
     #[cfg(target_os = "linux")]
