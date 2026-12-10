@@ -400,31 +400,32 @@ impl Mp4ExportSettings {
         mut base: ExporterBase,
         output_size: (u32, u32),
         fps: u32,
-        on_progress: impl FnMut(u32) -> bool + Send + 'static,
+        mut on_progress: impl FnMut(u32) -> bool + Send,
         mut mode: ExportNv12Mode,
     ) -> Result<PathBuf, String> {
-        let on_progress = Arc::new(Mutex::new(on_progress));
-        let user_cancellation = base
+        let streaming_cancellation = base
             .audio_cancellation
             .as_ref()
             .map(|control| control.user.clone());
         loop {
-            let progress = on_progress.clone();
+            let mut progress_cancelled = false;
             let hardware_encoder_failed = Arc::new(AtomicBool::new(false));
             let result = self
                 .export_nv12_attempt(
                     &mut base,
                     output_size,
                     fps,
-                    move |frame| {
-                        let mut on_progress =
-                            progress.lock().unwrap_or_else(PoisonError::into_inner);
-                        (*on_progress)(frame)
+                    |frame| {
+                        progress_cancelled = !on_progress(frame);
+                        !progress_cancelled
                     },
                     mode.clone(),
                     hardware_encoder_failed.clone(),
                 )
                 .await;
+            if progress_cancelled {
+                return Err("Export cancelled".into());
+            }
             // A hardware encoder can fail mid-stream when the media engine is
             // busy or resets. The MP4 cannot switch codecs partway, so the
             // export starts over once with the software encoder.
@@ -434,7 +435,7 @@ impl Mp4ExportSettings {
                         mode.software_encoder,
                         base.sample_timing.is_some(),
                         hardware_encoder_failed.load(Ordering::Relaxed),
-                        user_cancellation
+                        base.user_cancellation
                             .as_ref()
                             .is_some_and(|cancel| cancel.load(Ordering::Relaxed)),
                     ) =>
@@ -443,7 +444,8 @@ impl Mp4ExportSettings {
                         %error,
                         "Hardware video encoder failed during export, restarting with the software encoder"
                     );
-                    base.reopen_streaming(user_cancellation.clone()).await?;
+                    base.reopen_streaming(streaming_cancellation.clone())
+                        .await?;
                     mode.software_encoder = true;
                 }
                 result => return result,
@@ -456,7 +458,7 @@ impl Mp4ExportSettings {
         base: &mut ExporterBase,
         output_size: (u32, u32),
         fps: u32,
-        on_progress: impl FnMut(u32) -> bool + Send + 'static,
+        on_progress: impl FnMut(u32) -> bool + Send,
         mode: ExportNv12Mode,
         hardware_encoder_failed: Arc<AtomicBool>,
     ) -> Result<PathBuf, String> {
@@ -844,8 +846,7 @@ impl Mp4ExportSettings {
             stop_after_frames_sent,
             nv12_render_startup_breakdown_ms,
             on_progress,
-            base.sample_windows
-                .is_none()
+            (base.sample_windows.is_none() && base.reserved_encoder_path.is_none())
                 .then(|| base.project_path.clone()),
         )
         .then(move |v| async move {
@@ -1718,7 +1719,7 @@ async fn export_render_to_channel(
     frame_windows: Option<cap_rendering::FrameWindows>,
     stop_after_frames_sent: Option<u32>,
     startup_breakdown_ms: Option<Arc<Mutex<Option<cap_rendering::Nv12RenderStartupBreakdownMs>>>>,
-    mut on_progress: impl FnMut(u32) -> bool + Send + 'static,
+    mut on_progress: impl FnMut(u32) -> bool + Send,
     screenshot_project_path: Option<PathBuf>,
 ) -> Result<(), cap_rendering::RenderingError> {
     let (tx_image_data, mut video_rx) = tokio::sync::mpsc::channel::<(Nv12RenderedFrame, u32)>(8);
