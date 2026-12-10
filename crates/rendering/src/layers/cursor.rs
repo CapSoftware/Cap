@@ -999,7 +999,8 @@ fn compute_cursor_idle_opacity(
             later
                 .iter()
                 .take_while(|next| {
-                    next.time_ms - current_time_ms <= CURSOR_IDLE_RESUME_LOOKAHEAD_MS
+                    !next.is_visibility_break()
+                        && next.time_ms - current_time_ms <= CURSOR_IDLE_RESUME_LOOKAHEAD_MS
                 })
                 .find(|next| !same_position(next, resting))
         })
@@ -1997,6 +1998,13 @@ mod tests {
         let opacity = compute_cursor_idle_opacity(&cursor, 3000.0, 1000.0, true);
 
         assert_eq!(opacity, 0.0);
+    }
+
+    #[test]
+    fn cursor_visibility_break_does_not_wake_an_idle_pointer() {
+        let cursor = cursor_events(&[(0.0, 0.9, 0.8), (5000.0, -1.0, -1.0), (5005.0, 0.2, 0.1)]);
+        assert_eq!(idle_opacity_both_paths(&cursor, 4999.0, 1000.0), 0.0);
+        assert_eq!(idle_opacity_both_paths(&cursor, 5005.0, 1000.0), 1.0);
     }
 
     #[test]

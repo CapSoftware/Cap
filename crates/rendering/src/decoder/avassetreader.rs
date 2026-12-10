@@ -245,6 +245,7 @@ impl CachedFrame {
         image_buf: R<cv::ImageBuf>,
         number: u32,
         presentation_secs: f64,
+        duration_secs: f64,
         imports: &Arc<IOSurfaceImports>,
     ) -> Self {
         let width = image_buf.width() as u32;
@@ -288,7 +289,8 @@ impl CachedFrame {
                     number,
                     frame: frame
                         .with_matrix(processor.matrix)
-                        .with_presentation_secs(presentation_secs),
+                        .with_presentation_secs(presentation_secs)
+                        .with_sample_duration(duration_secs),
                 })
             }
             _ => {
@@ -1065,7 +1067,7 @@ impl AVAssetReaderDecoder {
             // Newest vended frame below the fallback floor: after a seek the
             // reader re-vends from the keyframe at-or-before the request, and
             // that frame is the true VFR hold for requests inside a pts hole.
-            let mut hold_candidate: Option<(u32, f64, R<cv::ImageBuf>)> = None;
+            let mut hold_candidate: Option<(u32, f64, f64, R<cv::ImageBuf>)> = None;
             let surface_imports = this.decoders[decoder_idx].surface_imports.clone();
             let mut retry_requests = Vec::new();
 
@@ -1096,6 +1098,7 @@ impl AVAssetReaderDecoder {
                         pts_to_frame(frame.pts().value, Rational::new(1, frame.pts().scale), fps);
                     let current_secs = frame.pts().value as f64 / f64::from(frame.pts().scale);
 
+                    let duration_secs = frame.duration().as_secs();
                     let vended_before = decoder.prev_vended;
                     if let Some(prev) = vended_before
                         && current_frame > prev + 1
@@ -1116,7 +1119,8 @@ impl AVAssetReaderDecoder {
                         // requests land inside a pts hole this is the only
                         // at-or-before content the reader will ever vend.
                         if let Some(buf) = frame.image_buf() {
-                            hold_candidate = Some((current_frame, current_secs, buf.retained()));
+                            hold_candidate =
+                                Some((current_frame, current_secs, duration_secs, buf.retained()));
                             // A seek decodes from the keyframe before the
                             // request, and scrubbing backwards asks for the
                             // frames just below it next; caching them makes
@@ -1137,6 +1141,7 @@ impl AVAssetReaderDecoder {
                                         buf.retained(),
                                         current_frame,
                                         current_secs,
+                                        duration_secs,
                                         &surface_imports,
                                     ),
                                     frame_limit,
@@ -1173,6 +1178,7 @@ impl AVAssetReaderDecoder {
                         frame.retained(),
                         current_frame,
                         current_secs,
+                        duration_secs,
                         &surface_imports,
                     );
 
@@ -1225,13 +1231,14 @@ impl AVAssetReaderDecoder {
                                     });
                                     let candidate_before = hold_candidate
                                         .as_ref()
-                                        .filter(|(n, _, _)| *n <= req.frame)
-                                        .map(|(n, secs, buf)| {
+                                        .filter(|(n, _, _, _)| *n <= req.frame)
+                                        .map(|(n, secs, duration, buf)| {
                                             CachedFrame::new(
                                                 &processor,
                                                 buf.retained(),
                                                 *n,
                                                 *secs,
+                                                *duration,
                                                 &surface_imports,
                                             )
                                             .data()
@@ -1464,13 +1471,14 @@ impl AVAssetReaderDecoder {
                     });
                     let candidate_before = hold_candidate
                         .as_ref()
-                        .filter(|(n, _, _)| *n <= req.frame)
-                        .map(|(n, secs, buf)| {
+                        .filter(|(n, _, _, _)| *n <= req.frame)
+                        .map(|(n, secs, duration, buf)| {
                             CachedFrame::new(
                                 &processor,
                                 buf.retained(),
                                 *n,
                                 *secs,
+                                *duration,
                                 &surface_imports,
                             )
                             .data()

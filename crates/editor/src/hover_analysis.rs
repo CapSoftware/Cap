@@ -206,7 +206,7 @@ pub fn lower_thread_priority() {
 }
 
 struct PointerTrack {
-    moves: Vec<(f64, f64, f64)>,
+    moves: Vec<(f64, Option<(f64, f64)>)>,
     clicks: Vec<f64>,
     held: Vec<(f64, f64)>,
 }
@@ -218,8 +218,11 @@ const IDLE_GAP_MS: f64 = 66.0;
 
 impl PointerTrack {
     fn new(cursor: &CursorEvents) -> Self {
-        let mut moves: Vec<(f64, f64, f64)> =
-            cursor.moves.iter().map(|m| (m.time_ms, m.x, m.y)).collect();
+        let mut moves: Vec<_> = cursor
+            .moves
+            .iter()
+            .map(|m| (m.time_ms, (!m.is_visibility_break()).then_some((m.x, m.y))))
+            .collect();
         moves.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut clicks: Vec<_> = cursor.clicks.iter().collect();
         clicks.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
@@ -257,17 +260,16 @@ impl PointerTrack {
     fn position(&self, time_ms: f64) -> Option<(f64, f64)> {
         let moves = &self.moves;
         let next = moves.partition_point(|m| m.0 <= time_ms);
-        let (a, b) = match (next.checked_sub(1).map(|i| moves[i]), moves.get(next)) {
-            (None, None) => return None,
-            (None, Some(b)) => return Some((b.1, b.2)),
-            (Some(a), None) => return Some((a.1, a.2)),
-            (Some(a), Some(b)) => (a, *b),
-        };
-        if b.0 - a.0 > IDLE_GAP_MS {
-            return Some((a.1, a.2));
+        let (start, point) = *moves.get(next.saturating_sub(1))?;
+        let (x, y) = point?;
+        if next > 0
+            && let Some((end, Some((nx, ny)))) = moves.get(next).copied()
+            && end - start <= IDLE_GAP_MS
+        {
+            let u = (time_ms - start) / (end - start).max(1e-9);
+            return Some((x + (nx - x) * u, y + (ny - y) * u));
         }
-        let u = (time_ms - a.0) / (b.0 - a.0).max(1e-9);
-        Some((a.1 + (b.1 - a.1) * u, a.2 + (b.2 - a.2) * u))
+        Some((x, y))
     }
 
     fn busy(&self, time_ms: f64) -> bool {
@@ -634,6 +636,31 @@ mod tests {
             detector.push(i as f64 * 33.0, luma, pointer, busy);
         }
         detector.finish()
+    }
+
+    #[test]
+    fn cursor_visibility_break_excludes_hover_probes_until_reentry() {
+        let track = PointerTrack::new(&CursorEvents {
+            moves: [
+                (995.0, 0.999, 0.8),
+                (1000.0, -1.0, -1.0),
+                (1010.0, 0.1, 0.2),
+            ]
+            .into_iter()
+            .map(|(time_ms, x, y)| cap_project::CursorMoveEvent {
+                time_ms,
+                x,
+                y,
+                cursor_id: "primary".into(),
+                active_modifiers: vec![],
+            })
+            .collect(),
+            clicks: vec![],
+        });
+        assert_eq!(track.position(999.0), Some((0.999, 0.8)));
+        assert_eq!(track.position(1000.0), None);
+        assert_eq!(track.position(1009.0), None);
+        assert_eq!(track.position(1010.0), Some((0.1, 0.2)));
     }
 
     #[test]

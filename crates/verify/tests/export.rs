@@ -884,6 +884,51 @@ fn instant_fixture_records_again_only_after_a_late_emitter() {
     assert_eq!(slot(&emitted(0, 0.026), &[0]), Some(0));
 }
 
+fn instant_timing_context(
+    emitted: &cap_verify::pipeline::Emitted,
+    shown: &[(f64, u32)],
+) -> Vec<String> {
+    let offsets = shown.iter().filter_map(|&(pts, slot)| {
+        let index = emitted.screen.iter().position(|e| e.0 == slot)?;
+        Some((index, pts, pts - emitted.screen[index].1))
+    });
+    let low = offsets.clone().min_by(|a, b| a.2.total_cmp(&b.2));
+    let high = offsets.max_by(|a, b| a.2.total_cmp(&b.2));
+    let time = |samples: &[(u32, f64)], slot| samples.iter().find(|e| e.0 == slot).map(|e| e.1);
+    let ms = |t: Option<f64>| t.map_or_else(|| "-".to_string(), |t| format!("{:.3}", t * 1e3));
+    let mut notes = Vec::new();
+    for (label, peak) in [("min", low), ("max", high)] {
+        let Some((center, peak_pts, _)) = peak else {
+            continue;
+        };
+        let peak_slot = emitted.screen[center].0;
+        for i in center.saturating_sub(1)..=(center + 1).min(emitted.screen.len() - 1) {
+            let (slot, planned) = emitted.screen[i];
+            let previous_sent = emitted
+                .screen_sent
+                .iter()
+                .filter(|(previous, _)| *previous < slot)
+                .max_by_key(|(previous, _)| *previous)
+                .map(|&(_, sent)| sent);
+            let pts = if i == center {
+                Some(peak_pts)
+            } else {
+                shown.iter().find(|e| e.1 == slot).map(|e| e.0)
+            };
+            notes.push(format!(
+                "instant timing ms {label}_slot={peak_slot} slot={slot} planned={:.3} ready={} sent={} pts={} previous_sent={} offset={}",
+                planned * 1e3,
+                ms(time(&emitted.screen_ready, slot)),
+                ms(time(&emitted.screen_sent, slot)),
+                ms(pts),
+                ms(previous_sent),
+                ms(pts.map(|t| t - planned)),
+            ));
+        }
+    }
+    notes
+}
+
 /// Checks an Instant fixture's output and returns the missing screen slot a
 /// stalled test emitter explains, if any, when lost content is all it found.
 fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<(u32, f64)> {
@@ -1014,6 +1059,10 @@ fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<(u32, 
         ));
     }
     if !video_offsets.is_empty() && video_spread > frame / 2.0 {
+        for note in instant_timing_context(&emitted, &shown) {
+            eprintln!("[cap-verify] {note}");
+            case.note(note);
+        }
         case.measure(
             "timestamps",
             "spread-ms",

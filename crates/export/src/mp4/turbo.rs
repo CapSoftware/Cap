@@ -234,7 +234,6 @@ fn render_chunk<F: FnMut(u32) -> bool + Send + 'static>(
                     Some(frames),
                     None,
                     None,
-                    true,
                     {
                         let progress = progress.clone();
                         move |frame| {

@@ -438,6 +438,7 @@ pub fn write_fixture(spec: &FixtureSpec, dir: &Path) -> anyhow::Result<()> {
             cursor: None,
             keyboard: None,
             display_notch: None,
+            audio_only: false,
             cursor_shape_version: None,
         });
     }

@@ -101,6 +101,10 @@ impl EditorWindow {
             cx,
         );
         let copy = matches!(action, Action::Copy | Action::CopyText).then(frame_image::begin_copy);
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let text_guard = copy
+            .filter(|_| action == Action::CopyText)
+            .map(crate::text_capture::guard_frame_copy);
         if action == Action::CopyText {
             self.show_notice(tr::editor::window::frame_image::reading(), window, cx);
         }
@@ -173,18 +177,30 @@ impl EditorWindow {
                     }
                 }
                 Action::CopyText => {
+                    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                    let Some(current) = text_guard else { return };
+                    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                    {
+                        if !current() { return; }
+                        let Ok(wait) = cx.update(|_, cx| crate::text_capture::frame_reader(cx)) else { return };
+                        if let Some(wait) = wait && (wait.await.is_err() || !current() || this.upgrade().is_none()) {
+                            return;
+                        }
+                    }
                     let found = cx
                         .background_executor()
                         .spawn(async move { frame_image::recognize(&image) })
                         .await;
+                    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                    if !current() { return; }
                     match found {
                         Ok(Some(_)) if !copy.is_some_and(frame_image::is_latest_copy) => {}
                         Ok(Some(clip)) => {
                             let written = cx
-                                .update(|_, cx| crate::text_capture::write_clip(&clip, cx))
+                                .update(|_, cx| clip.write(cx))
                                 .unwrap_or_else(|_| Err("The editor closed".into()));
                             match written {
-                                Ok(()) => notice(frame_image::text_result(&clip), cx),
+                                Ok(()) => notice(frame_image::text_result(&clip.clip), cx),
                                 Err(error) => {
                                     tracing::error!("copying the frame's text failed: {error}");
                                     notice(tr::editor::window::frame_image::failed(error), cx);

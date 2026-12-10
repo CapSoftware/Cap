@@ -1649,7 +1649,9 @@ impl EditorWindow {
             return;
         };
         let value = ui::snap_to_step(ui::value_from_fraction(fraction, min, max), min, max, step);
-        if (value - self.slider_value(slider)).abs() < f32::EPSILON {
+        if !matches!(slider, SliderKey::Panel(PanelSlider::ZoomSpeed(_), _))
+            && (value - self.slider_value(slider)).abs() < f32::EPSILON
+        {
             return;
         }
         self.apply_slider(slider, value, window, cx);
@@ -3759,56 +3761,33 @@ impl EditorWindow {
                         ColorTarget::GradientTo,
                         to,
                         cx,
-                    )),
-            )
-            .child(dashed_divider(Hsla::from(theme.editor.line)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(self.slider_field(
-                        tr::editor::sidebar::gradient::angle(),
-                        SliderKey::Bg(BgSlider::GradientAngle),
-                        "deg",
-                        cx,
                     ))
-                    .child(self.slider_field(
-                        tr::editor::sidebar::gradient::noise(),
-                        SliderKey::Bg(BgSlider::GradientNoise),
-                        "%",
-                        cx,
-                    ))
-                    // Grain Scale appears only while noise is on (`:204-221`).
-                    .children((noise > 0.).then(|| {
-                        self.slider_field(
-                            tr::editor::sidebar::gradient::grain_scale(),
-                            SliderKey::Bg(BgSlider::GradientGrain),
-                            "%",
-                            cx,
-                        )
-                        .into_any_element()
-                    })),
-            )
-            .child(dashed_divider(Hsla::from(theme.editor.line)))
-            // Randomize, then the 18 presets -- which rotate live with the
-            // angle, because each swatch draws the same gradient the preview
-            // does (`:255-282`).
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap(px(8.))
                     .child(
                         div()
                             .id("gradient-randomize")
+                            .debug_selector(|| "gradient-randomize".into())
+                            .role(gpui::Role::Button)
+                            .aria_label(tr::editor::sidebar::animated_gradient::randomize())
+                            .tab_index(0)
+                            .flex_none()
                             .flex()
                             .items_center()
                             .justify_center()
                             .size(px(32.))
                             .rounded(px(8.))
                             .bg(Hsla::from(theme.editor.ctl))
-                            .border_dashed_1(Hsla::from(theme.editor.line_strong))
+                            .border_1()
+                            .border_color(Hsla::from(theme.editor.line))
+                            .hover(|style| style.bg(Hsla::from(theme.editor.ctl_hover)))
+                            .active(|style| style.bg(Hsla::from(theme.editor.ctl_active)))
+                            .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
+                            .tooltip(move |_, cx| {
+                                ui::Tooltip::new(
+                                    &theme,
+                                    tr::editor::sidebar::animated_gradient::randomize(),
+                                )
+                                .view(cx)
+                            })
                             .text_color(Hsla::from(theme.editor.text_3))
                             .cursor_pointer()
                             .child(
@@ -3853,20 +3832,61 @@ impl EditorWindow {
                                     cx,
                                 );
                             })),
-                    )
-                    .children(GRADIENT_PRESETS.iter().enumerate().map(
-                        |(index, (preset_from, preset_to))| {
+                    ),
+            )
+            .child(dashed_divider(Hsla::from(theme.editor.line)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(self.slider_field(
+                        tr::editor::sidebar::gradient::angle(),
+                        SliderKey::Bg(BgSlider::GradientAngle),
+                        "deg",
+                        cx,
+                    ))
+                    .child(self.slider_field(
+                        tr::editor::sidebar::gradient::noise(),
+                        SliderKey::Bg(BgSlider::GradientNoise),
+                        "%",
+                        cx,
+                    ))
+                    // Grain Scale appears only while noise is on (`:204-221`).
+                    .children((noise > 0.).then(|| {
+                        self.slider_field(
+                            tr::editor::sidebar::gradient::grain_scale(),
+                            SliderKey::Bg(BgSlider::GradientGrain),
+                            "%",
+                            cx,
+                        )
+                        .into_any_element()
+                    })),
+            )
+            .child(dashed_divider(Hsla::from(theme.editor.line)))
+            .child(
+                div().grid().grid_cols(9).w_full().gap(px(8.)).children(
+                    GRADIENT_PRESETS
+                        .iter()
+                        .enumerate()
+                        .map(|(index, (preset_from, preset_to))| {
                             let (preset_from, preset_to) = (*preset_from, *preset_to);
+                            let selected = preset == Some(index);
                             div()
                                 .id(SharedString::from(format!("gradient-preset-{index}")))
-                                .size(px(32.))
+                                .debug_selector(move || format!("gradient-preset-{index}"))
+                                .role(gpui::Role::Button)
+                                .aria_label(tr::screenshot_output::preset::gradient(index + 1))
+                                .tab_index(0)
+                                .h(px(32.))
+                                .w_full()
                                 .rounded(px(8.))
                                 .cursor_pointer()
-                                .selection_ring(
-                                    self.panel_bg(),
-                                    theme.editor.accent,
-                                    preset == Some(index),
-                                )
+                                .selection_ring(self.panel_bg(), theme.editor.accent, selected)
+                                .when(!selected, |tile| {
+                                    tile.hover(|style| {
+                                        style.border_color(Hsla::from(theme.editor.line_strong))
+                                    })
+                                })
                                 .child(div().size_full().rounded(px(6.)).bg(linear_gradient(
                                     angle,
                                     linear_color_stop(color_to_hsla(preset_from), 0.),
@@ -3889,8 +3909,8 @@ impl EditorWindow {
                                         cx,
                                     );
                                 }))
-                        },
-                    )),
+                        }),
+                ),
             )
     }
 
@@ -4368,6 +4388,7 @@ pub(crate) fn format_slider_value(value: f32, unit: &str) -> String {
         "pct" => format!("{}%", tenths(value * 100.)),
         // The ripple duration's `${v.toFixed(2)}s`.
         "secs" => format!("{value:.2}s"),
+        "zoom-speed" => crate::editor_panels::format_zoom_speed(value),
         "log2hz" => crate::editor_voice_eq::format_hz(value.exp2()),
         "sdb" => crate::editor_voice_eq::format_gain(value),
         "q" => crate::i18n::decimal(format!("{value:.2}")),
@@ -4796,6 +4817,10 @@ mod tests {
                 wallpapers_for_theme(theme).first().copied()
             );
         }
+        let macos_default = default_wallpaper("macOS").unwrap();
+        assert!(
+            wallpaper_id_for_path(&macos_default).is_some_and(|id| id.starts_with("macOS/tahoe-"))
+        );
     }
 
     #[test]
@@ -5000,6 +5025,49 @@ mod tests {
         config.background.padding = 10.;
         assert!(!is_none_background(&config));
         assert_eq!(initial_source_tab(&config), SourceTab::Color);
+    }
+
+    #[gpui::test]
+    fn gradient_presets_use_two_even_rows_at_both_sidebar_widths(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, Entity, Render};
+
+        struct GradientView(Entity<EditorWindow>);
+        impl Render for GradientView {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.0.update(cx, |editor, cx| {
+                    editor.render_gradient_pane(cx).into_any_element()
+                })
+            }
+        }
+
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path().to_path_buf();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            GradientView(cx.new(|cx| EditorWindow::new(path, window, cx)))
+        });
+        for width in [374., 678.] {
+            cx.simulate_resize(gpui::size(px(width), px(690.)));
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let shuffle = cx.debug_bounds("gradient-randomize").unwrap();
+            let first = cx.debug_bounds("gradient-preset-0").unwrap();
+            let last = cx.debug_bounds("gradient-preset-17").unwrap();
+            assert!(shuffle.bottom() < first.top());
+            assert!(first.bottom() < last.top());
+            for (top, bottom) in [
+                ("gradient-preset-0", "gradient-preset-9"),
+                ("gradient-preset-4", "gradient-preset-13"),
+                ("gradient-preset-8", "gradient-preset-17"),
+            ] {
+                let upper = cx.debug_bounds(top).unwrap();
+                let lower = cx.debug_bounds(bottom).unwrap();
+                assert_eq!(upper.left(), lower.left());
+                assert_eq!(upper.top(), first.top());
+                assert_eq!(lower.top(), last.top());
+                assert!(upper.size.width >= px(32.));
+                assert!(upper.right() <= px(width));
+            }
+        }
     }
 
     #[test]

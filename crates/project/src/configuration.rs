@@ -1524,6 +1524,8 @@ pub struct ZoomSegment {
     pub instant_in: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub instant_out: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub separate_transition_speeds: bool,
 }
 
 /// The move into a zoom segment or the move back out of it.
@@ -1602,6 +1604,26 @@ impl ZoomSegment {
         self.instant_animation = cut_in && cut_out;
         self.instant_in = cut_in && !cut_out;
         self.instant_out = cut_out && !cut_in;
+    }
+
+    pub fn transition_speeds_separate(&self) -> bool {
+        self.separate_transition_speeds
+            || self.transition_speed(ZoomSide::In) != self.transition_speed(ZoomSide::Out)
+            || self.cuts(ZoomSide::In) != self.cuts(ZoomSide::Out)
+    }
+
+    pub fn set_transition_speeds_separate(&mut self, separate: bool) -> bool {
+        if self.separate_transition_speeds == separate
+            && self.transition_speeds_separate() == separate
+        {
+            return false;
+        }
+        self.separate_transition_speeds = separate;
+        if !separate {
+            self.set_transition_speed(ZoomSide::Out, self.transition_speed(ZoomSide::In));
+            self.set_cut(ZoomSide::Out, self.cuts(ZoomSide::In));
+        }
+        true
     }
 
     pub fn set_transition_speed(&mut self, side: ZoomSide, speed: f64) {
@@ -2612,6 +2634,10 @@ pub struct CaptionTrackSegment {
 /// and still count as a closing title.
 pub(crate) const CLOSING_HOLD_TOLERANCE: f64 = 1e-9;
 
+fn valid_track_interval(start: f64, end: f64) -> bool {
+    start >= 0.0 && end > start && end * 1000.0 <= f64::from(u32::MAX)
+}
+
 impl TimelineConfiguration {
     pub fn effective_transition(&self, segment_index: usize) -> Option<ClipTransition> {
         if segment_index == 0 || segment_index >= self.segments.len() {
@@ -2651,19 +2677,28 @@ impl TimelineConfiguration {
         })
     }
 
+    pub fn has_invalid_fullscreen_holds(&self) -> bool {
+        self.text_segments.iter().any(|segment| {
+            segment.enabled
+                && segment.layout == TextLayout::Fullscreen
+                && !valid_track_interval(segment.start, segment.end)
+        })
+    }
+
     /// Output-time windows where a fullscreen text segment pauses the
     /// recording clock, sorted and merged. Empty for every project without
     /// fullscreen text — the mapping below then short-circuits to the exact
-    /// pre-hold arithmetic. A hold that starts after the clips have ended
-    /// (a text card left there by a clip trim or delete, which do not ripple
-    /// text) has no frame to hold and is never reached, so it is left out
-    /// and adds nothing to `duration()`; one starting exactly at the end is
-    /// a closing title and stays.
+    /// pre-hold arithmetic. A title after the clips runs over the empty
+    /// canvas without holding a frame. A title exactly at the end still holds.
     pub fn hold_windows(&self) -> Vec<(f64, f64)> {
         let mut windows: Vec<(f64, f64)> = self
             .text_segments
             .iter()
-            .filter(|s| s.enabled && s.layout == TextLayout::Fullscreen && s.end > s.start)
+            .filter(|s| {
+                s.enabled
+                    && s.layout == TextLayout::Fullscreen
+                    && valid_track_interval(s.start, s.end)
+            })
             .map(|s| (s.start, s.end))
             .collect();
         if windows.is_empty() {
@@ -2883,6 +2918,34 @@ impl TimelineConfiguration {
     }
 
     pub fn duration(&self) -> f64 {
+        let mut end = self.video_duration();
+        let mut include = |start: f64, stop: f64| {
+            if valid_track_interval(start, stop) {
+                end = end.max(stop);
+            }
+        };
+        for segment in &self.audio_segments {
+            include(segment.start, segment.end);
+        }
+        for segment in &self.image_segments {
+            include(segment.start, segment.end);
+        }
+        for segment in &self.text_segments {
+            include(segment.start, segment.end);
+        }
+        for segment in &self.style_segments {
+            include(segment.start, segment.end);
+        }
+        for segment in &self.shape_segments {
+            include(segment.start, segment.end);
+        }
+        for segment in &self.mask_segments {
+            include(segment.start, segment.end);
+        }
+        end
+    }
+
+    pub fn video_duration(&self) -> f64 {
         self.clips_duration() + self.held_duration()
     }
 
@@ -4208,6 +4271,10 @@ impl ProjectConfiguration {
 
     pub fn load(project_path: impl AsRef<Path>) -> Result<Self, std::io::Error> {
         Self::read_file(project_path.as_ref(), true)
+    }
+
+    pub fn load_read_only(project_path: &Path) -> std::io::Result<Self> {
+        Self::read_file(project_path, false)
     }
 
     pub(crate) fn read_file(project_path: &Path, allow_writes: bool) -> std::io::Result<Self> {
@@ -5675,7 +5742,7 @@ mod tests {
     }
 
     #[test]
-    fn holds_left_past_the_end_of_the_clips_are_not_counted() {
+    fn titles_after_the_video_extend_the_canvas_without_holding_a_frame() {
         let mut timeline = timeline_with_transitions(Vec::new());
         timeline.segments.truncate(1);
         timeline.segments[0].end = 3.2;
@@ -5687,7 +5754,8 @@ mod tests {
         ];
 
         assert_eq!(timeline.hold_windows(), vec![(1.0, 2.0), (4.2, 5.0)]);
-        assert_eq!(timeline.duration(), 5.0);
+        assert_eq!(timeline.video_duration(), 5.0);
+        assert_eq!(timeline.duration(), 9.5);
         for frame in 0..150 {
             let time = f64::from(frame) / 30.0;
             assert!(
@@ -5699,7 +5767,47 @@ mod tests {
 
         timeline.segments[0].end = 2.0;
         assert_eq!(timeline.hold_windows(), vec![(1.0, 2.0)]);
-        assert_eq!(timeline.duration(), 3.0);
+        assert_eq!(timeline.video_duration(), 3.0);
+        assert_eq!(timeline.duration(), 9.5);
+    }
+
+    #[test]
+    fn independent_tracks_extend_the_project_without_stretching_video() {
+        let mut timeline = timeline_with_transitions(Vec::new());
+        timeline.audio_segments.push(
+            serde_json::from_value(serde_json::json!({
+                "start": 9.0, "end": 13.0, "path": "voice.wav"
+            }))
+            .unwrap(),
+        );
+        timeline.image_segments.push(ImageSegment {
+            start: 14.0,
+            end: 16.0,
+            ..Default::default()
+        });
+        timeline.style_segments.push(StyleSegment {
+            start: 12.0,
+            end: 18.0,
+            ..Default::default()
+        });
+        assert_eq!(timeline.video_duration(), 10.0);
+        assert_eq!(timeline.duration(), 18.0);
+        assert!(timeline.get_segment_time(10.0).is_none());
+        assert!(timeline.get_frame_mapping(15.0).is_none());
+        timeline.style_segments.clear();
+        assert_eq!(timeline.duration(), 16.0);
+        timeline.image_segments.clear();
+        assert_eq!(timeline.duration(), 13.0);
+        timeline.audio_segments[0].end = 1_000_000_000.0;
+        timeline
+            .text_segments
+            .push(fullscreen_text(1., 1_000_000_000.0));
+        assert_eq!(timeline.duration(), 10.0);
+        timeline.audio_segments[0].end = f64::INFINITY;
+        assert_eq!(timeline.duration(), 10.0);
+        timeline.audio_segments[0].end = 20.0;
+        timeline.audio_segments[0].start = 21.0;
+        assert_eq!(timeline.duration(), 10.0);
     }
 
     #[test]

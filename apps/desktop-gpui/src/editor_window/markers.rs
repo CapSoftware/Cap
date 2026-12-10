@@ -253,7 +253,7 @@ impl EditorWindow {
     }
 
     fn select_marker(&mut self, id: Option<String>, cx: &mut Context<Self>) {
-        if id.is_some() && self.selection.is_some() {
+        if id.is_some() && (self.selection.is_some() || !self.range.group.is_empty()) {
             self.set_selection(None, cx);
         }
         self.markers.selected = id;
@@ -294,6 +294,7 @@ impl EditorWindow {
         if self.markers.mode {
             self.split_mode = false;
             self.split_preview = None;
+            self.range.mode = false;
             self.markers.list = None;
         }
         cx.notify();
@@ -912,85 +913,58 @@ impl EditorWindow {
         )
     }
 
-    /// The Markers toggle, like Split beside it: on, a press anywhere on the
-    /// timeline drops a marker. The arrow joined to it opens the list.
-    pub(super) fn render_markers_button(
+    pub(super) fn render_marker_list_button(
         &self,
         compact: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let theme = self.theme;
+        let id = "transport-marker-list";
         let count = self.markers.placed.len();
-        let mode = self.markers.mode;
-        let label: SharedString = match (compact, mode, count) {
-            (true, _, _) => SharedString::from(count.to_string()),
-            (false, true, _) => SharedString::new_static(tr::editor::markers::finish()),
-            (false, false, 0) => SharedString::new_static(tr::editor::markers::title()),
-            (false, false, _) => SharedString::from(tr::editor::markers::button(count)),
+        let open = self.markers.list.is_some();
+        let ready = self.project_ready();
+        let ink = if open {
+            theme.editor.text_1
+        } else {
+            theme.editor.text_2
         };
         div()
+            .id(id)
+            .group(SharedString::from(format!("{id}-group")))
             .flex()
-            .flex_row()
+            .flex_none()
             .items_center()
-            .gap(px(2.))
+            .justify_center()
+            .gap(px(5.))
+            .h(px(28.))
+            .min_w(px(28.))
+            .px(px(if count > 0 && !compact { 8. } else { 0. }))
+            .rounded(px(7.))
+            .text_size(px(12.))
+            .text_color(Hsla::from(ink))
+            .when(open, |this| this.bg(Hsla::from(theme.editor.ctl_hover)))
+            .when(ready, |this| {
+                this.cursor_pointer()
+                    .hover(|this| this.bg(Hsla::from(theme.editor.ctl_hover)))
+                    .active(|this| this.bg(Hsla::from(theme.editor.ctl_active)))
+                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, _window, cx| {
+                        this.toggle_marker_list(event.position(), cx);
+                    }))
+            })
+            .when(!ready, |this| this.opacity(0.5))
+            .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
+            .tooltip(move |_, cx| ui::Tooltip::new(&theme, tr::editor::markers::list()).view(cx))
             .child(
-                div()
-                    .id("transport-markers-tooltip")
-                    .debug_selector(|| "transport-markers".into())
-                    .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
-                    .tooltip(move |_, cx| {
-                        ui::Tooltip::new(&theme, tr::editor::markers::mode_tooltip()).view(cx)
-                    })
-                    .child(
-                        ui::Button::editor(
-                            &theme,
-                            "transport-markers",
-                            if mode {
-                                ui::ButtonVariant::Primary
-                            } else {
-                                ui::ButtonVariant::Gray
-                            },
-                            ui::ButtonSize::Sm,
-                        )
-                        .icon("icons/flag.svg")
-                        .label(label)
-                        .radius(px(7.))
-                        .disabled(!self.project_ready())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_marker_mode(cx);
-                            window.refresh();
-                        })),
-                    ),
+                svg()
+                    .path("icons/list.svg")
+                    .size(px(15.))
+                    .flex_none()
+                    .text_color(Hsla::from(ink))
+                    .group_hover(SharedString::from(format!("{id}-group")), move |style| {
+                        style.text_color(Hsla::from(theme.editor.text_1))
+                    }),
             )
-            .child(
-                div()
-                    .id("transport-marker-list-tooltip")
-                    .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
-                    .tooltip(move |_, cx| {
-                        ui::Tooltip::new(&theme, tr::editor::markers::list()).view(cx)
-                    })
-                    .child(
-                        ui::Button::editor(
-                            &theme,
-                            "transport-marker-list",
-                            if self.markers.list.is_some() {
-                                ui::ButtonVariant::Primary
-                            } else {
-                                ui::ButtonVariant::Gray
-                            },
-                            ui::ButtonSize::Sm,
-                        )
-                        .icon("icons/chevron-down.svg")
-                        .width(px(26.))
-                        .radius(px(7.))
-                        .disabled(!self.project_ready())
-                        .on_click(cx.listener(
-                            |this, event: &gpui::ClickEvent, _window, cx| {
-                                this.toggle_marker_list(event.position(), cx);
-                            },
-                        )),
-                    ),
-            )
+            .when(count > 0 && !compact, |this| this.child(count.to_string()))
             .into_any_element()
     }
 

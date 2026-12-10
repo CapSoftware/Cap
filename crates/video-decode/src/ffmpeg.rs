@@ -6,6 +6,7 @@ use ffmpeg::{
     util as avutil,
 };
 use ffmpeg_hw_device::{CodecContextExt, HwDevice};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use tracing::*;
@@ -296,6 +297,7 @@ fn configure_software_threading(decoder: &mut avcodec::decoder::Decoder, width: 
 }
 
 pub struct FFmpegDecoder {
+    pending: VecDeque<ffmpeg::Packet>,
     input: DecoderInput,
     // Declared before `hw_device` so the codec context, whose get_format
     // callback writes to the device's fallback flag, is freed first.
@@ -448,6 +450,7 @@ impl FFmpegDecoder {
         if let Some(state) = crate::scripted::lookup(&path) {
             let demuxer = crate::scripted::Demuxer::new(state, hw_device_type.is_some());
             return Ok(FFmpegDecoder {
+                pending: VecDeque::new(),
                 decoder: demuxer.open_decoder()?,
                 start_time: demuxer.start_time(),
                 input: DecoderInput::Scripted(demuxer),
@@ -570,6 +573,7 @@ impl FFmpegDecoder {
                 if chroma_is_420(decoder.format(), parameters) == Some(false) {
                     info!("Video {width}x{height} has full chroma, using software decode");
                     return Ok(FFmpegDecoder {
+                        pending: VecDeque::new(),
                         decoder: open(true)?,
                         input,
                         stream_index,
@@ -616,6 +620,7 @@ impl FFmpegDecoder {
         };
 
         Ok(FFmpegDecoder {
+            pending: VecDeque::new(),
             input,
             decoder,
             stream_index,
@@ -627,26 +632,37 @@ impl FFmpegDecoder {
     }
 
     pub fn reset(&mut self, requested_time: f32) -> Result<(), ffmpeg::Error> {
-        use ffmpeg::rescale;
         // avformat rounds the target to the stream's tick, so a request just
         // before a keyframe landed on that keyframe, past the request. The
         // reader decodes forward to the request from wherever the seek lands.
         const SEEK_MARGIN_US: i64 = 2_000;
-        let timestamp_us =
-            ((f64::from(requested_time) * 1_000_000.0) as i64 - SEEK_MARGIN_US).max(0);
+        self.seek_us((f64::from(requested_time) * 1_000_000.0) as i64 - SEEK_MARGIN_US)
+    }
+
+    pub fn retry_at_keyframe(&mut self, requested_time: f32) -> Result<(), ffmpeg::Error> {
+        self.seek_us((f64::from(requested_time) * 1_000_000.0).round() as i64)
+    }
+
+    fn seek_us(&mut self, timestamp_us: i64) -> Result<(), ffmpeg::Error> {
+        use ffmpeg::rescale;
+        let timestamp_us = timestamp_us.max(0);
         let position = rescale::Rescale::rescale(&timestamp_us, (1, 1_000_000), rescale::TIME_BASE);
 
+        self.pending.clear();
         self.decoder.flush();
         self.input.seek(position)
     }
 
     pub fn frames(&mut self) -> FramesIter<'_> {
         FramesIter {
+            pending: &mut self.pending,
             packets: self.input.packets(),
             decoder: &mut self.decoder,
             stream_index: self.stream_index,
             hw_device: self.hw_device.as_mut(),
             eof_sent: false,
+            first_packet: None,
+            cut: None,
         }
     }
 
@@ -675,14 +691,84 @@ impl FFmpegDecoder {
 unsafe impl Send for FFmpegDecoder {}
 
 pub struct FramesIter<'a> {
+    pending: &'a mut VecDeque<ffmpeg::Packet>,
     decoder: &'a mut avcodec::decoder::Video,
     packets: DecoderPackets<'a>,
     stream_index: usize,
     hw_device: Option<&'a mut HwDevice>,
     eof_sent: bool,
+    first_packet: Option<Option<i64>>,
+    cut: Option<(ffmpeg::Rational, f64)>,
 }
 
 impl FramesIter<'_> {
+    pub fn stop_before(&mut self, time_base: ffmpeg::Rational, end: f64) {
+        self.cut = Some((time_base, end));
+    }
+
+    fn next_video_packet(&mut self) -> Option<Result<ffmpeg::Packet, ffmpeg::Error>> {
+        if let Some(packet) = self.pending.pop_front() {
+            return Some(Ok(packet));
+        }
+        loop {
+            let (stream, packet) = match self.packets.next()? {
+                Ok(item) => item,
+                Err(error) => return Some(Err(error)),
+            };
+            if stream != self.stream_index {
+                continue;
+            }
+            let Some((base, end)) = self.cut else {
+                return Some(Ok(packet));
+            };
+            let outside = |ts: i64| {
+                ts as f64 * f64::from(base.numerator()) / f64::from(base.denominator()) >= end
+            };
+            if !packet.pts().is_some_and(outside) {
+                return Some(Ok(packet));
+            }
+            if packet.dts().is_some_and(outside) {
+                return None;
+            }
+            if packet.dts().is_none() {
+                return Some(Ok(packet));
+            }
+            // A future reference can precede an in-range B-frame in decode
+            // order. Keep that dependency until the decode clock passes the cut.
+            const MAX_REORDER_PACKETS: usize = 16;
+            let mut lookahead = VecDeque::new();
+            for next in &mut self.packets {
+                let (stream, next) = match next {
+                    Ok(item) => item,
+                    Err(error) => return Some(Err(error)),
+                };
+                if stream != self.stream_index {
+                    continue;
+                }
+                let (Some(pts), Some(dts)) = (next.pts(), next.dts()) else {
+                    return Some(Err(ffmpeg::Error::InvalidData));
+                };
+                if !outside(pts) {
+                    lookahead.push_back(next);
+                    *self.pending = lookahead;
+                    return Some(Ok(packet));
+                }
+                if outside(dts) {
+                    return None;
+                }
+                if lookahead.len() >= MAX_REORDER_PACKETS {
+                    return Some(Err(ffmpeg::Error::InvalidData));
+                }
+                lookahead.push_back(next);
+            }
+            return None;
+        }
+    }
+
+    pub fn opening_keyframe_pts(&self) -> Option<i64> {
+        self.first_packet.flatten()
+    }
+
     pub fn decoder(&self) -> &avcodec::decoder::Video {
         self.decoder
     }
@@ -705,6 +791,8 @@ impl<'a> Iterator for FramesIter<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         #[cfg(feature = "scripted")]
         if let DecoderPackets::Scripted(demuxer) = &mut self.packets {
+            self.first_packet
+                .get_or_insert_with(|| demuxer.next_keyframe_pts());
             return demuxer.next_frame();
         }
 
@@ -730,7 +818,7 @@ impl<'a> Iterator for FramesIter<'a> {
 
             // Frame threads hold up to thread_count - 1 decoded frames; only
             // an end-of-stream signal drains them at the end of the input.
-            let (stream_index, packet) = match self.packets.next() {
+            let packet = match self.next_video_packet() {
                 Some(Ok(packet)) => packet,
                 Some(Err(error)) => return Some(Err(error)),
                 None if self.eof_sent => return None,
@@ -744,10 +832,12 @@ impl<'a> Iterator for FramesIter<'a> {
                 }
             };
 
-            if stream_index != self.stream_index {
-                continue;
-            };
-
+            // Never promote a later keyframe to the start after skipping a bad packet.
+            self.first_packet.get_or_insert_with(|| {
+                packet
+                    .pts()
+                    .filter(|_| packet.is_key() && !packet.is_corrupt())
+            });
             match self.decoder.send_packet(&packet) {
                 Ok(_) => {}
                 Err(ffmpeg::Error::Eof) => return None,
