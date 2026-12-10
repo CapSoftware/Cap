@@ -4145,6 +4145,7 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
         // is kept and released, stamped at the arm point, once no fresh frame has
         // followed the arm within a frame interval.
         let mut held_frame: Option<TVideo::Frame> = None;
+        let mut held_frame_origin = None;
         let mut wall_clock_origin = timestamps.instant();
         // Set when the start gate starts the video where the audio starts:
         // the arm point, or the pipeline epoch if the gate was armed before it
@@ -4192,6 +4193,9 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
                     }
 
                     let mut timestamp = frame.timestamp();
+                    if held_frame_origin.is_some_and(|origin| timestamp.checked_duration_since(origin).is_none()) {
+                        continue;
+                    }
 
                     #[cfg(windows)]
                     if stop_cut.as_ref().is_some_and(|cut| {
@@ -4205,8 +4209,9 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
 
                     if let Some(gate) = &start_gate {
                         if released_at_arm {
-                            let armed = gate.armed_instant().expect("released only once armed");
-                            timestamp = Timestamp::Instant(armed);
+                            let armed = gate.armed_at().expect("released only once armed");
+                            held_frame_origin = Some(armed);
+                            timestamp = Timestamp::Instant(armed.instant());
                             info!(
                                 held_frames = held_before_start,
                                 "Start gate released the frame on screen at the arm point"
@@ -4245,6 +4250,11 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
 
                     let remap =
                         remap_video_timestamp(&mut source_clock, &master_clock, timestamp, frame_duration_ns);
+                    if released_at_arm {
+                        // The held picture starts the timeline, but its synthetic stamp
+                        // must not set the cadence of the first real captures.
+                        source_clock.reset();
+                    }
                     if matches!(remap.outcome, SourceClockOutcome::HardReset) {
                         warn!(
                             source = "video",
@@ -4409,6 +4419,9 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
                 match tokio::time::timeout_at(drain_deadline, video_rx.next()).await {
                     Ok(Some(frame)) => {
                         let timestamp = frame.timestamp();
+                        if held_frame_origin.is_some_and(|origin| timestamp.checked_duration_since(origin).is_none()) {
+                            continue;
+                        }
                         #[cfg(windows)]
                         if stop_cut.as_ref().is_some_and(|cut| {
                             cut.excludes(
@@ -11685,6 +11698,7 @@ mod tests {
         async fn primed_static_screen_opens_on_the_frame_held_at_the_arm_point() {
             let temp_dir = tempfile::tempdir().unwrap();
             let gate = RecordingStartGate::new();
+            gate.set_video_origin_at_arm();
             let (sender, receiver) = flume::bounded(8);
             let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
             let pipeline = OutputPipeline::builder(temp_dir.path().join("static-primed.mp4"))
@@ -11698,9 +11712,10 @@ mod tests {
                 .await
                 .unwrap();
 
+            let before_arm = Timestamp::Instant(Instant::now());
             sender
                 .send_async(StaticFrame {
-                    timestamp: Timestamp::Instant(Instant::now()),
+                    timestamp: before_arm,
                 })
                 .await
                 .unwrap();
@@ -11709,7 +11724,29 @@ mod tests {
 
             let armed = Timestamps::now();
             assert!(gate.arm_at(armed));
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while sent.lock().unwrap().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let first = Duration::from_micros(13_711);
+            let second = first + Duration::from_nanos(33_333_333);
+            for timestamp in [
+                before_arm,
+                Timestamp::Instant(armed.instant() + first),
+                Timestamp::Instant(armed.instant() + second),
+            ] {
+                sender.send_async(StaticFrame { timestamp }).await.unwrap();
+            }
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while sent.lock().unwrap().len() < 3 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
             let outcome = pipeline.stop().await.unwrap();
 
             match outcome.first_timestamp {
@@ -11718,6 +11755,12 @@ mod tests {
             }
             let timestamps = sent.lock().unwrap().clone();
             assert_eq!(timestamps.first(), Some(&Duration::ZERO));
+            for (actual, expected) in timestamps[1..3].iter().zip([first, second]) {
+                assert!(
+                    actual.abs_diff(expected) <= Duration::from_micros(1),
+                    "{timestamps:?}"
+                );
+            }
         }
 
         #[tokio::test]
