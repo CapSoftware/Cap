@@ -4655,6 +4655,9 @@ hide = "Masquer la transcription"
 show = "Afficher la transcription"
 
 [editor.voiceover]
+storage_failed = "Cap n’a pas pu enregistrer la voix off. Vérifiez le dossier du projet et l’espace disque disponible."
+storage_stopped = "Cap a arrêté l’enregistrement et sauvegardé l’audio. Vérifiez l’espace disque disponible."
+recovery = "Cap n’a pas pu terminer la sauvegarde de la voix off. Le fichier audio est disponible pour récupération."
 playback_stopped = "La lecture s’est arrêtée avant la fin du projet."
 finish_before_closing = "Arrêtez ou annulez l’enregistrement de la voix off avant de fermer l’éditeur."
 interrupted = "Le micro s’est arrêté. La voix off a été enregistrée jusqu’à cet instant."

@@ -118,6 +118,18 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::voiceover::interrupted(),
             "The microphone stopped. Your voiceover was saved up to that point.",
         ),
+        (
+            tr::editor::voiceover::storage_failed(),
+            "Cap couldn’t write the voiceover. Check the project folder and free disk space.",
+        ),
+        (
+            tr::editor::voiceover::storage_stopped(),
+            "Cap stopped recording and saved your audio. Check the available disk space.",
+        ),
+        (
+            tr::editor::voiceover::recovery(),
+            "Cap couldn’t finish saving the voiceover. The audio file is available for recovery.",
+        ),
         (tr::editor::voiceover::title(), "Voiceover"),
         (
             tr::editor::voiceover::playback_stopped(),

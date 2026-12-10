@@ -4655,6 +4655,9 @@ hide = "Ocultar transcripción"
 show = "Mostrar transcripción"
 
 [editor.voiceover]
+storage_failed = "Cap no pudo guardar la voz en off. Comprueba la carpeta del proyecto y el espacio libre en disco."
+storage_stopped = "Cap detuvo la grabación y guardó el audio. Comprueba el espacio disponible en el disco."
+recovery = "Cap no pudo terminar de guardar la voz en off. El archivo de audio está disponible para su recuperación."
 playback_stopped = "La reproducción se detuvo antes del final del proyecto."
 finish_before_closing = "Detén o descarta la voz en off antes de cerrar el editor."
 interrupted = "Se interrumpió el micrófono. Se guardó la voz en off hasta ese momento."

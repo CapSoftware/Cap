@@ -4655,6 +4655,9 @@ hide = "Transkript ausblenden"
 show = "Transkript einblenden"
 
 [editor.voiceover]
+storage_failed = "Cap konnte das Voiceover nicht schreiben. Prüfe den Projektordner und den freien Speicherplatz."
+storage_stopped = "Cap hat die Aufnahme gestoppt und das Audio gespeichert. Prüfe den verfügbaren Speicherplatz."
+recovery = "Cap konnte das Voiceover nicht vollständig speichern. Die Audiodatei ist zur Wiederherstellung verfügbar."
 playback_stopped = "Die Wiedergabe wurde vor dem Projektende angehalten."
 finish_before_closing = "Stoppe oder verwirf dein Voiceover, bevor du den Editor schließt."
 interrupted = "Das Mikrofon wurde unterbrochen. Das Voiceover wurde bis dahin gespeichert."

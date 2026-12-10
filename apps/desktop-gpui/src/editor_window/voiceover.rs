@@ -28,6 +28,22 @@ impl Drop for Voiceover {
 }
 
 impl Voiceover {
+    fn saving(&self) -> bool {
+        self.signal
+            .as_ref()
+            .is_some_and(|signal| signal.stop.load(Ordering::Acquire))
+    }
+
+    fn request_discard(&self) -> bool {
+        if self.saving() {
+            return false;
+        }
+        if let Some(signal) = &self.signal {
+            signal.discard.store(true, Ordering::Release);
+        }
+        true
+    }
+
     fn begin_capture(&mut self, at: f64) -> bool {
         let Some(signal) = &self.signal else {
             return false;
@@ -110,8 +126,13 @@ impl EditorWindow {
     }
 
     pub(super) fn voiceover_busy_reason(&self) -> Option<&'static str> {
-        self.voiceover_capture_active()
-            .then(tr::editor::voiceover::finish_before_closing)
+        let panel = self.voiceover.as_ref()?;
+        panel.signal.as_ref()?;
+        Some(if panel.saving() {
+            tr::controls::stop::saving()
+        } else {
+            tr::editor::voiceover::finish_before_closing()
+        })
     }
 
     pub(crate) fn open_voiceover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -261,7 +282,20 @@ impl EditorWindow {
                             Ok(Err(error)) => {
                                 tracing::warn!(%error, "Could not record voiceover");
                                 this.cancel_voiceover(cx);
-                                this.show_notice(tr::editor::voiceover::failed(), window, cx);
+                                if let Some(storage) = error.downcast_ref::<capture::StorageError>()
+                                {
+                                    if let Some(path) = &storage.recovery_path {
+                                        this.show_voiceover_recovery(path, window, cx);
+                                    } else {
+                                        this.show_notice(
+                                            tr::editor::voiceover::storage_failed(),
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                } else {
+                                    this.show_notice(tr::editor::voiceover::failed(), window, cx);
+                                }
                                 return false;
                             }
                             Err(flume::TryRecvError::Disconnected) => {
@@ -361,6 +395,7 @@ impl EditorWindow {
             self.stop_playback(cx);
         } else {
             self.stop_voiceover_capture();
+            cx.notify();
         }
     }
 
@@ -402,29 +437,82 @@ impl EditorWindow {
         let _ = self.close_voiceover(cx);
     }
 
+    fn discard_voiceover(&mut self, cx: &mut Context<Self>) {
+        if self
+            .voiceover
+            .as_ref()
+            .is_some_and(Voiceover::request_discard)
+        {
+            self.cancel_voiceover(cx);
+        }
+    }
+
+    fn show_voiceover_recovery(
+        &mut self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !capture::recovery_file_exists(path) {
+            self.show_notice(tr::editor::voiceover::storage_failed(), window, cx);
+            return;
+        }
+        let path = path.to_owned();
+        let location = path.strip_prefix(&self.project_path).unwrap_or(&path);
+        let message = format!(
+            "{}\n\n{}",
+            tr::editor::voiceover::recovery(),
+            location.display()
+        );
+        let title = tr::editor::voiceover::title();
+        let show_file = tr::settings::feedback::diagnostic::show_file();
+        let close = tr::common::close();
+        #[cfg(target_os = "linux")]
+        let response =
+            crate::editor_modal::confirm_action(title, &message, show_file, close, window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            #[cfg(target_os = "linux")]
+            let confirmed = response.await;
+            #[cfg(not(target_os = "linux"))]
+            let confirmed =
+                crate::platform::confirm_dialog(title, &message, show_file, close, false);
+            if confirmed {
+                this.update(cx, |_, cx| crate::library::reveal_path(&path, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
     fn finish_voiceover(
         &mut self,
         take: capture::Take,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((start, lane)) = self.close_voiceover(cx) else {
+        let position = self.close_voiceover(cx);
+        let saved = match take.file.keep() {
+            Ok((_, path)) => path,
+            Err(error) => {
+                tracing::error!(error = %error.error, "Could not save voiceover");
+                let path = capture::keep_for_recovery(error.file);
+                self.show_voiceover_recovery(&path, window, cx);
+                return;
+            }
+        };
+        let Some((start, lane)) = position else {
+            self.show_voiceover_recovery(&saved, window, cx);
+            return;
+        };
+        let Some(filename) = saved.file_name().and_then(|name| name.to_str()) else {
+            self.show_voiceover_recovery(&saved, window, cx);
             return;
         };
         if !edits::ensure_timeline(&mut self.project, &self.clip_display_durations) {
-            self.show_notice(tr::editor::voiceover::failed(), window, cx);
+            self.show_voiceover_recovery(&saved, window, cx);
             return;
         }
-        let Some(filename) = take.file.path().file_name().and_then(|name| name.to_str()) else {
-            self.show_notice(tr::editor::voiceover::failed(), window, cx);
-            return;
-        };
         let path = format!("assets/audio/{filename}");
-        if let Err(error) = take.file.keep() {
-            tracing::error!(%error, "Could not save voiceover");
-            self.show_notice(tr::editor::voiceover::failed(), window, cx);
-            return;
-        }
         self.commit_audio_import(
             lane,
             start,
@@ -436,8 +524,14 @@ impl EditorWindow {
             window,
             cx,
         );
-        if take.interrupted {
-            self.show_notice(tr::editor::voiceover::interrupted(), window, cx);
+        match take.end {
+            capture::TakeEnd::Storage => {
+                self.show_notice(tr::editor::voiceover::storage_stopped(), window, cx)
+            }
+            capture::TakeEnd::Interrupted => {
+                self.show_notice(tr::editor::voiceover::interrupted(), window, cx)
+            }
+            capture::TakeEnd::Stopped => {}
         }
     }
 
@@ -471,7 +565,7 @@ impl EditorWindow {
             return;
         }
         match key.key.as_str() {
-            "escape" => self.cancel_voiceover(cx),
+            "escape" => self.discard_voiceover(cx),
             "space" | "enter" if panel.elapsed().is_some() => self.stop_voiceover(cx),
             "enter" if panel.signal.is_none() => self.record_voiceover(window, cx),
             _ => {}
@@ -487,6 +581,7 @@ impl EditorWindow {
         let theme = self.theme;
         let palette = theme.editor;
         let busy = panel.signal.is_some();
+        let saving = panel.saving();
         let elapsed = panel.elapsed();
         let recording = elapsed.is_some();
         let title = if let Some(seconds) = elapsed {
@@ -573,7 +668,8 @@ impl EditorWindow {
                             } else {
                                 tr::common::cancel()
                             })
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_voiceover(cx))),
+                            .disabled(saving)
+                            .on_click(cx.listener(|this, _, _, cx| this.discard_voiceover(cx))),
                     )
                     .child(
                         ui::Button::editor(
@@ -587,13 +683,15 @@ impl EditorWindow {
                         } else {
                             "icons/record-fill.svg"
                         })
-                        .label(if busy {
+                        .label(if saving {
+                            tr::controls::stop::saving()
+                        } else if busy {
                             tr::editor::voiceover::stop()
                         } else {
                             tr::editor::clips::record()
                         })
                         .exposed()
-                        .disabled(panel.input_request.is_some() || (busy && !recording))
+                        .disabled(saving || panel.input_request.is_some() || (busy && !recording))
                         .radius(px(8.))
                         .on_click(cx.listener(|this, _, window, cx| {
                             if this.voiceover_capture_active() {
@@ -651,7 +749,7 @@ impl EditorWindow {
                             .as_ref()
                             .is_some_and(|panel| panel.menu.is_none())
                     {
-                        this.cancel_voiceover(cx);
+                        this.discard_voiceover(cx);
                     }
                 }),
             )
@@ -811,6 +909,22 @@ mod tests {
         assert!(!cancelled.begin_capture(2.5));
         assert!(!stopped.writing.load(Ordering::Acquire));
         assert!(cancelled.recorded_position().is_none());
+    }
+
+    #[test]
+    fn discard_is_only_available_before_the_take_starts_saving() {
+        let signal = Arc::new(capture::Signal::default());
+        let mut panel = pending_panel(&signal);
+        signal.ready.store(true, Ordering::Release);
+        assert!(panel.begin_capture(2.));
+        signal.stop.store(true, Ordering::Release);
+        assert!(!panel.request_discard());
+        assert!(!signal.discard.load(Ordering::Acquire));
+        assert_eq!(panel.recorded_position(), Some((2., 1)));
+
+        let active = Arc::new(capture::Signal::default());
+        assert!(pending_panel(&active).request_discard());
+        assert!(active.discard.load(Ordering::Acquire));
     }
 
     #[test]

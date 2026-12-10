@@ -1,6 +1,8 @@
 use std::{
-    io::BufWriter,
-    path::Path,
+    fmt,
+    fs::File,
+    io::{self, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -9,14 +11,19 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, ensure};
-use cap_recording::feeds::microphone::MicrophoneFeed;
+use cap_recording::{DISK_SPACE_POLL_INTERVAL, feeds::microphone::MicrophoneFeed};
+use cap_utils::disk_space::{
+    RECORDING_DISK_RESERVE_BYTES, RECORDING_DISK_WARN_BYTES, free_bytes_for_path,
+};
 use cpal::{
     SampleFormat,
     traits::{DeviceTrait, StreamTrait},
 };
 
 static VOICEOVER_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
-const MAX_WAV_FRAMES: u64 = (u32::MAX as u64 - 36) / 2;
+const PCM_HEADER_BYTES: u64 = 44;
+const RIFF_OVERHEAD: u64 = PCM_HEADER_BYTES - 8;
+const MAX_WAV_FRAMES: u64 = (u32::MAX as u64 - RIFF_OVERHEAD) / 2;
 
 struct VoiceoverClaim;
 
@@ -31,6 +38,7 @@ pub(super) struct Signal {
     pub ready: AtomicBool,
     pub writing: AtomicBool,
     pub stop: AtomicBool,
+    pub(super) discard: AtomicBool,
     pub peak: AtomicU32,
     pub elapsed_ms: AtomicU32,
     failed: AtomicBool,
@@ -53,10 +61,90 @@ impl Signal {
     }
 }
 
+#[derive(Debug)]
 pub(super) struct Take {
     pub file: tempfile::NamedTempFile,
     pub duration: f64,
-    pub interrupted: bool,
+    pub end: TakeEnd,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum TakeEnd {
+    Stopped,
+    Interrupted,
+    Storage,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct StorageError {
+    pub(super) recovery_path: Option<PathBuf>,
+}
+
+impl fmt::Display for StorageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Voiceover storage failed")?;
+        if let Some(path) = &self.recovery_path {
+            write!(f, ", partial audio at {}", path.display())?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn recovery_file_exists(path: &Path) -> bool {
+    path.metadata()
+        .is_ok_and(|info| info.is_file() && info.len() >= PCM_HEADER_BYTES + 2)
+}
+
+pub(super) fn keep_for_recovery(file: tempfile::NamedTempFile) -> PathBuf {
+    match file.keep() {
+        Ok((_, path)) => path,
+        Err(mut error) => {
+            tracing::warn!(error = %error.error, "Could not clear temporary file attributes");
+            error.file.disable_cleanup(true);
+            error.file.path().to_owned()
+        }
+    }
+}
+
+trait TakeStorage {
+    fn free_bytes(&self, path: &Path) -> io::Result<u64> {
+        free_bytes_for_path(path)
+    }
+
+    fn writer<'a>(&self, file: &'a File) -> impl Write + Seek + 'a {
+        file
+    }
+
+    fn sync(&self, file: &File) -> io::Result<()> {
+        file.sync_data()
+    }
+}
+
+struct Disk;
+
+impl TakeStorage for Disk {}
+
+fn check_space(storage: &impl TakeStorage, path: &Path) -> Result<u64> {
+    let available = storage.free_bytes(path)?;
+    ensure!(
+        available > RECORDING_DISK_RESERVE_BYTES,
+        "Insufficient storage for voiceover ({available} bytes free)"
+    );
+    Ok(available)
+}
+
+fn prepare_take(project: &Path, storage: &impl TakeStorage) -> Result<tempfile::NamedTempFile> {
+    let directory = project.join("assets").join("audio");
+    let available = check_space(storage, &directory).context(StorageError::default())?;
+    if available <= RECORDING_DISK_WARN_BYTES {
+        tracing::warn!(available, "Starting voiceover with low disk space");
+    }
+    std::fs::create_dir_all(&directory).context(StorageError::default())?;
+    tempfile::Builder::new()
+        .prefix("voiceover-")
+        .suffix(".wav")
+        .tempfile_in(directory)
+        .context(StorageError::default())
 }
 
 fn mono<T: cpal::Sample>(samples: &[T], channels: usize) -> Vec<i16>
@@ -86,6 +174,7 @@ fn convert(data: &cpal::Data, channels: usize) -> Option<Vec<i16>> {
 
 pub(super) fn record(project: &Path, mic: Option<&str>, signal: &Arc<Signal>) -> Result<Take> {
     ensure!(!signal.stop.load(Ordering::Acquire), "Capture cancelled");
+    let file = prepare_take(project, &Disk)?;
     let (device, config) = match mic {
         Some(name) => {
             let settings = crate::store::RecordingDeviceSettings::for_microphone(name);
@@ -126,80 +215,380 @@ pub(super) fn record(project: &Path, mic: Option<&str>, signal: &Arc<Signal>) ->
     )?;
     ensure!(!signal.stop.load(Ordering::Acquire), "Capture cancelled");
     stream.play()?;
-    write_take(project, rate, signal, &packets)
+    write_take(file, rate, signal, &packets, &Disk)
 }
 
 fn write_take(
-    project: &Path,
+    mut file: tempfile::NamedTempFile,
     rate: u32,
     signal: &Signal,
     packets: &flume::Receiver<Vec<i16>>,
+    storage: &impl TakeStorage,
 ) -> Result<Take> {
-    let directory = project.join("assets").join("audio");
-    std::fs::create_dir_all(&directory)?;
-    let mut file = tempfile::Builder::new()
-        .prefix("voiceover-")
-        .suffix(".wav")
-        .tempfile_in(directory)?;
+    let result = write_packets(
+        storage.writer(file.as_file()),
+        rate,
+        signal,
+        packets,
+        || check_space(storage, file.path()),
+    );
+    let (frames, end) = match result {
+        Ok(stats) => stats,
+        Err(error) => {
+            signal.stop.store(true, Ordering::Release);
+            let recovery_path = recover_audio(file, signal);
+            return Err(error.context(StorageError { recovery_path }));
+        }
+    };
+    ensure!(frames > 0, "Microphone returned no samples");
+    if let Err(error) = storage.sync(file.as_file()) {
+        let recovery_path = retain_unless_discarded(file, signal);
+        return Err(anyhow::Error::new(error).context(StorageError { recovery_path }));
+    }
+    if end == TakeEnd::Storage && !signal.discard.load(Ordering::Acquire) {
+        file.disable_cleanup(true);
+    }
+    Ok(Take {
+        file,
+        duration: frames as f64 / f64::from(rate),
+        end,
+    })
+}
+
+fn recover_audio(file: tempfile::NamedTempFile, signal: &Signal) -> Option<PathBuf> {
+    if signal.discard.load(Ordering::Acquire) {
+        return None;
+    }
+    match file.as_file().metadata() {
+        Ok(metadata) => {
+            let len = metadata.len();
+            if len < PCM_HEADER_BYTES + 2 {
+                return None;
+            }
+            if let Err(error) = repair_header(file.as_file(), len) {
+                tracing::warn!(%error, "Could not repair voiceover header or sync partial audio");
+            }
+        }
+        Err(error) => tracing::warn!(%error, "Could not inspect partial voiceover"),
+    }
+    retain_unless_discarded(file, signal)
+}
+
+fn retain_unless_discarded(file: tempfile::NamedTempFile, signal: &Signal) -> Option<PathBuf> {
+    (!signal.discard.load(Ordering::Acquire)).then(|| keep_for_recovery(file))
+}
+
+fn repair_header(mut file: &File, len: u64) -> io::Result<()> {
+    // A short write can leave part of a packet on disk that hound never counted.
+    let frames = ((len - PCM_HEADER_BYTES) / 2).min(MAX_WAV_FRAMES);
+    let data_bytes = frames * 2;
+    file.seek(SeekFrom::Start(4))?;
+    file.write_all(&((data_bytes + RIFF_OVERHEAD) as u32).to_le_bytes())?;
+    file.seek(SeekFrom::Start(PCM_HEADER_BYTES - 4))?;
+    file.write_all(&(data_bytes as u32).to_le_bytes())?;
+    if len != PCM_HEADER_BYTES + data_bytes {
+        file.set_len(PCM_HEADER_BYTES + data_bytes)?;
+    }
+    file.sync_data()
+}
+
+fn write_packets(
+    output: impl Write + Seek,
+    rate: u32,
+    signal: &Signal,
+    packets: &flume::Receiver<Vec<i16>>,
+    space: impl Fn() -> Result<u64>,
+) -> Result<(u64, TakeEnd)> {
     let spec = hound::WavSpec {
         channels: 1,
         sample_rate: rate,
         bits_per_sample: 16,
         sample_format: hound::SampleFormat::Int,
     };
-    let mut writer = hound::WavWriter::new(BufWriter::new(file.as_file_mut()), spec)?;
+    let mut writer = hound::WavWriter::new(output, spec)?;
     let mut frames = 0_u64;
     let mut last_packet = Instant::now();
-    let interrupted = loop {
+    let mut last_check = last_packet;
+    let check_frames = u64::from(rate) * DISK_SPACE_POLL_INTERVAL.as_secs();
+    let mut next_check = check_frames;
+    let end = loop {
+        if frames >= next_check || last_check.elapsed() >= DISK_SPACE_POLL_INTERVAL {
+            if let Err(error) = space() {
+                if frames == 0 {
+                    return Err(error);
+                }
+                tracing::warn!(%error, "Stopping voiceover to preserve the audio already recorded");
+                break TakeEnd::Storage;
+            }
+            writer.flush()?;
+            last_check = Instant::now();
+            next_check = frames + check_frames;
+        }
         let samples = match packets.recv_timeout(Duration::from_millis(25)) {
             Ok(packet) => packet,
             Err(flume::RecvTimeoutError::Timeout) => {
                 let failed = signal.failed.load(Ordering::Acquire);
                 if failed || signal.stop.load(Ordering::Acquire) {
-                    break failed;
+                    break if failed {
+                        TakeEnd::Interrupted
+                    } else {
+                        TakeEnd::Stopped
+                    };
                 }
                 let timeout = if frames == 0 { 12 } else { 3 };
                 if last_packet.elapsed() >= Duration::from_secs(timeout) {
-                    break true;
+                    break TakeEnd::Interrupted;
                 }
                 continue;
             }
             Err(flume::RecvTimeoutError::Disconnected) => {
-                break signal.failed.load(Ordering::Acquire)
-                    || !signal.stop.load(Ordering::Acquire);
+                break if signal.failed.load(Ordering::Acquire)
+                    || !signal.stop.load(Ordering::Acquire)
+                {
+                    TakeEnd::Interrupted
+                } else {
+                    TakeEnd::Stopped
+                };
             }
         };
         last_packet = Instant::now();
         let count = samples.len().min((MAX_WAV_FRAMES - frames) as usize);
         let mut peak = 0;
+        let mut packet = writer.get_i16_writer(count as u32);
         for sample in &samples[..count] {
-            writer.write_sample(*sample)?;
+            packet.write_sample(*sample);
             peak = peak.max(sample.unsigned_abs());
         }
+        packet.flush()?;
         signal.peak.fetch_max(u32::from(peak), Ordering::Relaxed);
         frames += count as u64;
         signal
             .elapsed_ms
             .store((frames * 1000 / u64::from(rate)) as u32, Ordering::Relaxed);
         if frames == MAX_WAV_FRAMES {
-            break true;
+            break TakeEnd::Interrupted;
         }
     };
-    ensure!(frames > 0, "Microphone returned no samples");
+    signal.stop.store(true, Ordering::Release);
     writer.finalize()?;
-    file.as_file()
-        .sync_data()
-        .context("Saving voiceover failed")?;
-    Ok(Take {
-        file,
-        duration: frames as f64 / f64::from(rate),
-        interrupted,
-    })
+    Ok((frames, end))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Clone, Copy)]
+    enum Fault {
+        None,
+        Reserve,
+        Probe,
+        WriteLimit(u64),
+        Finalize,
+        Sync,
+    }
+
+    impl TakeStorage for Fault {
+        fn free_bytes(&self, _: &Path) -> io::Result<u64> {
+            match self {
+                Self::Reserve => Ok(RECORDING_DISK_RESERVE_BYTES),
+                Self::Probe => Err(io::Error::other("Volume unavailable")),
+                _ => Ok(u64::MAX),
+            }
+        }
+
+        fn writer<'a>(&self, file: &'a File) -> impl Write + Seek + 'a {
+            FaultWriter { file, fault: *self }
+        }
+
+        fn sync(&self, file: &File) -> io::Result<()> {
+            if matches!(self, Self::Sync) {
+                return Err(io::Error::other("Sync failed"));
+            }
+            file.sync_data()
+        }
+    }
+
+    struct FaultWriter<'a> {
+        file: &'a File,
+        fault: Fault,
+    }
+
+    impl Write for FaultWriter<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if let Fault::WriteLimit(limit) = self.fault {
+                let remaining = limit.saturating_sub(self.file.stream_position()?) as usize;
+                if remaining == 0 {
+                    return Err(io::ErrorKind::StorageFull.into());
+                }
+                return self.file.write(&bytes[..bytes.len().min(remaining)]);
+            }
+            self.file.write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.file.flush()
+        }
+    }
+
+    impl Seek for FaultWriter<'_> {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            if matches!(self.fault, Fault::Finalize) && pos == SeekFrom::Start(4) {
+                return Err(io::Error::other("Could not seek to RIFF length"));
+            }
+            self.file.seek(pos)
+        }
+    }
+
+    fn write_test_take(
+        project: &Path,
+        rate: u32,
+        signal: &Signal,
+        packets: &flume::Receiver<Vec<i16>>,
+    ) -> Result<Take> {
+        let file = prepare_take(project, &Fault::None)?;
+        write_take(file, rate, signal, packets, &Fault::None)
+    }
+
+    #[test]
+    fn refuses_to_open_a_take_without_confirmed_free_space() {
+        let root = tempfile::tempdir().unwrap();
+        for fault in [Fault::Reserve, Fault::Probe] {
+            let error = prepare_take(root.path(), &fault).unwrap_err();
+            assert!(
+                error
+                    .downcast_ref::<StorageError>()
+                    .unwrap()
+                    .recovery_path
+                    .is_none()
+            );
+        }
+        assert!(!root.path().join("assets/audio").exists());
+    }
+
+    #[test]
+    fn reaching_the_reserve_finalizes_the_interrupted_take() {
+        let root = tempfile::tempdir().unwrap();
+        let file = prepare_take(root.path(), &Fault::None).unwrap();
+        let signal = Signal::default();
+        let (send, packets) = flume::bounded(2);
+        let rate = 48_000;
+        let frames = rate * DISK_SPACE_POLL_INTERVAL.as_secs() as u32;
+        send.send(vec![123; frames as usize]).unwrap();
+        send.send(vec![-456; 100]).unwrap();
+        drop(send);
+        let take = write_take(file, rate, &signal, &packets, &Fault::Reserve).unwrap();
+        assert!(signal.stop.load(Ordering::Acquire));
+        assert_eq!(take.end, TakeEnd::Storage);
+        assert_eq!(take.duration, f64::from(frames) / f64::from(rate));
+        let wav = hound::WavReader::open(take.file.path()).unwrap();
+        assert_eq!(wav.duration(), frames);
+        assert_eq!(wav.into_samples::<i16>().last().unwrap().unwrap(), 123);
+        let path = take.file.path().to_owned();
+        drop(take);
+        assert_eq!(hound::WavReader::open(path).unwrap().duration(), frames);
+    }
+
+    fn failed_take(project: &Path, signal: &Signal, fault: Fault) -> Option<PathBuf> {
+        let file = prepare_take(project, &Fault::None).unwrap();
+        let (send, packets) = flume::bounded(2);
+        send.send(vec![121_i16, -123]).unwrap();
+        send.send(vec![-456, 789, 321]).unwrap();
+        drop(send);
+        let error = write_take(file, 48_000, signal, &packets, &fault)
+            .expect_err("a failed write must not be imported");
+        error
+            .downcast_ref::<StorageError>()
+            .unwrap()
+            .recovery_path
+            .clone()
+    }
+
+    #[test]
+    fn failed_writes_keep_only_complete_pcm_frames_from_the_partial_packet() {
+        let root = tempfile::tempdir().unwrap();
+        let path = failed_take(
+            root.path(),
+            &Signal::default(),
+            Fault::WriteLimit(PCM_HEADER_BYTES + 7),
+        )
+        .unwrap();
+        assert!(path.starts_with(root.path().join("assets/audio")));
+        assert_eq!(path.metadata().unwrap().len(), PCM_HEADER_BYTES + 6);
+        let wav = hound::WavReader::open(path).unwrap();
+        assert_eq!(wav.duration(), 3);
+        let pcm: Vec<_> = wav
+            .into_samples::<i16>()
+            .collect::<hound::Result<_>>()
+            .unwrap();
+        assert_eq!(pcm, [121, -123, -456]);
+    }
+
+    #[test]
+    fn failed_finalization_and_sync_leave_recoverable_audio() {
+        let root = tempfile::tempdir().unwrap();
+        for fault in [Fault::Finalize, Fault::Sync] {
+            let path = failed_take(root.path(), &Signal::default(), fault).unwrap();
+            let wav = hound::WavReader::open(path).unwrap();
+            assert_eq!(wav.duration(), 5);
+            assert_eq!(wav.into_samples::<i16>().last().unwrap().unwrap(), 321);
+        }
+    }
+
+    #[test]
+    fn recovery_requires_a_surviving_file_with_audio_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = failed_take(root.path(), &Signal::default(), Fault::Finalize).unwrap();
+        assert!(recovery_file_exists(&path));
+        assert!(!recovery_file_exists(root.path()));
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(PCM_HEADER_BYTES)
+            .unwrap();
+        assert!(!recovery_file_exists(&path));
+        std::fs::remove_file(&path).unwrap();
+        assert!(!recovery_file_exists(&path));
+    }
+
+    #[test]
+    fn retrying_a_take_does_not_replace_the_recovery_file() {
+        let root = tempfile::tempdir().unwrap();
+        let previous = failed_take(root.path(), &Signal::default(), Fault::Sync).unwrap();
+        let original = std::fs::read(&previous).unwrap();
+        let signal = Signal::default();
+        let (send, packets) = flume::bounded(1);
+        send.send(vec![321; 48_000]).unwrap();
+        signal.stop.store(true, Ordering::Release);
+        let retry = write_test_take(root.path(), 48_000, &signal, &packets).unwrap();
+        let (_, saved) = retry.file.keep().unwrap();
+        assert_ne!(previous, saved);
+        assert_eq!(std::fs::read(previous).unwrap(), original);
+        assert_eq!(hound::WavReader::open(saved).unwrap().duration(), 48_000);
+    }
+
+    #[test]
+    fn storage_errors_do_not_retain_discarded_or_empty_takes() {
+        let root = tempfile::tempdir().unwrap();
+        let signal = Signal::default();
+        assert!(
+            failed_take(
+                root.path(),
+                &signal,
+                Fault::WriteLimit(PCM_HEADER_BYTES + 1)
+            )
+            .is_none()
+        );
+        signal.discard.store(true, Ordering::Release);
+        assert!(failed_take(root.path(), &signal, Fault::Sync).is_none());
+        assert_eq!(
+            std::fs::read_dir(root.path().join("assets/audio"))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
 
     #[test]
     fn capture_stays_exclusive_until_the_worker_releases_it() {
@@ -227,11 +616,11 @@ mod tests {
         send.send(vec![132; 24_000]).unwrap();
         send.send(vec![-456; 24_000]).unwrap();
         signal.stop.store(true, Ordering::Release);
-        let take = write_take(root.path(), 48_000, &signal, &packets).unwrap();
+        let take = write_test_take(root.path(), 48_000, &signal, &packets).unwrap();
         let path = take.file.path().to_owned();
         assert!(path.starts_with(root.path().join("assets/audio")));
         assert_eq!(take.duration, 1.);
-        assert!(!take.interrupted);
+        assert_eq!(take.end, TakeEnd::Stopped);
         let reader = hound::WavReader::open(&path).unwrap();
         assert_eq!(reader.duration(), 48_000);
         assert_eq!(reader.spec().sample_rate, 48_000);
@@ -248,9 +637,9 @@ mod tests {
         send.send(vec![140; 16_000]).unwrap();
         send.send(vec![-123; 8_000]).unwrap();
         signal.stop.store(true, Ordering::Release);
-        let take = write_take(root.path(), 48_000, &signal, &packets).unwrap();
+        let take = write_test_take(root.path(), 48_000, &signal, &packets).unwrap();
         assert_eq!(take.duration, 0.5);
-        assert!(!take.interrupted);
+        assert_eq!(take.end, TakeEnd::Stopped);
         assert_eq!(signal.peak.load(Ordering::Relaxed), 140);
         assert_eq!(signal.elapsed_ms.load(Ordering::Relaxed), 500);
     }
@@ -263,8 +652,8 @@ mod tests {
         send.send(vec![140; 11_025]).unwrap();
         send.send(vec![-123; 11_025]).unwrap();
         signal.failed.store(true, Ordering::Release);
-        let take = write_take(root.path(), 44_100, &signal, &packets).unwrap();
-        assert!(take.interrupted);
+        let take = write_test_take(root.path(), 44_100, &signal, &packets).unwrap();
+        assert_eq!(take.end, TakeEnd::Interrupted);
         assert_eq!(take.duration, 0.5);
         assert_eq!(signal.elapsed_ms.load(Ordering::Relaxed), 500);
         let wav = hound::WavReader::open(take.file.path()).unwrap();
@@ -279,14 +668,14 @@ mod tests {
         let (send, packets) = flume::bounded(1);
         send.send(vec![0; 128]).unwrap();
         drop(send);
-        let take = write_take(root.path(), 48_000, &signal, &packets).unwrap();
-        assert!(take.interrupted);
+        let take = write_test_take(root.path(), 48_000, &signal, &packets).unwrap();
+        assert_eq!(take.end, TakeEnd::Interrupted);
         assert_eq!(
             hound::WavReader::open(take.file.path()).unwrap().duration(),
             128
         );
         drop(take);
-        assert!(write_take(root.path(), 48_000, &signal, &packets).is_err());
+        assert!(write_test_take(root.path(), 48_000, &signal, &packets).is_err());
         assert_eq!(
             std::fs::read_dir(root.path().join("assets/audio"))
                 .unwrap()
