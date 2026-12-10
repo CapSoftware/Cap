@@ -47,7 +47,7 @@ const EXACT: &[(&str, fn() -> &'static str)] = &[
         tr::message::recording::cleanup_unconfirmed_retry,
     ),
     (
-        "Studio discard stop was not acknowledged; local recording retained",
+        "Discard stop was not acknowledged; local recording retained",
         tr::message::recording::discard_not_acknowledged,
     ),
     (
@@ -223,7 +223,7 @@ const WRAPPED: &[Wrapped] = &[
         translate: |error| tr::message::recording::then_cleanup_retry(error),
     },
     Wrapped {
-        prefix: "Studio discard task failed: ",
+        prefix: "Discard task failed: ",
         suffix: "; cleanup is unconfirmed",
         nested: true,
         translate: |error| tr::message::recording::discard_task_failed(error),

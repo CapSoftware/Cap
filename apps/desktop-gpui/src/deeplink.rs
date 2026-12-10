@@ -37,6 +37,10 @@
 //! foreground task draining into `cx.update`, the same channel discipline the
 //! tray and the global hotkeys use.
 
+#[cfg(target_os = "macos")]
+pub(crate) mod consent;
+mod stop;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -194,6 +198,7 @@ impl TryFrom<&Url> for DeepLinkAction {
 #[derive(Debug, PartialEq)]
 enum QueuedAction {
     DeepLink(DeepLinkAction),
+    Stop(stop::Request),
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     Reopen,
 }
@@ -202,6 +207,10 @@ impl QueuedAction {
     fn execute(self, cx: &mut App) -> Result<(), String> {
         match self {
             Self::DeepLink(action) => action.execute(cx),
+            Self::Stop(request) => {
+                request.confirm(cx);
+                Ok(())
+            }
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             Self::Reopen => {
                 app_windows::handle_dock_reopen(cx);
@@ -223,7 +232,16 @@ fn channel() -> &'static (flume::Sender<QueuedAction>, flume::Receiver<QueuedAct
 
 pub(crate) fn submit_action(action: DeepLinkAction) {
     tracing::info!("queueing deep link action");
-    if channel().0.send(QueuedAction::DeepLink(action)).is_err() {
+    let queued = match action {
+        DeepLinkAction::StopRecording => {
+            let Some(request) = stop::Request::new() else {
+                return;
+            };
+            QueuedAction::Stop(request)
+        }
+        other => QueuedAction::DeepLink(other),
+    };
+    if channel().0.send(queued).is_err() {
         tracing::error!("failed to queue deep link action");
     }
 }
@@ -472,10 +490,7 @@ impl DeepLinkAction {
                 .detach();
                 Ok(())
             }
-            DeepLinkAction::StopRecording => {
-                stop_recording(cx);
-                Ok(())
-            }
+            DeepLinkAction::StopRecording => Err("An external stop requires confirmation".into()),
             // `pause_recording` / `resume_recording`
             // (`src-tauri/src/recording.rs:2421-2444`) are directional and
             // no-ops without a live recording; the session only exposes the

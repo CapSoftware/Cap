@@ -1111,6 +1111,11 @@ studio = { text = "Studio mode: {target}", context = "{target} is a display or w
 system_audio = "System audio: on"
 title = "Start recording?"
 
+[main.link_stop]
+message = "An app or website wants to stop your current recording."
+stop = "Stop recording"
+title = "Stop recording?"
+
 [main.mic_warning]
 body = "This recording will not include your voice. Select a microphone, or continue without one."
 dont_show_again = "Don't show again"
@@ -3662,7 +3667,7 @@ capture_state_timed_out = "Timed out confirming capture state"
 pause_not_acknowledged = "Capture did not acknowledge the requested pause state"
 cleanup_unconfirmed_files_kept = { text = "Capture cleanup is unconfirmed. Local files are preserved; use Ctrl+Shift+F9 to retry Stop.", context = "Ctrl+Shift+F9 is a keyboard shortcut; keep it as written." }
 cleanup_unconfirmed_retry = "Capture cleanup is unconfirmed; retry Stop."
-discard_not_acknowledged = "Studio discard stop was not acknowledged; local recording retained"
+discard_not_acknowledged = "Discard stop was not acknowledged; local recording retained"
 window_still_resizing = "The window is still being resized. Try starting again."
 startup_cancelled = "Recording startup cancelled; local files preserved"
 instant_cleanup_unconfirmed = "Instant capture cleanup is unconfirmed; local files preserved"
@@ -3676,7 +3681,7 @@ completion_task_failed = { text = "Recording completion task failed: {error}", c
 stop_task_failed = { text = "Stop task failed: {error}", context = "{error} is a technical error message, usually in English." }
 control_task_failed = { text = "Capture control task failed: {error}", context = "{error} is a technical error message, usually in English." }
 restart_hide_failed = { text = "Restart could not hide Cap windows: {error}", context = "{error} is a technical error message, usually in English." }
-discard_task_failed = { text = "Studio discard task failed: {error}; cleanup is unconfirmed", context = "{error} is a technical error message, usually in English." }
+discard_task_failed = { text = "Discard task failed: {error}; cleanup is unconfirmed", context = "{error} is a technical error message, usually in English." }
 cancel_task_failed = { text = "Cancel task failed: {error}. Cleanup is unconfirmed; retry Stop.", context = "{error} is a technical error message, usually in English." }
 then_cleanup_unconfirmed_shortcut = { text = "{error}. Capture cleanup is unconfirmed. Use Ctrl+Shift+F9 to retry Stop.", context = "{error} is a technical error message, usually in English. Ctrl+Shift+F9 is a keyboard shortcut; keep it as written." }
 then_cleanup_unconfirmed_control = { text = "{error}. Capture cleanup is unconfirmed. Use your recording Stop control to retry.", context = "{error} is a technical error message, usually in English." }

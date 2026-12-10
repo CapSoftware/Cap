@@ -1109,6 +1109,11 @@ studio = "Mode Studio : {target}"
 system_audio = "Audio système : activé"
 title = "Démarrer l'enregistrement ?"
 
+[main.link_stop]
+message = "Une application ou un site web veut arrêter votre enregistrement en cours."
+stop = "Arrêter l’enregistrement"
+title = "Arrêter l’enregistrement ?"
+
 [main.mic_warning]
 body = "Cet enregistrement n'inclura pas votre voix. Sélectionnez un micro ou continuez sans."
 dont_show_again = "Ne plus afficher"
@@ -3660,7 +3665,7 @@ capture_state_timed_out = "Délai dépassé pour confirmer l'état de la capture
 pause_not_acknowledged = "La capture n'a pas confirmé l'état de pause demandé"
 cleanup_unconfirmed_files_kept = "Le nettoyage de la capture n'est pas confirmé. Les fichiers locaux sont conservés ; utilisez Ctrl+Shift+F9 pour relancer l'arrêt."
 cleanup_unconfirmed_retry = "Le nettoyage de la capture n'est pas confirmé ; relancez l'arrêt."
-discard_not_acknowledged = "Lors de la suppression Studio, l'arrêt de la capture n'a pas été confirmé ; l'enregistrement local est conservé"
+discard_not_acknowledged = "Lors de la suppression, l'arrêt de la capture n'a pas été confirmé ; l'enregistrement local est conservé"
 window_still_resizing = "La fenêtre est encore en cours de redimensionnement. Réessayez de démarrer."
 startup_cancelled = "Démarrage de l'enregistrement annulé ; les fichiers locaux sont conservés"
 instant_cleanup_unconfirmed = "Le nettoyage de la capture Instant n'est pas confirmé ; les fichiers locaux sont conservés"
@@ -3674,7 +3679,7 @@ completion_task_failed = "La tâche de fin d'enregistrement a échoué : {error}
 stop_task_failed = "La tâche d'arrêt a échoué : {error}"
 control_task_failed = "La tâche de contrôle de la capture a échoué : {error}"
 restart_hide_failed = "Le redémarrage n'a pas pu masquer les fenêtres de Cap : {error}"
-discard_task_failed = "La tâche de suppression Studio a échoué : {error} ; le nettoyage n'est pas confirmé"
+discard_task_failed = "La tâche de suppression a échoué : {error} ; le nettoyage n'est pas confirmé"
 cancel_task_failed = "La tâche d'annulation a échoué : {error}. Le nettoyage n'est pas confirmé ; relancez l'arrêt."
 then_cleanup_unconfirmed_shortcut = "{error}. Le nettoyage de la capture n'est pas confirmé. Utilisez Ctrl+Shift+F9 pour relancer l'arrêt."
 then_cleanup_unconfirmed_control = "{error}. Le nettoyage de la capture n'est pas confirmé. Utilisez la commande Arrêter de l'enregistrement pour réessayer."

@@ -1417,7 +1417,37 @@ impl ActiveRecording {
     }
 
     #[cfg(any(target_os = "macos", windows))]
-    pub fn studio_delete_handle(&self) -> Option<CaptureStopFuture> {
+    pub fn discard_handle(&self) -> Option<CaptureStopFuture> {
+        let Handle::Instant(handle) = &self.handle else {
+            return self.studio_delete_handle();
+        };
+        let handle = handle.clone();
+        let upload = self.instant_upload.clone();
+        let directory = self.project_dir.clone();
+        let in_progress = self._in_progress.clone();
+        Some(Box::pin(async move {
+            let _in_progress = in_progress;
+            let cancellation = handle.cancel().await;
+            Self::finish_instant_discard(cancellation, directory, upload.as_ref()).await
+        }))
+    }
+
+    #[cfg(any(target_os = "macos", windows, test))]
+    async fn finish_instant_discard(
+        cancellation: anyhow::Result<()>,
+        directory: PathBuf,
+        upload: Option<&SharedInstantUpload>,
+    ) -> (bool, anyhow::Result<PathBuf>) {
+        let stopped = match &cancellation {
+            Ok(()) => true,
+            Err(error) => instant_recording::capture_stopped_after_failure(error),
+        };
+        let result = Self::finish_discard(cancellation, &directory, upload, None, false).await;
+        (stopped, result.map(|()| directory))
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    fn studio_delete_handle(&self) -> Option<CaptureStopFuture> {
         let Handle::Studio(handle) = &self.handle else {
             return None;
         };
@@ -1610,6 +1640,7 @@ impl ActiveRecording {
     /// Cancel without finalizing and delete the project directory -- the
     /// delete and restart flows. Deleting a directory this app just created is
     /// app behavior, same as the Tauri delete button.
+    #[cfg(not(any(target_os = "macos", windows)))]
     pub async fn cancel_and_delete(self) -> anyhow::Result<()> {
         self.cancel_and_delete_with_query(None, false).await
     }
@@ -1682,8 +1713,25 @@ impl ActiveRecording {
                 }
             }
         };
+        Self::finish_discard(
+            result,
+            &self.project_dir,
+            self.instant_upload.as_ref(),
+            query,
+            keep_media,
+        )
+        .await
+    }
+
+    async fn finish_discard(
+        result: anyhow::Result<()>,
+        project: &std::path::Path,
+        upload_slot: Option<&SharedInstantUpload>,
+        query: Option<String>,
+        keep_media: bool,
+    ) -> anyhow::Result<()> {
         if let Err(error) = result {
-            if let Some(upload) = &self.instant_upload
+            if let Some(upload) = upload_slot
                 && let Some(upload) = upload.lock().await.as_mut()
             {
                 upload.abort_segments().await;
@@ -1691,8 +1739,8 @@ impl ActiveRecording {
             return Err(error);
         }
         #[cfg(target_os = "linux")]
-        if keep_media && crate::upload::instant_cleanup::project_holds_media(&self.project_dir) {
-            let mut upload = match self.instant_upload.as_ref() {
+        if keep_media && crate::upload::instant_cleanup::project_holds_media(project) {
+            let mut upload = match upload_slot {
                 Some(upload) => Some(upload.lock().await),
                 None => None,
             };
@@ -1700,17 +1748,17 @@ impl ActiveRecording {
             if let Some(upload) = upload {
                 upload.abort_segments().await;
                 return persist_preserved_instant_stop(
-                    &self.project_dir,
+                    project,
                     Some(upload.metadata_lock()),
                     true,
                     Ok(()),
                 );
             }
-            return persist_preserved_instant_stop(&self.project_dir, None, true, Ok(()));
+            return persist_preserved_instant_stop(project, None, true, Ok(()));
         }
         #[cfg(not(target_os = "linux"))]
         let _ = keep_media;
-        let mut upload = match self.instant_upload.as_ref() {
+        let mut upload = match upload_slot {
             Some(upload) => upload.lock().await.take(),
             None => None,
         };
@@ -1721,12 +1769,12 @@ impl ActiveRecording {
         };
         remote_result.map_err(anyhow::Error::msg)?;
         tokio::task::spawn_blocking({
-            let dir = self.project_dir.clone();
+            let dir = project.to_path_buf();
             move || std::fs::remove_dir_all(&dir)
         })
         .await
         .context("delete task")?
-        .with_context(|| format!("deleting {}", self.project_dir.display()))?;
+        .with_context(|| format!("deleting {}", project.display()))?;
         Ok(())
     }
 
@@ -6015,6 +6063,43 @@ mod failed_capture_tests {
         .await
         .unwrap();
         assert_eq!(output, 7);
+    }
+
+    #[tokio::test]
+    async fn failed_instant_discard_preserves_media_and_reports_capture_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("segment.m4s");
+        std::fs::write(&file, b"original").unwrap();
+        for joined in [false, true] {
+            let error = anyhow!("stop failed");
+            let error = if joined {
+                anyhow::Error::new(instant_recording::CaptureStoppedAfterFailure::from(error))
+            } else {
+                error
+            };
+            let (stopped, result) =
+                ActiveRecording::finish_instant_discard(Err(error), dir.path().to_path_buf(), None)
+                    .await;
+            assert_eq!(stopped, joined);
+            assert!(result.is_err());
+            assert_eq!(std::fs::read(&file).unwrap(), b"original");
+        }
+    }
+
+    #[tokio::test]
+    async fn instant_restart_requires_both_shutdown_and_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("synthetic.cap");
+        std::fs::create_dir(&project).unwrap();
+        let (stopped, result) =
+            ActiveRecording::finish_instant_discard(Ok(()), project.clone(), None).await;
+        assert!(stopped);
+        assert_eq!(result.unwrap(), project);
+        assert!(!project.exists());
+        let (stopped, result) =
+            ActiveRecording::finish_instant_discard(Ok(()), project, None).await;
+        assert!(stopped);
+        assert!(result.is_err());
     }
 
     #[tokio::test]

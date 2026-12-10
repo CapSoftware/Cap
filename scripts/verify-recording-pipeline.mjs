@@ -586,9 +586,10 @@ async function verifyDesktop(selected, desktopLogSnapshot) {
 		},
 	};
 	await openDeepLink("desktop-start-recording", startAction);
-	await confirmDesktopLinkStart();
+	await confirmDesktopLink("start");
 	await sleep(desktopRecordingSeconds * 1000);
 	await openDeepLink("desktop-stop-recording", "stop_recording");
+	await confirmDesktopLink("stop");
 
 	const projectPath = await waitForDesktopProject(before);
 	await openDeepLink("desktop-open-editor", {
@@ -670,7 +671,7 @@ async function openDeepLink(name, action) {
 	await runCommand(name, "open", args);
 }
 
-function linkStartTitles() {
+function linkButtonTitles(action) {
 	const localesDir = path.join(root, "apps", "desktop-gpui", "locales");
 	return fs
 		.readdirSync(localesDir)
@@ -678,25 +679,25 @@ function linkStartTitles() {
 		.flatMap((name) => {
 			const text = fs.readFileSync(path.join(localesDir, name), "utf8");
 			const section =
-				text.split(/^\[main\.link_start\]$/m)[1]?.split(/^\[/m)[0] ?? "";
-			const match = section.match(/^start = "(.*)"$/m);
+				text.split(`[main.link_${action}]`)[1]?.split(/^\[/m)[0] ?? "";
+			const match = section.match(new RegExp(`^${action} = "(.*)"$`, "m"));
 			return match ? [match[1]] : [];
 		});
 }
 
-async function confirmDesktopLinkStart() {
+async function confirmDesktopLink(action) {
 	const target = summary.desktop.execPid
 		? `pid:${summary.desktop.execPid}`
 		: desktopBundleId;
-	const result = await runCommand("desktop-confirm-start", "osascript", [
+	const result = await runCommand(`desktop-confirm-${action}`, "osascript", [
 		path.join(root, "scripts", "confirm-desktop-link-start.applescript"),
 		target,
 		process.env.CAP_VERIFY_CONFIRM_WAIT_SECONDS || "15",
-		...linkStartTitles(),
+		...linkButtonTitles(action),
 	]);
 	const outcome = result.stdout.trim();
-	summary.desktop.startConfirmation = outcome;
-	if (outcome.startsWith("permission:")) {
+	summary.desktop[`${action}Confirmation`] = outcome;
+	if (outcome.startsWith("permission:") || outcome.startsWith("ambiguous:")) {
 		throw new Error(outcome);
 	}
 }

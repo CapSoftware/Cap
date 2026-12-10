@@ -322,55 +322,55 @@ def deep_link(action, app_pid, action_sender):
 	)
 
 
-def link_start_titles():
+def link_button_titles(action):
 	titles = []
 	for path in sorted((REPO_ROOT / "apps" / "desktop-gpui" / "locales").glob("*.toml")):
-		parts = path.read_text().split("[main.link_start]\n", 1)
+		parts = path.read_text().split(f"[main.link_{action}]\n", 1)
 		if len(parts) == 2:
-			match = re.search(r'^start = "(.*)"$', parts[1].split("\n[", 1)[0], re.M)
+			match = re.search(rf'^{action} = "(.*)"$', parts[1].split("\n[", 1)[0], re.M)
 			if match:
 				titles.append(match.group(1))
 	return titles
 
 
-def confirm_link_start(app_pid, confirmation):
+def confirm_link_action(app_pid, action, confirmation):
 	try:
-		confirmation["result"] = run_link_confirmation(app_pid)
+		confirmation["result"] = run_link_confirmation(app_pid, action)
 	except Exception as error:
 		confirmation["error"] = error
 
 
-def run_link_confirmation(app_pid):
+def run_link_confirmation(app_pid, action):
 	result = run(
 		[
 			"osascript",
 			REPO_ROOT / "scripts" / "confirm-desktop-link-start.applescript",
 			f"pid:{app_pid}",
 			"15",
-			*link_start_titles(),
+			*link_button_titles(action),
 		],
 		timeout=30,
 	)
 	return result.stdout.strip()
 
 
-def start_recording(targets, args, app_pid, action_sender, confirmation):
-	deep_link(start_action(targets, args), app_pid, action_sender)
+def send_recording_action(payload, action, app_pid, action_sender, confirmation):
+	deep_link(payload, app_pid, action_sender)
 	confirmation["thread"] = threading.Thread(
-		target=confirm_link_start, args=(app_pid, confirmation), daemon=True
+		target=confirm_link_action, args=(app_pid, action, confirmation), daemon=True
 	)
 	confirmation["thread"].start()
 
 
-def finish_link_start(confirmation):
+def finish_link_confirmation(action, confirmation):
 	confirmation["thread"].join(timeout=30)
 	if confirmation["thread"].is_alive():
-		raise RuntimeError("The start confirmation helper did not finish")
+		raise RuntimeError(f"The {action} confirmation helper did not finish")
 	if "error" in confirmation:
-		raise RuntimeError(f"The start confirmation helper failed: {confirmation['error']}")
+		raise RuntimeError(f"The {action} confirmation helper failed: {confirmation['error']}")
 	result = confirmation["result"]
-	print(f"start confirmation: {result}", flush=True)
-	if result.startswith("permission:"):
+	print(f"{action} confirmation: {result}", flush=True)
+	if result.startswith(("permission:", "ambiguous:")):
 		raise RuntimeError(result)
 
 
@@ -1421,16 +1421,16 @@ def main():
 				sampler_binary,
 					app_pid,
 					args.interval_ms,
-					trigger=lambda: start_recording(
-						targets,
-						args,
+					trigger=lambda: send_recording_action(
+						start_action(targets, args),
+						"start",
 						app_pid,
 						action_sender,
 						confirmation,
 					),
 				)
 		)
-		finish_link_start(confirmation)
+		finish_link_confirmation("start", confirmation)
 		project = wait_for_project(args.recordings_dir, before, started_ns)
 		if not args.no_camera:
 			print(f"run {index}/{args.repetitions}: verify camera", flush=True)
@@ -1491,6 +1491,7 @@ def main():
 				action_sender,
 			)
 		print(f"run {index}/{args.repetitions}: stop", flush=True)
+		stop_confirmation = {}
 		phases.append(
 			measure_phase(
 				"stop",
@@ -1499,13 +1500,16 @@ def main():
 				sampler_binary,
 				app_pid,
 				args.interval_ms,
-				trigger=lambda: deep_link(
+				trigger=lambda: send_recording_action(
 					"stop_recording",
+					"stop",
 					app_pid,
 					action_sender,
+					stop_confirmation,
 				),
 			)
 		)
+		finish_link_confirmation("stop", stop_confirmation)
 		meta = wait_for_recording_complete(project)
 		print(f"run {index}/{args.repetitions}: post-stop", flush=True)
 		phases.append(

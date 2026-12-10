@@ -1109,6 +1109,11 @@ studio = "Studio-Modus: {target}"
 system_audio = "Systemaudio: an"
 title = "Aufnahme starten?"
 
+[main.link_stop]
+message = "Eine App oder Website möchte deine laufende Aufnahme stoppen."
+stop = "Aufnahme stoppen"
+title = "Aufnahme stoppen?"
+
 [main.mic_warning]
 body = "Diese Aufnahme enthält Ihre Stimme nicht. Wählen Sie ein Mikrofon oder fahren Sie ohne Mikrofon fort."
 dont_show_again = "Nicht mehr anzeigen"
@@ -3660,7 +3665,7 @@ capture_state_timed_out = "Zeitüberschreitung beim Bestätigen des Aufnahmestat
 pause_not_acknowledged = "Die Aufnahme hat den angeforderten Pausenstatus nicht bestätigt"
 cleanup_unconfirmed_files_kept = "Das Aufräumen der Aufnahme ist nicht bestätigt. Lokale Dateien bleiben erhalten; drücken Sie Ctrl+Shift+F9, um das Stoppen zu wiederholen."
 cleanup_unconfirmed_retry = "Das Aufräumen der Aufnahme ist nicht bestätigt; drücken Sie erneut Stopp."
-discard_not_acknowledged = "Beim Verwerfen in Studio wurde das Beenden der Aufnahme nicht bestätigt; die lokale Aufnahme bleibt erhalten"
+discard_not_acknowledged = "Beim Verwerfen wurde das Beenden der Aufnahme nicht bestätigt; die lokale Aufnahme bleibt erhalten"
 window_still_resizing = "Die Fenstergröße wird noch geändert. Versuchen Sie erneut, die Aufnahme zu starten."
 startup_cancelled = "Start der Aufnahme abgebrochen; lokale Dateien bleiben erhalten"
 instant_cleanup_unconfirmed = "Das Aufräumen der Instant-Aufnahme ist nicht bestätigt; lokale Dateien bleiben erhalten"
@@ -3674,7 +3679,7 @@ completion_task_failed = "Die Abschlussaufgabe der Aufnahme ist fehlgeschlagen: 
 stop_task_failed = "Die Stopp-Aufgabe ist fehlgeschlagen: {error}"
 control_task_failed = "Die Steuerungsaufgabe der Aufnahme ist fehlgeschlagen: {error}"
 restart_hide_failed = "Beim Neustart konnten die Cap-Fenster nicht ausgeblendet werden: {error}"
-discard_task_failed = "Das Verwerfen in Studio ist fehlgeschlagen: {error}; das Aufräumen ist nicht bestätigt"
+discard_task_failed = "Das Verwerfen ist fehlgeschlagen: {error}; das Aufräumen ist nicht bestätigt"
 cancel_task_failed = "Die Abbruchaufgabe ist fehlgeschlagen: {error}. Das Aufräumen ist nicht bestätigt; drücken Sie erneut Stopp."
 then_cleanup_unconfirmed_shortcut = "{error}. Das Aufräumen der Aufnahme ist nicht bestätigt. Drücken Sie Ctrl+Shift+F9, um das Stoppen zu wiederholen."
 then_cleanup_unconfirmed_control = "{error}. Das Aufräumen der Aufnahme ist nicht bestätigt. Verwenden Sie das Stopp-Steuerelement der Aufnahme, um es erneut zu versuchen."

@@ -8,7 +8,9 @@ on run argv
 				if capTarget starts with "pid:" then
 					set capProcess to first process whose unix id is ((text 5 thru -1 of capTarget) as integer)
 				else
-					set capProcess to first process whose bundle identifier is capTarget
+					set candidates to every process whose bundle identifier is capTarget
+					if (count of candidates) > 1 then return "ambiguous: Multiple copies of Cap are running. Use an explicit process ID."
+					set capProcess to item 1 of candidates
 				end if
 				repeat with candidate in windows of capProcess
 					set dialogs to {}
