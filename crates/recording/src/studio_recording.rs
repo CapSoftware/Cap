@@ -253,6 +253,9 @@ struct StudioLifecycleInner {
     terminal_started: std::sync::atomic::AtomicBool,
     runtime: std::sync::Mutex<Option<tokio::runtime::Handle>>,
     recording_lock: crate::recovery::RecordingLockHolder,
+    /// The recording's stop request; the segment factory builds every
+    /// segment, resumed ones too, under this same cut.
+    stop_cut: crate::output_pipeline::StopCut,
 }
 
 #[cfg(target_os = "linux")]
@@ -267,6 +270,7 @@ impl StudioLifecycle {
             terminal_started: std::sync::atomic::AtomicBool::new(false),
             runtime: std::sync::Mutex::new(tokio::runtime::Handle::try_current().ok()),
             recording_lock: Default::default(),
+            stop_cut: Default::default(),
         }))
     }
 
@@ -2572,6 +2576,9 @@ impl ActorHandle {
                         .0
                         .terminal_started
                         .store(true, std::sync::atomic::Ordering::Release);
+                    // Nothing captured after the stop request is saved,
+                    // however late the stop reaches the pipelines.
+                    lifecycle.0.stop_cut.mark();
                     let result = actor
                         .ask(StopWithIntent {
                             discard: intent == StudioStopIntent::Discard,
@@ -3178,6 +3185,10 @@ async fn spawn_studio_recording_actor(
         completion_tx.clone(),
     );
     segment_pipeline_factory.video_encoder = video_encoder;
+    #[cfg(target_os = "linux")]
+    {
+        segment_pipeline_factory.stop_cut = lifecycle.0.stop_cut.clone();
+    }
 
     if fragmented || cfg!(any(target_os = "linux", windows)) {
         write_in_progress_meta_for(
@@ -3907,6 +3918,9 @@ struct SegmentPipelineFactory {
     live_camera: Option<StudioCameraInput>,
     #[cfg(target_os = "macos")]
     screen_frames: sources::screen_capture::frame_accounting::ScreenFrameLedger,
+    /// The recording's stop request (see `StudioLifecycleInner::stop_cut`).
+    #[cfg(target_os = "linux")]
+    stop_cut: crate::output_pipeline::StopCut,
 }
 
 #[cfg(target_os = "linux")]
@@ -3950,6 +3964,8 @@ impl SegmentPipelineFactory {
             live_camera: None,
             #[cfg(target_os = "macos")]
             screen_frames: Default::default(),
+            #[cfg(target_os = "linux")]
+            stop_cut: Default::default(),
         }
     }
 
@@ -3973,32 +3989,40 @@ impl SegmentPipelineFactory {
         let camera_input = self.next_camera_input();
         #[cfg(test)]
         if let Some(prepare) = &self.prepare_override {
-            return prepare(cursors, next_cursors_id).await;
+            return self
+                .stop_cut
+                .clone()
+                .scope(prepare(cursors, next_cursors_id))
+                .await;
         }
         let segment_start_time = Timestamps::now();
-        create_segment_pipeline(
-            &self.segments_dir,
-            &self.cursors_dir,
-            self.index,
-            self.segment_base_inputs(),
-            camera_input,
-            cursors,
-            next_cursors_id,
-            self.custom_cursor_capture,
-            self.keyboard_capture,
-            self.fragmented,
-            self.use_oop_muxer,
-            self.max_fps,
-            self.quality,
-            self.video_encoder,
-            self.video_bitrate,
-            segment_start_time,
-            #[cfg(windows)]
-            self.encoder_preferences.clone(),
-            #[cfg(target_os = "macos")]
-            &self.screen_frames,
-        )
-        .await
+        // Every pipeline of the segment, resumed ones too, keeps nothing
+        // captured after a stop request, however late the stop reaches it.
+        let stop_cut = self.stop_cut.clone();
+        stop_cut
+            .scope(create_segment_pipeline(
+                &self.segments_dir,
+                &self.cursors_dir,
+                self.index,
+                self.segment_base_inputs(),
+                camera_input,
+                cursors,
+                next_cursors_id,
+                self.custom_cursor_capture,
+                self.keyboard_capture,
+                self.fragmented,
+                self.use_oop_muxer,
+                self.max_fps,
+                self.quality,
+                self.video_encoder,
+                self.video_bitrate,
+                segment_start_time,
+                #[cfg(windows)]
+                self.encoder_preferences.clone(),
+                #[cfg(target_os = "macos")]
+                &self.screen_frames,
+            ))
+            .await
     }
 
     #[cfg(target_os = "linux")]
@@ -5623,13 +5647,13 @@ mod tests {
         drop(screen_tx);
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     struct GatedFinishMuxer {
         release: Option<std::sync::mpsc::Receiver<()>>,
         sent: Arc<std::sync::Mutex<Vec<Duration>>>,
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     impl Muxer for GatedFinishMuxer {
         type Config = (
             std::sync::mpsc::Receiver<()>,
@@ -5658,7 +5682,7 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     impl AudioMuxer for GatedFinishMuxer {
         fn send_audio_frame(
             &mut self,
@@ -5669,7 +5693,7 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     impl VideoMuxer for GatedFinishMuxer {
         type VideoFrame = TestVideoFrame;
 
@@ -6815,6 +6839,7 @@ mod tests {
                 },
             };
             let lifecycle = StudioLifecycle::new();
+            factory.stop_cut = lifecycle.0.stop_cut.clone();
             ActorHandle {
                 lifecycle: lifecycle.clone(),
                 recording_dir: path.to_path_buf(),
@@ -6847,6 +6872,138 @@ mod tests {
                 done_fut: completion_rx_to_done_fut(completion_rx),
                 markers: crate::markers::RecordingMarkers::new(None),
             }
+        }
+
+        /// A segment built on resume records under the recording's one stop
+        /// cut: once the user asks to stop, a frame captured after the
+        /// request is not saved, however late the stop reaches the segment.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_resumed_segment_drops_frames_captured_after_the_stop_request() {
+            let directory = tempfile::tempdir().unwrap();
+            let (screen_tx, screen_rx) = flume::bounded(64);
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let start_time = Timestamps::now();
+            let next_path = directory
+                .path()
+                .join("content/segments/segment-1/display.mp4");
+            let setup = Arc::new(std::sync::Mutex::new(Some((screen_rx, release_rx))));
+            let muxed = sent.clone();
+            let handle = paused_resume_actor(
+                directory.path(),
+                Arc::new(move |_, _| {
+                    let (screen_rx, release_rx) = setup.lock().unwrap().take().unwrap();
+                    let next_path = next_path.clone();
+                    let muxed = muxed.clone();
+                    async move {
+                        let screen = OutputPipeline::builder(next_path)
+                            .with_video::<ChannelVideoSource<TestVideoFrame>>(
+                                ChannelVideoSourceConfig::new(test_video_info(), screen_rx),
+                            )
+                            .with_timestamps(start_time)
+                            .build::<GatedFinishMuxer>((release_rx, muxed))
+                            .await?;
+                        Ok(Pipeline {
+                            start_time,
+                            start_gate: None,
+                            screen,
+                            microphone: None,
+                            camera: None,
+                            system_audio: None,
+                            cursor: None,
+                            track_failures: Arc::new(std::sync::Mutex::new(Vec::new())),
+                            watcher_task: None,
+                            stopping: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                            system_audio_required: false,
+                        })
+                    }
+                    .boxed()
+                }),
+            );
+            handle.resume().await.unwrap();
+            screen_tx
+                .send_async(TestVideoFrame {
+                    timestamp: Timestamp::Instant(start_time.instant()),
+                })
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+
+            let cut = handle.lifecycle.0.stop_cut.clone();
+            assert!(cut.mark());
+            let request = cut.instant().unwrap();
+            for _ in 0..6 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                screen_tx
+                    .send_async(TestVideoFrame {
+                        timestamp: Timestamp::Instant(Instant::now()),
+                    })
+                    .await
+                    .unwrap();
+            }
+            release_tx.send(()).unwrap();
+            let report = tokio::time::timeout(Duration::from_secs(30), handle.stop_with_report())
+                .await
+                .expect("stop returns");
+            assert!(report.accepted_intent);
+            // A second mark (the stop's own) never moves the cut.
+            assert_eq!(cut.instant(), Some(request));
+
+            let muxed = sent.lock().unwrap().clone();
+            assert!(!muxed.is_empty(), "the frame before the request is kept");
+            let frame = Duration::from_nanos(33_333_334);
+            let limit = request.duration_since(start_time.instant()) + frame;
+            assert!(
+                muxed.iter().all(|timestamp| *timestamp <= limit),
+                "nothing past the request plus one frame ({limit:?}): {muxed:?}"
+            );
+            drop(screen_tx);
+        }
+
+        /// Stop marks the cut the segments are built under, once, when it is
+        /// accepted; the handle and the factory hold one cut, not two.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn stop_marks_the_one_cut_the_segments_are_built_under() {
+            let directory = tempfile::tempdir().unwrap();
+            let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let built = seen.clone();
+            let handle = paused_resume_actor(
+                directory.path(),
+                Arc::new(move |_, _| {
+                    let built = built.clone();
+                    async move {
+                        built
+                            .lock()
+                            .unwrap()
+                            .push(crate::output_pipeline::StopCut::current());
+                        Err(anyhow!("not resumed"))
+                    }
+                    .boxed()
+                }),
+            );
+            assert!(handle.lifecycle.0.stop_cut.instant().is_none());
+            handle.resume().await.unwrap_err();
+            let report = tokio::time::timeout(Duration::from_secs(30), handle.stop_with_report())
+                .await
+                .expect("stop returns");
+            assert!(report.accepted_intent);
+            let request = handle
+                .lifecycle
+                .0
+                .stop_cut
+                .instant()
+                .expect("an accepted stop marks the recording's cut");
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            let segment_cut = seen[0]
+                .as_ref()
+                .expect("the resumed segment is built under a cut");
+            assert_eq!(segment_cut.instant(), Some(request));
+            // A refused second terminal action reads the cached report and
+            // never marks again.
+            let again = handle.stop_with_intent(StudioStopIntent::Discard).await;
+            assert!(!again.accepted_intent);
+            assert_eq!(handle.lifecycle.0.stop_cut.instant(), Some(request));
         }
 
         #[tokio::test]

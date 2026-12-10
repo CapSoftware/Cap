@@ -238,12 +238,12 @@ impl CursorActor {
 const CURSOR_FLUSH_INTERVAL_SECS: u64 = 5;
 /// Input is polled every 16 ms, so the recorder sees a stop request within
 /// one poll of it.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 const STOP_CUT_INPUT_TOLERANCE: std::time::Duration = std::time::Duration::from_millis(16);
 
 /// The stop time the closing still-shape move is stamped with: never past
 /// the stop request plus one poll, however late the recorder stopped.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn input_stop_instant(
     stop_cut: Option<&crate::output_pipeline::StopCut>,
     stopped_at: Instant,
@@ -737,7 +737,7 @@ pub fn spawn_cursor_recorder(
     }
     let completion = scope.map(|scope| scope.task_completion());
     let stop_token_child = stop_token.child_token();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let stop_cut = crate::output_pipeline::StopCut::current();
     let thread = std::thread::spawn(move || {
         let _completion = completion;
@@ -823,9 +823,9 @@ pub fn spawn_cursor_recorder(
             // Input after the stop request is not recorded, however late the
             // stop reaches the recorder. This poll's events are stamped with
             // the instant checked here, so none lands past the cut.
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             let tick = Instant::now();
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             if stop_cut
                 .as_ref()
                 .is_some_and(|cut| cut.excludes(tick, STOP_CUT_INPUT_TOLERANCE))
@@ -840,9 +840,9 @@ pub fn spawn_cursor_recorder(
                 last_keys = held_keys();
                 continue;
             };
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             let elapsed = tick.saturating_duration_since(epoch).as_secs_f64() * 1000.0;
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "linux")))]
             let elapsed = epoch.elapsed().as_secs_f64() * 1000.0;
             let mouse_state = device_state.get_mouse();
 
@@ -1025,7 +1025,7 @@ pub fn spawn_cursor_recorder(
         info!("cursor recorder done");
 
         let stopped_at = Instant::now();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let stopped_at = input_stop_instant(stop_cut.as_ref(), stopped_at);
         if let Some(epoch) = input_epoch(start_gate.as_ref(), start_time)
             && let Some(confirmation) = still_shape_confirmation(
