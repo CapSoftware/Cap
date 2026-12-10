@@ -1533,23 +1533,35 @@ impl ActiveRecording {
         let upload = self.instant_upload.clone();
         let directory = self.project_dir.clone();
         let in_progress = self._in_progress.clone();
+        #[cfg(windows)]
+        let icons = self.hidden_icons.clone();
         Some(Box::pin(async move {
             let _in_progress = in_progress;
-            let cancellation = handle.cancel().await;
-            Self::finish_instant_discard(cancellation, directory, upload.as_ref()).await
+            Self::finish_instant_discard(handle.cancel(), directory, upload.as_ref(), move || {
+                #[cfg(windows)]
+                if let Some(icons) = icons {
+                    icons.release();
+                }
+            })
+            .await
         }))
     }
 
     #[cfg(any(target_os = "macos", windows, test))]
     async fn finish_instant_discard(
-        cancellation: anyhow::Result<()>,
+        cancel: impl Future<Output = anyhow::Result<()>>,
         directory: PathBuf,
         upload: Option<&SharedInstantUpload>,
+        on_capture_stopped: impl FnOnce(),
     ) -> (bool, anyhow::Result<PathBuf>) {
+        let cancellation = cancel.await;
         let stopped = match &cancellation {
             Ok(()) => true,
             Err(error) => instant_recording::capture_stopped_after_failure(error),
         };
+        if stopped {
+            on_capture_stopped();
+        }
         let result = Self::finish_discard(cancellation, &directory, upload, None, false).await;
         (stopped, result.map(|()| directory))
     }
@@ -6653,6 +6665,34 @@ mod failed_capture_tests {
     }
 
     #[tokio::test]
+    async fn instant_discard_releases_icons_after_shutdown_before_upload_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("synthetic.cap");
+        std::fs::create_dir(&project).unwrap();
+        let upload = Arc::new(tokio::sync::Mutex::new(None));
+        let blocked = upload.lock().await;
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let released = AtomicBool::new(false);
+        let discard = ActiveRecording::finish_instant_discard(
+            async { stopped.await.unwrap() },
+            project.clone(),
+            Some(&upload),
+            || released.store(true, Ordering::SeqCst),
+        );
+        tokio::pin!(discard);
+        assert!(futures_util::poll!(&mut discard).is_pending());
+        assert!(!released.load(Ordering::SeqCst));
+        stop.send(Ok(())).unwrap();
+        assert!(futures_util::poll!(&mut discard).is_pending());
+        assert!(released.load(Ordering::SeqCst));
+        assert!(project.exists());
+        drop(blocked);
+        let (stopped, result) = discard.await;
+        assert!(stopped);
+        assert_eq!(result.unwrap(), project);
+    }
+
+    #[tokio::test]
     async fn failed_instant_discard_preserves_media_and_reports_capture_state() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("segment.m4s");
@@ -6664,10 +6704,16 @@ mod failed_capture_tests {
             } else {
                 error
             };
-            let (stopped, result) =
-                ActiveRecording::finish_instant_discard(Err(error), dir.path().to_path_buf(), None)
-                    .await;
+            let released = AtomicBool::new(false);
+            let (stopped, result) = ActiveRecording::finish_instant_discard(
+                async { Err(error) },
+                dir.path().to_path_buf(),
+                None,
+                || released.store(true, Ordering::SeqCst),
+            )
+            .await;
             assert_eq!(stopped, joined);
+            assert_eq!(released.load(Ordering::SeqCst), joined);
             assert!(result.is_err());
             assert_eq!(std::fs::read(&file).unwrap(), b"original");
         }
@@ -6679,12 +6725,13 @@ mod failed_capture_tests {
         let project = dir.path().join("synthetic.cap");
         std::fs::create_dir(&project).unwrap();
         let (stopped, result) =
-            ActiveRecording::finish_instant_discard(Ok(()), project.clone(), None).await;
+            ActiveRecording::finish_instant_discard(async { Ok(()) }, project.clone(), None, || {})
+                .await;
         assert!(stopped);
         assert_eq!(result.unwrap(), project);
         assert!(!project.exists());
         let (stopped, result) =
-            ActiveRecording::finish_instant_discard(Ok(()), project, None).await;
+            ActiveRecording::finish_instant_discard(async { Ok(()) }, project, None, || {}).await;
         assert!(stopped);
         assert!(result.is_err());
     }
