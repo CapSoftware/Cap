@@ -1629,6 +1629,12 @@ impl RecordingSession {
         }
         cx.spawn(async move |this, cx| {
             let result = task.await;
+            let screen_stopped_updating = match &result {
+                Ok((_, Ok(project_dir))) => {
+                    crate::recording::take_screen_stopped_updating(project_dir)
+                }
+                _ => None,
+            };
             this.update(cx, |this, cx| {
                 #[cfg(target_os = "linux")]
                 if !stop_ticket.is_current(this.phase, this.recording_generation, this.terminal_operation, this.recording_owner().as_ref(), retains_active) { return; }
@@ -1694,8 +1700,7 @@ impl RecordingSession {
                         // never does that, so it goes with the placeholder it
                         // was standing in for.
                         tracing::info!(dir = %project_dir.display(), "recording finished");
-                        this.screen_stopped_updating =
-                            crate::recording::take_screen_stopped_updating(&project_dir);
+                        this.screen_stopped_updating = screen_stopped_updating;
                         if let Some(at) = this.screen_stopped_updating {
                             tracing::warn!(
                                 at_secs = at.as_secs_f64(),
