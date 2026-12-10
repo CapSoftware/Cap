@@ -9510,8 +9510,9 @@ fn join_layer<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
 /// Which composite pipelines a set of layers compiles.
 #[derive(Clone, Copy)]
 enum CompositePipelines<'a> {
-    /// Main's single full pipeline: previews, thumbnails and tests.
-    Full,
+    Full {
+        software_adapter: bool,
+    },
     /// [`composite_frame::CompositeVideoFramePipeline::new_for_editor`].
     Editor(&'a wgpu::AdapterInfo),
     /// [`composite_frame::CompositeVideoFramePipeline::new_for_export`].
@@ -9549,20 +9550,28 @@ impl RendererLayers {
     }
 
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        Self::new_with_options(device, queue, false)
+        Self::new_with_overlay_layers(
+            device,
+            queue,
+            false,
+            true,
+            CompositePipelines::Full {
+                software_adapter: true,
+            },
+        )
     }
 
     pub fn new_with_options(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        prefer_cpu_conversion: bool,
+        software_adapter: bool,
     ) -> Self {
         Self::new_with_overlay_layers(
             device,
             queue,
-            prefer_cpu_conversion,
+            software_adapter,
             true,
-            CompositePipelines::Full,
+            CompositePipelines::Full { software_adapter },
         )
     }
 
@@ -9604,16 +9613,16 @@ impl RendererLayers {
     pub fn new_for_preparing_preview(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        prefer_cpu_conversion: bool,
+        software_adapter: bool,
         project: &ProjectConfiguration,
     ) -> Result<Self, RenderingError> {
         OverlayLayers::validate_omission(project, false)?;
         Ok(Self::new_with_overlay_layers(
             device,
             queue,
-            prefer_cpu_conversion,
+            software_adapter,
             false,
-            CompositePipelines::Full,
+            CompositePipelines::Full { software_adapter },
         ))
     }
 
@@ -9667,8 +9676,11 @@ impl RendererLayers {
                             device, adapter,
                         )
                     }
-                    CompositePipelines::Full => {
-                        composite_frame::CompositeVideoFramePipeline::new(device)
+                    CompositePipelines::Full { software_adapter } => {
+                        composite_frame::CompositeVideoFramePipeline::new_for_preview(
+                            device,
+                            software_adapter,
+                        )
                     }
                 })
             });

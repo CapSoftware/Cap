@@ -1,3 +1,5 @@
+override HARDWARE_ZOOM: bool = false;
+
 struct Uniforms {
     crop_bounds: vec4<f32>,
     target_bounds: vec4<f32>,
@@ -626,6 +628,46 @@ fn sample_texture(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
 }
 // layer filters: end sample_texture
 
+// Collapse the two central cubic weights into a bilinear read. The four
+// outer taps correct the two axes without sharpening exact texel centres.
+fn sample_upscaled(
+    uv: vec2<f32>,
+    safe_min: vec2<f32>,
+    safe_max: vec2<f32>,
+    ratio: f32,
+) -> vec3<f32> {
+    let texel = 1.0 / uniforms.frame_size;
+    // Stabilise half-texel ties during pans without rounding the sample position.
+    let phase = round(fract(uv * uniforms.frame_size - vec2<f32>(0.5)) * 1024.0) / 1024.0;
+    let basis = phase * (vec2<f32>(1.0) - phase);
+    let amount = smoothstep(1.0, 1.35, ratio);
+    let strength = 0.555 * amount;
+    let shift = 0.465 * amount;
+    let mid = uv + basis * (2.0 * phase - vec2<f32>(1.0)) * shift * texel;
+    let lo = uv - (vec2<f32>(1.0) + phase) * texel;
+    let hi = uv + (vec2<f32>(2.0) - phase) * texel;
+
+    let center = sample_clamped(mid, safe_min, safe_max);
+    let x0 = sample_clamped(vec2<f32>(lo.x, mid.y), safe_min, safe_max);
+    let x1 = sample_clamped(vec2<f32>(hi.x, mid.y), safe_min, safe_max);
+    let y0 = sample_clamped(vec2<f32>(mid.x, lo.y), safe_min, safe_max);
+    let y1 = sample_clamped(vec2<f32>(mid.x, hi.y), safe_min, safe_max);
+    let outer = vec2<f32>(0.5) + (phase - vec2<f32>(0.5)) * 1.15;
+    let x = mix(x0, x1, outer.x);
+    let y = mix(y0, y1, outer.y);
+    let weight = strength * basis;
+    // The outer taps switch pairs at a texel centre. Fade their influence on
+    // the opposite axis there, or a slow pan can jump by 20 colour levels.
+    let coverage = 1.0 - 0.65 * smoothstep(2.0, 2.6, ratio);
+    let gradient = (coverage / 3.0) * dot(abs(x0 - x1) - abs(y0 - y1), vec3<f32>(1.0));
+    let fade = saturate(5.5 * basis);
+    let wx = 1.0 - fade.y * saturate(-gradient);
+    let wy = 1.0 - fade.x * saturate(gradient);
+    let detail = (center - x) * weight.x * wx + (center - y) * weight.y * wy;
+    let chroma = max(max(center.r, center.g), center.b) - min(min(center.r, center.g), center.b);
+    return saturate(center + detail * (1.0 - 0.25 * chroma));
+}
+
 fn sample_frame(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
     if uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0 {
         var sample_uv = uv;
@@ -647,6 +689,10 @@ fn sample_frame(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
         let is_downscaling = max(scale_ratio.x, scale_ratio.y) > 1.1;
         let upscale_ratio = max(target_size.x / source_size.x, target_size.y / source_size.y);
         let is_upscaling = upscale_ratio > 1.05;
+
+        if HARDWARE_ZOOM && is_upscaling && !is_downscaling && uniforms.preserve_source_alpha <= 0.5 {
+            return vec4(sample_upscaled(cropped_uv, safe_min, safe_max, upscale_ratio), 1.0);
+        }
 
         let center_sample = textureSample(frame_texture, frame_sampler, cropped_uv);
         let center_color = center_sample.rgb;

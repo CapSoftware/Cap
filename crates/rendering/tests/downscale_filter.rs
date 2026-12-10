@@ -272,6 +272,87 @@ fn one_to_one_draw_returns_the_source() {
 }
 
 #[test]
+fn zoom_preserves_source_texel_centres_and_bounds_halos() {
+    let Some(gpu) = gpu() else { return };
+    let source = Source::from_fn(64, 32, |x, _| {
+        let v = if x < 32 { 64 } else { 192 };
+        [v, v, v, 255]
+    });
+    let draw = full_frame_draw(&source, [192, 96]);
+    let pixels = render(&gpu, &source, &draw);
+    if cap_rendering::is_software_wgpu_adapter(&gpu.adapter) {
+        let fallback = CompositeVideoFramePipeline::new(&gpu.device);
+        assert!(pixels == render_with(&gpu, &source, &draw, fallback.render_pipeline()));
+        return;
+    }
+    for x in 6..186 {
+        let value = pixels[(48 * 192 + x) * 4];
+        assert!((53..=203).contains(&value), "x {x}: {value}");
+        if x % 3 == 1 {
+            let original = source.rgba[(x / 3) * 4];
+            assert!(
+                value.abs_diff(original) <= 1,
+                "x {x}: {value} vs {original}"
+            );
+        }
+    }
+}
+
+#[test]
+fn zoom_pan_stays_continuous_across_texel_centres() {
+    let Some(gpu) = gpu() else { return };
+    for transpose in [false, true] {
+        let source = Source::from_fn(64, 64, |x, y| {
+            let (x, y) = if transpose { (y, x) } else { (x, y) };
+            let v = match (x, y) {
+                (19, 12..=13) => 255,
+                (20, 12..=13) => 192,
+                _ => 0,
+            };
+            [v, v, v, 255]
+        });
+        let sample = |offset: f32| {
+            let mut draw = full_frame_draw(&source, [128, 128]);
+            let axis = usize::from(transpose);
+            draw.target[axis] += offset;
+            draw.target[axis + 2] += offset;
+            let pixels = render(&gpu, &source, &draw);
+            let (x, y) = if transpose { (25, 40) } else { (40, 25) };
+            pixels[(y * 128 + x) * 4]
+        };
+        let before = sample(-0.502);
+        let after = sample(-0.498);
+        assert!(
+            before.abs_diff(after) <= 2,
+            "transpose={transpose}: {before} to {after}"
+        );
+    }
+}
+
+#[test]
+fn double_zoom_keeps_checkerboard_contrast_for_each_adapter() {
+    let Some(gpu) = gpu() else { return };
+    let source = Source::from_fn(64, 32, |x, y| {
+        let v = if (x / 2 + y).is_multiple_of(2) {
+            0
+        } else {
+            255
+        };
+        [v, v, v, 255]
+    });
+    let pixels = render(&gpu, &source, &full_frame_draw(&source, [128, 64]));
+    let (mean, spread) = luma_spread(&pixels, 128, 8);
+    assert!((mean - 127.5).abs() < 1.0, "mean {mean}");
+    // The repeating interior of a 2× Lanczos3 resize has levels 37, 79, 176 and 218.
+    let expected = if cap_rendering::is_software_wgpu_adapter(&gpu.adapter) {
+        69.1
+    } else {
+        72.6
+    };
+    assert!((spread - expected).abs() < 2.5, "spread {spread}");
+}
+
+#[test]
 fn shrunk_one_pixel_stripes_average_instead_of_beating() {
     let Some(gpu) = gpu() else { return };
     let source = Source::from_fn(192, 96, |x, _| {
