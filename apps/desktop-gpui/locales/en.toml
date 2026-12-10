@@ -4971,6 +4971,7 @@ title = "Let another app control Cap?"
 [url_api.settings]
 description = "Lets other apps start captures and recordings with cap-desktop:// links."
 label = "Allow other apps to control Cap"
+linux_stop_links = "Cap ignores Stop links while recording a display or area. Use Stop in Cap. In Studio, you can also pause and reopen the link."
 title = "Automation"
 
 [screenshot_output.output]

@@ -2503,7 +2503,7 @@ impl SettingsWindow {
     pub(crate) fn render_url_api(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         self.section(
             tr::url_api::settings::title(),
-            None,
+            cfg!(target_os = "linux").then(tr::url_api::settings::linux_stop_links),
             None,
             vec![
                 self.rows(vec![self.setting_row(

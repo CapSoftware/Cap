@@ -4969,6 +4969,7 @@ title = "¿Dejar que otra app controle Cap?"
 [url_api.settings]
 description = "Permite que otras apps inicien capturas y grabaciones con enlaces cap-desktop://."
 label = "Permitir que otras apps controlen Cap"
+linux_stop_links = "Cap ignora los enlaces para detener la grabación mientras grabas una pantalla o un área. Detén la grabación en Cap. En el modo Studio, también puedes pausarla y volver a abrir el enlace."
 title = "Automatización"
 
 [screenshot_output.output]
