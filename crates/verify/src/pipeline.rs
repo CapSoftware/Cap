@@ -649,25 +649,44 @@ async fn record_instant_pipeline(spec: &InstantSpec, dir: &Path) -> anyhow::Resu
         ));
     }
     let (fps, width, height, delay) = (video.fps, video.width, video.height, video.start_delay);
-    let video_emit = tokio::task::spawn_blocking(move || {
-        let mut ready = Vec::new();
-        let mut sent = Vec::new();
-        for slot in slots {
-            let t = delay + f64::from(slot) / f64::from(fps);
-            let at = base + Duration::from_secs_f64(t);
-            let frame = FFmpegVideoFrame {
-                inner: bgra_frame(FrameMarker::new(StreamKind::Screen, 0, slot), width, height),
-                timestamp: Timestamp::Instant(at),
+    let (finished, video_emit) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("verify-instant-screen".into())
+        .spawn(move || {
+            #[cfg(target_os = "macos")]
+            let host_base = {
+                // Hosted macOS can coalesce a utility thread's timer by 150 ms. Use
+                // the device scheduler on a dedicated thread, never a pooled worker.
+                let scheduling = crate::sched::request_realtime(1.0 / f64::from(fps), 0.002);
+                if let Err(error) = scheduling.obtained() {
+                    eprintln!("[cap-verify] Instant screen scheduling: {error}");
+                }
+                crate::stimulus::host_add_secs(
+                    crate::stimulus::host_now(),
+                    -base.elapsed().as_secs_f64(),
+                )
             };
-            std::thread::sleep(at.saturating_duration_since(std::time::Instant::now()));
-            ready.push((slot, base.elapsed().as_secs_f64()));
-            if tx.send(frame).is_err() {
-                break;
+            let mut ready = Vec::new();
+            let mut sent = Vec::new();
+            for slot in slots {
+                let t = delay + f64::from(slot) / f64::from(fps);
+                let at = base + Duration::from_secs_f64(t);
+                let frame = FFmpegVideoFrame {
+                    inner: bgra_frame(FrameMarker::new(StreamKind::Screen, 0, slot), width, height),
+                    timestamp: Timestamp::Instant(at),
+                };
+                #[cfg(target_os = "macos")]
+                crate::sched::wait_until(crate::stimulus::host_add_secs(host_base, t));
+                #[cfg(not(target_os = "macos"))]
+                std::thread::sleep(at.saturating_duration_since(std::time::Instant::now()));
+                ready.push((slot, base.elapsed().as_secs_f64()));
+                if tx.send(frame).is_err() {
+                    break;
+                }
+                sent.push((slot, base.elapsed().as_secs_f64()));
             }
-            sent.push((slot, base.elapsed().as_secs_f64()));
-        }
-        (ready, sent)
-    });
+            let _ = finished.send((ready, sent));
+        })?;
     let mut video_builder = OutputPipeline::builder(content.join("display"))
         .with_video::<ChannelVideoSource<FFmpegVideoFrame>>(ChannelVideoSourceConfig::new(info, rx))
         .with_timestamps(timestamps);
