@@ -37,7 +37,22 @@ pub struct Credentials {
     pub user_id: Option<String>,
 }
 
+pub fn require_stored_auth() -> Result<(), &'static str> {
+    if cap_cli_install::app_data_override().is_some() {
+        return Err(
+            "Stored credentials are disabled while CAP_GPUI_APP_DATA_DIR is set. Use CAP_AGENT_TOKEN or CAP_API_KEY.",
+        );
+    }
+    if std::env::var_os("CAP_DISABLE_STORED_AUTH").is_some_and(|value| value == "1") {
+        return Err("Stored credentials are disabled by CAP_DISABLE_STORED_AUTH=1");
+    }
+    Ok(())
+}
+
 fn load_desktop_store() -> Option<Value> {
+    if require_stored_auth().is_err() {
+        return None;
+    }
     let data_dir = dirs::data_dir()?;
     DESKTOP_BUNDLE_IDS.into_iter().find_map(|id| {
         let bytes = std::fs::read(data_dir.join(id).join("store")).ok()?;
@@ -331,6 +346,9 @@ fn write_restricted_file(_path: &std::path::Path, _bytes: &[u8]) -> Result<(), S
 }
 
 fn load_agent_access_grants() -> StoredAgentAccessGrants {
+    if require_stored_auth().is_err() {
+        return StoredAgentAccessGrants::default();
+    }
     let keyring = with_keyring(|| {
         keyring::Entry::new(AGENT_KEYRING_SERVICE, AGENT_GRANTS_KEYRING_USER)?.get_password()
     })
@@ -369,6 +387,7 @@ pub fn store_agent_access_grant(
     expires_at: String,
     allow_file_fallback: bool,
 ) -> Result<AgentCredentialStorage, String> {
+    require_stored_auth()?;
     let mut grants = load_agent_access_grants();
     grants.grants.retain(|_, grant| {
         chrono::DateTime::parse_from_rfc3339(&grant.expires_at)
@@ -410,6 +429,7 @@ pub fn store_agent(
     credential: &StoredAgentCredential,
     allow_file_fallback: bool,
 ) -> Result<AgentCredentialStorage, String> {
+    require_stored_auth()?;
     validate_agent_server(credential.server.clone())?;
     let serialized = serde_json::to_string(credential).map_err(|error| error.to_string())?;
     let keyring_result = with_keyring(|| {
@@ -436,6 +456,9 @@ pub fn store_agent(
 }
 
 fn load_stored_agent() -> Option<(StoredAgentCredential, AgentCredentialSource)> {
+    if require_stored_auth().is_err() {
+        return None;
+    }
     load_agent_keyring()
         .map(|stored| (stored, AgentCredentialSource::Keyring))
         .or_else(|_| load_agent_file().map(|stored| (stored, AgentCredentialSource::File)))
@@ -496,6 +519,7 @@ fn resolve_agent_from(
 }
 
 pub fn delete_agent() -> Result<(), String> {
+    require_stored_auth()?;
     for user in [AGENT_KEYRING_USER, AGENT_GRANTS_KEYRING_USER] {
         let _ =
             with_keyring(|| keyring::Entry::new(AGENT_KEYRING_SERVICE, user)?.delete_credential());
@@ -513,11 +537,13 @@ pub fn delete_agent() -> Result<(), String> {
 /// Resolve the upload credential and target server. Returns a clear, actionable error when neither an
 /// env var nor a desktop login is available.
 pub fn resolve() -> Result<Credentials, String> {
-    resolve_from(
-        server_override(),
-        env_var("CAP_API_KEY"),
-        load_desktop_store().as_ref(),
-    )
+    let api_key = env_var("CAP_API_KEY");
+    if api_key.is_none() && cap_cli_install::app_data_override().is_some() {
+        return Err(
+            "Not signed in. Set CAP_AGENT_TOKEN or CAP_API_KEY for this isolated profile.".into(),
+        );
+    }
+    resolve_from(server_override(), api_key, load_desktop_store().as_ref())
 }
 
 fn resolve_from(

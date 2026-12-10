@@ -872,6 +872,7 @@ mod fixture {
             cursor: None,
             keyboard: None,
             display_notch: None,
+            audio_only: false,
             cursor_shape_version: None,
         };
         // Clip offsets exactly as the studio recorder persists them.
