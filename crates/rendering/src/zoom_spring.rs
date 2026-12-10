@@ -1077,6 +1077,51 @@ struct PrecomputeState {
     /// Last center target while a segment was active. Held during zoom-out so
     /// the outgoing framing stays anchored instead of re-aiming mid-flight.
     held_center_target: XY<f32>,
+    idle: Option<IdleSpan>,
+    resting: bool,
+}
+
+impl PrecomputeState {
+    fn bits(&self) -> [u32; 14] {
+        let [center, aux] = [&self.center_sim, &self.aux_sim].map(|sim| {
+            [
+                sim.position.x,
+                sim.position.y,
+                sim.velocity.x,
+                sim.velocity.y,
+                sim.target_position.x,
+                sim.target_position.y,
+            ]
+        });
+        let mut bits = [0; 14];
+        for (bit, value) in bits.iter_mut().zip(
+            center
+                .into_iter()
+                .chain(aux)
+                .chain([self.held_center_target.x, self.held_center_target.y]),
+        ) {
+            *bit = value.to_bits();
+        }
+        bits
+    }
+}
+
+#[derive(Clone, Copy)]
+struct IdleSpan {
+    next_start: f64,
+    next_snap: f64,
+}
+
+impl IdleSpan {
+    fn holds(self, timeline_secs: f64, follow: FollowRule, lead_in_secs: f64) -> bool {
+        let not_started = match follow {
+            FollowRule::BoxMiddle => timeline_secs <= self.next_start,
+            FollowRule::TimeWeighted => timeline_secs < self.next_start,
+        };
+        not_started
+            && timeline_secs < self.next_snap
+            && (lead_in_secs <= 0.0 || self.next_start - timeline_secs > lead_in_secs)
+    }
 }
 
 struct StepTargets {
@@ -1143,6 +1188,19 @@ impl ZoomSegmentIndex {
         self.instant_windows
             .iter()
             .any(|&(start, end)| timeline_secs >= start && timeline_secs <= end)
+    }
+
+    fn idle_span(&self, timeline_secs: f64) -> IdleSpan {
+        let next = self.starts.partition_point(|&start| start < timeline_secs);
+        IdleSpan {
+            next_start: self.starts.get(next).copied().unwrap_or(f64::INFINITY),
+            next_snap: self
+                .instant_windows
+                .iter()
+                .map(|&(start, _)| start)
+                .filter(|&start| start > timeline_secs)
+                .fold(f64::INFINITY, f64::min),
+        }
     }
 
     fn starting_within(&self, timeline_secs: f64, lead_secs: f64) -> Option<usize> {
@@ -1362,6 +1420,8 @@ impl ZoomTransformTimeline {
             center_sim,
             aux_sim,
             held_center_target: initial.center,
+            idle: None,
+            resting: false,
         });
         timeline
     }
@@ -1574,14 +1634,42 @@ impl ZoomTransformTimeline {
             return;
         };
         let held_center = state.held_center_target;
+        let idle = state.idle;
+        let resting = state.resting;
 
         let step_index = self.samples.len();
         let step_secs = step_index as f64 * STEP_MS / 1000.0;
-        let targets = self.targets_at(step_secs, held_center);
+        let idle = idle.filter(|span| span.holds(step_secs, self.follow, self.lead_in_secs));
+        if resting
+            && idle.is_some()
+            && let Some(&last) = self.samples.last()
+        {
+            self.samples.push(last);
+            if self.samples.len() >= self.total_samples {
+                self.state = None;
+            }
+            return;
+        }
+        let targets = match idle {
+            Some(_) => StepTargets {
+                amount: 1.0,
+                center: held_center,
+                activity: 0.0,
+                segment_active: false,
+                snap: false,
+            },
+            None => self.targets_at(step_secs, held_center),
+        };
+        let idle = idle.or_else(|| {
+            (!targets.segment_active && !targets.snap)
+                .then(|| self.segment_index.idle_span(step_secs))
+        });
 
         let Some(state) = self.state.as_mut() else {
             return;
         };
+        state.idle = idle;
+        let before = state.bits();
 
         if targets.segment_active {
             state.held_center_target = targets.center;
@@ -1637,6 +1725,7 @@ impl ZoomTransformTimeline {
             activity: state.aux_sim.position.y.clamp(0.0, 1.0),
             snapped: targets.snap,
         });
+        state.resting = idle.is_some() && state.bits() == before;
 
         if self.samples.len() >= self.total_samples {
             self.state = None;
@@ -4301,6 +4390,102 @@ mod tests {
             top_flush,
             settled.bounds
         );
+    }
+
+    #[test]
+    fn idle_steps_match_stepping_every_sample() {
+        fn sample_bits(samples: &[TimelineSample]) -> Vec<[u32; 5]> {
+            samples
+                .iter()
+                .map(|sample| {
+                    [
+                        sample.amount.to_bits(),
+                        sample.center.x.to_bits(),
+                        sample.center.y.to_bits(),
+                        sample.activity.to_bits(),
+                        u32::from(sample.snapped),
+                    ]
+                })
+                .collect()
+        }
+
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let cursor = CursorEvents {
+            moves: (0..600)
+                .map(|index| move_event(f64::from(index) * 100.0, next(), next()))
+                .collect(),
+            clicks: (0..30)
+                .map(|index| click_event(f64::from(index) * 2000.0))
+                .collect(),
+        };
+        let mut instant = manual_segment(4.0, 4.5, 2.0, 0.5, 0.5);
+        instant.instant_animation = true;
+        let mut cases = vec![
+            vec![],
+            vec![manual_segment(1.0, 2.0, 2.0, 0.5, 0.5)],
+            vec![
+                manual_segment(1.0, 6.0, 2.0, 0.5, 0.5),
+                manual_segment(2.0, 3.0, 3.0, 0.5, 0.5),
+                manual_segment(3.0, 3.0, 2.0, 0.5, 0.5),
+                manual_segment(5.0, 4.0, 2.0, 0.5, 0.5),
+                instant,
+            ],
+            vec![
+                manual_segment(f64::NAN, 2.0, 2.0, 0.5, 0.5),
+                manual_segment(1.0, f64::NAN, 2.0, 0.5, 0.5),
+                manual_segment(-0.0, 0.0, 2.0, 0.5, 0.5),
+                manual_segment(7.0, f64::INFINITY, 2.0, 0.5, 0.5),
+            ],
+        ];
+        for _ in 0..6 {
+            let mut start = next() * 2.0;
+            let mut segments = Vec::new();
+            while start < 55.0 {
+                let end = start + 0.2 + next() * 4.0;
+                let mut segment = if next() < 0.5 {
+                    auto_segment(start, end, 1.0 + next() * 2.0)
+                } else {
+                    manual_segment(start, end, 1.0 + next() * 2.0, next(), next())
+                };
+                segment.instant_animation = next() < 0.2;
+                segments.push(segment);
+                start = end + next() * 6.0 - 0.5;
+            }
+            cases.push(segments);
+        }
+
+        for segments in &cases {
+            for follow in [FollowRule::BoxMiddle, FollowRule::TimeWeighted] {
+                for lead_in_secs in [0.0, 0.35] {
+                    let build = || {
+                        let mut timeline = timeline_for(segments, &cursor, 60.0);
+                        timeline.follow = follow;
+                        timeline.lead_in_secs = lead_in_secs;
+                        timeline
+                    };
+                    let mut fast = build();
+                    fast.precompute();
+                    let mut stepped = build();
+                    while let Some(state) = stepped.state.as_mut() {
+                        state.idle = None;
+                        state.resting = false;
+                        stepped.advance_one_step();
+                    }
+                    assert_eq!(
+                        sample_bits(&fast.samples),
+                        sample_bits(&stepped.samples),
+                        "{follow:?}, lead {lead_in_secs}, {} segments",
+                        segments.len()
+                    );
+                }
+            }
+        }
     }
 
     #[test]
