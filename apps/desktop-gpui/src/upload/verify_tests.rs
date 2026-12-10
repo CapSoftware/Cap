@@ -101,6 +101,7 @@ pub(super) fn virtual_time<F: Future>(future: F) -> F::Output {
                 // (~1.3 us on Linux), so hour-long windows took minutes.
                 // Timers still fire at their exact deadlines; only quiet
                 // stretches advance in longer steps.
+                let metrics = tokio::runtime::Handle::current().metrics();
                 let mut idle_step = MIN_IDLE_STEP;
                 loop {
                     if activity.busy() {
@@ -108,9 +109,10 @@ pub(super) fn virtual_time<F: Future>(future: F) -> F::Output {
                         std::thread::sleep(Duration::from_micros(50));
                         tokio::task::yield_now().await;
                     } else {
-                        let step = std::time::Instant::now();
+                        // A slow park on a loaded host must not restart the settle window.
+                        let busy = metrics.worker_total_busy_duration(0);
                         tokio::time::sleep(idle_step).await;
-                        if step.elapsed() > WORKED {
+                        if metrics.worker_total_busy_duration(0).saturating_sub(busy) > WORKED {
                             activity.touch();
                             idle_step = MIN_IDLE_STEP;
                         } else {
