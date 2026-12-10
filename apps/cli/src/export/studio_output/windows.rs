@@ -1484,7 +1484,13 @@ mod tests {
                 FILE_ATTRIBUTE_NORMAL,
                 None,
             )?;
-            created = Some(File::from_raw_handle(raw.0));
+            let file = File::from_raw_handle(raw.0);
+            if !protected {
+                let auto = SE_DACL_AUTO_INHERIT_REQ | SE_DACL_AUTO_INHERITED;
+                SetSecurityDescriptorControl(security, auto, auto)?;
+                NtSetSecurityObject(handle(&file), DACL_SECURITY_INFORMATION.0, security).ok()?;
+            }
+            created = Some(file);
             Ok(())
         })
         .unwrap();
@@ -1536,7 +1542,7 @@ mod tests {
     fn explicit_state(protected: bool) -> AccessState {
         AccessState {
             protected,
-            inherited: Some(false),
+            inherited: Some(!protected),
             aces: AceCounts {
                 explicit: 2,
                 inherited: 0,
