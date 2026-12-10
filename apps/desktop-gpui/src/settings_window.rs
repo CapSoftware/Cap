@@ -1978,6 +1978,16 @@ impl Render for SettingsWindow {
                     cx.defer(crate::app_windows::close_settings);
                 }
             }))
+            .when(cfg!(target_os = "windows"), |shell| {
+                // Windows can deliver Print Screen as a key-up event only.
+                shell.on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _window, cx| {
+                    if event.keystroke.key == "printscreen"
+                        && this.shortcuts_capture_key(&event.keystroke, cx)
+                    {
+                        cx.stop_propagation();
+                    }
+                }))
+            })
             .on_modifiers_changed(cx.listener(
                 |this, event: &gpui::ModifiersChangedEvent, _window, cx| {
                     this.shortcuts_modifiers_changed(event.modifiers, cx);

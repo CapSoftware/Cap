@@ -1424,6 +1424,7 @@ fn hotkey_code_for_key(key: &str) -> Option<String> {
         "end" => "End",
         "pageup" => "PageUp",
         "pagedown" => "PageDown",
+        "printscreen" if cfg!(target_os = "windows") => "PrintScreen",
         _ => return None,
     };
     Some(code.to_string())
@@ -1435,9 +1436,13 @@ fn is_function_key(code: &str) -> bool {
 }
 
 /// Bare letters, digits and Shift-only combos would fire while typing in any
-/// app, so a shortcut needs ⌘, ⌃ or ⌥ unless it is a function key.
+/// app. Function keys and Windows Print Screen can be bound without a modifier.
 fn shortcut_needs_modifier(hotkey: &Hotkey) -> bool {
-    !(hotkey.meta || hotkey.ctrl || hotkey.alt) && !is_function_key(&hotkey.code)
+    !(hotkey.meta
+        || hotkey.ctrl
+        || hotkey.alt
+        || is_function_key(&hotkey.code)
+        || cfg!(target_os = "windows") && hotkey.code == "PrintScreen")
 }
 
 const NEEDS_MODIFIER: fn() -> &'static str = if cfg!(target_os = "macos") {
@@ -8440,6 +8445,31 @@ mod tests {
         assert!(shortcut_needs_modifier(&hotkey(
             "Space", false, false, false, false
         )));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[gpui::test]
+    fn print_screen_release_saves_a_shortcut(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        store::set_test_tauri_store_path(Some(directory.path().join("store.json")));
+        cx.update(crate::sign_in::SignIn::init);
+        let (settings, cx) =
+            cx.add_window_view(|window, cx| SettingsWindow::new(Page::Shortcuts, window, cx));
+        settings.update_in(cx, |settings, window, cx| {
+            settings.shortcuts_start_listening("screenshotArea", window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("printscreen").unwrap(),
+        });
+        let saved = store::hotkeys_raw()
+            .get("screenshotArea")
+            .and_then(store::hotkey_from_value);
+        store::set_test_tauri_store_path(None);
+        assert_eq!(
+            saved,
+            Some(hotkey("PrintScreen", false, false, false, false))
+        );
     }
 
     #[test]
