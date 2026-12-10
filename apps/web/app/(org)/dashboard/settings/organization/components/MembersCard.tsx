@@ -17,6 +17,7 @@ import { updateOrganizationMemberRole } from "@/actions/organization/update-memb
 import { ConfirmationDialog } from "@/app/(org)/dashboard/_components/ConfirmationDialog";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import {
 	type AssignableOrganizationRole,
 	canChangeOrganizationMemberRole,
@@ -136,11 +137,7 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 			router.refresh();
 		},
 		onError: (error) => {
-			toast.error(
-				error instanceof Error
-					? error.message
-					: "An error occurred while removing member",
-			);
+			toast.error(getClientErrorMessage(error, "Couldn't remove this member"));
 		},
 	});
 
@@ -166,9 +163,7 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 			router.refresh();
 		},
 		onError: (error) => {
-			toast.error(
-				error instanceof Error ? error.message : "Failed to update role",
-			);
+			toast.error(getClientErrorMessage(error, "Failed to update role"));
 		},
 	});
 
@@ -194,9 +189,7 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 			router.refresh();
 		},
 		onError: (error) => {
-			toast.error(
-				error instanceof Error ? error.message : "Failed to update Pro seat",
-			);
+			toast.error(getClientErrorMessage(error, "Failed to update Pro seat"));
 		},
 	});
 

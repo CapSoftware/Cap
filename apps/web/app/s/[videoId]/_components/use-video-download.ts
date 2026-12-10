@@ -7,6 +7,7 @@ import {
 	getVideoDownloadInfo,
 	type VideoDownloadVariant,
 } from "@/actions/videos/download";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import { startBrowserDownload } from "@/lib/start-browser-download";
 
 /**
@@ -38,7 +39,7 @@ export function useVideoDownload(videoId: Video.VideoId) {
 				loading: "Preparing download...",
 				success: "Download started",
 				error: (error) =>
-					error instanceof Error ? error.message : "Failed to download video",
+					getClientErrorMessage(error, "Failed to download video"),
 			});
 			promise.catch(() => undefined).finally(() => setIsDownloading(false));
 		},

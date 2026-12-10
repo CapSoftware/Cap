@@ -19,6 +19,7 @@ import {
 	setVideoPassword,
 } from "@/actions/videos/password";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 
 interface PasswordDialogProps {
 	isOpen: boolean;
@@ -49,7 +50,9 @@ export const PasswordDialog: React.FC<PasswordDialogProps> = ({
 			onClose();
 		},
 		onError: (e) => {
-			toast.error(e.message);
+			toast.error(
+				getClientErrorMessage(e, "Could not save the video password."),
+			);
 		},
 	});
 
@@ -65,7 +68,9 @@ export const PasswordDialog: React.FC<PasswordDialogProps> = ({
 			onClose();
 		},
 		onError: (e) => {
-			toast.error(e.message);
+			toast.error(
+				getClientErrorMessage(e, "Could not remove the video password."),
+			);
 		},
 	});
 
