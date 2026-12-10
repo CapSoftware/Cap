@@ -16,7 +16,9 @@ FFmpeg 7.1
   Licence: GNU General Public License, version 3 or later, for the libraries
   as built. The texts for FFmpeg and for the libraries built into it are in
   native-deps/.
-  Source: https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz
+  These archives contain the patched FFmpeg source and its dependencies.
+  https://github.com/spacedriveapp/native-deps/releases/download/v0.26/native-deps-x86_64-linux-gnu-src.tar.xz
+  https://github.com/spacedriveapp/native-deps/releases/download/v0.26/native-deps-aarch64-linux-gnu-src.tar.xz
   Build recipe: https://github.com/spacedriveapp/native-deps/tree/v0.26
 
 libheif 1.19.5

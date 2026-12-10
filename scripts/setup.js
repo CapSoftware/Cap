@@ -141,15 +141,16 @@ async function main() {
 
 		await fs.mkdir(targetDir, { recursive: true });
 
-		let downloadedFfmpeg = false;
 		const ffmpegZip = `ffmpeg-${FFMPEG_VERSION}.zip`;
-		const ffmpegZipPath = path.join(targetDir, ffmpegZip);
-		if (!(await fileExists(ffmpegZipPath))) {
-			const ffmpegZipBytes = await downloadBytes(FFMPEG_ZIP_URL);
-			await fs.writeFile(ffmpegZipPath, Buffer.from(ffmpegZipBytes));
-			console.log(`Downloaded ${ffmpegZip}`);
-			downloadedFfmpeg = true;
-		} else console.log(`Using cached ${ffmpegZip}`);
+		const downloadedFfmpeg = !(await fileExists(
+			path.join(targetDir, ffmpegZip),
+		));
+		const ffmpegZipPath = await downloadVerifiedAsset({
+			name: ffmpegZip,
+			url: FFMPEG_ZIP_URL,
+			sha256:
+				"fedf38dbdd00fa189da06afb0abba69a19312412e05fa2e8e89b3c06aafebcdc",
+		});
 
 		const ffmpegDir = path.join(targetDir, "ffmpeg");
 		if (!(await fileExists(ffmpegDir)) || downloadedFfmpeg) {
@@ -456,6 +457,7 @@ function onnxRuntimePackage(version, rid) {
 					extractDir,
 				]);
 			return {
+				extractDir,
 				nativeDir: path.join(extractDir, "runtimes", rid, "native"),
 				cleanup: () => fs.rm(extractDir, { recursive: true, force: true }),
 			};
@@ -512,13 +514,16 @@ async function setupWindowsOnnxRuntime() {
 	const onnxPackage = onnxRuntimePackage(ONNX_RUNTIME_VERSION, rid);
 	const outputDir = path.join(targetDir, "native-deps", "onnxruntime", "lib");
 	const outputPath = path.join(outputDir, "onnxruntime.dll");
+	const notices = "ThirdPartyNotices.txt";
+	const noticesPath = path.join(outputDir, notices);
 	const markerPath = path.join(outputDir, "asset.txt");
 
 	if (
 		!(await fileExists(outputPath)) ||
+		!(await fileExists(noticesPath)) ||
 		(await readMarker(markerPath)) !== onnxPackage.marker
 	) {
-		const { nativeDir, cleanup } = await onnxPackage.extract();
+		const { nativeDir, extractDir, cleanup } = await onnxPackage.extract();
 		await fs.rm(outputDir, { recursive: true, force: true }).catch(() => {});
 		await fs.mkdir(outputDir, { recursive: true });
 		const dllNames = (await fs.readdir(nativeDir)).filter((name) =>
@@ -530,6 +535,7 @@ async function setupWindowsOnnxRuntime() {
 		for (const name of dllNames) {
 			await fs.copyFile(path.join(nativeDir, name), path.join(outputDir, name));
 		}
+		await fs.copyFile(path.join(extractDir, notices), noticesPath);
 		await cleanup();
 		await fs.writeFile(markerPath, onnxPackage.marker);
 		console.log("Prepared ONNX Runtime DLLs");
