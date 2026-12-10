@@ -952,6 +952,37 @@ fn isolated_profile_limits_cli_and_studio_discovery_but_keeps_explicit_directori
 
 #[cfg(unix)]
 #[test]
+fn isolated_profile_lists_absolute_studio_paths_for_relative_overrides() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let project = home.join("isolated/recordings/demo.cap");
+    write_single_segment_meta(&project);
+    for (key, directory) in [
+        ("CAP_GPUI_APP_DATA_DIR", "isolated"),
+        ("CAP_GPUI_RECORDINGS_DIR", "isolated/recordings"),
+    ] {
+        let (mut session, _) = McpSession::start_command(
+            isolated_cap(home)
+                .current_dir(home)
+                .env(key, directory)
+                .args(["mcp", "serve", "--studio=edit"]),
+        );
+        let (result, _) = session.call("studio_projects", serde_json::json!({}));
+        let path = Path::new(
+            result["structuredContent"]["projects"][0]["path"]
+                .as_str()
+                .unwrap(),
+        );
+        assert!(path.is_absolute());
+        assert_eq!(
+            path.canonicalize().unwrap(),
+            project.canonicalize().unwrap()
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn isolated_profile_ignores_saved_auth_and_accepts_explicit_keys() {
     let home = tempfile::tempdir().unwrap();
     let home = home.path();

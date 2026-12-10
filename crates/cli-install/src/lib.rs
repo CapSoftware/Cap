@@ -61,6 +61,7 @@ fn directory_override(name: &str) -> Option<PathBuf> {
     env::var_os(name)
         .filter(|dir| dir.to_str().is_none_or(|dir| !dir.trim().is_empty()))
         .map(PathBuf::from)
+        .map(|dir| std::path::absolute(&dir).unwrap_or(dir))
 }
 
 pub fn require_user_profile() -> Result<(), &'static str> {

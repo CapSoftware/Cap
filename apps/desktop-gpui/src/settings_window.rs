@@ -4939,8 +4939,12 @@ impl SettingsWindow {
     /// `StorageSection` -- `recordingsPath`.
     fn render_storage(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        let path = self.settings.recordings_path.clone();
-        let is_custom = path.is_some();
+        let fixed = cap_cli_install::recordings_override();
+        let is_custom = fixed.is_none() && self.settings.recordings_path.is_some();
+        let path = fixed
+            .as_ref()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .or_else(|| self.settings.recordings_path.clone());
         // `Default (Application Support)`
         let display =
             path.unwrap_or_else(|| tr::settings::general::storage::default_location().to_string());
@@ -4965,7 +4969,7 @@ impl SettingsWindow {
             "recordings-pick",
             (ui::ButtonVariant::Dark, None),
             tr::settings::general::storage::choose_folder(),
-            false,
+            fixed.is_some(),
             cx,
             |_, window, cx| {
                 // `commands.pickRecordingsFolder()` opens an NSOpenPanel in
