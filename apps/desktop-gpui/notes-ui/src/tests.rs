@@ -9,6 +9,7 @@ use gpui::{
 
 use crate::editor::{NotesEditor, NotesEvent, SourceMark};
 use crate::script::{checkbox_point, point_for};
+use crate::store::SourceTarget;
 use crate::theme::{NotesLabels, NotesTheme};
 
 struct Host {
@@ -1220,7 +1221,9 @@ fn a_sourced_point_shows_its_time_and_says_when_it_is_hovered_or_clicked(
         e.set_sources(
             vec![SourceMark {
                 block: 0,
-                text_len: point.len(),
+                text: point.into(),
+                range: 0..point.len(),
+                playable: true,
                 label: "00:14".into(),
                 key: 7,
             }],
@@ -1229,8 +1232,10 @@ fn a_sourced_point_shows_its_time_and_says_when_it_is_hovered_or_clicked(
     });
     cx.run_until_parked();
     let hits = editor.read_with(cx, |e, _| e.store.borrow().source_hits.clone());
-    let label = hits.iter().find(|h| h.2).expect("the time is drawn").0;
-    let text = hits.iter().find(|h| !h.2).expect("the point is a hover area").0;
+    let hit = |target| hits.iter().find(|h| h.2 == target).unwrap().0;
+    let label = hit(SourceTarget::Timestamp);
+    let text = hit(SourceTarget::Text);
+    let play = hit(SourceTarget::Play);
     let events = record_events(&editor, cx);
     let before = selection(&editor, cx);
     cx.simulate_event(MouseMoveEvent {
@@ -1243,7 +1248,16 @@ fn a_sourced_point_shows_its_time_and_says_when_it_is_hovered_or_clicked(
     click(cx, label.center(), 1, Modifiers::default());
     cx.run_until_parked();
     assert!(events.borrow().contains(&NotesEvent::SourceClicked(7)));
-    assert_eq!(selection(&editor, cx), before, "a time click leaves the caret");
+    assert!(!events.borrow().contains(&NotesEvent::SourcePlay(7)));
+    click(cx, play.center(), 1, Modifiers::default());
+    cx.run_until_parked();
+    assert!(events.borrow().contains(&NotesEvent::SourcePlay(7)));
+    assert_eq!(
+        selection(&editor, cx),
+        before,
+        "source clicks leave the caret"
+    );
+    editor.read_with(cx, |e, _| assert_eq!(e.document().blocks[0].text, point));
     cx.simulate_event(MouseMoveEvent {
         position: gpui::point(px(4.), px(590.)),
         pressed_button: None,
@@ -1257,6 +1271,41 @@ fn a_sourced_point_shows_its_time_and_says_when_it_is_hovered_or_clicked(
 }
 
 #[gpui::test]
+fn a_transcript_only_source_still_opens_without_a_play_button(cx: &mut TestAppContext) {
+    let point = "A recap. Move the events budget to the launch video";
+    let (editor, cx) = setup(cx, point);
+    editor.update(cx, |e, cx| {
+        let mut doc = e.document().clone();
+        doc.blocks[0].origin = cap_notes::Origin::Generated;
+        e.set_document(doc, cx);
+        e.set_sources(
+            vec![SourceMark {
+                block: 0,
+                text: point.into(),
+                range: "A recap. ".len()..point.len(),
+                playable: false,
+                label: "00:14".into(),
+                key: 8,
+            }],
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let hits = editor.read_with(cx, |e, _| e.store.borrow().source_hits.clone());
+    assert!(hits.iter().all(|h| h.2 != SourceTarget::Play));
+    let label = hits
+        .iter()
+        .find(|h| h.2 == SourceTarget::Timestamp)
+        .unwrap()
+        .0;
+    let events = record_events(&editor, cx);
+    click(cx, label.center(), 1, Modifiers::default());
+    cx.run_until_parked();
+    assert!(events.borrow().contains(&NotesEvent::SourceClicked(8)));
+    assert!(!events.borrow().contains(&NotesEvent::SourcePlay(8)));
+}
+
+#[gpui::test]
 fn a_stale_source_is_never_drawn(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx, "Move the events budget to the launch video");
     editor.update(cx, |e, cx| {
@@ -1266,7 +1315,9 @@ fn a_stale_source_is_never_drawn(cx: &mut TestAppContext) {
         e.set_sources(
             vec![SourceMark {
                 block: 0,
-                text_len: 3,
+                text: "Move the events budget to the launch radio".into(),
+                range: 0..42,
+                playable: true,
                 label: "00:14".into(),
                 key: 1,
             }],

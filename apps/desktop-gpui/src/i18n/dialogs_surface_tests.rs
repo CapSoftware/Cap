@@ -999,6 +999,10 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         (tr::screenshot_editor::tool::text_label(), "Text"),
         (tr::transcription::download::complete(), "Download complete"),
         (
+            tr::transcription::download::try_other(),
+            "Try another model",
+        ),
+        (
             tr::transcription::download::preparing(),
             "Preparing model download",
         ),
@@ -1020,7 +1024,7 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::transcription::error::unsupported_language(),
-            "The Recommended and High Accuracy models only transcribe English and 24 other European languages. Download the Small or Medium model to caption this language",
+            "This model doesn't support the selected language. Choose another model or change the language.",
         ),
         (tr::dialog::quit::still_open(), "Cap is still open"),
         (tr::dialog::startup::failed_title(), "Cap couldn't start"),

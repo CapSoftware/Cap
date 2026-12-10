@@ -292,7 +292,20 @@ impl SetupWindow {
     fn engine_footer_local(&self, selected: bool, cx: &mut Context<Self>) -> AnyElement {
         let paper = self.paper();
         let notes = shared::notes_model(&self.settings);
-        let column = div().flex().flex_col().items_center().gap(px(8.)).w_full();
+        let column = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .w_full()
+            .when(notes.choices.len() > 1, |column| {
+                column.child(text(notes.label(), 12., 16., paper.ink).text_center())
+            })
+            .children(
+                notes
+                    .ready_note()
+                    .map(|note| text(note, 12., 16., paper.green).text_center()),
+            );
         let name = notes.model.name;
         let state = notes.state.clone();
         let size = notes.model.size;
@@ -381,6 +394,29 @@ impl SetupWindow {
                         cx.stop_propagation();
                         this.download(name, window, cx)
                     })),
+                )
+                .children(
+                    notes
+                        .choices
+                        .iter()
+                        .position(|model| model.name != name)
+                        .and_then(|index| notes.preference(index))
+                        .map(|preference| {
+                            quiet_link(
+                                &paper,
+                                "meeting-setup-other-model",
+                                tr::transcription::download::try_other(),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.update_settings(cx, |s| {
+                                        s.transcription.engine = Engine::Local;
+                                        s.transcription.local_model = preference.into();
+                                    });
+                                },
+                            ))
+                        }),
                 )
                 .into_any_element(),
             _ => div()

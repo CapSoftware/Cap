@@ -881,7 +881,7 @@ pub struct SidebarState {
     pub menu: Option<crate::editor_tabs::OpenMenu>,
     /// `selectedModel` / `selectedLanguage` on the captions tab: local UI
     /// state in the source too, not project config.
-    pub caption_model: &'static str,
+    pub caption_model: Option<&'static str>,
     pub caption_language: &'static str,
     /// The text panel's Style chip row: 0 is "All", `n` is
     /// `TEXT_PRESET_GROUPS[n - 1]`. Local UI state, like the source's own
@@ -968,7 +968,7 @@ impl SidebarState {
             panel_sections: std::cell::RefCell::new(HashMap::new()),
             noise: std::cell::RefCell::default(),
             menu: None,
-            caption_model: "best",
+            caption_model: None,
             caption_language: "auto",
             text_style_group: 0,
             text_anim_edge: false,

@@ -456,7 +456,11 @@ fn short_echoes_wait_until_the_microphone_is_known_to_hear_the_call() {
         "Merci beaucoup a tous.",
     ));
     transcript.upsert(timed("m1", Source::Mic, 10_040, "Merci"));
-    assert!(super::remove_echoes(&mut transcript, &mut heard).is_empty());
+    assert!(
+        super::remove_echoes(&mut transcript, &mut heard)
+            .removed
+            .is_empty()
+    );
     assert!(
         heard.heard_spans().is_empty(),
         "a short line alone is no evidence"
@@ -469,13 +473,17 @@ fn short_echoes_wait_until_the_microphone_is_known_to_hear_the_call() {
         "four one five two nine",
     ));
     transcript.upsert(timed("m3", Source::Mic, 21_600, "four one five two nine"));
-    assert!(super::remove_echoes(&mut transcript, &mut heard).is_empty());
+    assert!(
+        super::remove_echoes(&mut transcript, &mut heard)
+            .removed
+            .is_empty()
+    );
     assert!(heard.heard_spans().is_empty(), "a read-back is no evidence");
     assert!(transcript.get("m1").is_some() && transcript.get("m3").is_some());
     let call = "the squire was not pleased with the answer he got";
     transcript.upsert(timed("s2", Source::System, 30_000, call));
     transcript.upsert(timed("m2", Source::Mic, 30_060, call));
-    let mut saved = super::remove_echoes(&mut transcript, &mut heard);
+    let mut saved = super::remove_echoes(&mut transcript, &mut heard).removed;
     saved.sort();
     assert_eq!(saved, vec!["m1".to_string(), "m2".to_string()]);
     assert_eq!(heard.heard_spans(), vec![(0, u64::MAX)]);
@@ -512,20 +520,24 @@ fn short_lines_on_a_headset_are_kept_after_the_speakers_were_heard() {
     transcript.upsert(timed_line("m1", Source::Mic, 10_060, call));
     transcript.upsert(timed_line("s2", Source::System, 14_000, "Yes indeed."));
     transcript.upsert(timed_line("m2", Source::Mic, 14_040, "Yes"));
-    let mut removed = super::remove_echoes(&mut transcript, &mut echo);
+    let mut removed = super::remove_echoes(&mut transcript, &mut echo).removed;
     removed.sort();
     assert_eq!(removed, vec!["m1".to_string(), "m2".to_string()]);
     // A headset from 20 s: the person answers "Yes." over the other side.
     echo.devices_changed(20_000);
     transcript.upsert(timed_line("s3", Source::System, 25_000, "Yes, right."));
     transcript.upsert(timed_line("m3", Source::Mic, 25_040, "Yes."));
-    assert!(super::remove_echoes(&mut transcript, &mut echo).is_empty());
+    assert!(
+        super::remove_echoes(&mut transcript, &mut echo)
+            .removed
+            .is_empty()
+    );
     // A short echo from the speakers that finishes after the switch still
     // goes: it began while the speakers played into the microphone.
     transcript.upsert(timed_line("s4", Source::System, 19_000, "Okay then."));
     transcript.upsert(timed_line("m4", Source::Mic, 19_050, "Okay"));
     assert_eq!(
-        super::remove_echoes(&mut transcript, &mut echo),
+        super::remove_echoes(&mut transcript, &mut echo).removed,
         vec!["m4".to_string()]
     );
     // Back on the speakers from 40 s, heard again: the headset's "Yes."
@@ -536,7 +548,7 @@ fn short_lines_on_a_headset_are_kept_after_the_speakers_were_heard() {
     transcript.upsert(timed_line("m5", Source::Mic, 45_060, later));
     transcript.upsert(timed_line("s6", Source::System, 50_000, "Sure thing."));
     transcript.upsert(timed_line("m6", Source::Mic, 50_040, "Sure"));
-    let mut removed = super::remove_echoes(&mut transcript, &mut echo);
+    let mut removed = super::remove_echoes(&mut transcript, &mut echo).removed;
     removed.sort();
     assert_eq!(removed, vec!["m5".to_string(), "m6".to_string()]);
     assert!(transcript.get("m3").is_some(), "the headset's Yes stays");
@@ -555,7 +567,7 @@ fn a_live_captions_echo_is_dropped_without_a_saved_delete_for_its_final_line() {
     });
     transcript.upsert(utterance("s2", Source::System, 30_000, call));
     transcript.upsert(utterance("m2", Source::Mic, 30_100, call));
-    let saved = super::remove_echoes(&mut transcript, &mut Default::default());
+    let saved = super::remove_echoes(&mut transcript, &mut Default::default()).removed;
     assert_eq!(
         saved,
         vec!["m2".to_string()],
@@ -614,10 +626,8 @@ fn the_notes_body_matches_the_server_schema() {
     assert_eq!(b["participants"][0]["name"], "Ada");
     assert_eq!(b["participants"][0]["isSelf"], true);
     assert_eq!(b["participants"][1]["email"], "bob@example.com");
-    let sections = b["template"]["sections"].as_array().unwrap();
-    assert!(!sections.is_empty() && sections.len() <= 12);
-    let count = b["headingCount"].as_u64().unwrap();
-    assert!((3..=10).contains(&count));
+    assert!(b.get("template").is_none());
+    assert!(b.get("headingCount").is_none());
     assert!(b.get("previous").is_none());
 
     let body = generate::notes_body(generate::NotesInput {
@@ -637,6 +647,9 @@ fn the_notes_body_matches_the_server_schema() {
     assert_eq!(body.body["title"], "Design review");
     assert_eq!(body.body["summaryLanguage"], "de");
     assert_eq!(body.body["previous"]["instruction"], "Shorter");
+    assert_eq!(body.body["previous"]["markdown"], "## Old");
+    assert!(body.body.get("template").is_none());
+    assert!(body.body.get("headingCount").is_none());
 
     let empty = generate::notes_body(generate::NotesInput {
         meta: &meeting_meta(true),
@@ -651,6 +664,56 @@ fn the_notes_body_matches_the_server_schema() {
         self_name: None,
     });
     assert!(matches!(empty, Err(NotesError::NothingToSummarize)));
+}
+
+#[test]
+fn topic_headings_preserve_chosen_sections_and_shared_interview_guidance() {
+    let templates = built_in_templates();
+    let mut custom = templates[0].clone();
+    custom.built_in = false;
+    custom.sections.truncate(1);
+    custom.sections[0].heading = "Risiken".into();
+    let body = |template: &cap_meetings::templates::Template, text: &str| {
+        let mut transcript = Transcript::new();
+        transcript.upsert(utterance("m1", Source::Mic, 0, text));
+        generate::notes_body(generate::NotesInput {
+            meta: &meeting_meta(false),
+            transcript: &transcript,
+            user_notes_markdown: String::new(),
+            template,
+            vocabulary: &[],
+            summary_language: Some("de"),
+            previous_markdown: None,
+            instruction: None,
+            time_zone: None,
+            self_name: Some("Ada"),
+        })
+        .unwrap()
+        .body
+    };
+    for template in [&templates[1], &custom] {
+        let fixed = body(template, "The design has one risk.");
+        assert_eq!(
+            fixed["template"]["sections"],
+            serde_json::json!(template.sections)
+        );
+        assert_eq!(fixed["summaryLanguage"], "de");
+        assert!((3..=10).contains(&fixed["headingCount"].as_u64().unwrap()));
+    }
+    let shared = body(
+        &templates[0],
+        "How do you train? I run. What do you eat? I eat oats.",
+    );
+    assert!(
+        shared["transcript"]
+            .as_str()
+            .unwrap()
+            .starts_with("Microphone:")
+    );
+    assert_eq!(
+        shared["template"]["sections"],
+        serde_json::json!(templates[0].sections)
+    );
 }
 
 #[test]

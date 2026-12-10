@@ -702,8 +702,12 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             "Recommended",
         ),
         (
-            tr::editor::tabs::captions::model::recommended_description(),
-            "Best balance for most recordings",
+            tr::editor::tabs::captions::model::nano_description(),
+            "Fast captions on Apple silicon",
+        ),
+        (
+            tr::editor::tabs::captions::model::parakeet_description(),
+            "25 European languages",
         ),
         (tr::editor::tabs::captions::model::small(), "Small"),
         (
@@ -714,11 +718,11 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         (tr::editor::tabs::captions::new_caption(), "New caption"),
         (
             tr::editor::tabs::captions::model_updated(),
-            "Recommended model updated",
+            "Parakeet update available",
         ),
         (
             tr::editor::tabs::captions::model_updated_description(),
-            "We recommend the new version. It is more accurate and catches short recordings the old one missed.",
+            "Update Parakeet to improve captions on short recordings.",
         ),
         (tr::editor::tabs::captions::position(), "Position"),
         (tr::editor::tabs::captions::preset::classic(), "Classic"),

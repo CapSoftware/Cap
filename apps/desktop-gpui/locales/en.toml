@@ -2019,6 +2019,7 @@ rectangle = "Rectangle"
 text_label = "Text"
 
 [transcription.download]
+try_other = "Try another model"
 complete = "Download complete"
 failed = { text = "Download failed: {error}", context = "{error} is a technical error message, usually in English." }
 file_progress = { text = "Downloading {file}: {percent}%", context = "{file} is a model file name; {percent} is a whole number." }
@@ -2031,7 +2032,7 @@ intel_mac = "Parakeet models are not available on Intel Macs. Use a Whisper mode
 model_load = "Failed to load the caption model. Try downloading it again"
 model_missing = "Caption model not found. Please download it first"
 no_audio = "No audio found in the video file"
-unsupported_language = "The Recommended and High Accuracy models only transcribe English and 24 other European languages. Download the Small or Medium model to caption this language"
+unsupported_language = "This model doesn't support the selected language. Choose another model or change the language."
 
 [upload.status]
 failed = "Upload needs attention"
@@ -3014,8 +3015,8 @@ keep_open = "Keep Cap open while the model downloads. Editor reloads will reconn
 language_label = "Language"
 model_downloaded = "{model} model downloaded"
 model_label = "Model"
-model_updated = "Recommended model updated"
-model_updated_description = "We recommend the new version. It is more accurate and catches short recordings the old one missed."
+model_updated = "Parakeet update available"
+model_updated_description = "Update Parakeet to improve captions on short recordings."
 new_caption = "New caption"
 position = "Position"
 refining_word_timings = "Refining word timings…"
@@ -3073,7 +3074,8 @@ high_accuracy_description = "Larger download, higher accuracy"
 medium = { text = "Medium", context = "Caption model size." }
 medium_description = "Slower, more accurate"
 recommended = "Recommended"
-recommended_description = "Best balance for most recordings"
+nano_description = "Fast captions on Apple silicon"
+parakeet_description = "25 European languages"
 small = { text = "Small", context = "Caption model size." }
 small_description = "Smallest download"
 
@@ -4003,9 +4005,11 @@ cloud_description = "Most accurate. Needs a connection. Included with Cap Pro."
 download = "Download"
 delete = "Delete"
 model_title = "Speech model"
-model_body = "Cap is tuned for this model. It writes 25 European languages, privately on this computer."
+model_body = "Parakeet transcribes 25 European languages on this computer."
+model_body_nano = "Cohere Nano uses this Mac's GPU to transcribe speech offline."
+using_model = "Cap can already transcribe with {model}."
 model_body_intel = "This Mac can't run the main speech model, so Cap uses a lighter one. Cap Cloud is more accurate."
-model_body_language = "For this language Cap uses a lighter model. Cap Cloud is more accurate."
+model_body_language = "Cap uses Whisper to transcribe this language on your computer."
 model_ready = { text = "Ready", context = "The speech model is downloaded and ready to use." }
 downloading = { text = "Downloading {percent}%", context = "{percent} is a whole number." }
 download_failed = "Download failed"
@@ -4173,14 +4177,14 @@ subtitle = "Choose one now. You can switch any time in Settings."
 cloud_body = "Most accurate. Nothing to download."
 cloud_ready = "Included with your plan"
 local_body = "Private and works offline. Audio never leaves this computer."
-download_note = { text = "Cap needs one speech model for your notes, a one-time download of about {size}.", context = "{size} is a file size such as 870 MB." }
+download_note = { text = "One-time download of about {size}.", context = "{size} is the speech model download size, such as 486 MB." }
 download = "Download"
 continue_note = "You can continue while it downloads."
 ready = "Ready to use"
 failed = "The download did not finish."
 retry = "Retry"
 intel_note = "This Mac can't run the main speech model, so Cap uses a lighter one. Cap Cloud is more accurate."
-language_note = "For this language Cap uses a lighter model. Cap Cloud is more accurate."
+language_note = "Cap uses Whisper to transcribe this language on your computer."
 
 [meeting_setup.calendar]
 title = "Bring in your calendar"

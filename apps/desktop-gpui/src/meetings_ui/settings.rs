@@ -38,6 +38,7 @@ pub(crate) enum MeetingsMenu {
     Silence,
     Retention,
     Microphone,
+    Model,
     Language,
     Template,
     NotesLanguage,
@@ -923,6 +924,24 @@ impl SettingsWindow {
                 }));
                 items
             }
+            MeetingsMenu::Model => {
+                let notes = shared::notes_model(s);
+                notes
+                    .choices
+                    .iter()
+                    .enumerate()
+                    .map(|(index, model)| {
+                        ui::MenuItem::new(
+                            format!(
+                                "{} · {}",
+                                model.picker_label(index == 0),
+                                shared::mega_size(model.size)
+                            ),
+                            model.name == notes.model.name,
+                        )
+                    })
+                    .collect()
+            }
             MeetingsMenu::Language => CAPTION_LANGUAGES
                 .iter()
                 .map(|(code, label)| {
@@ -1037,6 +1056,13 @@ impl SettingsWindow {
                     meetings.update(cx, |m, cx| m.pick_microphone(value, cx));
                     self.pages.meetings.settings = meetings.read(cx).settings().clone();
                     cx.notify();
+                }
+            }
+            MeetingsMenu::Model => {
+                if let Some(model) =
+                    shared::notes_model(&self.pages.meetings.settings).preference(index)
+                {
+                    self.meetings_update(cx, |s| s.transcription.local_model = model.into());
                 }
             }
             MeetingsMenu::Language => {

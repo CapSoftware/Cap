@@ -10,6 +10,7 @@ use std::{
 };
 
 use cap_meetings::{
+    dictionary::{Corrector, Entry, spellings},
     segment::{Segmenter, SegmenterConfig},
     transcript::{Gap, LogLine, Source, Utterance, Word, append_jsonl},
 };
@@ -21,6 +22,9 @@ use super::{
     timeline,
     voices::{FinalVoices, LateResult, Voices, VoicesConfig},
 };
+
+mod language;
+mod refine;
 
 const SEGMENT_QUEUE: usize = 128;
 /// Transcript lines held while the file can't be written (a full disk), so
@@ -147,6 +151,8 @@ pub struct Missed {
 pub enum EngineCommand {
     SetMode(EngineMode),
     Append(Vec<LogLine>),
+    Flush(flume::Sender<bool>),
+    Respell(Arc<Corrector>),
     /// Capture opened another file for a track (after a failed write).
     AudioPart(AudioPart),
     /// The meeting's echo stretches (start ms, call heard on the microphone),
@@ -157,6 +163,14 @@ pub enum EngineCommand {
 
 #[derive(Clone, Debug)]
 pub enum EngineEvent {
+    Refined {
+        doc_id: String,
+        changes: Vec<refine::Correction>,
+    },
+    Respell {
+        doc_id: String,
+        corrector: Arc<Corrector>,
+    },
     Utterance {
         doc_id: String,
         utterance: Utterance,
@@ -191,6 +205,7 @@ pub enum EngineEvent {
         doc_id: String,
         wait: Option<RepairWait>,
         attempts: Vec<(String, bool)>,
+        echo_prefixes: HashMap<String, Vec<Word>>,
     },
 }
 
@@ -215,15 +230,45 @@ impl RepairWait {
     }
 }
 
+struct Dictionary {
+    vocabulary: Vec<String>,
+    corrector: Corrector,
+}
+
+impl Dictionary {
+    fn new(entries: &[Entry]) -> Self {
+        Self {
+            vocabulary: spellings(entries),
+            corrector: Corrector::new(entries),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct LiveDictionary(tokio::sync::watch::Sender<Arc<Dictionary>>);
+
+impl LiveDictionary {
+    pub fn new(entries: &[Entry]) -> Self {
+        Self(tokio::sync::watch::Sender::new(Arc::new(Dictionary::new(
+            entries,
+        ))))
+    }
+
+    fn current(&self) -> Arc<Dictionary> {
+        self.0.borrow().clone()
+    }
+
+    fn update(&self, entries: &[Entry]) {
+        self.0.send_replace(Arc::new(Dictionary::new(entries)));
+    }
+}
+
 pub struct EngineConfig {
     pub doc_id: String,
     pub transcript_path: PathBuf,
     pub mode: EngineMode,
     pub fallback: Option<LocalModel>,
-    pub vocabulary: Vec<String>,
-    /// The user's dictionary: finished and live words are spelled with it,
-    /// so a name never changes between a caption and its final line.
-    pub dictionary: Arc<cap_meetings::dictionary::Corrector>,
+    pub dictionary: LiveDictionary,
     pub live: bool,
     /// Cloud mode on a computer too slow for live local captions
     /// (`super::device::slow`): whether the user turned them on there.
@@ -244,6 +289,7 @@ pub struct EngineConfig {
 }
 
 pub struct EngineHandle {
+    dictionary: LiveDictionary,
     pub segments: flume::Sender<SegmentJob>,
     pub partials: flume::Sender<SegmentJob>,
     /// Segments capture could not queue: they go in the ledger.
@@ -287,6 +333,7 @@ impl EngineHandle {
     // Dropping a running worker drains its queue. A refused capture must
     // instead discard everything it heard while the device was opening.
     pub fn prepare(config: EngineConfig) -> (Self, flume::Sender<()>) {
+        let dictionary = config.dictionary.clone();
         let (start, registered) = flume::bounded(1);
         if cfg!(debug_assertions) {
             DEBUG_EPOCH.get_or_init(Instant::now);
@@ -316,6 +363,7 @@ impl EngineHandle {
             })
             .ok();
         let engine = Self {
+            dictionary,
             segments: segments_tx,
             partials: partials_tx,
             missed: missed_tx,
@@ -343,6 +391,10 @@ impl EngineHandle {
             Some(tx) => tx.send(command).map_err(|e| e.into_inner()),
             None => Err(command),
         }
+    }
+
+    pub fn update_dictionary(&self, entries: &[Entry]) {
+        self.dictionary.update(entries);
     }
 
     pub fn queued(&self) -> usize {
@@ -511,12 +563,14 @@ struct Worker {
     pending: Vec<SegmentJob>,
     batchers: [Batcher; 2],
     last_segment: [Option<Instant>; 2],
+    languages: [language::RecentSpeech; 2],
     voices: Option<Voices>,
     finishing: bool,
     drained: bool,
     /// Cloud: the local lines shown for a closed segment until its clip
     /// returns, by (track, start sample).
     provisional: HashMap<(usize, u64), Provisional>,
+    review: refine::Review,
     lanes: [Option<CloudLane>; 2],
     results: (flume::Sender<CloudMsg>, flume::Receiver<CloudMsg>),
     cloud_in_flight: usize,
@@ -722,7 +776,7 @@ fn current_token() -> Option<String> {
 impl CloudLane {
     fn spawn(
         source: Source,
-        vocabulary: Vec<String>,
+        dictionary: LiveDictionary,
         runtime: tokio::runtime::Handle,
         stub: Option<LocalModel>,
         answer: Option<CloudAnswer>,
@@ -742,21 +796,24 @@ impl CloudLane {
                     let mut token = current_token();
                     let result = loop {
                         attempt += 1;
+                        let terms = dictionary.current();
                         let result = match job.access.transcription_credentials() {
                             Err(error) => Err(error),
                             Ok(credentials) => match answer.as_ref() {
                                 Some(answer) => answer(&job.clip),
-                                None => match cloud_stub(stub.as_ref(), &job.clip, &vocabulary) {
-                                    Some(result) => result,
-                                    None => runtime.block_on(cloud::transcribe(
-                                        cloud::wav_bytes(&job.clip.samples),
-                                        &job.language,
-                                        &vocabulary,
-                                        job.speakers.as_ref(),
-                                        request_timeout(job.clip.duration_ms()),
-                                        credentials,
-                                    )),
-                                },
+                                None => {
+                                    match cloud_stub(stub.as_ref(), &job.clip, &terms.vocabulary) {
+                                        Some(result) => result,
+                                        None => runtime.block_on(cloud::transcribe(
+                                            cloud::wav_bytes(&job.clip.samples),
+                                            &job.language,
+                                            &terms.vocabulary,
+                                            job.speakers.as_ref(),
+                                            request_timeout(job.clip.duration_ms()),
+                                            credentials,
+                                        )),
+                                    }
+                                }
                             },
                         };
                         let Err(error) = &result else {
@@ -852,10 +909,12 @@ impl Worker {
             pending: Vec::new(),
             batchers: [Batcher::default(), Batcher::default()],
             last_segment: [None, None],
+            languages: Default::default(),
             voices,
             finishing: false,
             drained: false,
             provisional: HashMap::new(),
+            review: refine::Review::default(),
             lanes: [None, None],
             results: flume::unbounded(),
             cloud_in_flight: 0,
@@ -976,15 +1035,33 @@ impl Worker {
         self.flush_batches(true);
         self.await_cloud();
         self.repair_after_stop();
-        if self.coverage_sweep() {
+        let nano = self
+            .live_model()
+            .filter(|m| m.model == crate::transcription::NANO_MODEL);
+        let terms = self.config.dictionary.current();
+        let mut plan = std::mem::take(&mut self.review).plan(
+            &terms.vocabulary,
+            nano.is_some(),
+            self.can_review_in_cloud(),
+        );
+        if self.coverage_sweep(&mut plan) {
             self.repair_after_stop();
         }
+        let changes = self.review_words(plan, nano.as_ref());
         // The last meeting lets the live model go before the speaker pass
         // after Stop starts, so the two never overlap
         if self.live_meeting.finish() {
             crate::transcription::release_live_models_if_idle();
         }
         self.finish_voices();
+        // Deliver echo deletions first. An earlier correction could otherwise
+        // queue an upsert after the speaker pass has deleted that same line.
+        if !changes.is_empty() && Arc::ptr_eq(&terms, &self.config.dictionary.current()) {
+            let _ = self.config.events.send(EngineEvent::Refined {
+                doc_id: self.config.doc_id.clone(),
+                changes,
+            });
+        }
         self.flush_unwritten();
         self.publish_status();
         self.drained = true;
@@ -992,6 +1069,11 @@ impl Worker {
             doc_id: self.config.doc_id.clone(),
             wait: self.repair_wait(),
             attempts: self.repair_attempts(),
+            echo_prefixes: self
+                .voices
+                .as_mut()
+                .map(Voices::take_echo_prefixes)
+                .unwrap_or_default(),
         });
     }
 
@@ -1046,6 +1128,11 @@ impl Worker {
         match command {
             EngineCommand::SetMode(mode) => self.set_mode(mode, None),
             EngineCommand::Append(lines) => self.append(&lines),
+            EngineCommand::Flush(done) => {
+                self.flush_unwritten();
+                let _ = done.send(!self.status.disk_failed);
+            }
+            EngineCommand::Respell(corrector) => self.respell(corrector),
             EngineCommand::AudioPart(part) => {
                 if !self.config.audio.contains(&part) {
                     self.config.audio.push(part);
@@ -1112,6 +1199,36 @@ impl Worker {
             return Err(std::io::Error::other("no space left on device"));
         }
         append_jsonl(&self.config.transcript_path, lines)
+    }
+
+    // A cloud answer may have replaced the line that was on screen when
+    // the user corrected it. Only the worker knows the latest saved text.
+    fn respell(&mut self, corrector: Arc<Corrector>) {
+        let mut transcript =
+            match cap_meetings::transcript::Transcript::load_jsonl(&self.config.transcript_path) {
+                Ok((transcript, _)) => transcript,
+                Err(error) => {
+                    tracing::warn!(%error, "could not read the meeting to apply a spelling");
+                    self.status.disk_failed = true;
+                    self.publish_status();
+                    return;
+                }
+            };
+        for line in &self.unwritten {
+            transcript.apply(line.clone());
+        }
+        let changes: Vec<_> = transcript
+            .utterances()
+            .iter()
+            .filter(|u| u.is_final)
+            .filter_map(|line| super::respell(&corrector, line))
+            .map(|utterance| LogLine::Upsert { utterance })
+            .collect();
+        self.append(&changes);
+        let _ = self.config.events.send(EngineEvent::Respell {
+            doc_id: self.config.doc_id.clone(),
+            corrector,
+        });
     }
 
     /// Every line reaches the file: what could not be written waits and
@@ -1297,9 +1414,10 @@ impl Worker {
         &mut self,
         source: Source,
         start_sample: u64,
-        words: Vec<Word>,
+        mut words: Vec<Word>,
         is_final: bool,
     ) -> Vec<Utterance> {
+        self.spell(&mut words);
         if is_final {
             self.repairing.remove(&(source_index(source), start_sample));
         }
@@ -1414,45 +1532,132 @@ impl Worker {
     fn local_words(
         &self,
         local: &LocalModel,
-        samples: &[f32],
+        job: &SegmentJob,
+        retry: Option<crate::transcription::MeetingRetry>,
     ) -> Result<Vec<cap_project::CaptionWord>, String> {
         #[cfg(test)]
         if let Some(words) = &self.hooks.local {
-            return words(samples);
+            return words(&job.samples);
         }
-        crate::transcription::transcribe_samples_blocking(
+        crate::transcription::transcribe_meeting_samples(
             &local.model,
             &local.language,
-            samples,
-            &self.config.vocabulary,
+            &job.samples,
+            &self.config.dictionary.current().vocabulary,
+            retry,
         )
     }
 
-    fn transcribe(&self, local: &LocalModel, job: &SegmentJob) -> Result<Vec<Word>, String> {
+    fn transcribe(
+        &self,
+        local: &LocalModel,
+        job: &SegmentJob,
+        retry: Option<crate::transcription::MeetingRetry>,
+    ) -> Result<Vec<Word>, String> {
         self.busy.store(true, Ordering::Release);
-        let result = self.local_words(local, &job.samples);
+        let result = self.local_words(local, job, retry);
         self.busy.store(false, Ordering::Release);
         let base = job.start_ms();
-        result.map(|words| {
-            let mut words = words
-                .iter()
-                .filter(|w| !w.text.trim().is_empty())
-                .map(|w| Word {
-                    text: w.text.trim().to_string(),
-                    start_ms: base + (f64::from(w.start.max(0.0)) * 1000.0) as u64,
-                    end_ms: base + (f64::from(w.end.max(w.start).max(0.0)) * 1000.0) as u64,
-                })
-                .collect();
-            self.spell(&mut words);
-            words
+        result.map(|words| Self::timed_words(base, &words))
+    }
+
+    fn timed_words(base: u64, words: &[cap_project::CaptionWord]) -> Vec<Word> {
+        words
+            .iter()
+            .filter(|w| !w.text.trim().is_empty())
+            .map(|w| Word {
+                text: w.text.trim().to_string(),
+                start_ms: base + (f64::from(w.start.max(0.0)) * 1000.0) as u64,
+                end_ms: base + (f64::from(w.end.max(w.start).max(0.0)) * 1000.0) as u64,
+            })
+            .collect()
+    }
+
+    fn can_review_in_cloud(&self) -> bool {
+        matches!(self.mode, EngineMode::Cloud { .. })
+            && self.config.cloud_live.is_some()
+            && self.config.cloud_repair.is_some()
+            && !self.cloud_refused
+            && self.bridge.is_none()
+            && self.gaps.is_empty()
+    }
+
+    fn review_cloud_words(&self, base: u64, samples: &[f32]) -> Option<Vec<Word>> {
+        let EngineMode::Cloud { language } = &self.mode else {
+            return None;
+        };
+        if !self.can_review_in_cloud() {
+            return None;
+        }
+        let access = self.config.cloud_repair.as_ref()?;
+        self.config
+            .cloud_live
+            .as_ref()?
+            .transcription_credentials()
+            .ok()?;
+        let credentials = access.transcription_credentials().ok()?;
+        let clip = Clip {
+            samples: samples.to_vec(),
+            parts: vec![cloud::ClipPart {
+                source_start_sample: timeline::ms_to_samples(base),
+                clip_offset_samples: 0,
+                len: samples.len() as u64,
+            }],
+            ..Default::default()
+        };
+        let result = if let Some(answer) = self.cloud_answer() {
+            answer(&clip)
+        } else {
+            let terms = self.config.dictionary.current();
+            self.config.runtime.block_on(cloud::transcribe(
+                cloud::wav_bytes(samples),
+                language,
+                &terms.vocabulary,
+                None,
+                Duration::from_secs(3),
+                credentials,
+            ))
+        };
+        self.config
+            .cloud_live
+            .as_ref()?
+            .transcription_credentials()
+            .ok()?;
+        access.transcription_credentials().ok()?;
+        clip.words_by_part(&result.ok()?.words).pop()
+    }
+
+    fn review_words(
+        &self,
+        plan: refine::Plan,
+        nano: Option<&LocalModel>,
+    ) -> Vec<refine::Correction> {
+        let mut cloud = self.can_review_in_cloud();
+        let mut local_time = Duration::ZERO;
+        plan.finish(|base, samples, keyword| {
+            if cloud && keyword {
+                cloud = false;
+                if let Some(words) = self.review_cloud_words(base, samples) {
+                    return Some(words);
+                }
+            }
+            let model = nano?;
+            if local_time >= Duration::from_secs(1) {
+                return None;
+            }
+            let started = Instant::now();
+            let words = crate::transcription::review_meeting_audio(samples, &model.language);
+            local_time += started.elapsed();
+            Some(Self::timed_words(base, &words?))
         })
     }
 
     fn spell(&self, words: &mut Vec<Word>) {
-        if self.config.dictionary.is_empty() {
+        let terms = self.config.dictionary.current();
+        if terms.corrector.is_empty() {
             return;
         }
-        self.config.dictionary.apply_timed(
+        terms.corrector.apply_timed(
             words,
             |w| w.text.as_str(),
             |_, text, start_ms, end_ms| Word {
@@ -1465,11 +1670,27 @@ impl Worker {
     }
 
     fn local_final(&mut self, local: &LocalModel, job: SegmentJob) {
-        match self.transcribe(local, &job) {
+        let index = source_index(job.source);
+        let duration = timeline::samples_to_ms(job.samples.len() as u64);
+        let retry = self.languages[index]
+            .hint(&local.language, job.start_ms(), duration)
+            .map(|language| crate::transcription::MeetingRetry {
+                language,
+                system: job.source == Source::System,
+            });
+        match self.transcribe(local, &job, retry) {
             Ok(words) => {
+                if local.language == "auto" && local.model == crate::transcription::NANO_MODEL {
+                    self.languages[index].observe(
+                        job.start_ms().saturating_add(duration),
+                        duration,
+                        words.iter().map(|w| w.text.as_str()),
+                    );
+                }
                 let lines = self.utterances(job.source, job.start_sample, words, true);
                 self.caption_answered(job.source, job.start_sample, lines.is_empty());
                 for utterance in lines {
+                    self.review.observe(&utterance, &[]);
                     self.emit_final(utterance);
                 }
                 if self.status.issue.is_some()
@@ -1502,12 +1723,16 @@ impl Worker {
         let Some(local) = self.config.fallback.clone() else {
             return;
         };
-        let Ok(words) = self.transcribe(&local, job) else {
+        let Ok(words) = self.transcribe(&local, job, None) else {
             return;
         };
+        // A late fallback reuses the raw words with the dictionary as it
+        // stands then, even if the user changed a spelling during the upload.
+        let mut shown = words.clone();
+        self.spell(&mut shown);
         let lines = match self.voices.as_mut() {
-            Some(voices) => voices.split_provisional(job.source, job.start_sample, words.clone()),
-            None => utterance(job.source, job.start_sample, words.clone(), true)
+            Some(voices) => voices.split_provisional(job.source, job.start_sample, shown),
+            None => utterance(job.source, job.start_sample, shown, true)
                 .into_iter()
                 .collect(),
         };
@@ -1532,10 +1757,10 @@ impl Worker {
                 !heard.iter().any(|(a, b)| mid + 100 >= *a && mid <= b + 100)
             });
         }
-        let shown = self
+        let (shown, alternate) = self
             .provisional
-            .remove(&(source_index(source), start_sample))
-            .map(|p| p.ids)
+            .remove(&(index, start_sample))
+            .map(|p| (p.ids, p.words))
             .unwrap_or_default();
         let lines = self.utterances(source, start_sample, words, true);
         self.caption_answered(source, start_sample, lines.is_empty());
@@ -1552,6 +1777,7 @@ impl Worker {
             });
         }
         for line in lines {
+            self.review.observe(&line, &alternate);
             self.emit_final(line);
         }
     }
@@ -1604,7 +1830,7 @@ impl Worker {
                 samples: job.samples[live.from..].to_vec(),
                 speech_ms: 0,
             };
-            let Ok(words) = self.transcribe(&local, &window) else {
+            let Ok(words) = self.transcribe(&local, &window, None) else {
                 self.live[index] = Some(live);
                 return;
             };
@@ -1613,7 +1839,7 @@ impl Worker {
             self.live[index] = Some(live);
             shown
         } else {
-            let Ok(words) = self.transcribe(&local, &job) else {
+            let Ok(words) = self.transcribe(&local, &job, None) else {
                 return;
             };
             words
@@ -1669,7 +1895,7 @@ impl Worker {
         if self.lanes[index].is_none() {
             self.lanes[index] = CloudLane::spawn(
                 source,
-                self.config.vocabulary.clone(),
+                self.config.dictionary.clone(),
                 self.config.runtime.clone(),
                 if cfg!(debug_assertions) {
                     // CAP_GPUI_MEETING_STUB_MODEL answers stub clips when the
@@ -1696,11 +1922,18 @@ impl Worker {
     /// Hands a clip to its track's lane. Live clips carry the track's
     /// speaker session; repair clips come after the fact and do not.
     fn dispatch(&mut self, clip: Clip, budget: Duration, probe: bool) -> Result<(), Clip> {
-        let EngineMode::Cloud { language } = self.mode.clone() else {
+        let EngineMode::Cloud { mut language } = self.mode.clone() else {
             return Err(clip);
         };
         let source = clip.jobs.first().map(|j| j.source).unwrap_or_default();
         let index = source_index(source);
+        if clip.repair.is_none()
+            && let Some(first) = clip.jobs.first()
+            && let Some(hint) =
+                self.languages[index].cloud_hint(&language, first.start_ms(), clip.duration_ms())
+        {
+            language = hint.to_string();
+        }
         let speakers = match (&clip.repair, &self.voices) {
             (None, Some(_)) => {
                 let track = if index == 0 { "mic" } else { "system" };
@@ -1842,6 +2075,18 @@ impl Worker {
                 self.publish_status();
                 let source = clip.jobs.first().map(|j| j.source).unwrap_or_default();
                 if clip.repair.is_none()
+                    && let Some(last) = clip.jobs.last()
+                    && matches!(&self.mode, EngineMode::Cloud { language } if language == "auto")
+                {
+                    let end = last.start_ms() + timeline::samples_to_ms(last.samples.len() as u64);
+                    self.languages[source_index(source)].observe_cloud(
+                        transcript.language.as_deref(),
+                        end,
+                        clip.duration_ms(),
+                        transcript.words.iter().map(|w| w.text.as_str()),
+                    );
+                }
+                if clip.repair.is_none()
                     && let Some(voices) = self.voices.as_mut()
                 {
                     // One clip's letters at a time: a letter is one person
@@ -1857,11 +2102,16 @@ impl Worker {
                         .collect();
                     voices.farm_clip(source, &words);
                 }
+                if clip.repair.is_none() {
+                    for part in &clip.parts {
+                        self.review
+                            .submitted(source, part.source_start_sample, part.len);
+                    }
+                }
                 let parts: Vec<u64> = clip.parts.iter().map(|p| p.source_start_sample).collect();
-                for (start_sample, mut words) in
+                for (start_sample, words) in
                     parts.into_iter().zip(clip.words_by_part(&transcript.words))
                 {
-                    self.spell(&mut words);
                     self.commit(source, start_sample, words);
                 }
                 if let Some(gap) = clip.repair.as_ref() {
@@ -2258,10 +2508,10 @@ impl Worker {
                         ..job.clone()
                     };
                     let from = job.start_ms();
-                    self.transcribe(local, &with_context)
+                    self.transcribe(local, &with_context, None)
                         .map(|words| words.into_iter().filter(|w| w.end_ms > from).collect())
                 }
-                None => self.transcribe(local, &job),
+                None => self.transcribe(local, &job, None),
             };
             match heard {
                 Ok(words) => self.commit(job.source, job.start_sample, words),
@@ -2378,9 +2628,13 @@ impl Worker {
     /// Every 30 ms frame of a track's saved audio as (timeline sample, dB),
     /// and the timeline sample where its saved audio really ends (the last
     /// frame is usually partial, so it is not the last frame's start + 480).
-    fn track_levels(&self, source: Source) -> (Vec<(u64, f32)>, u64) {
-        let mut parts: Vec<&AudioPart> =
-            self.config.audio.iter().filter(|p| p.source == source).collect();
+    fn track_levels(&self, source: Source, plan: &mut refine::Plan) -> (Vec<(u64, f32)>, u64) {
+        let mut parts: Vec<&AudioPart> = self
+            .config
+            .audio
+            .iter()
+            .filter(|p| p.source == source)
+            .collect();
         parts.sort_by_key(|p| p.offset_samples);
         let mut levels = Vec::new();
         let mut end = 0u64;
@@ -2397,6 +2651,7 @@ impl Worker {
                 let Ok(samples) = reader.read(at, SWEEP_READ_SAMPLES) else {
                     break;
                 };
+                plan.capture(source, part.offset_samples + at, &samples);
                 for (n, frame) in samples.chunks(SWEEP_FRAME).enumerate() {
                     if frame.len() < SWEEP_FRAME / 2 {
                         continue;
@@ -2420,7 +2675,7 @@ impl Worker {
     /// a quiet voice, a word the model dropped, a stretch lost some other
     /// way). Microphone stretches during the call's own speech are left
     /// alone: that is the call heard in the room. True when it found any.
-    fn coverage_sweep(&mut self) -> bool {
+    fn coverage_sweep(&mut self, plan: &mut refine::Plan) -> bool {
         if self.config.audio.is_empty() {
             return false;
         }
@@ -2435,7 +2690,7 @@ impl Worker {
         let heard = self.heard_spans();
         let mut found = false;
         for source in [Source::Mic, Source::System] {
-            let (levels, end) = self.track_levels(source);
+            let (levels, end) = self.track_levels(source, plan);
             let missing = within_track(
                 sweep_missing(
                     &levels,
@@ -2680,6 +2935,7 @@ fn cloud_stub(
     Some(
         words
             .map(|words| cloud::CloudTranscript {
+                language: None,
                 text: words
                     .iter()
                     .map(|w| w.text.trim())

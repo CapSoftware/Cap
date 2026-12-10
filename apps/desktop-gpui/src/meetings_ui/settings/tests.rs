@@ -553,24 +553,83 @@ fn the_voice_row_shows_what_was_learnt_and_forgetting_removes_it(cx: &mut TestAp
 }
 
 #[test]
-fn cap_notes_asks_for_one_model_and_the_one_that_writes_the_language() {
+fn cap_notes_recommends_a_model_that_can_write_the_language() {
     use super::shared::{NotesModelWhy, notes_model};
     let mut settings = MeetingSettings::default();
-    let tuned = notes_model(&settings);
-    if crate::transcription::supports_parakeet() {
-        assert_eq!(tuned.model.name, crate::meetings::NOTES_MODEL);
-        assert_eq!(tuned.why, NotesModelWhy::Tuned);
-        for code in ["en", "de", "uk"] {
-            settings.transcription.language = Language::Code(code.into());
-            assert_eq!(notes_model(&settings).why, NotesModelWhy::Tuned, "{code}");
+    let parakeet = crate::transcription::supports_parakeet();
+    let nano = crate::transcription::NANO_MODEL;
+    for code in ["auto", "en", "de", "uk", "ja", "zh", "hi", "ar"] {
+        settings.transcription.language = if code == "auto" {
+            Language::Auto
+        } else {
+            Language::Code(code.into())
+        };
+        let notes = notes_model(&settings);
+        let expected = if crate::transcription::nano_recommended(code) {
+            nano
+        } else if parakeet && crate::transcription::parakeet_writes(code) {
+            "best"
+        } else {
+            "small"
+        };
+        assert_eq!(notes.model.name, expected, "{code}");
+        assert_eq!(notes.choices[0].name, expected);
+        assert_eq!(
+            notes.preference(0),
+            Some(cap_meetings::settings::DEFAULT_LOCAL_MODEL)
+        );
+        assert_eq!(notes.preference(notes.choices.len()), None);
+        assert!(
+            notes
+                .choices
+                .iter()
+                .all(|m| crate::transcription::model_supports_language(m.name, code))
+        );
+        if expected == nano {
+            assert_eq!(
+                notes.preference(1),
+                Some(crate::meetings::notes_fallback(
+                    &settings.transcription.language
+                ))
+            );
+            assert_eq!(notes.model.size, "486MB");
+        } else {
+            assert_eq!(notes.choices.len(), 1);
         }
-        settings.transcription.language = Language::Code("ja".into());
-        let other = notes_model(&settings);
-        assert_eq!(other.model.name, crate::meetings::NOTES_FALLBACK_MODEL);
-        assert_eq!(other.why, NotesModelWhy::Language);
-    } else {
-        assert_eq!(tuned.model.name, crate::meetings::NOTES_FALLBACK_MODEL);
-        assert_eq!(tuned.why, NotesModelWhy::NeedsAppleSilicon);
+        let why = if expected != "small" {
+            NotesModelWhy::Tuned
+        } else if parakeet {
+            NotesModelWhy::Language
+        } else {
+            NotesModelWhy::NeedsAppleSilicon
+        };
+        assert_eq!(notes.why, why, "{code}");
+    }
+}
+
+#[gpui::test]
+fn notes_model_menu_keeps_an_explicit_choice_and_restores_the_default(cx: &mut TestAppContext) {
+    let mut initial = MeetingSettings::default();
+    initial.transcription.local_model = "medium".into();
+    let (settings, meetings, mut cx, _dir) = open(cx, initial);
+    let models = settings.read_with(&mut cx, |s, _| s.meetings_menu_items(MeetingsMenu::Model));
+    assert!(models.len() >= 2);
+    assert_eq!(models.iter().filter(|m| m.checked).count(), 1);
+    assert!(models.last().unwrap().checked);
+    choose(&settings, MeetingsMenu::Model, models.len() - 1, &mut cx);
+    assert_eq!(read(&meetings, &mut cx).transcription.local_model, "medium");
+    choose(&settings, MeetingsMenu::Model, 0, &mut cx);
+    let saved = read(&meetings, &mut cx);
+    assert_eq!(
+        saved.transcription.local_model,
+        cap_meetings::settings::DEFAULT_LOCAL_MODEL
+    );
+    if crate::transcription::nano_recommended("auto") {
+        choose(&settings, MeetingsMenu::Model, 1, &mut cx);
+        assert_eq!(
+            read(&meetings, &mut cx).transcription.local_model,
+            crate::meetings::notes_fallback(&Language::Auto)
+        );
     }
 }
 

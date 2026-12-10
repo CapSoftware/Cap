@@ -16,7 +16,7 @@ use crate::editor::NotesEditor;
 use crate::layout::{self, BlockLayout, Decor, Marked, tabular_font};
 use crate::outline::{self, Band, Segment};
 use crate::reveal::Reveal;
-use crate::store::{Autoscroll, Geometry, LayoutRequest, Painted, Store};
+use crate::store::{Autoscroll, Geometry, LayoutRequest, Painted, SourceTarget, Store};
 
 /// The caret blinks in two steps, like the system's text fields: a fade
 /// repainted the whole editor every frame for a third of each second.
@@ -962,7 +962,11 @@ impl Element for NotesElement {
             let Some(block) = doc.blocks.get(mark.block) else {
                 continue;
             };
-            if block.text.len() != mark.text_len || block.text.is_empty() {
+            if block.origin != cap_notes::Origin::Generated
+                || block.text.is_empty()
+                || block.text.as_str() != mark.text.as_ref()
+                || block.text.get(mark.range.clone()).is_none_or(str::is_empty)
+            {
                 continue;
             }
             let Some(layout) = store.slots[mark.block].layout.as_ref() else {
@@ -970,10 +974,15 @@ impl Element for NotesElement {
             };
             let lh = layout.metrics.line_height;
             let virt = layout.to_virtual(0)..layout.to_virtual(block.text.len());
-            let rects: Vec<(f32, f32, f32, f32)> = layout.range_rects(virt);
+            let mut rects = layout.range_rects(virt);
             let Some(&(_, last_y, last_x, _)) = rects.last() else {
                 continue;
             };
+            if mark.range != (0..block.text.len()) {
+                rects = layout.range_rects(
+                    layout.to_virtual(mark.range.start)..layout.to_virtual(mark.range.end),
+                );
+            }
             let hover = this.source_hover.filter(|h| h.mark == mark_ix);
             if let Some(hover) = hover {
                 let t = if reduce_motion {
@@ -1011,7 +1020,7 @@ impl Element for NotesElement {
                         p.text_top + y0 + lh,
                     ),
                     mark_ix,
-                    false,
+                    SourceTarget::Text,
                 ));
             }
             let key: SharedString = format!("\u{1}src {}", mark.label).into();
@@ -1038,13 +1047,40 @@ impl Element for NotesElement {
             let width = f32::from(store.labels[&key].width);
             // After the point's last word; when that line is full the time
             // may run into the margin beside it, never past the page.
-            let x = p.text_left + last_x + 8.;
-            if x + width <= f32::from(bounds.right()) - 4. {
-                let y = p.text_top + last_y;
+            let mut x = p.text_left + last_x + 8.;
+            let y = p.text_top + last_y;
+            let right = f32::from(bounds.right()) - 4.;
+            if mark.playable && x + 18. <= right {
+                let mid = y + lh / 2.;
+                under.push(quad(
+                    rect(x, mid - 9., x + 18., mid + 9.),
+                    px(9.),
+                    with_alpha(theme.accent, if hover.is_some() { 0.18 } else { 0.09 }),
+                    px(0.),
+                    transparent_black(),
+                    Default::default(),
+                ));
+                if let Some(path) = build_path(&[
+                    Segment::Move(x + 6.5, mid - 4.),
+                    Segment::Line(x + 13., mid),
+                    Segment::Line(x + 6.5, mid + 4.),
+                ]) {
+                    strokes.push((path, theme.accent));
+                }
+                store.source_hits.push((
+                    rect(x - 3., y, x + 21., y + lh),
+                    mark_ix,
+                    SourceTarget::Play,
+                ));
+                x += 25.;
+            }
+            if x + width <= right {
                 labels.push((key, point(px(x), px(y)), px(lh)));
-                store
-                    .source_hits
-                    .push((rect(x - 4., y, x + width + 4., y + lh), mark_ix, true));
+                store.source_hits.push((
+                    rect(x - 4., y, x + width + 4., y + lh),
+                    mark_ix,
+                    SourceTarget::Timestamp,
+                ));
             }
         }
 

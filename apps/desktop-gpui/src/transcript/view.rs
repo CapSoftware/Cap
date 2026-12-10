@@ -2563,7 +2563,7 @@ impl EditorWindow {
         let theme = self.theme;
         self.ensure_captions_init(cx);
         let snapshot = crate::transcription::ui_snapshot(&self.project_path);
-        let model = self.selected_caption_model();
+        let model = self.caption_model_for(&snapshot);
         let downloaded = snapshot.downloaded.contains(model.name);
         let download = snapshot
             .download
@@ -2627,18 +2627,32 @@ impl EditorWindow {
             .when(download.is_none(), |button| {
                 button.icon("icons/download.svg")
             })
-            .label(if download.is_some() {
-                tr::editor::tabs::captions::downloading((model.label)(), percent)
+            .label(if let Some(job) = download {
+                let label = crate::editor_tabs::CAPTION_MODELS
+                    .iter()
+                    .find(|entry| entry.name == job.model)
+                    .map_or_else(|| (model.label)(), |entry| (entry.label)());
+                tr::editor::tabs::captions::downloading(label, percent)
             } else {
                 tr::editor::tabs::captions::download((model.label)())
             })
             .disabled(download.is_some())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.start_caption_model_download(cx);
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.start_caption_model_download(model.name, cx);
             }))
             .into_any_element()
         };
 
+        let failed = snapshot.download.filter(|job| {
+            has_audio
+                && !downloaded
+                && job.model == model.name
+                && job.state == crate::transcription::DownloadState::Failed
+        });
+        let alternate = failed.as_ref().and_then(|_| {
+            crate::editor_tabs::available_caption_models(self.sidebar.caption_language)
+                .find(|other| other.name != model.name)
+        });
         crate::editor_side_panel::panel_empty_state(
             &theme,
             "icons/scan-text.svg",
@@ -2646,14 +2660,35 @@ impl EditorWindow {
             description,
         )
         .child(div().pt(px(6.)).child(action))
-        .children(snapshot.generation_error.map(|error| {
-            div()
-                .max_w(px(280.))
-                .text_size(px(12.))
-                .text_center()
-                .text_color(Hsla::from(theme.red_9))
-                .child(error)
+        .children(alternate.map(|other| {
+            ui::Button::editor(
+                &theme,
+                "transcript-alternate-model",
+                ui::ButtonVariant::Gray,
+                ui::ButtonSize::Sm,
+            )
+            .label(format!(
+                "{} · {}",
+                tr::transcription::download::try_other(),
+                (other.label)()
+            ))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.select_caption_model(other.name, cx);
+            }))
         }))
+        .children(
+            failed
+                .map(|job| job.message)
+                .or(snapshot.generation_error)
+                .map(|error| {
+                    div()
+                        .max_w(px(280.))
+                        .text_size(px(12.))
+                        .text_center()
+                        .text_color(Hsla::from(theme.red_9))
+                        .child(error)
+                }),
+        )
         .into_any_element()
     }
 

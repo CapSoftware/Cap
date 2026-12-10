@@ -43,7 +43,7 @@ use cap_meetings::{
     session::{OwnCall, Session, SessionAction, SessionState, Warning},
     settings::{Engine, Language, MeetingSettings, Microphone},
     templates::{self, Template},
-    transcript::{EchoConfig, LogLine, Transcript, Utterance, append_jsonl},
+    transcript::{EchoConfig, EchoReport, LogLine, Transcript, Utterance, Word, append_jsonl},
 };
 use cap_recording::feeds::microphone::{
     AddSender, MicrophoneFeed, MicrophoneSamples, RemoveSender,
@@ -137,8 +137,13 @@ const LID_TRIAL_LONGEST: Duration = Duration::from_millis(4_500);
 const LID_LOOKUP_BOUND: Duration = Duration::from_secs(3);
 const DISK_CHECK_EVERY: Duration = Duration::from_secs(30);
 const NO_TAP_CALLBACKS_AFTER: Duration = Duration::from_secs(3);
-const LOCAL_MODELS: [&str; 4] = ["best", "best-max", "medium", "small"];
-/// Cap Notes is tuned for one speech model and asks for that one.
+const LOCAL_MODELS: [&str; 5] = [
+    crate::transcription::NANO_MODEL,
+    "best",
+    "best-max",
+    "medium",
+    "small",
+];
 pub const NOTES_MODEL: &str = "best";
 /// Where that model cannot run (a Mac without Apple silicon) or cannot write
 /// the meeting's language, the model that can.
@@ -778,7 +783,7 @@ struct Finishing {
     /// them have no saved audio to fill them from.
     open_gaps: u32,
     unrepairable: u32,
-    disk_failed: bool,
+    late: Option<Box<voices::LateResult>>,
     /// Finishing a meeting from an earlier run, not one just stopped.
     repair: bool,
     /// The transcript's size before the repair, to tell if it grew.
@@ -1087,8 +1092,23 @@ fn platform() -> Platform {
     }
 }
 
-/// The one speech model Cap Notes needs on this computer for `language`.
 pub fn notes_model(language: &Language) -> &'static str {
+    recommended_model(&language_code(language))
+}
+
+fn recommended_model(language: &str) -> &'static str {
+    if device::class() == device::Class::Capable && crate::transcription::nano_recommended(language)
+    {
+        return crate::transcription::NANO_MODEL;
+    }
+    notes_model_for(
+        device::class(),
+        crate::transcription::supports_parakeet(),
+        language,
+    )
+}
+
+pub fn notes_fallback(language: &Language) -> &'static str {
     notes_model_for(
         device::class(),
         crate::transcription::supports_parakeet(),
@@ -1096,10 +1116,54 @@ pub fn notes_model(language: &Language) -> &'static str {
     )
 }
 
-/// The rule behind `notes_model`: Parakeet where it runs and writes the
-/// language, otherwise Whisper small, and on a slow computer Whisper base
-/// in place of small (an Intel Mac always: small falls minutes behind
-/// there).
+pub fn preferred_notes_model(settings: &MeetingSettings) -> &'static str {
+    preferred_model(
+        &settings.transcription.local_model,
+        &language_code(&settings.transcription.language),
+    )
+}
+
+fn preferred_model(requested: &str, language: &str) -> &'static str {
+    LOCAL_MODELS
+        .into_iter()
+        .find(|&model| {
+            model == requested.trim()
+                && crate::transcription::model_supports_language(model, language)
+        })
+        .unwrap_or_else(|| recommended_model(language))
+}
+
+pub fn installed_notes_model(
+    settings: &MeetingSettings,
+    installed: impl Fn(&str) -> bool,
+) -> Option<&'static str> {
+    installed_model_for(
+        &settings.transcription.local_model,
+        &language_code(&settings.transcription.language),
+        installed,
+    )
+}
+
+fn installed_model_for(
+    requested: &str,
+    language: &str,
+    installed: impl Fn(&str) -> bool,
+) -> Option<&'static str> {
+    let preferred = preferred_model(requested, language);
+    let recommended = recommended_model(language);
+    let fallback = notes_model_for(
+        device::class(),
+        crate::transcription::supports_parakeet(),
+        language,
+    );
+    [preferred, recommended, fallback]
+        .into_iter()
+        .chain(LOCAL_MODELS)
+        .find(|model| {
+            crate::transcription::model_supports_language(model, language) && installed(model)
+        })
+}
+
 pub fn notes_model_for(class: device::Class, parakeet: bool, language: &str) -> &'static str {
     let parakeet = parakeet && crate::transcription::parakeet_writes(language);
     match class {
@@ -1336,6 +1400,16 @@ impl Meetings {
             return;
         }
         let mic_changed = next.recording.microphone != self.settings.recording.microphone;
+        if next.transcription.entries() != self.settings.transcription.entries() {
+            for engine in self
+                .recording
+                .iter()
+                .map(|r| &r.engine)
+                .chain(self.finishing.iter().map(|f| &f.engine))
+            {
+                engine.update_dictionary(next.transcription.entries());
+            }
+        }
         cloud::update_permission(
             &mut self.cloud_repair_enabled,
             next.transcription.engine == Engine::Cloud,
@@ -2425,35 +2499,16 @@ impl Meetings {
         cx.emit(MeetingEvent::LibraryChanged);
     }
 
-    /// The notes model first; then, so nobody is left without a transcript
-    /// while it downloads, any other model already on this computer.
     fn resolve_local_model(&self, language: &str) -> Option<LocalModel> {
-        let requested = self.settings.transcription.local_model.trim().to_string();
-        let mut candidates: Vec<String> =
-            vec![notes_model(&self.settings.transcription.language).to_string()];
-        if requested != cap_meetings::settings::DEFAULT_LOCAL_MODEL {
-            candidates.push(requested);
-        } else {
-            if let Some(saved) =
-                crate::store::store_section(crate::transcription::GPUI_STORE_SECTION)
-                    .get(crate::transcription::SELECTED_MODEL_KEY)
-                    .and_then(serde_json::Value::as_str)
-            {
-                candidates.push(saved.to_string());
-            }
-            candidates.extend(LOCAL_MODELS.iter().map(|m| m.to_string()));
-        }
-        candidates
-            .into_iter()
-            .filter(|m| {
-                crate::transcription::supports_parakeet()
-                    || !crate::transcription::is_parakeet_model(m)
-            })
-            .find(|m| crate::transcription::live_model_ready(m, language).is_ok())
-            .map(|model| LocalModel {
-                model,
-                language: language.to_string(),
-            })
+        installed_model_for(
+            &self.settings.transcription.local_model,
+            language,
+            crate::transcription::model_available,
+        )
+        .map(|model| LocalModel {
+            model: model.to_string(),
+            language: language.to_string(),
+        })
     }
 
     fn engine_plan(&mut self, cx: &mut Context<Self>) -> (EngineMode, Option<LocalModel>, bool) {
@@ -4218,10 +4273,7 @@ impl Meetings {
             transcript_path,
             mode: mode.clone(),
             fallback,
-            vocabulary: self.settings.transcription.vocabulary.clone(),
-            dictionary: std::sync::Arc::new(cap_meetings::dictionary::Corrector::new(
-                self.settings.transcription.entries(),
-            )),
+            dictionary: engine::LiveDictionary::new(self.settings.transcription.entries()),
             live,
             slow_cloud_live,
             voices: voices_config,
@@ -4815,7 +4867,7 @@ impl Meetings {
             voices,
             open_gaps: 0,
             unrepairable: 0,
-            disk_failed: false,
+            late: None,
             repair: false,
             chars_before: 0,
         });
@@ -5106,6 +5158,33 @@ impl Meetings {
 
     fn on_engine_event(&mut self, event: EngineEvent, cx: &mut Context<Self>) {
         match event {
+            EngineEvent::Refined { doc_id, changes } => {
+                if let Some((transcript, _)) = self.edit_target(&doc_id) {
+                    let lines: Vec<_> = changes
+                        .into_iter()
+                        .filter_map(|change| change.apply(transcript))
+                        .collect();
+                    if !lines.is_empty() {
+                        self.edit_voices(&doc_id, lines, cx);
+                    }
+                }
+            }
+            EngineEvent::Respell { doc_id, corrector } => {
+                if let Some((transcript, _)) = self.edit_target(&doc_id) {
+                    let changes: Vec<_> = transcript
+                        .utterances()
+                        .iter()
+                        .filter_map(|line| respell(&corrector, line))
+                        .collect();
+                    if !changes.is_empty() {
+                        for line in changes {
+                            transcript.upsert(line);
+                        }
+                        self.dirty_transcripts.insert(doc_id);
+                        self.schedule_notify(cx);
+                    }
+                }
+            }
             EngineEvent::Utterance { doc_id, utterance } => {
                 let is_final = utterance.is_final;
                 let source = utterance.source;
@@ -5148,14 +5227,18 @@ impl Meetings {
                         let _ =
                             engine.send(EngineCommand::EchoStretches(echo.stretches().to_vec()));
                     }
-                    if !echoes.is_empty() {
-                        let line = vec![LogLine::Delete { ids: echoes }];
-                        if let Some(engine) = engine
-                            && let Err(EngineCommand::Append(lines)) =
-                                engine.send(EngineCommand::Append(line))
-                        {
-                            self.append_direct(&doc_id, lines);
-                        }
+                    let mut updates = echoes.trimmed;
+                    if !echoes.removed.is_empty() {
+                        updates.push(LogLine::Delete {
+                            ids: echoes.removed,
+                        });
+                    }
+                    if !updates.is_empty()
+                        && let Some(engine) = engine
+                        && let Err(EngineCommand::Append(lines)) =
+                            engine.send(EngineCommand::Append(updates))
+                    {
+                        self.append_direct(&doc_id, lines);
                     }
                 }
                 if unknown && is_final {
@@ -5191,13 +5274,16 @@ impl Meetings {
                 self.apply_final_voices(&doc_id, *voices, cx);
             }
             EngineEvent::LateSpeakers { doc_id, late } => {
-                self.apply_late_voices(&doc_id, *late, cx);
+                if let Some(finishing) = self.finishing.iter_mut().find(|f| f.doc_id == doc_id) {
+                    finishing.late = Some(late);
+                } else {
+                    self.apply_late_voices(&doc_id, *late, cx);
+                }
             }
             EngineEvent::Status { doc_id, status } => {
                 if let Some(finishing) = self.finishing.iter_mut().find(|f| f.doc_id == doc_id) {
                     finishing.open_gaps = status.gaps;
                     finishing.unrepairable = status.unrepairable;
-                    finishing.disk_failed = status.disk_failed;
                 }
                 if let Some(active) = self.active.as_mut().filter(|a| a.doc_id == doc_id) {
                     active.engine = status;
@@ -5208,7 +5294,49 @@ impl Meetings {
                 doc_id,
                 wait,
                 attempts,
-            } => self.on_drained(doc_id, wait, attempts, cx),
+                echo_prefixes,
+            } => self.finish_transcript(doc_id, wait, attempts, echo_prefixes, cx),
+        }
+    }
+
+    fn finish_transcript(
+        &mut self,
+        doc_id: String,
+        wait: Option<engine::RepairWait>,
+        attempts: Vec<(String, bool)>,
+        echo_prefixes: HashMap<String, Vec<Word>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(finishing) = self.finishing.iter().find(|f| f.doc_id == doc_id) else {
+            return;
+        };
+        if !finishing.repair && self.recording.as_ref().is_none_or(|r| r.doc_id != doc_id) {
+            let terms = cap_meetings::dictionary::spellings(self.settings.transcription.entries());
+            let edits = finishing.transcript.mixed_echo_edits(
+                &terms,
+                &echo_prefixes,
+                &finishing.echo.heard_spans(),
+            );
+            if !edits.is_empty() {
+                self.edit_voices(&doc_id, edits, cx);
+            }
+        }
+        // Auto-notes reload the file as soon as the meeting leaves finishing.
+        // Its last speaker and transcript edits can still be in the writer queue.
+        let (done, saved) = flume::bounded(1);
+        if let Some(finishing) = self.finishing.iter().find(|f| f.doc_id == doc_id)
+            && finishing.engine.send(EngineCommand::Flush(done)).is_ok()
+        {
+            cx.spawn(async move |this, cx| {
+                let written = saved.recv_async().await.unwrap_or(false);
+                this.update(cx, |this, cx| {
+                    this.on_drained(doc_id, wait, attempts, written, cx)
+                })
+                .ok();
+            })
+            .detach();
+        } else {
+            self.on_drained(doc_id, wait, attempts, false, cx);
         }
     }
 
@@ -5217,6 +5345,7 @@ impl Meetings {
         doc_id: String,
         wait: Option<engine::RepairWait>,
         attempts: Vec<(String, bool)>,
+        written: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(index) = self.finishing.iter().position(|f| f.doc_id == doc_id) else {
@@ -5257,7 +5386,7 @@ impl Meetings {
                 tracing::info!(doc_id, added = chars - finishing.chars_before, "a repair added words after the notes were written");
                 persist::set_flag(&mut meta, persist::NOTES_STALE_KEY, true);
             }
-            match persist::after_drain(&mut meta, &attempts, finishing.disk_failed, wait) {
+            match persist::after_drain(&mut meta, &attempts, !written, wait) {
                 (true, _) => {
                     tracing::warn!(doc_id, gaps = finishing.open_gaps, "meeting audio left to repair at the next launch");
                 }
@@ -5279,10 +5408,7 @@ impl Meetings {
             // through resumes into it even if nobody had spoken yet.
             let resumable = self.session.last_stop_reason() == Some(StopReason::Sleep)
                 && self.session.resume_may_follow();
-            let empty = saved.is_ok()
-                && !again
-                && !finishing.disk_failed
-                && false_start(&library, &meta, chars);
+            let empty = saved.is_ok() && !again && written && false_start(&library, &meta, chars);
             if resumable && empty {
                 self.sleep_kept = Some(doc_id.clone());
             } else if empty {
@@ -5306,13 +5432,19 @@ impl Meetings {
             && self.session_doc.as_deref() == Some(doc_id.as_str())
         {
             self.session_doc = None;
-            let actions = self.session.on_capture_stopped(self.now(), chars);
+            let mut actions = self.session.on_capture_stopped(self.now(), chars);
+            if !written {
+                actions.retain(|action| !matches!(action, SessionAction::GenerateNotes));
+            }
             self.apply_session_actions(actions, cx);
         }
-        if finishing.generate_notes && !heard_nothing {
+        if written && let Some(late) = finishing.late {
+            self.apply_late_voices(&doc_id, *late, cx);
+        }
+        if written && finishing.generate_notes && !heard_nothing {
             self.start_auto_notes(doc_id.clone(), cx);
         }
-        if finishing.repair && !heard_nothing && !finishing.generate_notes {
+        if written && finishing.repair && !heard_nothing && !finishing.generate_notes {
             self.notes_after_repair(&doc_id, cx);
         }
         self.drop_scratch_when_done(&doc_id, cx);
@@ -5408,10 +5540,7 @@ impl Meetings {
             transcript_path: path,
             mode,
             fallback,
-            vocabulary: self.settings.transcription.vocabulary.clone(),
-            dictionary: std::sync::Arc::new(cap_meetings::dictionary::Corrector::new(
-                self.settings.transcription.entries(),
-            )),
+            dictionary: engine::LiveDictionary::new(self.settings.transcription.entries()),
             live: false,
             slow_cloud_live: None,
             voices,
@@ -5443,7 +5572,7 @@ impl Meetings {
             voices: LiveVoices::default(),
             open_gaps,
             unrepairable: 0,
-            disk_failed: false,
+            late: None,
             repair: true,
             chars_before,
         });
@@ -5571,16 +5700,19 @@ impl Meetings {
             .map(|(t, _)| Cow::Owned(t))
     }
 
-    fn edit_transcript(&mut self, doc_id: &str, line: LogLine, cx: &mut Context<Self>) {
-        let target = if let Some(r) = self.recording.as_mut().filter(|r| r.doc_id == doc_id) {
+    fn edit_target(&mut self, doc_id: &str) -> Option<(&mut Transcript, &EngineHandle)> {
+        if let Some(r) = self.recording.as_mut().filter(|r| r.doc_id == doc_id) {
             Some((&mut r.transcript, &r.engine))
         } else {
             self.finishing
                 .iter_mut()
                 .find(|f| f.doc_id == doc_id)
                 .map(|f| (&mut f.transcript, &f.engine))
-        };
-        match target {
+        }
+    }
+
+    fn edit_transcript(&mut self, doc_id: &str, line: LogLine, cx: &mut Context<Self>) {
+        match self.edit_target(doc_id) {
             Some((transcript, engine)) => {
                 transcript.apply(line.clone());
                 if let Err(EngineCommand::Append(lines)) =
@@ -5637,28 +5769,19 @@ impl Meetings {
         Self::library_changed_when(note, cx);
     }
 
-    /// "Always spell as": the dictionary learns `wrong` as a sounds-like form
-    /// of `right`, and this meeting's transcript is fixed in place. Returns
-    /// how many lines changed.
     pub fn always_spell(
         &mut self,
         doc_id: &str,
         wrong: &str,
         right: &str,
         cx: &mut Context<Self>,
-    ) -> usize {
+    ) -> bool {
         let (wrong, right) = (wrong.trim(), right.trim());
-        if wrong.is_empty() || right.is_empty() || wrong == right {
-            return 0;
+        let mut entries = self.settings.transcription.entries().to_vec();
+        if !cap_meetings::dictionary::learn_word(&mut entries, right, wrong) {
+            return false;
         }
-        self.update_settings(
-            |s| {
-                let mut entries = s.transcription.entries().to_vec();
-                cap_meetings::dictionary::learn(&mut entries, right, wrong);
-                s.transcription.dictionary = Some(entries);
-            },
-            cx,
-        );
+        self.update_settings(|s| s.transcription.dictionary = Some(entries), cx);
         crate::store::mirror_transcription_hints(&self.settings.transcription.vocabulary);
         let corrector =
             cap_meetings::dictionary::Corrector::new(&[cap_meetings::dictionary::Entry::new(
@@ -5674,11 +5797,23 @@ impl Meetings {
                     .collect()
             })
             .unwrap_or_default();
-        let count = fixed.len();
-        for utterance in fixed {
-            self.edit_transcript(doc_id, LogLine::Upsert { utterance }, cx);
+        if let Some((transcript, engine)) = self.edit_target(doc_id)
+            && engine
+                .send(EngineCommand::Respell(std::sync::Arc::new(corrector)))
+                .is_ok()
+        {
+            for line in fixed {
+                transcript.upsert(line);
+            }
+            cx.emit(MeetingEvent::TranscriptChanged {
+                doc_id: doc_id.to_string(),
+            });
+        } else {
+            for utterance in fixed.into_iter().filter(|u| u.is_final) {
+                self.edit_transcript(doc_id, LogLine::Upsert { utterance }, cx);
+            }
         }
-        count
+        true
     }
 
     pub fn delete_utterances(&mut self, doc_id: &str, ids: Vec<String>, cx: &mut Context<Self>) {
@@ -7558,7 +7693,7 @@ pub(crate) fn respell(
 /// saying it, on the devices of that stretch (`echo`): on a headset nothing
 /// comes back, and a quick "Yes." over the other side's "Yes" is the
 /// person's own.
-fn remove_echoes(transcript: &mut Transcript, echo: &mut echo_periods::EchoPeriods) -> Vec<String> {
+fn remove_echoes(transcript: &mut Transcript, echo: &mut echo_periods::EchoPeriods) -> EchoReport {
     let live: HashSet<String> = transcript
         .utterances()
         .iter()
@@ -7566,24 +7701,21 @@ fn remove_echoes(transcript: &mut Transcript, echo: &mut echo_periods::EchoPerio
         .map(|u| u.id.clone())
         .collect();
     let config = EchoConfig::default();
-    let report = transcript.suppress_echo_in(&config, &echo.heard_spans());
-    let mut removed = report.removed;
+    let mut report = transcript.suppress_echo_in(&config, &echo.heard_spans());
     let mut newly = false;
-    for at_ms in report.heard_at_ms {
+    for &at_ms in &report.heard_at_ms {
         newly |= echo.heard_at(at_ms);
     }
     if newly {
         // A sentence of the call just came back through the speakers: the
         // short pieces of it already on the microphone in that stretch go
         // too.
-        removed.extend(
-            transcript
-                .suppress_echo_in(&config, &echo.heard_spans())
-                .removed,
-        );
+        let second = transcript.suppress_echo_in(&config, &echo.heard_spans());
+        report.removed.extend(second.removed);
+        report.trimmed.extend(second.trimmed);
     }
-    removed.retain(|id| !live.contains(id));
-    removed
+    report.removed.retain(|id| !live.contains(id));
+    report
 }
 
 fn speakers_with_lines(
@@ -7664,6 +7796,8 @@ fn late_labels(
         tracing::info!(offered, "Nemotron after Stop: nothing left to move");
         return None;
     }
+    let skipped = offered - assign.len();
+    transcript.include_split_replies(&mut assign);
     let mut relabelled = transcript.clone();
     relabelled.assign_speakers(&assign);
     pass.speakers = speakers_with_lines(&pass.speakers, &relabelled);
@@ -7681,7 +7815,7 @@ fn late_labels(
     let changes = names.apply_late(&pass);
     tracing::info!(
         relabelled = assign.len(),
-        skipped = offered - assign.len(),
+        skipped,
         voices = pass.speakers.len(),
         renamed = changes.len(),
         "Nemotron after Stop moved lines"

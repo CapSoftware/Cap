@@ -19,6 +19,8 @@ use ffmpeg::{
     software::resampling,
 };
 
+use super::evidence::Excerpt;
+
 const RATE: u64 = 48_000;
 const CHUNK: usize = 960;
 const QUEUE_CHUNKS: usize = 50;
@@ -294,6 +296,7 @@ pub struct Shared {
     pub playing: AtomicBool,
     pub ended: AtomicBool,
     generation: AtomicU64,
+    excerpt: AtomicBool,
 }
 
 impl Shared {
@@ -361,12 +364,13 @@ impl rodio::Source for MixSource {
 }
 
 enum Command {
-    Play(u64),
+    Play(u64, Option<Excerpt>),
     Pause,
     Resume,
 }
 
 pub struct Player {
+    pub(super) parts: Vec<Part>,
     pub duration_ms: u64,
     pub shared: Arc<Shared>,
     commands: flume::Sender<Command>,
@@ -411,7 +415,7 @@ impl Player {
         let duration_ms = duration_ms.max(total_ms(&parts));
         let shared = Arc::new(Shared::default());
         let (commands, rx) = flume::unbounded::<Command>();
-        let thread_parts = parts;
+        let thread_parts = parts.clone();
         let thread_shared = shared.clone();
         let spawned = std::thread::Builder::new()
             .name("cap-documents-player".into())
@@ -420,6 +424,7 @@ impl Player {
             tracing::warn!(%error, "could not start the audio player");
         }
         Self {
+            parts,
             duration_ms,
             shared,
             commands,
@@ -427,7 +432,15 @@ impl Player {
     }
 
     pub fn play_from(&self, ms: u64) {
-        let _ = self.commands.send(Command::Play(ms.min(self.duration_ms)));
+        let _ = self
+            .commands
+            .send(Command::Play(ms.min(self.duration_ms), None));
+    }
+
+    pub(super) fn play_excerpt(&self, excerpt: Excerpt) {
+        let _ = self
+            .commands
+            .send(Command::Play(excerpt.start_ms, Some(excerpt)));
     }
 
     pub fn pause(&self) {
@@ -435,8 +448,15 @@ impl Player {
     }
 
     pub fn resume(&self) {
-        if self.shared.ended.load(Ordering::Relaxed) || self.position_ms() >= self.duration_ms {
+        let position = self.position_ms();
+        if position >= self.duration_ms {
             self.play_from(0);
+        } else if self.shared.ended.load(Ordering::Relaxed) {
+            self.play_from(if self.shared.excerpt.load(Ordering::Relaxed) {
+                position
+            } else {
+                0
+            });
         } else {
             let _ = self.commands.send(Command::Resume);
         }
@@ -463,7 +483,15 @@ fn run(parts: Vec<Part>, commands: flume::Receiver<Command>, shared: Arc<Shared>
     let mut started = false;
     while let Ok(command) = commands.recv() {
         match command {
-            Command::Play(ms) => {
+            Command::Play(ms, excerpt) => {
+                let decode_parts = if let Some(clip) = excerpt {
+                    let Some(part) = clip.audio(&parts).filter(|part| part.path.is_file()) else {
+                        continue;
+                    };
+                    vec![part]
+                } else {
+                    parts.clone()
+                };
                 let generation = shared.generation.fetch_add(1, Ordering::Relaxed) + 1;
                 if let Some(sink) = sink.take() {
                     sink.stop();
@@ -488,7 +516,6 @@ fn run(parts: Vec<Part>, commands: flume::Receiver<Command>, shared: Arc<Shared>
                     }
                 };
                 let (tx, rx) = flume::bounded(QUEUE_CHUNKS);
-                let decode_parts = parts.clone();
                 let decode_shared = shared.clone();
                 let spawned = std::thread::Builder::new()
                     .name("cap-documents-decode".into())
@@ -498,6 +525,7 @@ fn run(parts: Vec<Part>, commands: flume::Receiver<Command>, shared: Arc<Shared>
                 }
                 shared.start_ms.store(ms, Ordering::Relaxed);
                 shared.emitted.store(0, Ordering::Relaxed);
+                shared.excerpt.store(excerpt.is_some(), Ordering::Relaxed);
                 shared.ended.store(false, Ordering::Relaxed);
                 shared.playing.store(true, Ordering::Relaxed);
                 new_sink.append(MixSource {

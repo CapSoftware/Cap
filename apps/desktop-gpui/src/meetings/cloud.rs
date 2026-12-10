@@ -228,6 +228,7 @@ impl SpeakerSession {
 #[serde(default, rename_all = "camelCase")]
 pub struct CloudTranscript {
     pub text: String,
+    pub language: Option<String>,
     pub words: Vec<CloudWord>,
 }
 
@@ -663,8 +664,10 @@ mod tests {
     fn a_word_without_a_speaker_field_still_parses() {
         let t: CloudTranscript = serde_json::from_str(r#"{"text":"hi","words":[{"text":"hi","startMs":1,"endMs":2}]}"#).unwrap();
         assert_eq!(t.words[0].speaker, None);
+        assert_eq!(t.language, None);
         let t: CloudTranscript =
-            serde_json::from_str(r#"{"text":"hi","words":[{"text":"hi","startMs":1,"endMs":2,"speaker":"B"}]}"#).unwrap();
+            serde_json::from_str(r#"{"text":"hi","language":"en","words":[{"text":"hi","startMs":1,"endMs":2,"speaker":"B"}]}"#).unwrap();
+        assert_eq!(t.language.as_deref(), Some("en"));
         assert_eq!(t.words[0].voice(), Some(1));
     }
 

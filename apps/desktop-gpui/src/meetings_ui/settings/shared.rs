@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use gpui::{AnyElement, App, Hsla, IntoElement, ParentElement, Styled, div, px, svg};
 
 use crate::{
-    editor_tabs::{CaptionModel, available_caption_models},
+    editor_tabs::{CAPTION_MODELS, CaptionModel},
     i18n::tr,
     meetings::{CalendarError, CalendarSource, Meetings, SourceConfig, SyncErrorKind},
     theme::Theme,
@@ -280,11 +280,36 @@ pub enum ModelState {
     Ready,
 }
 
-/// The one speech model Cap Notes needs here, and how far along it is.
 pub struct NotesModel {
     pub model: &'static CaptionModel,
+    pub choices: Vec<&'static CaptionModel>,
     pub state: ModelState,
     pub why: NotesModelWhy,
+    ready_alternative: Option<&'static CaptionModel>,
+}
+
+impl NotesModel {
+    pub fn preference(&self, index: usize) -> Option<&'static str> {
+        self.choices.get(index).map(|model| {
+            if index == 0 {
+                cap_meetings::settings::DEFAULT_LOCAL_MODEL
+            } else {
+                model.name
+            }
+        })
+    }
+
+    pub fn ready_note(&self) -> Option<String> {
+        self.ready_alternative.map(|model| {
+            let label = (model.label)();
+            tr::settings::meetings::transcription::using_model(label)
+        })
+    }
+
+    pub fn label(&self) -> String {
+        self.model
+            .picker_label(self.choices[0].name == self.model.name)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -348,25 +373,48 @@ fn fake_model() -> Option<ModelState> {
     })
 }
 
-pub fn notes_model(settings: &MeetingSettings) -> NotesModel {
-    let name = crate::meetings::notes_model(&settings.transcription.language);
-    let models = available_caption_models();
-    let model = models
+fn notes_catalogue_entry(name: &str) -> &'static CaptionModel {
+    CAPTION_MODELS
         .iter()
-        .find(|m| m.name == name)
-        .or_else(|| (name == SLOW_NOTES_CAPTION_MODEL.name).then_some(&SLOW_NOTES_CAPTION_MODEL))
-        .unwrap_or(&models[0]);
+        .find(|model| model.name == name)
+        .unwrap_or(&SLOW_NOTES_CAPTION_MODEL)
+}
+
+fn notes_choices(
+    recommended: &'static str,
+    fallback: &'static str,
+    preferred: &'static str,
+) -> Vec<&'static CaptionModel> {
+    let mut choices = vec![notes_catalogue_entry(recommended)];
+    if fallback != recommended {
+        choices.push(notes_catalogue_entry(fallback));
+    }
+    if preferred != recommended && preferred != fallback {
+        choices.push(notes_catalogue_entry(preferred));
+    }
+    choices
+}
+
+pub fn notes_model(settings: &MeetingSettings) -> NotesModel {
+    let language = &settings.transcription.language;
+    let name = crate::meetings::preferred_notes_model(settings);
+    let model = notes_catalogue_entry(name);
+    let choices = notes_choices(
+        crate::meetings::notes_model(language),
+        crate::meetings::notes_fallback(language),
+        name,
+    );
     let why = if crate::meetings::device::slow() {
         NotesModelWhy::Slow
-    } else if name == crate::meetings::NOTES_MODEL {
+    } else if name == transcription::NANO_MODEL || transcription::is_parakeet_model(name) {
         NotesModelWhy::Tuned
     } else if transcription::supports_parakeet() {
         NotesModelWhy::Language
     } else {
         NotesModelWhy::NeedsAppleSilicon
     };
+    let snapshot = transcription::ui_snapshot(std::path::Path::new(""));
     let state = fake_model().unwrap_or_else(|| {
-        let snapshot = transcription::ui_snapshot(std::path::Path::new(""));
         match snapshot.download.as_ref().filter(|d| d.model == model.name) {
             Some(d) if d.state == DownloadState::Downloading => ModelState::Downloading(d.progress),
             Some(d) if d.state == DownloadState::Failed => ModelState::Failed,
@@ -374,15 +422,33 @@ pub fn notes_model(settings: &MeetingSettings) -> NotesModel {
             _ => ModelState::Missing,
         }
     });
-    NotesModel { model, state, why }
+    let ready_alternative = if state == ModelState::Ready {
+        None
+    } else {
+        crate::meetings::installed_notes_model(settings, |candidate| {
+            candidate != name
+                && snapshot.downloaded.contains(candidate)
+                && snapshot.deleting.as_deref() != Some(candidate)
+                && !snapshot.download.as_ref().is_some_and(|download| {
+                    download.model == candidate && download.state == DownloadState::Downloading
+                })
+        })
+        .map(notes_catalogue_entry)
+    };
+    NotesModel {
+        model,
+        choices,
+        state,
+        why,
+        ready_alternative,
+    }
 }
 
 pub fn local_ready(settings: &MeetingSettings) -> bool {
-    notes_model(settings).state == ModelState::Ready
+    let notes = notes_model(settings);
+    notes.state == ModelState::Ready || notes.ready_alternative.is_some()
 }
 
-/// "870 MB" from a catalogue size such as "~870MB", with the reader's
-/// decimal mark.
 pub fn mega_size(size: &str) -> String {
     let size = size.trim_start_matches('~');
     for unit in ["MB", "GB"] {

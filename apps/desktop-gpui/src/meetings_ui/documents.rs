@@ -16,6 +16,7 @@ mod commands;
 #[cfg(debug_assertions)]
 pub mod dev;
 mod doodles;
+mod evidence;
 pub(crate) mod export;
 pub(crate) mod format;
 mod glass;

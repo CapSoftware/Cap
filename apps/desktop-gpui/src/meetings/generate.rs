@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use cap_meetings::{
     library::{DocMeta, MeetingDetails},
-    templates::{NotesRequest, Template},
+    templates::{DEFAULT_TEMPLATE_ID, NotesRequest, Template},
     transcript::Transcript,
 };
 use futures_util::StreamExt;
@@ -225,10 +225,18 @@ pub struct NotesBody {
 
 pub fn notes_body(input: NotesInput<'_>) -> Result<NotesBody, NotesError> {
     let meeting = input.meta.meeting.clone().unwrap_or_default();
-    let prompt = input
+    let shared = input.transcript.microphone_may_be_shared();
+    let prompt = input.transcript.labelled_for_prompt(
+        TRANSCRIPT_MAX_CHARS,
+        if shared {
+            Some("Microphone")
+        } else {
+            input.self_name
+        },
+    );
+    let heard = input
         .transcript
-        .labelled_for_prompt(TRANSCRIPT_MAX_CHARS, input.self_name);
-    let heard = input.transcript.named_speakers(input.self_name);
+        .named_speakers(if shared { None } else { input.self_name });
     let participants = participant_names(&meeting, &heard);
     let mut builder = NotesRequest::builder(input.meta.title.clone(), input.template)
         .participants(participants)
@@ -248,19 +256,6 @@ pub fn notes_body(input: NotesInput<'_>) -> Result<NotesBody, NotesError> {
     }
 
     let title_requested = input.meta.title_is_auto || request.title.is_empty();
-    let sections: Vec<Value> = request
-        .template
-        .sections
-        .iter()
-        .filter(|s| !s.heading.trim().is_empty())
-        .take(12)
-        .map(|s| {
-            json!({
-                "heading": clip_chars(s.heading.trim(), 120),
-                "instruction": clip_chars(&s.instruction, 500),
-            })
-        })
-        .collect();
     let mut body = json!({
         "meetingId": meeting_id(&input.meta.id),
         "title": if title_requested { String::new() } else { clip_chars(&request.title, 300) },
@@ -279,14 +274,31 @@ pub fn notes_body(input: NotesInput<'_>) -> Result<NotesBody, NotesError> {
             .as_deref()
             .filter(|l| SUMMARY_LANGUAGES.contains(l))
             .unwrap_or("auto"),
-        "headingCount": request.heading_count.clamp(3, 10),
     });
-    if !sections.is_empty() {
-        body["template"] = json!({
-            "name": clip_chars(&request.template.name, 100),
-            "description": clip_chars(&input.template.description, 500),
-            "sections": sections,
-        });
+    // Without a template or count, Cap names each topic from the conversation.
+    // Older servers need the explicit shared-microphone attribution rules.
+    if shared || !input.template.built_in || input.template.id != DEFAULT_TEMPLATE_ID {
+        body["headingCount"] = json!(request.heading_count.clamp(3, 10));
+        let sections: Vec<Value> = request
+            .template
+            .sections
+            .iter()
+            .filter(|s| !s.heading.trim().is_empty())
+            .take(12)
+            .map(|s| {
+                json!({
+                    "heading": clip_chars(s.heading.trim(), 120),
+                    "instruction": clip_chars(&s.instruction, 500),
+                })
+            })
+            .collect();
+        if !sections.is_empty() {
+            body["template"] = json!({
+                "name": clip_chars(&request.template.name, 100),
+                "description": clip_chars(&input.template.description, 500),
+                "sections": sections,
+            });
+        }
     }
     if let Some(started_at) = request.started_at {
         body["startedAt"] = json!(started_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
@@ -396,9 +408,21 @@ pub fn ask_body(
     self_name: Option<&str>,
     vocabulary: &[String],
 ) -> Result<Value, NotesError> {
-    let user_label = transcript.user_label(self_name);
+    let shared = transcript.microphone_may_be_shared();
+    let user_label = if shared {
+        None
+    } else {
+        transcript.user_label(self_name)
+    };
     let transcript = transcript
-        .labelled_for_prompt(ASK_TRANSCRIPT_MAX_CHARS, self_name)
+        .labelled_for_prompt(
+            ASK_TRANSCRIPT_MAX_CHARS,
+            if shared {
+                Some("Microphone")
+            } else {
+                self_name
+            },
+        )
         .text;
     if question.trim().is_empty() {
         return Err(NotesError::Failed("empty question".into()));
