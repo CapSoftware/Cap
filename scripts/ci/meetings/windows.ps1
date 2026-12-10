@@ -81,12 +81,12 @@ if (-not $openssl) { $openssl = 'C:\Program Files\Git\usr\bin\openssl.exe' }
 & $openssl req -x509 -newkey rsa:2048 -nodes -keyout "$Work\key.pem" -out "$Work\cert.pem" -days 2 -subj "/CN=meet.google.com" -addext "subjectAltName=DNS:meet.google.com" 2>$null
 $chrome = @('C:\Program Files\Google\Chrome\Application\chrome.exe', 'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe') | Where-Object { Test-Path $_ } | Select-Object -First 1
 
-# The app finds its models in the user's local app data (Known Folder, not the environment).
-$M = "$([Environment]::GetFolderPath('LocalApplicationData'))\so.cap.desktop\transcription_models"
-New-Item -ItemType Directory -Force $M | Out-Null
-Get-ChildItem $Models | ForEach-Object {
-  if (Test-Path "$M\$($_.Name)") { return }
-  if ($_.PSIsContainer) { cmd /c mklink /J "$M\$($_.Name)" $_.FullName | Out-Null } else { Copy-Item $_.FullName $M\ }
+function Install-MeetingModels($DataDir) {
+  $dir = "$DataDir\transcription_models"
+  New-Item -ItemType Junction -Path $dir -Target $Models -ErrorAction Stop | Out-Null
+  if (-not (Test-Path -LiteralPath "$dir\parakeet-best\encoder-model.onnx" -PathType Leaf)) {
+    throw "Missing meeting model in $dir"
+  }
 }
 
 # The stand-in call page in Chrome for run dir $R, logging to $R\page_started.log; it starts the
@@ -126,6 +126,7 @@ function WarmCallPage {
 function Meeting($Case, $Engine, $Ask) {
   $R = "$Work\$Case"
   New-Item -ItemType Directory -Force "$R\data\meetings", "$R\shots" | Out-Null
+  Install-MeetingModels "$R\data"
   "{`"enabled`": true, `"setupCompleted`": true, `"transcription`": {`"engine`": `"$Engine`", `"live`": true, `"nameSpeakersFromApps`": true}}" | Set-Content -Encoding ascii "$R\data\meetings\settings.json"
   "{`"general_settings`":{`"hasCompletedOnboarding`":true,`"hasCompletedStartup`":true,`"enableNotifications`":false,`"enableTelemetry`":false,`"recordingCountdown`":0,`"serverUrl`":`"http://127.0.0.1:8899`"},`"auth`":{`"secret`":{`"api_key`":`"ci-test-key`"},`"user_id`":`"citestuser0001`",`"plan`":{`"upgraded`":true,`"manual`":false,`"last_checked`":$([DateTimeOffset]::Now.ToUnixTimeSeconds())},`"organizations`":[]}}" | Set-Content -Encoding ascii "$R\data\store"
   Set-CapProfileServerUrl "$R\data" 'http://127.0.0.1:8899'
@@ -201,6 +202,7 @@ function NotesWindow {
   # Opening the notes window again (its shortcut, then a meeting start) raises the one that is
   # open: exactly one "Cap Notes" window, in front. Real key input, no hooks.
   $R = "$Work\notes-window"; New-Item -ItemType Directory -Force "$R\data\meetings", "$R\shots" | Out-Null
+  Install-MeetingModels "$R\data"
   '{"enabled": true, "setupCompleted": true, "transcription": {"engine": "local", "live": true}}' | Set-Content -Encoding ascii "$R\data\meetings\settings.json"
   '{"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0},"hotkeys":{"hotkeys":{"openMeetingNotes":{"code":"KeyN","meta":false,"ctrl":true,"alt":true,"shift":false},"toggleMeetingNotes":{"code":"KeyY","meta":false,"ctrl":true,"alt":true,"shift":false}}}}' | Set-Content -Encoding ascii "$R\data\store"
   Set-CapProfileServerUrl "$R\data"
