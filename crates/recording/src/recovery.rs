@@ -9,9 +9,9 @@ use cap_enc_ffmpeg::fragmented_mp4::{read_fragment_prefix, tail_is_complete};
 use cap_enc_ffmpeg::remux::{
     concatenate_audio_to_ogg, concatenate_m4s_segments_with_init,
     concatenate_m4s_segments_with_init_validated, concatenate_video_fragments,
-    concatenate_video_fragments_on_timeline, get_media_duration, get_video_base_fps,
-    merge_video_audio, probe_media_valid, probe_video_can_decode, probe_video_seek_points,
-    remux_file,
+    concatenate_video_fragments_on_timeline, extend_video_to, get_media_duration,
+    get_video_base_fps, merge_video_audio, probe_media_valid, probe_video_can_decode,
+    probe_video_seek_points, remux_file,
 };
 use cap_project::{
     AudioMeta, Cursors, MultipleSegment, MultipleSegments, ProjectConfiguration, RecordingMeta,
@@ -243,6 +243,24 @@ pub const SEGMENT_START_TIMES_FILE: &str = "start-times.json";
 /// Where [`RecoveryManager::salvage`] keeps a recovered recording's track
 /// failure evidence, so it no longer blocks opening the recovered project.
 pub const RECOVERED_DIAGNOSTICS_FILE: &str = "recording-diagnostics.recovered.json";
+
+/// Shorter gaps between the video's end and the audio's are left alone.
+const STILL_TAIL_MIN: Duration = Duration::from_millis(100);
+
+/// Where the latest audio track ends on the display track's clock, from the
+/// tracks' start times and durations.
+fn still_tail_end(
+    display_start: f64,
+    audio: impl IntoIterator<Item = (f64, Duration)>,
+) -> Option<Duration> {
+    audio
+        .into_iter()
+        .filter_map(|(start, duration)| {
+            let end = start - display_start + duration.as_secs_f64();
+            (end.is_finite() && end > 0.0).then(|| Duration::from_secs_f64(end))
+        })
+        .max()
+}
 
 fn persisted_start_times(segment_dir: &Path) -> Option<crate::studio_recording::SegmentStartTimes> {
     let raw = std::fs::read(segment_dir.join(SEGMENT_START_TIMES_FILE)).ok()?;
@@ -2174,6 +2192,9 @@ impl RecoveryManager {
                     Default::default()
                 }
             });
+            if !matches!(purpose, RecoveryPurpose::Finalize) {
+                Self::hold_still_tail_for_audio(segment, &segment_dir);
+            }
         }
 
         let validating = Instant::now();
@@ -2688,6 +2709,51 @@ impl RecoveryManager {
         Self::validate_required_video(output, "display", video_validation)?;
 
         Ok(output.to_path_buf())
+    }
+
+    /// A crash during a still screen leaves the video ending at the last frame
+    /// that reached disk while the audio kept recording, and the timeline
+    /// follows the video. Hold that frame until the audio ends, so what was
+    /// said over the still screen stays in the recovered recording.
+    fn hold_still_tail_for_audio(segment: &RecoverableSegment, segment_dir: &Path) {
+        let display = segment_dir.join("display.mp4");
+        let Some(video) = get_media_duration(&display) else {
+            return;
+        };
+        let Some(times) = persisted_start_times(segment_dir) else {
+            return;
+        };
+        let Some(end) = still_tail_end(
+            times.display,
+            [
+                (segment.mic_fragments.as_deref(), "audio-input", times.mic),
+                (
+                    segment.system_audio_fragments.as_deref(),
+                    "system_audio",
+                    times.system_audio,
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(fragments, stem, start)| {
+                let path = segment_dir.join(finalized_audio_name(segment_dir, stem, fragments?));
+                Some((start?, get_media_duration(&path)?))
+            }),
+        ) else {
+            return;
+        };
+        if end <= video + STILL_TAIL_MIN {
+            return;
+        }
+        match extend_video_to(&display, end) {
+            Ok(()) => finalization_info!(
+                video_secs = video.as_secs_f64(),
+                audio_secs = end.as_secs_f64(),
+                "Held the last display frame until the recovered audio ends"
+            ),
+            Err(error) => {
+                warn!(%error, "Could not hold the last display frame until the audio ends")
+            }
+        }
     }
 
     fn finalize_fragments_to_progressive_mp4(
@@ -5102,6 +5168,31 @@ fn replace_file(src: &Path, dst: &Path) -> Result<(), RecoveryError> {
     }
 
     std::fs::rename(src, dst).map_err(RecoveryError::Io)
+}
+
+#[cfg(test)]
+mod still_tail_tests {
+    use super::still_tail_end;
+    use std::time::Duration;
+
+    #[test]
+    fn the_latest_audio_end_on_the_display_clock() {
+        assert_eq!(
+            still_tail_end(
+                0.5,
+                [
+                    (0.25, Duration::from_secs(10)),
+                    (0.5, Duration::from_millis(11_500)),
+                ]
+            ),
+            Some(Duration::from_millis(11_500))
+        );
+        assert_eq!(
+            still_tail_end(0.0, [(0.25, Duration::from_secs(4))]),
+            Some(Duration::from_millis(4_250))
+        );
+        assert_eq!(still_tail_end(0.0, []), None);
+    }
 }
 
 #[cfg(test)]

@@ -260,11 +260,20 @@ fn open_input_with_format(
     }
 }
 
+/// Where the video track should end, counted from its first packet. The
+/// last frame is only ever held longer to reach it, never cut shorter.
+#[derive(Clone, Copy)]
+struct VideoEnd(Duration);
+
 struct StreamRemuxer {
     stream_mapping: Vec<Option<usize>>,
     last_dts: Vec<i64>,
     dts_offset: Vec<i64>,
     video_frame_rate: Vec<Option<ffmpeg::Rational>>,
+    is_video: Vec<bool>,
+    video_end: Option<VideoEnd>,
+    first_video_dts: Option<i64>,
+    held_video: Option<ffmpeg::Packet>,
 }
 
 impl StreamRemuxer {
@@ -274,6 +283,7 @@ impl StreamRemuxer {
     ) -> Result<Self, RemuxError> {
         let mut stream_mapping = Vec::new();
         let mut video_frame_rate = Vec::new();
+        let mut is_video = Vec::new();
         let mut output_stream_index = 0usize;
 
         for input_stream in ictx.streams() {
@@ -283,6 +293,7 @@ impl StreamRemuxer {
             if medium == ffmpeg::media::Type::Video || medium == ffmpeg::media::Type::Audio {
                 stream_mapping.push(Some(output_stream_index));
                 output_stream_index += 1;
+                is_video.push(medium == ffmpeg::media::Type::Video);
                 video_frame_rate.push(
                     (medium == ffmpeg::media::Type::Video)
                         .then(|| input_stream.avg_frame_rate())
@@ -306,7 +317,40 @@ impl StreamRemuxer {
             last_dts: vec![i64::MIN; output_stream_index],
             dts_offset: vec![0; output_stream_index],
             video_frame_rate,
+            is_video,
+            video_end: None,
+            first_video_dts: None,
+            held_video: None,
         })
+    }
+
+    fn with_video_end(mut self, video_end: Option<VideoEnd>) -> Self {
+        self.video_end = video_end;
+        self
+    }
+
+    /// Writes the video packet held back for [`VideoEnd`], ending the track
+    /// where it should. Call before the trailer.
+    fn finish(&mut self, octx: &mut avformat::context::Output) -> Result<(), RemuxError> {
+        let Some(mut packet) = self.held_video.take() else {
+            return Ok(());
+        };
+        if let (Some(end), Some(first), Some(dts)) =
+            (self.video_end, self.first_video_dts, packet.dts())
+        {
+            let time_base = octx.stream(packet.stream()).unwrap().time_base();
+            let span = ffmpeg::Rescale::rescale(
+                &i64::try_from(end.0.as_nanos()).unwrap_or(i64::MAX),
+                ffmpeg::Rational(1, 1_000_000_000),
+                time_base,
+            );
+            let duration = first.saturating_add(span).saturating_sub(dts);
+            if duration > packet.duration() {
+                packet.set_duration(duration);
+            }
+        }
+        packet.write_interleaved(octx)?;
+        Ok(())
     }
 
     fn write_packet(
@@ -342,6 +386,10 @@ impl StreamRemuxer {
                 self.dts_offset[output_index] = self.last_dts[output_index] - current_dts + 1;
             }
 
+            if self.is_video[output_index] && self.first_video_dts.is_none() {
+                self.first_video_dts = Some(current_dts);
+            }
+
             let adjusted_dts = current_dts + self.dts_offset[output_index];
             let adjusted_pts = packet.pts().map(|pts| pts + self.dts_offset[output_index]);
 
@@ -357,7 +405,13 @@ impl StreamRemuxer {
             packet.set_stream(output_index);
             packet.set_position(-1);
 
-            packet.write_interleaved(octx)?;
+            if self.video_end.is_some() && self.is_video[output_index] {
+                if let Some(previous) = self.held_video.replace(packet) {
+                    previous.write_interleaved(octx)?;
+                }
+            } else {
+                packet.write_interleaved(octx)?;
+            }
         }
         Ok(())
     }
@@ -367,10 +421,19 @@ fn remux_streams(
     ictx: &mut avformat::context::Input,
     octx: &mut avformat::context::Output,
 ) -> Result<(), RemuxError> {
-    let mut remuxer = StreamRemuxer::new(ictx, octx)?;
+    remux_streams_ending_at(ictx, octx, None)
+}
+
+fn remux_streams_ending_at(
+    ictx: &mut avformat::context::Input,
+    octx: &mut avformat::context::Output,
+    video_end: Option<VideoEnd>,
+) -> Result<(), RemuxError> {
+    let mut remuxer = StreamRemuxer::new(ictx, octx)?.with_video_end(video_end);
     for (input_stream, packet) in ictx.packets() {
         remuxer.write_packet(packet, input_stream.time_base(), octx)?;
     }
+    remuxer.finish(octx)?;
 
     octx.write_trailer()?;
 
@@ -380,6 +443,7 @@ fn remux_streams(
 fn remux_streams_validated_with_reader(
     ictx: &mut avformat::context::Input,
     octx: &mut avformat::context::Output,
+    video_end: Option<VideoEnd>,
     mut read_packet: impl FnMut(
         &mut ffmpeg::Packet,
         &mut avformat::context::Input,
@@ -398,7 +462,7 @@ fn remux_streams_validated_with_reader(
     let mut decoder = decoder.open_as(codec)?;
     let mut frame = unsafe { ffmpeg::Frame::empty() };
     let mut decoded = false;
-    let mut remuxer = StreamRemuxer::new(ictx, octx)?;
+    let mut remuxer = StreamRemuxer::new(ictx, octx)?.with_video_end(video_end);
 
     loop {
         let mut packet = ffmpeg::Packet::empty();
@@ -451,6 +515,7 @@ fn remux_streams_validated_with_reader(
         ));
     }
 
+    remuxer.finish(octx)?;
     octx.write_trailer()?;
     Ok(())
 }
@@ -1204,7 +1269,11 @@ pub fn concatenate_m4s_segments_with_init(
         combined_file.sync_all()?;
     }
 
-    let result = remux_to_regular_mp4(&combined_path, output);
+    let result = (|| {
+        let mut ictx = avformat::input(&combined_path)?;
+        let mut octx = avformat::output(output)?;
+        remux_streams_ending_at(&mut ictx, &mut octx, fragments_end(init_path, segments))
+    })();
 
     if let Err(e) = std::fs::remove_file(&combined_path) {
         tracing::warn!(
@@ -1248,13 +1317,15 @@ fn concatenate_m4s_segments_with_init_validated_with_reader(
         }
     }
 
+    let video_end = fragments_end(init_path, segments);
+
     // Existing destinations can alias an input, which must be copied before opening the output.
     if !output.try_exists()? {
         return crate::segmented_input::with_input(
             std::iter::once(init_path).chain(segments.iter().map(PathBuf::as_path)),
             |input| {
                 let mut output = avformat::output(output)?;
-                remux_streams_validated_with_reader(input, &mut output, read_packet)
+                remux_streams_validated_with_reader(input, &mut output, video_end, read_packet)
             },
         );
     }
@@ -1281,7 +1352,7 @@ fn concatenate_m4s_segments_with_init_validated_with_reader(
 
         let mut ictx = avformat::input(&combined_path)?;
         let mut octx = avformat::output(output)?;
-        remux_streams_validated_with_reader(&mut ictx, &mut octx, read_packet)
+        remux_streams_validated_with_reader(&mut ictx, &mut octx, video_end, read_packet)
     })();
     if let Err(cleanup_error) = std::fs::remove_file(&combined_path) {
         tracing::warn!(
@@ -1291,6 +1362,44 @@ fn concatenate_m4s_segments_with_init_validated_with_reader(
         );
     }
     result
+}
+
+/// Where the fragments' samples end, from their own sample durations. For
+/// the last sample of a fragment that does not end a finished recording,
+/// which a crash leaves, the demuxer reports no duration or a nominal frame,
+/// so the remux cut that sample's real time from the track: on a still
+/// screen, everything after the last change.
+fn fragments_end(init_path: &Path, segments: &[PathBuf]) -> Option<VideoEnd> {
+    let mut span = Duration::ZERO;
+    for segment in segments {
+        span += crate::fragmented_mp4::read_fragment_prefix(init_path, segment)
+            .ok()?
+            .duration;
+    }
+    (!span.is_zero()).then_some(VideoEnd(span))
+}
+
+/// Holds the last video frame on screen until `span` after the first one,
+/// when the track ends before that. Recovery uses it to keep a still screen
+/// as long as the audio recorded with it.
+pub fn extend_video_to(path: &Path, span: Duration) -> Result<(), RemuxError> {
+    let sequence = VALIDATED_AGGREGATE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let extended = path.with_extension(format!("extended-{}-{sequence}.mp4", std::process::id()));
+    let result = (|| {
+        let mut ictx = avformat::input(path)?;
+        let mut octx = avformat::output(&extended)?;
+        remux_streams_ending_at(&mut ictx, &mut octx, Some(VideoEnd(span)))
+    })();
+    match result {
+        Ok(()) => {
+            std::fs::rename(&extended, path)?;
+            Ok(())
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(&extended);
+            Err(error)
+        }
+    }
 }
 
 fn remux_to_regular_mp4(input_path: &Path, output_path: &Path) -> Result<(), RemuxError> {
@@ -1753,6 +1862,192 @@ mod tests {
         );
         assert_eq!(packets[0].duration, 24 * frame);
         assert_eq!(decoded_video_frame_count(&output), 3);
+    }
+
+    fn video_track_end(path: &Path) -> i64 {
+        let (_, packets) = video_packet_contents(path);
+        let last = packets.last().unwrap();
+        last.dts.unwrap() + last.duration
+    }
+
+    fn ticks(span: Duration, time_base: ffmpeg::Rational) -> i64 {
+        ffmpeg::Rescale::rescale(
+            &(span.as_nanos() as i64),
+            ffmpeg::Rational(1, 1_000_000_000),
+            time_base,
+        )
+    }
+
+    /// What a crash leaves of a recording with timed fragments: the init
+    /// segment, every finished segment and the complete fragments of the open
+    /// one. The frames come once a second after the first second, as on a
+    /// still screen.
+    fn crash_fragments(directory: &Path) -> (PathBuf, Vec<PathBuf>) {
+        use crate::segmented_stream::{SegmentedVideoEncoder, SegmentedVideoEncoderConfig};
+
+        ffmpeg::init().unwrap();
+        let source = directory.join("source");
+        let mut encoder = SegmentedVideoEncoder::init_with_timed_fragments(
+            source.clone(),
+            cap_media_info::VideoInfo {
+                pixel_format: cap_media_info::Pixel::NV12,
+                width: 320,
+                height: 240,
+                time_base: ffmpeg::Rational(1, 1_000_000),
+                frame_rate: ffmpeg::Rational(30, 1),
+            },
+            SegmentedVideoEncoderConfig::default(),
+            true,
+        )
+        .unwrap();
+        let stamps = (0..30u64)
+            .map(|index| Duration::from_micros(index * 1_000_000 / 30))
+            .chain((1..=9u64).map(Duration::from_secs));
+        for (index, stamp) in stamps.enumerate() {
+            let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, 320, 240);
+            frame.data_mut(0).fill(32 + (index % 192) as u8);
+            frame.data_mut(1).fill(128);
+            encoder.queue_frame(frame, stamp).unwrap();
+        }
+
+        let crashed = directory.join("crashed");
+        std::fs::create_dir_all(&crashed).unwrap();
+        let init = crashed.join("init.mp4");
+        std::fs::copy(source.join("init.mp4"), &init).unwrap();
+        let mut names: Vec<String> = std::fs::read_dir(&source)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("segment_") && name.contains(".m4s"))
+            .collect();
+        names.sort();
+        let mut segments = Vec::new();
+        for name in names {
+            let from = source.join(&name);
+            let to = crashed.join(name.trim_end_matches(".tmp"));
+            let Ok(prefix) = crate::fragmented_mp4::read_fragment_prefix(&init, &from) else {
+                continue;
+            };
+            let bytes = std::fs::read(&from).unwrap();
+            std::fs::write(&to, &bytes[..prefix.length as usize]).unwrap();
+            segments.push(to);
+        }
+        drop(encoder);
+        assert!(!segments.is_empty());
+        (init, segments)
+    }
+
+    /// A crash leaves fragments whose last sample is followed by nothing on
+    /// disk. The remux used to drop that sample's time, so a still screen
+    /// lost everything after its last change; the track now ends where the
+    /// fragments do.
+    #[test]
+    fn crash_truncated_fragments_keep_their_last_sample_time() {
+        let directory = tempfile::tempdir().unwrap();
+        let (init, segments) = crash_fragments(directory.path());
+        let expected: Duration = segments
+            .iter()
+            .map(|segment| {
+                crate::fragmented_mp4::read_fragment_prefix(&init, segment)
+                    .unwrap()
+                    .duration
+            })
+            .sum();
+        assert!(expected > Duration::from_secs(1), "{expected:?}");
+        for validated in [false, true] {
+            let output = directory.path().join(format!("crash-{validated}.mp4"));
+            if validated {
+                concatenate_m4s_segments_with_init_validated(&init, &segments, &output).unwrap();
+            } else {
+                concatenate_m4s_segments_with_init(&init, &segments, &output).unwrap();
+            }
+            let (time_base, packets) = video_packet_contents(&output);
+            let first = packets[0].dts.unwrap();
+            assert_eq!(
+                video_track_end(&output) - first,
+                ticks(expected, time_base),
+                "validated {validated}"
+            );
+        }
+    }
+
+    /// With a segment missing, the fragments' durations add up to less than
+    /// the track spans. The remux only ever lengthens the last frame, so the
+    /// output is the plain remux of the same bytes.
+    #[test]
+    fn missing_segment_never_shortens_the_last_frame() {
+        let directory = tempfile::tempdir().unwrap();
+        let (init, segments) = encode_test_segments(&directory.path().join("source"));
+        assert!(segments.len() >= 3, "{segments:?}");
+        let kept = vec![segments[0].clone(), segments[2].clone()];
+        let combined = directory.path().join("combined.mp4");
+        {
+            let mut file = std::fs::File::create(&combined).unwrap();
+            for path in std::iter::once(&init).chain(kept.iter()) {
+                std::io::copy(&mut std::fs::File::open(path).unwrap(), &mut file).unwrap();
+            }
+        }
+        let plain = directory.path().join("plain.mp4");
+        super::remux_file(&combined, &plain).unwrap();
+        for validated in [false, true] {
+            let output = directory.path().join(format!("gap-{validated}.mp4"));
+            if validated {
+                concatenate_m4s_segments_with_init_validated(&init, &kept, &output).unwrap();
+            } else {
+                concatenate_m4s_segments_with_init(&init, &kept, &output).unwrap();
+            }
+            assert_eq!(
+                video_packet_contents(&output),
+                video_packet_contents(&plain),
+                "validated {validated}"
+            );
+        }
+    }
+
+    /// A finished recording's last sample already has its duration, so its
+    /// remux is unchanged packet for packet.
+    #[test]
+    fn finished_fragments_remux_as_before() {
+        let directory = tempfile::tempdir().unwrap();
+        let (init, segments) = encode_test_segments(&directory.path().join("source"));
+        let combined = directory.path().join("combined.mp4");
+        {
+            let mut file = std::fs::File::create(&combined).unwrap();
+            for path in std::iter::once(&init).chain(segments.iter()) {
+                std::io::copy(&mut std::fs::File::open(path).unwrap(), &mut file).unwrap();
+            }
+        }
+        let before = directory.path().join("before.mp4");
+        super::remux_file(&combined, &before).unwrap();
+        let output = directory.path().join("output.mp4");
+        concatenate_m4s_segments_with_init(&init, &segments, &output).unwrap();
+        assert_eq!(
+            video_packet_contents(&output),
+            video_packet_contents(&before)
+        );
+    }
+
+    #[test]
+    fn extending_a_video_holds_its_last_frame_and_keeps_every_other_packet() {
+        let directory = tempfile::tempdir().unwrap();
+        let (init, segments) = encode_test_frames(&directory.path().join("source"), 30);
+        let path = directory.path().join("display.mp4");
+        concatenate_m4s_segments_with_init(&init, &segments, &path).unwrap();
+        let (time_base, before) = video_packet_contents(&path);
+
+        super::extend_video_to(&path, Duration::from_secs(3)).unwrap();
+
+        let (extended_time_base, after) = video_packet_contents(&path);
+        assert_eq!(extended_time_base, time_base);
+        assert_eq!(after.len(), before.len());
+        assert_eq!(after[..after.len() - 1], before[..before.len() - 1]);
+        assert_eq!(
+            video_track_end(&path) - after[0].dts.unwrap(),
+            ticks(Duration::from_secs(3), time_base)
+        );
+        assert_eq!(decoded_video_frame_count(&path), 30);
+
+        super::extend_video_to(&path, Duration::from_millis(500)).unwrap();
+        assert_eq!(video_packet_contents(&path).1, after);
     }
 
     #[test]
