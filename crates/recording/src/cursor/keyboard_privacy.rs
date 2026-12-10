@@ -3,11 +3,13 @@ use std::sync::Mutex;
 #[derive(Default)]
 struct Visibility {
     guards: usize,
+    cleared: u64,
     generation: u64,
 }
 
 static VISIBILITY: Mutex<Visibility> = Mutex::new(Visibility {
     guards: 0,
+    cleared: 0,
     generation: 0,
 });
 
@@ -33,7 +35,7 @@ impl Drop for HiddenKeyboardInput<'_> {
 
 #[derive(Default)]
 pub(super) struct KeyboardPoll {
-    generation: u64,
+    generation: Option<u64>,
 }
 
 impl KeyboardPoll {
@@ -48,21 +50,23 @@ impl KeyboardPoll {
     ) -> Option<Vec<T>> {
         let generation = {
             let state = visibility.lock().unwrap();
+            self.generation.get_or_insert(state.cleared);
             if state.guards != 0 {
                 return None;
             }
             state.generation
         };
         let keys = read();
-        let state = visibility.lock().unwrap();
+        let mut state = visibility.lock().unwrap();
         // X11 can answer after a whole prompt has opened and closed. Only a
         // later, uninterrupted all-up sample can clear held private keys.
         if state.guards != 0 || state.generation != generation {
             return None;
         }
-        if self.generation != generation {
+        if self.generation != Some(generation) {
             if keys.is_empty() {
-                self.generation = generation;
+                self.generation = Some(generation);
+                state.cleared = generation;
             }
             return None;
         }
@@ -111,6 +115,23 @@ mod tests {
             assert_eq!(poll.sample_with::<u8>(&state, Vec::new), None);
             assert_eq!(poll.sample_with(&state, || vec![2]), Some(vec![2]));
         }
+    }
+
+    #[test]
+    fn new_recorders_inherit_only_an_uninterrupted_release() {
+        let state = Mutex::new(Visibility::default());
+        let mut first = KeyboardPoll::default();
+        let mut second = KeyboardPoll::default();
+        drop(hide(&state));
+        assert_eq!(first.sample_with(&state, || vec![1]), None);
+        assert_eq!(second.sample_with(&state, || vec![1]), None);
+        assert_eq!(first.sample_with::<u8>(&state, Vec::new), None);
+        assert_eq!(second.sample_with(&state, || vec![1]), None);
+        let mut third = KeyboardPoll::default();
+        assert_eq!(third.sample_with(&state, || vec![2]), Some(vec![2]));
+        drop(hide(&state));
+        let mut fourth = KeyboardPoll::default();
+        assert_eq!(fourth.sample_with(&state, || vec![3]), None);
     }
 
     #[test]

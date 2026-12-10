@@ -1345,6 +1345,7 @@ fn crop_cursor_frame(
 /// real capture.
 #[cfg(target_os = "linux")]
 pub async fn request_wayland_screenshot_permission() -> anyhow::Result<()> {
+    let _permit = screenshot_permit()?;
     let screenshot = ashpd::desktop::screenshot::Screenshot::request()
         .interactive(false)
         .send()
@@ -3023,6 +3024,13 @@ mod wayland_screenshot_tests {
         );
         assert_eq!(
             capture_wayland_displays().await.unwrap_err().to_string(),
+            "A private dialog is open"
+        );
+        assert_eq!(
+            request_wayland_screenshot_permission()
+                .await
+                .unwrap_err()
+                .to_string(),
             "A private dialog is open"
         );
         drop(private);

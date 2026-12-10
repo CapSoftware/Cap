@@ -854,7 +854,13 @@ pub fn spawn_cursor_recorder(
         #[cfg(target_os = "linux")]
         let mut privacy = keyboard_privacy::KeyboardPoll::default();
         #[cfg(target_os = "linux")]
-        let mut held_keys = || privacy.sample(held_keys);
+        let mut held_keys = || {
+            if keyboard_capture {
+                privacy.sample(held_keys)
+            } else {
+                Some(Vec::new())
+            }
+        };
         #[cfg(not(target_os = "linux"))]
         let held_keys = || Some(held_keys());
         let mut last_mouse_state = device_state.get_mouse();
