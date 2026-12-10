@@ -1358,10 +1358,15 @@ pub(crate) fn copied_instant_warning<'a>(
     project: &Path,
     previous: Option<&'a str>,
 ) -> Option<&'a str> {
-    match instant_copy_warning(project) {
-        Ok(current) => crate::instant_integrity::merge_warnings(previous, current),
-        Err(_) => Some("The recording was copied, but its audio and video could not be verified."),
+    let content = project.join("content");
+    if [project, content.as_path()]
+        .into_iter()
+        .all(|path| matches!(instant_input_metadata(path), Ok(Some(metadata)) if metadata.is_dir()))
+        && let Ok(current) = instant_copy_warning(project)
+    {
+        return crate::instant_integrity::merge_warnings(previous, current);
     }
+    Some("The recording was copied, but its audio and video could not be verified.")
 }
 
 async fn export_instant_project(
@@ -2202,11 +2207,16 @@ mod tests {
     fn a_late_verification_failure_is_visible_even_after_an_earlier_audio_warning() {
         let project = tempfile::tempdir().unwrap();
         let root = project.path();
-        std::fs::write(root.join("content"), b"inaccessible").unwrap();
-        assert_eq!(
-            copied_instant_warning(root, Some("This recording has incomplete audio.")),
-            Some("The recording was copied, but its audio and video could not be verified.")
-        );
+        let content = root.join("content");
+        let previous = Some("This recording has incomplete audio.");
+        let unverified =
+            Some("The recording was copied, but its audio and video could not be verified.");
+        std::fs::create_dir(&content).unwrap();
+        assert_eq!(copied_instant_warning(root, previous), previous);
+        std::fs::remove_dir(&content).unwrap();
+        assert_eq!(copied_instant_warning(root, None), unverified);
+        std::fs::write(&content, b"inaccessible").unwrap();
+        assert_eq!(copied_instant_warning(root, previous), unverified);
     }
 
     #[test]

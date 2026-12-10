@@ -3681,18 +3681,52 @@ mod tests {
         ));
         tokio::task::yield_now().await;
         assert!(!cleanup.is_finished());
-        let original = fixture.0.join("original.cap");
-        std::fs::rename(&project, &original).unwrap();
         let replacement = completed_for_cleanup();
         assert_eq!(
-            std::fs::read(original.join(STATE_FILE)).unwrap(),
+            std::fs::read(project.join(STATE_FILE)).unwrap(),
             std::fs::read(replacement.project().join(STATE_FILE)).unwrap()
         );
-        std::fs::rename(replacement.project(), &project).unwrap();
+        // Windows denies moving the project while cleanup holds a handle to the movie.
+        #[cfg(windows)]
+        let original = {
+            let output = project.join("content/output.mp4");
+            let saved = fixture.0.join("original.mp4");
+            std::fs::rename(&output, &saved).unwrap();
+            std::fs::rename(replacement.project().join("content/output.mp4"), &output).unwrap();
+            saved
+        };
+        #[cfg(not(windows))]
+        let original = {
+            let saved = fixture.0.join("original.cap");
+            std::fs::rename(&project, &saved).unwrap();
+            std::fs::rename(replacement.project(), &project).unwrap();
+            saved.join("content/output.mp4")
+        };
         drop(held);
         cleanup.await.unwrap();
-        assert!(original.join("content/output.mp4").is_file());
+        assert!(original.is_file());
         assert!(project.join("content/output.mp4").is_file());
+    }
+
+    #[test]
+    fn verified_cleanup_preserves_another_project_with_the_same_movie() {
+        let fixture = completed_for_cleanup();
+        let replacement = completed_for_cleanup();
+        let project = fixture.project();
+        let other = replacement.project();
+        let output = project.join("content/output.mp4");
+        let linked = other.join("content/output.mp4");
+        std::fs::remove_file(&linked).unwrap();
+        std::fs::hard_link(&output, &linked).unwrap();
+        let state = fixture.state();
+        let cleanup = VerifiedCleanup::capture(&project, &state).unwrap();
+        let alternate = VerifiedCleanup::capture(&other, &state).unwrap();
+        assert_eq!(cleanup.output, alternate.output);
+        assert_ne!(cleanup.directory, alternate.directory);
+        drop(alternate);
+        assert!(cleanup.remove(&other).is_err());
+        assert!(output.is_file());
+        assert!(linked.is_file());
     }
 
     #[tokio::test]
