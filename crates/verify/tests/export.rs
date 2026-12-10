@@ -787,19 +787,26 @@ fn instant_case(spec: cap_verify::pipeline::InstantSpec) -> Option<String> {
     };
     let mut case = Case::new(&id);
     let start = case.checkpoint();
-    let stall = check_instant_output(&mut case, &record());
-    // A frame the test emitter itself handed over late was lost to a stalled
-    // machine while the fixture was recorded, and every later read of that
-    // fixture would fail the same way: record it once more. Content missing
-    // with the emitter on time is the recorder's and is reported.
-    if let Some((slot, late)) = stall {
+    let again = check_instant_output(&mut case, &record());
+    // A frame the test emitter itself handed over late, or a start gate armed
+    // late, while the machine stalled the recording would fail every later
+    // read of that fixture the same way: record it once more. Content missing
+    // with the emitter on time, or a late start with no stall, is the
+    // recorder's and is reported.
+    if let Some(again) = again {
         let first = case.problems[start.problems()..].join("; ");
         case.rollback(start);
         fixture::discard_keyed(&spec.cache_key());
-        case.note(format!(
-            "{RERECORDED}: slot {slot} missing, test emitter {:.2} ms late there; first recording: {first}",
-            late * 1e3
-        ));
+        case.note(match again {
+            Rerecord::Stall { slot, late } => format!(
+                "{RERECORDED}: slot {slot} missing, test emitter {:.2} ms late there; first recording: {first}",
+                late * 1e3
+            ),
+            Rerecord::StartGate { late, gap_ms } => format!(
+                "{RERECORDED} ({STARVED_START}): start gate armed {:.2} ms late, sentinel wake gap {gap_ms:.0} ms inside the delay; first recording: {first}",
+                late * 1e3
+            ),
+        });
         // One re-record only: the second recording reports whatever it shows.
         let _ = check_instant_output(&mut case, &record());
     }
@@ -809,6 +816,18 @@ fn instant_case(spec: cap_verify::pipeline::InstantSpec) -> Option<String> {
 /// Note prefix of a case that passed or failed on a second recording of its
 /// fixture; the job summary counts them.
 const RERECORDED: &str = "re-recorded fixture";
+
+/// Reason added to [`RERECORDED`] for a late start gate the machine caused.
+const STARVED_START: &str = "starved start-up";
+
+/// Why an Instant fixture may be recorded once more.
+enum Rerecord {
+    /// Content lost at frames the test emitter itself had ready late.
+    Stall { slot: u32, late: f64 },
+    /// The start gate armed late while the sentinel saw the machine stall,
+    /// and nothing else was wrong.
+    StartGate { late: f64, gap_ms: f64 },
+}
 
 /// When every missing screen slot sits at or next to a slot whose frame the
 /// test emitter had ready more than half a frame late (a starved test
@@ -884,9 +903,66 @@ fn instant_fixture_records_again_only_after_a_late_emitter() {
     assert_eq!(slot(&emitted(0, 0.026), &[0]), Some(0));
 }
 
-/// Checks an Instant fixture's output and returns the missing screen slot a
-/// stalled test emitter explains, if any, when lost content is all it found.
-fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<(u32, f64)> {
+/// Longest the Instant start gate may arm after its planned time, in seconds:
+/// a few times the worst lateness measured on the release tag in CI, and half
+/// of the 50 ms after which a late arm starts to cost expected content.
+const START_GATE_LATE_LIMIT: f64 = 0.025;
+
+/// For a start gate armed past [`START_GATE_LATE_LIMIT`]: the starving
+/// sentinel wake gap (ms) that could have caused it, if any. Only a gap that
+/// covers at least half of the time between the planned and the actual arm
+/// counts (gaps as (start seconds, length ms) on the arm times' clock).
+/// `None` when the gate was on time.
+fn late_start_gate(gaps: &[(f64, f64)], planned: f64, armed: f64) -> Option<Option<f64>> {
+    let late = armed - planned;
+    if late <= START_GATE_LATE_LIMIT {
+        return None;
+    }
+    Some(
+        gaps.iter()
+            .find(|(at, gap)| {
+                let overlap = (at + gap / 1e3).min(armed) - at.max(planned);
+                *gap >= cap_verify::sentinel::STARVATION_GAP_MS && overlap >= late / 2.0
+            })
+            .map(|&(_, gap)| gap),
+    )
+}
+
+#[test]
+fn late_start_gate_records_again_only_for_a_stall_inside_the_delay() {
+    let (planned, armed) = (0.517, 0.517 + 0.145);
+    // A 100 ms gap covering half the 145 ms delay explains it.
+    assert_eq!(
+        late_start_gate(&[(0.55, 100.0)], planned, armed),
+        Some(Some(100.0))
+    );
+    // The same gap before the planned arm does not.
+    assert_eq!(
+        late_start_gate(&[(0.10, 100.0)], planned, armed),
+        Some(None)
+    );
+    // A shorter gap inside the delay does not prove a stall.
+    assert_eq!(late_start_gate(&[(0.55, 60.0)], planned, armed), Some(None));
+    // A gap covering less than half of the delay does not.
+    assert_eq!(
+        late_start_gate(&[(0.645, 100.0)], planned, armed),
+        Some(None)
+    );
+    // Late with no gap at all: reported, never recorded again.
+    assert_eq!(late_start_gate(&[], planned, armed), Some(None));
+    // An arm within the limit is no problem at all, whatever the sentinel saw.
+    assert_eq!(
+        late_start_gate(&[(0.50, 100.0)], planned, planned + 0.008),
+        None
+    );
+    assert_eq!(late_start_gate(&[], planned, planned + 0.024), None);
+}
+
+/// Checks an Instant fixture's output and returns why its fixture may be
+/// recorded once more, if anything: a stalled test emitter explains all the
+/// lost content it found, or a stalled machine explains a late start gate and
+/// nothing else was wrong.
+fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<Rerecord> {
     use cap_verify::{
         audio_code::{self, AudioSource},
         media,
@@ -999,6 +1075,66 @@ fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<(u32, 
     }
     let video_spread = spread(&video_offsets);
     case.note(format!("video timing spread {:.2} ms", video_spread * 1e3));
+    if let Some(built) = emitted.built {
+        case.note(format!("Instant pipelines built in {:.2} ms", built * 1e3));
+        eprintln!(
+            "[cap-verify] instant start: pipelines built in {:.2} ms",
+            built * 1e3
+        );
+    }
+    let longest_gap = |until: f64| {
+        emitted
+            .machine_gaps
+            .iter()
+            .filter(|(at, _)| *at <= until)
+            .map(|(_, gap)| *gap)
+            .fold(0.0, f64::max)
+    };
+    // The sentinel keeps only wake gaps of at least RECORD_GAP_MS.
+    let describe_gap = |gap: f64| {
+        if gap > 0.0 {
+            format!("sentinel longest wake gap {gap:.0} ms")
+        } else {
+            format!(
+                "no sentinel wake gap of {:.0} ms or more",
+                cap_verify::sentinel::RECORD_GAP_MS
+            )
+        }
+    };
+    case.note(format!(
+        "machine while recording: {}",
+        describe_gap(longest_gap(f64::INFINITY))
+    ));
+    // What was stamped before the gate opened is neither in the file nor
+    // expected, so a slow pipeline start-up shows here and only here. Past
+    // the limit it is reported, and may be recorded once more only when the
+    // sentinel saw the machine stall inside the delay.
+    let mut starved_start = None;
+    if let Some((planned, armed)) = emitted.gate {
+        let late = armed - planned;
+        let gap_ms = longest_gap(armed);
+        case.note(format!(
+            "start gate armed {:.2} ms after its planned time (before it: {})",
+            late * 1e3,
+            describe_gap(gap_ms)
+        ));
+        eprintln!(
+            "[cap-verify] instant start: gate armed {:.2} ms after its planned time",
+            late * 1e3
+        );
+        if let Some(explained) = late_start_gate(&emitted.machine_gaps, planned, armed) {
+            starved_start = explained.map(|gap| (late, gap));
+            case.count("start-gate", "late-ms", late * 1e3);
+            case.problem(
+                "start-gate",
+                format!(
+                    "start gate armed {:.2} ms late (limit {:.0} ms): the Instant pipelines took that long to start",
+                    late * 1e3,
+                    START_GATE_LATE_LIMIT * 1e3
+                ),
+            );
+        }
+    }
     let late = emitted
         .screen_sent
         .iter()
@@ -1047,6 +1183,15 @@ fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<(u32, 
         // Markers are matched by their decoded identity anywhere in the
         // track, so an arbitrarily large A/V offset is still measured.
         let found = audio_code::locate_markers(&mono, audio.sample_rate, source);
+        // A marker within the margin of the arm instant may or may not have
+        // been admitted: neither required nor unexpected.
+        let found: Vec<_> = found
+            .into_iter()
+            .filter(|f| {
+                !f.index
+                    .is_some_and(|i| emitted.audio_near_arm.contains(&(source, i)))
+            })
+            .collect();
         let mut offsets = Vec::new();
         let mut absent = Vec::new();
         for &(index, t) in &expected {
@@ -1181,10 +1326,14 @@ fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<(u32, 
             );
         }
     }
-    if case.problems.len() - first_problem != lost_only {
+    let problems = case.problems.len() - first_problem;
+    if let Some((late, gap_ms)) = starved_start {
+        return (problems == 1).then_some(Rerecord::StartGate { late, gap_ms });
+    }
+    if problems != lost_only {
         return None;
     }
-    stalled_slot(&emitted, &missing)
+    stalled_slot(&emitted, &missing).map(|(slot, late)| Rerecord::Stall { slot, late })
 }
 
 /// ProRes MOV export.

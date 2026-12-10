@@ -600,6 +600,24 @@ pub struct Emitted {
     /// wait on a full pipeline queue.
     #[serde(default)]
     pub screen_ready: Vec<(u32, f64)>,
+    /// (planned, actual) arm time of the start gate, when the case has one.
+    /// The gate opens only once both pipelines are built, so a slow start-up
+    /// arms it late.
+    #[serde(default)]
+    pub gate: Option<(f64, f64)>,
+    /// When both pipeline builds had returned, after the pipeline epoch: the
+    /// Instant start-up time.
+    #[serde(default)]
+    pub built: Option<f64>,
+    /// Starvation sentinel wake gaps while the fixture was recorded:
+    /// (seconds after the pipeline epoch, gap in ms), at least 50 ms each.
+    #[serde(default)]
+    pub machine_gaps: Vec<(f64, f64)>,
+    /// Audio markers within the margin of the arm instant: the gate may or
+    /// may not have admitted them, so they are neither required nor
+    /// unexpected.
+    #[serde(default)]
+    pub audio_near_arm: Vec<(AudioSource, u32)>,
 }
 
 pub async fn record_instant(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()> {
@@ -611,6 +629,7 @@ pub async fn record_instant(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()
     }
     let content = dir.join("content");
     std::fs::create_dir_all(&content)?;
+    let machine = crate::sentinel::mark();
     let timestamps = Timestamps::now();
     let base = timestamps.instant();
     // Mirrors the product's Instant gate: the screen track starts at the arm
@@ -782,10 +801,17 @@ pub async fn record_instant(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()
     } else {
         None
     };
+    emitted.built = Some(base.elapsed().as_secs_f64());
 
     if let (Some(gate), Some(arm_at)) = (&gate, spec.arm_at) {
         tokio::time::sleep_until((base + Duration::from_secs_f64(arm_at)).into()).await;
         gate.arm();
+        // The gate's own arm stamp, not a clock read after arm() returns.
+        let armed = gate.armed_at().map_or_else(
+            || base.elapsed(),
+            |at| at.instant().saturating_duration_since(base),
+        );
+        emitted.gate = Some((arm_at, armed.as_secs_f64()));
     }
     (emitted.screen_ready, emitted.screen_sent) = video_emit.await.context("video emit")?;
     let mut held = Vec::new();
@@ -835,12 +861,21 @@ pub async fn record_instant(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()
     meta.save_for_project()
         .map_err(|e| anyhow!("save instant meta: {e:?}"))?;
     if let Some(arm_at) = spec.arm_at {
-        // Frames and markers within a frame of the arm instant may land on
-        // either side of it.
+        // The gate admits only what was stamped after it actually opened;
+        // how late that was is checked on its own. Frames and markers within
+        // a frame of the arm instant may land on either side of it.
+        let armed = emitted.gate.map_or(arm_at, |(_, armed)| armed.max(arm_at));
         let margin = 0.05;
-        emitted.screen.retain(|e| e.1 >= arm_at + margin);
-        emitted.audio.retain(|e| e.2 >= arm_at + margin);
+        emitted.audio_near_arm = emitted
+            .audio
+            .iter()
+            .filter(|e| e.2 >= armed - margin && e.2 < armed + margin)
+            .map(|e| (e.0, e.1))
+            .collect();
+        emitted.screen.retain(|e| e.1 >= armed + margin);
+        emitted.audio.retain(|e| e.2 >= armed + margin);
     }
+    emitted.machine_gaps = crate::sentinel::window(machine).gaps;
     std::fs::write(
         dir.join("verify-emitted.json"),
         serde_json::to_string(&emitted)?,
