@@ -3930,6 +3930,8 @@ auto_description = "When the recording ends, Cap writes a summary, decisions and
 template = "Default template"
 language = "Language of the notes"
 same_as_meeting = "Same as the meeting"
+auto_share = "Create a link after every meeting"
+auto_share_description = "When the notes are ready, Cap creates a link to them. The transcript stays out unless you include it for that note."
 
 [settings.meetings.calendars]
 title = "Calendars"
@@ -4402,6 +4404,37 @@ folder = "Folder"
 notes = "Summary"
 my_notes = "My notes"
 transcript = "Transcript"
+
+[documents.share]
+share = "Share"
+shared = { text = "Shared", context = "Label of the Share control once the open note has a link." }
+creating = "Creating link…"
+updating = "Updating…"
+copy_link = "Copy link"
+open = "Open in browser"
+update = { text = "Update shared copy", context = "Menu item: send the note as it is now to its existing link." }
+changed = { text = "Changes not shared yet", context = "Quiet line on a shared note that was edited after its link was last updated." }
+include_transcript = "Include transcript"
+stop = "Stop sharing"
+link_copied = "Link copied"
+open_link = "Open link"
+updated = "Shared copy updated"
+new_link = { text = "New link copied", context = "Toast when the note's earlier link no longer existed and a new one was made." }
+link_created = { text = "Link created", context = "Toast when Cap made a link by itself after a meeting. A Copy link button follows." }
+stopped = "Sharing stopped"
+confirm_stop = "Stop sharing this note?"
+confirm_stop_detail = "The link stops working for everyone who has it."
+nothing = "Nothing to share yet"
+error_sign_in = "Sign in to Cap to share this note."
+error_too_long = "This note is too long to share."
+error_too_long_transcript = { text = "Too long to share with its transcript. It fits without it.", context = "The note with its transcript is over the size that can be shared; without the transcript it is not." }
+error_too_long_even = "This note is too long to share, even without its transcript."
+error_no_organization = "Your account has no organization to share to."
+error_conflict = "This link now belongs to another account."
+error_unavailable = "Sharing notes isn't available on this server yet."
+error_failed = "The note couldn't be shared. Try again."
+error_stop_failed = "Sharing couldn't be stopped. Try again."
+error_transcript = "The transcript couldn't be read, so nothing was shared."
 
 [settings.meetings.accounts]
 google = "Google Calendar"

@@ -18,6 +18,7 @@ pub mod health;
 mod input_kind;
 mod mic_watch;
 pub(crate) mod persist;
+pub mod share;
 pub mod speakers;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -6768,6 +6769,19 @@ impl Meetings {
         self.rearm(cx);
     }
 
+    fn share_after_meeting(&mut self, doc_id: &str, cx: &mut Context<Self>) {
+        if !self.settings.notes.auto_share || !crate::store::auth_snapshot().signed_in() {
+            return;
+        }
+        let Some(library) = self.library().cloned() else {
+            return;
+        };
+        let doc_id = doc_id.to_string();
+        share::Sharing::global(cx).update(cx, |sharing, cx| {
+            sharing.request(library, doc_id, share::ShareOp::Auto, false, cx)
+        });
+    }
+
     fn request_auto_notes(&mut self, doc_id: String, cx: &mut Context<Self>) {
         if !self.settings.notes.auto_generate {
             return;
@@ -6995,7 +7009,7 @@ impl Meetings {
         left_out: String,
         cx: &mut Context<Self>,
     ) -> Result<(), NotesError> {
-        self.auto_notes.remove(doc_id);
+        let after_meeting = self.auto_notes.remove(doc_id).is_some();
         let state = self.notes.entry(doc_id.to_string()).or_default();
         state.running = false;
         let outcome = result.and_then(|()| {
@@ -7055,6 +7069,9 @@ impl Meetings {
         });
         if outcome.is_ok() {
             cx.emit(MeetingEvent::LibraryChanged);
+            if after_meeting {
+                self.share_after_meeting(doc_id, cx);
+            }
         }
         // Written, or refused for good: nothing to resume at the next launch.
         if outcome.as_ref().is_err_and(notes_retryable) {

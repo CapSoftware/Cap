@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::future::{Either, select};
@@ -23,7 +23,8 @@ pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// "connection refused" page.
 const CALLBACK_LINGER: Duration = Duration::from_secs(30);
 
-static DEEP_LINK: OnceLock<Mutex<Option<DeepLinkSlot>>> = OnceLock::new();
+#[cfg(not(test))]
+static DEEP_LINK: std::sync::OnceLock<Mutex<Option<DeepLinkSlot>>> = std::sync::OnceLock::new();
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 struct DeepLinkSlot {
@@ -788,7 +789,17 @@ fn read_request_target(stream: &mut impl Read, deadline: Instant) -> Option<Stri
 }
 
 fn deep_link_slot() -> &'static Mutex<Option<DeepLinkSlot>> {
-    DEEP_LINK.get_or_init(|| Mutex::new(None))
+    #[cfg(not(test))]
+    return DEEP_LINK.get_or_init(|| Mutex::new(None));
+    // Tests run side by side on their own threads, like the store: one test's
+    // sign-in must not replace, and so wake, another test's session.
+    #[cfg(test)]
+    {
+        thread_local! {
+            static SLOT: &'static Mutex<Option<DeepLinkSlot>> = Box::leak(Box::default());
+        }
+        SLOT.with(|slot| *slot)
+    }
 }
 
 pub fn should_use_local_server_session(configured: &str) -> bool {

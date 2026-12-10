@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::start::StartChoice;
 use super::{
-    CloseDocuments, Dismiss, FocusSearch, GoHome, KEY_CONTEXT, NewMeetingNotes, NewNote,
+    CloseDocuments, Dismiss, FocusSearch, GoHome, KEY_CONTEXT, NewMeetingNotes, NewNote, ShareNote,
     ShowGeneratedNotes, ShowMyNotes, ShowTranscript, ToggleAsk, ToggleRecording, ToggleSidebar,
     WriteNotes, glass,
     home::{Home, HomeEvent},
@@ -1077,6 +1077,10 @@ impl Render for DocumentsWindow {
             .on_action(cx.listener(|this, _: &ToggleAsk, window, cx| {
                 this.pane
                     .update(cx, |pane, cx| pane.toggle_ask_sheet(window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &ShareNote, window, cx| {
+                this.pane
+                    .update(cx, |pane, cx| pane.share_action(window, cx))
             }))
             .size_full()
             .relative()
