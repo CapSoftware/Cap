@@ -78,7 +78,7 @@ fn scratch_tail_is_complete(
     result
 }
 
-pub(super) struct GeneratedOutput {
+struct GeneratedOutput {
     held: std::fs::File,
     copy: ScratchCopy,
 }
@@ -87,6 +87,7 @@ pub(super) struct ScratchDirectory {
     pin: SalvageDirectory,
     path: PathBuf,
     files: Vec<ScratchCopy>,
+    generated: Vec<GeneratedOutput>,
     children: Vec<ScratchDirectory>,
 }
 
@@ -103,6 +104,7 @@ impl ScratchDirectory {
             pin: SalvageDirectory::open(path)?,
             path: path.to_owned(),
             files: Vec::new(),
+            generated: Vec::new(),
             children: Vec::new(),
         })
     }
@@ -150,15 +152,29 @@ impl ScratchDirectory {
         Ok(staged)
     }
 
-    pub(super) fn capture_output(&self, output: &Path) -> std::io::Result<GeneratedOutput> {
+    fn capture_output(
+        &self,
+        output: &Path,
+        reserved: Option<std::fs::File>,
+    ) -> std::io::Result<GeneratedOutput> {
         let staged = self.checked_content(&self.path.join("content"))?;
-        if output != staged.path.join("output.mp4") {
+        if output.parent() != Some(&staged.path)
+            || output.extension().is_none_or(|ext| ext != "mp4")
+        {
             return Err(std::io::Error::other("Unexpected Instant output path"));
         }
         let held = open_recovery_publication_file(output)?;
+        if let Some(reserved) = reserved {
+            if SalvageDirectory::identity(&held)? != SalvageDirectory::identity(&reserved)? {
+                return Err(std::io::Error::other(
+                    "Recovery movie replaced during remux",
+                ));
+            }
+            drop(reserved);
+        }
         let metadata = held.metadata()?;
         let copy = ScratchCopy {
-            name: "output.mp4".into(),
+            name: output.file_name().unwrap().to_owned(),
             identity: SalvageDirectory::identity(&held)?,
             size: metadata.len(),
             modified: metadata.modified()?,
@@ -167,10 +183,125 @@ impl ScratchDirectory {
         Ok(GeneratedOutput { held, copy })
     }
 
-    pub(super) fn retire_output(&self, output: GeneratedOutput) -> std::io::Result<()> {
+    pub(super) fn remember_output(&mut self, output: &Path) {
+        match self.capture_output(output, None) {
+            Ok(movie) => self.generated.push(movie),
+            Err(error) => {
+                warn!(path = %output.display(), %error, "Preserving unverified Instant recovery output")
+            }
+        }
+    }
+
+    pub(super) fn write_validated_video(
+        &mut self,
+        init: &Path,
+        fragments: &[PathBuf],
+        output: &Path,
+    ) -> Result<(), RecoveryError> {
         let staged = self.checked_content(&self.path.join("content"))?;
-        output.copy.check(&output.held)?;
-        staged.retire_copy(&output.copy)
+        let name = output
+            .file_name()
+            .ok_or_else(|| std::io::Error::other("Missing movie name"))?;
+        if output.parent() != Some(&staged.path) {
+            return Err(RecoveryError::Validation(
+                "Unexpected recovery movie location".into(),
+            ));
+        }
+        let reserved = if staged.copied_or_absent(output)? {
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                use windows::Win32::Storage::FileSystem::{
+                    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+                };
+                options
+                    .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0);
+            }
+            let file = options.open(output)?;
+            let copy = staged
+                .files
+                .iter()
+                .find(|file| file.name == name)
+                .ok_or_else(|| std::io::Error::other("Unrecognized recovery movie"))?;
+            copy.check(&file)?;
+            file.set_len(0)?;
+            file
+        } else {
+            staged.create_leaf(name)?
+        };
+        #[cfg(unix)]
+        let dest = {
+            use std::os::fd::AsRawFd;
+            #[cfg(target_os = "linux")]
+            let directory = "/proc/self/fd";
+            #[cfg(not(target_os = "linux"))]
+            let directory = "/dev/fd";
+            Path::new(directory).join(reserved.as_raw_fd().to_string())
+        };
+        #[cfg(windows)]
+        let dest = output.to_path_buf();
+
+        let result = cap_enc_ffmpeg::remux::concatenate_reserved_video(init, fragments, &dest);
+        let captured = self
+            .capture_output(output, Some(reserved))
+            .map(|movie| self.generated.push(movie));
+        result.map_err(RecoveryError::VideoConcat)?;
+        captured.map_err(RecoveryError::Io)
+    }
+
+    pub(super) fn remove_intermediate(&mut self, path: &Path) -> std::io::Result<()> {
+        let index = self
+            .generated
+            .iter()
+            .rposition(|movie| Some(movie.copy.name.as_os_str()) == path.file_name())
+            .ok_or_else(|| std::io::Error::other("Unverified recovery movie"))?;
+        let movie = self.generated.swap_remove(index);
+        let staged = self.checked_content(&self.path.join("content"))?;
+        if path != staged.path.join(&movie.copy.name) {
+            return Err(std::io::Error::other("Unexpected intermediate location"));
+        }
+        movie.copy.check(&movie.held)?;
+        let removed = staged.retire_copy(&movie.copy);
+        #[cfg(unix)]
+        if let Err(error) = &removed
+            && (error.kind() == std::io::ErrorKind::Unsupported
+                || matches!(
+                    error.raw_os_error(),
+                    Some(libc::ENOSYS | libc::EINVAL | libc::ENOTSUP)
+                ))
+        {
+            use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
+            let leaf = std::ffi::CString::new(movie.copy.name.as_bytes())?;
+            movie
+                .copy
+                .check(&staged.open_child(&movie.copy.name, false)?)?;
+            if unsafe { libc::unlinkat(staged.pin.0.as_raw_fd(), leaf.as_ptr(), 0) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            return Ok(());
+        }
+        removed
+    }
+
+    pub(super) fn retire_outputs(&mut self) {
+        for output in std::mem::take(&mut self.generated).into_iter().rev() {
+            let result = (|| {
+                let staged = self.checked_content(&self.path.join("content"))?;
+                output.copy.check(&output.held)?;
+                staged.retire_copy(&output.copy)
+            })();
+            if let Err(error) = result {
+                warn!(path = %self.path.display(), %error, "Preserving unverified Instant recovery output");
+            }
+        }
     }
 
     pub(super) fn verify_tracks(&self, content: &Path) -> std::io::Result<()> {
@@ -401,6 +532,19 @@ impl ScratchDirectory {
         Ok(())
     }
 
+    #[cfg(windows)]
+    fn create_leaf(&self, name: &std::ffi::OsStr) -> std::io::Result<std::fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+        self.pin.require_directory(&self.path)?;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+            .open(self.path.join(name))
+    }
+
     #[cfg(unix)]
     fn create_leaf(&self, name: &std::ffi::OsStr) -> std::io::Result<std::fs::File> {
         use std::os::{
@@ -468,20 +612,8 @@ impl ScratchDirectory {
             Some(file) => (file, false),
             None => (self.create_leaf(name)?, true),
         };
-        #[cfg(all(unix, not(target_os = "macos")))]
+        #[cfg(not(target_os = "macos"))]
         let mut created = self.create_leaf(name)?;
-        #[cfg(windows)]
-        let mut created = {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
-            self.pin.require_directory(&self.path)?;
-            std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
-                .open(self.path.join(name))?
-        };
         #[cfg(not(target_os = "macos"))]
         let needs_copy = true;
         if needs_copy {
@@ -720,6 +852,30 @@ mod tests {
         ledger.files.push(fallback);
         ledger.clean_files().unwrap();
         assert_eq!(fs::read(input.join(name)).unwrap(), [4; 128]);
+    }
+
+    #[test]
+    fn intermediate_cleanup_requires_the_movie_that_was_written() {
+        let root = tempfile::tempdir().unwrap();
+        let input = root.path().join("content");
+        let workspace = root.path().join("workspace");
+        fs::create_dir(&input).unwrap();
+        let mut ledger = ScratchDirectory::create(&workspace).unwrap();
+        ledger
+            .stage_content(&input, RecoveryCopyDurability::Deferred)
+            .unwrap();
+        let movie = workspace.join("content/output.video.mp4");
+        fs::write(&movie, b"generated").unwrap();
+        assert!(ledger.remove_intermediate(&movie).is_err());
+        ledger.remember_output(&movie);
+        let original = root.path().join("original.mp4");
+        fs::rename(&movie, &original).unwrap();
+        fs::write(&movie, b"unrelated").unwrap();
+        assert!(ledger.remove_intermediate(&movie).is_err());
+        ledger.retire_outputs();
+        assert!(ledger.clean_files().is_err());
+        assert_eq!(fs::read(&movie).unwrap(), b"unrelated");
+        assert_eq!(fs::read(&original).unwrap(), b"generated");
     }
 
     #[test]

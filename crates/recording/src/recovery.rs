@@ -2266,6 +2266,7 @@ impl RecoveryManager {
                     None,
                     video_validation,
                     true,
+                    None,
                 )
                 .map(|_| ())
             } else {
@@ -2275,6 +2276,7 @@ impl RecoveryManager {
                     &display_output,
                     "display",
                     video_validation,
+                    None,
                 )
             };
 
@@ -2323,6 +2325,7 @@ impl RecoveryManager {
                     &camera_output,
                     "camera",
                     video_validation,
+                    None,
                 )?;
             }
             let camera_dir = segment_dir.join("camera");
@@ -2881,7 +2884,6 @@ impl RecoveryManager {
             None
         };
         let staged = workspace.join("content");
-        let mut generated = None;
         let result = (|| {
             if let Some(directory) = &mut scratch {
                 directory.stage_content(content, staging_durability)?;
@@ -2933,10 +2935,10 @@ impl RecoveryManager {
                 &final_output,
                 video_validation,
                 expected_audio,
+                scratch
+                    .as_mut()
+                    .filter(|_| final_output == staged.join("output.mp4")),
             )?;
-            generated = scratch
-                .as_ref()
-                .map(|directory| directory.capture_output(&final_output));
             if video_validation == VideoValidation::Full {
                 validate_recovery_track(
                     &final_output,
@@ -2973,15 +2975,13 @@ impl RecoveryManager {
             Ok(output.to_path_buf())
         })();
         if result.is_err()
-            && let (Some(directory), Some(output)) = (&scratch, generated)
+            && let Some(directory) = &mut scratch
         {
             if !matches!(recovery_snapshot(project), Ok(current) if current == before) {
                 warn!(path = %workspace.display(), "Retaining Instant recovery files because the original recording changed");
                 return result;
             }
-            if let Err(error) = output.and_then(|output| directory.retire_output(output)) {
-                warn!(path = %workspace.display(), %error, "Preserving unverified Instant recovery output");
-            }
+            directory.retire_outputs();
         }
         let cleaned = match scratch {
             Some(directory) => directory.clean_files(),
@@ -3065,6 +3065,7 @@ impl RecoveryManager {
         output: &Path,
         video_validation: VideoValidation,
         validate_output_audio: bool,
+        mut scratch: Option<&mut instant_scratch::ScratchDirectory>,
     ) -> Result<Option<Result<(), RecoveryError>>, RecoveryError> {
         if !audio_dir.exists() {
             Self::finalize_to_progressive_mp4_with_validation(
@@ -3073,6 +3074,7 @@ impl RecoveryManager {
                 None,
                 video_validation,
                 false,
+                scratch,
             )?;
             return Ok(None);
         }
@@ -3124,6 +3126,7 @@ impl RecoveryManager {
                     None,
                     video_validation,
                     false,
+                    scratch.as_deref_mut(),
                 );
                 let audio = match audio {
                     Some(handle) => handle.join().unwrap_or_else(|_| {
@@ -3163,16 +3166,26 @@ impl RecoveryManager {
                         "display",
                         video_validation,
                         &seek_error,
+                        None,
                     )?;
                     None
                 }
             };
             replace_file(&merged_output, output)?;
+            if let Some(directory) = scratch.as_deref_mut() {
+                directory.remember_output(output);
+            }
             Ok(audio)
         })();
 
         for path in [&video_output, &audio_output, &merged_output] {
-            if path.exists() && path != output {
+            if path == &video_output
+                && let Some(directory) = scratch.as_deref_mut()
+            {
+                if let Err(error) = directory.remove_intermediate(path) {
+                    warn!(path = %path.display(), %error, "Preserving unverified intermediate");
+                }
+            } else if path.exists() && path != output {
                 let _ = std::fs::remove_file(path);
             }
         }
@@ -3191,6 +3204,7 @@ impl RecoveryManager {
             health_tx,
             VideoValidation::Full,
             true,
+            None,
         )
     }
 
@@ -3200,6 +3214,7 @@ impl RecoveryManager {
         health_tx: Option<&HealthSender>,
         video_validation: VideoValidation,
         recover_complete_prefixes: bool,
+        mut scratch: Option<&mut instant_scratch::ScratchDirectory>,
     ) -> Result<PathBuf, RecoveryError> {
         if recover_complete_prefixes {
             Self::rescue_pending_tmp_fragments(fragmented_dir, health_tx, true);
@@ -3216,6 +3231,7 @@ impl RecoveryManager {
                 output,
                 "display",
                 video_validation,
+                scratch.as_deref_mut(),
             )?;
             return Ok(output.to_path_buf());
         }
@@ -3236,6 +3252,7 @@ impl RecoveryManager {
                 &main_tmp,
                 "display",
                 video_validation,
+                scratch.as_deref_mut(),
             )?;
             temp_paths.push(main_tmp.clone());
             group_outputs.push(main_tmp);
@@ -3249,6 +3266,7 @@ impl RecoveryManager {
                 &group_tmp,
                 &format!("display respawn-{n}"),
                 video_validation,
+                scratch.as_deref_mut(),
             )?;
             temp_paths.push(group_tmp.clone());
             group_outputs.push(group_tmp);
@@ -3263,13 +3281,20 @@ impl RecoveryManager {
         };
 
         for tmp in &temp_paths {
-            if tmp.exists() && tmp != output {
+            if let Some(directory) = scratch.as_deref_mut() {
+                if let Err(error) = directory.remove_intermediate(tmp) {
+                    warn!(path = %tmp.display(), %error, "Preserving unverified intermediate");
+                }
+            } else if tmp.exists() && tmp != output {
                 let _ = std::fs::remove_file(tmp);
             }
         }
 
         concat_result?;
-        Self::validate_required_video(output, "display", video_validation)?;
+        if let Some(directory) = scratch.as_deref_mut() {
+            directory.remember_output(output);
+        }
+        Self::validate_staged_video(output, "display", video_validation, scratch)?;
 
         Ok(output.to_path_buf())
     }
@@ -3280,9 +3305,17 @@ impl RecoveryManager {
         output: &Path,
         label: &str,
         video_validation: VideoValidation,
+        mut scratch: Option<&mut instant_scratch::ScratchDirectory>,
     ) -> Result<(), RecoveryError> {
         if fragments.is_empty() {
             return Err(RecoveryError::NoRecoverableSegments);
+        }
+
+        if let (Some(init), VideoValidation::Bounded, Some(directory)) =
+            (init_segment, video_validation, scratch.as_deref_mut())
+        {
+            directory.write_validated_video(init, fragments, output)?;
+            return Self::validate_staged_video(output, label, video_validation, scratch);
         }
 
         if let Some(init_path) = init_segment {
@@ -3309,8 +3342,10 @@ impl RecoveryManager {
             concatenate_video_fragments(fragments, output).map_err(RecoveryError::VideoConcat)?;
         }
 
-        Self::validate_required_video(output, label, video_validation)?;
-        Ok(())
+        if let Some(directory) = scratch.as_deref_mut() {
+            directory.remember_output(output);
+        }
+        Self::validate_staged_video(output, label, video_validation, scratch)
     }
 
     fn finalize_audio_fragments_to_progressive_mp4(
@@ -3348,8 +3383,17 @@ impl RecoveryManager {
         label: &str,
         video_validation: VideoValidation,
     ) -> Result<(), RecoveryError> {
+        Self::validate_staged_video(path, label, video_validation, None)
+    }
+
+    fn validate_staged_video(
+        path: &Path,
+        label: &str,
+        video_validation: VideoValidation,
+        scratch: Option<&mut instant_scratch::ScratchDirectory>,
+    ) -> Result<(), RecoveryError> {
         if let Err(seek_error) = Self::check_required_video(path, label, video_validation)? {
-            Self::normalize_required_video(path, label, video_validation, &seek_error)?;
+            Self::normalize_required_video(path, label, video_validation, &seek_error, scratch)?;
         }
         Ok(())
     }
@@ -3398,13 +3442,14 @@ impl RecoveryManager {
         label: &str,
         video_validation: VideoValidation,
         seek_error: &str,
+        scratch: Option<&mut instant_scratch::ScratchDirectory>,
     ) -> Result<(), RecoveryError> {
         finalization_info!(
             "Finalized {} video failed seek validation, normalizing via remux: {}",
             label,
             seek_error
         );
-        Self::normalize_recovered_video(path, label)?;
+        Self::normalize_recovered_video(path, label, scratch)?;
         if video_validation == VideoValidation::Bounded {
             validate_recovery_track(path, ffmpeg::media::Type::Video, video_validation)?;
         }
@@ -3423,12 +3468,22 @@ impl RecoveryManager {
         }
     }
 
-    fn normalize_recovered_video(path: &Path, label: &str) -> Result<(), RecoveryError> {
+    fn normalize_recovered_video(
+        path: &Path,
+        label: &str,
+        scratch: Option<&mut instant_scratch::ScratchDirectory>,
+    ) -> Result<(), RecoveryError> {
         let normalized_path = path.with_extension("normalized.mp4");
 
         remux_file(path, &normalized_path).map_err(RecoveryError::VideoConcat)?;
 
-        replace_file(&normalized_path, path)?;
+        if let Some(directory) = scratch {
+            directory.remove_intermediate(path)?;
+            std::fs::rename(&normalized_path, path)?;
+            directory.remember_output(path);
+        } else {
+            replace_file(&normalized_path, path)?;
+        }
 
         Self::ensure_video_decodes(path, label)?;
 
@@ -6528,6 +6583,88 @@ mod instant_cleanup_tests {
     }
 
     #[test]
+    fn pending_instant_replaces_a_longer_staged_movie_without_trailing_bytes() {
+        let directory = playable_instant_project();
+        let project = directory.path();
+        let content = project.join("content");
+        let display = content.join("display");
+        let output = content.join("output.mp4");
+        fs::write(display.join("segment_99999.m4s.tmp"), b"torn").unwrap();
+        let prior = vec![0xab; 4 * 1024 * 1024];
+        fs::write(&output, &prior).unwrap();
+        RecoveryManager::finalize_instant_output_with_completion(
+            &display,
+            &content.join("audio"),
+            &output,
+            Some((project.to_path_buf(), false)),
+        )
+        .unwrap();
+        let movie = fs::read(&output).unwrap();
+        assert!(movie.len() < prior.len());
+        assert!(!movie.ends_with(&prior[..1024]));
+        validate_recovered_track(&output, ffmpeg::media::Type::Video).unwrap();
+        assert!(
+            fs::read_dir(project)
+                .unwrap()
+                .all(|entry| !is_recovery_workspace(&entry.unwrap().file_name()))
+        );
+    }
+
+    #[test]
+    fn pending_instant_failed_video_checks_leave_no_generated_movies() {
+        for respawn in [true, false] {
+            let directory = playable_instant_project();
+            let project = directory.path();
+            let content = project.join("content");
+            let display = content.join("display");
+            let damaged = if respawn {
+                let group = display.join("respawn-1");
+                fs::create_dir(&group).unwrap();
+                for entry in fs::read_dir(&display).unwrap() {
+                    let entry = entry.unwrap();
+                    if entry.file_type().unwrap().is_file() {
+                        fs::copy(entry.path(), group.join(entry.file_name())).unwrap();
+                    }
+                }
+                group
+            } else {
+                display.clone()
+            };
+            super::sound_without_picture_tests::blank_fragment_payloads(&damaged);
+            fs::write(display.join("segment_99999.m4s.tmp"), b"torn").unwrap();
+            let before = recovery_snapshot(project).unwrap();
+            for _ in 0..2 {
+                let error = RecoveryManager::finalize_instant_output_with(
+                    &display,
+                    &content.join("audio"),
+                    &content.join("output.mp4"),
+                    (!respawn).then(|| (project.to_path_buf(), false)),
+                    None,
+                    |_, _| panic!("invalid video must not reach publication"),
+                    |_| panic!("expected guarded cleanup"),
+                )
+                .unwrap_err();
+                assert!(
+                    matches!(
+                        error,
+                        RecoveryError::VideoConcat(_)
+                            | RecoveryError::UnplayableVideo(_)
+                            | RecoveryError::Validation(_)
+                    ),
+                    "{error:?}"
+                );
+                assert_eq!(recovery_snapshot(project).unwrap(), before);
+                assert!(
+                    fs::read_dir(project)
+                        .unwrap()
+                        .all(|entry| !is_recovery_workspace(&entry.unwrap().file_name())),
+                    "generated movies left after validation failed (respawn={respawn}): {error}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn pending_instant_publication_failure_retires_only_the_unchanged_movie() {
         for case in ["new", "prior", "replaced", "edited", "extra", "interrupted"] {
             let directory = playable_instant_project();
@@ -9225,7 +9362,7 @@ mod sound_without_picture_tests {
 
     /// Leaves every fragment its size and its box structure, so it is still
     /// collected, and nothing in it that decodes.
-    fn blank_fragment_payloads(track: &Path) {
+    pub(super) fn blank_fragment_payloads(track: &Path) {
         let mut blanked = 0;
         for entry in std::fs::read_dir(track).unwrap() {
             let path = entry.unwrap().path();
