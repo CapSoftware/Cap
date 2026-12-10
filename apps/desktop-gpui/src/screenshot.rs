@@ -88,7 +88,12 @@ pub(crate) fn take_wayland_window_screenshot(cx: &mut App) {
         return;
     };
     tracing::info!("window screenshot through the desktop's window picker");
-    cx.defer(move |cx| take_screenshot(ScreenCaptureTarget::Window { id: window.id() }, cx));
+    let turn = app_windows::CaptureTurn::begin_wait(cx);
+    cx.defer(move |cx| {
+        turn.resume(cx, |cx| {
+            take_screenshot(ScreenCaptureTarget::Window { id: window.id() }, cx);
+        });
+    });
 }
 
 /// [`take_screenshot`] with what this one capture adds: the keys held, a
@@ -119,11 +124,6 @@ pub fn take_screenshot_with(target: ScreenCaptureTarget, options: CaptureOptions
     }
     tracing::info!(kind = target.kind_str(), "taking a screenshot");
     tracing::debug!(?target, "screenshot target");
-    // ⇧ held as it was taken: the output settings leave the background
-    // preset off this one capture.
-    if options.skip_preset {
-        crate::screenshot_output::skip_background_preset_for_next_capture();
-    }
     let (after, armed_for) = crate::screenshot_entry::take_armed();
     #[cfg(not(target_os = "linux"))]
     let _ = armed_for;
@@ -141,24 +141,29 @@ pub fn take_screenshot_with(target: ScreenCaptureTarget, options: CaptureOptions
         // Asked while the picker still has focus: GNOME Shell shows the
         // permission question only for the focused app, and the capture below
         // hides the picker first.
+        let turn = app_windows::CaptureTurn::begin_wait(cx);
         let request = gpui_tokio::Tokio::spawn_result(
             cx,
             cap_recording::screenshot::request_wayland_screenshot_permission(),
         );
-        cx.spawn(async move |cx| match request.await {
-            Ok(()) => {
-                WAYLAND_SCREENSHOTS_ALLOWED.store(true, std::sync::atomic::Ordering::Release);
-                tracing::info!("the desktop allows Cap's screenshots");
-                cx.update(|cx| capture(target, after, options, window_shot, cx));
-            }
-            // The picker is still up, so the user can try again.
-            Err(error) => {
-                crate::screenshot_entry::rearm(after, armed_for);
-                tracing::error!("screenshot capture failed: {error:#}");
-                if !portal_cancelled(&error) {
-                    cx.update(|cx| crate::text_capture::show_capture_failed(false, cx));
-                }
-            }
+        cx.spawn(async move |cx| {
+            let answer = request.await;
+            cx.update(|cx| {
+                turn.resume(cx, |cx| match answer {
+                    Ok(()) => {
+                        wayland_screenshots_allowed();
+                        tracing::info!("the desktop allows Cap's screenshots");
+                        capture(target, after, options, window_shot, cx);
+                    }
+                    Err(error) => {
+                        crate::screenshot_entry::rearm(after, armed_for);
+                        tracing::error!("screenshot capture failed: {error:#}");
+                        if !portal_cancelled(&error) {
+                            crate::text_capture::show_capture_failed(false, cx);
+                        }
+                    }
+                });
+            });
         })
         .detach();
         return;
@@ -236,10 +241,15 @@ fn capture(
     if cap_recording::screenshot::uses_wayland_portal()
         && let Some(emptied) = app_windows::empty_overlays_for_screenshot(cx)
     {
+        let turn = app_windows::CaptureTurn::begin_wait(cx);
         let hold = copies_on_landing(after, &options);
         cx.spawn(async move |cx| {
             emptied.await;
-            cx.update(|cx| capture_without_overlays(target, after, options, window_shot, hold, cx));
+            cx.update(|cx| {
+                turn.resume(cx, |cx| {
+                    capture_without_overlays(target, after, options, window_shot, hold, cx);
+                });
+            });
         })
         .detach();
         return;
@@ -274,6 +284,11 @@ fn capture_without_overlays(
     picker_held: bool,
     cx: &mut App,
 ) {
+    // ⇧ held as it was taken: the output settings leave the background
+    // preset off this one capture.
+    if options.skip_preset {
+        crate::screenshot_output::skip_background_preset_for_next_capture();
+    }
     let bar_hold = crate::controls_window::hide_for_capture(cx);
     let chrome_was_up = crate::pinned_screenshots::hide_chrome_for_capture(cx) | bar_hold.was_up;
     #[cfg(target_os = "linux")]

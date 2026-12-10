@@ -2924,6 +2924,19 @@ impl CaptureTurn {
         crate::text_capture::close_reading(cx);
     }
 
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn begin_wait(cx: &mut App) -> Self {
+        Self::advance(cx);
+        Self::current(cx)
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn resume(self, cx: &mut App, next: impl FnOnce(&mut App)) {
+        if self.is_current(cx) {
+            next(cx);
+        }
+    }
+
     pub(crate) fn current(cx: &App) -> Self {
         cx.try_global::<Self>().copied().unwrap_or_default()
     }
@@ -11874,6 +11887,33 @@ fn close_controls(session: &Entity<RecordingSession>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    #[gpui::test]
+    fn only_the_latest_screenshot_can_resume_a_portal_or_overlay_wait(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            for newest_first in [false, true] {
+                let old = super::CaptureTurn::begin_wait(cx);
+                let new = super::CaptureTurn::begin_wait(cx);
+                let mut resumed = Vec::new();
+                let mut replies = [(old, 1), (new, 2)];
+                if newest_first {
+                    replies.reverse();
+                }
+                for (turn, id) in replies {
+                    turn.resume(cx, |cx| {
+                        resumed.push(id);
+                        super::CaptureTurn::advance(cx);
+                    });
+                }
+                assert_eq!(resumed, vec![2]);
+            }
+            let cancelled = super::CaptureTurn::begin_wait(cx);
+            super::CaptureTurn::advance(cx);
+            cancelled.resume(cx, |_| panic!("the picker was closed"));
+        });
+    }
+
     #[gpui::test]
     fn a_late_pickerless_capture_releases_its_hold_without_claiming_a_copy(
         cx: &mut gpui::TestAppContext,
