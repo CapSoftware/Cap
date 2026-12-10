@@ -2989,10 +2989,10 @@ pub(crate) mod test_input {
         }
     }
 
-    /// Every 20 ms: moves the pointer 6 px back and forth, presses the
-    /// middle button over the test's own window, and taps F20 (no app or
-    /// accessibility shortcut uses it). Only started when injection is
-    /// required.
+    // Two 10 ms sleeps can line up with a single 16 ms recorder poll on a
+    // coarse Windows clock. Keep each input state visible across polls.
+    const INPUT_HOLD: Duration = Duration::from_millis(40);
+
     pub(crate) struct Injector {
         stop: Arc<AtomicBool>,
         sent: Arc<AtomicUsize>,
@@ -3019,22 +3019,22 @@ pub(crate) mod test_input {
                     let Some(target) = target else {
                         return;
                     };
-                    let mut step = 0_i32;
+                    let down = [
+                        mouse(6, MOUSEEVENTF_MOVE),
+                        mouse(0, MOUSEEVENTF_MIDDLEDOWN),
+                        key(KEYBD_EVENT_FLAGS(0)),
+                    ];
+                    let up = [
+                        mouse(0, MOUSEEVENTF_MIDDLEUP),
+                        key(KEYEVENTF_KEYUP),
+                        mouse(-6, MOUSEEVENTF_MOVE),
+                    ];
                     while !stop.load(Ordering::Relaxed) {
-                        let dx = if step % 2 == 0 { 6 } else { -6 };
-                        let down = [
-                            mouse(dx, MOUSEEVENTF_MOVE),
-                            mouse(0, MOUSEEVENTF_MIDDLEDOWN),
-                            key(KEYBD_EVENT_FLAGS(0)),
-                        ];
-                        sent.fetch_add(send(&down), Ordering::Relaxed);
-                        pump();
-                        std::thread::sleep(Duration::from_millis(10));
-                        let up = [mouse(0, MOUSEEVENTF_MIDDLEUP), key(KEYEVENTF_KEYUP)];
-                        sent.fetch_add(send(&up), Ordering::Relaxed);
-                        pump();
-                        std::thread::sleep(Duration::from_millis(10));
-                        step += 1;
+                        for inputs in [&down, &up] {
+                            sent.fetch_add(send(inputs), Ordering::Relaxed);
+                            pump();
+                            std::thread::sleep(INPUT_HOLD);
+                        }
                     }
                     unsafe { DestroyWindow(target).ok() };
                 }
