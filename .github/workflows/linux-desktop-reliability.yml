@@ -585,8 +585,9 @@ jobs:
           sudo modprobe uinput
           APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh python3-evdev
           mkdir -p "$RUNNER_TEMP/uinput"
-          sudo nohup python3 scripts/linux-desktop-harness/uinput-pointer.py "$RUNNER_TEMP/uinput" 1920 1080 \
-            >"$RUNNER_TEMP/uinput.log" 2>&1 &
+          {
+            sudo nohup python3 scripts/linux-desktop-harness/uinput-pointer.py "$RUNNER_TEMP/uinput" 1920 1080
+          } >"$RUNNER_TEMP/uinput.log" 2>&1 &
           sleep 3
           cat "$RUNNER_TEMP/uinput.log"
 

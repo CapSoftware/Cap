@@ -15,7 +15,8 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=panics.sh
 source "$here/panics.sh"
-export XDG_RUNTIME_DIR=/run/user/$(id -u)
+XDG_RUNTIME_DIR=/run/user/$(id -u) || exit 1
+export XDG_RUNTIME_DIR
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 out=${HARNESS_OUT:-/out}
 eval "$(systemctl --user show-environment | grep -E "^(WAYLAND_DISPLAY|XDG_SESSION_TYPE|XDG_CURRENT_DESKTOP|XDG_SESSION_DESKTOP|LIBGL_ALWAYS_SOFTWARE)=" | sed 's/^/export /')"
@@ -331,9 +332,10 @@ scale = width / span
 def px(x, y, w, h):
     return ",".join(str(round(v)) for v in ((x - left) * scale, (y - top) * scale, w * scale, h * scale))
 print(px(*map(float, region.split(","))), *(px(*w) for w in windows))' "$ref" "$region" "$windows" "$monitors")
-  # shellcheck disable=SC2086
   local diff
-  diff=$(python3 "$here/region-diff.py" "$png" "$ref" $args 2>&1)
+  local -a regions
+  read -r -a regions <<<"$args"
+  diff=$(python3 "$here/region-diff.py" "$png" "$ref" "${regions[@]}" 2>&1)
   note "$name: $png vs $ref at $args: $diff"
   echo "$diff"
 }
