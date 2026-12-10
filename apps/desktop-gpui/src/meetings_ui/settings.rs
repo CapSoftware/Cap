@@ -158,8 +158,8 @@ pub(crate) enum AddChoice {
     Link,
 }
 
-pub(crate) fn add_choices(has_system: bool) -> Vec<AddChoice> {
-    if cfg!(target_os = "macos") && !has_system {
+pub(crate) fn add_choices(has_system: bool, offered: bool) -> Vec<AddChoice> {
+    if offered && !has_system {
         vec![AddChoice::System, AddChoice::Link]
     } else {
         vec![AddChoice::Link]
@@ -977,17 +977,18 @@ impl SettingsWindow {
                 }));
                 items
             }
-            MeetingsMenu::AddCalendar => add_choices(false)
-                .into_iter()
-                .map(|choice| match choice {
-                    AddChoice::System => {
-                        ui::MenuItem::new(tr::settings::meetings::calendars::system(), false)
-                    }
-                    AddChoice::Link => {
-                        ui::MenuItem::new(tr::settings::meetings::calendars::link(), false)
-                    }
-                })
-                .collect(),
+            MeetingsMenu::AddCalendar => add_choices(
+                false,
+                shared::system_calendar_offered(self.pages.meetings.calendar),
+            )
+            .into_iter()
+            .map(|choice| match choice {
+                AddChoice::System => ui::MenuItem::new(shared::system_label(), false),
+                AddChoice::Link => {
+                    ui::MenuItem::new(tr::settings::meetings::calendars::link(), false)
+                }
+            })
+            .collect(),
         }
     }
 
@@ -1095,7 +1096,11 @@ impl SettingsWindow {
                     self.meetings_update(cx, |s| s.notes.summary_language = value);
                 }
             }
-            MeetingsMenu::AddCalendar => match add_choices(self.meetings_has_system(cx)).get(index)
+            MeetingsMenu::AddCalendar => match add_choices(
+                self.meetings_has_system(cx),
+                shared::system_calendar_offered(self.pages.meetings.calendar),
+            )
+            .get(index)
             {
                 Some(AddChoice::System) => self.meetings_add_system(window, cx),
                 Some(AddChoice::Link) => {

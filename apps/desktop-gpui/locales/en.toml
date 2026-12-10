@@ -4059,12 +4059,14 @@ description = "Cap reminds you before meetings and names your notes after them."
 empty = "No calendars connected."
 add = "Add calendar"
 system = "Calendars on this Mac"
+system_linux = "Calendars on this computer"
 link = "Calendar link"
 link_placeholder = "Paste an iCal or webcal link"
 name_placeholder = "Name (optional)"
 connect = "Connect"
 cancel = "Cancel"
 kind_system = { text = "This Mac", context = "Kind of calendar source: the calendars in the macOS Calendar app." }
+kind_system_linux = { text = "This computer", context = "Kind of calendar source: the calendars of the Linux desktop (Evolution Data Server)." }
 kind_link = { text = "Calendar link", context = "Kind of calendar source: a subscribed iCal link." }
 synced_just_now = "Synced just now"
 synced_minutes = { one = "Synced {count} minute ago", other = "Synced {count} minutes ago" }
@@ -4190,6 +4192,7 @@ language_note = "Cap uses Whisper to transcribe this language on your computer."
 title = "Bring in your calendar"
 subtitle = "Cap reminds you before meetings and names your notes after them."
 system_description = "Every calendar in the Calendar app."
+system_description_linux = "Every calendar on this computer."
 system_waiting = "Waiting for macOS to ask..."
 connect = "Connect"
 connected = "Connected"

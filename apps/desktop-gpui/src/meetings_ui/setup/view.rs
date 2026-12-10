@@ -843,16 +843,13 @@ impl SetupWindow {
                 trailing,
             ));
         }
-        if cfg!(target_os = "macos") {
+        if shared::system_calendar_offered(self.calendar) {
             let (detail, color): (&'static str, Hsla) = if self.calendar_requesting {
                 (tr::meeting_setup::calendar::system_waiting(), paper.accent)
             } else if self.calendar == Access::Denied && !has_system {
                 (tr::settings::meetings::calendars::error_access(), paper.red)
             } else {
-                (
-                    tr::meeting_setup::calendar::system_description(),
-                    paper.soft,
-                )
+                (shared::system_description(), paper.soft)
             };
             let trailing: AnyElement = if has_system {
                 self.connected_mark(cx)
@@ -882,7 +879,7 @@ impl SetupWindow {
             rows.push(self.calendar_row(
                 rows.is_empty(),
                 "icons/calendar.svg",
-                tr::settings::meetings::calendars::system().into(),
+                shared::system_label().into(),
                 detail.into(),
                 color,
                 trailing,

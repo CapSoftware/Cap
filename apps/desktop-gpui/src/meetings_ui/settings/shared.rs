@@ -567,7 +567,35 @@ pub fn source_title(source: &CalendarSource) -> String {
 }
 
 pub fn system_label() -> &'static str {
-    tr::settings::meetings::calendars::system()
+    if cfg!(target_os = "linux") {
+        tr::settings::meetings::calendars::system_linux()
+    } else {
+        tr::settings::meetings::calendars::system()
+    }
+}
+
+pub fn system_kind_label() -> &'static str {
+    if cfg!(target_os = "linux") {
+        tr::settings::meetings::calendars::kind_system_linux()
+    } else {
+        tr::settings::meetings::calendars::kind_system()
+    }
+}
+
+pub fn system_description() -> &'static str {
+    if cfg!(target_os = "linux") {
+        tr::meeting_setup::calendar::system_description_linux()
+    } else {
+        tr::meeting_setup::calendar::system_description()
+    }
+}
+
+pub fn system_calendar_offered(access: Access) -> bool {
+    offers_system_calendar(cfg!(target_os = "macos"), cfg!(target_os = "linux"), access)
+}
+
+pub(crate) fn offers_system_calendar(macos: bool, linux: bool, access: Access) -> bool {
+    macos || (linux && access != Access::Unsupported)
 }
 
 pub fn synced_text(at: DateTime<Utc>, now: DateTime<Utc>) -> String {

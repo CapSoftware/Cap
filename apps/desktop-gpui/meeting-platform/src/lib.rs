@@ -181,6 +181,10 @@ pub struct SystemCalendarEvent {
     pub cancelled: bool,
 }
 
+#[cfg(target_os = "linux")]
+pub use linux::system_calendar::{
+    calendar_access, request_calendar_access, system_calendars, system_events,
+};
 #[cfg(target_os = "macos")]
 pub use macos::system_calendar::{
     calendar_access, request_calendar_access, system_calendars, system_events,
@@ -189,6 +193,8 @@ pub use macos::system_calendar::{
 pub struct CalendarWatcher {
     #[cfg(target_os = "macos")]
     _inner: macos::system_calendar::StoreWatcher,
+    #[cfg(target_os = "linux")]
+    _inner: linux::system_calendar::StoreWatcher,
 }
 
 impl CalendarWatcher {
@@ -199,28 +205,33 @@ impl CalendarWatcher {
         })
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    pub fn spawn(changes: flume::Sender<()>) -> Option<Self> {
+        linux::system_calendar::StoreWatcher::spawn(changes).map(|inner| Self { _inner: inner })
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     pub fn spawn(_changes: flume::Sender<()>) -> Option<Self> {
         None
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn calendar_access() -> CalendarAccess {
     CalendarAccess::Unsupported
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn request_calendar_access(done: impl FnOnce(bool) + Send + 'static) {
     done(false);
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn system_calendars() -> Result<Vec<SystemCalendar>, CalendarAccess> {
     Err(CalendarAccess::Unsupported)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn system_events(
     _start_unix_ms: i64,
     _end_unix_ms: i64,

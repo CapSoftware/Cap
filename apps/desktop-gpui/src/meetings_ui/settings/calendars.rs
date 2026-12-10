@@ -486,7 +486,8 @@ impl SettingsWindow {
         .icon("icons/plus.svg")
         .disabled_settings(&self.theme, state.calendar_requesting)
         .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
-            if super::add_choices(this.meetings_has_system(cx)).len() == 1 {
+            let offered = shared::system_calendar_offered(this.pages.meetings.calendar);
+            if super::add_choices(this.meetings_has_system(cx), offered).len() == 1 {
                 this.meetings_choose(MeetingsMenu::AddCalendar, 0, window, cx);
             } else {
                 this.meetings_open_menu(MeetingsMenu::AddCalendar, event.position(), window, cx);
@@ -639,7 +640,7 @@ impl SettingsWindow {
 fn source_kind_label(source: &CalendarSource) -> &'static str {
     use cap_calendar::SourceKind;
     match source.config.kind() {
-        SourceKind::System => tr::settings::meetings::calendars::kind_system(),
+        SourceKind::System => shared::system_kind_label(),
         SourceKind::Google => tr::settings::meetings::accounts::google(),
         SourceKind::Microsoft => tr::settings::meetings::accounts::outlook(),
         SourceKind::Ics => tr::settings::meetings::calendars::kind_link(),

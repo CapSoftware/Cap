@@ -1925,8 +1925,11 @@ name = "cap-meeting-platform"
 version = "0.1.0"
 dependencies = [
  "block2 0.6.2",
+ "cap-calendar",
+ "chrono",
  "cidre",
  "flume 0.11.1",
+ "iana-time-zone",
  "libc",
  "objc2 0.6.5",
  "objc2-event-kit",
