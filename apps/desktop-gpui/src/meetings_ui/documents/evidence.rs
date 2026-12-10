@@ -108,7 +108,26 @@ fn condition_marker(word: &str) -> bool {
         || word.eq_ignore_ascii_case("whether")
 }
 
-fn inquiry(text: &str) -> Option<(Qualifier, &str)> {
+fn speaker_prefix(prefix: &str) -> bool {
+    let lower = prefix.to_ascii_lowercase().replace('’', "'");
+    matches!(
+        lower.strip_suffix(" please").unwrap_or(&lower),
+        "i" | "we"
+            | "you"
+            | "i'll"
+            | "we'll"
+            | "i will"
+            | "we will"
+            | "let's"
+            | "can you"
+            | "could you"
+            | "would you"
+            | "we should"
+            | "you should"
+    )
+}
+
+fn inquiry(text: &str, allow_speaker: bool) -> Option<(Qualifier, &str)> {
     for (start, verb) in text.unicode_word_indices() {
         if !verb.eq_ignore_ascii_case("check") && !verb.eq_ignore_ascii_case("see") {
             continue;
@@ -131,7 +150,10 @@ fn inquiry(text: &str) -> Option<(Qualifier, &str)> {
                 Qualifier::Availability
             };
         let prefix = text[..start].trim();
-        if !prefix.is_empty() && !prefix.eq_ignore_ascii_case("please") {
+        let plain = prefix.is_empty()
+            || prefix.eq_ignore_ascii_case("please")
+            || (allow_speaker && speaker_prefix(prefix));
+        if !plain {
             return Some((Qualifier::QualifiedInquiry, text));
         }
         let (subject, _) = words.next()?;
@@ -141,7 +163,7 @@ fn inquiry(text: &str) -> Option<(Qualifier, &str)> {
 }
 
 fn condition(text: &str) -> Option<(Qualifier, &str)> {
-    if let Some(inquiry) = inquiry(text) {
+    if let Some(inquiry) = inquiry(text, false) {
         return Some(inquiry);
     }
     let (start, marker) = text
@@ -301,7 +323,11 @@ pub(super) fn consistent(point: &str, said: &str) -> bool {
     if negated(point) != negated(sentence) || (free && !free_of_charge(sentence)) {
         return false;
     }
-    match (guard, condition(sentence)) {
+    let spoken = match guard {
+        Some((Qualifier::Check | Qualifier::Availability, _)) => inquiry(sentence, true),
+        _ => condition(sentence),
+    };
+    match (guard, spoken) {
         (None, None) => true,
         (Some((Qualifier::Availability, request)), Some((Qualifier::Check, question)))
         | (Some((Qualifier::Check, question)), Some((Qualifier::Availability, request))) => {
@@ -653,23 +679,77 @@ mod tests {
         assert_eq!(&list[second.range.clone()], list);
     }
 
+    fn assert_source_link(point: &str, said: &str, expected: bool) {
+        let parts = [part(Source::System)];
+        let lines = collect(vec![line("source", said)]);
+        assert_eq!(
+            matches(&[point], &lines, &parts)[0].is_some(),
+            expected,
+            "{point} / {said}"
+        );
+        let turns = vec![(said.into(), "Guest".into(), 10_050, "source".into())];
+        let links = super::super::pane::link_points(vec![(0, point.into())], turns, None);
+        assert_eq!(links.len(), usize::from(expected), "{point} / {said}");
+    }
+
+    #[test]
+    fn a_bare_inquiry_can_omit_a_spoken_request_or_speaker() {
+        let point = "Check if the downtown hall is available";
+        let promise = "I'll check if the downtown hall is available.";
+        let request = "Can you check if the downtown hall is available?";
+        for said in [
+            promise,
+            request,
+            "We’ll check whether the downtown hall is available.",
+            "We should check whether the downtown hall is available.",
+            "Could you please check if the downtown hall is available?",
+        ] {
+            assert_source_link(point, said, true);
+        }
+        assert_source_link(
+            "Check availability of the downtown hall",
+            "I'll check the availability of the downtown hall.",
+            true,
+        );
+        assert_source_link(
+            "Check availability of the downtown conference hall",
+            "I will check whether the downtown conference hall is available.",
+            true,
+        );
+        assert_source_link(
+            "See if the downtown conference hall is available",
+            "Let’s see if the downtown conference hall is available.",
+            true,
+        );
+        assert_source_link(promise, promise, true);
+        for said in [
+            point,
+            request,
+            "We'll check if the downtown hall is available.",
+        ] {
+            assert_source_link(promise, said, false);
+        }
+        for said in [
+            "I won't check if the downtown hall is available.",
+            "I might check if the downtown hall is available.",
+            "If the client signs, I'll check if the downtown hall is available.",
+            "On Friday I'll check if the downtown hall is available.",
+            "I'll check if the downtown hall is available for $50.",
+            "I'll check if the downtown hall is available on Friday.",
+            "I'll check if the uptown hall is available.",
+            "I'll book the room and check if the downtown hall is available.",
+        ] {
+            assert_source_link(point, said, false);
+        }
+    }
+
     #[test]
     fn availability_inquiries_require_the_same_subject_and_scope() {
         let request = "Check availability of the downtown conference hall";
         let inquiry = "Check if the downtown conference hall is available";
-        let parts = [part(Source::System)];
         let check = |a: &str, b: &str, expected: bool| {
-            for (point, said) in [(a, b), (b, a)] {
-                let lines = collect(vec![line("source", said)]);
-                assert_eq!(
-                    matches(&[point], &lines, &parts)[0].is_some(),
-                    expected,
-                    "{point} / {said}"
-                );
-                let turns = vec![(said.into(), "Guest".into(), 10_050, "source".into())];
-                let links = super::super::pane::link_points(vec![(0, point.into())], turns, None);
-                assert_eq!(links.len(), usize::from(expected), "{point} / {said}");
-            }
+            assert_source_link(a, b, expected);
+            assert_source_link(b, a, expected);
         };
         check(request, inquiry, true);
         check(
