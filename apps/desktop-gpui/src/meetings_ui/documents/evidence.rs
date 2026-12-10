@@ -91,10 +91,75 @@ fn numbers(text: &str) -> impl Iterator<Item = &str> {
         .filter(|word| word.chars().any(char::is_numeric))
 }
 
-fn condition(text: &str) -> Option<(&str, &str)> {
+#[derive(PartialEq, Eq)]
+enum Qualifier {
+    If,
+    Unless,
+    Whether,
+    Check,
+    Availability,
+    QualifiedInquiry,
+    WhatIf,
+}
+
+fn condition_marker(word: &str) -> bool {
+    word.eq_ignore_ascii_case("if")
+        || word.eq_ignore_ascii_case("unless")
+        || word.eq_ignore_ascii_case("whether")
+}
+
+fn inquiry(text: &str) -> Option<(Qualifier, &str)> {
+    for (start, verb) in text.unicode_word_indices() {
+        if !verb.eq_ignore_ascii_case("check") && !verb.eq_ignore_ascii_case("see") {
+            continue;
+        }
+        let rest = &text[start + verb.len()..];
+        let mut words = rest.unicode_word_indices();
+        let (_, mut marker) = words.next()?;
+        let qualifier =
+            if marker.eq_ignore_ascii_case("if") || marker.eq_ignore_ascii_case("whether") {
+                Qualifier::Check
+            } else {
+                if marker.eq_ignore_ascii_case("the") {
+                    marker = words.next()?.1;
+                }
+                if !marker.eq_ignore_ascii_case("availability")
+                    || !words.next()?.1.eq_ignore_ascii_case("of")
+                {
+                    continue;
+                }
+                Qualifier::Availability
+            };
+        let prefix = text[..start].trim();
+        if !prefix.is_empty() && !prefix.eq_ignore_ascii_case("please") {
+            return Some((Qualifier::QualifiedInquiry, text));
+        }
+        let (subject, _) = words.next()?;
+        return Some((qualifier, &rest[subject..]));
+    }
+    None
+}
+
+fn condition(text: &str) -> Option<(Qualifier, &str)> {
+    if let Some(inquiry) = inquiry(text) {
+        return Some(inquiry);
+    }
     let (start, marker) = text
         .unicode_word_indices()
-        .find(|(_, word)| word.eq_ignore_ascii_case("if") || word.eq_ignore_ascii_case("unless"))?;
+        .find(|(_, word)| condition_marker(word))?;
+    let previous = text[..start]
+        .unicode_words()
+        .next_back()
+        .unwrap_or_default();
+    let qualifier = if marker.eq_ignore_ascii_case("unless") {
+        Qualifier::Unless
+    } else if marker.eq_ignore_ascii_case("whether") {
+        Qualifier::Whether
+    } else if previous.eq_ignore_ascii_case("what") {
+        Qualifier::WhatIf
+    } else {
+        Qualifier::If
+    };
     let tail = &text[start + marker.len()..];
     let leading = text[..start].unicode_words().all(|word| {
         matches!(
@@ -107,7 +172,7 @@ fn condition(text: &str) -> Option<(&str, &str)> {
     } else {
         tail
     };
-    Some((marker, clause))
+    Some((qualifier, clause))
 }
 
 fn condition_words(clause: &str) -> impl Iterator<Item = String> {
@@ -115,6 +180,23 @@ fn condition_words(clause: &str) -> impl Iterator<Item = String> {
         .unicode_words()
         .map(str::to_lowercase)
         .filter(|word| !matches!(word.as_str(), "the" | "uh" | "um"))
+}
+
+fn same_availability(request: &str, question: &str) -> bool {
+    fn terms(text: &str) -> impl Iterator<Item = String> {
+        text.trim_end()
+            .trim_end_matches(['.', '?', '!'])
+            .split_whitespace()
+            .map(str::to_lowercase)
+    }
+    let words: Vec<_> = terms(question).collect();
+    let Some(i) = words
+        .windows(2)
+        .position(|pair| matches!(pair[0].as_str(), "is" | "are") && pair[1] == "available")
+    else {
+        return false;
+    };
+    i > 0 && terms(request).eq(words[..i].iter().chain(&words[i + 2..]).cloned())
 }
 
 fn free_of_charge(text: &str) -> bool {
@@ -221,8 +303,12 @@ pub(super) fn consistent(point: &str, said: &str) -> bool {
     }
     match (guard, condition(sentence)) {
         (None, None) => true,
+        (Some((Qualifier::Availability, request)), Some((Qualifier::Check, question)))
+        | (Some((Qualifier::Check, question)), Some((Qualifier::Availability, request))) => {
+            same_availability(request, question)
+        }
         (Some((marker, clause)), Some((spoken, spoken_clause))) => {
-            marker.eq_ignore_ascii_case(spoken)
+            marker == spoken
                 && !stems(clause).is_empty()
                 && condition_words(clause).eq(condition_words(spoken_clause))
         }
@@ -288,7 +374,14 @@ fn focus(time: Excerpt, lines: &[Passage], text: &str) -> Excerpt {
     let mut start = time.end_ms;
     let mut end = time.start_ms;
     for word in lines.iter().flat_map(|line| &line.words) {
-        if guard.is_some_and(|(marker, _)| word.text.eq_ignore_ascii_case(marker)) {
+        if guard.is_some()
+            && word.text.unicode_words().any(|token| {
+                condition_marker(token)
+                    || token.eq_ignore_ascii_case("what")
+                    || token.eq_ignore_ascii_case("check")
+                    || token.eq_ignore_ascii_case("see")
+            })
+        {
             start = start.min(word.start_ms);
             end = end.max(word.end_ms);
         }
@@ -558,6 +651,107 @@ mod tests {
         };
         assert_eq!(&point[first.range.clone()], rate);
         assert_eq!(&list[second.range.clone()], list);
+    }
+
+    #[test]
+    fn availability_inquiries_require_the_same_subject_and_scope() {
+        let request = "Check availability of the downtown conference hall";
+        let inquiry = "Check if the downtown conference hall is available";
+        let parts = [part(Source::System)];
+        let check = |a: &str, b: &str, expected: bool| {
+            for (point, said) in [(a, b), (b, a)] {
+                let lines = collect(vec![line("source", said)]);
+                assert_eq!(
+                    matches(&[point], &lines, &parts)[0].is_some(),
+                    expected,
+                    "{point} / {said}"
+                );
+                let turns = vec![(said.into(), "Guest".into(), 10_050, "source".into())];
+                let links = super::super::pane::link_points(vec![(0, point.into())], turns, None);
+                assert_eq!(links.len(), usize::from(expected), "{point} / {said}");
+            }
+        };
+        check(request, inquiry, true);
+        check(
+            "Check the availability of the downtown conference hall on Friday at 3 pm.",
+            "Check whether the downtown conference hall is available on Friday at 3 pm.",
+            true,
+        );
+        for other in [
+            "Check if the uptown conference hall is available.",
+            "On Friday, check if the downtown conference hall is available.",
+            "Book the room and check if the downtown conference hall is available.",
+            "Check if the downtown conference hall is not available.",
+            "Check if the downtown conference hall is available on Friday.",
+            "Check if the downtown conference hall is available for $50.",
+            "Check if the downtown conference hall is available if the client signs.",
+            "Book the downtown conference hall.",
+            "Book the downtown conference hall if it is available.",
+            "What if the downtown conference hall is available?",
+        ] {
+            check(request, other, false);
+        }
+        check(
+            "Book the large downtown conference hall.",
+            "Please check the availability of the large downtown conference hall.",
+            false,
+        );
+        check(
+            "Book the downtown conference hall if the client signs.",
+            "Check availability of the downtown conference hall if the client signs.",
+            false,
+        );
+        check(
+            &format!("{request} for $50"),
+            &format!("{inquiry} for £50"),
+            false,
+        );
+        check(
+            &format!("{request} at 3 pm"),
+            &format!("{inquiry} at 4 pm"),
+            false,
+        );
+    }
+
+    #[test]
+    fn equivalent_availability_checks_keep_their_source_links() {
+        let point = "Check whether the downtown hall is available";
+        let said = "Check if the downtown hall is available.";
+        let parts = [part(Source::System)];
+        for (point, said) in [(point, said), (said, point)] {
+            let lines = collect(vec![line("check", said)]);
+            assert!(matches(&[point], &lines, &parts)[0].is_some());
+            let turns = vec![(said.into(), "Guest".into(), 10_050, "check".into())];
+            let links = super::super::pane::link_points(vec![(0, point.into())], turns, None);
+            assert_eq!(links.len(), 1);
+            assert_eq!(links[0].ids, ["check"]);
+        }
+    }
+
+    #[test]
+    fn a_question_or_a_suggestion_does_not_confirm_a_booking() {
+        for said in [
+            "Someone should check if we can book the downtown hall.",
+            "See whether we can book the downtown hall.",
+            "What if we book the downtown hall?",
+        ] {
+            assert!(!consistent("Book the downtown hall", said));
+            let turns = vec![(said.into(), "Guest".into(), 10_050, "question".into())];
+            let points = vec![(0, "Book the downtown hall".into())];
+            assert!(super::super::pane::link_points(points, turns, None).is_empty());
+            let longer = said.replace("downtown hall", "downtown conference hall");
+            let lines = collect(vec![line("question", &longer)]);
+            let parts = [part(Source::System)];
+            assert!(matches(&["Book the downtown conference hall"], &lines, &parts)[0].is_none());
+        }
+        assert!(!consistent(
+            "Check whether the downtown hall is available.",
+            "What if the downtown hall is available?"
+        ));
+        assert!(!consistent(
+            "Check whether the downtown hall is available.",
+            "Book the venue if the downtown hall is available."
+        ));
     }
 
     #[test]
