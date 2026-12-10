@@ -411,7 +411,7 @@ pub struct EditorInstance {
     pub segment_medias: Arc<Vec<SegmentMedia>>,
     music_cache: Arc<std::sync::Mutex<crate::MusicTracks>>,
     meta: RecordingMeta,
-    pub export_preview_active: AtomicBool,
+    pub export_preview_active: Arc<AtomicBool>,
     pub export_active: AtomicBool,
     pub preview_layers: std::sync::Mutex<Option<RendererLayers>>,
     runtime_handle: tokio::runtime::Handle,
@@ -419,7 +419,7 @@ pub struct EditorInstance {
     preview_speed: crate::PreviewSpeedHandle,
     hover_analysis_cancel: Arc<AtomicBool>,
     hover_analysis_started: AtomicBool,
-    preview_activity_ms: AtomicU64,
+    preview_activity_ms: Arc<AtomicU64>,
 }
 
 /// Background hover analysis waits this long after the last preview request,
@@ -871,7 +871,7 @@ impl EditorInstance {
             meta: recording_meta,
             playback_active: playback_active_tx,
             playback_active_rx,
-            export_preview_active: AtomicBool::new(false),
+            export_preview_active: Arc::new(AtomicBool::new(false)),
             export_active: AtomicBool::new(false),
             preview_layers: std::sync::Mutex::new(None),
             playback_epoch: AtomicU64::new(0),
@@ -880,7 +880,7 @@ impl EditorInstance {
             preview_speed: crate::PreviewSpeedHandle::default(),
             hover_analysis_cancel: Arc::new(AtomicBool::new(false)),
             hover_analysis_started: AtomicBool::new(false),
-            preview_activity_ms: AtomicU64::new(0),
+            preview_activity_ms: Arc::new(AtomicU64::new(0)),
         });
 
         this.state.lock().await.preview_task =
@@ -895,7 +895,7 @@ impl EditorInstance {
         self.hover_analysis_started.load(Ordering::Acquire)
     }
 
-    fn ensure_hover_analysis(self: &Arc<Self>) {
+    fn ensure_hover_analysis(&self) {
         if !wants_hover_analysis(&self.project_config.1.borrow())
             || self.hover_analysis_started.swap(true, Ordering::AcqRel)
         {
@@ -927,38 +927,46 @@ impl EditorInstance {
                 })
                 .collect(),
         };
-        let jobs: Vec<(usize, PathBuf, f64)> = displays
+        let jobs: Vec<_> = displays
             .into_iter()
             .enumerate()
             .filter(|(_, (display, _))| crate::hover_analysis::needs_analysis(display))
-            .map(|(index, (display, offset_ms))| (index, display, offset_ms))
+            .filter_map(|(index, (display, offset_ms))| {
+                let segment = self.segment_medias.get(index)?;
+                Some((
+                    index,
+                    display,
+                    offset_ms,
+                    Arc::clone(&segment.cursor),
+                    Arc::clone(&segment.hover_changes),
+                ))
+            })
             .collect();
         if jobs.is_empty() {
             return;
         }
 
-        let segments = Arc::clone(&self.segment_medias);
         let cancel = Arc::clone(&self.hover_analysis_cancel);
-        let editor = Arc::downgrade(self);
+        let playback = self.playback_active_rx.clone();
+        let export_preview = Arc::clone(&self.export_preview_active);
+        let preview_activity = Arc::clone(&self.preview_activity_ms);
+        let project = self.project_config.1.clone();
         let should_pause = move || {
             cap_rendering::ExportActivity::any_running()
-                || editor.upgrade().is_some_and(|editor| {
-                    *editor.playback_active_rx.borrow()
-                        || editor.export_preview_active.load(Ordering::Acquire)
-                        || now_ms()
-                            .saturating_sub(editor.preview_activity_ms.load(Ordering::Acquire))
-                            < HOVER_ANALYSIS_IDLE_MS
-                        || !wants_hover_analysis(&editor.project_config.1.borrow())
-                })
+                || *playback.borrow()
+                || export_preview.load(Ordering::Acquire)
+                || now_ms().saturating_sub(preview_activity.load(Ordering::Acquire))
+                    < HOVER_ANALYSIS_IDLE_MS
+                || !wants_hover_analysis(&project.borrow())
         };
         let spawned = std::thread::Builder::new()
             .name("cursor-hover-analysis".into())
             .spawn(move || {
                 crate::hover_analysis::lower_thread_priority();
-                for (index, display, offset_ms) in jobs {
-                    let Some(segment) = segments.get(index) else {
-                        continue;
-                    };
+                for (index, display, offset_ms, cursor, hover_changes) in jobs {
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
                     let started = std::time::Instant::now();
                     let mut reported = 0;
                     let mut progress = |fraction: f32| {
@@ -970,7 +978,7 @@ impl EditorInstance {
                     };
                     match crate::hover_analysis::analyze(
                         &display,
-                        &segment.cursor,
+                        &cursor,
                         offset_ms,
                         &cancel,
                         &should_pause,
@@ -984,7 +992,7 @@ impl EditorInstance {
                                 "hover analysis finished"
                             );
                             if !changes.is_empty() {
-                                segment.hover_changes.replace(changes);
+                                hover_changes.replace(changes);
                             }
                         }
                         Ok(None) => return,
@@ -1113,7 +1121,7 @@ impl EditorInstance {
             segment_medias: self.segment_medias.clone(),
             music_cache: self.music_cache.clone(),
             meta: self.meta.clone(),
-            export_preview_active: AtomicBool::new(false),
+            export_preview_active: Arc::new(AtomicBool::new(false)),
             export_active: AtomicBool::new(false),
             preview_layers: std::sync::Mutex::new(None),
             runtime_handle: self.runtime_handle.clone(),
@@ -1121,7 +1129,7 @@ impl EditorInstance {
             preview_speed: self.preview_speed.clone(),
             hover_analysis_cancel: Arc::new(AtomicBool::new(false)),
             hover_analysis_started: AtomicBool::new(false),
-            preview_activity_ms: AtomicU64::new(0),
+            preview_activity_ms: Arc::new(AtomicU64::new(0)),
         });
         next.state.lock().await.preview_task =
             Some(next.clone().spawn_preview_renderer(preview_rx));
