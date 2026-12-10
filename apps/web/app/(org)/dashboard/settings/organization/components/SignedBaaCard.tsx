@@ -32,6 +32,7 @@ import {
 } from "@/actions/organization/signed-baa";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import {
 	canManageOrganizationBilling,
 	getEffectiveOrganizationRole,
@@ -171,7 +172,12 @@ function SignedBaaCardContent() {
 	const verificationError = isBaaRedirect
 		? !sessionId
 			? "The payment confirmation link is incomplete. Reopen the link from checkout or contact hello@cap.so."
-			: paymentConfirmation.error?.message
+			: paymentConfirmation.isError
+				? getClientErrorMessage(
+						paymentConfirmation.error,
+						"Your BAA payment could not be confirmed.",
+					)
+				: null
 		: null;
 	const verificationBlocked =
 		isBaaRedirect &&
@@ -225,9 +231,7 @@ function SignedBaaCardContent() {
 				queryKey: ["signed-baa", organizationId],
 			});
 			toast.error(
-				error instanceof Error
-					? error.message
-					: "Failed to complete your Signed BAA",
+				getClientErrorMessage(error, "Failed to complete your Signed BAA"),
 			);
 		},
 	});

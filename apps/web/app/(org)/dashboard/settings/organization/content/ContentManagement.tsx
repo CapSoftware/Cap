@@ -24,6 +24,7 @@ import {
 	getContentTransferPreview,
 	startContentTransfer,
 } from "@/actions/organization/content-transfer";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import {
 	type ContentTransferSource,
 	isContentTransferProgress,
@@ -197,9 +198,7 @@ export function ContentManagement({
 			});
 		},
 		onError: (error) => {
-			toast.error(
-				error instanceof Error ? error.message : "Unable to start transfer",
-			);
+			toast.error(getClientErrorMessage(error, "Unable to start transfer"));
 			previewQuery.refetch();
 		},
 	});
@@ -379,9 +378,10 @@ export function ContentManagement({
 							) : previewQuery.isError ? (
 								<div className="flex gap-3 justify-between items-center p-4 rounded-lg border bg-red-2 border-red-4">
 									<p className="text-sm text-red-11">
-										{previewQuery.error instanceof Error
-											? previewQuery.error.message
-											: "Unable to review transfer"}
+										{getClientErrorMessage(
+											previewQuery.error,
+											"Unable to review transfer",
+										)}
 									</p>
 									<Button
 										variant="gray"

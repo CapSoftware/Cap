@@ -26,6 +26,7 @@ import {
 	testOrganizationS3Config,
 } from "@/actions/organization/storage";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 
 const defaultS3Config = {
 	provider: "aws",
@@ -144,7 +145,9 @@ export function OrganizationStorageIntegrations({
 					return;
 				}
 
-				toast.error(error instanceof Error ? error.message : "Request failed");
+				toast.error(
+					getClientErrorMessage(error, "Couldn't complete the storage request"),
+				);
 			}
 		});
 	};
@@ -219,9 +222,7 @@ export function OrganizationStorageIntegrations({
 				return;
 			}
 
-			toast.error(
-				error instanceof Error ? error.message : "Failed to load Drive folders",
-			);
+			toast.error(getClientErrorMessage(error, "Failed to load Drive folders"));
 		} finally {
 			setFolderBrowserLoading(false);
 		}
