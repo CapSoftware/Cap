@@ -478,10 +478,10 @@ impl Drop for InstantRulesHold {
     }
 }
 
-/// `None` when no enabled rule listens for finished Instant recordings.
-pub fn hold_instant_rules(project_dir: &Path) -> Option<InstantRulesHold> {
-    store_for(Trigger::InstantRecordingFinished)?;
-    Some(InstantRulesHold::take(project_dir))
+/// Stop still checks the saved media after handing it to the upload queue,
+/// even when no finished rule is enabled.
+pub fn hold_instant_rules(project_dir: &Path) -> InstantRulesHold {
+    InstantRulesHold::take(project_dir)
 }
 
 pub fn instant_rules_running(project_dir: &Path) -> bool {

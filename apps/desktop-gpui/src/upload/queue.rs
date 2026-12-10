@@ -288,6 +288,12 @@ fn local_output(project: &Path) -> Result<PathBuf, String> {
     Ok(output)
 }
 
+pub(crate) fn require_instant_shareable(project: &Path) -> Result<(), String> {
+    require_project_uploadable(project)?;
+    local_output(project)?;
+    Ok(())
+}
+
 fn ensure_resume_thumbnail(project: &Path) -> Result<(), String> {
     let directory = project.join("screenshots");
     match directory.symlink_metadata() {
@@ -2329,6 +2335,50 @@ mod tests {
                 fixture.assert_retained();
             }
         }
+    }
+
+    #[tokio::test]
+    async fn fast_verified_upload_waits_for_stop_without_automation_rules() {
+        let fixture = Fixture::new();
+        let project = fixture.project();
+        let hold = crate::automation::hold_instant_rules(&project);
+        let backend = FakeBackend::default();
+        backend.verified.store(true, Ordering::Release);
+        backend.delete.store(true, Ordering::Release);
+        let manager = Arc::new(Manager::new(backend, Duration::from_secs(1)));
+        manager
+            .admit(project.clone(), fixture.upload(), false)
+            .await
+            .unwrap();
+        joined(&manager).await;
+        assert_eq!(fixture.state().phase, UploadPhase::Verified);
+        crate::instant_integrity::require_finished(&project.join("content")).unwrap();
+        require_instant_shareable(&project).unwrap();
+        drop(hold);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while project.try_exists().unwrap() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn stop_rejects_incomplete_or_missing_media_even_after_verification() {
+        let fixture = completed_for_cleanup();
+        let project = fixture.project();
+        let marker = project.join("content/.instant-video-incomplete");
+        std::fs::write(&marker, []).unwrap();
+        assert_eq!(
+            require_instant_shareable(&project).unwrap_err(),
+            Loss::Video.message()
+        );
+        std::fs::remove_file(marker).unwrap();
+        std::fs::remove_file(project.join("content/output.mp4")).unwrap();
+        assert!(require_instant_shareable(&project).is_err());
+        std::fs::remove_dir_all(&project).unwrap();
+        assert!(require_instant_shareable(&project).is_err());
     }
 
     #[tokio::test]
