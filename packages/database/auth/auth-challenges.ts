@@ -1,10 +1,10 @@
 import crypto from "node:crypto";
-import { serverEnv } from "@cap/env";
 import type { User } from "@cap/web-domain";
 import { and, desc, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
 import { nanoId } from "../helpers.ts";
 import { db } from "../index.ts";
 import { authChallenges, users } from "../schema.ts";
+import { type ServerSecret, serverSecrets } from "../server-secrets.ts";
 
 export type AuthChallengePurpose =
 	| "passkey_sign_in"
@@ -39,9 +39,13 @@ export function hashChallenge(purpose: AuthChallengePurpose, value: string) {
 		.digest("hex");
 }
 
-function hashStepUpCode(challengeId: string, code: string) {
+function hashStepUpCode(
+	challengeId: string,
+	code: string,
+	secret: ServerSecret = serverSecrets("step-up-code").sign,
+) {
 	return crypto
-		.createHmac("sha256", serverEnv().NEXTAUTH_SECRET)
+		.createHmac("sha256", secret)
 		.update(`step-up-code:${challengeId}:${code}`)
 		.digest("hex");
 }
@@ -257,7 +261,11 @@ export async function verifyStepUpCode(userId: User.UserId, code: string) {
 		);
 	if (getAffectedRows(counted) !== 1) return false;
 
-	if (!sameHash(row.secretHash, hashStepUpCode(row.id, normalizedCode))) {
+	if (
+		!serverSecrets("step-up-code").verify.some((secret) =>
+			sameHash(row.secretHash, hashStepUpCode(row.id, normalizedCode, secret)),
+		)
+	) {
 		return false;
 	}
 

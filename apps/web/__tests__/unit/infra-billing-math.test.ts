@@ -354,7 +354,7 @@ describe("upload admission", () => {
 		expect(body).toMatchObject({
 			error: "Insufficient credits",
 			code: "out_of_credit",
-			hint: "Add credits to this app at https://cap.so/dashboard/infra/app-1/billing, then retry.",
+			hint: "Add credit to this app at https://cap.so/dashboard/infra/app-1/billing, then retry. To try the API for free, use the app's test key (csk_test_) from https://cap.so/dashboard/infra/app-1/keys: test videos are free, limited and deleted after 24 hours. Cap Pro includes $5 of Infra credit every month.",
 			docs: "https://cap.so/docs/api/rest-api",
 			standing: "grace",
 			pausesAt: pausesAt.toISOString(),

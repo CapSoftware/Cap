@@ -1,30 +1,15 @@
-import { serverEnv } from "@cap/env";
+import { createHmac } from "node:crypto";
+import { type ServerSecret, serverSecrets } from "@cap/database/server-secrets";
 
-let hmacKeyCache: CryptoKey | null = null;
-
-async function getHmacKey(): Promise<CryptoKey> {
-	if (hmacKeyCache) return hmacKeyCache;
-	const secret = serverEnv().NEXTAUTH_SECRET;
-	const encoder = new TextEncoder();
-	hmacKeyCache = await crypto.subtle.importKey(
-		"raw",
-		encoder.encode(secret),
-		{ name: "HMAC", hash: "SHA-256" },
-		false,
-		["sign"],
-	);
-	return hmacKeyCache;
-}
+const hmacHex = (secret: ServerSecret, key: string) =>
+	createHmac("sha256", secret).update(key).digest("hex");
 
 export async function hashKey(key: string): Promise<string> {
-	const hmacKey = await getHmacKey();
-	const encoder = new TextEncoder();
-	const signature = await crypto.subtle.sign(
-		"HMAC",
-		hmacKey,
-		encoder.encode(key),
+	return hmacHex(serverSecrets("developer-api-key").sign, key);
+}
+
+export async function keyHashCandidates(key: string): Promise<string[]> {
+	return serverSecrets("developer-api-key").verify.map((secret) =>
+		hmacHex(secret, key),
 	);
-	return Array.from(new Uint8Array(signature))
-		.map((b) => b.toString(16).padStart(2, "0"))
-		.join("");
 }

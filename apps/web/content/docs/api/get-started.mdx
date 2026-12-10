@@ -17,7 +17,8 @@ A video takes four steps:
 
 1. Open [cap.so/dashboard/infra](/dashboard/infra) and create an app.
 2. Copy the secret key. It starts with `csk_` and is shown once, when the app is created. If you lose it, generate a new one on the app's API keys page. That revokes the old key.
-3. Add credit on the app's Billing page. An app with no credit cannot upload. [Billing](/docs/api/billing) explains what is charged.
+3. To try the API for free, use the app's test key instead. It starts with `csk_test_`, works the same way, and needs no credit. Test videos are free and never touch the credit balance. Each account can create 10 test videos in any 24 hours across all of its apps, each up to two minutes long. They play at up to 720p, show a small Test mark in the hosted player, and are deleted with their files 24 hours after they are created. See [Test keys](/docs/api/billing#test-keys).
+4. To go live, add credit on the app's Billing page. A live key with no credit cannot upload. Cap Pro includes $5 of Infra credit every month. [Billing](/docs/api/billing) explains what is charged.
 
 Keep the key in an environment variable on your server:
 

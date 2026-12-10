@@ -23,11 +23,25 @@ export type DeveloperVideoUpload = {
 	maxResolutionTier: string | null;
 	metadata?: Record<string, unknown>;
 	executor?: InfraDbExecutor;
+	test?: boolean;
+};
+
+// Test videos are never billed, so they need no credit. Their length is held
+// to the test limit by the upload and by the measured probe instead.
+export const TEST_VIDEO_ADMISSION: InfraUploadAdmission = {
+	allowed: true,
+	reason: null,
+	standing: { state: "active", pausesAt: null },
+	balanceMicroCredits: 0,
+	requiredMicroCredits: 0,
+	shortfallMicroCredits: 0,
+	message: null,
 };
 
 export function admitDeveloperVideoUpload(
 	input: DeveloperVideoUpload,
 ): Promise<InfraUploadAdmission> {
+	if (input.test) return Promise.resolve(TEST_VIDEO_ADMISSION);
 	const video = billableVideo({
 		duration: input.durationSeconds,
 		width: input.width,

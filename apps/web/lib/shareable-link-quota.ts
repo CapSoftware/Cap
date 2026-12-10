@@ -15,6 +15,7 @@ import {
 	or,
 	type SQL,
 } from "drizzle-orm";
+import { videoPredatesOwnerPause } from "@/lib/paused-plan";
 
 const monthStartUtc = (reference: Date) =>
 	new Date(Date.UTC(reference.getUTCFullYear(), reference.getUTCMonth(), 1));
@@ -73,8 +74,9 @@ export async function isVideoOverShareableLinkLimit(video: {
 		);
 
 	if (!row || row.imported) return false;
+	if (row.earlier < Video.FREE_PLAN_SHAREABLE_LINKS_PER_MONTH) return false;
 
-	return row.earlier >= Video.FREE_PLAN_SHAREABLE_LINKS_PER_MONTH;
+	return !(await videoPredatesOwnerPause(video.id));
 }
 
 export async function isVideoLockedByShareableLinkLimit(

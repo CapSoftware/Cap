@@ -63,11 +63,24 @@ test("greetings include a name only when a nonblank name is known", () => {
 	fixture.source.first_name = "  Sam  ";
 	assert.equal(classifyProfile(fixture).capGreeting, "Hey Sam,");
 	fixture.user = undefined;
-	for (const firstName of [undefined, "", "   ", "null", "NULL"]) {
+	for (const firstName of [undefined, "", "   ", "null", "NULL", "Your"]) {
 		if (firstName === undefined) delete fixture.source.first_name;
 		else fixture.source.first_name = firstName;
 		assert.equal(classifyProfile(fixture).capGreeting, "Hey,");
 	}
+});
+
+test("greetings skip the onboarding placeholder name", () => {
+	const fixture = input();
+	const user = fixture.user;
+	assert.ok(user);
+	for (const name of ["Your name", "your", "  YOUR NAME  ", "Yourname"]) {
+		fixture.user = { ...user, name };
+		assert.equal(classifyProfile(fixture).firstName, "");
+		assert.equal(classifyProfile(fixture).capGreeting, "Hey,");
+	}
+	fixture.user = { ...user, name: "Youri Moskovic" };
+	assert.equal(classifyProfile(fixture).capGreeting, "Hey Youri,");
 });
 
 test("team greetings use a real first name and fall back to the team", () => {

@@ -47,6 +47,16 @@ function contentTypeForSubpath(subpath: string): string {
 	return "application/octet-stream";
 }
 
+const SCREENSHOT_IMAGE_KEY = /\/screenshot\/screen-capture\.(png|jpe?g)$/;
+
+const screenshotUploadCacheControl = (
+	video: { isScreenshot: boolean },
+	fileKey: string,
+) =>
+	video.isScreenshot && SCREENSHOT_IMAGE_KEY.test(fileKey)
+		? "no-cache"
+		: undefined;
+
 const SIGNED_UPLOAD_EXPIRES_SECONDS = 1800 + 60;
 
 // A full Drive will not take more bytes until its owner frees space, so clients
@@ -238,7 +248,10 @@ app.post(
 						: "",
 				};
 
+				const cacheControl = screenshotUploadCacheControl(video, fileKey);
+
 				return yield* bucket.createUploadTarget(fileKey, {
+					...(cacheControl ? { cacheControl } : {}),
 					contentType,
 					fields: Fields,
 					method,

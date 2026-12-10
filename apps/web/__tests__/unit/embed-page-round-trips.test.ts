@@ -125,6 +125,7 @@ function project(
 
 function rowsFor(query: string) {
 	if (query.startsWith("select count(")) return [[earlierVideos]];
+	if (query.includes("`subscription_retention`")) return [];
 	if (query.includes("from `videos`")) {
 		return [
 			project(query, {

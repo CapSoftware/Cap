@@ -381,6 +381,28 @@ describe.runIf(Boolean(databaseUrl))(
 			expect(await adapter.getUserByEmail?.(user.email)).toBeNull();
 		});
 
+		it.each([
+			[false, true],
+			[true, false],
+		])(
+			"accepts a code sent before derived secrets changed from %j to %j",
+			async (before, after) => {
+				const user = await makeUser(address("Flip"));
+				const newEmail = address("flipped");
+				fixture.env.CAP_DERIVED_SERVER_SECRETS = before ? "true" : undefined;
+				expect(await start(user, newEmail)).toEqual({
+					status: "sent",
+					email: newEmail,
+				});
+				fixture.env.CAP_DERIVED_SERVER_SECRETS = after ? "true" : undefined;
+				const { finishEmailChange } = await actions();
+				expect(await finishEmailChange(lastCode(newEmail))).toEqual({
+					status: "changed",
+					email: newEmail,
+				});
+			},
+		);
+
 		it("signs out every existing session", async () => {
 			const { decodeSessionToken } = await import(
 				"../../../../packages/database/auth/auth-options"

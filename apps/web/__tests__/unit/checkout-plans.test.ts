@@ -61,6 +61,20 @@ describe("checkout plans", () => {
 		}
 	});
 
+	it("tags checkouts that start at a free plan limit", () => {
+		expect(parseCheckoutSource("length_limit")).toBe("length_limit");
+		expect(parseCheckoutSource("link_limit")).toBe("link_limit");
+		expect(
+			checkoutPath({ plan: "monthly", seats: 1, source: "length_limit" }),
+		).toBe("/checkout?plan=monthly&seats=1&source=length_limit");
+		expect(
+			checkoutPath({ plan: "yearly", seats: 1, source: "link_limit" }),
+		).toBe("/checkout?plan=yearly&seats=1&source=link_limit");
+		for (const value of ["LENGTH_LIMIT", "link_limit ", "limit", 1]) {
+			expect(parseCheckoutSource(value)).toBeNull();
+		}
+	});
+
 	it("only presents a local currency every plan price supports", () => {
 		const both = new Set(["usd", "gbp", "eur"]);
 		const usdOnly = new Set(["usd"]);

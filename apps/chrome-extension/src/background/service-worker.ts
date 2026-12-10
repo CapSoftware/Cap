@@ -365,6 +365,9 @@ const sendOverlay = async (
 	const delivered = await sendOverlayMessage(tabId, message);
 	if (delivered) return true;
 	if (!injectIfMissing) return false;
+	if (isRecorderHostPage((await getTab(tabId))?.url)) {
+		return sendOverlayMessageWithRetries(tabId, message);
+	}
 
 	const injected = await new Promise<boolean>((resolve) => {
 		chrome.scripting.executeScript(
@@ -674,6 +677,14 @@ const showOverlayInTab = async (
 		return false;
 	}
 
+	return sendWebcamPreview(tab, settings, recording);
+};
+
+const sendWebcamPreview = async (
+	tab: chrome.tabs.Tab | null,
+	settings: ExtensionSettings,
+	recording: boolean,
+) => {
 	if (!tab || !canInjectIntoTab(tab) || tab.id === undefined) return false;
 	const delivered = await sendOverlay(tab.id, {
 		type: "overlay-settings",
@@ -970,6 +981,7 @@ const ensureNonCaptureOverlaysHidden = async () => {
 const broadcastOverlayCountdown = async (
 	seconds: number,
 	durationMs: number,
+	endsAt: number,
 	recordedTabId?: number,
 ) => {
 	const tabs = await getTabs();
@@ -978,6 +990,7 @@ const broadcastOverlayCountdown = async (
 			if (!canInjectIntoTab(tab) || tab.id === undefined) {
 				return undefined;
 			}
+			if (!tab.active && tab.id !== recordedTabId) return undefined;
 			// The recorded tab may still be lazy-loading its overlay when the
 			// countdown starts, so it gets the injecting, retrying send that keeps
 			// the count visible there.
@@ -987,6 +1000,7 @@ const broadcastOverlayCountdown = async (
 					type: "overlay-countdown",
 					seconds,
 					durationMs,
+					endsAt,
 				},
 				tab.id === recordedTabId,
 			).catch(() => undefined);
@@ -1379,14 +1393,9 @@ const resolveMicWarning = async (
 		type: "probe-microphone",
 		microphone: settings.microphone,
 	}).catch(() => null);
-	if (
-		response?.ok &&
-		response.micProbe?.available &&
-		!response.micProbe.hasSound
-	) {
-		return "no-sound";
-	}
-	return null;
+	if (!response?.ok || !response.micProbe) return null;
+	if (!response.micProbe.available) return "unavailable";
+	return response.micProbe.hasSound ? null : "no-sound";
 };
 
 // How long a start may sit in "creating" before it is abandoned. Nearly all
@@ -1704,18 +1713,11 @@ const syncActivePreview = async (tabId?: number) => {
 	);
 	const settings = await loadSettings();
 	const recording = isRecordingPreviewStatus(currentStatus);
-	if (tabId !== undefined) {
-		const shown = await showOverlayInTab(
-			await getTab(tabId),
-			settings,
-			recording,
-		);
-		if (!shown && (await shouldShowWebcamPreview(settings, recording))) {
-			await enterActivePreviewAutoPip();
-		}
-		return;
-	}
-	const shown = await showOverlayInActiveTab(settings, recording);
+	// A focus event can see the panel as closed just before its opening
+	// toggle commits. Only an explicit close or stop should hide the preview.
+	if (!(await shouldShowWebcamPreview(settings, recording))) return;
+	const tab = tabId === undefined ? await getActiveTab() : await getTab(tabId);
+	const shown = await sendWebcamPreview(tab, settings, recording);
 	if (!shown && (await shouldShowWebcamPreview(settings, recording))) {
 		await enterActivePreviewAutoPip();
 	}
@@ -2188,6 +2190,7 @@ const handleRequest = async (
 		await broadcastOverlayCountdown(
 			message.seconds,
 			message.durationMs,
+			message.endsAt,
 			message.tabId,
 		);
 		return { ok: true };

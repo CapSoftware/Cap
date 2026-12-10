@@ -156,6 +156,7 @@ export async function POST(request: NextRequest) {
 				price_id: priceId,
 				quantity: safeQuantity,
 				platform: "web",
+				...(checkoutSource ? { checkout_source: checkoutSource } : {}),
 			});
 
 			return Response.json({ url: checkoutSession.url }, { status: 200 });

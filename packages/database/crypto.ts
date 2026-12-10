@@ -11,6 +11,8 @@ const SALT_LENGTH = 16;
 const KEY_LENGTHS = [16, 32];
 const ITERATIONS = 100000;
 
+let warnedShortKey = false;
+
 const ENCRYPTION_KEY = () => {
 	const key = serverEnv().DATABASE_ENCRYPTION_KEY;
 	if (!key) return;
@@ -27,6 +29,13 @@ const ENCRYPTION_KEY = () => {
 			throw new Error(`Invalid encryption key format: ${error.message}`);
 		}
 		throw new Error("Invalid encryption key format");
+	}
+
+	if (!warnedShortKey && Buffer.from(key, "hex").length === 16) {
+		warnedShortKey = true;
+		console.warn(
+			"DATABASE_ENCRYPTION_KEY is 16 bytes. New installs should use a 32 byte key (64 hex characters, e.g. from `openssl rand -hex 32`). Changing the key of an existing install makes values encrypted with the current key unreadable.",
+		);
 	}
 
 	return key;
@@ -153,6 +162,36 @@ export async function decrypt(encryptedText: string): Promise<string> {
 const PASSWORD_KEY_LENGTH = 32;
 const PASSWORD_ITERATIONS = 100000;
 const PASSWORD_HASH = "SHA-256";
+const PASSWORD_V2_PREFIX = "pbkdf2-sha256$";
+const PASSWORD_V2_ITERATIONS = 600000;
+const PASSWORD_MAX_ITERATIONS = 10_000_000;
+
+async function derivePasswordBits(
+	password: string,
+	salt: Uint8Array<ArrayBuffer>,
+	iterations: number,
+) {
+	const keyMaterial = await crypto.subtle.importKey(
+		"raw",
+		new TextEncoder().encode(password),
+		"PBKDF2",
+		false,
+		["deriveBits"],
+	);
+
+	const derived = await crypto.subtle.deriveBits(
+		{
+			name: "PBKDF2",
+			salt,
+			iterations,
+			hash: PASSWORD_HASH,
+		},
+		keyMaterial,
+		PASSWORD_KEY_LENGTH * 8,
+	);
+
+	return Buffer.from(derived);
+}
 
 export async function hashPassword(password: string): Promise<string> {
 	if (!password) {
@@ -160,28 +199,44 @@ export async function hashPassword(password: string): Promise<string> {
 	}
 
 	const salt = crypto.getRandomValues(new Uint8Array(SALT_LENGTH));
-	const keyMaterial = await crypto.subtle.importKey(
-		"raw",
-		new TextEncoder().encode(password),
-		"PBKDF2",
-		false,
-		["deriveBits"],
-	);
 
-	const derived = await crypto.subtle.deriveBits(
-		{
-			name: "PBKDF2",
+	if (serverEnv().CAP_STRONGER_PASSWORD_HASHES) {
+		const derived = await derivePasswordBits(
+			password,
 			salt,
-			iterations: PASSWORD_ITERATIONS,
-			hash: PASSWORD_HASH,
-		},
-		keyMaterial,
-		PASSWORD_KEY_LENGTH * 8,
-	);
+			PASSWORD_V2_ITERATIONS,
+		);
+		return `${PASSWORD_V2_PREFIX}${PASSWORD_V2_ITERATIONS}$${Buffer.from(salt).toString("base64")}$${derived.toString("base64")}`;
+	}
 
-	const result = Buffer.concat([Buffer.from(salt), Buffer.from(derived)]);
+	const derived = await derivePasswordBits(password, salt, PASSWORD_ITERATIONS);
+	const result = Buffer.concat([Buffer.from(salt), derived]);
 
 	return result.toString("base64");
+}
+
+async function verifyPasswordV2(stored: string, password: string) {
+	const [encodedIterations, encodedSalt, encodedHash, extra] = stored
+		.slice(PASSWORD_V2_PREFIX.length)
+		.split("$");
+	const iterations = Number(encodedIterations);
+	if (
+		extra !== undefined ||
+		!encodedSalt ||
+		!encodedHash ||
+		!Number.isSafeInteger(iterations) ||
+		iterations < 1 ||
+		iterations > PASSWORD_MAX_ITERATIONS
+	) {
+		return false;
+	}
+	const salt = new Uint8Array(Buffer.from(encodedSalt, "base64"));
+	const hash = Buffer.from(encodedHash, "base64");
+	if (salt.length !== SALT_LENGTH || hash.length !== PASSWORD_KEY_LENGTH) {
+		return false;
+	}
+	const derived = await derivePasswordBits(password, salt, iterations);
+	return timingSafeEqual(hash, derived);
 }
 
 export async function verifyPassword(
@@ -189,29 +244,15 @@ export async function verifyPassword(
 	password: string,
 ): Promise<boolean> {
 	if (!stored || !password) return false;
+	if (stored.startsWith(PASSWORD_V2_PREFIX)) {
+		return verifyPasswordV2(stored, password);
+	}
 
 	const data = Buffer.from(stored, "base64");
-	const salt = data.subarray(0, SALT_LENGTH);
+	const salt = new Uint8Array(data.subarray(0, SALT_LENGTH));
 	const hash = data.subarray(SALT_LENGTH);
 
-	const keyMaterial = await crypto.subtle.importKey(
-		"raw",
-		new TextEncoder().encode(password),
-		"PBKDF2",
-		false,
-		["deriveBits"],
-	);
+	const derived = await derivePasswordBits(password, salt, PASSWORD_ITERATIONS);
 
-	const derived = await crypto.subtle.deriveBits(
-		{
-			name: "PBKDF2",
-			salt,
-			iterations: PASSWORD_ITERATIONS,
-			hash: PASSWORD_HASH,
-		},
-		keyMaterial,
-		PASSWORD_KEY_LENGTH * 8,
-	);
-
-	return timingSafeEqual(Buffer.from(hash), Buffer.from(derived));
+	return timingSafeEqual(Buffer.from(hash), derived);
 }

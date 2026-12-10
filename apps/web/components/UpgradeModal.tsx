@@ -3,10 +3,11 @@
 import { buildEnv } from "@cap/env";
 import { Button, Dialog, DialogContent, Switch } from "@cap/ui";
 import NumberFlow from "@number-flow/react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useCurrency } from "hooks/useCurrency";
 import {
 	BarChart3,
+	Check,
 	Clock,
 	Cloud,
 	Database,
@@ -25,11 +26,17 @@ import {
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useRouter } from "next/navigation";
-import { memo, useRef, useState } from "react";
+import { memo, type RefObject, useContext, useRef, useState } from "react";
 import { toast } from "sonner";
+import {
+	getSeatRequestOffer,
+	requestProSeat,
+} from "@/actions/organization/seat-requests";
+import { DashboardContext } from "@/app/(org)/dashboard/DashboardContext";
 import { useStripeContext } from "@/app/Layout/StripeContext";
 import { PRICING } from "@/data/pricing";
 import { CHECKOUT_RATE_LIMITED_MESSAGE } from "@/lib/checkout/messages";
+import type { CheckoutSource } from "@/lib/checkout/plans";
 import { Fit, Layout, useRive } from "@/lib/rive";
 
 export interface UpgradeModalProps {
@@ -38,6 +45,9 @@ export interface UpgradeModalProps {
 	onOpenChange: (open: boolean) => void;
 	onCheckout?: () => Promise<void>;
 	dismissible?: boolean;
+	organizationId?: string;
+	source?: CheckoutSource;
+	checkoutInNewTab?: boolean;
 }
 
 const modalVariants = {
@@ -152,59 +162,136 @@ const UpgradeModalImpl = ({
 	onCheckout,
 	onboarding,
 	dismissible = true,
+	organizationId,
+	source,
+	checkoutInNewTab = false,
 }: UpgradeModalProps) => {
 	const stripeCtx = useStripeContext();
 	const { currency } = useCurrency();
 	const [isAnnual, setIsAnnual] = useState(false);
 	const [proQuantity, setProQuantity] = useState(1);
 	const upgradeButtonRef = useRef<HTMLButtonElement>(null);
-	const { push } = useRouter();
+	const seatButtonRef = useRef<HTMLButtonElement>(null);
+	const { push, refresh } = useRouter();
+
+	const dashboardOffer = useContext(DashboardContext).seatRequestOffer;
+	const fetchedOffer = useQuery({
+		queryKey: ["seat-request-offer", organizationId ?? null],
+		queryFn: () => getSeatRequestOffer(organizationId),
+		enabled: open && dashboardOffer === undefined,
+		staleTime: 60 * 1000,
+		retry: false,
+	});
+	const offer =
+		dashboardOffer !== undefined ? dashboardOffer : (fetchedOffer.data ?? null);
+	const [upgradeOnOwn, setUpgradeOnOwn] = useState(false);
+	const [requestedOrganizationId, setRequestedOrganizationId] = useState<
+		string | null
+	>(null);
+	const seatOffer = offer && !upgradeOnOwn ? offer : null;
+	const seatRequested =
+		Boolean(offer?.requested) ||
+		(!!offer && requestedOrganizationId === offer.organizationId);
+
+	const seatRequestMutation = useMutation({
+		mutationFn: async () => {
+			if (!offer) throw new Error("No workspace");
+			return {
+				organizationId: offer.organizationId,
+				result: await requestProSeat(offer.organizationId),
+			};
+		},
+		onSuccess: ({ organizationId: requestedId, result }) => {
+			if (result.ok) {
+				setRequestedOrganizationId(requestedId);
+				if (dashboardOffer !== undefined) refresh();
+				else void fetchedOffer.refetch();
+				return;
+			}
+			if (result.reason === "rate_limited")
+				toast.error("You've asked a few times already. Try again later.");
+			else if (result.reason === "already_pro")
+				toast.success("You're already on Cap Pro");
+			else toast.error("Seat requests aren't available for this workspace.");
+		},
+		onError: () => toast.error("Your request couldn't be sent. Try again."),
+	});
 
 	const pricePerUser = isAnnual ? PRICING.pro.yearlyTotal : PRICING.pro.monthly;
 	const totalPrice = pricePerUser * proQuantity;
 	const billingText = isAnnual ? "billed annually" : "billed monthly";
 
 	const proCheckoutMutation = useMutation({
-		mutationFn: async () => {
-			const planId = stripeCtx.plans[isAnnual ? "yearly" : "monthly"];
+		mutationFn: async (checkoutTab: Window | null) => {
+			let navigated = false;
+			const navigate = (url: string) => {
+				navigated = true;
+				if (checkoutTab)
+					checkoutTab.location.href = new URL(url, window.location.href).href;
+				else window.location.href = url;
+			};
+			try {
+				const planId = stripeCtx.plans[isAnnual ? "yearly" : "monthly"];
 
-			const response = await fetch(`/api/settings/billing/subscribe`, {
-				method: "POST",
-				headers: {
-					"Content-Type": "application/json",
-				},
-				body: JSON.stringify({
-					priceId: planId,
-					quantity: proQuantity,
-					isOnBoarding: onboarding,
-				}),
-			});
-			const data = await response.json();
+				const response = await fetch(`/api/settings/billing/subscribe`, {
+					method: "POST",
+					headers: {
+						"Content-Type": "application/json",
+					},
+					body: JSON.stringify({
+						priceId: planId,
+						quantity: proQuantity,
+						isOnBoarding: onboarding,
+						...(source ? { source } : {}),
+					}),
+				});
+				const data = await response.json();
 
-			if (data.auth === false) {
-				localStorage.setItem("pendingPriceId", planId);
-				localStorage.setItem("pendingQuantity", proQuantity.toString());
-				push(`/login?next=/dashboard`);
-				return;
-			}
+				if (data.auth === false) {
+					localStorage.setItem("pendingPriceId", planId);
+					localStorage.setItem("pendingQuantity", proQuantity.toString());
+					if (checkoutTab) navigate("/login?next=/dashboard");
+					else push(`/login?next=/dashboard`);
+					return;
+				}
 
-			if (data.subscription === true) {
-				toast.success("You are already on the Cap Pro plan");
-				onOpenChange(false);
-			}
+				if (data.subscription === true) {
+					toast.success("You are already on the Cap Pro plan");
+					onOpenChange(false);
+				}
 
-			if (response.status === 429) {
-				toast.error(CHECKOUT_RATE_LIMITED_MESSAGE);
-				return;
-			}
+				if (response.status === 429) {
+					toast.error(CHECKOUT_RATE_LIMITED_MESSAGE);
+					return;
+				}
 
-			await onCheckout?.();
+				await onCheckout?.();
 
-			if (data.url) {
-				window.location.href = data.url;
+				if (data.url) {
+					navigate(data.url);
+				}
+			} finally {
+				if (!navigated) checkoutTab?.close();
 			}
 		},
 	});
+
+	// The recorder keeps its recording and upload in this tab, so checkout
+	// opens in a new one. The tab is opened inside the click so the browser
+	// treats it as user initiated, then pointed at checkout once it is ready.
+	const startCheckout = () => {
+		if (proCheckoutMutation.isPending) return;
+		let checkoutTab: Window | null = null;
+		if (checkoutInNewTab) {
+			checkoutTab = window.open("", "_blank");
+			if (!checkoutTab) {
+				toast.error("Allow pop-ups for Cap to open checkout in a new tab.");
+				return;
+			}
+			checkoutTab.opener = null;
+		}
+		proCheckoutMutation.mutate(checkoutTab);
+	};
 
 	const handleOpenChange = (nextOpen: boolean) => {
 		if (nextOpen || dismissible) {
@@ -226,10 +313,10 @@ const UpgradeModalImpl = ({
 				// dismiss the dialog we just advertised a Space shortcut in).
 				onOpenAutoFocus={(event) => {
 					event.preventDefault();
-					upgradeButtonRef.current?.focus();
+					(seatButtonRef.current ?? upgradeButtonRef.current)?.focus();
 				}}
 				onKeyDown={(event) => {
-					if (event.code !== "Space") return;
+					if (event.code !== "Space" || seatOffer) return;
 					// Focused controls keep their native Space behavior (switch
 					// toggle, stepper, close); the shortcut only fires from inert
 					// targets so it never double-activates.
@@ -241,7 +328,7 @@ const UpgradeModalImpl = ({
 					)
 						return;
 					event.preventDefault();
-					if (!proCheckoutMutation.isPending) proCheckoutMutation.mutate();
+					startCheckout();
 				}}
 				className={[
 					"sm:max-w-[1100px] w-[calc(100%-20px)] custom-scroll bg-gray-2 border border-gray-4 overflow-y-auto max-h-[90vh] p-0",
@@ -261,126 +348,150 @@ const UpgradeModalImpl = ({
 								<div className="h-36 md:h-[275px] border-b border-gray-4 w-full overflow-hidden">
 									<ProRiveArt />
 								</div>
-								<div className="flex relative flex-col flex-1 justify-center items-center px-4 py-6 w-full">
-									<div className="flex flex-col items-center">
-										<h1 className="text-2xl font-medium sm:text-3xl text-gray-12">
-											Upgrade to Cap Pro
-										</h1>
-									</div>
-									<p className="mt-1 text-base text-center sm:text-lg text-gray-11">
-										You can cancel anytime.
-									</p>
-
-									<div className="flex flex-col items-center mt-3 mb-4 w-full">
-										<div className="flex flex-col items-center mb-1 sm:items-end sm:flex-row">
-											<NumberFlow
-												value={totalPrice}
-												className="text-3xl font-medium tabular-nums text-gray-12"
-												format={{
-													style: "currency",
-													currency: currency.toUpperCase(),
-												}}
-											/>
-											<span className="mb-2 ml-2 text-gray-11">
-												{proQuantity === 1 ? (
-													`per user, ${billingText}`
-												) : (
-													<>
-														for{" "}
-														<NumberFlow
-															value={proQuantity}
-															className="tabular-nums text-gray-12"
-														/>{" "}
-														users, {billingText}
-													</>
-												)}
-											</span>
+								{seatOffer ? (
+									<SeatRequestPanel
+										organizationName={seatOffer.organizationName}
+										requested={seatRequested}
+										pending={seatRequestMutation.isPending}
+										buttonRef={seatButtonRef}
+										onRequest={() => seatRequestMutation.mutate()}
+										onUpgradeOnOwn={() => setUpgradeOnOwn(true)}
+										onSkip={dismissible ? () => onOpenChange(false) : undefined}
+									/>
+								) : (
+									<div className="flex relative flex-col flex-1 justify-center items-center px-4 py-6 w-full">
+										<div className="flex flex-col items-center">
+											<h1 className="text-2xl font-medium sm:text-3xl text-gray-12">
+												Upgrade to Cap Pro
+											</h1>
 										</div>
+										<p className="mt-1 text-base text-center sm:text-lg text-gray-11">
+											You can cancel anytime.
+										</p>
 
-										<div className="flex flex-col gap-6 justify-evenly items-center mt-6 w-full max-w-md sm:gap-8 sm:flex-row">
-											<div className="flex gap-3 items-center">
-												<span className="text-gray-12">Annual billing</span>
-												<Switch
-													checked={isAnnual}
-													onCheckedChange={() => setIsAnnual(!isAnnual)}
+										<div className="flex flex-col items-center mt-3 mb-4 w-full">
+											<div className="flex flex-col items-center mb-1 sm:items-end sm:flex-row">
+												<NumberFlow
+													value={totalPrice}
+													className="text-3xl font-medium tabular-nums text-gray-12"
+													format={{
+														style: "currency",
+														currency: currency.toUpperCase(),
+													}}
 												/>
-												<span
-													className={[
-														"rounded-full px-2 py-0.5 text-[11px] font-semibold transition-colors",
-														isAnnual
-															? "bg-blue-500/10 text-blue-500"
-															: "bg-gray-4 text-gray-10",
-													].join(" ")}
-												>
-													Save {ANNUAL_SAVINGS_PERCENT}%
+												<span className="mb-2 ml-2 text-gray-11">
+													{proQuantity === 1 ? (
+														`per user, ${billingText}`
+													) : (
+														<>
+															for{" "}
+															<NumberFlow
+																value={proQuantity}
+																className="tabular-nums text-gray-12"
+															/>{" "}
+															users, {billingText}
+														</>
+													)}
 												</span>
 											</div>
 
-											<div className="flex items-center">
-												<span className="mr-3 text-gray-12">Users:</span>
-												<div className="flex items-center">
-													<button
-														type="button"
-														onClick={() =>
-															proQuantity > 1 && setProQuantity(proQuantity - 1)
-														}
-														className="flex justify-center items-center w-8 h-8 rounded-l-md bg-gray-4 hover:bg-gray-5"
-														disabled={proQuantity <= 1}
-													>
-														<Minus className="w-4 h-4 text-gray-12" />
-													</button>
-													<NumberFlow
-														value={proQuantity}
-														className="mx-auto w-6 text-sm tabular-nums text-center text-gray-12"
+											<div className="flex flex-col gap-6 justify-evenly items-center mt-6 w-full max-w-md sm:gap-8 sm:flex-row">
+												<div className="flex gap-3 items-center">
+													<span className="text-gray-12">Annual billing</span>
+													<Switch
+														checked={isAnnual}
+														onCheckedChange={() => setIsAnnual(!isAnnual)}
 													/>
-													<button
-														type="button"
-														onClick={() => setProQuantity(proQuantity + 1)}
-														className="flex justify-center items-center w-8 h-8 rounded-r-md bg-gray-4 hover:bg-gray-5"
+													<span
+														className={[
+															"rounded-full px-2 py-0.5 text-[11px] font-semibold transition-colors",
+															isAnnual
+																? "bg-blue-500/10 text-blue-500"
+																: "bg-gray-4 text-gray-10",
+														].join(" ")}
 													>
-														<Plus className="w-4 h-4 text-gray-12" />
-													</button>
+														Save {ANNUAL_SAVINGS_PERCENT}%
+													</span>
+												</div>
+
+												<div className="flex items-center">
+													<span className="mr-3 text-gray-12">Users:</span>
+													<div className="flex items-center">
+														<button
+															type="button"
+															onClick={() =>
+																proQuantity > 1 &&
+																setProQuantity(proQuantity - 1)
+															}
+															className="flex justify-center items-center w-8 h-8 rounded-l-md bg-gray-4 hover:bg-gray-5"
+															disabled={proQuantity <= 1}
+														>
+															<Minus className="w-4 h-4 text-gray-12" />
+														</button>
+														<NumberFlow
+															value={proQuantity}
+															className="mx-auto w-6 text-sm tabular-nums text-center text-gray-12"
+														/>
+														<button
+															type="button"
+															onClick={() => setProQuantity(proQuantity + 1)}
+															className="flex justify-center items-center w-8 h-8 rounded-r-md bg-gray-4 hover:bg-gray-5"
+														>
+															<Plus className="w-4 h-4 text-gray-12" />
+														</button>
+													</div>
 												</div>
 											</div>
 										</div>
-									</div>
 
-									<Button
-										ref={upgradeButtonRef}
-										variant="blue"
-										type="button"
-										aria-keyshortcuts="Space"
-										onClick={(e) => {
-											e.preventDefault();
-											proCheckoutMutation.mutate();
-										}}
-										className="flex-col gap-1.5 mt-5 w-full max-w-sm h-16 text-base"
-										disabled={proCheckoutMutation.isPending}
-									>
-										{proCheckoutMutation.isPending ? (
-											"Loading..."
-										) : (
-											<>
-												<span className="leading-none">Upgrade to Cap Pro</span>
-												<span className="hidden gap-1 items-center sm:flex text-[10px] font-normal text-white/70">
-													or,
-													<kbd className="flex justify-center items-center px-1 rounded border bg-white/15 border-white/25 h-[14px] text-[9px] font-medium text-white/80">
-														spacebar
-													</kbd>
-												</span>
-											</>
-										)}
-									</Button>
-									{dismissible && (
-										<button
+										<Button
+											ref={upgradeButtonRef}
+											variant="blue"
 											type="button"
-											className="mt-2 w-full max-w-sm h-10 text-base rounded-xl hover:underline text-gray-11 hover:text-gray-12"
-											onClick={() => onOpenChange(false)}
+											aria-keyshortcuts="Space"
+											onClick={(e) => {
+												e.preventDefault();
+												startCheckout();
+											}}
+											className="flex-col gap-1.5 mt-5 w-full max-w-sm h-16 text-base"
+											disabled={proCheckoutMutation.isPending}
 										>
-											Skip
-										</button>
-									)}
-								</div>
+											{proCheckoutMutation.isPending ? (
+												"Loading..."
+											) : (
+												<>
+													<span className="leading-none">
+														Upgrade to Cap Pro
+													</span>
+													<span className="hidden gap-1 items-center sm:flex text-[10px] font-normal text-white/70">
+														or,
+														<kbd className="flex justify-center items-center px-1 rounded border bg-white/15 border-white/25 h-[14px] text-[9px] font-medium text-white/80">
+															spacebar
+														</kbd>
+													</span>
+												</>
+											)}
+										</Button>
+										{offer && (
+											<button
+												type="button"
+												className="mt-2 w-full max-w-sm h-10 text-sm rounded-xl hover:underline text-gray-11 hover:text-gray-12"
+												onClick={() => setUpgradeOnOwn(false)}
+											>
+												Ask {offer.organizationName} for a seat instead
+											</button>
+										)}
+										{dismissible && (
+											<button
+												type="button"
+												className="mt-2 w-full max-w-sm h-10 text-base rounded-xl hover:underline text-gray-11 hover:text-gray-12"
+												onClick={() => onOpenChange(false)}
+											>
+												Skip
+											</button>
+										)}
+									</div>
+								)}
 							</div>
 
 							<div className="flex flex-1 justify-center items-center self-stretch p-5 bg-transparent sm:p-6 md:p-8 md:bg-gray-3">
@@ -412,6 +523,71 @@ const UpgradeModalImpl = ({
 
 export const UpgradeModal =
 	buildEnv.NEXT_PUBLIC_IS_CAP !== "true" ? () => null : UpgradeModalImpl;
+
+function SeatRequestPanel({
+	organizationName,
+	requested,
+	pending,
+	buttonRef,
+	onRequest,
+	onUpgradeOnOwn,
+	onSkip,
+}: {
+	organizationName: string;
+	requested: boolean;
+	pending: boolean;
+	buttonRef: RefObject<HTMLButtonElement | null>;
+	onRequest: () => void;
+	onUpgradeOnOwn: () => void;
+	onSkip?: () => void;
+}) {
+	return (
+		<div className="flex relative flex-col flex-1 justify-center items-center px-4 py-6 w-full text-center">
+			<h1 className="text-2xl font-medium sm:text-3xl text-gray-12 break-words max-w-md">
+				Get Cap Pro from {organizationName}
+			</h1>
+			<p className="mt-2 max-w-sm text-base text-gray-11">
+				{requested
+					? `We let the admins of ${organizationName} know. Pro turns on as soon as one of them approves.`
+					: `${organizationName} already pays for Cap Pro. Ask for a seat and you get every Pro feature once an admin approves.`}
+			</p>
+			{requested ? (
+				<output className="flex gap-2 justify-center items-center mt-8 w-full max-w-sm h-12 text-base font-medium rounded-xl border border-gray-4 bg-gray-3 text-gray-12">
+					<Check className="text-blue-500 size-4" />
+					Requested
+				</output>
+			) : (
+				<Button
+					ref={buttonRef}
+					variant="blue"
+					type="button"
+					onClick={onRequest}
+					disabled={pending}
+					spinner={pending}
+					className="mt-8 w-full max-w-sm h-12 text-base"
+				>
+					<span className="truncate">Ask {organizationName} for a seat</span>
+				</Button>
+			)}
+			<button
+				type="button"
+				className="mt-3 w-full max-w-sm h-10 text-sm rounded-xl hover:underline text-gray-11 hover:text-gray-12"
+				onClick={onUpgradeOnOwn}
+			>
+				Or upgrade on your own
+			</button>
+			{onSkip && (
+				<button
+					type="button"
+					className="w-full max-w-sm h-10 text-base rounded-xl hover:underline text-gray-11 hover:text-gray-12"
+					onClick={onSkip}
+				>
+					Skip
+				</button>
+			)}
+		</div>
+	);
+}
 
 const ProRiveArt = memo(() => {
 	const { RiveComponent: ProModal } = useRive({

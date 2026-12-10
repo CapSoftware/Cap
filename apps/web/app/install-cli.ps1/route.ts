@@ -1,6 +1,25 @@
 const programFilesX86 = "$" + "{env:ProgramFiles(x86)}";
 
-const script = String.raw`$ErrorActionPreference = "Stop"
+const windowsSignatureCheck = String.raw`
+
+function Assert-CapInstallerSignature($path) {
+	Import-Module (Join-Path $PSHOME "Modules\Microsoft.PowerShell.Security")
+	$signature = Get-AuthenticodeSignature -FilePath $path
+	$subject = if ($signature.SignerCertificate) { $signature.SignerCertificate.Subject } else { "" }
+	$productName = (Get-Item $path).VersionInfo.ProductName
+
+	if ($signature.Status -ne "Valid" -or $subject -notmatch '(^|, )CN=SignPath Foundation(,|$)' -or $subject -notmatch '(^|, )O=SignPath Foundation(,|$)' -or $productName -ne "Cap") {
+		Write-Error "The downloaded Cap Desktop installer failed its signature check. Nothing was installed."
+		exit 1
+	}
+}`;
+
+const windowsSignatureCheckCall = String.raw`
+		Assert-CapInstallerSignature $installerPath`;
+
+const buildScript = (
+	verifySignature: boolean,
+) => String.raw`$ErrorActionPreference = "Stop"
 
 function Find-CapAppPath {
 	$candidates = @(
@@ -17,7 +36,7 @@ function Find-CapAppPath {
 	}
 
 	return $null
-}
+}${verifySignature ? windowsSignatureCheck : ""}
 
 function Install-CapDesktop {
 	$downloadUrl = "https://cap.so/download/windows"
@@ -25,7 +44,7 @@ function Install-CapDesktop {
 
 	try {
 		Write-Host "Downloading Cap Desktop..."
-		Invoke-WebRequest -UseBasicParsing -Uri $downloadUrl -OutFile $installerPath
+		Invoke-WebRequest -UseBasicParsing -Uri $downloadUrl -OutFile $installerPath${verifySignature ? windowsSignatureCheckCall : ""}
 		Write-Host "Installing Cap Desktop..."
 		$process = Start-Process -FilePath $installerPath -ArgumentList "/S" -Wait -PassThru
 
@@ -161,8 +180,13 @@ if ($sessionEntries -contains $installDir) {
 }
 `;
 
+const script = buildScript(false);
+const verifiedScript = buildScript(true);
+
 export async function GET() {
-	return new Response(script, {
+	const verifySignature =
+		process.env.CAP_INSTALL_CLI_VERIFY_SIGNATURE?.trim() === "1";
+	return new Response(verifySignature ? verifiedScript : script, {
 		headers: {
 			"Content-Type": "text/plain; charset=utf-8",
 			"Cache-Control": "public, max-age=3600",

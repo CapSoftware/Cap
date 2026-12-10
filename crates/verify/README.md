@@ -176,7 +176,11 @@ blessed failure is a bug that the suite keeps checking.
   once with `CAP_VERIFY_RETRY=1`; a case that is inconclusive again fails as
   `environment`, and the job passes only if every failure was retryable and
   every retry passed. Content, frame identity, timestamps and sync never
-  become inconclusive. Any other failed test is rerun once only so that the
+  become inconclusive. On Windows a test is also retried once when its
+  process crashed after libtest reported it passed and the crash dump shows
+  the fault in avfilter_10.dll's own teardown at process exit (that FFmpeg
+  build flushes libstdc++'s `std::cerr` there and does not survive a failed
+  allocation). Any other failed test is rerun once only so that the
   summary can label it flaky; the job still fails.
 - **Summary.** Each job summary lists the failing cases, their exact frames
   or samples, and a repro command. The report records are uploaded as the

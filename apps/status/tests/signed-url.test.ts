@@ -50,6 +50,39 @@ describe("storage probe signing", () => {
 		).toBe(true);
 	});
 
+	test("signs with SHA-256 when the flag is on", () => {
+		if (!storage) throw new Error("storage service missing");
+		const signed = new URL(
+			probeUrl(storage, canary, now, {
+				...env,
+				CAP_CLOUDFRONT_SIGNING_SHA256: "1",
+			}),
+		);
+		expect(signed.searchParams.get("Hash-Algorithm")).toBe("SHA256");
+		const expires = Number(signed.searchParams.get("Expires"));
+		const policy = JSON.stringify({
+			Statement: [
+				{
+					Resource: canary,
+					Condition: { DateLessThan: { "AWS:EpochTime": expires } },
+				},
+			],
+		});
+		const verifier = createVerify("RSA-SHA256");
+		verifier.update(policy);
+		expect(
+			verifier.verify(
+				publicKey,
+				fromCloudFrontBase64(signed.searchParams.get("Signature") ?? ""),
+			),
+		).toBe(true);
+		expect(
+			new URL(probeUrl(storage, canary, now, env)).searchParams.has(
+				"Hash-Algorithm",
+			),
+		).toBe(false);
+	});
+
 	test("leaves the URL as configured without a key or for other services", () => {
 		if (!storage || !website) throw new Error("services missing");
 		expect(probeUrl(storage, canary, now, {})).toBe(canary);

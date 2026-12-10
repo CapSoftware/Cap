@@ -68,7 +68,8 @@ async function answer(query: string, params: unknown[]) {
 		query.includes("from `developer_api_keys`") &&
 		query.includes("`developer_api_keys`.`revokedAt` > ?")
 	) {
-		const [appId, , since] = params;
+		const appId = params[0];
+		const since = params.at(-1);
 		const sinceTime = new Date(since as Date | string).getTime();
 		const revoked = [...state.keys.entries()].find(([, key]) => {
 			if (!key || key.appId !== appId || key.revokedAt === null) return false;

@@ -40,6 +40,7 @@ vi.mock("@cap/env", () => ({
 
 vi.mock("@/lib/developer-key-hash", () => ({
 	hashKey: vi.fn(() => Promise.resolve("mocked-hash")),
+	keyHashCandidates: vi.fn(() => Promise.resolve(["mocked-hash"])),
 }));
 
 vi.mock("next/headers", () => ({

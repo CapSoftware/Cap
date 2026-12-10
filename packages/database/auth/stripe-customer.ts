@@ -1,4 +1,4 @@
-import { isProSubscription, stripe } from "@cap/utils";
+import { isProSubscription, proEntitlementStatus, stripe } from "@cap/utils";
 import { User } from "@cap/web-domain";
 import { eq } from "drizzle-orm";
 import type { MySql2Database } from "drizzle-orm/mysql2";
@@ -80,7 +80,7 @@ export async function provisionStripeCustomer(
 			stripeCustomerId: customer.id,
 			...(mostRecentSubscription && {
 				stripeSubscriptionId: mostRecentSubscription.id,
-				stripeSubscriptionStatus: mostRecentSubscription.status,
+				stripeSubscriptionStatus: proEntitlementStatus(mostRecentSubscription),
 				inviteQuota: inviteQuota || 1,
 			}),
 		})

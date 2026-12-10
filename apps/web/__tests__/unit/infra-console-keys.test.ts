@@ -15,6 +15,7 @@ import {
 
 const PUBLIC_KEY = "cpk_public_key_value";
 const SECRET_KEY = "csk_secret_key_value";
+const TEST_SECRET_KEY = "csk_test_secret_key_value";
 
 const mocks = vi.hoisted(() => ({
 	router: { refresh: vi.fn(), push: vi.fn(), replace: vi.fn() },
@@ -144,6 +145,8 @@ beforeEach(() => {
 		appId: "a2",
 		publicKey: PUBLIC_KEY,
 		secretKey: SECRET_KEY,
+		testPublicKey: "cpk_test_public_key_value",
+		testSecretKey: TEST_SECRET_KEY,
 	});
 	mocks.regenerate.mockResolvedValue({
 		publicKey: PUBLIC_KEY,
@@ -245,28 +248,50 @@ describe("first run", () => {
 		expect(text()).not.toContain("Public key");
 		expect(text()).not.toContain("cpk_");
 	});
+
+	it("hands out the test key first, so a video can be made with no credit", async () => {
+		await stage.render(
+			createElement(FirstRun, {
+				organizations: [],
+				proCredit: { status: "not_pro", nextDate: "2026-12-01T00:00:00Z" },
+			}),
+		);
+		await createApp("Acme Player");
+
+		expect(text()).toContain("Make your first video");
+		expect(text()).toContain("Test key");
+		expect(text()).toContain("deleted after 24 hours");
+		expect(text().indexOf("Test key")).toBeLessThan(
+			text().indexOf("Secret key"),
+		);
+		expect(text()).toContain("Get Cap Pro");
+		expect(text()).not.toContain("cpk_");
+	});
 });
 
 describe("the API keys page", () => {
-	it("lists the secret key only", async () => {
+	it("lists the secret key and offers a test key, with no public key", async () => {
 		await stage.render(
 			createElement(ApiKeysClient, {
 				appId: "a1",
 				secretKeyPrefix: "csk_abcd1234",
+				testSecretKeyPrefix: null,
 			}),
 		);
 
 		expect(text()).toContain("csk_abcd1234");
-		expect(text()).toContain("It belongs on your server");
+		expect(text()).toContain("belong on your server");
+		expect(text()).toContain("Create a test key");
 		expect(text()).not.toMatch(/public key/i);
 		expect(text()).not.toContain("cpk_");
 	});
 
-	it("reveals only the new secret key after rotating", async () => {
+	it("reveals only the new secret key after rotating, and rotates live keys only", async () => {
 		await stage.render(
 			createElement(ApiKeysClient, {
 				appId: "a1",
 				secretKeyPrefix: "csk_abcd1234",
+				testSecretKeyPrefix: "csk_test_abc",
 			}),
 		);
 
@@ -275,11 +300,38 @@ describe("the API keys page", () => {
 		await until(() => text().includes("Your new secret key"), "the new key");
 		await click(button("Copy as .env"));
 
-		expect(mocks.regenerate).toHaveBeenCalledExactlyOnceWith("a1");
+		expect(mocks.regenerate).toHaveBeenCalledExactlyOnceWith("a1", "live");
 		expect(mocks.writeText).toHaveBeenCalledExactlyOnceWith(
 			`CAP_SECRET_KEY=${SECRET_KEY}\n`,
 		);
+		expect(text()).toContain("csk_test_abc");
 		expect(text()).not.toMatch(/public key/i);
 		expect(text()).not.toContain("cpk_");
+	});
+
+	it("creates a test key in one click when the app has none", async () => {
+		mocks.regenerate.mockResolvedValue({
+			mode: "test",
+			publicKey: "cpk_test_public_key_value",
+			secretKey: TEST_SECRET_KEY,
+		});
+		await stage.render(
+			createElement(ApiKeysClient, {
+				appId: "a1",
+				secretKeyPrefix: "csk_abcd1234",
+				testSecretKeyPrefix: null,
+			}),
+		);
+
+		await click(button("Create a test key"));
+		await until(() => text().includes("Your new test key"), "the test key");
+
+		await click(button("Copy as .env"));
+
+		expect(mocks.regenerate).toHaveBeenCalledExactlyOnceWith("a1", "test");
+		expect(mocks.writeText).toHaveBeenCalledExactlyOnceWith(
+			`CAP_SECRET_KEY=${TEST_SECRET_KEY}\n`,
+		);
+		expect(text()).toContain("csk_abcd1234");
 	});
 });

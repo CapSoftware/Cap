@@ -221,6 +221,20 @@ function Stage({
 // The embed sits on someone else's page, so its link only shows while the
 // pointer is over a player whose controls are showing and no menu is open,
 // or on keyboard focus.
+function TestMark({ overlay = false }: { overlay?: boolean }) {
+	return (
+		<span
+			className={
+				overlay
+					? "pointer-events-none absolute left-2 top-2 z-10 inline-flex h-[20px] items-center rounded-full bg-[rgba(5,5,6,0.6)] px-2 text-[12px] leading-none text-[rgba(255,222,180,0.92)] shadow-[inset_0_0_0_1px_rgba(255,204,140,0.24)]"
+					: "inline-flex h-[20px] shrink-0 items-center rounded-full bg-[rgba(255,204,140,0.12)] px-2 text-[12px] leading-none text-[rgba(255,222,180,0.92)] shadow-[inset_0_0_0_1px_rgba(255,204,140,0.24)]"
+			}
+		>
+			Test
+		</span>
+	);
+}
+
 const EMBED_REPORT_CLASS =
 	"pointer-events-none absolute right-2 top-2 z-10 rounded-[6px] bg-[rgba(5,5,6,0.55)] px-2 py-1 text-[12px] leading-none text-[rgba(232,236,244,0.72)] opacity-0 outline-none transition-opacity duration-200 hover:text-[#E8ECF4] focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-[rgba(232,236,244,0.6)] [.group:hover:not(:has([data-idle=true])):not(:has([data-menu]))_&]:pointer-events-auto [.group:hover:not(:has([data-idle=true])):not(:has([data-menu]))_&]:opacity-100";
 
@@ -275,6 +289,7 @@ export function DeveloperVideoView({
 				</style>
 				<h1 className="sr-only">{player.name}</h1>
 				<Stage player={player} playback={playback} />
+				{player.test && <TestMark overlay />}
 				<a
 					href={reportHref}
 					target="_blank"
@@ -307,9 +322,12 @@ export function DeveloperVideoView({
 						<Stage player={player} playback={playback} />
 					</div>
 					<div className="mt-5 flex items-baseline justify-between gap-4">
-						<h1 className="m-0 min-w-0 text-[18px] font-medium leading-[1.3] tracking-[-0.01em] text-[#E8ECF4] [overflow-wrap:anywhere]">
-							{player.name}
-						</h1>
+						<div className="flex min-w-0 items-center gap-2.5">
+							<h1 className="m-0 min-w-0 text-[18px] font-medium leading-[1.3] tracking-[-0.01em] text-[#E8ECF4] [overflow-wrap:anywhere]">
+								{player.name}
+							</h1>
+							{player.test && <TestMark />}
+						</div>
 						<a
 							href={reportHref}
 							aria-label="Report this video"

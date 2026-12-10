@@ -20,12 +20,12 @@
 		"@cap/database": "workspace:*",
 		"@cap/utils": "workspace:*",
 		"@cap/web-domain": "workspace:*",
-		"@effect/platform": "^0.92.1",
-		"@effect/rpc": "^0.71.0",
+		"@effect/platform": "^0.97.2",
+		"@effect/rpc": "^0.76.2",
 		"@smithy/types": "^4.3.1",
 		"@vercel/functions": "^3.1.0",
 		"drizzle-orm": "0.45.2",
-		"effect": "^3.18.4",
+		"effect": "^3.22.2",
 		"next": "16.4.5",
 		"server-only": "^0.0.1"
 	}

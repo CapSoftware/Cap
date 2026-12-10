@@ -382,5 +382,39 @@ describe("POST /api/settings/billing/subscribe", () => {
 				checkoutMocks.create.mock.lastCall?.[0]?.metadata?.checkoutSource,
 			).toBeUndefined();
 		});
+
+		it("tags limit checkouts in the session metadata and checkout event", async () => {
+			for (const source of ["length_limit", "link_limit"]) {
+				const inApp = await subscribe(
+					makeSubscribeRequest({
+						priceId: STRIPE_PLAN_IDS.development.monthly,
+						quantity: 1,
+						source,
+					}),
+				);
+				expect(await inApp.json()).toEqual({
+					url: `/checkout?plan=monthly&seats=1&source=${source}`,
+				});
+
+				await subscribe(
+					makeSubscribeRequest({
+						priceId: STRIPE_PLAN_IDS.development.monthly,
+						quantity: 1,
+						hosted: true,
+						source,
+					}),
+				);
+				expect(checkoutMocks.create).toHaveBeenLastCalledWith(
+					expect.objectContaining({
+						metadata: expect.objectContaining({ checkoutSource: source }),
+					}),
+				);
+				expect(checkoutMocks.track).toHaveBeenLastCalledWith(
+					expect.any(String),
+					"checkout_started",
+					expect.objectContaining({ checkout_source: source }),
+				);
+			}
+		});
 	});
 });

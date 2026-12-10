@@ -84,7 +84,7 @@ export const employeeOnboardingContent: SeoPageContent = {
 		{
 			title: "System & Tool Training",
 			description:
-				"Record detailed walkthroughs of company software, tools, and internal systems, complete with visual demonstrations that text-based documentation can't provide.",
+				"Record detailed walkthroughs of company software, tools, and internal systems, complete with visual demonstrations that text-based documentation can't provide. For step-by-step help, read <a href='/blog/how-to-record-software-tutorials'>how to record software tutorials and training videos for your team</a>.",
 		},
 		{
 			title: "Remote & Hybrid Onboarding",

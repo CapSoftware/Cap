@@ -35,7 +35,10 @@ interface MediaServerLadder {
 	};
 }
 
-const MEDIA_SERVER_LADDER = "../../../media-server/src/lib/hls-ladder";
+const MEDIA_SERVER_LADDER = new URL(
+	"../../../media-server/src/lib/hls-ladder.ts",
+	import.meta.url,
+).href;
 const {
 	HLS_LADDER_AUDIO_BITRATE_KBPS,
 	HLS_LADDER_AUDIO_NAME,

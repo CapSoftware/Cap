@@ -561,6 +561,8 @@ impl TeleprompterWindow {
     /// from a task -- changing a window's alpha re-enters gpui's own window
     /// callbacks.
     fn apply_window_alpha(&self, window: &Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        set_x11_opacity(window, self.window_alpha());
         let Some(native) = platform::native_window(window) else {
             return;
         };
@@ -1282,5 +1284,85 @@ mod tests {
         assert_eq!(stepped(0.51, WPM_MIN, WPM_MAX, WPM_STEP), 210.);
         assert_eq!(stepped(0., OPACITY_MIN, OPACITY_MAX, OPACITY_STEP), 45.);
         assert_eq!(stepped(1., OPACITY_MIN, OPACITY_MAX, OPACITY_STEP), 100.);
+    }
+}
+
+/// X11's form of the opacity effect: `_NET_WM_WINDOW_OPACITY` on the window
+/// and on the frame the window manager put around it, which is what
+/// compositing managers read. Without one, nothing on X11 is see-through.
+/// True once it is set with the frame there: a property set before the
+/// window manager takes the window does not survive it.
+#[cfg(target_os = "linux")]
+pub(crate) fn set_x11_opacity(window: &Window, alpha: f64) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode};
+    use x11rb::wrapper::ConnectionExt as _;
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return false;
+    };
+    let id = match handle.as_raw() {
+        RawWindowHandle::Xlib(handle) => match u32::try_from(handle.window) {
+            Ok(id) => id,
+            Err(_) => return false,
+        },
+        RawWindowHandle::Xcb(handle) => handle.window.get(),
+        _ => return false,
+    };
+    let set = || -> anyhow::Result<bool> {
+        let (connection, screen) = x11rb::connect(None)?;
+        let root = connection
+            .setup()
+            .roots
+            .get(screen)
+            .map(|screen| screen.root)
+            .ok_or_else(|| anyhow::anyhow!("no X screen"))?;
+        let atom = connection
+            .intern_atom(false, b"_NET_WM_WINDOW_OPACITY")?
+            .reply()?
+            .atom;
+        // The window and its top-level frame, if the window manager made one.
+        let mut targets = vec![id];
+        let mut current = id;
+        loop {
+            let parent = connection.query_tree(current)?.reply()?.parent;
+            if parent == root || parent == x11rb::NONE {
+                if current != id {
+                    targets.push(current);
+                }
+                break;
+            }
+            current = parent;
+        }
+        let value = (alpha.clamp(0., 1.) * f64::from(u32::MAX)).round() as u32;
+        let framed = targets.len() > 1;
+        for target in targets {
+            if alpha >= 1. {
+                connection.delete_property(target, atom)?.check()?;
+            } else {
+                connection
+                    .change_property32(
+                        PropMode::REPLACE,
+                        target,
+                        atom,
+                        AtomEnum::CARDINAL,
+                        &[value],
+                    )?
+                    .check()?;
+            }
+        }
+        connection.flush()?;
+        Ok(framed)
+    };
+    match set() {
+        Ok(framed) => {
+            tracing::info!(alpha, framed, "teleprompter X11 opacity");
+            framed
+        }
+        Err(error) => {
+            tracing::debug!(%error, "teleprompter X11 opacity not set");
+            false
+        }
     }
 }

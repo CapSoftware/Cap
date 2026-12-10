@@ -315,3 +315,27 @@ fn user_entries_leave_out_what_cap_added_itself() {
 fn naming_speakers_from_meeting_apps_starts_off() {
     assert!(!TranscriptionSettings::default().name_speakers_from_apps);
 }
+
+#[test]
+fn heard_inputs_start_empty_and_keep_the_newest_names_once() {
+    assert!(MeetingSettings::default().recording.heard_inputs.is_empty());
+    let mut s = MeetingSettings::default();
+    s.recording.heard_inputs = ["C920", " C920 ", "", "AirPods"]
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+    s.validate();
+    assert_eq!(s.recording.heard_inputs, vec!["C920", "AirPods"]);
+    let json = serde_json::to_string(&s).unwrap();
+    assert!(
+        json.contains("\"heardInputs\":[\"C920\",\"AirPods\"]"),
+        "{json}"
+    );
+    assert_eq!(MeetingSettings::from_json(&json), s);
+
+    let mut many = MeetingSettings::default();
+    many.recording.heard_inputs = (0..40).map(|i| format!("input {i}")).collect();
+    many.validate();
+    assert_eq!(many.recording.heard_inputs.len(), MAX_HEARD_INPUTS);
+    assert_eq!(many.recording.heard_inputs[0], "input 8");
+}

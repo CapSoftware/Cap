@@ -1,0 +1,27 @@
+# Paths whose contents can change the release desktop app or the cap CLI.
+# A build is keyed by the git object ids of these paths (build_key.py), so a
+# commit whose entries all match an earlier build reuses that build's
+# binaries. A missing path hashes as absent. When in doubt add a path: an
+# extra path only costs a rebuild, a missing one serves stale binaries.
+# `build_key.py check` fails CI when Rust code reads a file outside this list.
+# The build tools themselves (build_key.TOOL_FILES) are hashed from the tools
+# in use, not listed here.
+.cargo
+Cargo.toml
+Cargo.lock
+rust-toolchain.toml
+crates
+vendor
+licenses
+apps/cli
+apps/desktop-gpui
+apps/web/public/backgrounds
+apps/media-server/src/__tests__/fixtures
+scripts/setup.js
+scripts/diagnostic-build.rs
+scripts/build-desktop-binaries.sh
+scripts/build-gpui-binary.sh
+scripts/build-macos-packages.mjs
+scripts/prepare-gpui-dependency.sh
+scripts/sync-desktop-versions.mjs
+.github/actions/install-desktop-deps

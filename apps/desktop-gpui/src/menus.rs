@@ -135,6 +135,7 @@ actions!(
         /// Settings… -- ⌘, on macOS, Ctrl+, on Windows and Linux.
         OpenSettings,
         OpenFile,
+        NewBlankProject,
         ImportMedia,
         Changelog,
         HelpDashboard,
@@ -198,6 +199,9 @@ pub fn init(cx: &mut App) {
             }
         })
         .detach();
+    });
+    cx.on_action(|_: &NewBlankProject, cx: &mut App| {
+        crate::audio_project::open_blank_in_editor(cx);
     });
     cx.on_action(|_: &ImportMedia, cx: &mut App| {
         crate::import::pick_and_import_media(cx);
@@ -377,6 +381,7 @@ pub fn build_menus(update_status: &updates::UpdateStatus, settings_enabled: bool
             name: tr::menu::file::title().into(),
             disabled: false,
             items: vec![
+                MenuItem::action(tr::menu::file::new_blank_project(), NewBlankProject),
                 MenuItem::action(tr::menu::file::open_file(), OpenFile),
                 MenuItem::action(tr::menu::file::import_media(), ImportMedia),
                 MenuItem::separator(),
@@ -566,6 +571,13 @@ pub fn close_window_by_handle(handle: gpui::AnyWindowHandle, cx: &mut App) {
             app_windows::request_close_main(cx);
             return;
         }
+        #[cfg(target_os = "linux")]
+        if handle
+            .update(cx, |_, window, _| request_x11_close(window))
+            .unwrap_or(false)
+        {
+            return;
+        }
         let native = handle
             .update(cx, |_, window, _| platform::native_window(window))
             .ok()
@@ -577,6 +589,61 @@ pub fn close_window_by_handle(handle: gpui::AnyWindowHandle, cx: &mut App) {
         })
         .detach();
     });
+}
+
+/// X11's form of `performClose:`: the window manager's close request
+/// (`WM_DELETE_WINDOW`), sent to the window itself, so it closes exactly as
+/// its title bar's close button closes it. Windows the window manager does
+/// not manage (override-redirect panels such as the controls bar and the
+/// camera bubble) have no close button and are left alone, as `⌘W` leaves
+/// them on macOS. False when nothing was sent.
+#[cfg(target_os = "linux")]
+fn request_x11_close(window: &gpui::Window) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{ClientMessageEvent, ConnectionExt as _, EventMask};
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return false;
+    };
+    let id = match handle.as_raw() {
+        RawWindowHandle::Xlib(handle) => match u32::try_from(handle.window) {
+            Ok(id) => id,
+            Err(_) => return false,
+        },
+        RawWindowHandle::Xcb(handle) => handle.window.get(),
+        _ => return false,
+    };
+    let send = || -> anyhow::Result<bool> {
+        let (connection, _) = x11rb::connect(None)?;
+        if connection.get_window_attributes(id)?.reply()?.override_redirect {
+            return Ok(false);
+        }
+        let atom = |name: &[u8]| -> anyhow::Result<u32> {
+            Ok(connection.intern_atom(false, name)?.reply()?.atom)
+        };
+        let protocols = atom(b"WM_PROTOCOLS")?;
+        let delete = atom(b"WM_DELETE_WINDOW")?;
+        let event =
+            ClientMessageEvent::new(32, id, protocols, [delete, x11rb::CURRENT_TIME, 0, 0, 0]);
+        connection
+            .send_event(false, id, EventMask::NO_EVENT, event)?
+            .check()?;
+        connection.flush()?;
+        Ok(true)
+    };
+    match send() {
+        Ok(sent) => {
+            if sent {
+                tracing::info!("close window: sent the X11 close request");
+            }
+            sent
+        }
+        Err(error) => {
+            tracing::warn!(%error, "close window: X11 close request failed");
+            false
+        }
+    }
 }
 
 const QUIT_STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -1463,6 +1530,7 @@ mod tests {
             .map(describe)
             .collect();
         let expected_file_items = vec![
+            "New Blank Project".into(),
             "Open File…".into(),
             "Import Media…".into(),
             "-".into(),

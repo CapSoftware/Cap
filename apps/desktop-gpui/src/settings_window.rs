@@ -1563,29 +1563,6 @@ impl SettingsWindow {
         .detach();
     }
 
-    fn save_screenshot(
-        &mut self,
-        src: PathBuf,
-        name: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        cx.spawn_in(window, async move |this, cx| {
-            let dest =
-                crate::platform::save_file_panel_async(&format!("{name}.png"), &["png"], cx).await;
-            if this.update_in(cx, |_, _, _| ()).is_err() {
-                return;
-            }
-            let Some(dest) = dest else {
-                return;
-            };
-            if let Err(error) = library::copy_file_to_path(&src, &dest) {
-                tracing::error!("saving screenshot failed: {error}");
-            }
-        })
-        .detach();
-    }
-
     /// The Edit button on a `Failed` studio recording, which asks first.
     fn open_editor_confirmed(
         &mut self,
@@ -2354,7 +2331,7 @@ impl SettingsWindow {
                     .truncate()
                     .cursor_pointer()
                     .when(update_ready, |link| {
-                        link.text_color(rgb(Theme::SETTINGS_ACCENT))
+                        link.text_color(theme.editor.accent_ink)
                     })
                     .hover(|style| style.text_color(theme.settings_text()))
                     .on_click(cx.listener(move |_, _, _, cx| {
@@ -2690,7 +2667,7 @@ impl SettingsWindow {
             .as_ref()
             .is_none_or(|items| items.is_empty());
 
-        let children = if empty_library {
+        let mut children = if empty_library {
             vec![
                 self.recordings_message(tr::settings::screenshots::empty_library())
                     .into_any_element(),
@@ -2701,6 +2678,27 @@ impl SettingsWindow {
                 self.render_screenshots_list(cx).into_any_element(),
             ]
         };
+
+        if crate::screenshot::hdr_capture_supported() {
+            let label = tr::settings::screenshots::hdr::label();
+            let row = self.setting_row(
+                label,
+                Some(tr::settings::screenshots::hdr::description()),
+                self.toggle(
+                    "capture-hdr-screenshots",
+                    label,
+                    self.settings.capture_hdr_screenshots,
+                    cx,
+                    |this, cx| {
+                        let enabled = !this.settings.capture_hdr_screenshots;
+                        this.settings.capture_hdr_screenshots = enabled;
+                        this.write_bool(store::CAPTURE_HDR_SCREENSHOTS_KEY, enabled, cx);
+                    },
+                )
+                .into_any_element(),
+            );
+            children.insert(0, self.rows(vec![row]).into_any_element());
+        }
 
         vec![
             self.section(
@@ -2883,10 +2881,23 @@ impl SettingsWindow {
                 tr::settings::screenshots::save_as(),
                 false,
                 cx,
-                move |this, window, cx| {
-                    this.save_screenshot(png.clone(), name.clone(), window, cx);
+                move |_, window, cx| {
+                    crate::screenshot::save_original(png.clone(), name.clone(), window, cx);
                 },
             ))
+            .when_some(item.hdr_original.clone(), |actions, hdr| {
+                let name = item.pretty_name.clone();
+                actions.child(self.row_button(
+                    "screenshot-save-hdr",
+                    "icons/hdr.svg",
+                    tr::settings::screenshots::save_hdr_original(),
+                    false,
+                    cx,
+                    move |_, window, cx| {
+                        crate::screenshot::save_original(hdr.clone(), name.clone(), window, cx);
+                    },
+                ))
+            })
             .child(self.row_button(
                 "screenshot-folder",
                 "icons/folder.svg",

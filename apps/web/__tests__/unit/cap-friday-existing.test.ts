@@ -91,6 +91,7 @@ const renewalPreview = {
 beforeEach(() => {
 	vi.clearAllMocks();
 	vi.useRealTimers();
+	vi.useFakeTimers({ now: ENDS_AT - 24 * 60 * 60 * 1000, toFake: ["Date"] });
 	mockStripe.subscriptions.retrieve.mockResolvedValue(subscription());
 	mockStripe.customers.retrieve.mockResolvedValue({
 		id: "cus_1",
@@ -136,7 +137,7 @@ describe("Cap Friday for existing subscribers", () => {
 	});
 
 	it("is closed once the offer ends", async () => {
-		vi.useFakeTimers({ now: ENDS_AT + 1, toFake: ["Date"] });
+		vi.setSystemTime(ENDS_AT + 1);
 		expect(await getCapFridayState(owner)).toEqual({
 			type: "unavailable",
 			reason: "ended",

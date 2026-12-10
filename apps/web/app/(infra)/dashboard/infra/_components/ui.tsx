@@ -363,6 +363,19 @@ export function EnvTag({
 	);
 }
 
+export function TestTag({ className }: { className?: string }) {
+	return (
+		<span
+			className={clsx(
+				"inline-flex h-[20px] w-fit items-center whitespace-nowrap rounded-full bg-[rgba(255,204,140,0.08)] px-2 text-[11.5px] leading-none text-[rgba(255,222,180,0.9)] shadow-[inset_0_0_0_1px_rgba(255,204,140,0.2)]",
+				className,
+			)}
+		>
+			Test
+		</span>
+	);
+}
+
 export const TH =
 	"whitespace-nowrap py-3 pr-6 text-left text-[12.5px] font-normal text-[rgba(232,236,244,0.48)] last:pr-0";
 export const TD =

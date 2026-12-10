@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use gpui::{App, AsyncApp};
 use serde_json::json;
 
-use super::{Meetings, StartSource, StopReason};
+use super::{Meetings, Microphone, StartSource, StopReason};
 
 fn env_u64(name: &str) -> Option<u64> {
     std::env::var(name).ok().and_then(|v| v.trim().parse().ok())
@@ -182,6 +182,40 @@ pub fn run_from_env(cx: &mut App) {
                 }
             };
             tracing::info!(doc, cycle, "CAP_GPUI_AUTO_MEETING: recording");
+            // CAP_GPUI_MEETING_PICK_FILE=<path>: a device name (or `auto`)
+            // written there is picked as the microphone, as the note's
+            // picker does, while this cycle records.
+            if let Some(path) = std::env::var("CAP_GPUI_MEETING_PICK_FILE")
+                .ok()
+                .filter(|_| cycle == 0)
+            {
+                let meetings = meetings.clone();
+                cx.spawn(async move |cx| {
+                    while cx.update(|cx| meetings.read(cx).is_recording()) {
+                        if let Ok(name) = std::fs::read_to_string(&path) {
+                            let _ = std::fs::remove_file(&path);
+                            let name = name.trim().to_string();
+                            tracing::info!(%name, "CAP_GPUI_AUTO_MEETING: picked");
+                            cx.update(|cx| {
+                                meetings.update(cx, |m, cx| {
+                                    m.update_settings(
+                                        |s| {
+                                            s.recording.microphone = if name == "auto" {
+                                                Microphone::Auto
+                                            } else {
+                                                Microphone::Named(name)
+                                            }
+                                        },
+                                        cx,
+                                    )
+                                })
+                            });
+                        }
+                        sleep(cx, Duration::from_millis(50)).await;
+                    }
+                })
+                .detach();
+            }
             if let (Some(script), Some((tx, _))) = (script, feed) {
                 let marks = std::env::var("CAP_GPUI_AUTO_MEETING_MARKS").ok();
                 std::thread::spawn(move || feed_mic_script(script, tx, marks));

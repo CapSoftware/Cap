@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { CustomMDX } from "@/components/mdx";
 import { ogImageUrl } from "@/lib/og/url";
 import { extractHeadings, getDocBySlug } from "@/utils/docs";
+import { createBreadcrumbSchema } from "@/utils/web-schema";
 import { CopyablePrompt } from "../_components/CopyablePrompt";
 import { DocsAskCta } from "../_components/DocsAskCta";
 import { DocsBreadcrumbs } from "../_components/DocsBreadcrumbs";
@@ -97,9 +98,39 @@ export default async function DocPage(props: DocPageProps) {
 	}
 
 	const headings = extractHeadings(doc.content);
+	const isDocsHome = slug === "introduction";
+	const docUrl = isDocsHome
+		? "https://cap.so/docs"
+		: `https://cap.so/docs/${slug}`;
+	const techArticleSchema = {
+		"@context": "https://schema.org",
+		"@type": "TechArticle",
+		"@id": `${docUrl}#article`,
+		headline: doc.metadata.title,
+		...(doc.metadata.summary && { description: doc.metadata.summary }),
+		url: docUrl,
+		mainEntityOfPage: { "@type": "WebPage", "@id": docUrl },
+		publisher: {
+			"@type": "Organization",
+			"@id": "https://cap.so/#organization",
+			name: "Cap",
+			url: "https://cap.so",
+		},
+	};
+	const breadcrumbSchema = createBreadcrumbSchema([
+		{ name: "Home", url: "https://cap.so" },
+		{ name: "Docs", url: "https://cap.so/docs" },
+		...(isDocsHome ? [] : [{ name: doc.metadata.title, url: docUrl }]),
+	]);
 
 	return (
 		<div className="flex gap-10 xl:grid xl:grid-cols-[minmax(0,1fr)_240px]">
+			<script type="application/ld+json">
+				{JSON.stringify([techArticleSchema, breadcrumbSchema]).replace(
+					/</g,
+					"\\u003c",
+				)}
+			</script>
 			<div className="mx-auto w-full min-w-0 max-w-3xl py-10 sm:px-6 lg:px-10">
 				<DocsBreadcrumbs currentSlug={slug} pageTitle={doc.metadata.title} />
 				<h1 className="text-[28px] font-medium leading-9 tracking-[-0.02em] text-gray-12 sm:text-[32px] sm:leading-10">

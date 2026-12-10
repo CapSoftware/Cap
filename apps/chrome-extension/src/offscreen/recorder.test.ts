@@ -52,12 +52,17 @@ let onMessage: MessageListener;
 let capturedStream: Stream;
 let speakerStreams: Stream[];
 let mixContextOptions: unknown[];
-let spool: Pick<RecordingSpool, "sessionId" | "appendChunk" | "dispose">;
+let spool: Pick<
+	RecordingSpool,
+	"sessionId" | "appendChunk" | "recoverBlob" | "dispose"
+>;
+let chunks: Blob[];
 
 beforeEach(async () => {
 	vi.resetModules();
 	speakerStreams = [];
 	mixContextOptions = [];
+	chunks = [];
 	vi.useFakeTimers();
 	const stored: Record<string, unknown> = {};
 	const storage = {
@@ -86,6 +91,9 @@ beforeEach(async () => {
 	vi.stubGlobal(
 		"MediaRecorder",
 		class {
+			ondataavailable?: (event: { data: Blob }) => void;
+			onstop?: () => void;
+
 			static isTypeSupported() {
 				return true;
 			}
@@ -95,6 +103,11 @@ beforeEach(async () => {
 			}
 
 			start() {}
+
+			stop() {
+				for (const data of chunks) this.ondataavailable?.({ data });
+				this.onstop?.();
+			}
 		},
 	);
 	vi.stubGlobal(
@@ -145,6 +158,7 @@ beforeEach(async () => {
 	spool = {
 		sessionId: "spool-test",
 		appendChunk: vi.fn(async () => undefined),
+		recoverBlob: vi.fn(async () => new Blob(chunks)),
 		dispose: vi.fn(async () => undefined),
 	};
 	vi.spyOn(RecordingSpool, "create").mockResolvedValue(spool as RecordingSpool);
@@ -186,6 +200,146 @@ const start = async (
 		},
 	});
 };
+
+describe("streaming upload completion", () => {
+	beforeEach(() => {
+		vi.stubGlobal("navigator", {
+			userAgent: "Chrome/152.0.0.0",
+			mediaDevices: {
+				getDisplayMedia: async () => new Stream([new Track("video")]),
+			},
+		});
+		chunks = [new Blob(["first"]), new Blob([]), new Blob(["last"])];
+	});
+
+	const recordAndStop = async () => {
+		expect(
+			await start({ microphone: { enabled: false, deviceId: null } }),
+		).toMatchObject({
+			ok: true,
+			status: { phase: "recording" },
+		});
+		await send({ type: "stop-recording" });
+		await vi.advanceTimersByTimeAsync(0);
+		return send({ type: "get-recording-status" });
+	};
+
+	it("counts the last chunk and completes without reading the local copy", async () => {
+		const { InstantRecordingUploader } = await import("@cap/recorder-core");
+		const handle = vi.spyOn(InstantRecordingUploader.prototype, "handleChunk");
+		const finalize = vi
+			.spyOn(InstantRecordingUploader.prototype, "finalize")
+			.mockResolvedValue();
+		vi.mocked(spool.recoverBlob).mockRejectedValue(new Error("Read failed"));
+
+		expect(await recordAndStop()).toMatchObject({
+			status: { phase: "completed" },
+		});
+		expect(handle.mock.calls).toEqual([
+			[chunks[0], 5],
+			[chunks[2], 9],
+		]);
+		expect(finalize).toHaveBeenCalledOnce();
+		expect(finalize.mock.calls[0]?.[0].finalBlob).toBeUndefined();
+		expect(spool.recoverBlob).not.toHaveBeenCalled();
+		expect(spool.dispose).toHaveBeenCalledOnce();
+	});
+
+	it("keeps a confirmed upload out of recovery across restarts until deletion succeeds", async () => {
+		const core = await import("@cap/recorder-core");
+		const storage = await import("../shared/storage");
+		vi.spyOn(
+			core.InstantRecordingUploader.prototype,
+			"finalize",
+		).mockResolvedValue();
+		vi.mocked(spool.dispose).mockRejectedValue(new Error("Delete failed"));
+		const retry = vi
+			.spyOn(core, "deleteRecoveredRecordingSpool")
+			.mockRejectedValue(new Error("Storage unavailable"));
+
+		expect(await recordAndStop()).toMatchObject({
+			status: { phase: "completed" },
+		});
+		expect(retry).toHaveBeenCalledWith(spool.sessionId);
+		expect(await storage.loadFailedRecordings()).toEqual([]);
+		expect(await storage.loadLiveRecordingManifests()).toEqual([]);
+		expect(await storage.loadCompletedSpoolIds()).toEqual(
+			new Set([spool.sessionId]),
+		);
+
+		const updatedAt = Date.now() - core.RECORDING_SPOOL_LIVE_MIN_IDLE_MS - 1;
+		const sessions = [spool.sessionId, "interrupted"].map((sessionId) => ({
+			sessionId,
+			mimeType: "video/webm",
+			totalBytes: 9,
+			chunkCount: 2,
+			createdAt: updatedAt,
+			updatedAt,
+		}));
+
+		const restartRecorder = async (deletionSucceeds: boolean) => {
+			vi.clearAllTimers();
+			vi.resetModules();
+			const restartedCore = await import("@cap/recorder-core");
+			const restartedStorage = await import("../shared/storage");
+			vi.spyOn(restartedCore, "listRecordingSpoolSessions").mockResolvedValue(
+				sessions,
+			);
+			const cleanup = vi.spyOn(restartedCore, "deleteRecoveredRecordingSpool");
+			if (deletionSucceeds) cleanup.mockResolvedValue(undefined);
+			else cleanup.mockRejectedValue(new Error("Storage unavailable"));
+
+			await import("./recorder");
+			await vi.advanceTimersByTimeAsync(0);
+			expect(cleanup.mock.calls).toEqual([[spool.sessionId]]);
+			expect(await restartedStorage.loadFailedRecordings()).toMatchObject([
+				{ sessionId: "interrupted", totalBytes: 9 },
+			]);
+			return restartedStorage.loadCompletedSpoolIds();
+		};
+
+		expect(await restartRecorder(false)).toEqual(new Set([spool.sessionId]));
+		expect(await restartRecorder(true)).toEqual(new Set());
+	});
+
+	it.each(["failed", "uncertain"])(
+		"preserves the local copy when completion is %s",
+		async (failure) => {
+			const core = await import("@cap/recorder-core");
+			const { loadFailedRecordings, loadCompletedSpoolIds } = await import(
+				"../shared/storage"
+			);
+			vi.spyOn(
+				core.InstantRecordingUploader.prototype,
+				"finalize",
+			).mockRejectedValue(
+				failure === "uncertain"
+					? new core.MultipartCompletionUncertainError()
+					: new Error("Upload failed"),
+			);
+
+			expect(await recordAndStop()).toMatchObject({
+				status: { phase: "error", recoverable: true },
+			});
+			expect(spool.dispose).not.toHaveBeenCalled();
+			expect(spool.appendChunk).toHaveBeenCalledTimes(2);
+			expect(await loadCompletedSpoolIds()).toEqual(new Set());
+			expect(await loadFailedRecordings()).toMatchObject([
+				{ sessionId: spool.sessionId, videoId: "video-test", totalBytes: 9 },
+			]);
+		},
+	);
+
+	it("refuses to complete an empty recording", async () => {
+		const { InstantRecordingUploader } = await import("@cap/recorder-core");
+		const finalize = vi.spyOn(InstantRecordingUploader.prototype, "finalize");
+		chunks = [new Blob([])];
+		expect(await recordAndStop()).toMatchObject({
+			status: { phase: "error", message: "No recording data was captured" },
+		});
+		expect(finalize).not.toHaveBeenCalled();
+	});
+});
 
 describe("recording microphone mute", () => {
 	it.each([

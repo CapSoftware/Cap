@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { type ServerSecret, serverSecrets } from "@cap/database/server-secrets";
 import { serverEnv } from "@cap/env";
 import { z } from "zod";
 import { apiErrorBody } from "@/lib/api-errors";
@@ -39,9 +40,16 @@ export type DeveloperUploadTokenCheck =
 	| { ok: true; token: DeveloperUploadToken }
 	| { ok: false; reason: "invalid" | "expired" };
 
-function sign(payload: string): Buffer {
-	const secret = serverEnv().NEXTAUTH_SECRET;
-	if (!secret) throw new Error("Upload token signing is unavailable");
+function signingSecrets() {
+	if (!serverEnv().NEXTAUTH_SECRET)
+		throw new Error("Upload token signing is unavailable");
+	return serverSecrets("developer-upload-token");
+}
+
+function sign(
+	payload: string,
+	secret: ServerSecret = signingSecrets().sign,
+): Buffer {
 	const key = createHmac("sha256", secret).update(KEY_CONTEXT).digest();
 	return createHmac("sha256", key).update(payload).digest();
 }
@@ -83,7 +91,9 @@ export function verifyDeveloperUploadToken(
 	if (
 		supplied.length !== SIGNATURE_BYTES ||
 		supplied.toString("base64url") !== signed ||
-		!timingSafeEqual(sign(payload), supplied)
+		!signingSecrets().verify.some((secret) =>
+			timingSafeEqual(sign(payload, secret), supplied),
+		)
 	) {
 		return invalid;
 	}

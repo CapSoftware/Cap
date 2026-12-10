@@ -107,6 +107,7 @@ export const storageDeliveryResolver: DeliveryResolver = {
 				maxResolutionTier: developerVideos.maxResolutionTier,
 				renditions: developerVideos.renditions,
 				processing: developerVideos.processing,
+				test: developerVideos.test,
 			})
 			.from(developerVideos)
 			.where(eq(developerVideos.id, videoId))

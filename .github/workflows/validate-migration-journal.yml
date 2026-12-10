@@ -43,18 +43,16 @@ jobs:
           fetch-depth: 0
 
       - name: Validate journal is append-only
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           JOURNAL_PATH="packages/database/migrations/meta/_journal.json"
 
-          # Get the journal from previous commit
-          git fetch origin
-
-          # Check if journal exists in previous commit
-          if git show 34cd664a1215:$JOURNAL_PATH > /dev/null 2>&1; then
-            git show 34cd664a1215:$JOURNAL_PATH > base.json
-          else
-            echo '{"version":"5","dialect":"mysql","entries":[]}' > base.json
+          if [ -z "$BASE_SHA" ]; then
+            echo "::error title=No Base::No base commit to compare the migration journal with"
+            exit 1
           fi
+          git show "$BASE_SHA:$JOURNAL_PATH" > base.json
 
           # Get current journal
           cp $JOURNAL_PATH current.json
@@ -97,6 +95,14 @@ jobs:
                 TAG=$(echo "$BASE_ENTRY" | jq -r '.tag')
                 echo "::error file=$JOURNAL_PATH,title=Entry Modified::Migration entry '$TAG' (index $i) was modified"
               fi
+            done
+            exit 1
+          fi
+
+          CHANGED_SQL=$(git diff --name-only --diff-filter=MDR "$BASE_SHA" HEAD -- 'packages/database/migrations/*.sql')
+          if [ -n "$CHANGED_SQL" ]; then
+            for f in $CHANGED_SQL; do
+              echo "::error file=$f,title=Migration Modified::Merged migrations are append-only; add a new migration instead"
             done
             exit 1
           fi

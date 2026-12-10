@@ -360,6 +360,31 @@ export const SeoPageTemplate = ({
 					</div>
 				)}
 
+				{content.guideSection && (
+					<div>
+						<div className="text-center max-w-[800px] mx-auto mb-8">
+							<h2 className="inline-block relative mb-2 text-3xl font-medium md:text-4xl text-gray-12">
+								{content.guideSection.title}
+							</h2>
+						</div>
+						<div className="px-4 mx-auto space-y-6 max-w-3xl">
+							{content.guideSection.paragraphs.map((paragraph) => (
+								<p
+									key={paragraph}
+									className="text-lg leading-relaxed text-gray-10"
+								>
+									{renderHTML(paragraph)}
+								</p>
+							))}
+							<ol className="pl-6 space-y-3 text-lg leading-relaxed list-decimal text-gray-12">
+								{content.guideSection.steps.map((step) => (
+									<li key={step}>{renderHTML(step)}</li>
+								))}
+							</ol>
+						</div>
+					</div>
+				)}
+
 				{content.comparisonTable && (
 					<div>
 						<div className="text-center max-w-[800px] mx-auto mb-12">

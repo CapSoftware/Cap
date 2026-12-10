@@ -88,6 +88,40 @@ Get-ChildItem $Models | ForEach-Object {
   if ($_.PSIsContainer) { cmd /c mklink /J "$M\$($_.Name)" $_.FullName | Out-Null } else { Copy-Item $_.FullName $M\ }
 }
 
+# The stand-in call page in Chrome for run dir $R, logging to $R\page_started.log; it starts the
+# call's audio at epoch ms $At. Returns its server.
+function CallPage($R, $At) {
+  $server = Start-Process -PassThru -WindowStyle Hidden $py -ArgumentList "`"$Here\call_server.py`" `"$Meet`" 8443 `"$R\page_started.log`" --tls `"$Work\cert.pem`" `"$Work\key.pem`""
+  Start-Sleep -Milliseconds 500
+  if ($server.HasExited) { "the call page server did not start"; exit 1 }
+  $cargs = @("--user-data-dir=`"$R\chrome`"", '--no-first-run', '--no-default-browser-check',
+    '"--host-resolver-rules=MAP meet.google.com:443 127.0.0.1:8443"', '--ignore-certificate-errors',
+    '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required',
+    '--window-position=0,520', '--window-size=900,500', "https://meet.google.com/abc-defg-hij?at=$At")
+  Start-Process $chrome -ArgumentList $cargs
+  $server
+}
+
+function EndCallPage($R, $server) {
+  Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+  Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like "*$R\chrome*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+
+# Chrome's first start on a fresh runner took up to 40 s, so the first meeting's call began well
+# after the meeting did. Run the call page once, until its audio plays, before any meeting.
+function WarmCallPage {
+  $R = "$Work\warm-up"; New-Item -ItemType Directory -Force $R | Out-Null
+  $started = Epoch
+  $server = CallPage $R $started
+  $ready = $false
+  for ($i = 0; $i -lt 600 -and -not $ready; $i++) {
+    $ready = Select-String -Quiet -Path "$R\page_started.log" -Pattern '^started ' -ErrorAction SilentlyContinue
+    if (-not $ready) { Start-Sleep -Milliseconds 200 }
+  }
+  EndCallPage $R $server
+  if ($ready) { "call page warm-up $((Epoch) - $started) ms" } else { "call page warm-up: no audio after $((Epoch) - $started) ms" }
+}
+
 function Meeting($Case, $Engine, $Ask) {
   $R = "$Work\$Case"
   New-Item -ItemType Directory -Force "$R\data\meetings", "$R\shots" | Out-Null
@@ -108,15 +142,7 @@ function Meeting($Case, $Engine, $Ask) {
   $p = Start-Process -PassThru -FilePath $Bin -RedirectStandardOutput "$R\app.out" -RedirectStandardError "$R\app.err"
   $log = "$R\logs\cap-gpui.log*"
   for ($i = 0; $i -lt 900; $i++) { if (Select-String -Quiet -Path $log -Pattern 'CAP_GPUI_AUTO_MEETING: recording' -ErrorAction SilentlyContinue) { break }; if ($p.HasExited) { break }; Start-Sleep -Milliseconds 100 }
-  $at = (Epoch) + 5000
-  $server = Start-Process -PassThru -WindowStyle Hidden $py -ArgumentList "`"$Here\call_server.py`" `"$Meet`" 8443 `"$R\page_started.log`" --tls `"$Work\cert.pem`" `"$Work\key.pem`""
-  Start-Sleep -Milliseconds 500
-  if ($server.HasExited) { "the call page server did not start"; exit 1 }
-  $cargs = @("--user-data-dir=`"$R\chrome`"", '--no-first-run', '--no-default-browser-check',
-    '"--host-resolver-rules=MAP meet.google.com:443 127.0.0.1:8443"', '--ignore-certificate-errors',
-    '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required',
-    '--window-position=0,520', '--window-size=900,500', "https://meet.google.com/abc-defg-hij?at=$at")
-  $browser = Start-Process -PassThru $chrome -ArgumentList $cargs
+  $server = CallPage $R ((Epoch) + 5000)
   Start-Sleep -Seconds ([int]($dur / 2)); Shot "$R\shots\recording.png"
   $deadline = (Get-Date).AddSeconds($secs + $linger + 240); $asked = $false
   while ((Get-Date) -lt $deadline) {
@@ -138,8 +164,8 @@ function Meeting($Case, $Engine, $Ask) {
     Start-Sleep -Milliseconds 300
   }
   Start-Sleep -Seconds 1
-  foreach ($x in @($p, $stub, $server)) { Stop-Process -Id $x.Id -Force -ErrorAction SilentlyContinue }
-  Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like "*$R\chrome*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  foreach ($x in @($p, $stub)) { Stop-Process -Id $x.Id -Force -ErrorAction SilentlyContinue }
+  EndCallPage $R $server
   Get-Content $log, "$R\app.err" -ErrorAction SilentlyContinue | Set-Content -Encoding utf8 "$R\app.log"
   $t0 = Get-Content "$R\marks.txt" -ErrorAction SilentlyContinue | Where-Object { $_ -like 't0 *' } | Select-Object -First 1
   if ($t0) { "mic $([long]($t0.Split(' ')[1]) + 3000)" | Add-Content "$R\run.txt" }
@@ -198,6 +224,7 @@ function NotesWindow {
   ($lines | ForEach-Object { "$(if ($_ -match 'notes=1 front=True') { 'PASS' } else { 'FAIL' }) $_" }) + @($(if ($ok) { 'ALL_PASS' } else { 'SOME_FAILED' })) | Tee-Object "$R\check.txt"
 }
 
+WarmCallPage
 Meeting 'local' 'local' 'What did Ana say about the plan?'
 Meeting 'cloud' 'cloud' $null
 Indicator

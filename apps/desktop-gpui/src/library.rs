@@ -450,6 +450,15 @@ fn scanned_recordings_in(dirs: &[PathBuf]) -> impl Iterator<Item = ScannedRecord
     })
 }
 
+pub fn recording_at(path: &Path) -> Option<RecordingItem> {
+    let meta = RecordingMeta::load_for_project(path).ok()?;
+    Some(recording_item(
+        path.to_path_buf(),
+        meta,
+        media_sort_time_millis(path),
+    ))
+}
+
 /// `list_recordings` against the real library.
 pub fn list_recordings() -> Vec<RecordingItem> {
     list_recordings_in(&known_recordings_dirs())
@@ -1191,13 +1200,108 @@ pub fn open_with_system(path: &Path, cx: &App) {
     cx.open_with_system(dunce::simplified(path));
 }
 
-pub fn copy_file_to_path(src: &Path, dest: &Path) -> Result<(), String> {
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+#[cfg(windows)]
+pub(crate) fn screenshot_staging_dir(dest: &Path) -> std::io::Result<PathBuf> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let parent = dest.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    // tempfile passes both paths directly to Win32. Leave room for the
+    // temporary name, a numbered collision and the longer HEIC extension.
+    if dest.is_absolute() && dest.as_os_str().encode_wide().count() < 248 {
+        return Ok(parent.to_owned());
     }
-    std::fs::copy(src, dest)
-        .map(|_| ())
-        .map_err(|error| format!("Failed to copy file: {error}"))
+    if parent.as_os_str().is_empty() {
+        Path::new(".").canonicalize()
+    } else {
+        parent.canonicalize()
+    }
+}
+
+pub fn copy_file_to_path(src: &Path, dest: &Path) -> std::io::Result<()> {
+    let mut source = std::fs::File::open(src)?;
+    if src == dest {
+        return Ok(());
+    }
+    let parent = dest.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    #[cfg(windows)]
+    let parent = &screenshot_staging_dir(dest)?;
+    #[cfg(windows)]
+    let dest = &parent.join(dest.file_name().ok_or(std::io::ErrorKind::InvalidInput)?);
+    #[cfg(unix)]
+    if dest.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(dest)?;
+    }
+    let mut output = match tempfile::NamedTempFile::new_in(parent) {
+        Ok(output) => output,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            return overwrite_existing_screenshot(source, dest);
+        }
+        Err(error) => return Err(error),
+    };
+    std::io::copy(&mut source, &mut output)?;
+    #[cfg(unix)]
+    copy_screenshot_permissions(&source, output.as_file())?;
+    drop(source);
+    output.persist(dest)?;
+    Ok(())
+}
+
+fn overwrite_existing_screenshot(source: std::fs::File, dest: &Path) -> std::io::Result<()> {
+    use same_file::Handle;
+
+    // A writable file can live in a folder that forbids staging a sibling.
+    // Compare open handles before writing so aliases cannot truncate the original.
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    if !dest.symlink_metadata()?.is_file() || !source.metadata()?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let source = Handle::from_file(source)?;
+    let mut output = Handle::from_file(options.open(dest)?)?;
+    if source == output {
+        return Ok(());
+    }
+    if !output.as_file().metadata()?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let incoming = source.as_file().metadata()?.permissions().mode();
+        let existing = output.as_file().metadata()?.permissions().mode();
+        let private = std::fs::Permissions::from_mode(incoming & existing & 0o777);
+        output.as_file().set_permissions(private)?;
+    }
+    let count = std::io::copy(&mut source.as_file(), output.as_file_mut())?;
+    output.as_file().set_len(count)?;
+    #[cfg(unix)]
+    copy_screenshot_permissions(source.as_file(), output.as_file())?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn copy_screenshot_permissions(
+    source: &std::fs::File,
+    destination: &std::fs::File,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = source.metadata()?.permissions().mode() & 0o777;
+    destination.set_permissions(std::fs::Permissions::from_mode(mode))
 }
 
 /// One `(png_path, ScreenshotMetaWithMetadata)` pair out of `list_screenshots`.
@@ -1206,6 +1310,7 @@ pub struct ScreenshotItem {
     /// The PNG inside the `.cap` bundle -- the listed path the Tauri command
     /// returns, and what copy / save / the screenshot editor take.
     pub path: PathBuf,
+    pub hdr_original: Option<PathBuf>,
     /// The `.cap` directory itself -- what delete and reveal operate on.
     pub bundle: PathBuf,
     pub pretty_name: String,
@@ -1263,6 +1368,7 @@ fn screenshot_items_in(dir: &Path) -> impl Iterator<Item = ScreenshotItem> {
             let meta = RecordingMeta::load_for_project(&bundle).ok()?;
             Some(ScreenshotItem {
                 path: png.clone(),
+                hdr_original: crate::screenshot::hdr_original_path(&png),
                 pretty_name: meta.pretty_name,
                 sort_time_millis,
                 thumbnail_version: source_version(&png),
@@ -1270,6 +1376,20 @@ fn screenshot_items_in(dir: &Path) -> impl Iterator<Item = ScreenshotItem> {
                 bundle,
             })
         })
+}
+
+pub fn screenshot_at(bundle: &Path) -> Option<ScreenshotItem> {
+    let (png, sort_time_millis) = screenshot_png(bundle)?;
+    let meta = RecordingMeta::load_for_project(bundle).ok()?;
+    Some(ScreenshotItem {
+        path: png.clone(),
+        hdr_original: crate::screenshot::hdr_original_path(&png),
+        pretty_name: meta.pretty_name,
+        sort_time_millis,
+        thumbnail_version: source_version(&png),
+        thumbnail: Some(png),
+        bundle: bundle.to_path_buf(),
+    })
 }
 
 /// Whether a `.cap` directory is a screenshot rather than a recording. The
@@ -1306,41 +1426,43 @@ pub fn list_screenshots_limited(limit: usize) -> Vec<ScreenshotItem> {
 
 /// Delete the `.cap` bundle that owns `path` (the PNG or the directory).
 pub fn delete_screenshot(path: &Path) -> Result<(), String> {
-    let bundle = if path.is_dir() {
-        path.to_path_buf()
-    } else {
-        path.parent()
-            .map(Path::to_path_buf)
-            .ok_or_else(|| "Invalid path".to_string())?
-    };
+    delete_screenshot_in(&screenshots_dir(), path)
+}
 
-    if bundle
-        .components()
-        .any(|component| matches!(component, std::path::Component::ParentDir))
+fn delete_screenshot_in(screenshots: &Path, path: &Path) -> Result<(), String> {
+    // A stale .cap path must never fall back to its parent, the whole library.
+    let bundle = match path.extension().and_then(|ext| ext.to_str()) {
+        Some("cap") => path,
+        Some("png") => path.parent().ok_or("Invalid screenshot path")?,
+        _ => return Err("Invalid screenshot path".to_string()),
+    };
+    let canonical_root = screenshots
+        .canonicalize()
+        .map_err(|error| format!("Failed to resolve screenshots directory: {error}"))?;
+    if bundle.extension().is_none_or(|ext| ext != "cap")
+        || (bundle.parent() != Some(screenshots)
+            && bundle.parent() != Some(canonical_root.as_path()))
     {
-        return Err("Invalid path".to_string());
+        return Err("Path is not a screenshot bundle in this library".to_string());
     }
 
-    let screenshots = screenshots_dir();
-    if !bundle.starts_with(&screenshots) {
+    match bundle.symlink_metadata() {
+        Ok(meta) if !meta.is_dir() => return Err("Invalid screenshot bundle".to_string()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("Failed to inspect screenshot: {error}")),
+        Ok(_) => {}
+    }
+    let canonical = bundle
+        .canonicalize()
+        .map_err(|error| format!("Failed to resolve screenshot path: {error}"))?;
+    if canonical.parent() != Some(canonical_root.as_path()) {
         return Err("Path is not inside the screenshots directory".to_string());
     }
-
-    if bundle.exists() {
-        let canonical = bundle
-            .canonicalize()
-            .map_err(|error| format!("Failed to resolve screenshot path: {error}"))?;
-        let canonical_root = screenshots
-            .canonicalize()
-            .map_err(|error| format!("Failed to resolve screenshots directory: {error}"))?;
-        if !canonical.starts_with(&canonical_root) {
-            return Err("Path is not inside the screenshots directory".to_string());
-        }
-        std::fs::remove_dir_all(&canonical)
-            .map_err(|error| format!("Failed to delete screenshot: {error}"))?;
+    match std::fs::remove_dir_all(bundle) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("Failed to delete screenshot: {error}")),
     }
-
-    Ok(())
 }
 
 fn scan_screenshots(dir: &Path, out: &mut Vec<RecentItem>) {
@@ -1511,7 +1633,7 @@ fn source_mtime_nanos(path: &Path) -> Option<u128> {
 /// preserves both is undetectable without reading the file. The high and low
 /// halves cannot overlap (mtime is well under 2^64 nanos, length is shifted
 /// above it), so this is a lossless encoding rather than a hash.
-fn source_version(path: &Path) -> Option<u128> {
+pub(crate) fn source_version(path: &Path) -> Option<u128> {
     let metadata = path.metadata().ok()?;
     let mtime = metadata
         .modified()
@@ -2444,6 +2566,193 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_missing_screenshot_never_deletes_its_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let keep = write_screenshot_bundle(root, "keep");
+        let gone = write_screenshot_bundle(root, "gone");
+        std::fs::write(gone.join("original.heic"), b"hdr").unwrap();
+        delete_screenshot_in(root, &gone.join("shot.png")).unwrap();
+        assert!(!gone.exists());
+        delete_screenshot_in(root, &gone).unwrap();
+        assert!(delete_screenshot_in(root, root).is_err());
+        assert!(delete_screenshot_in(root, &root.join("loose.png")).is_err());
+        assert!(delete_screenshot_in(root, &keep.join("../keep.cap")).is_err());
+        assert!(keep.join("shot.png").is_file());
+        delete_screenshot_in(root, &keep.canonicalize().unwrap()).unwrap();
+        assert!(!keep.exists());
+        assert!(root.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn screenshot_deletion_rejects_links_to_the_library_or_another_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let keep = write_screenshot_bundle(root, "keep");
+        for (name, target) in [("library.cap", root), ("alias.cap", keep.as_path())] {
+            let link = root.join(name);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            assert!(delete_screenshot_in(root, &link).is_err());
+            assert!(keep.join("shot.png").is_file());
+        }
+    }
+
+    #[test]
+    fn hdr_original_is_optional_and_keeps_the_png_as_the_library_source() {
+        let root = temp_dir("hdr-screenshot");
+        let bundle = write_screenshot_bundle(&root, "shot");
+        let png = bundle.join("original.png");
+        let heic = bundle.join("original.heic");
+        std::fs::rename(bundle.join("shot.png"), &png).unwrap();
+        let before = list_screenshots_in(&root).pop().unwrap();
+        assert_eq!(before.path, png);
+        assert_eq!(before.thumbnail.as_ref(), Some(&png));
+        assert!(before.hdr_original.is_none());
+
+        std::fs::write(&heic, b"hdr original").unwrap();
+        let mut after = list_screenshots_in(&root).pop().unwrap();
+        assert_eq!(screenshot_at(&bundle).as_ref(), Some(&after));
+        assert_eq!(after.hdr_original.take(), Some(heic));
+        assert_eq!(after, before);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn saving_a_screenshot_over_an_alias_preserves_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.heic");
+        let alias = dir.path().join("ORIGINAL.HEIC");
+        let export = dir.path().join("export.heic");
+        std::fs::write(&original, b"hdr original").unwrap();
+        copy_file_to_path(&original, &original).unwrap();
+        if alias.exists() {
+            copy_file_to_path(&original, &alias).unwrap();
+        }
+        std::fs::hard_link(&original, &export).unwrap();
+        copy_file_to_path(&original, &export).unwrap();
+        assert_eq!(std::fs::read(&export).unwrap(), b"hdr original");
+        assert_eq!(std::fs::read(&original).unwrap(), b"hdr original");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn screenshot_save_stages_and_replaces_files_in_deep_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.png");
+        let folder = dir.path().join("a".repeat(135)).join("b".repeat(135));
+        let destination = folder.join("copy.png");
+        std::fs::write(&original, b"first").unwrap();
+        copy_file_to_path(&original, &destination).unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), b"first");
+        std::fs::write(&original, b"next").unwrap();
+        copy_file_to_path(&original, &destination).unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), b"next");
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn screenshot_overwrite_checks_the_open_file_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.png");
+        let destination = dir.path().join("destination.png");
+        std::fs::write(&original, b"image").unwrap();
+        let overwrite =
+            || overwrite_existing_screenshot(std::fs::File::open(&original).unwrap(), &destination);
+        assert!(overwrite().is_err());
+        std::fs::hard_link(&original, &destination).unwrap();
+        overwrite().unwrap();
+        assert_eq!(std::fs::read(&original).unwrap(), b"image");
+        std::fs::remove_file(&destination).unwrap();
+        std::fs::write(&destination, b"longer old image").unwrap();
+        overwrite().unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), b"image");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn screenshot_save_preserves_source_permissions_and_respects_read_only_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.png");
+        let destination = dir.path().join("export.png");
+        std::fs::write(&original, b"image").unwrap();
+        std::fs::set_permissions(&original, std::fs::Permissions::from_mode(0o640)).unwrap();
+        copy_file_to_path(&original, &destination).unwrap();
+        assert_eq!(
+            destination.metadata().unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        std::fs::set_permissions(&destination, std::fs::Permissions::from_mode(0o444)).unwrap();
+        if std::fs::OpenOptions::new()
+            .write(true)
+            .open(&destination)
+            .is_err()
+        {
+            std::fs::write(&original, b"new image").unwrap();
+            assert!(copy_file_to_path(&original, &destination).is_err());
+            assert_eq!(std::fs::read(&destination).unwrap(), b"image");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_screenshot_reads_never_make_old_contents_public() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.png");
+        let destination = dir.path().join("destination.png");
+        std::fs::write(&original, b"image").unwrap();
+        std::fs::write(&destination, b"private").unwrap();
+        std::fs::set_permissions(&original, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&destination, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let write_only = std::fs::OpenOptions::new()
+            .write(true)
+            .open(original)
+            .unwrap();
+        assert!(overwrite_existing_screenshot(write_only, &destination).is_err());
+        assert_eq!(std::fs::read(&destination).unwrap(), b"private");
+        assert_eq!(
+            destination.metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn screenshot_save_can_replace_a_writable_file_in_a_restricted_folder() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.png");
+        let folder = dir.path().join("restricted");
+        std::fs::create_dir(&folder).unwrap();
+        let destination = folder.join("destination.png");
+        let link = folder.join("link.png");
+        std::fs::write(&original, b"image").unwrap();
+        std::fs::set_permissions(&original, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&destination, b"longer old image").unwrap();
+        std::fs::set_permissions(&destination, std::fs::Permissions::from_mode(0o644)).unwrap();
+        symlink(&original, &link).unwrap();
+        let permissions = folder.metadata().unwrap().permissions();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let saved = copy_file_to_path(&original, &destination);
+        let link_result =
+            overwrite_existing_screenshot(std::fs::File::open(&original).unwrap(), &link);
+        std::fs::set_permissions(&folder, permissions).unwrap();
+        saved.unwrap();
+        assert!(link_result.is_err());
+        assert_eq!(std::fs::read(&original).unwrap(), b"image");
+        assert_eq!(std::fs::read(&destination).unwrap(), b"image");
+        assert_eq!(
+            destination.metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
     fn bounded_screenshots_match_the_full_listing_and_parse_lazily() {
         fn eager_listing(dir: &Path) -> Vec<ScreenshotItem> {
             let mut out = Vec::new();
@@ -2470,6 +2779,7 @@ mod tests {
                 };
                 out.push(ScreenshotItem {
                     path: png.clone(),
+                    hdr_original: None,
                     pretty_name: meta.pretty_name,
                     sort_time_millis: media_sort_time_millis(&png),
                     thumbnail_version: source_version(&png),
@@ -4648,6 +4958,7 @@ mod tests {
     fn screenshot_thumbnail_reuse_tracks_the_png_version() {
         let item = ScreenshotItem {
             path: PathBuf::from("/lib/shot.cap/original.png"),
+            hdr_original: None,
             bundle: PathBuf::from("/lib/shot.cap"),
             pretty_name: "shot".into(),
             sort_time_millis: 1.,

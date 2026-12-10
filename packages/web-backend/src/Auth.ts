@@ -1,3 +1,4 @@
+import { authApiKeyRowFor } from "@cap/database/auth/api-keys";
 import { isBlockedAccountEmail } from "@cap/database/auth/domain-utils";
 import { isCrossSiteCookieWrite } from "@cap/database/auth/request-site";
 import * as Db from "@cap/database/schema";
@@ -98,7 +99,7 @@ export const HttpAuthMiddlewareLive = Layer.effect(
 									Db.authApiKeys,
 									Dz.eq(Db.users.id, Db.authApiKeys.userId),
 								)
-								.where(Dz.eq(Db.authApiKeys.id, authHeader)),
+								.where(authApiKeyRowFor(authHeader)),
 						)
 						.pipe(
 							Effect.map(([entry]) =>
