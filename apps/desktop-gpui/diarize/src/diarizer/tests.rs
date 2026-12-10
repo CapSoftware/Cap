@@ -1655,3 +1655,191 @@ fn a_different_remote_borderline_to_a_new_voice_never_merges_into_it() {
     assert_ne!(c, a);
     assert!(!b_voices.contains(&c), "C taken for B: {:?}", d.speakers());
 }
+
+/// A table where voice `user` and its copies at the given sample values all
+/// sound like one person (axis 1), every other value like nobody (axis 15).
+fn one_voice_at(values: &[usize]) -> Vec<Vec<f32>> {
+    let mut table = vec![axis(15); 101];
+    for &k in values {
+        table[k] = axis(1);
+    }
+    table
+}
+
+/// The person's microphone monitored into the computer's sound: the call
+/// track carries a quieter copy of it that keeps pace with or trails the
+/// microphone, whichever track's segment closes first. The microphone holds
+/// the original: every word stays the person's, and the copy is their echo.
+#[test]
+fn a_monitored_microphone_copied_onto_the_call_stays_the_users() {
+    // copy gain (6, 14 and 20 dB down) and the value its samples sit at
+    for (gain, copy_k) in [(0.5f32, 25usize), (0.2, 10), (0.1, 5)] {
+        // the copy 0, 20, 40, 100 and 200 ms behind the microphone
+        for lag in [0u64, 1, 2, 5, 10] {
+            for call_first in [true, false] {
+                let case = format!("gain {gain} lag {lag} call first {call_first}");
+                let mut d = diarizer(one_voice_at(&[50, copy_k]));
+                let mut mine = Vec::new();
+                let mut copies = Vec::new();
+                for i in 0..6u64 {
+                    let t = i * 6_000;
+                    let mic = spoken(50, t, 5_000, 20 + i, 0, 1.0);
+                    let copy = spoken(50, t, 5_000, 20 + i, lag, gain);
+                    if call_first {
+                        copies.push(push_samples(&mut d, Track::System, t, &copy));
+                        mine.push(push_samples(&mut d, Track::Mic, t, &mic));
+                    } else {
+                        mine.push(push_samples(&mut d, Track::Mic, t, &mic));
+                        copies.push(push_samples(&mut d, Track::System, t, &copy));
+                    }
+                }
+                let retracted = d.take_mic_copies();
+                let user = d.user();
+                assert!(user.is_some(), "{case}: no user");
+                for labels in &mine {
+                    assert!(
+                        labels.spans.iter().all(|s| !s.echo && Some(s.speaker) == user),
+                        "{case}: {labels:?}"
+                    );
+                }
+                for labels in &copies {
+                    assert!(
+                        labels.spans.iter().all(|s| s.echo) || retracted.contains(&labels.key),
+                        "{case}: the copy stays someone on the call: {labels:?} {retracted:?}"
+                    );
+                }
+                let pass = d.finish();
+                assert_eq!(pass.user, user, "{case}");
+                let mic_speech: u64 = pass
+                    .segments
+                    .iter()
+                    .filter(|s| s.track == Track::Mic)
+                    .flat_map(|s| &s.spans)
+                    .filter(|s| !s.echo && Some(s.speaker) == user)
+                    .map(|s| s.end_ms - s.start_ms)
+                    .sum();
+                assert!(mic_speech >= 29_000, "{case}: {mic_speech}");
+            }
+        }
+    }
+}
+
+/// The call coming out of the speakers into the microphone is quieter on
+/// the microphone than on the call track, whether it trails the call track
+/// (the room's delay) or comes a little ahead of it (the computer's capture
+/// running late): still the call, never the person.
+#[test]
+fn the_speakers_quieter_copy_of_the_call_stays_echo_either_side_of_it() {
+    // (microphone behind the call, call behind the microphone) in frames
+    for (mic_lag, call_lag) in [(1u64, 0u64), (3, 0), (15, 0), (0, 2), (0, 0)] {
+        let case = format!("mic lag {mic_lag} call lag {call_lag}");
+        let mut table = vec![axis(15); 101];
+        table[20] = axis(1);
+        table[40] = axis(2);
+        table[12] = axis(3);
+        let mut d = diarizer(table);
+        let user = only(&push_samples(
+            &mut d,
+            Track::Mic,
+            0,
+            &spoken(20, 0, 6_000, 3, 0, 1.0),
+        ));
+        for i in 0..4u64 {
+            let t = 8_000 + i * 8_000;
+            let call = push_samples(
+                &mut d,
+                Track::System,
+                t,
+                &spoken(40, t, 5_000, 30 + i, call_lag, 1.0),
+            );
+            assert!(call.spans.iter().all(|s| !s.echo), "{case}: {call:?}");
+            // about 10 dB under the call
+            let leak = push_samples(
+                &mut d,
+                Track::Mic,
+                t,
+                &spoken(40, t, 5_000, 30 + i, mic_lag, 0.3),
+            );
+            assert!(leak.spans.iter().all(|s| s.echo), "{case}: {leak:?}");
+        }
+        assert!(d.take_mic_copies().is_empty(), "{case}");
+        let pass = d.finish();
+        assert_eq!(pass.user, Some(user), "{case}");
+        for seg in pass.segments.iter().filter(|s| s.key >= 8_000) {
+            match seg.track {
+                Track::Mic => assert!(seg.spans.iter().all(|s| s.echo), "{case}: {seg:?}"),
+                Track::System => assert!(seg.spans.iter().all(|s| !s.echo), "{case}: {seg:?}"),
+            }
+        }
+    }
+}
+
+/// Without a copy on the call (a headset, nothing monitored) the person's
+/// microphone comes out exactly as it does with one: the copy changes
+/// nothing about who said what on the microphone.
+#[test]
+fn a_call_with_no_copy_of_the_microphone_labels_it_the_same() {
+    let run = |copy: bool| {
+        let mut d = diarizer(one_voice_at(&[50, 10]));
+        let mut table: Vec<SegmentLabels> = Vec::new();
+        for i in 0..6u64 {
+            let t = i * 6_000;
+            if copy {
+                push_samples(&mut d, Track::System, t, &spoken(50, t, 5_000, 20 + i, 1, 0.2));
+            }
+            table.push(push_samples(&mut d, Track::Mic, t, &spoken(50, t, 5_000, 20 + i, 0, 1.0)));
+        }
+        let user = d.user();
+        let pass = d.finish();
+        // Voice numbers depend on who was heard first: compare who is the user.
+        let shape = |labels: &[SegmentLabels], user: Option<SpeakerId>| -> Vec<(u64, u64, bool, bool)> {
+            labels
+                .iter()
+                .filter(|s| s.track == Track::Mic)
+                .flat_map(|s| &s.spans)
+                .map(|s| (s.start_ms, s.end_ms, s.echo, Some(s.speaker) == user))
+                .collect()
+        };
+        (shape(&table, user), shape(&pass.segments, pass.user))
+    };
+    let (live, last) = run(false);
+    assert!(live.iter().all(|s| !s.2 && s.3), "{live:?}");
+    assert_eq!(run(true), (live, last));
+}
+
+/// Loud speakers can put the call on the microphone louder than the call
+/// track itself, a little ahead of it when the computer's capture runs
+/// late. That is never taken for the person's voice copied onto the call:
+/// the remote sounds like someone else, so their lines on the call stay.
+#[test]
+fn a_loud_speaker_copy_of_the_call_never_takes_the_remotes_lines() {
+    for (call_lag, gain) in [(2u64, 2.0f32), (1, 3.0), (0, 2.0)] {
+        let case = format!("call lag {call_lag} gain {gain}");
+        let mut table = vec![axis(15); 101];
+        table[20] = axis(1);
+        table[30] = axis(2);
+        // the call through the speakers, coloured by the room
+        table[60] = axis(3);
+        table[90] = axis(3);
+        let mut d = diarizer(table);
+        push_samples(&mut d, Track::Mic, 0, &spoken(20, 0, 6_000, 3, 0, 1.0));
+        for i in 0..4u64 {
+            let t = 8_000 + i * 8_000;
+            let echo = spoken(30, t, 5_000, 30 + i, 0, gain);
+            let call = spoken(30, t, 5_000, 30 + i, call_lag, 1.0);
+            for call_first in [i % 2 == 0, i % 2 == 1] {
+                if call_first {
+                    let labels = push_samples(&mut d, Track::System, t, &call);
+                    assert!(labels.spans.iter().all(|s| !s.echo), "{case}: {labels:?}");
+                } else {
+                    push_samples(&mut d, Track::Mic, t, &echo);
+                }
+            }
+        }
+        assert!(d.take_mic_copies().is_empty(), "{case}");
+        let pass = d.finish();
+        for seg in pass.segments.iter().filter(|s| s.track == Track::System) {
+            assert!(seg.spans.iter().all(|s| !s.echo), "{case}: {seg:?}");
+        }
+    }
+}
