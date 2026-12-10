@@ -5362,6 +5362,7 @@ bar_hint = "Langsam scrollen. Nur den beweglichen Teil auswählen."
 picker_hint = "Ziehen Sie über den Bereich zum Scrollen"
 auto_scroll = "Auto-Scroll"
 auto_scroll_stop = "Auto-Scroll stoppen"
+auto_scroll_declined = "Auto-Scroll wurde nicht erlaubt"
 start_capture = "Starten"
 grab_failed = "Cap kann diesen Bereich gerade nicht aufnehmen. Klicken Sie auf Fertig, um das Bisherige zu sichern."
 

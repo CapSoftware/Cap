@@ -5362,6 +5362,7 @@ bar_hint = "ゆっくりスクロールしてください。動く部分だけ�
 picker_hint = "スクロールする範囲をドラッグ"
 auto_scroll = "自動スクロール"
 auto_scroll_stop = "自動スクロールを停止"
+auto_scroll_declined = "自動スクロールは許可されませんでした"
 start_capture = "開始"
 grab_failed = "現在この範囲をキャプチャできません。「完了」をクリックすると、ここまでの内容を保存します。"
 

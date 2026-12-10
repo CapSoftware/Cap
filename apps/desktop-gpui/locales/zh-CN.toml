@@ -5362,6 +5362,7 @@ bar_hint = "请慢慢滚动。只框选会滚动的部分。"
 picker_hint = "拖动选择要滚动的区域"
 auto_scroll = "自动滚动"
 auto_scroll_stop = "停止自动滚动"
+auto_scroll_declined = "未允许自动滚动"
 start_capture = "开始"
 grab_failed = "Cap 现在无法截取此区域。点按“完成”可保留已截取的内容。"
 

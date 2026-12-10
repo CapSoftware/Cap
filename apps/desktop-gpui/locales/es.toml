@@ -5362,6 +5362,7 @@ bar_hint = "Desplázate despacio. Deja dentro solo la parte que se mueve."
 picker_hint = "Arrastra sobre el área para desplazarte"
 auto_scroll = "Desplazamiento automático"
 auto_scroll_stop = "Detener desplazamiento"
+auto_scroll_declined = "No se permitió el desplazamiento automático"
 start_capture = "Empezar"
 grab_failed = "Cap no puede capturar esta área ahora. Haz clic en Listo para guardar lo capturado."
 

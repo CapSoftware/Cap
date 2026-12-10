@@ -96,12 +96,14 @@ pub fn supported() -> bool {
     cfg!(any(target_os = "macos", target_os = "windows", target_os = "linux"))
 }
 
-/// Auto-scroll posts wheel events: CGEvent on macOS, XTest on X11. Wayland
-/// lets no app post them without the RemoteDesktop portal.
+/// Auto-scroll posts wheel events: CGEvent on macOS, XTest on X11, and on
+/// Wayland the RemoteDesktop portal, which GNOME and KDE offer and wlroots
+/// desktops do not.
 fn auto_scroll_supported() -> bool {
     #[cfg(target_os = "linux")]
     {
         !cap_recording::screenshot::uses_wayland_portal()
+            || crate::wayland_remote_desktop::pointer_offered()
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -975,6 +977,71 @@ impl AutoScroll {
     }
 }
 
+/// Where the pointer is on Wayland, which tells no client: inside the region
+/// once it has left Cap's backdrop across the region's edge, outside while it
+/// is over any of Cap's panels or left anywhere else (another display).
+#[cfg(target_os = "linux")]
+static WAYLAND_POINTER_INSIDE: AtomicBool = AtomicBool::new(false);
+/// How far from the region's edge the pointer may last be seen on the dim and
+/// still count as having gone into the region.
+#[cfg(target_os = "linux")]
+const REGION_EDGE: f64 = 32.;
+
+#[cfg(target_os = "linux")]
+fn entered_region(region: Rect, (x, y): (f64, f64)) -> bool {
+    x >= region.x - REGION_EDGE
+        && x <= region.right() + REGION_EDGE
+        && y >= region.y - REGION_EDGE
+        && y <= region.bottom() + REGION_EDGE
+}
+
+/// What Auto-Scroll's own clicks move the page by, to tell them from the
+/// person's scrolling, which Wayland shows Cap only as the frames. A move
+/// before the first click, against the clicks' direction, or past twice what
+/// the first click moved (plus slack) is someone else's. Animated content in
+/// the region looks the same, so it stops Auto-Scroll early: the safe failure.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct OwnScrolls {
+    posts: u32,
+    direction: i32,
+    per_post: i32,
+    since_post: i32,
+}
+
+#[cfg(target_os = "linux")]
+const OWN_SCROLL_SLACK: i32 = 24;
+
+#[cfg(target_os = "linux")]
+impl OwnScrolls {
+    fn posted(&mut self) {
+        if self.posts > 0 && self.per_post == 0 && self.since_post != 0 {
+            self.per_post = self.since_post.abs();
+        }
+        self.posts += 1;
+        self.since_post = 0;
+    }
+
+    fn foreign(&mut self, step: Step) -> bool {
+        let Step::Moved { shift, .. } = step else {
+            return false;
+        };
+        if shift == 0 {
+            return false;
+        }
+        if self.posts == 0 {
+            return true;
+        }
+        if self.direction == 0 {
+            self.direction = shift.signum();
+        } else if shift.signum() != self.direction {
+            return true;
+        }
+        self.since_post += shift;
+        self.per_post > 0 && self.since_post.abs() > self.per_post * 2 + OWN_SCROLL_SLACK
+    }
+}
+
 /// Cap's own frames start once the backdrop is on screen and the picker
 /// has gone, a frame later for the window server to catch up.
 fn wait_for_backdrop(shared: &Shared) {
@@ -1013,6 +1080,10 @@ fn run_capture(
     }
     let mut timings = Timings::default();
     let mut auto = AutoScroll::default();
+    #[cfg(target_os = "linux")]
+    let wayland = cap_recording::screenshot::uses_wayland_portal();
+    #[cfg(target_os = "linux")]
+    let mut own = OwnScrolls::default();
     let mut last_preview: Option<Instant> = None;
     let mut preview_dirty = false;
     let global = region.global();
@@ -1082,14 +1153,29 @@ fn run_capture(
             cursor_outside = pointer_outside(&region);
             let now = Instant::now();
             auto.see(step, stitcher.repainted(), stitcher.drew_blank(), now);
-            if auto.ended(now) || stitcher.is_full() {
+            // Wayland shows Cap no input inside the region: the person's own
+            // scrolling shows only as the page moving more than Cap's clicks.
+            #[cfg(target_os = "linux")]
+            let someone_scrolled = wayland && own.foreign(step);
+            #[cfg(not(target_os = "linux"))]
+            let someone_scrolled = false;
+            if someone_scrolled {
+                tracing::info!("auto-scroll stopped: the page moved more than it scrolled it");
+            }
+            if someone_scrolled || auto.ended(now) || stitcher.is_full() {
                 shared.auto.store(false, Ordering::Release);
                 auto = AutoScroll::default();
+                #[cfg(target_os = "linux")]
+                {
+                    own = OwnScrolls::default();
+                }
                 auto_ended = true;
             } else if auto.may_post() && !cursor_outside {
                 let center = (global.x + global.width / 2., global.y + global.height / 2.);
                 if post_scroll(center, scroll_step) {
                     auto.posted(now);
+                    #[cfg(target_os = "linux")]
+                    own.posted();
                 }
             }
         }
@@ -1279,6 +1365,10 @@ fn pointer_outside(region: &Region) -> bool {
     }
     #[cfg(not(target_os = "windows"))]
     {
+        #[cfg(target_os = "linux")]
+        if cap_recording::screenshot::uses_wayland_portal() {
+            return !WAYLAND_POINTER_INSIDE.load(Ordering::Acquire);
+        }
         let global = region.global();
         cursor_position()
             .map(|(x, y)| (x / region.scale, y / region.scale))
@@ -1298,9 +1388,17 @@ fn post_scroll(at: (f64, f64), points: i32) -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        // XTest wheel clicks land where the pointer is, which the loop has
-        // checked is inside the region.
+        // XTest and the portal's wheel clicks land where the pointer is, which
+        // the loop has checked is inside the region.
         let _ = at;
+        if cap_recording::screenshot::uses_wayland_portal() {
+            let (_, clicks) = x11::clicks_for(points);
+            return crate::wayland_remote_desktop::scroll(if points >= 0 {
+                clicks
+            } else {
+                -clicks
+            });
+        }
         x11::post_scroll(points)
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
@@ -1663,6 +1761,8 @@ enum Status {
     ScrollBack,
     VeryLarge,
     MoveCursorHere,
+    #[cfg(target_os = "linux")]
+    AutoScrollDeclined,
     Quiet,
 }
 
@@ -1675,6 +1775,8 @@ impl Status {
             Self::ScrollBack => tr::scrolling_capture::scroll_back(),
             Self::VeryLarge => tr::scrolling_capture::very_large(),
             Self::MoveCursorHere => tr::scrolling_capture::move_cursor_here(),
+            #[cfg(target_os = "linux")]
+            Self::AutoScrollDeclined => tr::scrolling_capture::auto_scroll_declined(),
             Self::Quiet => return None,
         })
     }
@@ -1739,12 +1841,43 @@ pub struct ScrollSession {
     /// This session holds the recording bar off screen
     /// (`controls_window::hold_for_scrolling`) and lets go of it once.
     holds_bar: bool,
+    #[cfg(target_os = "linux")]
+    wayland_auto: WaylandAuto,
     _tick: Task<()>,
 }
 
+/// Wayland Auto-Scroll: one portal session per press (see
+/// `wayland_remote_desktop`).
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct WaylandAuto {
+    /// Waiting for the person's answer in the desktop's dialog.
+    asking: bool,
+    /// The bar the press came from: the dialog's parent.
+    parent: Option<wayland_client::protocol::wl_surface::WlSurface>,
+    /// The pointer has been inside the region since Auto-Scroll started, so
+    /// reaching Cap's panels again means the person took over.
+    reached_region: bool,
+    declined_at: Option<Instant>,
+}
+
+/// How long "Auto-Scroll wasn't allowed" stays up.
+#[cfg(target_os = "linux")]
+const DECLINED_SHOWN: Duration = Duration::from_secs(4);
+
 impl ScrollSession {
     fn status(&self) -> Status {
-        status(self.phase, self.snapshot, self.auto)
+        let status = status(self.phase, self.snapshot, self.auto);
+        #[cfg(target_os = "linux")]
+        if status == Status::Quiet
+            && self
+                .wayland_auto
+                .declined_at
+                .is_some_and(|declined| declined.elapsed() < DECLINED_SHOWN)
+        {
+            return Status::AutoScrollDeclined;
+        }
+        status
     }
 
     fn start_capture(&mut self, cx: &mut Context<Self>) {
@@ -1827,6 +1960,17 @@ impl ScrollSession {
                 })
                 .flatten()
         };
+        #[cfg(target_os = "linux")]
+        if cap_recording::screenshot::uses_wayland_portal() {
+            changed |= self.declined_shown_ended();
+            changed |= self.track_wayland_pointer(cx);
+            if !self.auto
+                && !self.wayland_auto.asking
+                && crate::wayland_remote_desktop::active()
+            {
+                crate::wayland_remote_desktop::end();
+            }
+        }
         if let Some((width, height, bgra)) = preview
             && let Some(buffer) = image::RgbaImage::from_raw(width, height, bgra)
         {
@@ -1844,6 +1988,11 @@ impl ScrollSession {
         if !auto_scroll_supported() || self.phase != Phase::Capturing {
             return;
         }
+        #[cfg(target_os = "linux")]
+        if cap_recording::screenshot::uses_wayland_portal() {
+            self.toggle_wayland_auto(cx);
+            return;
+        }
         if self.auto {
             self.auto = false;
         } else if scroll_events_allowed() {
@@ -1856,6 +2005,113 @@ impl ScrollSession {
         }
         self.shared.auto.store(self.auto, Ordering::Release);
         cx.notify();
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl ScrollSession {
+    /// Each press asks the desktop again (nothing is kept); Auto-Scroll runs
+    /// once it allows. A second press stops it and closes the session.
+    fn toggle_wayland_auto(&mut self, cx: &mut Context<Self>) {
+        if self.auto {
+            self.stop_wayland_auto("stopped");
+            cx.notify();
+            return;
+        }
+        if self.wayland_auto.asking {
+            return;
+        }
+        self.wayland_auto.asking = true;
+        self.wayland_auto.declined_at = None;
+        let answer = crate::wayland_remote_desktop::begin(
+            &gpui_tokio::Tokio::handle(cx),
+            self.wayland_auto.parent.take(),
+        );
+        cx.spawn(async move |this, cx| {
+            let allowed = answer.recv_async().await.unwrap_or(false);
+            this.update(cx, |session, cx| {
+                session.wayland_auto.asking = false;
+                if allowed && session.phase == Phase::Capturing {
+                    tracing::info!("scrolling capture: Auto-Scroll on");
+                    session.auto = true;
+                    session.auto_used = true;
+                    session.wayland_auto.reached_region = false;
+                    session.shared.auto.store(true, Ordering::Release);
+                } else {
+                    crate::wayland_remote_desktop::end();
+                    if !allowed {
+                        session.wayland_auto.declined_at = Some(Instant::now());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn stop_wayland_auto(&mut self, why: &str) {
+        if !self.auto {
+            return;
+        }
+        tracing::info!("scrolling capture: Auto-Scroll {why}");
+        self.auto = false;
+        self.shared.auto.store(false, Ordering::Release);
+        crate::wayland_remote_desktop::end();
+    }
+
+    /// Inside the region once the pointer has left the backdrop near the
+    /// region and is over none of Cap's windows. Reaching Cap's windows
+    /// again after that is the person taking over: Auto-Scroll stops.
+    fn track_wayland_pointer(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(windows) = cx
+            .try_global::<SessionWindows>()
+            .map(|current| current.windows.clone())
+        else {
+            return false;
+        };
+        let region = self.region.local;
+        // Over the bar, or over the dim away from the region. A desktop can
+        // report the backdrop hovered at a point inside the region (before
+        // its input region applies); that is not the person leaving it.
+        let mut over_cap = false;
+        let mut left_at = None;
+        for handle in windows {
+            let backdrop = handle.downcast::<Backdrop>().is_some();
+            if let Ok((hovered, at)) = handle.update(cx, |_, window, _| {
+                let at = window.mouse_position();
+                (window.is_window_hovered(), (f64::from(at.x), f64::from(at.y)))
+            }) {
+                over_cap |= hovered && (!backdrop || !region.contains(at.0, at.1));
+                if backdrop {
+                    left_at = Some(at);
+                }
+            }
+        }
+        let inside = !over_cap && left_at.is_some_and(|at| entered_region(region, at));
+        WAYLAND_POINTER_INSIDE.store(inside, Ordering::Release);
+        if !self.auto {
+            return false;
+        }
+        if inside {
+            self.wayland_auto.reached_region = true;
+        } else if over_cap && self.wayland_auto.reached_region {
+            self.stop_wayland_auto("stopped: the pointer left the region");
+            return true;
+        }
+        false
+    }
+
+    fn declined_shown_ended(&mut self) -> bool {
+        if self
+            .wayland_auto
+            .declined_at
+            .is_some_and(|declined| declined.elapsed() >= DECLINED_SHOWN)
+        {
+            self.wayland_auto.declined_at = None;
+            return true;
+        }
+        false
     }
 }
 
@@ -1948,6 +2204,8 @@ fn open(
             counter_below,
             finish_on_return: None,
             holds_bar: false,
+            #[cfg(target_os = "linux")]
+            wayland_auto: WaylandAuto::default(),
             _tick: tick,
         }
     });
@@ -2103,6 +2361,10 @@ fn open(
         }
     }
     platform::register_escape_hotkey();
+    #[cfg(target_os = "linux")]
+    if wayland {
+        crate::wayland_remote_desktop::probe(&gpui_tokio::Tokio::handle(cx));
+    }
     cx.set_global(SessionWindows {
         session: session.clone(),
         windows,
@@ -2464,6 +2726,11 @@ fn close_windows(cx: &mut App) -> Option<gpui::Entity<ScrollSession>> {
         .map(|current| (current.session.clone(), current.windows.clone()))?;
     cx.remove_global::<SessionWindows>();
     platform::unregister_return_hotkey();
+    #[cfg(target_os = "linux")]
+    {
+        crate::wayland_remote_desktop::end();
+        WAYLAND_POINTER_INSIDE.store(false, Ordering::Release);
+    }
     for handle in windows {
         handle
             .update(cx, |_, window, _| window.remove_window())
@@ -2686,7 +2953,12 @@ fn wayland_keys(root: gpui::Div, focus: &gpui::FocusHandle) -> gpui::Div {
                     tracing::info!("scrolling capture: Return");
                     cx.defer(done);
                 }
-                None => {}
+                None => with_session(cx, |session, cx| {
+                    if session.auto {
+                        session.stop_wayland_auto("stopped: a key was pressed");
+                        cx.notify();
+                    }
+                }),
             }
         })
 }
@@ -3127,6 +3399,8 @@ impl Render for Bar {
         let phase = session.phase;
         let auto = session.auto;
         let offered = offers_auto_scroll(phase, auto, session.auto_used, session.snapshot.moved);
+        #[cfg(target_os = "linux")]
+        let offered = offered && session.wayland_auto.declined_at.is_none();
         let primary = match phase {
             Phase::Ready => primary_button(
                 "scrolling-capture-start",
@@ -3184,9 +3458,18 @@ impl Render for Bar {
                         },
                         auto,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.session
-                            .update(cx, |session, cx| session.toggle_auto(cx));
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        #[cfg(target_os = "linux")]
+                        let parent = window.wayland_surface();
+                        #[cfg(not(target_os = "linux"))]
+                        let _ = window;
+                        this.session.update(cx, |session, cx| {
+                            #[cfg(target_os = "linux")]
+                            {
+                                session.wayland_auto.parent = parent;
+                            }
+                            session.toggle_auto(cx)
+                        });
                     })),
                 )
             })
@@ -3303,6 +3586,61 @@ mod tests {
         assert_eq!(key_action("enter", true, Phase::Capturing), None);
         assert_eq!(key_action("enter", false, Phase::Ready), None);
         assert_eq!(key_action("enter", false, Phase::Finishing), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn moved(shift: i32) -> Step {
+        Step::Moved { shift, added: 0 }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn auto_scroll_on_wayland_stops_when_the_page_moves_more_than_its_clicks() {
+        // Before the first click, any move is the person's.
+        let mut own = OwnScrolls::default();
+        assert!(own.foreign(moved(40)));
+
+        // Its own clicks: the first teaches how far one moves the page.
+        let mut own = OwnScrolls::default();
+        own.posted();
+        assert!(!own.foreign(moved(60)));
+        assert!(!own.foreign(moved(40)));
+        assert!(!own.foreign(Step::Still));
+        own.posted();
+        assert!(!own.foreign(moved(100)));
+        own.posted();
+        // A post that moves a little more is still its own.
+        assert!(!own.foreign(moved(150)));
+        own.posted();
+        // The person scrolling too: far past what one click moves.
+        assert!(own.foreign(moved(250)));
+
+        // Scrolling back against the clicks is never its own.
+        let mut own = OwnScrolls::default();
+        own.posted();
+        assert!(!own.foreign(moved(80)));
+        own.posted();
+        assert!(own.foreign(moved(-30)));
+
+        // Lost and still frames never stop it.
+        let mut own = OwnScrolls::default();
+        own.posted();
+        assert!(!own.foreign(Step::Lost));
+        assert!(!own.foreign(Step::Still));
+        assert!(!own.foreign(moved(0)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_pointer_entered_the_region_only_when_last_seen_at_its_edge() {
+        let region = rect(500., 300., 400., 300.);
+        assert!(entered_region(region, (500. + 200., 300. - 10.)));
+        assert!(entered_region(region, (500. - 30., 400.)));
+        assert!(entered_region(region, (900. + 5., 600. + 5.)));
+        // Left at the display's edge or far from the region: elsewhere.
+        assert!(!entered_region(region, (0., 400.)));
+        assert!(!entered_region(region, (700., 1079.)));
+        assert!(!entered_region(region, (500. - 40., 400.)));
     }
 
     #[cfg(target_os = "linux")]
