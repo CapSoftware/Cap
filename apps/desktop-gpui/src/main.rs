@@ -187,6 +187,8 @@ mod url_commands;
 #[cfg(target_os = "linux")]
 mod wayland_clipboard;
 #[cfg(target_os = "linux")]
+mod wayland_placement;
+#[cfg(target_os = "linux")]
 mod wayland_shortcuts;
 mod window_arrange;
 mod window_shot;

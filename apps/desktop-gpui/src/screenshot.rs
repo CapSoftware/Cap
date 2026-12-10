@@ -106,6 +106,8 @@ pub fn take_screenshot_with(target: ScreenCaptureTarget, options: CaptureOptions
         tracing::error!(kind = target.kind_str(), "not a screenshot target");
         return;
     }
+    #[cfg(target_os = "linux")]
+    crate::wayland_placement::remember_capture(&target);
     if let Some(line_breaks) = crate::text_capture::take_pending() {
         crate::text_capture::capture(target, line_breaks, options.frozen, cx);
         return;
@@ -387,6 +389,8 @@ pub(crate) fn save_captured(
     after: Option<crate::screenshot_entry::AfterCapture>,
     cx: &mut App,
 ) {
+    #[cfg(target_os = "linux")]
+    crate::wayland_placement::remember_capture(&target);
     let automation_target = crate::automation::screenshot_target(&target);
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
         crate::screenshot_output::play_screenshot_sound(
@@ -738,6 +742,8 @@ async fn write_bundle(
     let filename = crate::recording::project_bundle_filename(&pretty_name);
     let bundle = crate::screenshot_output::claim_new_dir(base, &filename)
         .map_err(|e| anyhow!("creating screenshot bundle: {e}"))?;
+    #[cfg(target_os = "linux")]
+    crate::wayland_placement::remember_bundle(&bundle, target);
 
     let meta = cap_project::RecordingMeta {
         platform: Some(cap_project::Platform::default()),

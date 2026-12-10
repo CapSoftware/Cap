@@ -1164,8 +1164,13 @@ fn capture_held(cx: &App) -> bool {
 fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx: &mut App) {
     #[cfg(target_os = "macos")]
     start_hover_events(cx);
-    let display = scap_targets::Display::get_containing_cursor()
-        .or_else(|| Some(scap_targets::Display::primary()));
+    let display = scap_targets::Display::get_containing_cursor();
+    // Wayland cannot read the pointer: the display of the last capture.
+    #[cfg(target_os = "linux")]
+    let display = display
+        .or_else(|| crate::wayland_placement::bundle_display(&png))
+        .or_else(|| crate::wayland_placement::display(cx));
+    let display = display.or_else(|| Some(scap_targets::Display::primary()));
     let Some(area) = crate::app_windows::display_work_area(display.as_ref(), cx) else {
         tracing::warn!("no display to pin a screenshot on");
         return;
@@ -1214,10 +1219,14 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
         let display_bounds = area;
         {
             let view_png = png.clone();
+            // On that display's output: margins are measured from it.
+            let output = display
+                .as_ref()
+                .and_then(|display| crate::wayland_placement::output(display, cx));
             let layer = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    display_id,
+                    display_id: output.or(display_id),
                     titlebar: None,
                     kind: wayland_layer_kind(bounds, display_bounds),
                     focus: true,

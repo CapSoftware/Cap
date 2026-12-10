@@ -779,7 +779,14 @@ pub fn write_clip(clip: &Clip, cx: &mut App) -> Result<(), String> {
     if let Clip::Link(link) | Clip::CodeLink(link) = clip {
         return write_link(link);
     }
-    cx.write_to_clipboard(gpui::ClipboardItem::new_string(clip.text().to_string()));
+    let item = gpui::ClipboardItem::new_string(clip.text().to_string());
+    // Wayland: through data control when no window of Cap's has the keyboard
+    // (a notice's buttons are clicked without taking it).
+    #[cfg(target_os = "linux")]
+    if cap_recording::screenshot::uses_wayland_portal() {
+        return crate::wayland_clipboard::write(item, cx).map_err(|error| format!("{error:#}"));
+    }
+    cx.write_to_clipboard(item);
     Ok(())
 }
 

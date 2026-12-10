@@ -256,7 +256,17 @@ pub(super) fn switch_layout(copied: &mut Copied, keep_line_breaks: bool, cx: &mu
 /// Puts back what the clipboard held before the capture (nothing, if it was
 /// empty).
 pub(super) fn put_back(before: Option<ClipboardItem>, cx: &mut App) {
-    cx.write_to_clipboard(before.unwrap_or_else(|| ClipboardItem::new_string(String::new())));
+    let item = before.unwrap_or_else(|| ClipboardItem::new_string(String::new()));
+    // Wayland: through data control when no window of Cap's has the keyboard.
+    #[cfg(target_os = "linux")]
+    if cap_recording::screenshot::uses_wayland_portal() {
+        match crate::wayland_clipboard::write(item, cx) {
+            Ok(()) => tracing::info!("text capture undone"),
+            Err(error) => tracing::warn!("putting the clipboard back failed: {error:#}"),
+        }
+        return;
+    }
+    cx.write_to_clipboard(item);
     tracing::info!("text capture undone");
 }
 
@@ -274,10 +284,13 @@ impl Anchor {
             return None;
         };
         let display = scap_targets::Display::from_id(screen)?;
+        let display_id = app_windows::gpui_display_id(Some(&display), cx);
+        #[cfg(target_os = "linux")]
+        let display_id = display_id.or_else(|| crate::wayland_placement::output(&display, cx));
         Some(Self {
             selection: app_windows::area_selection_bounds(target, cx)?,
             work_area: app_windows::display_work_area(Some(&display), cx)?,
-            display_id: app_windows::gpui_display_id(Some(&display), cx),
+            display_id,
         })
     }
 }
@@ -735,13 +748,23 @@ pub fn show(kind: Kind, anchor: Option<Anchor>, cx: &mut App) {
         ),
         None => {
             let display = scap_targets::Display::get_containing_cursor();
+            // Wayland cannot read the pointer: the display of the last capture.
+            #[cfg(target_os = "linux")]
+            let display = display.or_else(|| crate::wayland_placement::display(cx));
             let origin = app_windows::display_work_area(display.as_ref(), cx).map(|area| {
                 point(
                     area.center().x - pill.width / 2.,
                     area.bottom() - px(BOTTOM_OFFSET) - pill.height,
                 )
             });
-            (origin, app_windows::gpui_display_id(display.as_ref(), cx))
+            let display_id = app_windows::gpui_display_id(display.as_ref(), cx);
+            #[cfg(target_os = "linux")]
+            let display_id = display_id.or_else(|| {
+                display
+                    .as_ref()
+                    .and_then(|display| crate::wayland_placement::output(display, cx))
+            });
+            (origin, display_id)
         }
     };
     let window_size = size(pill.width + px(MARGIN * 2.), pill.height + px(MARGIN * 2.));
@@ -757,22 +780,37 @@ pub fn show(kind: Kind, anchor: Option<Anchor>, cx: &mut App) {
         log_controls(&kind, bounds, pill, cx);
     }
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
-    let opened = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: None,
-            kind: WindowKind::PopUp,
-            focus: false,
-            show: true,
-            is_movable: false,
-            is_resizable: false,
-            is_minimizable: false,
-            display_id,
-            window_background: gpui::WindowBackgroundAppearance::Transparent,
-            ..Default::default()
-        },
-        move |window, cx| cx.new(|cx| Toast::new(kind, anchor, generation, window, cx)),
+    #[cfg(target_os = "linux")]
+    let layer = wayland_layer(
+        &kind,
+        anchor,
+        bounds,
+        display_id,
+        interactive,
+        generation,
+        cx,
     );
+    #[cfg(not(target_os = "linux"))]
+    let layer: Option<WindowHandle<Toast>> = None;
+    let opened = match layer {
+        Some(handle) => Ok(handle),
+        None => cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: None,
+                kind: WindowKind::PopUp,
+                focus: false,
+                show: true,
+                is_movable: false,
+                is_resizable: false,
+                is_minimizable: false,
+                display_id,
+                window_background: gpui::WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            },
+            move |window, cx| cx.new(|cx| Toast::new(kind, anchor, generation, window, cx)),
+        ),
+    };
     let handle = match opened {
         Ok(handle) => handle,
         Err(error) => {
@@ -790,6 +828,66 @@ pub fn show(kind: Kind, anchor: Option<Anchor>, cx: &mut App) {
     if let Ok(Some(native)) = handle.update(cx, |_, window, _| platform::native_window(window)) {
         platform::set_window_click_through(&native, !interactive);
         platform::set_window_capture_hidden(&native, !recordable());
+    }
+}
+
+/// Wayland: the bubble as a layer surface on its display's output at its
+/// place (under the selection), where the desktop has layer shell (KDE,
+/// wlroots). `None` elsewhere, where it opens as a window the desktop places.
+#[cfg(target_os = "linux")]
+fn wayland_layer(
+    kind: &Kind,
+    anchor: Option<Anchor>,
+    bounds: Bounds<Pixels>,
+    display_id: Option<gpui::DisplayId>,
+    interactive: bool,
+    generation: u64,
+    cx: &mut App,
+) -> Option<WindowHandle<Toast>> {
+    if !app_windows::uses_wayland() {
+        return None;
+    }
+    let output = display_id?;
+    let display = crate::wayland_placement::display_bounds(cx)
+        .into_iter()
+        .find(|display| display.contains(&bounds.center()))?;
+    let kind = kind.clone();
+    let opened = cx.open_window(
+        WindowOptions {
+            app_id: Some(app_windows::app_id().into()),
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: None,
+            kind: crate::wayland_placement::overlay_kind("cap-text", bounds, display, false),
+            focus: false,
+            show: true,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            display_id: Some(output),
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        },
+        move |window, cx| cx.new(|cx| Toast::new(kind, anchor, generation, window, cx)),
+    );
+    match opened {
+        Ok(handle) => {
+            // As on macOS: the pointer goes through a notice with nothing to
+            // press.
+            if !interactive {
+                handle
+                    .update(cx, |_, window, _| {
+                        crate::linux_input::set_click_through(window, true)
+                    })
+                    .ok();
+            }
+            Some(handle)
+        }
+        Err(error) => {
+            tracing::info!(
+                "text capture notice opens as a window here (no layer shell): {error:#}"
+            );
+            None
+        }
     }
 }
 

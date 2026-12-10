@@ -480,6 +480,11 @@ pub fn captured(png: &Path, settings: &Settings, cx: &mut App) {
         stack.prefs = settings.card.clone();
         if after.show_card && stack.prefs.follow_active_screen {
             stack.display = active_display();
+            // Wayland: the display this capture was taken on.
+            #[cfg(target_os = "linux")]
+            if let Some(display) = crate::wayland_placement::bundle_display(png) {
+                stack.display = Some(display);
+            }
         }
         let id = if after.show_card {
             let id = stack.bring_back(png.to_path_buf(), cx);
@@ -2287,7 +2292,11 @@ pub fn hotkey_event(id: u32, pressed: bool, cx: &mut App) -> bool {
 /// The display under the pointer, where a new card goes when "Move to
 /// active screen" is on.
 fn active_display() -> Option<scap_targets::Display> {
-    scap_targets::Display::get_containing_cursor()
+    let display = scap_targets::Display::get_containing_cursor();
+    // Wayland cannot read the pointer: the display of the last capture.
+    #[cfg(target_os = "linux")]
+    let display = display.or_else(crate::wayland_placement::capture_display);
+    display
 }
 
 /// The stack's surface on Wayland: anchored to its display's top-left corner
@@ -2788,7 +2797,15 @@ fn open_window(model: &Entity<Stack>, shape: Shape, cx: &mut App) {
     let layer = cap_recording::screenshot::uses_wayland_portal()
         .then(|| {
             let view_model = model.clone();
-            cx.open_window(options(wayland_layer_kind(bounds, work_area)), |window, cx| {
+            // On the stack's display's output: margins are measured from it.
+            let mut layer_options = options(wayland_layer_kind(bounds, work_area));
+            if let Some(output) = display
+                .as_ref()
+                .and_then(|display| crate::wayland_placement::output(display, cx))
+            {
+                layer_options.display_id = Some(output);
+            }
+            cx.open_window(layer_options, |window, cx| {
                 cx.new(|cx| CardView::new(view_model, window, cx))
             })
             .inspect_err(|error| {

@@ -1116,6 +1116,11 @@ fn open_panel<V: 'static + Render>(
     build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
     cx: &mut App,
 ) -> Option<WindowHandle<V>> {
+    #[cfg(target_os = "linux")]
+    let (build, frame) = match wayland::open_layer_panel(display, frame, focus, band, build, cx) {
+        wayland::Panel::Opened(handle) => return handle,
+        wayland::Panel::NotHere(build, frame) => (build, frame),
+    };
     let origin = if cfg!(target_os = "macos") {
         gpui::point(px(0.), px(0.))
     } else {
@@ -1208,6 +1213,116 @@ fn open_panel<V: 'static + Render>(
     Some(handle)
 }
 
+/// Wayland: the band and its preview as layer surfaces on their display's
+/// output, at their place, where the desktop has layer shell (KDE, wlroots).
+/// GNOME has none and places windows itself, so there a panel is made to fit
+/// whichever display it opens on.
+#[cfg(target_os = "linux")]
+mod wayland {
+    use super::*;
+
+    pub(super) enum Panel<V: 'static, B> {
+        /// Opened as a layer surface (or failed to open at all).
+        Opened(Option<WindowHandle<V>>),
+        /// Not a layer surface here: the panel's builder back, and its frame.
+        NotHere(B, Frame),
+    }
+
+    fn bounds_of(frame: Frame) -> gpui::Bounds<Pixels> {
+        gpui::Bounds {
+            origin: gpui::point(px(frame.x as f32), px(frame.y as f32)),
+            size: gpui::size(px(frame.width as f32), px(frame.height as f32)),
+        }
+    }
+
+    fn frame_of(bounds: gpui::Bounds<Pixels>) -> Frame {
+        Frame {
+            x: f64::from(f32::from(bounds.origin.x)),
+            y: f64::from(f32::from(bounds.origin.y)),
+            width: f64::from(f32::from(bounds.size.width)),
+            height: f64::from(f32::from(bounds.size.height)),
+        }
+    }
+
+    pub(super) fn open_layer_panel<V: 'static + Render, B>(
+        display: &scap_targets::Display,
+        frame: Frame,
+        focus: bool,
+        band: bool,
+        build: B,
+        cx: &mut App,
+    ) -> Panel<V, B>
+    where
+        B: FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
+    {
+        if !crate::app_windows::uses_wayland() {
+            return Panel::NotHere(build, frame);
+        }
+        // GNOME's place for it: made to fit whichever display it opens on.
+        let fitted = frame_of(crate::wayland_placement::fit_every_display(
+            bounds_of(frame),
+            &crate::wayland_placement::display_bounds(cx),
+            px(BAND_INSET as f32),
+        ));
+        let (Some(output), Some(screen)) = (
+            crate::wayland_placement::output(display, cx),
+            super::display_frame(display, cx),
+        ) else {
+            return Panel::NotHere(build, fitted);
+        };
+        let bounds = bounds_of(frame);
+        let namespace = if band {
+            "cap-history"
+        } else {
+            "cap-history-preview"
+        };
+        let shared = std::rc::Rc::new(std::cell::RefCell::new(Some(build)));
+        let taken = shared.clone();
+        let opened = cx.open_window(
+            WindowOptions {
+                app_id: Some(crate::app_windows::app_id().into()),
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                display_id: Some(output),
+                titlebar: None,
+                kind: crate::wayland_placement::overlay_kind(
+                    namespace,
+                    bounds,
+                    bounds_of(screen),
+                    focus,
+                ),
+                focus,
+                show: true,
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: gpui::WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            },
+            move |window, cx| {
+                let build = taken
+                    .borrow_mut()
+                    .take()
+                    .expect("a capture history panel builds its view once");
+                cx.new(|cx| build(window, cx))
+            },
+        );
+        match opened {
+            Ok(handle) => {
+                crate::app_windows::keep_out_of_recording(handle, cx);
+                Panel::Opened(Some(handle))
+            }
+            Err(error) => {
+                tracing::info!(
+                    "capture history opens as a window here (no layer shell): {error:#}"
+                );
+                match shared.borrow_mut().take() {
+                    Some(build) => Panel::NotHere(build, fitted),
+                    None => Panel::Opened(None),
+                }
+            }
+        }
+    }
+}
+
 pub fn open(cx: &mut App) {
     if let Some(handle) = band_window(cx) {
         handle
@@ -1218,8 +1333,11 @@ pub fn open(cx: &mut App) {
             .ok();
         return;
     }
-    let display = scap_targets::Display::get_containing_cursor()
-        .unwrap_or_else(scap_targets::Display::primary);
+    let display = scap_targets::Display::get_containing_cursor();
+    // Wayland cannot read the pointer: the display of the last capture.
+    #[cfg(target_os = "linux")]
+    let display = display.or_else(|| crate::wayland_placement::display(cx));
+    let display = display.unwrap_or_else(scap_targets::Display::primary);
     let Some(screen) = display_frame(&display, cx) else {
         tracing::warn!("capture history: no display to open on");
         return;
