@@ -1,5 +1,7 @@
 # Sourced by scenario-wayland-shots.sh when STEPS is set, with its helpers.
 # STEPS names what runs:
+#   live-area the picker and selected area follow a wallpaper change with
+#             Freeze and the magnifier off (one GNOME display);
 #   freeze     an Area on every display with the screen frozen: the desktop
 #              changes under the open picker, and the screenshot must be the
 #              desktop from before, pixel for pixel;
@@ -165,6 +167,73 @@ inverted=$HOME/fixture-inverted.png
 python3 "$here/fixture-png.py" "$coded" "$layout_width" "$layout_height"
 python3 "$here/fixture-png.py" "$inverted" "$layout_width" "$layout_height" 0 0 invert
 write_store
+
+if want live-area; then
+  if [[ $kde != no || $count != 1 ]]; then
+    result live_area requires-one-gnome-display
+  else
+    name="live-area"
+    shots=$out/shots/$name
+    desktop_picture "$coded"
+    settle
+    reference "$shots-before.png"
+    capture_settings '{"freezeScreen": false, "showMagnifier": false}'
+    launch "$name" CAP_GPUI_AUTO_RECORD=screenshot CAP_GPUI_AUTO_OVERLAY=area \
+      CAP_GPUI_AUTO_AREA=120,160,400,300 CAP_GPUI_AUTO_DISPLAY=0 \
+      CAP_GPUI_AUTO_RECORD_DELAY=7 CAP_GPUI_AUTO_OVERLAY_WAIT_MS=12000
+    if wait_log 'step="overlays opened"' 30; then
+      result live_area_open_ms "$(grep -a 'step="overlays opened"' "$log" | head -1 | sed -n 's/.*elapsed_ms=\([0-9.]*\).*/\1/p')"
+      for phase in before after; do
+        if [[ $phase == after ]]; then desktop_picture "$inverted"; fi
+        sleep 2
+        hit=$(picked_at 220 180)
+        hit=${hit%\"}
+        note "$phase picker target: $hit"
+        if [[ $hit == *" / Cap" || $hit == *" / so.cap.Cap" ]]; then
+          bash "$here/shot.sh" "$shots-picker-$phase.png" >>"$out/actions.log" 2>&1
+        fi
+      done
+    fi
+    if wait_log "screenshot captured" 35; then
+      cp "$(captured_png)" "$shots.png"
+    fi
+    stop
+    settle
+    reference "$shots-after.png"
+    for phase in before after; do
+      verdict=$(python3 - "$shots-picker-$phase.png" "$shots-$phase.png" <<'PY'
+import sys
+from PIL import Image
+
+picker = Image.open(sys.argv[1]).convert("RGB")
+desktop = Image.open(sys.argv[2]).convert("RGB").resize(picker.size)
+visible = dark = total = 0
+for x in range(0, picker.width, 13):
+    for y in range(64, picker.height, 17):
+        r, g, _ = desktop.getpixel((x, y))
+        if abs(r - g) < 64:
+            continue
+        pixel = picker.getpixel((x, y))
+        # Dimming preserves which channel is brighter. The wallpaper swap reverses it.
+        visible += (pixel[0] - pixel[1]) * (r - g) > 0 and abs(pixel[0] - pixel[1]) > 12
+        dark += max(pixel) <= 12
+        total += 1
+if total < 100:
+    sys.exit("too few distinct wallpaper samples")
+print("live" if visible / total > 0.8 else "black" if dark / total > 0.8 else "mismatch")
+PY
+)
+      result "live_area_picker_$phase" "${verdict:-no-sample}"
+    done
+    live=$(match_area live "$shots.png" "$shots-after.png" 120 160 400 300 '[]')
+    old=$(match_area old "$shots.png" "$shots-before.png" 120 160 400 300 '[]')
+    if [[ $live == 0 && $old == none ]]; then
+      result live_area pixels-match-live
+    else
+      result live_area no-unique-live-match
+    fi
+  fi
+fi
 
 if want freeze; then
   dx=120 dy=160 w=400 h=300

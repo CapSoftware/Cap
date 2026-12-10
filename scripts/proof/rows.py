@@ -173,7 +173,8 @@ PSNR_FLOOR_DB = 40.0
 FRAME_CHECKS = ("encoder_input_sha", "encoded_sha", "psnr_vs_main_db")
 
 
-PLAY_RE = re.compile(r"playback fps=([\d.]+) frames=(\d+) dropped=(\d+)")
+PLAY_RE = re.compile(r"playback fps=([\d.]+) frames=(\d+) dropped=(\d+)[^\r\n]*")
+PAINT_RE = re.compile(r"\bpaint_submitted_fps=([\d.]+)")
 STATS_RE = re.compile(r"frame stats frames=(\d+) p50_ms=\"?([\d.]+)\"? p99_ms=\"?([\d.]+)\"?")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -184,6 +185,17 @@ def app_log(logs):
         if not path.endswith((".jsonl", ".session")):
             text += Path(path).read_text(errors="replace")
     return ANSI.sub("", text)
+
+
+def playback_metrics(text):
+    play = PLAY_RE.search(text)
+    if not play:
+        return {}
+    result = {"fps": float(play.group(1)), "dropped": int(play.group(3))}
+    paint = PAINT_RE.search(play.group(0))
+    if paint:
+        result["paint_submitted_fps"] = float(paint.group(1))
+    return result
 
 
 def playback_row(fixture_name, seconds=12):
@@ -222,10 +234,7 @@ def playback_row(fixture_name, seconds=12):
                     app.kill()
                     app.wait()
         text = app_log(logs)
-        play = PLAY_RE.search(text)
-        if play:
-            result["fps"] = float(play.group(1))
-            result["dropped"] = int(play.group(3))
+        result.update(playback_metrics(text))
         stats = STATS_RE.search(text)
         if stats:
             result["frame_p99_ms"] = float(stats.group(3))
@@ -248,6 +257,7 @@ PLAYBACK_METRICS = {
     "finished": "equal",
     "errors": "equal",
     "fps": "higher",
+    "paint_submitted_fps": "higher",
     "dropped": "lower",
     "frame_p99_ms": "lower",
     "cpu_s_per_s": "lower",
