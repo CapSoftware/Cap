@@ -483,12 +483,19 @@ pub fn launch_argument(argument: String) -> String {
     argument
 }
 
-pub fn image_file_url(raw: &str) -> Option<PathBuf> {
-    let url = Url::parse(raw).ok()?;
-    if url.scheme() != "file" {
+fn local_file_path(url: &Url) -> Option<PathBuf> {
+    if url.scheme() != "file" || url.host_str().is_some() {
         return None;
     }
-    let path = url.to_file_path().ok()?;
+    // url 2.5 asserts that Windows file URLs produce absolute paths, even for a bare drive.
+    #[cfg(windows)]
+    url.path_segments()?.nth(1)?;
+    url.to_file_path().ok()
+}
+
+pub fn image_file_url(raw: &str) -> Option<PathBuf> {
+    let url = Url::parse(raw).ok()?;
+    let path = local_file_path(&url)?;
     crate::image_open::check_path(&path).ok()?;
     Some(path)
 }
@@ -496,10 +503,7 @@ pub fn image_file_url(raw: &str) -> Option<PathBuf> {
 /// A `file://` URL is a file to open, routed apart from `cap-desktop://`
 /// commands so the URL scheme API setting never applies to it.
 fn file_open(url: &Url) -> Option<QueuedAction> {
-    if url.scheme() != "file" {
-        return None;
-    }
-    let path = url.to_file_path().ok()?;
+    let path = local_file_path(url)?;
     if crate::image_open::has_image_extension(&path) {
         Some(QueuedAction::ImageOpen(path))
     } else if cfg!(target_os = "macos") {
@@ -1353,6 +1357,20 @@ mod tests {
         let url =
             Url::parse_with_params("file://action/", &[("value", "\"stop_recording\"")]).unwrap();
         assert!(file_open(&url).is_none());
+        assert!(image_file_url(url.as_str()).is_none());
+        for raw in ["file://server/", "file://server/share/image.png"] {
+            assert!(file_open(&Url::parse(raw).unwrap()).is_none());
+            assert!(image_file_url(raw).is_none());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_bare_drive_cannot_supply_a_file() {
+        for raw in ["file:///C:", "file:///C%3A"] {
+            assert!(file_open(&Url::parse(raw).unwrap()).is_none());
+            assert!(image_file_url(raw).is_none());
+        }
     }
 
     #[test]
