@@ -4719,6 +4719,25 @@ struct X11WindowCapture {
     border_width: u16,
 }
 
+pub fn check_x11_window_capture() -> anyhow::Result<()> {
+    let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".to_string());
+    let (conn, _) = x11rb::connect(Some(&display))
+        .with_context(|| format!("connect to X11 display {display}"))?;
+    require_xcomposite(&conn)
+}
+
+fn require_xcomposite(conn: &RustConnection) -> anyhow::Result<()> {
+    let version = conn
+        .composite_query_version(0, 4)
+        .context("XComposite is required for isolated window capture")?
+        .reply()
+        .context("query XComposite version")?;
+    if version.major_version == 0 && version.minor_version < 2 {
+        bail!("XComposite 0.2 or later is required for isolated window capture");
+    }
+    Ok(())
+}
+
 impl X11Grabber {
     pub fn new(config: &X11InputConfig) -> anyhow::Result<Self> {
         Self::with_shm(config, true)
@@ -4807,17 +4826,11 @@ impl X11Grabber {
         );
 
         let window = if let Some(id) = config.window_id {
-            let version = conn
-                .composite_query_version(0, 4)
-                .context("XComposite is required for isolated window capture")?
-                .reply()
-                .context("query XComposite version")?;
-            if version.major_version == 0 && version.minor_version < 2 {
-                bail!("XComposite 0.2 or later is required for isolated window capture");
-            }
+            require_xcomposite(&conn)?;
             conn.change_window_attributes(
                 id,
-                &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
+                &ChangeWindowAttributesAux::new()
+                    .event_mask(EventMask::STRUCTURE_NOTIFY | EventMask::EXPOSURE),
             )?
             .check()?;
             conn.composite_redirect_window(id, Redirect::AUTOMATIC)
@@ -4940,8 +4953,12 @@ impl X11Grabber {
             return Ok(());
         };
         let mut storage_changed = false;
+        let mut needs_first_paint = false;
         while let Some(event) = self.conn.poll_for_event()? {
             match event {
+                Event::Expose(event) if event.window == window.id && window.pixmap == 0 => {
+                    needs_first_paint = true;
+                }
                 Event::UnmapNotify(event) if event.window == window.id => {
                     bail!("Selected X11 window was unmapped");
                 }
@@ -4955,6 +4972,11 @@ impl X11Grabber {
                 Event::MapNotify(event) if event.window == window.id => storage_changed = true,
                 _ => {}
             }
+        }
+        if needs_first_paint {
+            // Without a compositor, redirecting an obscured window exposes a new
+            // pixmap. Let the client repaint before reading its empty background.
+            std::thread::sleep(Duration::from_millis(80));
         }
         let attributes = self
             .conn

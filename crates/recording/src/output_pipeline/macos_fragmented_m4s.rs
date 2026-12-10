@@ -158,11 +158,16 @@ fn handle_encode_result(
 }
 
 fn record_encode(
+    origin: &mut Option<Arc<super::core::InstantScreenOrigin>>,
+    timestamp: Duration,
     accounting: Option<&ScreenFrameAccounting>,
     repeat: bool,
     encoded: bool,
     encoder: &SegmentedVideoEncoder,
 ) {
+    if encoded && let Some(origin) = origin.take() {
+        origin.converted(timestamp);
+    }
     if let Some(accounting) = accounting {
         accounting.record_encoded(repeat, encoded, Some(encoder.packets_written()));
         accounting.record_writer_lost(encoder.packets_lost());
@@ -330,11 +335,7 @@ fn finish_segmented_encoder(
         .map(|handle| finish_encoder_thread(handle, thread_label))
         .unwrap_or(BlockingThreadFinish::Clean);
 
-    let thread_error = match thread_result {
-        BlockingThreadFinish::Clean => None,
-        BlockingThreadFinish::Failed(error) => Some(error),
-        BlockingThreadFinish::TimedOut(error) => return Err(error),
-    };
+    let thread_error = encoder_join_result(thread_result, state.instant_content.as_deref())?;
 
     let finalize_error = match state.encoder.lock() {
         Ok(mut encoder) => {
@@ -379,9 +380,14 @@ fn finish_segmented_encoder(
             }
             result.err()
         }
-        Err(_) => Some(anyhow!(
-            "{finish_label}: encoder mutex poisoned - recording may be corrupt or incomplete"
-        )),
+        Err(_) => {
+            if let Some(content) = &state.instant_content {
+                crate::instant_video::report_incomplete(content);
+            }
+            Some(anyhow!(
+                "{finish_label}: encoder mutex poisoned - recording may be corrupt or incomplete"
+            ))
+        }
     };
 
     match (thread_error, finalize_error) {
@@ -394,14 +400,35 @@ fn finish_segmented_encoder(
     }
 }
 
+fn encoder_join_result(
+    result: BlockingThreadFinish,
+    content: Option<&std::path::Path>,
+) -> anyhow::Result<Option<anyhow::Error>> {
+    if !matches!(result, BlockingThreadFinish::Clean)
+        && let Some(content) = content
+    {
+        crate::instant_video::report_incomplete(content);
+    }
+    match result {
+        BlockingThreadFinish::Clean => Ok(None),
+        BlockingThreadFinish::Failed(error) => Ok(Some(error)),
+        BlockingThreadFinish::TimedOut(error) => Err(error),
+    }
+}
+
 struct EncoderState {
+    instant_content: Option<PathBuf>,
     video_tx: SyncSender<Option<(cidre::arc::R<cidre::cm::SampleBuf>, Duration)>>,
     encoder: Arc<Mutex<SegmentedVideoEncoder>>,
     encoder_handle: Option<JoinHandle<anyhow::Result<()>>>,
 }
 
 pub struct MacOSFragmentedM4SMuxer {
+    instant_origin: Option<Arc<super::core::InstantScreenOrigin>>,
+    instant_writer: Option<Arc<crate::instant_video::Writer>>,
     instant_finish: Option<InstantVideoFinish>,
+    last_admitted_timestamp: Option<Duration>,
+    retry_timestamp: Option<Duration>,
     timed_fragments: bool,
     base_path: PathBuf,
     video_config: VideoInfo,
@@ -484,7 +511,15 @@ impl Muxer for MacOSFragmentedM4SMuxer {
         }
 
         Ok(Self {
+            instant_origin: super::core::InstantScreenOrigin::current(),
+            instant_writer: output_path
+                .parent()
+                .filter(|_| !config.timed_fragments)
+                .map(crate::instant_video::Writer::register)
+                .map(Arc::new),
             instant_finish: None,
+            last_admitted_timestamp: None,
+            retry_timestamp: None,
             timed_fragments: config.timed_fragments,
             base_path: output_path,
             video_config,
@@ -540,6 +575,7 @@ impl Muxer for MacOSFragmentedM4SMuxer {
     }
 
     fn finish(&mut self, timestamp: Duration) -> anyhow::Result<anyhow::Result<()>> {
+        self.instant_writer = None;
         let result = match self.state.take() {
             Some(state) => finish_segmented_encoder(
                 state,
@@ -599,6 +635,15 @@ impl MacOSFragmentedM4SMuxer {
             encoder_config,
             self.timed_fragments,
         )?;
+        let instant_writer = self.instant_writer.clone();
+        let instant_content = instant_writer
+            .as_ref()
+            .map(|writer| writer.content().to_owned());
+        if let Some(writer) = instant_writer {
+            encoder.on_incomplete_video(move || {
+                crate::instant_video::report_incomplete(writer.content())
+            });
+        }
         if let Some(callback) = &self.disk_space_callback {
             encoder.set_disk_space_callback(callback.clone());
         }
@@ -629,6 +674,7 @@ impl MacOSFragmentedM4SMuxer {
         let health_tx = self.health_tx.clone();
         let base_path = self.base_path.clone();
         let frame_accounting = self.frame_accounting.clone();
+        let mut instant_origin = self.instant_origin.take();
 
         let encoder_handle = std::thread::Builder::new()
             .name("m4s-segment-encoder".to_string())
@@ -709,6 +755,8 @@ impl MacOSFragmentedM4SMuxer {
                                             .queue_frame(owned_frame, timestamp)
                                             .map_err(anyhow::Error::from);
                                         record_encode(
+                                            &mut instant_origin,
+                                            timestamp,
                                             frame_accounting.as_deref(),
                                             repeat,
                                             result.is_ok(),
@@ -774,6 +822,8 @@ impl MacOSFragmentedM4SMuxer {
                                     None => Err(anyhow!("sample buffer has no image buffer")),
                                 };
                                 record_encode(
+                                    &mut instant_origin,
+                                    timestamp,
                                     frame_accounting.as_deref(),
                                     repeat,
                                     result.is_ok(),
@@ -845,6 +895,7 @@ impl MacOSFragmentedM4SMuxer {
             .map_err(|_| anyhow!("M4S encoder thread ended unexpectedly"))??;
 
         self.state = Some(EncoderState {
+            instant_content,
             video_tx,
             encoder,
             encoder_handle: Some(encoder_handle),
@@ -867,11 +918,16 @@ impl MacOSFragmentedM4SMuxer {
 impl VideoMuxer for MacOSFragmentedM4SMuxer {
     type VideoFrame = screen_capture::VideoFrame;
 
+    fn can_retry_video_frame(&self, timestamp: Duration) -> bool {
+        self.retry_timestamp == Some(timestamp)
+    }
+
     fn send_video_frame(
         &mut self,
         frame: Self::VideoFrame,
         timestamp: Duration,
     ) -> anyhow::Result<()> {
+        self.retry_timestamp = None;
         let Some(adjusted_timestamp) = self.pause.adjust(timestamp)? else {
             return Ok(());
         };
@@ -882,7 +938,9 @@ impl VideoMuxer for MacOSFragmentedM4SMuxer {
 
         let accounting = self.frame_accounting.as_deref();
         let repeat = frame.capture.is_none();
-        if let (Some(accounting), Some(carry)) = (accounting, frame.capture) {
+        if let (Some(accounting), Some(carry)) =
+            (accounting, frame.capture.map(|receipt| receipt.loss))
+        {
             accounting.record_accepted(carry, !self.accounted_first_frame);
             if let Some(watch) = &mut self.encoder_fallback
                 && self.accounted_first_frame
@@ -903,6 +961,8 @@ impl VideoMuxer for MacOSFragmentedM4SMuxer {
                 .try_send(Some((frame.sample_buf, adjusted_timestamp)))
             {
                 Ok(()) => {
+                    self.last_admitted_timestamp =
+                        self.last_admitted_timestamp.max(Some(adjusted_timestamp));
                     self.frame_drops.record_frame();
                     if let Some(accounting) = accounting {
                         accounting.record_handed_to_encoder(repeat);
@@ -913,6 +973,12 @@ impl VideoMuxer for MacOSFragmentedM4SMuxer {
                 }
                 Err(e) => match e {
                     std::sync::mpsc::TrySendError::Full(_) => {
+                        if self
+                            .last_admitted_timestamp
+                            .is_none_or(|last| adjusted_timestamp > last)
+                        {
+                            self.retry_timestamp = Some(timestamp);
+                        }
                         self.frame_drops.record_drop();
                         if let Some(accounting) = accounting {
                             accounting.record_muxer_dropped(repeat);
@@ -1246,6 +1312,7 @@ impl MacOSFragmentedM4SCameraMuxer {
             .map_err(|_| anyhow!("M4S camera encoder thread ended unexpectedly"))??;
 
         self.state = Some(EncoderState {
+            instant_content: None,
             video_tx,
             encoder,
             encoder_handle: Some(encoder_handle),
@@ -1304,5 +1371,76 @@ impl VideoMuxer for MacOSFragmentedM4SCameraMuxer {
 impl AudioMuxer for MacOSFragmentedM4SCameraMuxer {
     fn send_audio_frame(&mut self, _frame: AudioFrame, _timestamp: Duration) -> anyhow::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod instant_writer_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn instant_writer_pin_precedes_the_first_frame() {
+        for timed in [false, true] {
+            let project = tempfile::tempdir().unwrap();
+            let content = project.path().join("content");
+            let mut tasks = TaskPool::default();
+            let mut muxer = MacOSFragmentedM4SMuxer::setup(
+                MacOSFragmentedM4SMuxerConfig {
+                    timed_fragments: timed,
+                    ..Default::default()
+                },
+                content.join("display"),
+                Some(VideoInfo::from_raw(
+                    cap_media_info::RawVideoFormat::Bgra,
+                    16,
+                    16,
+                    30,
+                )),
+                None,
+                Arc::new(AtomicBool::new(false)),
+                &mut tasks,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                crate::instant_video::ensure_finished(&content).is_ok(),
+                timed
+            );
+            assert!(!muxer.started);
+            muxer.finish(Duration::ZERO).unwrap().unwrap();
+            assert!(crate::instant_video::ensure_finished(&content).is_ok());
+            assert!(!crate::instant_video::is_incomplete(project.path()).unwrap());
+        }
+    }
+
+    #[test]
+    fn encoder_exit_error_blocks_upload_before_the_worker_is_dropped() {
+        for (result, failed, timed_out) in [
+            (
+                BlockingThreadFinish::TimedOut(anyhow!("encoder did not join")),
+                true,
+                true,
+            ),
+            (
+                BlockingThreadFinish::Failed(anyhow!("encoder failed")),
+                true,
+                false,
+            ),
+            (BlockingThreadFinish::Clean, false, false),
+        ] {
+            let project = tempfile::tempdir().unwrap();
+            let content = project.path().join("content");
+            std::fs::create_dir(&content).unwrap();
+            let joined = encoder_join_result(result, Some(&content));
+            assert_eq!(joined.is_err(), timed_out);
+            assert_eq!(joined.ok().flatten().is_some(), failed && !timed_out);
+            assert_eq!(
+                crate::instant_video::is_incomplete(project.path()).unwrap(),
+                failed
+            );
+        }
+        assert!(
+            encoder_join_result(BlockingThreadFinish::TimedOut(anyhow!("studio")), None).is_err()
+        );
     }
 }

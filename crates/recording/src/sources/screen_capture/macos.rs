@@ -375,15 +375,25 @@ pub enum SourceError {
     WindowGone(WindowId),
 }
 
+#[derive(Clone, Copy)]
+pub struct ScreenCaptureReceipt {
+    pub(crate) loss: FrameLossCarry,
+    callback_age: Option<Duration>,
+}
+
 pub struct VideoFrame {
     pub sample_buf: arc::R<cm::SampleBuf>,
     pub timestamp: Timestamp,
-    pub capture: Option<FrameLossCarry>,
+    pub capture: Option<ScreenCaptureReceipt>,
 }
 
 impl output_pipeline::VideoFrame for VideoFrame {
     fn timestamp(&self) -> Timestamp {
         self.timestamp
+    }
+
+    fn screen_callback_age(&self) -> Option<Duration> {
+        self.capture?.callback_age
     }
 
     fn duplicate(&self) -> Option<Self> {
@@ -396,6 +406,7 @@ impl output_pipeline::VideoFrame for VideoFrame {
 }
 
 struct CaptureLossTracker {
+    last_display_time: Option<u64>,
     gaps: CaptureGapCounter,
     display: Display,
     accounting: Arc<ScreenFrameAccounting>,
@@ -407,6 +418,7 @@ impl CaptureLossTracker {
     fn new(fps: u32, display: Display, accounting: Arc<ScreenFrameAccounting>) -> Self {
         let timebase = cidre::mach::TimeBaseInfo::new();
         Self {
+            last_display_time: None,
             gaps: CaptureGapCounter::for_display(fps, display.raw_handle().refresh_rate()),
             display,
             accounting,
@@ -416,28 +428,90 @@ impl CaptureLossTracker {
     }
 
     fn status(&mut self, frame: &scap_screencapturekit::VideoFrame) {
-        self.skipped_before(frame, false);
+        self.last_display_time = None;
+        self.skipped_before(frame.info(), false);
     }
 
-    fn frame(&mut self, frame: &scap_screencapturekit::VideoFrame) -> FrameLossCarry {
-        FrameLossCarry {
-            capture_skipped: self.skipped_before(frame, true),
+    fn frame(
+        &mut self,
+        frame: &scap_screencapturekit::VideoFrame,
+        pts: u64,
+    ) -> ScreenCaptureReceipt {
+        let now = cidre::mach::abs_time();
+        let info = frame.info();
+        let callback_age = Self::callback_age(
+            &mut self.last_display_time,
+            info,
+            pts,
+            now,
+            self.tick_numer,
+            self.tick_denom,
+        );
+        ScreenCaptureReceipt {
+            loss: FrameLossCarry {
+                capture_skipped: self.skipped_before(info, true),
+            },
+            callback_age,
         }
+    }
+
+    fn callback_age(
+        last_display_time: &mut Option<u64>,
+        info: scap_screencapturekit::ScreenFrameInfo,
+        pts: u64,
+        now: u64,
+        numer: u64,
+        denom: u64,
+    ) -> Option<Duration> {
+        const CLOCK_AGREEMENT_NS: u64 = 1_000;
+        let previous = last_display_time.take();
+        let display = info.display_time?;
+        if info.status != Some(sc::FrameStatus::Complete)
+            || pts == 0
+            || pts > now
+            || display == 0
+            || display > now
+            || pts.abs_diff(display).checked_mul(numer)? > CLOCK_AGREEMENT_NS * denom
+        {
+            return None;
+        }
+        if previous.is_some_and(|prior| display <= prior) {
+            return None;
+        }
+        *last_display_time = Some(display);
+        previous?;
+        let age = now.checked_sub(pts.min(display))?.checked_mul(numer)? / denom;
+        Some(Duration::from_nanos(age))
+    }
+
+    fn display_gap(
+        accounting: &ScreenFrameAccounting,
+        gaps: &mut CaptureGapCounter,
+        display_time_ns: u64,
+        refresh_hz: impl FnOnce() -> f64,
+    ) -> u64 {
+        // A refresh check can round-trip to WindowServer on the serial capture queue.
+        // Only the attached Studio muxer and the debug log consume these counts.
+        if !accounting.is_attached() && !tracing::event_enabled!(tracing::Level::DEBUG) {
+            gaps.interrupted();
+            return 0;
+        }
+        gaps.complete_on_display(display_time_ns, refresh_hz)
     }
 
     fn skipped_before(
         &mut self,
-        frame: &scap_screencapturekit::VideoFrame,
+        info: scap_screencapturekit::ScreenFrameInfo,
         has_image: bool,
     ) -> u64 {
-        let info = frame.info();
         match (info.status, info.display_time) {
             (Some(sc::FrameStatus::Complete), Some(ticks)) if has_image => {
                 let display_time_ns = ticks.saturating_mul(self.tick_numer) / self.tick_denom;
                 let display = self.display;
-                let skipped = self
-                    .gaps
-                    .complete_on_display(display_time_ns, || display.raw_handle().refresh_rate());
+                let skipped =
+                    Self::display_gap(&self.accounting, &mut self.gaps, display_time_ns, || {
+                        display.raw_handle().refresh_rate()
+                    });
                 if skipped > 0 {
                     debug!(
                         display_time_ns,
@@ -602,7 +676,8 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
                             loss.status(frame);
                         }
                         scap_screencapturekit::Frame::Screen(frame) => {
-                            let carry = loss.frame(frame);
+                            let receipt = loss.frame(frame, mach_timestamp);
+                            let carry = receipt.loss;
                             let Some(image_buf) = frame.image_buf() else {
                                 loss.dropped(carry);
                                 return;
@@ -689,7 +764,7 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
                                 VideoFrame {
                                     sample_buf: final_sample_buf,
                                     timestamp,
-                                    capture: Some(carry),
+                                    capture: Some(receipt),
                                 },
                                 "screen-video",
                                 &stall_health_tx,
@@ -1706,7 +1781,8 @@ async fn rebuild_capturer(
                         loss.status(frame);
                     }
                     scap_screencapturekit::Frame::Screen(frame) => {
-                        let carry = loss.frame(frame);
+                        let receipt = loss.frame(frame, mach_timestamp);
+                        let carry = receipt.loss;
                         let Some(image_buf) = frame.image_buf() else {
                             loss.dropped(carry);
                             return;
@@ -1791,7 +1867,7 @@ async fn rebuild_capturer(
                             VideoFrame {
                                 sample_buf: final_sample_buf,
                                 timestamp,
-                                capture: Some(carry),
+                                capture: Some(receipt),
                             },
                             "screen-video",
                             &stall_health_tx,
@@ -2058,6 +2134,125 @@ impl output_pipeline::AudioSource for SystemAudioSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_mode_queries_require_a_gap_consumer() {
+        let replay = |accounting: &ScreenFrameAccounting| {
+            let mut gaps = CaptureGapCounter::for_display(30, 120.0);
+            let mut reads = 0;
+            let mut skipped = 0;
+            for tick in (1..=120u64).filter(|tick| !matches!(tick, 90 | 91)) {
+                skipped += CaptureLossTracker::display_gap(
+                    accounting,
+                    &mut gaps,
+                    tick * 1_000_000_000 / 30,
+                    || {
+                        reads += 1;
+                        120.0
+                    },
+                );
+            }
+            (reads, skipped)
+        };
+        let accounting = ScreenFrameAccounting::default();
+        let quiet = || tracing::subscriber::NoSubscriber::default();
+        let debug = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(std::io::sink)
+            .finish();
+        let observed = tracing::subscriber::with_default(debug, || replay(&accounting));
+        assert!(observed.0 > 1);
+        assert_eq!(observed.1, 2);
+        tracing::subscriber::with_default(quiet(), || {
+            assert_eq!(replay(&accounting), (0, 0));
+            let mut gaps = CaptureGapCounter::for_display(30, 120.0);
+            for tick in 1..=60 {
+                gaps.complete(tick * 1_000_000_000 / 30);
+            }
+            assert_eq!(
+                CaptureLossTracker::display_gap(
+                    &accounting,
+                    &mut gaps,
+                    3_000_000_000,
+                    || unreachable!()
+                ),
+                0
+            );
+            accounting.attach();
+            assert_eq!(
+                CaptureLossTracker::display_gap(&accounting, &mut gaps, 4_000_000_000, || 120.0),
+                0
+            );
+            assert_eq!(replay(&accounting), observed);
+        });
+    }
+
+    #[test]
+    fn screen_callback_rejects_conflicting_source_clocks() {
+        let end = 1_000_000_000u64;
+        let info = cidre::mach::TimeBaseInfo::new();
+        let ago = |ms: u64| end - (ms * 1_000_000 * u64::from(info.denom)) / u64::from(info.numer);
+        for (pts, display) in [(ago(49), ago(1)), (ago(1), ago(49))] {
+            let mut previous = Some(ago(200));
+            let sample = scap_screencapturekit::ScreenFrameInfo {
+                status: Some(sc::FrameStatus::Complete),
+                display_time: Some(display),
+            };
+            assert_eq!(
+                CaptureLossTracker::callback_age(
+                    &mut previous,
+                    sample,
+                    pts,
+                    end,
+                    u64::from(info.numer),
+                    u64::from(info.denom)
+                ),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn screen_callback_needs_a_fresh_pair_of_complete_samples() {
+        use scap_screencapturekit::ScreenFrameInfo;
+        let mut previous = None;
+        let mut age = |display, pts, status| {
+            CaptureLossTracker::callback_age(
+                &mut previous,
+                ScreenFrameInfo {
+                    display_time: display,
+                    status,
+                },
+                pts,
+                10_000_000_000,
+                1,
+                1,
+            )
+        };
+        let complete = Some(sc::FrameStatus::Complete);
+        assert_eq!(age(Some(1), 1, complete), None);
+        assert!(age(Some(2), 2, complete).unwrap() > Duration::from_millis(50));
+        assert_eq!(age(Some(2), 3, complete), None);
+        for (display, pts, status) in [
+            (None, 3, complete),
+            (Some(3), 0, complete),
+            (Some(0), 3, complete),
+            (Some(4), 4, None),
+            (Some(5), 5, Some(sc::FrameStatus::Idle)),
+            (Some(6), 10_000_000_001, complete),
+            (Some(10_000_000_001), 6, complete),
+        ] {
+            assert_eq!(age(display, pts, status), None);
+            assert_eq!(age(Some(7), 7, complete), None);
+        }
+        assert_eq!(age(Some(8), 10_000_000_000, complete), None);
+        assert_eq!(age(Some(9_999_999_999), 9, complete), None);
+        assert_eq!(age(Some(9_999_999_998), 9_999_999_998, complete), None);
+        assert_eq!(
+            age(Some(10_000_000_000), 10_000_000_000, complete),
+            Some(Duration::ZERO)
+        );
+    }
 
     fn window_id(id: &str) -> WindowId {
         id.parse().unwrap()

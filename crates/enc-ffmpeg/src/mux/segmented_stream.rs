@@ -308,7 +308,21 @@ struct SwitchWait {
     previous_pts: Option<i64>,
 }
 
+struct VideoCompletion {
+    report: Option<Arc<dyn Fn() + Send + Sync>>,
+    lost: Arc<AtomicU64>,
+}
+
+impl Drop for VideoCompletion {
+    fn drop(&mut self) {
+        if let Some(report) = self.report.take() {
+            report();
+        }
+    }
+}
+
 struct SegmentMux {
+    inline_video: Option<VideoCompletion>,
     output: format::context::Output,
     frames_since_segment_scan: u32,
     bookkeeping: Bookkeeping,
@@ -335,6 +349,15 @@ impl MuxTarget for SegmentMux {
 
     fn output_mut(&mut self) -> &mut format::context::Output {
         &mut self.output
+    }
+
+    fn inline_write_failed(&mut self) {
+        if let Some(video) = &self.inline_video
+            && video.lost.fetch_add(1, Ordering::Relaxed) == 0
+            && let Some(report) = &video.report
+        {
+            report();
+        }
     }
 
     fn writer_started(&mut self) {
@@ -911,6 +934,7 @@ impl SegmentedVideoEncoder {
 
         let segment_tx = SegmentSender::default();
         let mux = SegmentMux {
+            inline_video: None,
             output,
             frames_since_segment_scan: 0,
             bookkeeping: Bookkeeping::Inline(SegmentLedger {
@@ -977,6 +1001,17 @@ impl SegmentedVideoEncoder {
 
     pub fn set_disk_space_callback(&mut self, callback: DiskSpaceCallback) {
         self.disk_space_callback = Some(callback);
+    }
+
+    pub fn on_incomplete_video(&mut self, report: impl Fn() + Send + Sync + 'static) {
+        if let MuxSink::Direct(mux) = &mut self.mux {
+            mux.inline_video = Some(VideoCompletion {
+                report: Some(Arc::new(report)),
+                lost: self.packets_lost.clone(),
+            });
+        } else {
+            self.mux.on_incomplete_video(report);
+        }
     }
 
     pub fn set_segment_callback(&mut self, tx: std::sync::mpsc::Sender<SegmentCompletedEvent>) {
@@ -1251,6 +1286,8 @@ impl SegmentedVideoEncoder {
         let tail_lost = Arc::new(std::sync::atomic::AtomicBool::new(self.handover_tail_lost));
         let finalize_tail_lost = tail_lost.clone();
         let packets_written = self.packets_written.clone();
+        let report = self.mux.video_failure_report();
+        let lost_packets = report.as_ref().map(|_| self.packets_lost.clone());
         let claim_packets_lost =
             (pending.is_some() && self.mux.is_write_behind()).then(|| self.packets_lost.clone());
         let finished = self.mux.finish_tracking(
@@ -1276,6 +1313,8 @@ impl SegmentedVideoEncoder {
                 }
             },
             move |mux: &mut SegmentMux, flush_result| {
+                // Only the writer knows the terminal result after the Stop waiter detaches.
+                let mut completion = mux.inline_video.take().or_else(|| lost_packets.map(|lost| VideoCompletion { report, lost }));
                 mux.encoder_tail_lost =
                     finalize_tail_lost.load(std::sync::atomic::Ordering::Acquire);
                 if let Some(lost) = claim_packets_lost
@@ -1288,7 +1327,12 @@ impl SegmentedVideoEncoder {
                 let flush_result = flush_result.inspect_err(|error| {
                     tracing::warn!(%error, "Video encoder flush failed");
                 });
-                match (mux.finish(flush_result, bookkeeping_limit), unrecovered) {
+                let lost = completion.as_ref().map_or(0, |video| video.lost.load(Ordering::Relaxed));
+                let result = mux.finish(flush_result, bookkeeping_limit, lost);
+                if result.is_ok() && let Some(video) = &mut completion {
+                    video.report = None;
+                }
+                match (result, unrecovered) {
                     (Err(FinishError::FFmpeg(_)), Some((encoder, error))) => {
                         Err(FinishError::EncoderStopped { encoder, error })
                     }
@@ -1432,6 +1476,7 @@ impl SegmentMux {
         &mut self,
         flush_result: Result<(), ffmpeg::Error>,
         bookkeeping_limit: Duration,
+        lost: u64,
     ) -> Result<(), FinishError> {
         let trailer_result = self.output.write_trailer().inspect_err(|error| {
             tracing::warn!(%error, "Video trailer publication failed");
@@ -1449,6 +1494,13 @@ impl SegmentMux {
         if let Err(error) = flush_result.and(trailer_result) {
             ledger.write_in_progress_manifest();
             return Err(error.into());
+        }
+        if lost != 0 {
+            ledger.write_in_progress_manifest();
+            return Err(std::io::Error::other(format!(
+                "Video packets lost during saving ({lost})"
+            ))
+            .into());
         }
         if let Err(error) = super::dash_output::verify_final_manifest(&ledger.base_path) {
             ledger.write_in_progress_manifest();
@@ -2435,6 +2487,126 @@ mod tests {
                 .finish_with_timestamp(Duration::from_secs(4))
                 .unwrap();
             assert!(!call.in_progress());
+        }
+    }
+
+    #[test]
+    fn instant_writer_notifies_only_on_actual_finalizer_failure() {
+        ffmpeg::init().unwrap();
+        for (fail, late) in [(true, false), (true, true), (false, true), (false, false)] {
+            let temp = tempfile::tempdir().unwrap();
+            let mut encoder = SegmentedVideoEncoder::init_with_options(
+                temp.path().to_path_buf(),
+                test_video_info(),
+                bookkeeping_test_config(false),
+                false,
+                true,
+                Some(&["libx264"]),
+            )
+            .unwrap();
+            let (tx, rx) = mpsc::channel();
+            encoder.on_incomplete_video(move || tx.send(()).unwrap());
+            queue_test_frames(&mut encoder, 0..21);
+            encoder.mux.drain();
+            encoder.offload_segment_bookkeeping().unwrap();
+            let shared = background_shared(&encoder);
+            let stalled = late.then(|| lock(&shared.ledger));
+            if fail {
+                let path = temp.path().join("manifest.json");
+                std::fs::rename(&path, temp.path().join("original.json")).unwrap();
+                std::fs::create_dir(path).unwrap();
+            }
+            let (result, pending) = encoder.finish_with_pending(Duration::from_secs(1), || {});
+            assert_eq!(pending.is_some(), late);
+            let result = if let Some(pending) = pending {
+                assert!(
+                    matches!(result, Err(FinishError::Io(error)) if super::super::write_behind::StorageStalled::is_in(&error))
+                );
+                assert!(rx.try_recv().is_err());
+                drop(stalled);
+                pending.wait_until(Instant::now() + Duration::from_secs(10))
+            } else {
+                result
+            };
+            assert_eq!(result.is_err(), fail);
+            drop(encoder);
+            assert_eq!(rx.try_iter().count(), usize::from(fail));
+            assert!(temp.path().join("segment_001.m4s").is_file());
+        }
+    }
+
+    #[test]
+    fn instant_writer_inline_failure_is_sticky_through_finalization() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let mut encoder = SegmentedVideoEncoder::init_libx264(
+            temp.path().to_path_buf(),
+            test_video_info(),
+            bookkeeping_test_config(false),
+        )
+        .unwrap();
+        let (tx, rx) = mpsc::channel();
+        encoder.on_incomplete_video(move || tx.send(()).unwrap());
+        queue_test_frames(&mut encoder, 0..21);
+        let mut packet = ffmpeg::Packet::copy(&[0; 16]);
+        packet.set_stream(7);
+        packet.set_pts(Some(1024));
+        packet.set_dts(Some(1024));
+        assert!(encoder.mux.write_packet(packet).is_err());
+        rx.try_recv().unwrap();
+        assert!(encoder.finish().is_err());
+        rx.try_recv().unwrap();
+        assert_eq!(encoder.packets_lost(), 1);
+        assert_eq!(read_manifest(temp.path())["is_complete"], false);
+    }
+
+    #[test]
+    fn instant_writer_loss_keeps_recovery_media_without_publishing_success() {
+        ffmpeg::init().unwrap();
+        for pending in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let mut encoder = SegmentedVideoEncoder::init_with_options(
+                temp.path().to_path_buf(),
+                test_video_info(),
+                bookkeeping_test_config(false),
+                false,
+                true,
+                Some(&["libx264"]),
+            )
+            .unwrap();
+            let (tx, rx) = mpsc::channel();
+            encoder.on_incomplete_video(move || tx.send(()).unwrap());
+            queue_test_frames(&mut encoder, 0..21);
+            let mut packet = ffmpeg::Packet::copy(&[0; 16]);
+            packet.set_stream(7);
+            packet.set_pts(Some(1024));
+            packet.set_dts(Some(1024));
+            encoder.mux.write_packet(packet).unwrap();
+            encoder.mux.drain();
+            rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            let Err(FinishError::Io(error)) = (if pending {
+                let (result, late) = encoder.finish_with_pending(Duration::from_secs(1), || {
+                    panic!("loss cannot qualify for a later save")
+                });
+                assert!(late.is_none());
+                result
+            } else {
+                encoder.finish_with_timestamp(Duration::from_secs(1))
+            }) else {
+                panic!("known packet loss passed finalization or lost its cause")
+            };
+            assert!(
+                error
+                    .to_string()
+                    .contains("Video packets lost during saving (1)")
+            );
+            assert_eq!(encoder.packets_written(), 21);
+            assert_eq!(encoder.packets_lost(), 1);
+            rx.try_recv().unwrap();
+            let manifest = read_manifest(temp.path());
+            assert_eq!(manifest["is_complete"], false);
+            assert_eq!(manifest["segments"][0]["is_complete"], true);
+            assert!(temp.path().join("segment_001.m4s").is_file());
         }
     }
 

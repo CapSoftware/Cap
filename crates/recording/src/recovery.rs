@@ -24,6 +24,7 @@ use tracing::{debug, warn};
 use crate::output_pipeline::{HealthSender, PipelineHealthEvent, emit_health};
 use crate::studio_recording::CompletedRecording;
 
+mod instant_scratch;
 mod prefix;
 mod preparing_observer;
 mod preparing_projection;
@@ -41,6 +42,8 @@ pub use preparing_projection::{
     PreparingAudioInput, PreparingCursorImage, PreparingStudioSegment, PreparingVideoInput,
 };
 pub use recording_lock::{RecordingLock, RecordingLockHolder, is_recording_elsewhere};
+#[cfg(target_os = "macos")]
+pub(crate) use recording_lock::{WriterPin, writer_elsewhere};
 
 /// Studio projects whose stop returned while their tracks were still
 /// writing. Recovery leaves them alone until the stop completes, since it
@@ -1269,7 +1272,9 @@ impl RecoveryManager {
                 continue;
             }
 
-            Self::rescue_pending_tmp_fragments(&respawn_dir, health_tx, recover_complete_prefixes);
+            if recover_complete_prefixes {
+                Self::rescue_pending_tmp_fragments(&respawn_dir, health_tx, true);
+            }
 
             let Ok(dir_entries) = std::fs::read_dir(&respawn_dir) else {
                 debug!(
@@ -1343,8 +1348,6 @@ impl RecoveryManager {
         path: &Path,
         recover_complete_prefixes: bool,
     ) -> Option<PendingFragment> {
-        const MIN_VALID_TMP_SIZE: u64 = 100;
-
         let name = path.file_name()?.to_str()?;
         if !name.starts_with("segment_") || !name.ends_with(".m4s.tmp") {
             return None;
@@ -2701,6 +2704,34 @@ impl RecoveryManager {
         Self::finalize_instant_output_with_completion(display_dir, audio_dir, output, None)
     }
 
+    pub fn salvage_instant_output(
+        display_dir: &Path,
+        audio_dir: &Path,
+        output: &Path,
+        expected_failure: &str,
+    ) -> Result<PathBuf, RecoveryError> {
+        if !matches!(
+            expected_failure,
+            crate::instant_audio::INCOMPLETE_MESSAGE
+                | crate::instant_video::INCOMPLETE_MESSAGE
+                | "Audio and video are incomplete. The recording was saved locally only."
+        ) {
+            return Err(RecoveryError::Validation(
+                "Unknown Instant media failure".into(),
+            ));
+        }
+        let destination = SalvageDirectory::pin(output)?;
+        Self::finalize_instant_output_with(
+            display_dir,
+            audio_dir,
+            output,
+            None,
+            Some(expected_failure),
+            |source, output| destination.publish(source, output),
+            |workspace| std::fs::remove_dir_all(workspace),
+        )
+    }
+
     pub fn finalize_completed_instant_output(
         display_dir: &Path,
         audio_dir: &Path,
@@ -2726,6 +2757,7 @@ impl RecoveryManager {
             audio_dir,
             output,
             completion,
+            None,
             |source, destination| std::fs::rename(source, destination),
             |workspace| std::fs::remove_dir_all(workspace),
         )
@@ -2736,6 +2768,7 @@ impl RecoveryManager {
         audio_dir: &Path,
         output: &Path,
         completion: Option<(PathBuf, bool)>,
+        salvage: Option<&str>,
         publish: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
         cleanup: impl FnOnce(&Path) -> std::io::Result<()>,
     ) -> Result<PathBuf, RecoveryError> {
@@ -2753,6 +2786,16 @@ impl RecoveryManager {
         if content.file_name().is_none_or(|name| name != "content") {
             return Err(RecoveryError::Validation(
                 "Instant tracks must be in project content".into(),
+            ));
+        }
+        if salvage.is_some()
+            && (completion.is_some()
+                || display_dir != content.join("display")
+                || audio_dir != content.join("audio")
+                || output != content.join("output.mp4"))
+        {
+            return Err(RecoveryError::Validation(
+                "Unexpected Instant salvage paths".into(),
             ));
         }
         let (video_validation, completed_audio) = match completion {
@@ -2778,12 +2821,36 @@ impl RecoveryManager {
             VideoValidation::Full => RecoveryCopyDurability::Durable,
             VideoValidation::Bounded => RecoveryCopyDurability::Deferred,
         };
-        let _release = recording_lock::ReleaseWhenDone(project);
+        #[cfg(target_os = "macos")]
+        if crate::instant_video::writer_active(content).map_err(RecoveryError::Validation)? {
+            return Err(RecoveryError::RecordingInProgress);
+        }
+        let _release = if let Some(expected) = salvage {
+            validate_recovery_paths(project)?;
+            Self::require_local_salvage(project, content, output, expected)?;
+            None
+        } else {
+            Some(recording_lock::ReleaseWhenDone(project))
+        };
         Self::require_no_track_failure(project)?;
-        let _lock = RecoveryLock::acquire(project)?;
+        let _lock = if salvage.is_some() {
+            RecoveryLock::acquire_with(project, |root| {
+                match root.join(RECOVERY_PUBLICATION).symlink_metadata() {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(e) => Err(e.into()),
+                    Ok(_) => Err(RecoveryError::Validation(
+                        "Interrupted recovery publication requires attention".into(),
+                    )),
+                }
+            })?
+        } else {
+            RecoveryLock::acquire(project)?
+        };
         let before = recovery_snapshot(project)?;
         let mut expected_audio = completed_audio || audio_dir.try_exists()?;
-        if project.join("recording-meta.json").try_exists()? {
+        if let Some(expected) = salvage {
+            Self::require_local_salvage(project, content, output, expected)?;
+        } else if project.join("recording-meta.json").try_exists()? {
             let meta = RecordingMeta::load_for_project(project)
                 .map_err(|error| RecoveryError::Validation(error.to_string()))?;
             match meta.inner {
@@ -2807,10 +2874,19 @@ impl RecoveryManager {
             }
         }
         let workspace = project.join(format!(".recovery-{}", uuid::Uuid::new_v4()));
-        create_private_recovery_dir(&workspace)?;
+        let mut scratch = if before.keys().any(|path| instant_scratch::is_pending(path)) {
+            Some(instant_scratch::ScratchDirectory::create(&workspace)?)
+        } else {
+            create_private_recovery_dir(&workspace)?;
+            None
+        };
         let staged = workspace.join("content");
         let result = (|| {
-            copy_recovery_input_with_durability(content, &staged, staging_durability)?;
+            if let Some(directory) = &mut scratch {
+                directory.stage_content(content, staging_durability)?;
+            } else {
+                copy_recovery_input_with_durability(content, &staged, staging_durability)?;
+            }
             validate_recovery_manifests(&staged, false)?;
             let display = staged.join(
                 display_dir
@@ -2837,7 +2913,10 @@ impl RecoveryManager {
                     "Missing required Instant audio".into(),
                 ));
             }
-            Self::rescue_pending_tmp_fragments(&display, None, false);
+            if let Some(directory) = &mut scratch {
+                directory.prepare_content(&staged, &display, &audio)?;
+                directory.verify_tracks(&staged)?;
+            }
             let video = Self::find_complete_fragments_with_init(&display);
             if video_validation == VideoValidation::Full || video.init_segment.is_none() {
                 validate_recovery_video_inputs(
@@ -2874,16 +2953,95 @@ impl RecoveryManager {
                     "Instant recording changed during finalization".into(),
                 ));
             }
-            if output.try_exists()? {
-                copy_recovery_input(output, &workspace.join("original-output.mp4"))?;
+            if let Some(expected) = salvage {
+                Self::require_local_salvage(project, content, output, expected)?;
+            } else if output.try_exists()? {
+                if let Some(directory) = &mut scratch {
+                    directory.backup_output(output)?;
+                } else {
+                    copy_recovery_input(output, &workspace.join("original-output.mp4"))?;
+                }
+            }
+            if let Some(directory) = &scratch {
+                directory.verify_tracks(&staged)?;
             }
             publish(&final_output, output)?;
             Ok(output.to_path_buf())
         })();
-        if let Err(error) = cleanup(&workspace) {
+        let cleaned = match scratch {
+            Some(directory) => directory.clean_files(),
+            None => cleanup(&workspace),
+        };
+        if let Err(error) = cleaned {
             warn!(path = %workspace.display(), %error, "Could not remove temporary Instant finalization workspace");
         }
         result
+    }
+
+    fn require_local_salvage(
+        project: &Path,
+        content: &Path,
+        output: &Path,
+        expected: &str,
+    ) -> Result<(), RecoveryError> {
+        crate::instant_video::ensure_finished(content).map_err(RecoveryError::Validation)?;
+        match output.symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+            Ok(_) => {
+                return Err(RecoveryError::Validation(
+                    "Instant output already exists".into(),
+                ));
+            }
+        }
+        let meta = RecordingMeta::load_for_project(project)
+            .map_err(|error| RecoveryError::Validation(error.to_string()))?;
+        match meta.inner {
+            RecordingMetaInner::Instant(cap_project::InstantRecordingMeta::Failed { error })
+                if error == expected =>
+            {
+                if !content.join("audio").try_exists()? {
+                    Self::check_salvage_audio_intent(project, expected)?;
+                }
+                Ok(())
+            }
+            _ => Err(RecoveryError::Validation(
+                "Instant failure no longer matches the requested salvage".into(),
+            )),
+        }
+    }
+
+    fn check_salvage_audio_intent(project: &Path, expected: &str) -> Result<(), RecoveryError> {
+        for (name, key) in [
+            ("tauri-upload.json", "required_audio"),
+            ("instant-upload.json", "requested_audio"),
+        ] {
+            let path = project.join(name);
+            match path.symlink_metadata() {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+                Ok(metadata) => reject_recovery_link(&metadata)?,
+            }
+            let file = open_recovery_publication_file(&path)?;
+            if file.metadata()?.len() > 65_536 {
+                return Err(RecoveryError::Validation(
+                    "Invalid Instant upload intent".into(),
+                ));
+            }
+            let intent: serde_json::Value =
+                serde_json::from_reader(std::io::Read::take(file, 65_537))?;
+            if let Some(value) = intent.get(key).filter(|value| !value.is_null()) {
+                let required = value.as_bool().ok_or_else(|| {
+                    RecoveryError::Validation("Invalid Instant audio intent".into())
+                })?;
+                if required && expected == crate::instant_video::INCOMPLETE_MESSAGE {
+                    return Err(RecoveryError::Validation(
+                        "Missing required Instant audio".into(),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn finalize_instant_staged(
@@ -2904,7 +3062,6 @@ impl RecoveryManager {
             return Ok(None);
         }
 
-        Self::rescue_pending_tmp_fragments(audio_dir, None, false);
         let audio_info = Self::find_complete_fragments_with_init(audio_dir);
         if audio_info.fragments.is_empty() {
             return Err(RecoveryError::Validation(
@@ -3029,7 +3186,9 @@ impl RecoveryManager {
         video_validation: VideoValidation,
         recover_complete_prefixes: bool,
     ) -> Result<PathBuf, RecoveryError> {
-        Self::rescue_pending_tmp_fragments(fragmented_dir, health_tx, recover_complete_prefixes);
+        if recover_complete_prefixes {
+            Self::rescue_pending_tmp_fragments(fragmented_dir, health_tx, true);
+        }
 
         let info = Self::find_complete_fragments_with_init(fragmented_dir);
         let respawn_groups =
@@ -3437,6 +3596,7 @@ impl RecoveryManager {
                         None
                     },
                     display_notch: original_segment.and_then(|s| s.display_notch),
+                    audio_only: original_segment.is_some_and(|s| s.audio_only),
                     cursor_shape_version: original_segment.and_then(|s| s.cursor_shape_version),
                 }
             })
@@ -3787,6 +3947,8 @@ fn recovery_child_path(dir: &Path, name: &str) -> Option<PathBuf> {
     }
     Some(dir.join(child))
 }
+
+const MIN_VALID_TMP_SIZE: u64 = 100;
 
 struct PendingFragment {
     final_path: PathBuf,
@@ -4193,6 +4355,128 @@ fn prepare_studio_source(
             job.unavailable(error);
             None
         }
+    }
+}
+
+struct SalvageDirectory(std::fs::File);
+
+impl SalvageDirectory {
+    fn pin(output: &Path) -> std::io::Result<Self> {
+        let parent = output
+            .parent()
+            .filter(|parent| {
+                parent.file_name().is_some_and(|name| name == "content")
+                    && output.file_name().is_some_and(|name| name == "output.mp4")
+            })
+            .ok_or_else(|| std::io::Error::other("Invalid Instant salvage path"))?;
+        Self::open(parent)
+    }
+
+    fn open(parent: &Path) -> std::io::Result<Self> {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(
+                libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+            );
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            const FILE_SHARE_READ_WRITE: u32 = 0x0000_0003;
+            options
+                .share_mode(FILE_SHARE_READ_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+        }
+        let handle = options.open(parent)?;
+        let metadata = handle.metadata()?;
+        if !metadata.is_dir() || reject_recovery_link(&metadata).is_err() {
+            return Err(std::io::Error::other("Invalid Instant salvage directory"));
+        }
+        Ok(Self(handle))
+    }
+
+    fn require_directory(&self, path: &Path) -> std::io::Result<()> {
+        if Self::identity(&Self::open(path)?.0)? != Self::identity(&self.0)? {
+            return Err(std::io::Error::other("Instant recovery directory changed"));
+        }
+        Ok(())
+    }
+
+    fn require_same_file(
+        current: &std::fs::File,
+        validated: &std::fs::File,
+    ) -> Result<(), RecoveryError> {
+        if Self::identity(current)? != Self::identity(validated)? {
+            return Err(RecoveryError::Validation(
+                "Validated Instant output was replaced".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn identity(file: &std::fs::File) -> std::io::Result<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata()?;
+        Ok((metadata.dev(), metadata.ino()))
+    }
+
+    #[cfg(windows)]
+    fn identity(file: &std::fs::File) -> std::io::Result<(u32, u32, u32)> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::{
+            Foundation::HANDLE,
+            Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
+            .map_err(std::io::Error::other)?;
+        Ok((
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
+        ))
+    }
+
+    fn publish(&self, source: &Path, output: &Path) -> std::io::Result<()> {
+        let source_dir = Self::pin(source)?;
+        let staged = open_recovery_publication_file(source)?;
+        if Self::identity(&Self::pin(output)?.0)? != Self::identity(&self.0)? {
+            return Err(std::io::Error::other("Instant salvage destination changed"));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let src = source_dir.0.as_raw_fd();
+            let dst = self.0.as_raw_fd();
+            let name = c"output.mp4".as_ptr();
+            #[cfg(target_os = "macos")]
+            let result = unsafe { libc::renameatx_np(src, name, dst, name, libc::RENAME_EXCL) };
+            #[cfg(target_os = "linux")]
+            let result = unsafe { libc::renameat2(src, name, dst, name, libc::RENAME_NOREPLACE) };
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            let result = unsafe { libc::linkat(src, name, dst, name, 0) };
+            if result != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        #[cfg(windows)]
+        {
+            prefix::publish(source, output)?;
+            drop(source_dir);
+        }
+        let published = open_recovery_publication_file(output)?;
+        if Self::identity(&published)? != Self::identity(&staged)?
+            || Self::identity(&Self::pin(output)?.0)? != Self::identity(&self.0)?
+        {
+            return Err(std::io::Error::other("Instant salvage publication changed"));
+        }
+        Ok(())
     }
 }
 
@@ -5908,6 +6192,277 @@ mod instant_cleanup_tests {
         directory
     }
 
+    fn save_instant_status(project: &Path, state: cap_project::InstantRecordingMeta) {
+        RecordingMeta {
+            platform: None,
+            project_path: project.to_path_buf(),
+            pretty_name: "Salvage test".into(),
+            sharing: None,
+            inner: RecordingMetaInner::Instant(state),
+            upload: None,
+        }
+        .save_for_project()
+        .unwrap();
+    }
+
+    #[test]
+    fn local_salvage_keeps_failed_metadata_and_does_not_reseal() {
+        for failure in [
+            crate::instant_audio::INCOMPLETE_MESSAGE,
+            crate::instant_video::INCOMPLETE_MESSAGE,
+            "Audio and video are incomplete. The recording was saved locally only.",
+        ] {
+            let directory = playable_instant_project();
+            let project = directory.path();
+            let content = project.join("content");
+            let output = content.join("output.mp4");
+            let display = content.join("display");
+            let audio = content.join("audio");
+            save_instant_status(
+                project,
+                cap_project::InstantRecordingMeta::Failed {
+                    error: failure.into(),
+                },
+            );
+            fs::write(content.join(".instant-video-incomplete"), b"warning").unwrap();
+            let before = recovery_snapshot(project).unwrap();
+            assert!(matches!(
+                RecoveryManager::finalize_instant_output(&display, &audio, &output),
+                Err(RecoveryError::RequiredTrackFailure(_))
+            ));
+            assert!(!output.exists());
+            let path = RecoveryManager::salvage_instant_output(&display, &audio, &output, failure)
+                .unwrap();
+            assert_eq!(path, output);
+            validate_recovered_track(&path, ffmpeg::media::Type::Video).unwrap();
+            let mut after = recovery_snapshot(project).unwrap();
+            assert!(after.remove(Path::new("content/output.mp4")).is_some());
+            assert_eq!(before, after);
+            let bytes = fs::read(&output).unwrap();
+            assert!(
+                RecoveryManager::salvage_instant_output(&display, &audio, &output, failure)
+                    .is_err()
+            );
+            assert_eq!(fs::read(&output).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn local_salvage_requires_exact_failed_status_and_clean_diagnostics() {
+        let directory = playable_instant_project();
+        let project = directory.path();
+        let display = project.join("content/display");
+        let audio = project.join("content/audio");
+        let output = project.join("content/output.mp4");
+        let reason = crate::instant_video::INCOMPLETE_MESSAGE;
+        let try_save =
+            |msg: &str| RecoveryManager::salvage_instant_output(&display, &audio, &output, msg);
+        assert!(try_save(reason).is_err());
+        for state in [
+            cap_project::InstantRecordingMeta::InProgress { recording: true },
+            cap_project::InstantRecordingMeta::Complete {
+                fps: 30,
+                sample_rate: None,
+            },
+            cap_project::InstantRecordingMeta::Failed {
+                error: "other".into(),
+            },
+            cap_project::InstantRecordingMeta::Failed {
+                error: crate::instant_audio::INCOMPLETE_MESSAGE.into(),
+            },
+        ] {
+            save_instant_status(project, state);
+            let before = recovery_snapshot(project).unwrap();
+            assert!(try_save(reason).is_err());
+            assert!(try_save("other").is_err());
+            assert_eq!(before, recovery_snapshot(project).unwrap());
+        }
+        save_instant_status(
+            project,
+            cap_project::InstantRecordingMeta::Failed {
+                error: reason.into(),
+            },
+        );
+        assert!(
+            RecoveryManager::salvage_instant_output(
+                &display,
+                &audio,
+                &project.join("content/other.mp4"),
+                reason
+            )
+            .is_err()
+        );
+        let diagnostics = project.join("recording-diagnostics.json");
+        fs::write(
+            &diagnostics,
+            br#"{"segments":[{"trackFailures":["video"]}]}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            try_save(reason),
+            Err(RecoveryError::RequiredTrackFailure(_))
+        ));
+        fs::remove_file(diagnostics).unwrap();
+        let interrupted = project.join(RECOVERY_PUBLICATION);
+        fs::write(&interrupted, b"retain").unwrap();
+        assert!(try_save(reason).is_err());
+        assert_eq!(fs::read(&interrupted).unwrap(), b"retain");
+        fs::remove_file(interrupted).unwrap();
+        fs::create_dir(&audio).unwrap();
+        assert!(try_save(reason).is_err());
+        fs::remove_dir(&audio).unwrap();
+        assert!(!output.exists());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(project.join("missing"), &output).unwrap();
+            assert!(try_save(reason).is_err());
+            assert!(output.is_symlink());
+            assert!(!project.join("missing").exists());
+        }
+    }
+
+    #[test]
+    fn local_salvage_never_releases_the_recorders_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let source = playable_instant_project();
+        let project = root.path().join("failed.cap");
+        fs::rename(source.path(), &project).unwrap();
+        let owner = RecordingLock::acquire(&project).unwrap();
+        let content = project.join("content");
+        let reason = crate::instant_video::INCOMPLETE_MESSAGE;
+        let salvage = || {
+            RecoveryManager::salvage_instant_output(
+                &content.join("display"),
+                &content.join("audio"),
+                &content.join("output.mp4"),
+                reason,
+            )
+        };
+        let locks = root.path().join(".recording-locks");
+        let lock_count = || fs::read_dir(&locks).map_or(0, |entries| entries.count());
+        assert_eq!(lock_count(), 1);
+        save_instant_status(
+            &project,
+            cap_project::InstantRecordingMeta::InProgress { recording: true },
+        );
+        assert!(salvage().is_err());
+        assert!(!project.join(".recovery.lock").exists());
+        assert_eq!(lock_count(), 1);
+        save_instant_status(
+            &project,
+            cap_project::InstantRecordingMeta::Failed {
+                error: reason.into(),
+            },
+        );
+        let writer = crate::instant_video::Writer::register(&content);
+        assert!(salvage().is_err());
+        assert!(!project.join(".recovery.lock").exists());
+        assert_eq!(lock_count(), 1);
+        drop(writer);
+        let original = fs::read(project.join("recording-meta.json")).unwrap();
+        assert_eq!(salvage().unwrap(), content.join("output.mp4"));
+        assert_eq!(
+            fs::read(project.join("recording-meta.json")).unwrap(),
+            original
+        );
+        assert_eq!(lock_count(), 1);
+        drop(owner);
+        assert_eq!(lock_count(), 0);
+    }
+
+    #[test]
+    fn local_salvage_checks_missing_audio_against_intent() {
+        let directory = playable_instant_project();
+        let project = directory.path();
+        let content = project.join("content");
+        let output = content.join("output.mp4");
+        let salvage = |reason: &str| {
+            save_instant_status(
+                project,
+                cap_project::InstantRecordingMeta::Failed {
+                    error: reason.into(),
+                },
+            );
+            RecoveryManager::salvage_instant_output(
+                &content.join("display"),
+                &content.join("audio"),
+                &output,
+                reason,
+            )
+        };
+        for (name, intent) in [
+            ("tauri-upload.json", r#"{"required_audio":true}"#),
+            ("instant-upload.json", r#"{"requested_audio":true}"#),
+        ] {
+            let file = project.join(name);
+            fs::write(&file, intent).unwrap();
+            assert!(salvage(crate::instant_video::INCOMPLETE_MESSAGE).is_err());
+            assert!(!output.exists());
+            assert!(!project.join(".recovery.lock").exists());
+            assert_eq!(fs::read_to_string(&file).unwrap(), intent);
+            fs::remove_file(file).unwrap();
+        }
+        let intent = project.join("instant-upload.json");
+        fs::write(&intent, br#"{"requested_audio":"unknown"}"#).unwrap();
+        assert!(salvage(crate::instant_audio::INCOMPLETE_MESSAGE).is_err());
+        assert!(!output.exists());
+        let requested = br#"{"requested_audio":true}"#;
+        fs::write(&intent, requested).unwrap();
+        assert_eq!(
+            salvage(crate::instant_audio::INCOMPLETE_MESSAGE).unwrap(),
+            output
+        );
+        assert_eq!(fs::read(intent).unwrap(), requested);
+    }
+
+    #[test]
+    fn local_salvage_publication_never_replaces_a_new_output() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("staged/content/output.mp4");
+        let dst = root.path().join("content/output.mp4");
+        fs::create_dir_all(src.parent().unwrap()).unwrap();
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        fs::write(&src, b"validated").unwrap();
+        let pin = SalvageDirectory::pin(&dst).unwrap();
+        fs::write(&dst, b"winner").unwrap();
+        assert!(pin.publish(&src, &dst).is_err());
+        assert_eq!(fs::read(&dst).unwrap(), b"winner");
+        assert_eq!(fs::read(&src).unwrap(), b"validated");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_salvage_publication_rejects_swapped_directories_and_links() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let staged = root.path().join("staged/content");
+        let content = root.path().join("content");
+        let outside = root.path().join("outside");
+        for dir in [&staged, &content, &outside] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let src = staged.join("output.mp4");
+        let dst = content.join("output.mp4");
+        fs::write(&src, b"validated").unwrap();
+        let pin = SalvageDirectory::pin(&dst).unwrap();
+        let moved = root.path().join("moved");
+        fs::rename(&content, &moved).unwrap();
+        symlink(&outside, &content).unwrap();
+        assert!(pin.publish(&src, &dst).is_err());
+        assert!(!outside.join("output.mp4").exists());
+        fs::remove_file(&content).unwrap();
+        fs::create_dir(&content).unwrap();
+        assert!(pin.publish(&src, &dst).is_err());
+        assert!(!dst.exists());
+        assert!(!moved.join("output.mp4").exists());
+        let pin = SalvageDirectory::pin(&dst).unwrap();
+        symlink(outside.join("missing"), &dst).unwrap();
+        assert!(pin.publish(&src, &dst).is_err());
+        assert!(dst.is_symlink());
+        assert!(!outside.join("missing").exists());
+        assert_eq!(fs::read(&src).unwrap(), b"validated");
+    }
+
     fn refuse_workspace_cleanup(workspace: &Path) -> io::Result<()> {
         assert!(workspace.is_dir());
         Err(io::Error::new(
@@ -5970,6 +6525,7 @@ mod instant_cleanup_tests {
                 &project.join("content/audio"),
                 &output,
                 completed.then(|| (project.to_path_buf(), false)),
+                None,
                 |source, destination| fs::rename(source, destination),
                 |workspace| {
                     cleanup_attempted.set(true);
@@ -6007,6 +6563,7 @@ mod instant_cleanup_tests {
                 &audio,
                 &output,
                 completed.then(|| (project.to_path_buf(), true)),
+                None,
                 |_, _| panic!("invalid recording must not reach publication"),
                 |workspace| {
                     cleanup_attempted.set(true);
@@ -6038,6 +6595,7 @@ mod instant_cleanup_tests {
                 &project.join("content/audio"),
                 &output,
                 completed.then(|| (project.to_path_buf(), false)),
+                None,
                 |source, destination| {
                     assert_eq!(destination, output);
                     validate_recovered_track(source, ffmpeg::media::Type::Video).unwrap();
@@ -6152,6 +6710,7 @@ mod clean_studio_snapshot_tests {
                         cursor: None,
                         keyboard: None,
                         display_notch: None,
+                        audio_only: false,
                         cursor_shape_version: None,
                     }],
                     cursors: Cursors::default(),
@@ -8245,6 +8804,7 @@ mod empty_orphan_segment_tests {
                 cursor: None,
                 keyboard: None,
                 display_notch: None,
+                audio_only: false,
                 cursor_shape_version: None,
             })
             .collect();
@@ -8850,6 +9410,7 @@ mod sound_without_picture_tests {
                         cursor: None,
                         keyboard: None,
                         display_notch: None,
+                        audio_only: false,
                         cursor_shape_version: None,
                     }],
                     cursors: Cursors::default(),

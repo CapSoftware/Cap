@@ -609,6 +609,14 @@ fn crop_for_target(
     }
 }
 
+pub fn supports_hidden_cursor() -> bool {
+    scap_direct3d::Settings::can_is_cursor_capture_enabled().unwrap_or(false)
+}
+
+pub fn supports_isolated_window_capture() -> bool {
+    scap_direct3d::is_supported().unwrap_or(false) && supports_hidden_cursor()
+}
+
 impl ScreenCaptureConfig<Direct3DCapture> {
     pub async fn to_sources(
         &self,
@@ -647,7 +655,7 @@ impl ScreenCaptureConfig<Direct3DCapture> {
             settings.is_border_required = Some(false);
         }
 
-        if let Ok(true) = scap_direct3d::Settings::can_is_cursor_capture_enabled() {
+        if supports_hidden_cursor() {
             settings.is_cursor_capture_enabled = Some(self.config.show_cursor);
         }
 

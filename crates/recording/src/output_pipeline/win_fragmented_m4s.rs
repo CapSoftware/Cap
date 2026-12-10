@@ -527,6 +527,7 @@ impl WindowsFragmentedM4SMuxer {
         let base_path = self.base_path.clone();
         let pause_flag = self.pause.flag();
         let stop_cut = self.stop_cut.clone();
+        let instant_origin = super::core::InstantScreenOrigin::current();
         let encoder_handle = std::thread::Builder::new()
             .name("win-m4s-segment-encoder".to_string())
             .spawn(move || {
@@ -562,6 +563,9 @@ impl WindowsFragmentedM4SMuxer {
                             ts.checked_sub(first_ts).unwrap_or(Duration::ZERO)
                         } else {
                             *first = Some(ts);
+                            if let Some(origin) = &instant_origin {
+                                origin.converted(ts);
+                            }
                             Duration::ZERO
                         }
                     };

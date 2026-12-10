@@ -1118,13 +1118,14 @@ dependencies = [
  "scap-screencapturekit",
  "scap-targets",
  "serde",
+ "serde_ignored",
  "serde_json",
+ "serde_path_to_error",
  "sha2",
  "softbuffer",
  "tempfile",
  "tokio",
  "tokio-util",
- "toml_edit 0.23.10+spec-1.0.0",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
@@ -1288,9 +1289,13 @@ name = "cap-cli-install"
 version = "0.1.0"
 dependencies = [
  "dirs 6.0.0",
+ "libc",
  "serde",
+ "serde_json",
  "specta",
  "tempfile",
+ "toml_edit 0.23.10+spec-1.0.0",
+ "windows-sys 0.59.0",
  "workspace-hack",
 ]
 
@@ -8078,6 +8083,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.106",
+]
+
+[[package]]
+name = "serde_ignored"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "115dffd5f3853e06e746965a20dcbae6ee747ae30b543d91b0e089668bb07798"
+dependencies = [
+ "serde",
+ "serde_core",
 ]
 
 [[package]]

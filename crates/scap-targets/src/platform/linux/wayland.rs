@@ -13,7 +13,7 @@ use wayland_client::{
 };
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 
-use super::{DisplayImpl, LogicalBounds, LogicalPosition, LogicalSize};
+use super::{DisplayImpl, LogicalBounds, LogicalPosition, LogicalSize, Output, internal_connector};
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -23,14 +23,14 @@ struct OutputGeometry {
     mode: Option<(i32, i32, i32)>,
     scale: i32,
     rotated: bool,
-    uuid: Option<uuid::Uuid>,
+    output: Option<Output>,
 }
 
 #[derive(Clone, Copy, Default)]
 struct LogicalGeometry {
     position: Option<(i32, i32)>,
     size: Option<(i32, i32)>,
-    uuid: Option<uuid::Uuid>,
+    output: Option<Output>,
 }
 
 #[derive(Default)]
@@ -80,9 +80,9 @@ impl OutputState {
             } else {
                 60.0
             },
-            wayland_uuid: geometry
-                .uuid
-                .or_else(|| self.logical_committed.and_then(|logical| logical.uuid)),
+            output: geometry
+                .output
+                .or_else(|| self.logical_committed.and_then(|logical| logical.output)),
             logical_bounds: Some(LogicalBounds::new(
                 LogicalPosition::new(position.0.into(), position.1.into()),
                 LogicalSize::new(size.0.into(), size.1.into()),
@@ -115,6 +115,13 @@ pub(super) fn displays() -> Option<Vec<DisplayImpl>> {
 
 pub(super) fn output_uuid(name: &str) -> Option<uuid::Uuid> {
     (!name.is_empty()).then(|| uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_DNS, name.as_bytes()))
+}
+
+fn named_output(name: &str) -> Option<Output> {
+    Some(Output::Wayland {
+        uuid: output_uuid(name)?,
+        internal: internal_connector(name),
+    })
 }
 
 fn query(connection: &Connection, timeout: Duration) -> Option<Vec<DisplayImpl>> {
@@ -285,7 +292,7 @@ impl Dispatch<wl_output::WlOutput, u32> for State {
             } if flags.contains(wl_output::Mode::Current) => {
                 output.pending.mode = Some((width, height, refresh));
             }
-            wl_output::Event::Name { name } => output.pending.uuid = output_uuid(&name),
+            wl_output::Event::Name { name } => output.pending.output = named_output(&name),
             wl_output::Event::Scale { factor } => output.pending.scale = factor,
             wl_output::Event::Done => output.commit_output(),
             _ => {}
@@ -325,7 +332,7 @@ impl Dispatch<zxdg_output_v1::ZxdgOutputV1, u32> for State {
                 output.logical_pending.size = Some((width, height));
             }
             zxdg_output_v1::Event::Name { name } => {
-                output.logical_pending.uuid = output_uuid(&name);
+                output.logical_pending.output = named_output(&name);
             }
             zxdg_output_v1::Event::Done => {
                 output.logical_committed = Some(output.logical_pending);
@@ -361,7 +368,7 @@ mod tests {
     #[test]
     fn output_uuid_matches_gpui_name_identity_and_ignores_persisted_index() {
         let mut output = scaled_output();
-        output.pending.uuid = output_uuid("HEADLESS-2");
+        output.pending.output = named_output("HEADLESS-2");
         output.commit_output();
         let first = output.display(0).unwrap();
         let second = output.display(8).unwrap();
@@ -375,14 +382,14 @@ mod tests {
     #[test]
     fn output_uuid_uses_committed_core_name_then_xdg_fallback() {
         let mut output = scaled_output();
-        output.logical_pending.uuid = output_uuid("HEADLESS-2");
+        output.logical_pending.output = named_output("HEADLESS-2");
         assert_eq!(output.display(0).unwrap().wayland_uuid(), None);
         output.commit_output();
         assert_eq!(
             output.display(0).unwrap().wayland_uuid(),
             output_uuid("HEADLESS-2")
         );
-        output.pending.uuid = output_uuid("HEADLESS-1");
+        output.pending.output = named_output("HEADLESS-1");
         assert_eq!(
             output.display(0).unwrap().wayland_uuid(),
             output_uuid("HEADLESS-2")
@@ -397,13 +404,29 @@ mod tests {
     #[test]
     fn output_matches_only_its_own_name() {
         let mut output = scaled_output();
-        output.pending.uuid = output_uuid("EXT-1");
+        output.pending.output = named_output("EXT-1");
         output.commit_output();
         let display = output.display(0).unwrap();
         assert!(display.is_wayland_output("EXT-1"));
         assert!(!display.is_wayland_output("Virtual-1"));
         assert!(!display.is_wayland_output(""));
         assert!(!scaled_output().display(0).unwrap().is_wayland_output(""));
+    }
+
+    #[test]
+    fn panel_kind_follows_the_same_committed_output_as_the_uuid() {
+        let mut output = scaled_output();
+        assert!(!output.display(0).unwrap().is_internal_panel());
+        output.logical_pending.output = named_output("eDP-1");
+        assert!(!output.display(0).unwrap().is_internal_panel());
+        output.commit_output();
+        assert!(output.display(2).unwrap().is_internal_panel());
+        output.pending.output = named_output("DP-3");
+        assert!(output.display(2).unwrap().is_internal_panel());
+        output.commit_output();
+        let external = output.display(0).unwrap();
+        assert!(external.is_wayland_output("DP-3"));
+        assert!(!external.is_internal_panel());
     }
 
     #[test]

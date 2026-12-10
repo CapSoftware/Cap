@@ -201,9 +201,10 @@ impl SteadyDeliveryClock {
                 ..Self::default()
             };
         }
-        let frames = self.frames + frame_count as u64;
-        self.frames = frames;
-        let delivered = Duration::from_secs_f64(frames as f64 / f64::from(rate));
+        // The mixer places the first sample of each packet. Counting the
+        // current packet here turns a change of packet size into a gap.
+        let delivered = Duration::from_secs_f64(self.frames as f64 / f64::from(rate));
+        self.frames = self.frames.saturating_add(frame_count as u64);
         let implied = received.checked_sub(delivered).unwrap_or(received);
         let Some(mut anchor) = self.anchor else {
             self.anchor = Some(implied);
@@ -388,6 +389,8 @@ pub struct MicrophoneSamples {
 /// observation cannot flip a correctly-clocked device to the wrong standard rate.
 struct RateChangeGate {
     current_rate: u32,
+    #[cfg(target_os = "linux")]
+    fixed_pulse_rate: bool,
     pending_rate: Option<u32>,
     agreements: u32,
 }
@@ -396,6 +399,8 @@ impl RateChangeGate {
     fn new(rate: u32) -> Self {
         Self {
             current_rate: rate,
+            #[cfg(target_os = "linux")]
+            fixed_pulse_rate: false,
             pending_rate: None,
             agreements: 0,
         }
@@ -403,6 +408,13 @@ impl RateChangeGate {
 
     /// Feed one window's inferred rate; returns the effective (debounced) rate.
     fn observe(&mut self, inferred: u32) -> u32 {
+        // Pulse converts input to the negotiated ALSA stream rate. Delayed
+        // callbacks can mimic another rate for several windows without changing the PCM.
+        #[cfg(target_os = "linux")]
+        if self.fixed_pulse_rate {
+            return self.current_rate;
+        }
+
         if inferred == self.current_rate {
             self.pending_rate = None;
             self.agreements = 0;
@@ -2584,6 +2596,10 @@ impl MicrophoneFeed {
                         (_, None) => PreparedLinuxInput::Open,
                     }
                 };
+                #[cfg(target_os = "linux")]
+                if !matches!(prepared_input, PreparedLinuxInput::Open) {
+                    sample_rate_estimator.gate.fixed_pulse_rate = true;
+                }
                 // Only a watched stream holds its samples: nothing would
                 // release them on an input the route watch never follows.
                 #[cfg(target_os = "linux")]
@@ -2618,10 +2634,12 @@ impl MicrophoneFeed {
                         let mut callback_count = 0u64;
                         let mut enqueue_failures = EnqueueFailureLog::default();
                         #[cfg(target_os = "linux")]
-                        let mut delivery_clock = (route_required
-                            && pulse_input_role
-                                == crate::sources::screen_capture::PulseInputRole::Microphone)
+                        let mut delivery_clock = sample_rate_estimator
+                            .gate
+                            .fixed_pulse_rate
                             .then(SteadyDeliveryClock::default);
+                        #[cfg(target_os = "linux")]
+                        let mut delivery_epoch = 0;
                         move |data, info| {
                             #[cfg(windows)]
                             register_microphone_callback_thread();
@@ -2703,11 +2721,17 @@ impl MicrophoneFeed {
                             let captured_at = Instant::now();
                             #[cfg(target_os = "linux")]
                             let timestamp = match delivery_clock.as_mut() {
-                                Some(clock) => clock.timestamp(
-                                    callback_received,
-                                    frame_count,
-                                    effective_sample_rate.sample_rate,
-                                ),
+                                Some(clock) => {
+                                    if capture_epoch != delivery_epoch {
+                                        *clock = SteadyDeliveryClock::default();
+                                        delivery_epoch = capture_epoch;
+                                    }
+                                    clock.timestamp(
+                                        callback_received,
+                                        frame_count,
+                                        effective_sample_rate.sample_rate,
+                                    )
+                                }
                                 None => timestamp,
                             };
                             #[cfg(windows)]
@@ -5908,6 +5932,102 @@ mod tests {
         assert_eq!(estimate_rate(48_000, 550, Duration::from_millis(10)), None);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pulse_system_audio_keeps_44100_hz_on_recorded_capture_clock() {
+        let callbacks = [
+            (0_u64, 1_753),
+            (39_744_155, 1_764),
+            (79_741_372, 1_764),
+            (184_702_916, 1_764),
+            (228_491_099, 1_764),
+            (308_470_744, 1_764),
+            (378_109_401, 1_764),
+            (424_985_836, 1_764),
+            (471_856_379, 1_764),
+            (518_722_108, 1_764),
+            (566_270_997, 1_764),
+            (613_252_336, 1_764),
+            (659_366_464, 1_764),
+            (706_268_270, 1_764),
+            (753_541_837, 1_764),
+            (800_545_819, 1_764),
+            (846_908_195, 1_764),
+            (893_797_947, 1_764),
+            (940_690_062, 1_764),
+            (987_939_490, 1_764),
+            (1_034_511_905, 1_764),
+            (1_114_164_397, 1_686),
+            (1_194_367_304, 1_844),
+            (1_277_397_363, 1_764),
+        ];
+        let mut observation = SampleRateObservation::new(44_100);
+        let mut adaptive = RateChangeGate::new(44_100);
+        let mut pulse = RateChangeGate::new(44_100);
+        pulse.fixed_pulse_rate = true;
+        let mut decisions = Vec::new();
+        for (index, pair) in callbacks.windows(2).enumerate() {
+            let elapsed = Duration::from_nanos(pair[1].0.saturating_sub(pair[0].0));
+            let Some(inferred) = observation.push(pair[0].1, elapsed) else {
+                continue;
+            };
+            observation.reset();
+            decisions.push((index + 1, inferred));
+            assert_eq!(pulse.observe(inferred), 44_100);
+            adaptive.observe(inferred);
+        }
+        assert_eq!(decisions, [(4, 32_000), (10, 32_000), (23, 32_000)]);
+        assert_eq!(adaptive.current_rate, 32_000);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pulse_input_keeps_negotiated_rate_when_callbacks_catch_up_in_bursts() {
+        for (frames, inferred_rate, tail) in [(441, 22_050, 1_800), (1_753, 32_000, 2_696)] {
+            let mut gate = RateChangeGate::new(44_100);
+            gate.fixed_pulse_rate = true;
+            let mut observation = SampleRateObservation::new(44_100);
+            let delayed = Duration::from_secs_f64(frames as f64 / f64::from(inferred_rate));
+            let total = Duration::from_secs_f64((frames * 4 + tail) as f64 / 44_100.0);
+            let catch_up = total.saturating_sub(delayed * 4);
+            assert!(catch_up < SAMPLE_RATE_ESTIMATE_MIN_DELTA);
+            for _ in 0..SAMPLE_RATE_CHANGE_AGREEMENTS {
+                for _ in 0..3 {
+                    assert_eq!(observation.push(frames, delayed), None);
+                }
+                let inferred = observation.push(frames, delayed).unwrap();
+                assert_eq!(inferred, inferred_rate);
+                assert_eq!(gate.observe(inferred), 44_100);
+                observation.reset();
+                assert_eq!(observation.push(tail, catch_up), None);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pulse_input_uses_the_rate_of_each_new_stream() {
+        for rate in [44_100, 22_050, 32_000, 48_000] {
+            let mut gate = RateChangeGate::new(rate);
+            gate.fixed_pulse_rate = true;
+            for _ in 0..SAMPLE_RATE_CHANGE_AGREEMENTS {
+                assert_eq!(gate.observe(96_000), rate);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn direct_alsa_still_follows_real_rate_changes() {
+        let mut gate = RateChangeGate::new(44_100);
+        for rate in [22_050, 32_000, 48_000, 44_100] {
+            for _ in 0..SAMPLE_RATE_CHANGE_AGREEMENTS {
+                gate.observe(rate);
+            }
+            assert_eq!(gate.current_rate, rate);
+        }
+    }
+
     #[test]
     fn rate_change_gate_debounces_single_window_flip() {
         let mut gate = RateChangeGate::new(48_000);
@@ -7223,6 +7343,21 @@ mod steady_delivery_clock_tests {
         match timestamp {
             Timestamp::Instant(instant) => instant,
             other => panic!("expected an Instant timestamp, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn variable_packet_sizes_advance_by_the_preceding_packet() {
+        let mut clock = SteadyDeliveryClock::default();
+        let start = Instant::now();
+        let mut elapsed = Duration::ZERO;
+        for millis in [10, 80, 20, 40, 10, 70, 10] {
+            let length = Duration::from_millis(millis);
+            let received = start + elapsed + length;
+            let frames = millis as usize * 48;
+            let stamped = instant(clock.timestamp(received, frames, 48_000));
+            assert_eq!(stamped, start + elapsed + Duration::from_millis(10));
+            elapsed += length;
         }
     }
 
