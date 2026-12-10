@@ -228,6 +228,7 @@ pub async fn export_audio(
     run_blocking(|| {
         let mut sink = AudioSink::create(format, &staged)?;
         let sample_rate = u64::from(AudioRenderer::SAMPLE_RATE);
+        let total_samples = (duration * sample_rate as f64).ceil() as u64;
         let steps_per_second = u64::from(RENDER_STEPS_PER_SECOND);
         let mut cursor = 0u64;
         for step in 0..u64::from(steps) {
@@ -237,6 +238,7 @@ pub async fn export_audio(
             if let Some((pts, samples)) =
                 audio_frame_budget(step, sample_rate, steps_per_second, cursor)
             {
+                let samples = total_samples.saturating_sub(cursor).min(samples as u64) as usize;
                 cursor = pts as u64 + samples as u64;
                 let written = source.render(samples, &project, &mut sink)?;
                 sink.write_silence(samples.saturating_sub(written))?;

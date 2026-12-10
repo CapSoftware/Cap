@@ -357,6 +357,43 @@ mod tests {
         input.duration() as f64 / f64::from(ffmpeg::ffi::AV_TIME_BASE)
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn wav_export_ends_at_the_edited_sample() {
+        use crate::audio::{AudioExportFormat, export_audio};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mic = dir.path().join("tone.wav");
+        write_tone(&mic, 1.0);
+        let project = dir.path().join("Trim.cap");
+        create_audio_only_project(
+            &project,
+            "Trim",
+            &AudioProjectSources {
+                microphone: Some(mic),
+                system_audio: None,
+            },
+        )
+        .unwrap();
+        let config = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [{"recordingSegment": 0, "start": 0.0, "end": 0.125, "timescale": 1.0}],
+                "zoomSegments": []
+            }
+        }))
+        .unwrap();
+        let wav = export_audio(
+            project,
+            Some(config),
+            AudioExportFormat::Wav,
+            dir.path().join("trim.wav"),
+            Default::default(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::metadata(wav).unwrap().len(), 44 + 6000 * 4);
+    }
+
     #[test]
     fn a_project_from_audio_has_an_exact_length_placeholder() {
         let dir = tempfile::tempdir().unwrap();
