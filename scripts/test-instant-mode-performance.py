@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 SPEC = importlib.util.spec_from_file_location(
@@ -12,6 +12,34 @@ SPEC = importlib.util.spec_from_file_location(
 )
 PERF = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PERF)
+
+
+class RecordingConfirmationTests(unittest.TestCase):
+	def test_unconfirmed_start_never_returns_an_owned_project(self):
+		for output in [
+			"no confirmation shown", "ambiguous: copies", "permission: denied", "",
+			'{"confirmation":"confirmed","project":"new.cap"}',
+			'{"confirmation":"unknown","project":"new.cap","receipt":"token"}',
+		]:
+			with self.subTest(output=output), self.assertRaises((RuntimeError, ValueError)):
+				PERF.finish_link_confirmation("start", self.result(output))
+
+	def test_only_the_owned_start_returns_a_stop_receipt(self):
+		result = self.result('{"confirmation":"confirmed","project":"new.cap","receipt":"token"}')
+		self.assertEqual(PERF.finish_link_confirmation("start", result), (Path("new.cap"), "token"))
+		PERF.finish_link_confirmation("stop", self.result("confirmed\n"))
+		with self.assertRaises(RuntimeError):
+			PERF.finish_link_confirmation("stop", self.result("confirmed\nextra\n"))
+
+	def test_multiple_processes_require_explicit_selection(self):
+		with patch.object(PERF, "run", return_value=subprocess.CompletedProcess([], 0, stdout="1\n2\n")):
+			with self.assertRaises(RuntimeError):
+				PERF.find_app_pid(None)
+
+	def result(self, output):
+		thread = Mock()
+		thread.is_alive.return_value = False
+		return {"thread": thread, "result": output}
 
 
 class ProcessMetricsTests(unittest.TestCase):
