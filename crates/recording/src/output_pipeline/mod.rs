@@ -48,6 +48,9 @@ mod win;
 pub use win::*;
 
 #[cfg(windows)]
+mod win_readback;
+
+#[cfg(windows)]
 mod win_segmented;
 #[cfg(windows)]
 pub use win_segmented::*;

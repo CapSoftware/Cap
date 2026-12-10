@@ -8,7 +8,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc::{SyncSender, sync_channel},
+        mpsc::{RecvTimeoutError, SyncSender, sync_channel},
     },
     thread::JoinHandle,
     time::Duration,
@@ -95,6 +95,10 @@ impl FrameDropTracker {
 }
 
 impl PauseTracker {
+    fn flag(&self) -> Arc<AtomicBool> {
+        self.flag.clone()
+    }
+
     fn new(flag: Arc<AtomicBool>) -> Self {
         Self {
             flag,
@@ -398,6 +402,7 @@ impl WindowsSegmentedMuxer {
         let video_config = self.video_config;
         let encoder_preferences = self.encoder_preferences.clone();
         let output_clone = output.clone();
+        let pause_flag = self.pause.flag();
 
         let encoder_handle = std::thread::Builder::new()
             .name(format!("segment-encoder-{}", self.current_index))
@@ -590,20 +595,65 @@ impl WindowsSegmentedMuxer {
                         }
                     }
                     either::Right(mut encoder) => {
-                        while let Ok(Some((frame, time))) = video_rx.recv() {
+                        let overlap_readback = scap_direct3d::codec_uses_overlapped_readback(
+                            &encoder.codec_name(),
+                        );
+                        let mut readback = super::win_readback::SoftwareFrameReadback::new(
+                            overlap_readback,
+                            false,
+                        );
+                        // 1.5 frame intervals, so the next frame can arrive
+                        // before this pending ticket is flushed.
+                        let pause_slice =
+                            Duration::from_secs_f64(1.5 / f64::from(frame_rate.max(1)));
+                        let mut submit = |delivered: super::win_readback::DeliveredFrame| {
                             let Ok(mut output) = output_clone.lock() else {
-                                continue;
+                                return Ok(());
                             };
-
-                            frame
-                                .as_ffmpeg()
-                                .context("frame as_ffmpeg")
-                                .and_then(|frame| {
-                                    encoder
-                                        .queue_frame(frame, time, &mut output)
-                                        .context("queue_frame")
-                                })?;
+                            encoder
+                                .queue_frame(delivered.frame, delivered.timestamp, &mut output)
+                                .context("queue_frame")
+                        };
+                        loop {
+                            if pause_flag.load(Ordering::Acquire) {
+                                let batch = readback.flush_for_pause();
+                                super::win_readback::submit_batch(
+                                    &mut readback,
+                                    batch,
+                                    &mut submit,
+                                )?;
+                            }
+                            let incoming = if readback.is_pending() {
+                                match video_rx.recv_timeout(pause_slice) {
+                                    Ok(frame) => Ok(frame),
+                                    Err(RecvTimeoutError::Timeout) => {
+                                        let batch = readback.finish();
+                                        super::win_readback::submit_batch(
+                                            &mut readback,
+                                            batch,
+                                            &mut submit,
+                                        )?;
+                                        continue;
+                                    }
+                                    Err(RecvTimeoutError::Disconnected) => Err(()),
+                                }
+                            } else {
+                                video_rx.recv().map_err(|_| ())
+                            };
+                            match incoming {
+                                Ok(Some((frame, time))) => {
+                                    let batch = readback.on_frame(frame, time);
+                                    super::win_readback::submit_batch(
+                                        &mut readback,
+                                        batch,
+                                        &mut submit,
+                                    )?;
+                                }
+                                Ok(None) | Err(()) => break,
+                            }
                         }
+                        let batch = readback.finish();
+                        super::win_readback::submit_batch(&mut readback, batch, &mut submit)?;
 
                         Ok(())
                     }

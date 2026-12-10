@@ -47,6 +47,8 @@ pub enum EncodePacketError {
     Converter(ffmpeg::Error),
     #[error("Encode: {0}")]
     Encode(ffmpeg::Error),
+    #[error("respawn exhausted after {attempts} attempts")]
+    RespawnExhausted { attempts: u32 },
 }
 
 impl H264PacketEncoder {
