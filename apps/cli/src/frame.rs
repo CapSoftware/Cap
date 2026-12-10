@@ -4,7 +4,7 @@ use cap_export::ExporterBase;
 use cap_project::{
     ClipTransitionType, InstantRecordingMeta, ProjectConfiguration, RecordingMeta,
     RecordingMetaInner, SingleSegment, StudioRecordingMeta, StudioRecordingStatus,
-    TimelineConfiguration, TimelineFrameMapping, VideoMeta,
+    TimelineFrameMapping, VideoMeta,
 };
 use cap_rendering::RenderedFrame;
 use clap::{ArgGroup, Args};
@@ -101,9 +101,9 @@ enum View {
 struct Position {
     frame: u32,
     time: f64,
-    segment_index: usize,
-    recording_clip: u32,
-    source_time: f64,
+    segment_index: Option<usize>,
+    recording_clip: Option<u32>,
+    source_time: Option<f64>,
     held: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     transition: Option<Transition>,
@@ -178,11 +178,8 @@ impl FrameArgs {
         )
         .await
         .map_err(|error| format!("Failed to prepare frame: {error}"))?;
-        let timeline = base
-            .render_config()
-            .timeline
-            .as_ref()
-            .ok_or("No video timeline")?;
+        let project = base.render_config();
+        let timeline = project.timeline.as_ref().ok_or("No video timeline")?;
         let duration = timeline.duration();
         let total_frames = base.total_frames(self.fps);
         let indices = if sheet {
@@ -199,7 +196,7 @@ impl FrameArgs {
         }
         let mut frames = indices
             .iter()
-            .map(|&frame| position(timeline, frame, self.fps))
+            .map(|&frame| position(project, frame, self.fps))
             .collect::<Result<Vec<_>, _>>()?;
         let count = frames.len() as u32;
         let columns = (f64::from(count).sqrt().ceil()) as u32;
@@ -259,11 +256,26 @@ fn sheet_indices(frames: Vec<u32>, samples: Option<u32>, total: u32) -> Result<V
     Ok(frames)
 }
 
-fn position(timeline: &TimelineConfiguration, frame: u32, fps: u32) -> Result<Position, String> {
+fn position(project: &ProjectConfiguration, frame: u32, fps: u32) -> Result<Position, String> {
     let time = f64::from(frame) / f64::from(fps);
-    let mapping = timeline
-        .get_frame_mapping(time)
-        .ok_or("No source at the requested position")?;
+    let Some(mapping) = project
+        .timeline
+        .as_ref()
+        .and_then(|timeline| timeline.get_frame_mapping(time))
+    else {
+        if cap_rendering::timeline_tail_clip(project, time).is_none() {
+            return Err("No source at the requested position".into());
+        }
+        return Ok(Position {
+            frame,
+            time,
+            segment_index: None,
+            recording_clip: None,
+            source_time: None,
+            held: false,
+            transition: None,
+        });
+    };
     let (primary, transition) = match mapping {
         TimelineFrameMapping::Single { source, .. } | TimelineFrameMapping::Hold { source, .. } => {
             (source, None)
@@ -288,9 +300,9 @@ fn position(timeline: &TimelineConfiguration, frame: u32, fps: u32) -> Result<Po
     Ok(Position {
         frame,
         time,
-        segment_index: primary.segment_index,
-        recording_clip: primary.segment.recording_clip,
-        source_time: primary.source_time,
+        segment_index: Some(primary.segment_index),
+        recording_clip: Some(primary.segment.recording_clip),
+        source_time: Some(primary.source_time),
         held: matches!(mapping, TimelineFrameMapping::Hold { .. }),
         transition,
     })
@@ -433,6 +445,7 @@ fn save_png(frames: &[RenderedFrame], columns: u32, output: &Path) -> Result<(u3
 mod tests {
     use super::*;
     use clap::Parser;
+    use serde_json::json;
 
     #[test]
     fn position_is_required_and_exclusive() {
@@ -542,6 +555,61 @@ mod tests {
         assert!(sheet_indices(vec![], Some(17), 25).is_err());
         assert!(sheet_indices(vec![8, 8], None, 10).is_err());
         assert!(sheet_indices(vec![8, 7], None, 10).is_err());
+    }
+
+    #[test]
+    fn narration_and_overlay_tails_have_no_source_in_frames_or_contact_sheets() {
+        for track in ["audioSegments", "imageSegments"] {
+            let project: ProjectConfiguration = serde_json::from_value(json!({
+                "timeline": {
+                    "segments": [{"recordingSegment": 2, "start": 4, "end": 5, "timescale": 1}],
+                    "zoomSegments": [],
+                    (track): [{"start": 0.5, "end": 2, "path": "asset"}]
+                }
+            }))
+            .unwrap();
+            let timeline = project.timeline.as_ref().unwrap();
+            assert_eq!(timeline.video_duration(), 1.0);
+            assert_eq!(timeline.duration(), 2.0);
+            let tail = position(&project, 30, 30).unwrap();
+            assert_eq!(
+                serde_json::to_value(tail).unwrap(),
+                json!({
+                    "frame": 30, "time": 1.0, "segmentIndex": null,
+                    "recordingClip": null, "sourceTime": null, "held": false
+                })
+            );
+            let frames = sheet_indices(vec![], Some(3), 60)
+                .unwrap()
+                .into_iter()
+                .map(|frame| position(&project, frame, 30))
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(frames[0].source_time, Some(4.0));
+            assert_eq!(frames[1].segment_index, Some(0));
+            assert_eq!(frames[1].recording_clip, Some(2));
+            assert_eq!(frames[2].frame, 59);
+            assert_eq!(frames[2].source_time, None);
+            assert!(position(&project, 60, 30).is_err());
+        }
+    }
+
+    #[test]
+    fn a_closing_title_holds_the_last_source_before_an_independent_tail() {
+        let project: ProjectConfiguration = serde_json::from_value(json!({
+            "timeline": {
+                "segments": [{"start": 0, "end": 1, "timescale": 1}],
+                "zoomSegments": [],
+                "textSegments": [{"start": 1, "end": 2, "layout": "fullscreen"}],
+                "audioSegments": [{"start": 0, "end": 3, "path": "voice.wav"}]
+            }
+        }))
+        .unwrap();
+        let title = position(&project, 30, 30).unwrap();
+        assert!(title.held);
+        assert_eq!(title.source_time, Some(1.0_f64.next_down()));
+        assert_eq!(position(&project, 60, 30).unwrap().source_time, None);
+        assert!(position(&source_config(), 60, 30).is_err());
     }
 
     #[test]
