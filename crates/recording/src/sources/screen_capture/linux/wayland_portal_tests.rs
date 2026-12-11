@@ -346,6 +346,8 @@ async fn probe(case: &str) -> anyhow::Result<()> {
         // a measured desktop, and keeps the cursor drawn in elsewhere.
         let metadata = case == "cursor-metadata";
         let scope = PipelineBuildScope::new_lifetime();
+        let gate = crate::RecordingStartGate::new();
+        assert!(!gate.share_granted());
         let mode = portal_cursor_mode(proxy, true, true).await;
         let capture = scope
             .run(open_wayland_portal_with(
@@ -355,8 +357,11 @@ async fn probe(case: &str) -> anyhow::Result<()> {
                 None,
                 &[],
                 None,
+                Some(&gate),
             ))
             .await?;
+        assert!(gate.share_granted());
+        assert!(!gate.is_armed());
         assert_eq!(capture.cursor_metadata, metadata);
         assert_eq!(
             cursor_mode.load(Ordering::SeqCst),
@@ -373,6 +378,7 @@ async fn probe(case: &str) -> anyhow::Result<()> {
                 None,
                 &[],
                 None,
+                None,
             ))
             .await?;
         assert!(!capture.cursor_metadata);
@@ -385,7 +391,7 @@ async fn probe(case: &str) -> anyhow::Result<()> {
         let scope = PipelineBuildScope::new_lifetime();
         scope.run(async {
             tokio::select! {
-                result = open_wayland_portal_with(proxy, &LinuxCaptureSource::Display, CursorMode::Hidden, None, &[], None) => panic!("unexpected finished start: {:?}", result.err()),
+                result = open_wayland_portal_with(proxy, &LinuxCaptureSource::Display, CursorMode::Hidden, None, &[], None, None) => panic!("unexpected finished start: {:?}", result.err()),
                 _ = started.notified() => {}
             }
         }).await;
@@ -408,6 +414,7 @@ async fn probe(case: &str) -> anyhow::Result<()> {
                 CursorMode::Hidden,
                 None,
                 &[],
+                None,
                 None,
             ))
             .await;
@@ -436,6 +443,7 @@ async fn probe(case: &str) -> anyhow::Result<()> {
                 CursorMode::Hidden,
                 None,
                 &[],
+                None,
                 None,
             )),
         )
@@ -632,6 +640,7 @@ async fn grant_probe(case: &str) -> anyhow::Result<()> {
                         selected,
                         &outputs,
                         Some(&grants),
+                        None,
                     ))
                     .await;
                 let failed = result.as_ref().err().map(|error| format!("{error:#}"));
@@ -870,6 +879,7 @@ async fn grant_probe(case: &str) -> anyhow::Result<()> {
                     None,
                     &[],
                     None,
+                    None,
                 ))
                 .await;
             assert!(result.is_ok());
@@ -1025,6 +1035,7 @@ async fn cursor_restore_probe(case: &str) -> anyhow::Result<()> {
             None,
             &outputs,
             Some(&grants),
+            None,
         )
         .await?;
         let kept = portal_grants::kept_with(&capture, CursorMode::Embedded, &outputs, &grants);

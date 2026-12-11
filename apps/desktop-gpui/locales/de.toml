@@ -1129,7 +1129,7 @@ visible_body = "Es gibt weder ein Tastenkürzel noch ein Symbol zum Stoppen. Die
 visible_action = "Mit Leiste aufnehmen"
 controls = "Schwebende Aufnahmeleiste"
 checking = "Aufnahmeleiste wird geprüft …"
-kde = "Mit dem KWin-Skript von Cap kannst du die Aufnahme auf dem Bildschirm pausieren und stoppen. KDE blendet die Leiste bei Aufnahmen und Screenshots aus."
+kde = "Mit dem KWin-Skript von Cap kannst du die Aufnahme auf dem Bildschirm pausieren und stoppen. KDE blendet die Leiste bei Aufnahmen aus."
 gnome = "Installiere und aktiviere die GNOME-Shell-Erweiterung von Cap. Damit kannst du die Aufnahme pausieren und stoppen, ohne die Leiste aufzunehmen. Eventuell musst du dich einmal abmelden."
 xfce = "Pausiere und stoppe die Aufnahme, ohne die Leiste aufzunehmen. Cap nutzt den integrierten Compositor von Xfce."
 enable = "Leiste aktivieren"
@@ -1416,6 +1416,7 @@ resuming = "Aufnahme wird fortgesetzt…"
 unconfirmed = "Der Aufnahmestatus ist unklar. Verwenden Sie Stopp."
 
 [controls.stop]
+cancelling = "Abbruch…"
 error = "Fehler"
 paused = "Pausiert"
 pausing = "Pause…"

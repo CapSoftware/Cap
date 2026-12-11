@@ -33,6 +33,8 @@ pub(crate) mod x11_shape;
 pub struct ControlsWindow {
     #[cfg(target_os = "linux")]
     shape: Option<std::rc::Rc<x11_shape::Shape>>,
+    #[cfg(target_os = "linux")]
+    tooltip_button: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     session: Entity<RecordingSession>,
     theme: Theme,
     has_microphone: bool,
@@ -76,13 +78,32 @@ const SETTINGS_LINUX_SCREEN_MARGIN: f32 = 8.;
 /// The drawing tools' row above the bar, with its gap.
 const DRAW_TOOLS_HEIGHT: f32 = 48.;
 
+fn offer_camera_preview(_cx: &gpui::App) -> bool {
+    #[cfg(target_os = "linux")]
+    if crate::app_windows::clean_capture_active(_cx) {
+        return false;
+    }
+    true
+}
+
 /// The panel's height for its rows: the camera preview switch, then each
 /// heading with its rows, the dividers between them, padding and border.
 /// Longer lists scroll inside the cap.
-fn settings_panel_height(microphone_rows: usize, camera_rows: usize, cap: f32) -> f32 {
+fn settings_panel_height(
+    microphone_rows: usize,
+    camera_rows: usize,
+    cap: f32,
+    preview: bool,
+) -> f32 {
     let divider = 1. + 2. * SETTINGS_DIVIDER_MARGIN;
-    let content = SETTINGS_ROW_HEIGHT
-        + 2. * (divider + SETTINGS_HEADING_HEIGHT)
+    let preview_height = if preview {
+        SETTINGS_ROW_HEIGHT + divider
+    } else {
+        0.
+    };
+    let content = preview_height
+        + divider
+        + 2. * SETTINGS_HEADING_HEIGHT
         + (microphone_rows + camera_rows) as f32 * SETTINGS_ROW_HEIGHT;
     (content + 2. * (SETTINGS_PANEL_PADDING + 1.)).min(cap)
 }
@@ -218,6 +239,8 @@ impl ControlsWindow {
         let mut this = Self {
             #[cfg(target_os = "linux")]
             shape: x11_shape::Shape::new(window, cx),
+            #[cfg(target_os = "linux")]
+            tooltip_button: Default::default(),
             session,
             theme,
             has_microphone,
@@ -277,6 +300,7 @@ impl ControlsWindow {
                 microphones,
                 cameras,
                 settings_panel_cap(issue, draw_tools, self.room_below),
+                offer_camera_preview(cx),
             )
         });
         let height = controls_height(issue, draw_tools, panel);
@@ -591,6 +615,20 @@ impl ControlsWindow {
             .into_any_element()
     }
 
+    fn track_buttons(&self, row: gpui::Div) -> gpui::Div {
+        #[cfg(target_os = "linux")]
+        let row = {
+            let hovered = self.tooltip_button.clone();
+            row.on_children_prepainted(move |buttons, window, _| {
+                let pointer = window.mouse_position();
+                if let Some(button) = buttons.into_iter().find(|button| button.contains(&pointer)) {
+                    hovered.set(Some(button));
+                }
+            })
+        };
+        row
+    }
+
     fn render_draw_tools(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let mode = self.draw_mode.read(cx);
@@ -715,6 +753,7 @@ impl ControlsWindow {
             .child(divider())
             .child(undo)
             .child(clear)
+            .map(|row| self.track_buttons(row))
     }
 
     fn render_stop(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -724,10 +763,21 @@ impl ControlsWindow {
         let stopping = session.phase == Phase::Stopping;
         let countdown = session.countdown_remaining();
         let can_stop = (!starting && !stopping) || countdown.is_some();
+        #[cfg(target_os = "linux")]
+        let (waiting, cancelling) = (
+            can_stop && session.waiting_for_capture_source(),
+            session.cancelling_start(),
+        );
+        #[cfg(not(target_os = "linux"))]
+        let (waiting, cancelling) = (false, false);
         let label: SharedString = if let Some(countdown) = countdown.filter(|value| *value > 0) {
             countdown.to_string().into()
+        } else if waiting {
+            tr::common::cancel().into()
         } else if starting {
             tr::controls::stop::starting().into()
+        } else if cancelling {
+            tr::controls::stop::cancelling().into()
         } else if stopping {
             tr::controls::stop::saving().into()
         } else if session.pause_pending() {
@@ -1173,41 +1223,48 @@ impl ControlsWindow {
                         .child(issue_message(&issue)),
                 )
             })
-            .child(
-                div()
-                    .id("show-camera-preview")
-                    .h(px(SETTINGS_ROW_HEIGHT))
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .px(px(8.))
-                    .when(!has_camera, |this| this.opacity(0.5))
+            .when(offer_camera_preview(cx), |panel| {
+                panel
                     .child(
                         div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(13.))
-                            .text_color(theme.gray_12)
-                            .child(tr::controls::settings::show_camera_preview()),
+                            .id("show-camera-preview")
+                            .h(px(SETTINGS_ROW_HEIGHT))
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .px(px(8.))
+                            .when(!has_camera, |this| this.opacity(0.5))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .text_color(theme.gray_12)
+                                    .child(tr::controls::settings::show_camera_preview()),
+                            )
+                            .child(
+                                ui::Toggle::glass(
+                                    &theme,
+                                    "show-camera-preview-toggle",
+                                    preview_shown,
+                                )
+                                .disabled(&theme, !has_camera)
+                                .when(has_camera, |toggle| {
+                                    toggle.on_click(cx.listener(move |_, _, _, cx| {
+                                        crate::app_windows::set_camera_preview_shown(
+                                            !preview_shown,
+                                            cx,
+                                        );
+                                        cx.notify();
+                                    }))
+                                }),
+                            ),
                     )
-                    .child(
-                        ui::Toggle::glass(&theme, "show-camera-preview-toggle", preview_shown)
-                            .disabled(&theme, !has_camera)
-                            .when(has_camera, |toggle| {
-                                toggle.on_click(cx.listener(move |_, _, _, cx| {
-                                    crate::app_windows::set_camera_preview_shown(
-                                        !preview_shown,
-                                        cx,
-                                    );
-                                    cx.notify();
-                                }))
-                            }),
-                    ),
-            )
-            .child(self.settings_divider())
+                    .child(self.settings_divider())
+            })
             .child(self.settings_heading(
                 tr::main::device::microphone(),
                 note(
@@ -1414,7 +1471,8 @@ impl ControlsWindow {
                             ))
                             .when(draw_offered, |this| this.child(self.render_draw(cx)))
                             .when(studio, |this| this.child(self.render_marker(cx)))
-                            .child(self.render_settings_button(cx)),
+                            .child(self.render_settings_button(cx))
+                            .map(|row| self.track_buttons(row)),
                     ),
             )
             .child(
@@ -1452,6 +1510,8 @@ impl ControlsWindow {
 
 impl Render for ControlsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "linux")]
+        self.tooltip_button.set(None);
         #[cfg(target_os = "linux")]
         if self.hidden_for_capture || crate::app_windows::floating::blank_window(cx) {
             if window.wayland_surface().is_some() {
@@ -1863,7 +1923,7 @@ mod repaint_tests {
         let with_issue = crate::app_windows::CONTROLS_HEIGHT;
         assert_eq!(controls_height(false, false, None), bar);
         assert_eq!(controls_height(true, false, None), with_issue);
-        let panel = settings_panel_height(3, 2, SETTINGS_PANEL_MAX_HEIGHT);
+        let panel = settings_panel_height(3, 2, SETTINGS_PANEL_MAX_HEIGHT, true);
         assert_eq!(controls_height(false, false, Some(panel)), bar + panel + 8.);
         assert_eq!(
             controls_height(true, false, Some(panel)),
@@ -1880,10 +1940,14 @@ mod repaint_tests {
     #[test]
     fn the_settings_panel_fits_its_rows_and_scrolls_past_the_cap() {
         let cap = SETTINGS_PANEL_MAX_HEIGHT;
-        let empty = settings_panel_height(0, 0, cap);
+        let empty = settings_panel_height(0, 0, cap, true);
+        assert_eq!(
+            empty - settings_panel_height(0, 0, cap, false),
+            SETTINGS_ROW_HEIGHT + 1. + 2. * SETTINGS_DIVIDER_MARGIN
+        );
         assert_eq!(empty, 30. + 2. * (9. + 26.) + 10.);
-        assert_eq!(settings_panel_height(2, 1, cap), empty + 3. * 30.);
-        assert_eq!(settings_panel_height(40, 40, cap), 360.);
+        assert_eq!(settings_panel_height(2, 1, cap, true), empty + 3. * 30.);
+        assert_eq!(settings_panel_height(40, 40, cap, true), 360.);
     }
 
     #[cfg(target_os = "linux")]
@@ -1901,7 +1965,7 @@ mod repaint_tests {
                     let (issue, draw_tools) = separate_rows(issue, draw_tools, true, room);
                     let cap = settings_panel_cap(issue, draw_tools, room);
                     assert!(cap >= 2. * SETTINGS_ROW_HEIGHT);
-                    let panel = settings_panel_height(40, 40, cap);
+                    let panel = settings_panel_height(40, 40, cap, true);
                     let grown = controls_height(issue, draw_tools, Some(panel))
                         .max(crate::app_windows::CONTROLS_HEIGHT)
                         - crate::app_windows::CONTROLS_HEIGHT;

@@ -296,6 +296,21 @@ impl Shell {
     }
 }
 
+pub(crate) async fn fit_camera(width: u32, height: u32) {
+    let _ = timeout(Duration::from_millis(800), async {
+        let shell = Shell::connect().await?;
+        if shell.check().await? == Some(true) {
+            shell
+                .controls()
+                .await?
+                .call_method("FitCamera", &(width, height))
+                .await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+}
+
 pub(crate) async fn available() -> bool {
     timeout(Duration::from_millis(800), async {
         Shell::connect().await?.check().await

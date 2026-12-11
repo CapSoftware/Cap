@@ -720,6 +720,7 @@ pub(crate) async fn request_initial_wayland_share(
         show_cursor,
         cursor_track,
         Some(&display.id()),
+        Some(gate),
     ))
     .await
     .map(Some)
@@ -738,6 +739,7 @@ async fn create_wayland_source_config(
                 config.config.show_cursor,
                 cursor.is_some(),
                 Some(&config.config.display),
+                None,
             )
             .await?
         }
@@ -881,12 +883,13 @@ async fn open_wayland_portal(
     show_cursor: bool,
     cursor_track: bool,
     display: Option<&DisplayId>,
+    gate: Option<&crate::RecordingStartGate>,
 ) -> anyhow::Result<WaylandPortalCapture> {
     let proxy: Screencast<'static> = Screencast::new()
         .await
         .context("connect to XDG Desktop Portal ScreenCast")?;
     let cursor_mode = portal_cursor_mode(&proxy, show_cursor, cursor_track).await;
-    portal_grants::open(&proxy, source, cursor_mode, display).await
+    portal_grants::open(&proxy, source, cursor_mode, display, gate).await
 }
 
 async fn request_wayland_portal(
@@ -895,7 +898,11 @@ async fn request_wayland_portal(
     cursor_mode: CursorMode,
     restore_token: Option<&str>,
     persist_mode: PersistMode,
+    gate: Option<&crate::RecordingStartGate>,
 ) -> anyhow::Result<(WaylandPortalCapture, Option<String>)> {
+    if let Some(gate) = gate {
+        gate.set_share_granted(false);
+    }
     let session = proxy
         .create_session()
         .await
@@ -915,6 +922,9 @@ async fn request_wayland_portal(
         .context("select Wayland screen capture source")?;
 
     let response = portal_session.start(proxy).await?;
+    if let Some(gate) = gate {
+        gate.set_share_granted(true);
+    }
     let stream = response
         .streams()
         .first()
@@ -1135,7 +1145,7 @@ pub(crate) async fn capture_wayland_window_frame(id: WindowId) -> anyhow::Result
         fd,
         portal_session,
         ..
-    } = open_wayland_portal(&LinuxCaptureSource::Window { id }, false, false, None).await?;
+    } = open_wayland_portal(&LinuxCaptureSource::Window { id }, false, false, None, None).await?;
     let node_id = stream.pipe_wire_node_id();
     tracing::info!(
         node_id,
@@ -1198,6 +1208,7 @@ pub async fn ask_wayland_cursor_grant() -> anyhow::Result<bool> {
         &proxy,
         &LinuxCaptureSource::Display,
         CursorMode::Embedded,
+        None,
         None,
     )
     .await

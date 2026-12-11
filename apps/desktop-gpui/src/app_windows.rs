@@ -392,11 +392,21 @@ fn wayland_editor_area(mut display: Bounds<Pixels>) -> Bounds<Pixels> {
     display
 }
 
-/// The screenshot editor opens centred across and a little above centre: its
-/// top sits 44% of the way down the free height, as the reference places it
-/// (399 of 907 pt free on its display).
-fn screenshot_editor_placement(
+#[cfg(target_os = "linux")]
+fn wayland_editor_fallback(
+    displays: impl Iterator<Item = Bounds<Pixels>>,
+) -> Option<Bounds<Pixels>> {
+    // The compositor can choose any output when the pointer is unavailable.
+    displays.reduce(|mut fit, next| {
+        fit.size.width = fit.size.width.min(next.size.width);
+        fit.size.height = fit.size.height.min(next.size.height);
+        fit
+    })
+}
+
+pub(crate) fn fitted_editor_placement(
     preferred: Size<Pixels>,
+    top_share: f32,
     cx: &App,
 ) -> (Bounds<Pixels>, Option<gpui::DisplayId>) {
     let target = scap_targets::Display::get_containing_cursor();
@@ -405,16 +415,11 @@ fn screenshot_editor_placement(
     #[cfg(target_os = "linux")]
     let area = if uses_wayland() {
         area.or_else(|| {
-            // Wayland has no primary output. When the pointer is unavailable
-            // the compositor can choose any output for the editor.
-            cx.displays()
-                .into_iter()
-                .map(|display| display.visible_bounds())
-                .reduce(|mut fit, next| {
-                    fit.size.width = fit.size.width.min(next.size.width);
-                    fit.size.height = fit.size.height.min(next.size.height);
-                    fit
-                })
+            wayland_editor_fallback(
+                cx.displays()
+                    .into_iter()
+                    .map(|display| display.visible_bounds()),
+            )
         })
         .map(wayland_editor_area)
     } else {
@@ -430,7 +435,7 @@ fn screenshot_editor_placement(
                     f32::from(available.origin.x + (available.size.width - preferred.width) / 2.)
                         .round(),
                 ),
-                px(f32::from(available.origin.y + free * SCREENSHOT_EDITOR_TOP_SHARE).round()),
+                px(f32::from(available.origin.y + free * top_share).round()),
             );
             fit_window_bounds(
                 Bounds {
@@ -559,11 +564,9 @@ struct CleanCaptureUi {
     /// Set when that countdown reached zero, so the recording that follows
     /// does not count down again behind the hidden windows.
     countdown_shown: bool,
-    /// Wayland: the countdown waits for the screen share, so the recording
-    /// start counts it down after the share dialog, then hides Cap.
+    /// Wait for the share or the first protected X11 frame before counting down.
     count_after_grant: Option<u32>,
-    /// Set from that start until zero: Cap is on screen, so a cancel keeps
-    /// the main window shown.
+    /// Restore the main window when a share or its countdown is cancelled.
     counting_after_grant: bool,
 }
 
@@ -607,6 +610,20 @@ impl CleanCaptureUi {
 
     fn cancel_main_visibility(&self, keep_main: bool) -> Option<bool> {
         (!keep_main || !self.gate.started || self.counting()).then_some(keep_main)
+    }
+
+    fn remember_camera(
+        &mut self,
+        camera: Option<WindowHandle<CameraWindow>>,
+        visible: bool,
+        rendering: bool,
+    ) {
+        // The second hide at the end of the countdown sees an already hidden preview.
+        if self.preview_was_rendering.is_none() {
+            self.camera = camera;
+            self.camera_was_visible = visible;
+            self.preview_was_rendering = Some(rendering);
+        }
     }
 
     fn counting(&self) -> bool {
@@ -1494,8 +1511,7 @@ pub(crate) fn hide_main_window_then(cx: &mut App, then: impl FnOnce() + 'static)
 /// Minimise sends it to the Dock or taskbar. Linux keeps hiding it, which its
 /// clean-capture lease depends on.
 fn put_main_window_away_for_recording(cx: &mut App) {
-    // A Wayland clean capture counts down in the main window after the
-    // share dialog; every Cap window hides at zero.
+    // The clean capture lease owns visibility through the countdown.
     #[cfg(target_os = "linux")]
     if cx
         .global::<AppWindows>()
@@ -5778,11 +5794,7 @@ fn hide_clean_capture_ui(cx: &mut App) -> anyhow::Result<CleanVisibility> {
         .read(cx)
         .set_camera_preview_rendering(false);
     if let Some(lease) = cx.global_mut::<AppWindows>().clean_capture.as_mut() {
-        lease.camera = camera;
-        lease.camera_was_visible = camera_was_visible;
-        let _ = lease
-            .preview_was_rendering
-            .get_or_insert(preview_was_rendering);
+        lease.remember_camera(camera, camera_was_visible, preview_was_rendering);
     }
     if let Some(camera) = camera.filter(|_| camera_was_visible) {
         camera.update(cx, |_, window, _| {
@@ -6122,7 +6134,15 @@ fn start_clean_capture(cx: &mut App) {
         .clean_capture
         .as_ref()
         .is_some_and(|lease| lease.wayland);
-    if countdown > 0 || (wayland && floating::active(cx)) {
+    if floating::active(cx) {
+        // Xfwm cannot paint the bar until the first protected frame arrives.
+        if let Some(lease) = cx.global_mut::<AppWindows>().clean_capture.as_mut() {
+            lease.count_after_grant = Some(countdown);
+        }
+        hide_and_begin_clean_capture(generation, cx);
+        return;
+    }
+    if countdown > 0 {
         if wayland {
             // The share dialog comes first; the recording start counts down
             // after it and hides Cap at zero.
@@ -8422,7 +8442,13 @@ fn open_editor_window(
         Some(bounds) => (bounds, None),
         None => opening_window_placement(preferred, cx),
     };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    let (bounds, display_id) = if uses_wayland() {
+        fitted_editor_placement(preferred, 0.5, cx)
+    } else {
+        opening_window_placement(preferred, cx)
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let (bounds, display_id) = opening_window_placement(preferred, cx);
 
     let Some(open_project) = crate::library::ProjectOpenInEditor::begin(&key) else {
@@ -8431,11 +8457,20 @@ fn open_editor_window(
         return None;
     };
 
+    let window_bounds = WindowBounds::Windowed(bounds);
+    #[cfg(target_os = "linux")]
+    let window_bounds = if uses_wayland()
+        && editor_window::prefer_maximized(bounds.size.width.into(), bounds.size.height.into())
+    {
+        WindowBounds::Maximized(bounds)
+    } else {
+        window_bounds
+    };
     let handle = cx.open_window(
         WindowOptions {
             #[cfg(target_os = "linux")]
             app_id: Some(crate::app_windows::app_id().into()),
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(window_bounds),
             display_id,
             // Native traffic lights, inset to (20, 32):
             // `CapWindowId::Editor::traffic_lights_position` is
@@ -11665,13 +11700,14 @@ fn open_screenshot_editor_window(
     };
     let primed = primed.zip(primed_config);
     let is_primed = primed.is_some();
-    let (bounds, display_id) = screenshot_editor_placement(
+    let (bounds, display_id) = fitted_editor_placement(
         crate::screenshot_canvas::window::opening_size_for(&key).unwrap_or_else(|| {
             size(
                 px(screenshot_editor::SCREENSHOT_EDITOR_WIDTH),
                 px(screenshot_editor::SCREENSHOT_EDITOR_HEIGHT),
             )
         }),
+        SCREENSHOT_EDITOR_TOP_SHARE,
         cx,
     );
 
@@ -13013,6 +13049,19 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn clean_capture_restores_the_camera_state_before_both_hides() {
+        for (visible, rendering) in [(true, true), (false, true), (true, false), (false, false)] {
+            let mut lease = pending_clean_capture(RecordingMode::Studio, false);
+            lease.preview_was_rendering = None;
+            lease.remember_camera(None, visible, rendering);
+            lease.remember_camera(None, false, false);
+            assert_eq!(lease.camera_was_visible, visible);
+            assert_eq!(lease.preview_was_rendering, Some(rendering));
+        }
+    }
+
     /// gpui's test windows report no retained visibility, as a layer-shell
     /// pin or card stack does on KDE and wlroots.
     #[cfg(target_os = "linux")]
@@ -13412,6 +13461,26 @@ mod tests {
 
         let mut none = None;
         assert!(!take_recent_close(&mut none, now));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_studio_fits_scaled_outputs_without_a_pointer_target() {
+        let display = |width, height| Bounds {
+            origin: point(px(0.), px(0.)),
+            size: size(px(width), px(height)),
+        };
+        let preferred = size(px(1275.), px(800.));
+        let small = display(1067., 600.);
+        let large = display(1920., 1080.);
+        for outputs in [[small, large], [large, small]] {
+            let fit = wayland_editor_fallback(outputs.into_iter()).unwrap();
+            let area = inset_work_area(wayland_editor_area(fit));
+            let bounds = fit_window_bounds(Bounds::centered_at(area.center(), preferred), area);
+            assert_eq!(bounds.size, size(px(1035.), px(488.)));
+            assert_eq!(fitted_window_min_size(preferred, bounds), bounds.size);
+            assert!(bounds.size.height + px(40. + 28.) <= small.size.height);
+        }
     }
 
     #[cfg(target_os = "linux")]

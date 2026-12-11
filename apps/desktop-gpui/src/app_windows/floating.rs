@@ -207,17 +207,38 @@ pub(super) fn excluded_window(cx: &App) -> Option<WindowId> {
         .map(|handle| handle.window_id())
 }
 
+pub(crate) fn countdown_ready(cx: &App) -> bool {
+    let Some(Setup::Armed(guard)) = lease(cx).and_then(|lease| lease.floating.as_ref()) else {
+        return true;
+    };
+    if let Guard::Gnome(gnome, _) = &**guard {
+        gnome.recording_started();
+    }
+    guard.state() == PanelState::Visible
+}
+
+fn blank_for_phase(
+    started: bool,
+    state: PanelState,
+    phase: Phase,
+    waiting_for_share: bool,
+) -> bool {
+    !started || state != PanelState::Visible || phase == Phase::Idle || waiting_for_share
+}
+
 pub(crate) fn blank_window(cx: &App) -> bool {
     let Some(lease) = lease(cx) else { return false };
     let Some(Setup::Armed(guard)) = lease.floating.as_ref() else {
         return false;
     };
-    !lease.gate.started
-        || guard.state() != PanelState::Visible
-        || matches!(
-            RecordingSession::global(cx).read(cx).phase,
-            Phase::Idle | Phase::Starting
-        )
+    let recording = RecordingSession::global(cx);
+    let session = recording.read(cx);
+    blank_for_phase(
+        lease.gate.started,
+        guard.state(),
+        session.phase,
+        lease.wayland && session.awaiting_share_choice(),
+    )
 }
 
 pub(super) fn finish(cx: &mut App) {
@@ -395,7 +416,8 @@ impl Guard {
             },
             Self::Xfwm(guard) => match guard.status() {
                 x11::Status::Waiting => PanelState::Waiting,
-                x11::Status::Ready => PanelState::Visible,
+                x11::Status::Ready => PanelState::FilterAttached,
+                x11::Status::Visible => PanelState::Visible,
                 x11::Status::Lost => PanelState::Lost,
             },
         }
@@ -493,6 +515,33 @@ mod tests {
         assert_eq!(desktop(true, "GNOME-Classic"), None);
         assert_eq!(desktop(true, "sway"), None);
         assert_eq!(desktop(false, "KDE"), Some(Backend::Xfwm));
+    }
+
+    #[test]
+    fn the_countdown_uses_the_same_protected_bar_as_recording() {
+        for phase in [Phase::Starting, Phase::Recording { paused: false }] {
+            assert!(!blank_for_phase(true, PanelState::Visible, phase, false));
+            assert!(blank_for_phase(false, PanelState::Visible, phase, false));
+            for state in [
+                PanelState::FilterAttached,
+                PanelState::Waiting,
+                PanelState::Lost,
+            ] {
+                assert!(blank_for_phase(true, state, phase, false));
+            }
+        }
+        assert!(blank_for_phase(
+            true,
+            PanelState::Visible,
+            Phase::Idle,
+            false
+        ));
+        assert!(blank_for_phase(
+            true,
+            PanelState::Visible,
+            Phase::Starting,
+            true
+        ));
     }
 
     #[test]

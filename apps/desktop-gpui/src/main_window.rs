@@ -5063,7 +5063,44 @@ impl MainWindow {
 
         let theme = self.theme;
         let (title, body) = match panel {
-            Panel::Busy => (tr::main::clean_capture::checking(), None),
+            Panel::Busy => {
+                return div()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .child(
+                        div()
+                            .bg(theme.gray_1)
+                            .p(px(16.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_size(px(13.))
+                                    .child(tr::main::clean_capture::checking()),
+                            )
+                            .child(
+                                ui::Button::body(
+                                    &theme,
+                                    "cancel-clean-capture",
+                                    ui::ButtonVariant::Gray,
+                                    ui::ButtonSize::Md,
+                                )
+                                .label(tr::common::cancel())
+                                .on_click(cx.listener(
+                                    |_, _, _, cx| cx.defer(app_windows::cancel_clean_capture),
+                                )),
+                            ),
+                    )
+                    .into_any_element();
+            }
             Panel::Offer(backend) => (
                 tr::main::clean_capture::controls(),
                 Some(backend.description()),
@@ -5179,7 +5216,7 @@ impl MainWindow {
                             cx.listener(|_, _, _, cx| cx.defer(app_windows::cancel_clean_capture)),
                         ),
                     )
-                    .when(!matches!(panel, Panel::Busy | Panel::Unprotected), |view| {
+                    .when(!matches!(panel, Panel::Unprotected), |view| {
                         view.child(
                             ui::Button::body(
                                 &theme,
@@ -6393,6 +6430,8 @@ impl MainWindow {
         let stopping = phase == Phase::Stopping;
         let starting = phase == Phase::Starting;
         let countdown = self.session.read(cx).countdown_remaining();
+        #[cfg(target_os = "linux")]
+        let countdown = countdown.filter(|_| !self.session.read(cx).waiting_for_native_share());
         let can_stop = !stopping && (!starting || countdown.is_some());
         #[cfg(target_os = "linux")]
         let can_resume = clean_capture_resume_available(

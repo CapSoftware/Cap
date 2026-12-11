@@ -1131,7 +1131,7 @@ visible_body = "No shortcut or tray icon is available to stop this recording. Th
 visible_action = "Record with the bar"
 controls = "Floating recording controls"
 checking = "Checking recording controls…"
-kde = "Use Cap’s KWin script to pause and stop on screen. KDE will keep the bar out of recordings and screenshots."
+kde = "Use Cap’s KWin script to pause and stop on screen. KDE will keep the bar out of recordings."
 gnome = "Install and enable Cap’s GNOME Shell extension to pause and stop on screen without recording the bar. You may need to sign out once."
 xfce = "Pause and stop on screen without recording the bar. Cap will use Xfce’s built-in compositor."
 enable = "Enable controls"
@@ -1418,6 +1418,7 @@ resuming = "Resuming recording…"
 unconfirmed = "Capture state is unconfirmed. Use Stop."
 
 [controls.stop]
+cancelling = { text = "Cancelling", max_px = 73, size = 14 }
 error = { text = "Error", max_px = 73, size = 14 }
 paused = { text = "Paused", max_px = 73, size = 14 }
 pausing = { text = "Pausing…", max_px = 73, size = 14 }

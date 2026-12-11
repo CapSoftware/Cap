@@ -16,6 +16,10 @@ const api = `<node>
 			<arg type="s" direction="out"/>
 		</method>
 		<method name="End"/>
+		<method name="FitCamera">
+			<arg type="u" direction="in"/>
+			<arg type="u" direction="in"/>
+		</method>
 	</interface>
 </node>`;
 
@@ -56,6 +60,27 @@ function place(window) {
 	window.move_frame(true, x, y);
 }
 
+function fitCamera(window, width, height) {
+	const monitor = window.get_monitor();
+	const rect = window.get_frame_rect();
+	if (
+		monitor < 0 ||
+		Math.abs(width - rect.width) > 1 ||
+		Math.abs(height - rect.height) > 1
+	)
+		return;
+	const area = window.get_work_area_for_monitor(monitor);
+	const x = Math.max(
+		area.x,
+		Math.min(rect.x, area.x + area.width - rect.width),
+	);
+	const y = Math.max(
+		area.y,
+		Math.min(rect.y, area.y + area.height - rect.height),
+	);
+	if (x !== rect.x || y !== rect.y) window.move_frame(true, x, y);
+}
+
 function connectionPid(owner) {
 	return Gio.DBus.session
 		.call_sync(
@@ -82,6 +107,25 @@ export default class RecordingControls extends Extension {
 		this.service.unexport();
 		this.service = null;
 		this.clear();
+	}
+
+	FitCameraAsync([width, height], invocation) {
+		try {
+			if (Main.sessionMode.isLocked || Main.sessionMode.isGreeter) return;
+			const pid = connectionPid(invocation.get_sender());
+			const cameras = global.display
+				.list_all_windows()
+				.filter(
+					(window) =>
+						window.get_pid() === pid &&
+						["Cap", "so.cap.Cap"].includes(window.get_wm_class()) &&
+						window.get_title() === "Cap Camera" &&
+						!window.minimized,
+				);
+			if (cameras.length === 1) fitCamera(cameras[0], width, height);
+		} finally {
+			invocation.return_value(null);
+		}
 	}
 
 	BeginAsync([id], invocation) {
@@ -151,7 +195,8 @@ export default class RecordingControls extends Extension {
 		if (matches.length !== 1) return "lost";
 		const window = matches[0];
 		const actor = window.get_compositor_private();
-		if (!actor || window.get_frame_rect().width === 0)
+		const frame = window.get_frame_rect();
+		if (!actor || frame.width <= 0 || frame.height <= 0)
 			return this.window ? "lost" : "waiting";
 		if (!this.window) {
 			this.window = window;
@@ -177,9 +222,11 @@ export default class RecordingControls extends Extension {
 			this.effect.probing = true;
 		}
 		if (!this.effect.reveal) {
-			if (this.effect.localPaint && this.effect.separatePaint)
+			if (this.effect.localPaint && this.effect.separatePaint) {
+				// Mutter can apply its initial placement after we attach the filter.
+				place(window);
 				this.effect.reveal = true;
-			else if (this.seen - this.started > 2500000) return "lost";
+			} else if (this.seen - this.started > 2500000) return "lost";
 			actor.queue_redraw();
 		}
 		return this.effect.reveal ? "visible" : "ready";

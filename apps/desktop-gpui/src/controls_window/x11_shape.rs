@@ -1,7 +1,9 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gpui::{App, Bounds, Div, ParentElement as _, Pixels, Window, div};
+use gpui::{
+    App, Bounds, Div, ParentElement as _, Pixels, Point, Styled as _, Window, div, point, px,
+};
 use x11rb::protocol::xproto::Rectangle;
 
 use super::ControlsWindow;
@@ -74,14 +76,31 @@ pub(crate) fn track_tooltip(bubble: Div, window: &Window, cx: &App) -> Div {
     if !window.is_window_hovered() {
         return div();
     }
-    let Some(shape) = bar.read(cx).shape.clone() else {
-        return bubble;
+    let controls = bar.read(cx);
+    let Some(position) = tooltip_anchor(controls.tooltip_button.get(), window.mouse_position())
+    else {
+        return div();
     };
-    div()
-        .child(bubble)
-        .on_children_prepainted(move |bounds, _, _| {
+    let inset = px(10.);
+    let max_width = (window.viewport_size().width - inset * 2.).max(px(0.));
+    let mut tooltip = div().p(inset).child(bubble.max_w(max_width));
+    if let Some(shape) = controls.shape.clone() {
+        tooltip = tooltip.on_children_prepainted(move |bounds, _, _| {
             shape.tooltip.set(bounds.first().copied());
-        })
+        });
+    }
+    div().child(
+        gpui::anchored()
+            .anchor(gpui::Anchor::BottomCenter)
+            .position(position)
+            .snap_to_window()
+            .child(tooltip),
+    )
+}
+
+fn tooltip_anchor(button: Option<Bounds<Pixels>>, pointer: Point<Pixels>) -> Option<Point<Pixels>> {
+    let center = button.filter(|bounds| bounds.contains(&pointer))?.center();
+    Some(point(center.x, center.y - px(20.)))
 }
 
 impl Layout {
@@ -146,6 +165,30 @@ mod tests {
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+    }
+
+    #[test]
+    fn tooltips_stay_above_the_button_row_as_the_pointer_moves() {
+        for (x, y) in [
+            (179., 104.),
+            (299., 104.),
+            (329., 104.),
+            (20., 56.),
+            (329., 322.),
+        ] {
+            let button = rect(x - 14., y, 28., 28.);
+            for (dx, dy) in [(-13., 1.), (0., 14.), (13., 27.)] {
+                assert_eq!(
+                    tooltip_anchor(Some(button), point(px(x + dx), px(y + dy))),
+                    Some(point(px(x), px(y - 6.)))
+                );
+            }
+            assert_eq!(
+                tooltip_anchor(Some(button), point(px(x + 16.), px(y))),
+                None
+            );
+        }
+        assert_eq!(tooltip_anchor(None, point(px(0.), px(0.))), None);
     }
 
     #[test]

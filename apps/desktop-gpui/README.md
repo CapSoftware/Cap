@@ -754,7 +754,8 @@ mouse. Cap remembers your choice for that desktop. You can change it in
 **Settings → General → Recording**.
 
 - **KDE Plasma on Wayland** uses a temporary KWin script on KWin 6.6 or later
-  in the 6.x series.
+  in the 6.x series. Other screenshot tools may include the bar even when
+  the video leaves it out.
 - **GNOME 46–50 on Wayland** uses the bundled Cap Recording Controls extension.
   The first time you enable it, you may need to sign out of GNOME and back in.
   You can disable the extension in the GNOME Extensions app.

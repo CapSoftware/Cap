@@ -421,7 +421,7 @@ fn main_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::main::clean_capture::kde(),
-            "Use Cap’s KWin script to pause and stop on screen. KDE will keep the bar out of recordings and screenshots.",
+            "Use Cap’s KWin script to pause and stop on screen. KDE will keep the bar out of recordings.",
         ),
         (
             tr::main::clean_capture::gnome(),

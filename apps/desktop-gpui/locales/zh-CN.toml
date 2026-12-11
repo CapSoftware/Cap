@@ -1129,7 +1129,7 @@ visible_body = "没有可用于停止录制的快捷键或托盘图标。控制�
 visible_action = "连同控制栏一起录制"
 controls = "悬浮录制控制栏"
 checking = "正在检查录制控制栏…"
-kde = "使用 Cap 的 KWin 脚本在屏幕上暂停和停止录制。KDE 会在录制和截图时隐藏控制栏。"
+kde = "使用 Cap 的 KWin 脚本在屏幕上暂停和停止录制。KDE 会在录制时隐藏控制栏。"
 gnome = "安装并启用 Cap 的 GNOME Shell 扩展，即可在屏幕上暂停和停止录制，且不会录入控制栏。你可能需要注销一次。"
 xfce = "直接在屏幕上暂停和停止录制，且不会录入控制栏。Cap 将使用 Xfce 自带的合成器。"
 enable = "启用控制栏"
@@ -1416,6 +1416,7 @@ resuming = "正在继续录制…"
 unconfirmed = "无法确认录制状态。请使用“停止”。"
 
 [controls.stop]
+cancelling = "正在取消…"
 error = "错误"
 paused = "已暂停"
 pausing = "暂停中…"

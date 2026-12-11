@@ -27,6 +27,7 @@ use x11rb::{
 pub enum Status {
     Waiting,
     Ready,
+    Visible,
     Lost,
 }
 
@@ -38,6 +39,7 @@ enum Request {
 pub struct Guard {
     sender: Sender<Request>,
     ready: Arc<AtomicBool>,
+    visible: Arc<AtomicBool>,
     thread: std::thread::JoinHandle<()>,
 }
 
@@ -53,16 +55,19 @@ pub async fn prepare() -> Result<Guard> {
         let (sender, requests) = mpsc::channel();
         let ready = Arc::new(AtomicBool::new(false));
         let signal = ready.clone();
+        let visible = Arc::new(AtomicBool::new(false));
+        let painted = visible.clone();
         let thread = std::thread::Builder::new()
             .name("cap-x11-controls".into())
             .spawn(move || {
-                if let Err(error) = run(output, requests, signal) {
+                if let Err(error) = run(output, requests, signal, painted) {
                     tracing::warn!("X11 recording controls closed: {error:#}");
                 }
             })?;
         Ok(Guard {
             sender,
             ready,
+            visible,
             thread,
         })
     })
@@ -84,6 +89,8 @@ impl Guard {
     pub fn status(&self) -> Status {
         if self.thread.is_finished() {
             Status::Lost
+        } else if self.visible.load(Ordering::Acquire) {
+            Status::Visible
         } else if self.ready.load(Ordering::Acquire) {
             Status::Ready
         } else {
@@ -96,6 +103,7 @@ fn run(
     output: Arc<xfwm::Output>,
     requests: Receiver<Request>,
     ready: Arc<AtomicBool>,
+    painted: Arc<AtomicBool>,
 ) -> Result<()> {
     let Ok(Request::Attach(panel)) = requests.recv_timeout(Duration::from_secs(4)) else {
         return Ok(());
@@ -106,7 +114,10 @@ fn run(
         bar.output.validate()?;
         if bar.output.started() {
             bar.paint(!visible)?;
-            visible = true;
+            if !visible {
+                visible = true;
+                painted.store(true, Ordering::Release);
+            }
         }
         ready.store(true, Ordering::Release);
         match requests.recv_timeout(Duration::from_millis(16)) {

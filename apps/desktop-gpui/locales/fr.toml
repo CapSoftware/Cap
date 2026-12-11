@@ -1129,7 +1129,7 @@ visible_body = "Aucun raccourci ni icône ne permet d’arrêter cet enregistrem
 visible_action = "Enregistrer avec la barre"
 controls = "Commandes flottantes"
 checking = "Vérification des commandes…"
-kde = "Utilisez le script KWin de Cap pour suspendre ou arrêter l’enregistrement. KDE masquera la barre dans les vidéos et les captures d’écran."
+kde = "Utilisez le script KWin de Cap pour suspendre ou arrêter l’enregistrement. KDE masquera la barre dans les vidéos."
 gnome = "Installez et activez l’extension GNOME Shell de Cap pour suspendre ou arrêter l’enregistrement sans filmer la barre. Vous devrez peut-être vous déconnecter une fois."
 xfce = "Suspendez ou arrêtez l’enregistrement sans filmer la barre. Cap utilisera le compositeur intégré à Xfce."
 enable = "Activer les commandes"
@@ -1416,6 +1416,7 @@ resuming = "Reprise de l'enregistrement…"
 unconfirmed = "L'état de la capture n'est pas confirmé. Utilisez Arrêter."
 
 [controls.stop]
+cancelling = "Annuler…"
 error = "Erreur"
 paused = "En pause"
 pausing = "Pause…"

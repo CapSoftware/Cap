@@ -521,6 +521,12 @@ fn compact_header_controls(viewport_width: f32, windows: bool, captions: bool) -
     viewport_width < actions_width * 2. + 144. + caption_controls_width
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn prefer_maximized(width: f32, height: f32) -> bool {
+    height < MIN_PLAYER_HEIGHT + MIN_TIMELINE_HEIGHT + HEADER_HEIGHT + 16.
+        || compact_header_controls(width, false, true)
+}
+
 fn editor_player_width(viewport_width: f32, panel_width: f32) -> f32 {
     (viewport_width - panel_width - crate::editor_side_panel::PANEL_GAP - 16. - 2.).max(0.)
 }
@@ -18390,6 +18396,16 @@ mod tests {
                 .iter()
                 .all(|segment| cap_project::source_caption_id(&segment.id) == "spoken")
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_maximizes_only_below_the_full_editor_layout() {
+        assert!(prefer_maximized(768., 343.));
+        assert!(prefer_maximized(1275., 627.));
+        assert!(prefer_maximized(975., 800.));
+        assert!(!prefer_maximized(976., 628.));
+        assert!(!prefer_maximized(1275., 788.));
     }
 
     #[test]

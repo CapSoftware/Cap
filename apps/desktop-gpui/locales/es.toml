@@ -1129,7 +1129,7 @@ visible_body = "No hay atajo de teclado ni icono en la bandeja para detener la g
 visible_action = "Grabar con la barra"
 controls = "Controles flotantes"
 checking = "Comprobando los controles…"
-kde = "Usa el script de KWin de Cap para pausar y detener la grabación. KDE ocultará la barra en las grabaciones y capturas de pantalla."
+kde = "Usa el script de KWin de Cap para pausar y detener la grabación. KDE ocultará la barra en las grabaciones."
 gnome = "Instala y activa la extensión de Cap para GNOME Shell para pausar y detener la grabación sin que se vea la barra en el vídeo. Puede que tengas que cerrar sesión una vez."
 xfce = "Pausa y detén la grabación sin que se vea la barra en el vídeo. Cap usará el compositor integrado de Xfce."
 enable = "Activar controles"
@@ -1416,6 +1416,7 @@ resuming = "Reanudando grabación…"
 unconfirmed = "No se ha confirmado el estado de la captura. Usa Detener."
 
 [controls.stop]
+cancelling = "Cancelar…"
 error = "Error"
 paused = "En pausa"
 pausing = "Pausa…"

@@ -34,6 +34,10 @@ struct Inner {
     failsafe_logged: AtomicBool,
     video_origin_at_arm: AtomicBool,
     #[cfg(target_os = "linux")]
+    native_share_dialog: AtomicBool,
+    #[cfg(target_os = "linux")]
+    share_granted: AtomicBool,
+    #[cfg(target_os = "linux")]
     portal_cancelled: tokio_util::sync::CancellationToken,
 }
 
@@ -52,6 +56,10 @@ impl RecordingStartGate {
             failsafe_held: AtomicBool::new(false),
             failsafe_logged: AtomicBool::new(false),
             video_origin_at_arm: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            native_share_dialog: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            share_granted: AtomicBool::new(false),
             #[cfg(target_os = "linux")]
             portal_cancelled: tokio_util::sync::CancellationToken::new(),
         }))
@@ -86,6 +94,26 @@ impl RecordingStartGate {
     }
 
     #[cfg(target_os = "linux")]
+    pub fn use_native_share_cancel(&self) {
+        self.0.native_share_dialog.store(true, Ordering::Release);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn uses_native_share_cancel(&self) -> bool {
+        self.0.native_share_dialog.load(Ordering::Acquire)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set_share_granted(&self, granted: bool) {
+        self.0.share_granted.store(granted, Ordering::Release);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn share_granted(&self) -> bool {
+        self.0.share_granted.load(Ordering::Acquire)
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn cancel_pending_portal(&self) {
         self.0.portal_cancelled.cancel();
     }
@@ -95,6 +123,20 @@ impl RecordingStartGate {
         &self,
         request: impl Future<Output = anyhow::Result<T>>,
     ) -> anyhow::Result<T> {
+        // GNOME 46 can crash on Request.Close while its chooser is open.
+        // Let it finish, but do not admit a late grant after a local stop.
+        if self.uses_native_share_cancel() {
+            anyhow::ensure!(
+                !self.0.portal_cancelled.is_cancelled(),
+                "Screen sharing cancelled"
+            );
+            let result = request.await?;
+            anyhow::ensure!(
+                !self.0.portal_cancelled.is_cancelled(),
+                "Screen sharing cancelled"
+            );
+            return Ok(result);
+        }
         tokio::select! {
             biased;
             () = self.0.portal_cancelled.cancelled() => anyhow::bail!("Screen sharing cancelled"),
@@ -223,6 +265,23 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
+    async fn native_cancel_keeps_the_dialog_alive_and_rejects_late_approval() {
+        let gate = RecordingStartGate::new();
+        gate.use_native_share_cancel();
+        let (approve, approved) = tokio::sync::oneshot::channel();
+        let request = gate.await_portal(async { Ok(approved.await?) });
+        tokio::pin!(request);
+        assert!(futures::poll!(&mut request).is_pending());
+        gate.cancel_pending_portal();
+        assert!(futures::poll!(&mut request).is_pending());
+        approve.send(()).unwrap();
+        assert!(request.await.is_err());
+        assert!(gate.await_portal(async { Ok(()) }).await.is_err());
+        assert!(!gate.is_armed());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
     async fn portal_cancel_drops_pending_share_and_wins_over_late_approval() {
         let gate = RecordingStartGate::new();
         let (started, pending) = tokio::sync::oneshot::channel();
@@ -271,6 +330,10 @@ mod tests {
             failsafe_held: AtomicBool::new(false),
             failsafe_logged: AtomicBool::new(false),
             video_origin_at_arm: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            native_share_dialog: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            share_granted: AtomicBool::new(false),
             #[cfg(target_os = "linux")]
             portal_cancelled: tokio_util::sync::CancellationToken::new(),
         }))

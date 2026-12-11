@@ -1104,6 +1104,38 @@ pub(crate) fn delete_cancelled_countdown(
 }
 
 #[cfg(target_os = "linux")]
+fn empty_countdown_audio(path: &Path) -> anyhow::Result<bool> {
+    use std::io::Read as _;
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 || meta.len() > 8192 {
+        return Ok(false);
+    }
+    let mut bytes = Vec::new();
+    file.take(8193).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != meta.len() {
+        return Ok(false);
+    }
+    let mut remaining = bytes.as_slice();
+    for kind in [b"ftyp", b"moov"] {
+        let Some(header) = remaining.get(..8) else {
+            return Ok(false);
+        };
+        let size = u32::from_be_bytes(header[..4].try_into()?) as usize;
+        if &header[4..] != kind || size < 8 || size > remaining.len() {
+            return Ok(false);
+        }
+        remaining = &remaining[size..];
+    }
+    Ok(remaining.is_empty())
+}
+
+#[cfg(target_os = "linux")]
 fn check_cancelled_countdown(path: &Path, original: &std::fs::File) -> anyhow::Result<()> {
     use std::os::unix::fs::MetadataExt as _;
     let expected = original.metadata()?;
@@ -1128,9 +1160,20 @@ fn check_cancelled_countdown(path: &Path, original: &std::fs::File) -> anyhow::R
                         | "content/empty-segments"
                         | "content/empty-segments/segment-0-0"
                         | "content/empty-segments/segment-0-0/display"
+                        | "content/empty-segments/segment-0-0/camera"
                 )
             {
                 pending.push(relative);
+                continue;
+            }
+            if kind.is_file()
+                && matches!(
+                    name,
+                    "content/empty-segments/segment-0-0/audio-input.m4a"
+                        | "content/empty-segments/segment-0-0/system_audio.m4a"
+                )
+                && empty_countdown_audio(&entry.path())?
+            {
                 continue;
             }
             let cursor = name
@@ -2558,6 +2601,24 @@ mod tests {
         let metadata = project.join("recording-meta.json");
         std::fs::write(&metadata, r#"{"segments":[],"status":{"status":"Failed"}}"#).unwrap();
         check_cancelled_countdown(&project, &original).unwrap();
+        let camera = segment.join("camera");
+        std::fs::create_dir(&camera).unwrap();
+        check_cancelled_countdown(&project, &original).unwrap();
+        for track in ["audio-input.m4a", "system_audio.m4a"] {
+            let path = segment.join(track);
+            let header = b"\0\0\0\x0cftypM4A \0\0\0\x08moov";
+            std::fs::write(&path, header).unwrap();
+            check_cancelled_countdown(&project, &original).unwrap();
+            std::fs::write(&path, [header.as_slice(), b"\0\0\0\x0cmdatkeep"].concat()).unwrap();
+            assert!(check_cancelled_countdown(&project, &original).is_err());
+            std::fs::write(&path, &header[..header.len() - 1]).unwrap();
+            assert!(check_cancelled_countdown(&project, &original).is_err());
+            std::fs::remove_file(path).unwrap();
+        }
+        let frame = camera.join("frame.m4s");
+        std::fs::write(&frame, b"keep").unwrap();
+        assert!(check_cancelled_countdown(&project, &original).is_err());
+        std::fs::remove_file(frame).unwrap();
         let unexpected = display.join("video.m4s");
         std::fs::write(&unexpected, b"keep").unwrap();
         assert!(check_cancelled_countdown(&project, &original).is_err());
