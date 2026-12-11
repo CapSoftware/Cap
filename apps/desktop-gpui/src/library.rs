@@ -575,8 +575,22 @@ fn is_recording_after_recovery_cutoff(pretty_name: &str, sort_time_millis: f64) 
     chrono::NaiveDate::from_ymd_opt(2025, 12, 31).is_some_and(|cutoff| date > cutoff)
 }
 
-pub fn recover_incomplete_recording(project_path: &Path) -> Result<PathBuf, String> {
-    recover_incomplete_recording_in(&known_recordings_dirs(), project_path)
+pub(crate) fn recover_incomplete_recording(
+    project_path: &Path,
+) -> Result<(PathBuf, Option<Loss>), String> {
+    let path = recover_incomplete_recording_in(&known_recordings_dirs(), project_path)?;
+    let loss = recovered_recording_loss(&path);
+    Ok((path, loss))
+}
+
+fn recovered_recording_loss(project: &Path) -> Option<Loss> {
+    if !project.join("content/output.mp4").is_file() {
+        return None;
+    }
+    match RecordingMeta::load_for_project(project) {
+        Ok(meta) => Loss::for_recovery(project, &meta),
+        Err(_) => Some(Loss::Unverified),
+    }
 }
 
 fn recover_incomplete_recording_in(
@@ -4532,6 +4546,20 @@ mod tests {
         assert!(project.join("recording-meta.json").is_file());
         delete_recording_directory_in(&dirs, &project).unwrap();
         assert!(!project.exists());
+    }
+
+    #[test]
+    fn recovery_result_includes_loss_discovered_while_saving() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = shared_instant_bundle(dir.path());
+        let content = project.join("content");
+        std::fs::create_dir(&content).unwrap();
+        std::fs::write(content.join("output.mp4"), b"local recording").unwrap();
+        assert_eq!(recovered_recording_loss(&project), None);
+        std::fs::write(content.join(".instant-video-incomplete"), []).unwrap();
+        assert_eq!(recovered_recording_loss(&project), Some(Loss::Video));
+        std::fs::write(content.join(".instant-audio-incomplete"), []).unwrap();
+        assert_eq!(recovered_recording_loss(&project), Some(Loss::Both));
     }
 
     #[test]
