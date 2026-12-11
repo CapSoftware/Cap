@@ -879,8 +879,8 @@ jobs:
     name: Record on niri
     needs: build
     # niri 26.04 shares screencasts only as DMA-BUFs with a mandatory
-    # modifier (GitHub #2941). It refuses software rendering, so this builds
-    # the release with only that check removed and runs it on vkms.
+    # modifier (GitHub #2941). The vkms fixture enables software rendering
+    # and waits for frames when software EGL cannot export a fence.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

@@ -10,7 +10,8 @@ runs it on every pull request that touches the desktop app.
 | `gnome` | Ubuntu 26.04, GNOME 50 headless, AppIndicator, xdg-desktop-portal 1.21+ | Ubuntu users: shortcut approval dialog, `ShortcutsChanged`, Share Screen dialog |
 | `hyprland` | Arch, Hyprland on vkms, waybar tray, xdg-desktop-portal-hyprland | Omarchy users: the portal refuses host apps ("An app id is required"), tray Stop control, no configure after a remap |
 | `kde` | Arch, KWin 6 on its virtual backend, plasmashell tray, xdg-desktop-portal-kde | Plasma users: the screen-share dialog (its screens are buttons), the tray Stop control with `LAUNCH=dock`. Needs a DRM render node (`modprobe vgem`): KWin streams screens only when it composites with OpenGL, so it does not run on CI's runners. KWin's virtual backend takes no injected keys, so a shell launch's Stop shortcut is approved (`APPROVE_SHORTCUT_AFTER`) but not pressed |
-| `sway`, `niri` | Arch on vkms | Exploration only: their portals need a render node vkms does not have, and niri refuses software rendering |
+| `sway` | Arch on vkms | Exploration only. Its portal needs a render node that vkms lacks. |
+| `niri` | Arch on vkms | The test image lets niri 26.04 use software rendering and waits for the frame to finish when EGL cannot export a fence. This prevents PipeWire from receiving incomplete frames. |
 
 Each run (`run-desktop.sh <desktop> <package> <out-dir> [KEY=VALUE...]`):
 
