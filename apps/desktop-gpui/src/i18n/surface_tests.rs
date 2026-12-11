@@ -416,6 +416,14 @@ fn main_surfaces_match_the_literals_they_replaced() {
             "Floating recording controls",
         ),
         (
+            tr::main::clean_capture::strip_title(),
+            "Leave room for controls",
+        ),
+        (
+            tr::main::clean_capture::strip_body(),
+            "Crop the bottom of the screen to keep the bar out of the video.",
+        ),
+        (
             tr::main::clean_capture::checking(),
             "Checking recording controls…",
         ),

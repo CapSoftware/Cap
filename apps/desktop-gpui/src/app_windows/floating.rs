@@ -50,14 +50,21 @@ impl Backend {
         }
     }
 
-    async fn prepare(self, explicit: bool) -> anyhow::Result<Guard> {
+    async fn prepare(self, explicit: bool, target: ScreenCaptureTarget) -> anyhow::Result<Guard> {
         match self {
             Self::Kwin => kwin::prepare().await.map(Guard::Kwin),
             Self::Gnome => Ok(Guard::Gnome(
                 gnome::prepare(explicit).await?,
                 cap_recording::screen_capture::SeparateMonitorPaint::acquire()?,
             )),
-            Self::Xfwm => x11::prepare().await.map(Guard::Xfwm),
+            Self::Xfwm => {
+                let area = match target {
+                    ScreenCaptureTarget::Display { .. } => None,
+                    ScreenCaptureTarget::Area { .. } => Some(super::linux_capture_bounds(&target)?),
+                    _ => anyhow::bail!("Unsupported X11 recording target"),
+                };
+                x11::prepare(area).await.map(Guard::Xfwm)
+            }
         }
     }
 
@@ -95,6 +102,20 @@ pub(crate) fn configured() -> Option<Backend> {
         .then_some(backend)
 }
 
+pub(crate) async fn offer_control_strip() -> bool {
+    let wayland = cap_recording::screenshot::uses_wayland_portal();
+    if wayland && !crate::linux_controls_place::wayland_has_layer_shell() {
+        return false;
+    }
+    let Some(backend) = desktop(
+        wayland,
+        &std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),
+    ) else {
+        return true;
+    };
+    backend.preference() == Some(false) || !backend.available().await
+}
+
 pub(super) fn candidate(config: &StartConfig, wayland: bool) -> Option<Backend> {
     if !matches!(
         config.target,
@@ -106,10 +127,7 @@ pub(super) fn candidate(config: &StartConfig, wayland: bool) -> Option<Backend> 
         wayland,
         &std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),
     )?;
-    if backend == Backend::Xfwm
-        && (!matches!(config.target, ScreenCaptureTarget::Display { .. })
-            || super::capture_screens().len() != 1)
-    {
+    if backend == Backend::Xfwm && super::capture_screens().len() != 1 {
         return None;
     }
     (backend.preference() != Some(false)).then_some(backend)
@@ -226,7 +244,41 @@ fn blank_for_phase(
     !started || state != PanelState::Visible || phase == Phase::Idle || waiting_for_share
 }
 
+fn waiting_for_portal(phase: Phase, choosing: bool, pause_pending: bool) -> bool {
+    match phase {
+        Phase::Idle => true,
+        Phase::Starting => choosing,
+        Phase::Recording { paused } => paused && pause_pending,
+        Phase::Stopping => false,
+    }
+}
+
+pub(crate) fn leave_share_dialog_clear(cx: &App) -> bool {
+    let Some(visible) = cx
+        .try_global::<AppWindows>()
+        .and_then(|windows| windows.visible_capture.as_ref())
+    else {
+        return false;
+    };
+    // A layer-shell overlay can cover the desktop's Share and Cancel buttons.
+    if visible.desktop != crate::linux_controls_place::Desktop::LayerShell
+        || visible.place.screen() != &visible.display.id()
+    {
+        return false;
+    }
+    let recording = RecordingSession::global(cx);
+    let session = recording.read(cx);
+    waiting_for_portal(
+        session.phase,
+        session.awaiting_share_choice(),
+        session.pause_pending(),
+    )
+}
+
 pub(crate) fn blank_window(cx: &App) -> bool {
+    if leave_share_dialog_clear(cx) {
+        return true;
+    }
     let Some(lease) = lease(cx) else { return false };
     let Some(Setup::Armed(guard)) = lease.floating.as_ref() else {
         return false;
@@ -309,10 +361,14 @@ fn enable_for(backend: Backend, generation: u64, explicit: bool, cx: &mut App) {
     let Some(lease) = current(generation, cx) else {
         return;
     };
+    let Some(target) = lease.config.as_ref().map(|config| config.target.clone()) else {
+        preflight_failed(generation, cx);
+        return;
+    };
     lease.floating = Some(Setup::Enabling(backend));
     super::notify_clean_capture_preflight(cx);
     let prepare = gpui_tokio::Tokio::spawn(cx, async move {
-        tokio::time::timeout(Duration::from_secs(8), backend.prepare(explicit)).await?
+        tokio::time::timeout(Duration::from_secs(8), backend.prepare(explicit, target)).await?
     });
     cx.spawn(async move |cx| {
         let result = prepare
@@ -515,6 +571,19 @@ mod tests {
         assert_eq!(desktop(true, "GNOME-Classic"), None);
         assert_eq!(desktop(true, "sway"), None);
         assert_eq!(desktop(false, "KDE"), Some(Backend::Xfwm));
+    }
+
+    #[test]
+    fn the_portal_has_the_screen_until_a_share_or_resume_finishes() {
+        assert!(waiting_for_portal(Phase::Idle, false, false));
+        assert!(waiting_for_portal(Phase::Starting, true, false));
+        assert!(!waiting_for_portal(Phase::Starting, false, false));
+        let paused = Phase::Recording { paused: true };
+        let recording = Phase::Recording { paused: false };
+        assert!(!waiting_for_portal(recording, false, true));
+        assert!(!waiting_for_portal(paused, false, false));
+        assert!(waiting_for_portal(paused, false, true));
+        assert!(!waiting_for_portal(recording, false, false));
     }
 
     #[test]

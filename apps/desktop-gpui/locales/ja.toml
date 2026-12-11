@@ -1124,6 +1124,8 @@ delete_recording_confirm = "この録画を削除してもよろしいですか�
 delete_screenshot_confirm = "このスクリーンショットを削除してもよろしいですか？"
 
 [main.clean_capture]
+strip_title = "操作バーのスペースを確保"
+strip_body = "操作バーが映り込まないように、画面の下部を切り取ります。"
 visible_title = "バーを映して録画しますか？"
 visible_body = "録画停止用のショートカットやトレイアイコンが使えません。操作バーが動画に映ります。"
 visible_action = "バーを映して録画"

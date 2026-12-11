@@ -1159,13 +1159,21 @@ impl Message<Pause> for Actor {
 }
 
 #[cfg(target_os = "linux")]
-type ResumeCompletion =
-    futures::future::Shared<futures::future::BoxFuture<'static, Result<(), String>>>;
+type ResumeCompletion<T = ()> =
+    futures::future::Shared<futures::future::BoxFuture<'static, Result<T, String>>>;
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+enum ResumeOutcome {
+    Recording,
+    ShareCancelled,
+}
 
 #[cfg(target_os = "linux")]
 struct ResumeBuildError {
     message: String,
     quiescent: bool,
+    share_cancelled: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -1178,8 +1186,8 @@ struct ResumeAttempt {
     /// made comes back here for the actor's factory to adopt on commit.
     camera_input: Arc<std::sync::Mutex<Option<StudioCameraInput>>>,
     finished: ResumeCompletion,
-    ready: ResumeCompletion,
-    reply: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
+    ready: ResumeCompletion<ResumeOutcome>,
+    reply: Option<tokio::sync::oneshot::Sender<Result<ResumeOutcome, String>>>,
 }
 
 #[cfg(target_os = "linux")]
@@ -1199,12 +1207,17 @@ impl ResumeAttempt {
         let cancellation = ResumeWaiterGuard(self.scope.clone());
         async move {
             let _cancellation = cancellation;
-            ready.await.map_err(anyhow::Error::msg)
+            match ready.await.map_err(anyhow::Error::msg)? {
+                ResumeOutcome::Recording => Ok(()),
+                ResumeOutcome::ShareCancelled => {
+                    Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled).into())
+                }
+            }
         }
         .boxed()
     }
 
-    fn reply(&mut self, result: Result<(), String>) {
+    fn reply(&mut self, result: Result<ResumeOutcome, String>) {
         if let Some(reply) = self.reply.take() {
             let _ = reply.send(result);
         }
@@ -1250,13 +1263,17 @@ async fn prepare_resume_pipeline(
     directory: &Path,
 ) -> Result<Pipeline, ResumeBuildError> {
     let cancellation = scope.cancellation();
+    let mut share_cancelled = false;
     let prepared = scope.run(async {
         tokio::select! {
             biased;
             _ = cancellation.cancelled() => Err("Recording resume was cancelled".to_string()),
             result = std::panic::AssertUnwindSafe(factory.prepare_next(cursors, next_cursor_id, None)).catch_unwind() => {
                 match result {
-                    Ok(result) => result.map_err(|error| format!("{error:#}")),
+                    Ok(result) => result.map_err(|error| {
+                        share_cancelled = screen_capture::wayland_share_cancelled(&error);
+                        format!("{error:#}")
+                    }),
                     Err(_) => Err("Recording resume setup panicked".to_string()),
                 }
             }
@@ -1273,6 +1290,7 @@ async fn prepare_resume_pipeline(
             format!("{message}; cleanup unconfirmed: {cleanup}")
         }),
         quiescent: cleanup.is_ok(),
+        share_cancelled,
     })
 }
 
@@ -1323,7 +1341,7 @@ impl Message<ResumeFinished> for Actor {
                     if let Some(diagnostic) = &mut self.diagnostic {
                         diagnostic.stage("recording");
                     }
-                    attempt.reply(Ok(()));
+                    attempt.reply(Ok(ResumeOutcome::Recording));
                 } else {
                     let cleanup =
                         discard_resume_pipeline(Some(pipeline), &attempt.scope, &attempt.directory)
@@ -1331,6 +1349,9 @@ impl Message<ResumeFinished> for Actor {
                     self.resume_cleanup_error = cleanup.err();
                     attempt.reply(Err("Recording changed during resume".into()));
                 }
+            }
+            Some(Err(error)) if error.quiescent && error.share_cancelled => {
+                attempt.reply(Ok(ResumeOutcome::ShareCancelled));
             }
             Some(Err(error)) => {
                 if !error.quiescent {
@@ -1443,6 +1464,7 @@ impl Message<Resume> for Actor {
                     message: "Resume setup or cleanup panicked; capture quiescence is unconfirmed"
                         .into(),
                     quiescent: false,
+                    share_cancelled: false,
                 })
             });
             *camera_input.lock().unwrap() = factory.live_camera.take();
@@ -3158,7 +3180,8 @@ async fn spawn_studio_recording_actor(
         let new_project = !recording_dir.try_exists()?;
         let portal = screen_capture::request_initial_wayland_share(
             &base_inputs.capture_target,
-            !custom_cursor_capture && base_inputs.cursor_mode != CursorCaptureMode::Hidden,
+            // As on Resume, the portal embeds the cursor when it cannot supply a cursor track.
+            base_inputs.cursor_mode != CursorCaptureMode::Hidden,
             custom_cursor_capture,
             base_inputs.start_gate.as_ref(),
         )

@@ -1124,6 +1124,8 @@ delete_recording_confirm = "确定要删除这段录制吗？"
 delete_screenshot_confirm = "确定要删除这张截图吗？"
 
 [main.clean_capture]
+strip_title = "为控制栏预留空间"
+strip_body = "裁掉屏幕底部，避免控制栏出现在视频中。"
 visible_title = "录制时显示控制栏？"
 visible_body = "没有可用于停止录制的快捷键或托盘图标。控制栏将出现在视频中。"
 visible_action = "连同控制栏一起录制"

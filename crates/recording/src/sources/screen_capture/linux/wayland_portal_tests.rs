@@ -1,6 +1,7 @@
 use super::{
     LinuxCaptureSource, WaylandPortalCapture, portal_cursor_mode,
     portal_grants::{self, open_wayland_portal_with, wayland_stream_output},
+    wait_for_share_transition,
 };
 use crate::output_pipeline::PipelineBuildScope;
 use ashpd::desktop::screencast::CursorMode;
@@ -24,9 +25,35 @@ use std::{
 const CHILD_CASE: &str = "CAP_TEST_PRIVATE_SCREENCAST_PORTAL";
 const CURSOR_CASE: &str = "CAP_TEST_PRIVATE_SCREENCAST_CURSOR_RESTORE";
 
+#[test]
+fn wait_for_share_transition_only_on_affected_desktop_captures() {
+    let window = LinuxCaptureSource::Window {
+        id: "0".parse().unwrap(),
+    };
+    for desktop in ["Hyprland", "session:Hyprland", "hyprland:other"] {
+        for source in [LinuxCaptureSource::Area, LinuxCaptureSource::Display] {
+            assert!(wait_for_share_transition(&source, Some(desktop)));
+        }
+        assert!(!wait_for_share_transition(&window, Some(desktop)));
+    }
+    for desktop in [
+        None,
+        Some("KDE"),
+        Some("GNOME"),
+        Some("niri"),
+        Some("not-Hyprland"),
+    ] {
+        assert!(!wait_for_share_transition(
+            &LinuxCaptureSource::Display,
+            desktop
+        ));
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Behavior {
     Capture,
+    CancelSelection,
     PendingStart,
     RemoteUnavailable,
     CloseRejected,
@@ -203,10 +230,11 @@ impl Portal {
             self.cursor_mode
                 .store(mode.downcast_ref::<u32>().unwrap(), Ordering::SeqCst);
         }
-        respond(
+        respond_with(
             connection,
             &header,
             options["handle_token"].downcast_ref::<&str>().unwrap(),
+            u32::from(self.behavior == Behavior::CancelSelection),
             HashMap::new(),
         )
         .await
@@ -305,6 +333,7 @@ impl Portal {
 
 async fn probe(case: &str) -> anyhow::Result<()> {
     let behavior = match case {
+        "cancel-selection" => Behavior::CancelSelection,
         "cancel-start" => Behavior::PendingStart,
         "fd-error" => Behavior::RemoteUnavailable,
         "close-error" => Behavior::CloseRejected,
@@ -405,7 +434,7 @@ async fn probe(case: &str) -> anyhow::Result<()> {
         assert!(REQUEST_CLOSED_FIRST.load(Ordering::SeqCst));
         return Ok(());
     }
-    if case == "fd-error" {
+    if matches!(case, "fd-error" | "cancel-selection") {
         let scope = PipelineBuildScope::new_lifetime();
         let result = scope
             .run(open_wayland_portal_with(
@@ -418,7 +447,10 @@ async fn probe(case: &str) -> anyhow::Result<()> {
                 None,
             ))
             .await;
-        assert!(result.is_err());
+        let error = result
+            .err()
+            .expect("the portal should have refused the request");
+        assert_eq!(portal_grants::cancelled(&error), case == "cancel-selection");
         scope.cancel_and_join().await.map_err(anyhow::Error::msg)?;
         assert_eq!(
             live.load(Ordering::SeqCst),
@@ -534,6 +566,7 @@ fn portal_sessions_end_with_capture() {
     for case in [
         "repeat-stop",
         "committed-stop",
+        "cancel-selection",
         "cancel-start",
         "fd-error",
         "close-error",

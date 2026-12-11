@@ -43,6 +43,10 @@ mod pactl_subscribe;
 mod portal_grants;
 pub mod xfwm;
 
+pub(crate) fn wayland_share_cancelled(error: &anyhow::Error) -> bool {
+    portal_grants::cancelled(error)
+}
+
 #[cfg(test)]
 mod x11_tests;
 
@@ -889,7 +893,23 @@ async fn open_wayland_portal(
         .await
         .context("connect to XDG Desktop Portal ScreenCast")?;
     let cursor_mode = portal_cursor_mode(&proxy, show_cursor, cursor_track).await;
-    portal_grants::open(&proxy, source, cursor_mode, display, gate).await
+    let capture = portal_grants::open(&proxy, source, cursor_mode, display, gate).await?;
+    if wait_for_share_transition(source, std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref()) {
+        // The portal can return while its chooser is still animating away, including on Resume.
+        tokio::time::sleep(portal_grants::DIALOG_GONE).await;
+    }
+    Ok(capture)
+}
+
+fn wait_for_share_transition(source: &LinuxCaptureSource, desktops: Option<&str>) -> bool {
+    matches!(
+        source,
+        LinuxCaptureSource::Display | LinuxCaptureSource::Area
+    ) && desktops.is_some_and(|names| {
+        names
+            .split(':')
+            .any(|name| name.eq_ignore_ascii_case("Hyprland"))
+    })
 }
 
 async fn request_wayland_portal(
@@ -919,7 +939,9 @@ async fn request_wayland_portal(
             persist_mode,
         )
         .await
-        .context("select Wayland screen capture source")?;
+        .context("select Wayland screen capture source")?
+        .response()
+        .context("Wayland screen capture source selection")?;
 
     let response = portal_session.start(proxy).await?;
     if let Some(gate) = gate {

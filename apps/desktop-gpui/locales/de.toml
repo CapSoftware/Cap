@@ -1124,6 +1124,8 @@ delete_recording_confirm = "Möchten Sie diese Aufnahme wirklich löschen?"
 delete_screenshot_confirm = "Möchten Sie dieses Bildschirmfoto wirklich löschen?"
 
 [main.clean_capture]
+strip_title = "Platz für die Steuerung lassen"
+strip_body = "Den unteren Bildschirmrand abschneiden, damit die Leiste im Video nicht zu sehen ist."
 visible_title = "Leiste mit aufnehmen?"
 visible_body = "Es gibt weder ein Tastenkürzel noch ein Symbol zum Stoppen. Die Leiste wird im Video zu sehen sein."
 visible_action = "Mit Leiste aufnehmen"

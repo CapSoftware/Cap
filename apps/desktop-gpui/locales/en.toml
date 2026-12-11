@@ -1126,6 +1126,8 @@ delete_recording_confirm = "Are you sure you want to delete this recording?"
 delete_screenshot_confirm = "Are you sure you want to delete this screenshot?"
 
 [main.clean_capture]
+strip_title = "Leave room for controls"
+strip_body = "Crop the bottom of the screen to keep the bar out of the video."
 visible_title = "Record with the bar visible?"
 visible_body = "No shortcut or tray icon is available to stop this recording. The controls will appear in your video."
 visible_action = "Record with the bar"

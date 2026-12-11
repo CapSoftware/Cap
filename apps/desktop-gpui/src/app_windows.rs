@@ -6166,18 +6166,26 @@ fn start_clean_capture(cx: &mut App) {
 }
 
 #[cfg(target_os = "linux")]
-pub fn take_clean_capture_count_after_grant(cx: &mut App) -> Option<u32> {
+pub fn take_count_after_grant(countdown: u32, cx: &mut App) -> Option<u32> {
     if !cx.has_global::<AppWindows>() {
         return None;
     }
-    cx.global_mut::<AppWindows>()
-        .clean_capture
-        .as_mut()
-        .and_then(|lease| {
-            let seconds = lease.count_after_grant.take()?;
-            lease.counting_after_grant = true;
-            Some(seconds)
-        })
+    let windows = cx.global_mut::<AppWindows>();
+    if let Some(lease) = windows.clean_capture.as_mut() {
+        let seconds = lease.count_after_grant.take()?;
+        lease.counting_after_grant = true;
+        return Some(seconds);
+    }
+    let visible = windows.visible_capture.as_ref()?;
+    visible_count_after_grant(visible.desktop, countdown)
+}
+
+#[cfg(target_os = "linux")]
+fn visible_count_after_grant(
+    desktop: crate::linux_controls_place::Desktop,
+    seconds: u32,
+) -> Option<u32> {
+    (desktop != crate::linux_controls_place::Desktop::X11 && seconds > 0).then_some(seconds)
 }
 
 #[cfg(target_os = "linux")]
@@ -6187,13 +6195,37 @@ pub fn end_clean_capture_count(cx: &mut App) {
     }
 }
 
-/// Hides Cap's windows at the end of the Wayland countdown, as the start
-/// without a countdown does before it begins.
 #[cfg(target_os = "linux")]
-pub fn hide_clean_capture_for_start(cx: &mut App) -> anyhow::Result<CleanVisibility> {
+pub fn finish_count_after_grant(cx: &mut App) -> anyhow::Result<CleanVisibility> {
+    if let Some(visible) = cx.global::<AppWindows>().visible_capture.as_ref() {
+        // visible_capture_before_arm already hid the other windows on the granted display.
+        anyhow::ensure!(
+            visible.shared.is_some(),
+            "Screen share is no longer confirmed"
+        );
+        return Ok(Box::pin(async { Ok(()) }));
+    }
     // As put_main_window_away_for_recording marks it on every other start.
     cx.global_mut::<AppWindows>().main_hidden_by_app = true;
     hide_clean_capture_ui(cx)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn countdown_controls_clear(cx: &mut App) -> bool {
+    use crate::linux_controls_place::Desktop;
+    let windows = cx.global::<AppWindows>();
+    let Some(visible) = windows.visible_capture.as_ref() else {
+        return windows.clean_capture.is_some();
+    };
+    let (Some(shared), Some(controls)) = (visible.shared.clone(), windows.controls) else {
+        return false;
+    };
+    if visible.desktop != Desktop::Placed {
+        return true;
+    }
+    let outputs = visible.outputs.clone();
+    window_capture_displays(controls.into(), &outputs, cx)
+        .is_some_and(|on| !on.is_empty() && !on.contains(&shared))
 }
 
 /// Counts down in the main window while Cap is still on screen, then hides
@@ -6518,7 +6550,21 @@ fn controls_window_for(
 #[cfg(target_os = "linux")]
 fn visible_controls_window(height: f32, cx: &App) -> Option<VisibleControlsWindow> {
     let visible = cx.global::<AppWindows>().visible_capture.as_ref()?;
-    controls_window_for(visible.desktop, &visible.place, visible.capture_scale, height, cx)
+    let mut controls = controls_window_for(
+        visible.desktop,
+        &visible.place,
+        visible.capture_scale,
+        height,
+        cx,
+    )?;
+    if visible.area
+        && visible.place.screen() == &visible.display.id()
+        && let Some(WindowKind::LayerShell(options)) = &mut controls.kind
+    {
+        // The crop uses output coordinates. A panel's exclusive zone must not shift the bar into it.
+        options.exclusive_zone = Some(px(-1.));
+    }
+    Some(controls)
 }
 
 /// Where a display or area recording can keep the controls on screen, or
@@ -6955,6 +7001,9 @@ fn pause_visible_capture_for_window(cx: &mut App) -> bool {
         return false;
     }
     let session = RecordingSession::global(cx);
+    if session.read(cx).phase == Phase::Starting || session.read(cx).pause_pending() {
+        return true;
+    }
     if session.read(cx).phase == (Phase::Recording { paused: false }) {
         tracing::info!(
             "a Cap window was asked for during a recording; pausing first, it opens on the next press"
@@ -13414,6 +13463,17 @@ mod tests {
         assert!(error.contains("wrong visibility"));
         assert!(error.contains("window closed"));
         assert!(error.contains("missing window"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn clean_capture_visible_controls_wait_for_the_wayland_share_before_counting() {
+        use crate::linux_controls_place::Desktop;
+        for desktop in [Desktop::LayerShell, Desktop::Placed] {
+            assert_eq!(visible_count_after_grant(desktop, 3), Some(3));
+            assert_eq!(visible_count_after_grant(desktop, 0), None);
+        }
+        assert_eq!(visible_count_after_grant(Desktop::X11, 3), None);
     }
 
     #[cfg(target_os = "linux")]

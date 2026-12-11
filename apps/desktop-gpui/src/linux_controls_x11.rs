@@ -17,7 +17,7 @@ use x11rb::{
         shape::{ConnectionExt as _, SK, SO},
         xproto::{
             ColormapAlloc, ConfigureWindowAux, ConnectionExt as _, CreateGCAux, CreateWindowAux,
-            KeyButMask, MapState, StackMode, WindowClass,
+            KeyButMask, MapState, Rectangle, StackMode, WindowClass,
         },
     },
     rust_connection::RustConnection,
@@ -49,9 +49,18 @@ pub async fn available() -> bool {
         .unwrap_or(false)
 }
 
-pub async fn prepare() -> Result<Guard> {
-    tokio::task::spawn_blocking(|| {
-        let output = xfwm::Output::prepare()?;
+pub async fn prepare(area: Option<crate::camera_window::LinuxCameraPhysicalRect>) -> Result<Guard> {
+    tokio::task::spawn_blocking(move || {
+        let area = match area {
+            None => None,
+            Some(rect) => Some(Rectangle {
+                x: rect.x.try_into()?,
+                y: rect.y.try_into()?,
+                width: rect.width.try_into()?,
+                height: rect.height.try_into()?,
+            }),
+        };
+        let output = xfwm::Output::prepare(area)?;
         let (sender, requests) = mpsc::channel();
         let ready = Arc::new(AtomicBool::new(false));
         let signal = ready.clone();

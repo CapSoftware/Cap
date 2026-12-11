@@ -11,7 +11,7 @@ use x11rb::{
         shape::{ConnectionExt as _, SK},
         xproto::{
             AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, ImageOrder,
-            KeyButMask, MapState,
+            KeyButMask, MapState, Rectangle,
         },
     },
     rust_connection::RustConnection,
@@ -29,6 +29,7 @@ pub struct Output {
     pixmap: u32,
     width: u16,
     height: u16,
+    recording_rect: (i16, i16, u16, u16),
     controls: OnceLock<u32>,
     started: AtomicBool,
     lost: AtomicBool,
@@ -104,7 +105,7 @@ pub fn available() -> bool {
 }
 
 impl Output {
-    pub fn prepare() -> Result<Arc<Self>> {
+    pub fn prepare(area: Option<Rectangle>) -> Result<Arc<Self>> {
         let mut active = ACTIVE
             .lock()
             .map_err(|_| anyhow::anyhow!("X11 capture unavailable"))?;
@@ -151,6 +152,7 @@ impl Output {
                 && height >= 320,
             "Unexpected Xfwm4 output size"
         );
+        let recording_rect = recording_rect((width, height), area)?;
         for window in [root, overlay, surface, manager] {
             connection
                 .change_window_attributes(
@@ -176,6 +178,7 @@ impl Output {
             pixmap,
             width,
             height,
+            recording_rect,
             controls: OnceLock::new(),
             started: AtomicBool::new(false),
             lost: AtomicBool::new(false),
@@ -262,12 +265,8 @@ impl Output {
             .upgrade();
         if let Some(output) = &output {
             ensure!(
-                output.root == root
-                    && x == 0
-                    && y == 0
-                    && output.width & !1 == width
-                    && output.height & !1 == height,
-                "X11 floating controls require a single complete display"
+                output.root == root && output.recording_rect == (x, y, width, height),
+                "X11 recording bounds changed after preparing floating controls"
             );
             output.validate()?;
         }
@@ -373,7 +372,24 @@ fn desktop_drags_survive_crossing_controls_and_other_buttons() {
     assert_eq!(buttons.visible(), KeyButMask::default());
 }
 
-fn includes((width, height): (u16, u16), area: x11rb::protocol::xproto::Rectangle) -> bool {
+fn recording_rect(
+    (width, height): (u16, u16),
+    area: Option<Rectangle>,
+) -> Result<(i16, i16, u16, u16)> {
+    let area = area.unwrap_or(Rectangle {
+        x: 0,
+        y: 0,
+        width: width & !1,
+        height: height & !1,
+    });
+    ensure!(
+        includes((width, height), area) && area.width & 1 == 0 && area.height & 1 == 0,
+        "Invalid X11 recording bounds for the protected display"
+    );
+    Ok((area.x, area.y, area.width, area.height))
+}
+
+fn includes((width, height): (u16, u16), area: Rectangle) -> bool {
     area.x >= 0
         && area.y >= 0
         && area.width > 0
@@ -384,7 +400,6 @@ fn includes((width, height): (u16, u16), area: x11rb::protocol::xproto::Rectangl
 
 #[test]
 fn screenshots_stay_on_the_protected_display_including_odd_edges() {
-    use x11rb::protocol::xproto::Rectangle;
     let valid = |x, y, width, height| {
         includes(
             (1281, 721),
@@ -403,4 +418,28 @@ fn screenshots_stay_on_the_protected_display_including_odd_edges() {
     assert!(!valid(1, 0, 1281, 721));
     assert!(!valid(0, 1, 1281, 721));
     assert!(!valid(i16::MAX, 0, u16::MAX, 1));
+}
+
+#[test]
+fn protected_recording_pins_the_even_crop_at_its_original_offset() {
+    let bounds = (1281, 721);
+    assert_eq!(recording_rect(bounds, None).unwrap(), (0, 0, 1280, 720));
+    let rect = |x, y, width, height| {
+        recording_rect(
+            bounds,
+            Some(Rectangle {
+                x,
+                y,
+                width,
+                height,
+            }),
+        )
+    };
+    assert_eq!(rect(13, 9, 1268, 712).unwrap(), (13, 9, 1268, 712));
+    assert!(rect(14, 9, 1268, 712).is_err());
+    assert!(rect(13, 10, 1268, 712).is_err());
+    assert!(rect(13, 9, 1267, 712).is_err());
+    assert!(rect(13, 9, 1268, 711).is_err());
+    assert!(rect(-1, 9, 1268, 712).is_err());
+    assert!(rect(13, 9, 0, 712).is_err());
 }
