@@ -416,6 +416,22 @@ impl EditorWindow {
         if hidden {
             return Vec::new();
         }
+        if overlay_side_panel(viewport_width) {
+            if !self.panel_overlay_open && !panel_flow {
+                return Vec::new();
+            }
+            return vec![
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(8.))
+                    .w(px(self.panel_width(viewport_width)))
+                    .occlude()
+                    .child(self.render_side_panel(viewport_width, window))
+                    .into_any_element(),
+            ];
+        }
         let grip = self.render_panel_grip(cx).into_any_element();
         let panel = self.render_side_panel(viewport_width, window);
         if self
