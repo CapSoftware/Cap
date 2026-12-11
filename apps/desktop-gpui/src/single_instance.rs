@@ -975,11 +975,12 @@ fn write_linux_reopen_request(
     writer.write_all(actions)
 }
 
-/// The newest activation token a relaunch brought, until the window it
-/// raises is shown.
+/// The newest activation token a relaunch brought, and when it came, until
+/// the window it raises is shown or the dialog its link asks for opens.
 #[cfg(target_os = "linux")]
-fn pending_activation_token() -> &'static std::sync::Mutex<Option<String>> {
-    static TOKEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+fn pending_activation_token() -> &'static std::sync::Mutex<Option<(String, std::time::Instant)>> {
+    static TOKEN: std::sync::Mutex<Option<(String, std::time::Instant)>> =
+        std::sync::Mutex::new(None);
     &TOKEN
 }
 
@@ -1054,7 +1055,8 @@ fn receive_linux_reopen(
     if let Some(token) = token {
         *pending_activation_token()
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(token);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((token, std::time::Instant::now()));
     }
     match requests.try_send(actions) {
         Ok(()) => {}
@@ -1259,6 +1261,15 @@ fn raise_shown_window_with_token(token: String, cx: &mut gpui::App) {
         Some(onboarding) => onboarding.into(),
         None => windows.main.into(),
     };
+    raise_shown_window_with_token_to(target, token, cx);
+}
+
+#[cfg(target_os = "linux")]
+fn raise_shown_window_with_token_to(
+    target: gpui::AnyWindowHandle,
+    token: String,
+    cx: &mut gpui::App,
+) {
     cx.spawn(async move |cx| {
         for delay in [0, 150, 400, 1000] {
             cx.background_executor()
@@ -1293,7 +1304,8 @@ pub fn init_linux_reopen(cx: &mut gpui::App) {
                 let token = pending_activation_token()
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take();
+                    .take()
+                    .map(|(token, _)| token);
                 if linux_reopen_allowed(current.phase, current.mode(), current.instant_cleanup_safe()) {
                     crate::app_windows::show_main_window(cx);
                     if let Some(token) = token {
@@ -1307,6 +1319,145 @@ pub fn init_linux_reopen(cx: &mut gpui::App) {
         }
     })
     .detach();
+    let activations = linux_activation_channel().1.clone();
+    cx.spawn(async move |cx| {
+        while activations.recv_async().await.is_ok() {
+            cx.update(raise_for_activation);
+        }
+    })
+    .detach();
+}
+
+/// How long a relaunch's token stays usable for what its link asked for.
+/// The URL prompt opens within moments of the link; an older token belongs
+/// to something the person has moved on from.
+#[cfg(target_os = "linux")]
+const LAUNCH_TOKEN_FRESH: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How soon after `activate_app` a dialog counts as the thing to bring
+/// forward. Callers open their dialog on the next line.
+#[cfg(target_os = "linux")]
+const DIALOG_AFTER_ACTIVATE: std::time::Duration = std::time::Duration::from_secs(1);
+
+#[cfg(target_os = "linux")]
+fn take_fresh(
+    slot: &mut Option<(String, std::time::Instant)>,
+    now: std::time::Instant,
+) -> Option<String> {
+    let (token, at) = slot.take()?;
+    (now.saturating_duration_since(at) <= LAUNCH_TOKEN_FRESH).then_some(token)
+}
+
+/// The token of a relaunch that arrived moments ago with a link, taken once.
+#[cfg(target_os = "linux")]
+fn take_fresh_launch_token() -> Option<String> {
+    take_fresh(
+        &mut pending_activation_token()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        std::time::Instant::now(),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn activation_request() -> &'static std::sync::Mutex<Option<std::time::Instant>> {
+    static REQUEST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    &REQUEST
+}
+
+#[cfg(target_os = "linux")]
+fn linux_activation_channel() -> &'static (flume::Sender<()>, flume::Receiver<()>) {
+    static CHANNEL: std::sync::OnceLock<(flume::Sender<()>, flume::Receiver<()>)> =
+        std::sync::OnceLock::new();
+    CHANNEL.get_or_init(|| flume::bounded(1))
+}
+
+/// `platform::activate_app` on Linux, where Cap cannot make itself the
+/// active app. A dialog that opens right after takes the request (see
+/// [`take_linux_activation_for_dialog`]); with no dialog, Cap's front window
+/// is raised once the caller yields, as after a sign-in in the browser.
+#[cfg(target_os = "linux")]
+pub fn request_linux_activation() {
+    *activation_request()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
+    let _ = linux_activation_channel().0.try_send(());
+}
+
+/// For a dialog Cap opens right after `activate_app`: `None` when nothing
+/// asked for it, else the token the compositor should honour, if Cap holds
+/// one (a relaunch's, from the launcher that opened the link).
+#[cfg(target_os = "linux")]
+pub fn take_linux_activation_for_dialog() -> Option<Option<String>> {
+    dialog_activation(
+        &mut activation_request()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        &mut pending_activation_token()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        std::time::Instant::now(),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn dialog_activation(
+    request: &mut Option<std::time::Instant>,
+    token: &mut Option<(String, std::time::Instant)>,
+    now: std::time::Instant,
+) -> Option<Option<String>> {
+    let requested = request.take()?;
+    (now.saturating_duration_since(requested) <= DIALOG_AFTER_ACTIVATE)
+        .then(|| take_fresh(token, now))
+}
+
+/// The window a person would see come forward: the picker, Settings,
+/// onboarding, the newest editor, else the main window if it is out.
+#[cfg(target_os = "linux")]
+fn front_window(windows: &crate::app_windows::AppWindows) -> Option<gpui::AnyWindowHandle> {
+    windows
+        .overlays
+        .first()
+        .map(|(_, overlay)| (*overlay).into())
+        .or(windows.settings.map(Into::into))
+        .or(windows.onboarding.map(Into::into))
+        .or(windows.editors.last().map(|(_, editor)| (*editor).into()))
+        .or(windows
+            .screenshot_editors
+            .last()
+            .map(|(_, editor)| (*editor).into()))
+        .or((!windows.main_hidden_by_app).then(|| windows.main.into()))
+}
+
+/// An `activate_app` no dialog took. X11 sends `_NET_ACTIVE_WINDOW`. Wayland
+/// uses a relaunch's token if one just came, else asks the compositor for
+/// one: GNOME and KDE refuse a token to an app the person is not using, and
+/// show that Cap wants attention instead ("Cap is ready" on GNOME).
+#[cfg(target_os = "linux")]
+fn raise_for_activation(cx: &mut gpui::App) {
+    let requested = activation_request()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if requested.is_none() {
+        return;
+    }
+    let Some(target) = front_window(cx.global::<crate::app_windows::AppWindows>()) else {
+        tracing::info!("activate_app: no Cap window is out to bring forward");
+        return;
+    };
+    match take_fresh_launch_token() {
+        Some(token) => {
+            tracing::info!("activate_app: raising Cap's front window with a relaunch's token");
+            raise_shown_window_with_token_to(target, token, cx);
+        }
+        None => {
+            tracing::info!("activate_app: asking the desktop to bring Cap's front window forward");
+            if let Err(error) = target.update(cx, |_, window, _| window.activate_window()) {
+                tracing::warn!(%error, "Cap's front window was gone before it could be raised");
+            }
+        }
+    }
 }
 
 /// Held until this launch has published its pidfile and endpoint, so the next
@@ -4126,5 +4277,59 @@ mod takeover_step_tests {
         assert_eq!(takeover_step(8, Some(7), None), TakeoverStep::Ask);
         assert_eq!(takeover_step(7, Some(7), Some(7)), TakeoverStep::GiveUp);
         assert_eq!(takeover_step(8, Some(8), Some(7)), TakeoverStep::End);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_activation_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// A link's launcher token goes to the dialog Cap opens for that link
+    /// right after `activate_app`, once.
+    #[test]
+    fn the_dialog_after_activate_app_takes_the_link_token_once() {
+        let now = Instant::now();
+        let mut request = Some(now);
+        let mut token = Some(("launcher-token".to_string(), now));
+        assert_eq!(
+            dialog_activation(&mut request, &mut token, now + Duration::from_millis(5)),
+            Some(Some("launcher-token".to_string()))
+        );
+        assert_eq!((request, &token), (None, &None));
+        assert_eq!(dialog_activation(&mut request, &mut token, now), None);
+    }
+
+    /// No request: the dialog was not what `activate_app` asked for, and a
+    /// token waiting for a reopen stays where it is.
+    #[test]
+    fn a_dialog_nobody_asked_to_bring_forward_leaves_the_token() {
+        let now = Instant::now();
+        let mut token = Some(("launcher-token".to_string(), now));
+        assert_eq!(dialog_activation(&mut None, &mut token, now), None);
+        assert!(token.is_some());
+        let mut late = Some(now);
+        assert_eq!(
+            dialog_activation(&mut late, &mut token, now + Duration::from_secs(2)),
+            None
+        );
+        assert!(token.is_some());
+    }
+
+    /// An old token is used up without being handed on.
+    #[test]
+    fn a_stale_link_token_is_not_handed_on() {
+        let now = Instant::now();
+        let mut token = Some(("old".to_string(), now));
+        let later = now + Duration::from_secs(11);
+        assert_eq!(
+            dialog_activation(&mut Some(later), &mut token, later),
+            Some(None)
+        );
+        assert!(token.is_none());
+        let mut fresh = Some(("new".to_string(), now));
+        let edge = now + Duration::from_secs(10);
+        assert_eq!(take_fresh(&mut fresh, edge).as_deref(), Some("new"));
+        assert_eq!(take_fresh(&mut fresh, now), None);
     }
 }
