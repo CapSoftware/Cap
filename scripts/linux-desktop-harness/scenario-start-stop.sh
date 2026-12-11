@@ -68,7 +68,7 @@ use_control() {
     approve)
       local scope="Add Keyboard Shortcuts" button="^Add$"
       [[ ${DESKTOP:-gnome} == kde ]] && scope="xdg-desktop-portal-kde" button="^OK$"
-      python3 "$here/atspi-press.py" "${2:-$scope}" "${3:-$button}" 20 >>"$out/actions.log" 2>&1
+      python3 "$here/atspi-press.py" "${2:-$scope}" "${3:-$button}" 20 "${4:-0}" >>"$out/actions.log" 2>&1
       ;;
     # No tray and no shortcut: Cap records with its controls on screen. Find
     # that window, then click the red Stop button in it with the pointer.
@@ -145,6 +145,14 @@ attempt() {
   # GNOME's portal draws this dialog on GNOME, and on niri, which uses it;
   # KDE's portal on Plasma.
   if [[ ${DESKTOP:-gnome} == gnome || $DESKTOP == niri ]] && ! wait_log "recording started" 4 "$started_before"; then
+    # With two or more monitors GNOME picks none, and Share stays disabled
+    # until one is: PICK_MONITOR=<index> picks it first. Headless GNOME
+    # names every virtual monitor MetaVendor.
+    if [[ -n ${PICK_MONITOR:-} ]]; then
+      use_control approve "Share Screen|xdg-desktop-portal-gnome" "^MetaVendor$" "$PICK_MONITOR"
+      # Share turns sensitive a moment after the pick.
+      sleep 1
+    fi
     use_control approve "Share Screen|xdg-desktop-portal-gnome" "^Share$"
   elif [[ $DESKTOP == kde ]] && ! wait_log "recording started" 4 "$started_before"; then
     # KDE's dialog lists each screen as a button that shares it.

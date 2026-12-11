@@ -2,7 +2,10 @@
 """Press a button in another app's dialog through the accessibility tree,
 the action a pointer click performs.
 
-Usage: atspi-press.py <app or window name regex> <button name regex> [timeout seconds]
+Usage: atspi-press.py <app or window name regex> <button name regex> [timeout seconds] [index]
+
+index picks among buttons with the same name (0, the first, by default):
+GNOME's share dialog names every monitor after its vendor.
 """
 import re
 import sys
@@ -26,7 +29,8 @@ def walk(node, depth=0):
         yield from walk(child, depth + 1)
 
 
-def find(scope_re, button_re):
+def find(scope_re, button_re, nth=0):
+    found = 0
     desktop = Atspi.get_desktop(0)
     for index in range(desktop.get_child_count()):
         app = desktop.get_child_at_index(index)
@@ -49,7 +53,9 @@ def find(scope_re, button_re):
                 node.get_role_name() == "button"
             )
             if is_button and button_re.search(name):
-                return node
+                if found == nth:
+                    return node
+                found += 1
     return None
 
 
@@ -57,13 +63,14 @@ def main() -> int:
     scope_re = re.compile(sys.argv[1])
     button_re = re.compile(sys.argv[2])
     deadline = time.time() + (float(sys.argv[3]) if len(sys.argv) > 3 else 10)
+    nth = int(sys.argv[4]) if len(sys.argv) > 4 else 0
     while time.time() < deadline:
-        button = find(scope_re, button_re)
+        button = find(scope_re, button_re, nth)
         if button is not None:
             action = button.get_action_iface()
             if action is not None and action.get_n_actions() > 0:
                 action.do_action(0)
-                print(f"pressed '{button.get_name()}' in {sys.argv[1]}")
+                print(f"pressed '{button.get_name()}' #{nth} in {sys.argv[1]}")
                 return 0
         time.sleep(0.5)
     print(f"no button {sys.argv[2]} in {sys.argv[1]}")

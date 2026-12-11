@@ -27,7 +27,10 @@ Each run (`run-desktop.sh <desktop> <package> <out-dir> [KEY=VALUE...]`):
    They skip items that have left the bus. On GNOME, `LAUNCH=terminal
    TRAY_CLICK=pointer GNOME_UNSAFE=1` takes the tray fallback by clicking the
    icon in the top bar and the entry of the menu it opens (`panel-locate.py`,
-   `mutter-pointer.py`);
+   `mutter-pointer.py`). With two or more monitors GNOME's share dialog picks
+   none and keeps Share disabled: `PICK_MONITOR=<index>` picks that monitor
+   first, as a person would (`VIRTUAL_MONITORS="1920x1080 1920x1080"
+   PICK_MONITOR=0`);
 4. writes `result.txt`, which `check-results.sh` turns into pass or fail.
 
 `SCENARIO=clipboard` (niri, Hyprland) opens Cap's teleprompter, pastes text
