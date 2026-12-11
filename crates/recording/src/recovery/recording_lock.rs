@@ -99,7 +99,10 @@ impl RecordingLock {
                     } else {
                         (5, 10)
                     };
-                    if attempts >= retries || !(missing || is_busy(&error)) {
+                    // Windows can report access denied while another process's
+                    // last handle keeps the deleted lock directory pending.
+                    let pending_delete = cfg!(windows) && error.raw_os_error() == Some(5);
+                    if attempts >= retries || !(missing || pending_delete || is_busy(&error)) {
                         let _ = remove_lock_dir(directory);
                         return Err(error);
                     }
@@ -343,8 +346,9 @@ fn is_busy(error: &io::Error) -> bool {
 
 // On APFS, removing the last sibling's lock directory during open(O_CREAT)
 // can fail the open with EINVAL or return a file with no directory entry.
+// Windows can leave the directory pending deletion during the same race.
 fn with_lock_directory<T>(operation: impl FnOnce() -> T) -> T {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let _guard = {
         static DIRECTORY: Mutex<()> = Mutex::new(());
         DIRECTORY.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1016,7 +1020,7 @@ mod tests {
         drop(after_finalize);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn sibling_recordings_can_recreate_the_lock_directory_concurrently() {
         let root = tempfile::tempdir().unwrap();
@@ -1113,6 +1117,26 @@ mod tests {
             assert!(is_busy(&io::Error::from_raw_os_error(32)));
             assert!(is_busy(&io::Error::from_raw_os_error(33)));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_read_only_lock_still_reports_access_denied() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project.cap");
+        std::fs::create_dir(&project).unwrap();
+        let (_, path) = lock_path(&project).unwrap();
+        super::create_lock_dir(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, []).unwrap();
+        let original = path.metadata().unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&path, read_only).unwrap();
+        let result = RecordingLock::acquire(&project);
+        std::fs::set_permissions(&path, original).unwrap();
+        let error = result.err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!is_busy(&error));
     }
 
     #[test]
