@@ -214,11 +214,7 @@ pub async fn run_playback(args: PlaybackArgs, json: bool) -> Result<(), String> 
     };
 
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&report)
-                .map_err(|e| format!("failed to serialize report: {e}"))?
-        );
+        crate::write_json(&report)?;
     } else {
         if let Some(m) = &report.raw {
             println!(

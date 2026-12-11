@@ -1160,6 +1160,23 @@ fn project_config_commands_reject_directories_without_recordings() {
 }
 
 #[test]
+fn inconclusive_playback_prints_one_json_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = cap()
+        .args(["selftest", "playback", "--project"])
+        .arg(dir.path().join("missing.cap"))
+        .args(["--skip-export", "--json"])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let report = parse_json(&output);
+    assert_eq!(report["verdict"], "inconclusive");
+    assert!(report["summary"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(stderr(&output).contains("sync check inconclusive"));
+}
+
+#[test]
 fn export_missing_project_emits_json_error_event() {
     let output = run(&["export", "/this/path/does/not/exist.cap", "--progress-json"]);
     assert!(!output.status.success());
