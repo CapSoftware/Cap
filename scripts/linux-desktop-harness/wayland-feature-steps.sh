@@ -551,6 +551,32 @@ else:
   fi
 fi
 
+wait_scroll_editor() {
+  local previous="" bounds
+  wait_log "screenshot editor window opened" 15 && wait_log "screenshot frame revision=" 20 || return 1
+  for _ in $(seq 20); do
+    kill -0 "$pid" 2>/dev/null || return 1
+    bounds=$(shell_json "(() => {
+      const w = global.display.list_all_windows().find(w =>
+        w.get_pid() === $pid && w.get_title() === 'Cap Screenshot Editor' &&
+        w.showing_on_its_workspace() && w.get_compositor_private()?.mapped);
+      if (!w) return '';
+      const f = w.get_frame_rect();
+      const work = global.workspace_manager.get_active_workspace().get_work_area_for_monitor(w.get_monitor());
+      if (f.width <= 0 || f.height <= 0 || f.x < work.x || f.y < work.y ||
+          f.x + f.width > work.x + work.width || f.y + f.height > work.y + work.height) return '';
+      return [f.x, f.y, f.width, f.height];
+    })()")
+    if [[ -n $bounds && $bounds == "$previous" ]]; then
+      note "scroll editor bounds: $bounds"
+      return 0
+    fi
+    previous=$bounds
+    sleep 0.25
+  done
+  return 1
+}
+
 if want scroll && [[ $input == yes ]]; then
   GDK_BACKEND=wayland gjs -m "$here/scroll-window.js" >"$out/scroll-window.log" 2>&1 &
   scroller=$!
@@ -561,9 +587,11 @@ if want scroll && [[ $input == yes ]]; then
 import json, sys
 store = json.load(open(sys.argv[1]))
 store.setdefault("scrolling_capture", {})["guideShown"] = True
+store.setdefault("screenshot_after_capture", {})["openEditor"] = True
 json.dump(store, open(sys.argv[1], "w"), indent=2)
 PY
-  launch scroll CAP_GPUI_AUTO_SCROLLING="$((wx + 20)),$((wy + 80)),$((ww - 40)),400,done=30"
+  launch scroll RUST_LOG=info,cap_gpui::screenshot_editor=debug \
+    CAP_GPUI_AUTO_SCROLLING="$((wx + 20)),$((wy + 80)),$((ww - 40)),400,done=30"
   if wait_log "scrolling capture region chosen" 40; then
     sleep 3
     note "scroll pick at the wheel: $(picked_at $((wx + ww / 2)) $((wy + 280)))"
@@ -576,6 +604,13 @@ PY
       rows=$(python3 "$here/scroll-rows.py" "$out/shots/scroll.png" 2>&1)
       note "scroll rows: $rows"
       result scroll "$rows"
+      if [[ $kde != yes ]]; then
+        if wait_scroll_editor; then
+          result scroll_editor visible-and-fitted
+        else
+          result scroll_editor failed
+        fi
+      fi
     else
       result scroll "no-capture ($(grep -a 'scrolling capture' "$log" | tail -2 | cut -c1-160 | tr '\n' ' '))"
     fi

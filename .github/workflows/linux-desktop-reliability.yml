@@ -558,7 +558,8 @@ jobs:
             exit 1
           fi
           for line in timer_fired=yes timer_click_reached_window=yes timer_ring_cancel=yes timer_cancel_took_nothing=yes \
-            pin_locked_click_through=1 pin_hidden_unlocked_click_through=2 copy_pixels=0 copy_clipboard=image; do
+            pin_locked_click_through=1 pin_hidden_unlocked_click_through=2 scroll_editor=visible-and-fitted \
+            copy_pixels=0 copy_clipboard=image; do
             grep -qx "$line" "$result"
           done
           grep -Eq '^magnifier=loupe=[1-9]' "$result"

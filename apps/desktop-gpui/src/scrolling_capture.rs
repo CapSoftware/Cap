@@ -3282,7 +3282,8 @@ fn close_windows(cx: &mut App) -> Option<gpui::Entity<ScrollSession>> {
         .map(|current| (current.session.clone(), current.windows.clone()))?;
     cx.remove_global::<SessionWindows>();
     platform::unregister_return_hotkey();
-    for handle in windows {
+    // Wayland requires the newest popup to close first and its parent to close last.
+    for handle in windows.into_iter().rev() {
         handle
             .update(cx, |_, window, _| window.remove_window())
             .ok();
