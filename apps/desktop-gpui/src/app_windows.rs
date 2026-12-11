@@ -11097,6 +11097,9 @@ pub fn empty_overlays_for_screenshot(cx: &mut App) -> Option<impl Future<Output 
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let scheduled = handle.update(cx, |view, window, cx| {
             view.empty_for_capture(cx);
+            if crate::capture_overlay::leave_fullscreen_for_copy() && window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
             // The next frame draws the empty overlay. The compositor asks for
             // the one after it once it has put that frame on screen.
             window.on_next_frame(move |window, _| {

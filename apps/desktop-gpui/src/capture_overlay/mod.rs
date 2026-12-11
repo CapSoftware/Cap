@@ -779,29 +779,75 @@ pub fn opening_grab(mode: TargetType, recording_mode: Mode, freeze: bool) -> Opt
     }
 }
 
-/// Whether a picker needs `grab` taken: where there is no glass (Linux) the
-/// still under a live picker feeds the magnifier, and on GNOME with more than
-/// one display it is what the picker shows.
 pub fn opening_grab_needed(grab: OpeningGrab, magnifier: bool) -> bool {
     grab == OpeningGrab::Freeze
         || crate::overlay_backdrop::SUPPORTED
         || magnifier
-        || (stills_under_gnome_picker() && scap_targets::Display::list().len() > 1)
+        || stills_under_gnome_picker(|| scap_targets::Display::list().len())
 }
 
-/// GNOME paints black behind a see-through fullscreen window, and with more
-/// than one display the picker's displays showed it: there they show the
-/// still grabbed as the picker opened.
-pub fn stills_under_gnome_picker() -> bool {
+#[cfg(target_os = "linux")]
+static GNOME_SHELL_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "linux")]
+fn gnome_picker_needs_still(
+    gnome_wayland: bool,
+    version: Option<&str>,
+    display_count: impl FnOnce() -> usize,
+) -> bool {
+    gnome_wayland && (black_fullscreen_background(version) || display_count() > 1)
+}
+
+#[cfg(target_os = "linux")]
+fn black_fullscreen_background(version: Option<&str>) -> bool {
+    version.and_then(|v| v.split('.').next()) == Some("46")
+}
+
+#[cfg(target_os = "linux")]
+pub fn leave_fullscreen_for_copy() -> bool {
+    black_fullscreen_background(GNOME_SHELL_VERSION.get().map(String::as_str))
+}
+
+#[cfg(target_os = "linux")]
+pub async fn probe_gnome_picker() {
+    if !crate::app_windows::uses_wayland() || !crate::linux_portal_id::is_gnome_session() {
+        return;
+    }
+    let probe = async {
+        let bus = ashpd::zbus::Connection::session().await?;
+        ashpd::zbus::Proxy::new(
+            &bus,
+            "org.gnome.Shell",
+            "/org/gnome/Shell",
+            "org.gnome.Shell",
+        )
+        .await?
+        .get_property::<String>("ShellVersion")
+        .await
+    };
+    if let Ok(Ok(version)) = tokio::time::timeout(Duration::from_millis(300), probe).await {
+        let _ = GNOME_SHELL_VERSION.set(version);
+    }
+}
+
+// Mutter 46 paints black behind a transparent fullscreen window even on one
+// display. Only the picker uses this still. The final crop must stay live.
+pub fn stills_under_gnome_picker(display_count: impl FnOnce() -> usize) -> bool {
     #[cfg(target_os = "linux")]
     {
         static GNOME_WAYLAND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *GNOME_WAYLAND.get_or_init(|| {
+        let gnome_wayland = *GNOME_WAYLAND.get_or_init(|| {
             crate::app_windows::uses_wayland() && crate::linux_portal_id::is_gnome_session()
-        })
+        });
+        gnome_picker_needs_still(
+            gnome_wayland,
+            GNOME_SHELL_VERSION.get().map(String::as_str),
+            display_count,
+        )
     }
     #[cfg(not(target_os = "linux"))]
     {
+        let _ = display_count;
         false
     }
 }

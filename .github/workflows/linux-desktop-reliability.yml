@@ -518,6 +518,21 @@ jobs:
             done
           fi
 
+      - name: GNOME 50 live area picker on one display
+        env:
+          DEV_BIN: ${{ runner.temp }}/build/cap-gpui
+          DEV_LIBS: ${{ runner.temp }}/build/libs
+          SCENARIO: wayland-shots
+        run: |
+          result="$RUNNER_TEMP/out/gnome-live-area/result.txt"
+          sudo -E timeout 12m bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
+            "$RUNNER_TEMP/out/gnome-live-area" GNOME_UNSAFE=1 VIRTUAL_MONITORS=1920x1080 STEPS=live-area
+          cat "$result"
+          for line in displays=1 live_area_picker_before=live live_area_picker_after=live \
+            live_area=pixels-match-live capture_failed=0 panics=0; do
+            grep -Fxq "$line" "$result"
+          done
+
       - name: GNOME 50 picker features on two displays (freeze, magnifier, text, self-timer, pins, scrolling, copy)
         env:
           DEV_BIN: ${{ runner.temp }}/build/cap-gpui
