@@ -2782,7 +2782,9 @@ fn open(
         };
         #[cfg(target_os = "linux")]
         let preview = if wayland {
-            open_wayland_panel(frame, &region.display, parent, false, cx, preview)
+            parent.and_then(|parent| {
+                open_wayland_panel(frame, &region.display, Some(parent), false, cx, preview)
+            })
         } else {
             open_panel(frame.offset(display), false, false, level, cx, preview)
         };
@@ -2799,7 +2801,9 @@ fn open(
     };
     #[cfg(target_os = "linux")]
     let bar = if wayland {
-        open_wayland_panel(controls, &region.display, parent, true, cx, bar)
+        parent.and_then(|parent| {
+            open_wayland_panel(controls, &region.display, Some(parent), true, cx, bar)
+        })
     } else {
         open_panel(controls.offset(display), true, true, level, cx, bar)
     };
@@ -3022,9 +3026,32 @@ fn around(display: Rect, hole: Rect) -> Vec<gpui::Bounds<gpui::Pixels>> {
     .collect()
 }
 
-/// Wayland places no window where an app asks: the backdrop (no `parent`)
-/// fills its display's output, and the other panels are popups anchored to
-/// it at `frame` (display-local points).
+// KWin can place XDG children before the fullscreen backdrop has settled.
+// At 1600×900 this shifts both panels by (800, 450) and records a titlebar.
+#[cfg(target_os = "linux")]
+fn plasma_layer(frame: Rect, backdrop: bool) -> gpui::layer_shell::LayerShellOptions {
+    use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
+
+    LayerShellOptions {
+        namespace: "cap-scrolling-capture".into(),
+        layer: if backdrop { Layer::Top } else { Layer::Overlay },
+        anchor: Anchor::TOP | Anchor::LEFT,
+        exclusive_zone: Some(px(-1.)),
+        margin: Some((
+            px(frame.y.round() as f32),
+            px(0.),
+            px(0.),
+            px(frame.x.round() as f32),
+        )),
+        keyboard_interactivity: if backdrop {
+            KeyboardInteractivity::Exclusive
+        } else {
+            KeyboardInteractivity::None
+        },
+        ..Default::default()
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn open_wayland_panel<V: Render + 'static>(
     frame: Rect,
@@ -3035,7 +3062,19 @@ fn open_wayland_panel<V: Render + 'static>(
     build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
 ) -> Option<WindowHandle<V>> {
     let size_of = size(px(frame.width as f32), px(frame.height as f32));
+    let plasma = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| {
+        desktop
+            .split(':')
+            .any(|name| name.eq_ignore_ascii_case("KDE"))
+    }) && crate::linux_controls_place::wayland_has_layer_shell();
     let (kind, bounds) = match parent {
+        _ if plasma => (
+            WindowKind::LayerShell(plasma_layer(frame, parent.is_none())),
+            WindowBounds::Windowed(gpui::Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size_of,
+            }),
+        ),
         Some(parent) => (
             WindowKind::AnchoredPopup(gpui::popup::PopupOptions {
                 parent,
@@ -4221,6 +4260,37 @@ impl HarnessPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn plasma_places_panels_from_the_output_origin_and_only_the_backdrop_takes_keys() {
+        use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer};
+        let bar = Rect {
+            x: 61.,
+            y: 774.,
+            width: 773.,
+            height: 44.,
+        };
+        let options = plasma_layer(bar, false);
+        assert!(matches!(options.layer, Layer::Overlay));
+        assert_eq!(options.anchor, Anchor::TOP | Anchor::LEFT);
+        assert_eq!(options.exclusive_zone, Some(px(-1.)));
+        assert_eq!(options.margin, Some((px(774.), px(0.), px(0.), px(61.))));
+        assert_eq!(options.keyboard_interactivity, KeyboardInteractivity::None);
+        let display = Rect {
+            x: 0.,
+            y: 0.,
+            width: 1600.,
+            height: 900.,
+        };
+        let backdrop = plasma_layer(display, true);
+        assert!(matches!(backdrop.layer, Layer::Top));
+        assert_eq!(
+            backdrop.keyboard_interactivity,
+            KeyboardInteractivity::Exclusive
+        );
+        assert_eq!(backdrop.margin, Some((px(0.), px(0.), px(0.), px(0.))));
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
