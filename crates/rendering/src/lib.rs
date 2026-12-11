@@ -7341,7 +7341,11 @@ mod tests {
                             ..Default::default()
                         };
                         camera.background_blur.mode = cap_project::BackgroundBlurMode::Remove;
-                        let padding = if cfg!(target_os = "macos") { 0.0 } else { 50.0 };
+                        let padding = if cfg!(any(target_os = "macos", target_os = "linux")) {
+                            0.0
+                        } else {
+                            50.0
+                        };
                         let expected_x = match x {
                             CameraXPosition::Left => padding,
                             CameraXPosition::Center => (output[0] - subject[0]) / 2.0,
@@ -7784,11 +7788,16 @@ mod style_image_tests {
             let camera = uniforms.camera.expect("overlay");
             assert_eq!(
                 camera.preserve_source_alpha,
-                if cfg!(target_os = "macos") { 1.0 } else { 0.0 }
+                if cfg!(any(target_os = "macos", target_os = "linux")) {
+                    1.0
+                } else {
+                    0.0
+                }
             );
             assert_eq!(
                 uniforms.camera_background_effect_mode(),
-                cfg!(target_os = "macos").then_some(cap_camera_effects::BlurMode::Remove)
+                cfg!(any(target_os = "macos", target_os = "linux"))
+                    .then_some(cap_camera_effects::BlurMode::Remove)
             );
             if let Some(camera_only) = uniforms.camera_only {
                 assert_eq!(camera_only.preserve_source_alpha, 0.0);
@@ -11819,6 +11828,33 @@ fn camera_blur_output_is_available(
     })
 }
 
+#[cfg(test)]
+mod blur_mode_from_config_tests {
+    use super::*;
+
+    #[test]
+    fn cutout_is_drawn_on_macos_and_linux_and_windows_keeps_its_modes() {
+        let mode = |mode| blur_mode_from_config(&cap_project::BackgroundBlurConfig { mode });
+        assert_eq!(mode(cap_project::BackgroundBlurMode::Off), None);
+        assert_eq!(
+            mode(cap_project::BackgroundBlurMode::Light),
+            Some(cap_camera_effects::BlurMode::Light)
+        );
+        assert_eq!(
+            mode(cap_project::BackgroundBlurMode::Heavy),
+            Some(cap_camera_effects::BlurMode::Heavy)
+        );
+        assert_eq!(
+            mode(cap_project::BackgroundBlurMode::Remove),
+            if cfg!(target_os = "windows") {
+                None
+            } else {
+                Some(cap_camera_effects::BlurMode::Remove)
+            }
+        );
+    }
+}
+
 fn blur_mode_from_config(
     config: &cap_project::BackgroundBlurConfig,
 ) -> Option<cap_camera_effects::BlurMode> {
@@ -11827,7 +11863,8 @@ fn blur_mode_from_config(
         cap_project::BackgroundBlurMode::Light => Some(cap_camera_effects::BlurMode::Light),
         cap_project::BackgroundBlurMode::Heavy => Some(cap_camera_effects::BlurMode::Heavy),
         cap_project::BackgroundBlurMode::Remove => {
-            cfg!(target_os = "macos").then_some(cap_camera_effects::BlurMode::Remove)
+            cfg!(any(target_os = "macos", target_os = "linux"))
+                .then_some(cap_camera_effects::BlurMode::Remove)
         }
     }
 }

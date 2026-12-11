@@ -5036,6 +5036,15 @@ fn linux_camera_presentation(
     snapshot: camera_window::LinuxCameraRecordingSnapshot,
     capture: camera_window::LinuxCameraPhysicalRect,
 ) -> anyhow::Result<cap_recording::instant_recording::LinuxCameraPresentation> {
+    linux_camera_presentation_for(snapshot, capture, crate::store::cutout_drawn())
+}
+
+#[cfg(target_os = "linux")]
+fn linux_camera_presentation_for(
+    snapshot: camera_window::LinuxCameraRecordingSnapshot,
+    capture: camera_window::LinuxCameraPhysicalRect,
+    cutout_drawn: bool,
+) -> anyhow::Result<cap_recording::instant_recording::LinuxCameraPresentation> {
     use crate::store::{BlurMode, CameraShape};
     use cap_recording::instant_recording::{
         LinuxCameraEffect, LinuxCameraPresentation, LinuxCameraRect, LinuxCameraShape,
@@ -5057,6 +5066,11 @@ fn linux_camera_presentation(
         "Camera preview has an invalid corner radius"
     );
     let shape = match snapshot.state.shape {
+        // The cutout bubble has no frame (`preview_radius` is 0): the person's
+        // own edge is the only shape, as in the bubble.
+        _ if snapshot.state.background_blur == BlurMode::Remove && radius == 0.0 => {
+            LinuxCameraShape::RoundedRectangle { radius_pixels: 0 }
+        }
         CameraShape::Round if rect.width == rect.height => LinuxCameraShape::Round,
         CameraShape::Round if rect.width.abs_diff(rect.height) <= 1 => {
             LinuxCameraShape::RoundedRectangle {
@@ -5080,10 +5094,31 @@ fn linux_camera_presentation(
         effect: LinuxCameraEffect::None,
     };
     presentation.validate(capture.width, capture.height)?;
-    if snapshot.state.background_blur != BlurMode::Off {
+    if linux_instant_blur(snapshot.state.background_blur, cutout_drawn)
+        != cap_recording::instant_recording::LinuxCameraBlur::Off
+    {
         presentation.effect = LinuxCameraEffect::BackgroundBlur;
     }
     Ok(presentation)
+}
+
+/// The effect Instant composites for the bubble's mode. A cutout this machine
+/// does not draw (`store::cutout_drawn`) records the camera as the bubble
+/// shows it, unprocessed.
+#[cfg(target_os = "linux")]
+fn linux_instant_blur(
+    blur: crate::store::BlurMode,
+    cutout_drawn: bool,
+) -> cap_recording::instant_recording::LinuxCameraBlur {
+    use crate::store::BlurMode;
+    use cap_recording::instant_recording::LinuxCameraBlur;
+    match blur {
+        BlurMode::Off => LinuxCameraBlur::Off,
+        BlurMode::Light => LinuxCameraBlur::Light,
+        BlurMode::Heavy => LinuxCameraBlur::Heavy,
+        BlurMode::Remove if cutout_drawn => LinuxCameraBlur::Remove,
+        BlurMode::Remove => LinuxCameraBlur::Off,
+    }
 }
 
 /// The picture is drawn where its bubble sits, as a camera is.
@@ -5112,8 +5147,8 @@ pub(crate) fn refresh_linux_instant_camera(
     config: &mut StartConfig,
     cx: &mut App,
 ) -> anyhow::Result<()> {
-    use crate::{feeds::Feeds, recording::LinuxInstantCameraRequest, store::BlurMode};
-    use cap_recording::instant_recording::{LinuxCameraBlur, LinuxCameraProcessing};
+    use crate::{feeds::Feeds, recording::LinuxInstantCameraRequest};
+    use cap_recording::instant_recording::LinuxCameraProcessing;
 
     config.linux_instant_camera = None;
     config.linux_instant_picture = None;
@@ -5148,11 +5183,7 @@ pub(crate) fn refresh_linux_instant_camera(
         reference_size: (capture.width, capture.height),
         effects: LinuxCameraProcessing {
             mirrored: snapshot.state.mirrored,
-            blur: match snapshot.state.background_blur {
-                BlurMode::Off | BlurMode::Remove => LinuxCameraBlur::Off,
-                BlurMode::Light => LinuxCameraBlur::Light,
-                BlurMode::Heavy => LinuxCameraBlur::Heavy,
-            },
+            blur: linux_instant_blur(snapshot.state.background_blur, crate::store::cutout_drawn()),
         },
         processing,
     });
@@ -13547,6 +13578,80 @@ mod tests {
             presentation.shape,
             cap_recording::instant_recording::LinuxCameraShape::Round
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn instant_records_an_undrawn_cutout_as_the_plain_camera() {
+        use crate::store::BlurMode;
+        use cap_recording::instant_recording::LinuxCameraBlur;
+        assert_eq!(
+            linux_instant_blur(BlurMode::Remove, true),
+            LinuxCameraBlur::Remove
+        );
+        assert_eq!(
+            linux_instant_blur(BlurMode::Remove, false),
+            LinuxCameraBlur::Off
+        );
+        for drawn in [true, false] {
+            assert_eq!(
+                linux_instant_blur(BlurMode::Off, drawn),
+                LinuxCameraBlur::Off
+            );
+            assert_eq!(
+                linux_instant_blur(BlurMode::Light, drawn),
+                LinuxCameraBlur::Light
+            );
+            assert_eq!(
+                linux_instant_blur(BlurMode::Heavy, drawn),
+                LinuxCameraBlur::Heavy
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn instant_cutout_keeps_only_the_person_edge_as_its_shape() {
+        use crate::store::{BlurMode, CameraShape, CameraWindowState};
+        use camera_window::{LinuxCameraPhysicalRect, LinuxCameraRecordingSnapshot};
+        use cap_recording::instant_recording::{LinuxCameraEffect, LinuxCameraShape};
+        let capture = LinuxCameraPhysicalRect {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 720,
+        };
+        let snapshot = |background_blur, corner_radius_pixels| LinuxCameraRecordingSnapshot {
+            content_rect: LinuxCameraPhysicalRect {
+                x: 900,
+                y: 400,
+                width: 230,
+                height: 230,
+            },
+            state: CameraWindowState {
+                shape: CameraShape::Round,
+                background_blur,
+                ..CameraWindowState::default()
+            },
+            corner_radius_pixels,
+        };
+        let cutout =
+            linux_camera_presentation_for(snapshot(BlurMode::Remove, 0.0), capture, true).unwrap();
+        assert_eq!(cutout.effect, LinuxCameraEffect::BackgroundBlur);
+        assert_eq!(
+            cutout.shape,
+            LinuxCameraShape::RoundedRectangle { radius_pixels: 0 }
+        );
+        // Where effects are not drawn, the bubble keeps its frame and Instant
+        // records the plain camera.
+        let undrawn =
+            linux_camera_presentation_for(snapshot(BlurMode::Remove, 115.0), capture, false)
+                .unwrap();
+        assert_eq!(undrawn.effect, LinuxCameraEffect::None);
+        assert_eq!(undrawn.shape, LinuxCameraShape::Round);
+        let heavy =
+            linux_camera_presentation_for(snapshot(BlurMode::Heavy, 115.0), capture, true).unwrap();
+        assert_eq!(heavy.shape, LinuxCameraShape::Round);
     }
 
     #[cfg(target_os = "linux")]

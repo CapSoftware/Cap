@@ -67,7 +67,7 @@ pub const CAMERA_BLUR_MODES: &[(BackgroundBlurMode, Label)] = &[
         BackgroundBlurMode::Heavy,
         tr::editor::tabs::camera::blur::heavy,
     ),
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     (
         BackgroundBlurMode::Remove,
         tr::editor::tabs::camera::blur::remove,
@@ -5977,7 +5977,11 @@ mod tests {
         assert_eq!(TEXT_WEIGHTS.len(), 3);
         assert_eq!(
             CAMERA_BLUR_MODES.len(),
-            if cfg!(target_os = "macos") { 4 } else { 3 }
+            if cfg!(any(target_os = "macos", target_os = "linux")) {
+                4
+            } else {
+                3
+            }
         );
         assert_eq!(
             CAPTION_MODELS.iter().map(|m| m.name).collect::<Vec<_>>(),

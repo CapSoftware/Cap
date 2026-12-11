@@ -505,9 +505,32 @@ pub struct BackgroundBlurConfig {
     pub mode: BackgroundBlurMode,
 }
 
+#[cfg(test)]
+mod background_blur_tests {
+    use super::*;
+
+    #[test]
+    fn background_removal_is_drawn_on_macos_and_linux_only() {
+        let config = BackgroundBlurConfig {
+            mode: BackgroundBlurMode::Remove,
+        };
+        let supported = cfg!(any(target_os = "macos", target_os = "linux"));
+        assert_eq!(config.removes_background(), supported);
+        assert_eq!(config.is_active(), supported);
+        for mode in [
+            BackgroundBlurMode::Off,
+            BackgroundBlurMode::Light,
+            BackgroundBlurMode::Heavy,
+        ] {
+            assert!(!BackgroundBlurConfig { mode }.removes_background());
+        }
+    }
+}
+
 impl BackgroundBlurConfig {
     pub fn removes_background(&self) -> bool {
-        cfg!(target_os = "macos") && self.mode == BackgroundBlurMode::Remove
+        cfg!(any(target_os = "macos", target_os = "linux"))
+            && self.mode == BackgroundBlurMode::Remove
     }
 
     pub fn is_active(&self) -> bool {
@@ -5075,7 +5098,7 @@ mod tests {
         assert_eq!(legacy.background_blur.mode, BackgroundBlurMode::Off);
         assert_eq!(
             round_trip.background_blur.is_active(),
-            cfg!(target_os = "macos")
+            cfg!(any(target_os = "macos", target_os = "linux"))
         );
     }
 

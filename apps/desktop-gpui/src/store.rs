@@ -55,10 +55,14 @@ pub enum BlurMode {
 
 impl BlurMode {
     pub fn cycle(self) -> Self {
+        self.cycle_offering(cutout_offered())
+    }
+
+    fn cycle_offering(self, cutout: bool) -> Self {
         match self {
             Self::Off => Self::Light,
             Self::Light => Self::Heavy,
-            Self::Heavy if cfg!(target_os = "macos") => Self::Remove,
+            Self::Heavy if cutout => Self::Remove,
             Self::Heavy | Self::Remove => Self::Off,
         }
     }
@@ -71,6 +75,80 @@ impl BlurMode {
             Self::Light => Some(tr::camera::blur::light()),
             Self::Heavy => Some(tr::camera::blur::heavy()),
             Self::Remove => Some(tr::camera::blur::cutout()),
+        }
+    }
+}
+
+/// Whether the bubble can show the background-removal cutout. It needs a
+/// window the desktop shows through: always on macOS; on Linux, on every
+/// Wayland desktop and on X11 while a compositing manager runs. Without one an
+/// X11 window's clear parts paint black, so the cycle skips the cutout there;
+/// a cutout chosen earlier stays as it is.
+/// Windows has no cutout. The X11 answer is kept for two seconds, so a
+/// compositor that starts after Cap is picked up.
+pub(crate) fn cutout_offered() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if !cutout_drawn() {
+            return false;
+        }
+        use std::sync::Mutex;
+        use std::time::{Duration, Instant};
+        static CHECKED: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+        let Ok(mut checked) = CHECKED.lock() else {
+            return crate::x11_query::compositing();
+        };
+        if let Some((at, offered)) = *checked
+            && at.elapsed() < Duration::from_secs(2)
+        {
+            return offered;
+        }
+        let offered = crate::x11_query::compositing();
+        *checked = Some((Instant::now(), offered));
+        offered
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cfg!(target_os = "macos")
+    }
+}
+
+/// Whether camera effects are drawn on this machine at all. Linux skips them
+/// with 8 GB of memory or less, where a cutout would only drop the bubble's
+/// frame and leave the room in view.
+pub(crate) fn cutout_drawn() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        crate::camera_blur_portable::blur_allowed()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cfg!(target_os = "macos")
+    }
+}
+
+#[cfg(test)]
+mod blur_cycle_tests {
+    use super::*;
+
+    #[test]
+    fn heavy_steps_to_cutout_only_where_it_is_offered() {
+        assert_eq!(BlurMode::Off.cycle_offering(true), BlurMode::Light);
+        assert_eq!(BlurMode::Light.cycle_offering(true), BlurMode::Heavy);
+        assert_eq!(BlurMode::Heavy.cycle_offering(true), BlurMode::Remove);
+        assert_eq!(BlurMode::Remove.cycle_offering(true), BlurMode::Off);
+        assert_eq!(BlurMode::Heavy.cycle_offering(false), BlurMode::Off);
+        assert_eq!(BlurMode::Remove.cycle_offering(false), BlurMode::Off);
+        #[cfg(target_os = "macos")]
+        assert!(cutout_offered() && cutout_drawn());
+        #[cfg(target_os = "windows")]
+        assert!(!cutout_offered() && !cutout_drawn());
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(cutout_drawn(), crate::camera_blur_portable::blur_allowed());
+            if !cutout_drawn() {
+                assert!(!cutout_offered());
+            }
         }
     }
 }

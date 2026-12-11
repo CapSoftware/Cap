@@ -278,7 +278,7 @@ fn toolbar_fit(base_scale: f32, width: Option<f32>, most: usize) -> (f32, usize)
 /// the native page's issue overlay, and the native WGSL mask uses its own
 /// smaller radii; the 24px container is what users see.
 pub(crate) fn preview_radius(state: &CameraWindowState) -> f32 {
-    if cfg!(target_os = "macos") && state.background_blur == BlurMode::Remove {
+    if state.background_blur == BlurMode::Remove && crate::store::cutout_drawn() {
         return 0.;
     }
     match state.shape {
@@ -288,7 +288,7 @@ pub(crate) fn preview_radius(state: &CameraWindowState) -> f32 {
 }
 
 fn picker_preview_radius(state: &CameraWindowState, picker_size: Option<(f32, f32)>) -> f32 {
-    if cfg!(target_os = "macos") && state.background_blur == BlurMode::Remove {
+    if state.background_blur == BlurMode::Remove && crate::store::cutout_drawn() {
         return 0.;
     }
     match (state.shape, picker_size) {
@@ -323,6 +323,24 @@ mod preview_radius_tests {
             };
             assert_eq!(picker_preview_radius(&state, Some((136., 192.))), 24.);
             assert_eq!(picker_preview_radius(&state, None), 24.);
+        }
+    }
+
+    #[test]
+    fn cutout_bubble_has_no_corners_where_the_cutout_is_drawn() {
+        for shape in [CameraShape::Round, CameraShape::Square, CameraShape::Full] {
+            let state = CameraWindowState {
+                shape,
+                background_blur: BlurMode::Remove,
+                ..Default::default()
+            };
+            let cutout = crate::store::cutout_drawn();
+            assert_eq!(preview_radius(&state) == 0., cutout, "{shape:?}");
+            assert_eq!(
+                picker_preview_radius(&state, Some((136., 192.))) == 0.,
+                cutout,
+                "{shape:?}"
+            );
         }
     }
 }

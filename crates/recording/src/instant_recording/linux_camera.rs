@@ -191,6 +191,9 @@ pub enum LinuxCameraBlur {
     Off,
     Light,
     Heavy,
+    /// The person only: the background is transparent, so the screen shows
+    /// around them.
+    Remove,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -506,7 +509,7 @@ fn validate_processed_frame(
     );
     match (expected.blur, frame.mask) {
         (LinuxCameraBlur::Off, None) => {}
-        (LinuxCameraBlur::Light | LinuxCameraBlur::Heavy, Some(mask)) => {
+        (LinuxCameraBlur::Light | LinuxCameraBlur::Heavy | LinuxCameraBlur::Remove, Some(mask)) => {
             anyhow::ensure!(
                 mask.generation > 0
                     && mask.submitted_at >= not_before
@@ -3730,6 +3733,111 @@ mod tests {
         let buffer = unsafe { (*frame.as_ptr()).buf[0] };
         assert!(!buffer.is_null());
         unsafe { ffmpeg::ffi::av_buffer_get_ref_count(buffer) }
+    }
+
+    #[test]
+    fn cutout_requires_a_mask_and_shows_the_screen_where_it_is_clear() {
+        ffmpeg::init().expect("FFmpeg initializes");
+        let now = Instant::now();
+        let size = 16u32;
+        let row = size as usize * 4;
+        // BGRA, straight alpha as the cutout shader writes it: the left half is
+        // the person, the right half is clear, one column is half covered.
+        let mut bytes = vec![0u8; row * size as usize];
+        for (index, pixel) in bytes.chunks_exact_mut(4).enumerate() {
+            let x = index % size as usize;
+            let alpha = match x {
+                0..8 => 255,
+                8 => 128,
+                _ => 0,
+            };
+            pixel.copy_from_slice(&[40, 80, 200, alpha]);
+        }
+        let mut processed = LinuxProcessedCameraFrame {
+            pixels: LinuxCameraPixels::new(bytes),
+            format: LinuxCameraSampleFormat::Bgra,
+            dimensions: (size, size),
+            stride: row,
+            timestamp: Timestamp::Instant(now),
+            generation: 3,
+            processing: LinuxCameraProcessing {
+                mirrored: false,
+                blur: LinuxCameraBlur::Remove,
+            },
+            mask: None,
+        };
+        assert!(validate_processed_frame(&processed, processed.processing, 3, now, now).is_err());
+        processed.mask = Some(LinuxCameraMaskReceipt {
+            generation: 1,
+            submitted_at: now,
+            completed_at: now,
+        });
+        validate_processed_frame(&processed, processed.processing, 3, now, now)
+            .expect("a masked cutout is a valid processed frame");
+        assert!(
+            validate_processed_frame(
+                &processed,
+                LinuxCameraProcessing {
+                    blur: LinuxCameraBlur::Heavy,
+                    ..processed.processing
+                },
+                3,
+                now,
+                now
+            )
+            .is_err()
+        );
+
+        let converted = processed_to_ffmpeg(&processed).expect("processed frame");
+        let camera_frame = FFmpegVideoFrame {
+            timestamp: converted.timestamp,
+            inner: converted.inner,
+        };
+        let screen_size = 20u32;
+        let info = VideoInfo::from_raw_ffmpeg(Pixel::BGRA, screen_size, screen_size, 30);
+        let presentation = LinuxCameraPresentation {
+            rect: LinuxCameraRect {
+                x: 2,
+                y: 1,
+                width: size,
+                height: size,
+            },
+            shape: LinuxCameraShape::RoundedRectangle { radius_pixels: 0 },
+            mirrored: false,
+            // The prepare step clears the effect once frames are processed.
+            effect: LinuxCameraEffect::None,
+        };
+        let mut screen = ffmpeg::frame::Video::new(Pixel::BGRA, screen_size, screen_size);
+        screen.data_mut(0).fill(10);
+        let mut compositor = Compositor::new(info, presentation);
+        let output = compositor
+            .compose(
+                FFmpegVideoFrame {
+                    inner: screen,
+                    timestamp: camera_frame.timestamp,
+                },
+                &camera_frame,
+                3,
+            )
+            .expect("cutout composites");
+        let stride = output.inner.stride(0);
+        let pixel = |x: usize, y: usize| output.inner.data(0)[y * stride + x * 4..][..3].to_vec();
+        // Screen x = camera x + 2, screen y = camera y + 1.
+        assert_eq!(pixel(2 + 3, 1 + 5), vec![40, 80, 200], "person drawn");
+        assert_eq!(
+            pixel(2 + 12, 1 + 5),
+            vec![10, 10, 10],
+            "clear cutout shows the screen"
+        );
+        let half = pixel(2 + 8, 1 + 5);
+        for (channel, (value, person)) in half.iter().zip([40u8, 80, 200]).enumerate() {
+            let expected = (u16::from(person) + 10) / 2;
+            assert!(
+                u16::from(*value).abs_diff(expected) <= 2,
+                "half-covered channel {channel}: {value} vs {expected}"
+            );
+        }
+        assert_eq!(pixel(0, 0), vec![10, 10, 10], "outside the camera rect");
     }
 
     #[test]
