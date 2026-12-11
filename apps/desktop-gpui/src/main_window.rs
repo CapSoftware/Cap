@@ -950,6 +950,35 @@ fn camera_format_choices(
     }
 }
 
+fn direct_screenshot_action(
+    target: TargetType,
+    wayland: bool,
+) -> Option<crate::screenshot_entry::ShotAction> {
+    use crate::screenshot_entry::ShotAction;
+    match target {
+        TargetType::Display => Some(ShotAction::Fullscreen),
+        TargetType::Window if wayland => Some(ShotAction::Window),
+        _ => None,
+    }
+}
+
+#[test]
+fn wayland_window_tiles_use_the_window_portal_instead_of_the_display_fallback() {
+    use crate::screenshot_entry::ShotAction;
+    assert_eq!(
+        direct_screenshot_action(TargetType::Window, true),
+        Some(ShotAction::Window)
+    );
+    assert_eq!(direct_screenshot_action(TargetType::Window, false), None);
+    for wayland in [false, true] {
+        assert_eq!(direct_screenshot_action(TargetType::Area, wayland), None);
+        assert_eq!(
+            direct_screenshot_action(TargetType::Display, wayland),
+            Some(ShotAction::Fullscreen)
+        );
+    }
+}
+
 /// The window a picker request is pinned to. The window screenshot picker
 /// follows the pointer on every display, so the window auto-selected for
 /// recording never narrows it: pinning it would put the picker on that
@@ -4513,7 +4542,12 @@ impl Render for MainWindow {
                 // the fallback for when the bar window failed to open.
                 {
                     let session = self.session.read(cx);
-                    session.phase != Phase::Idle && !session.controls_open
+                    let show = session.phase != Phase::Idle && !session.controls_open;
+                    #[cfg(target_os = "linux")]
+                    let show = show
+                        || (session.phase == Phase::Starting
+                            && app_windows::floating::blank_window(cx));
+                    show
                 },
                 |this| this.child(self.render_recording_overlay(cx)),
             )
@@ -4595,6 +4629,7 @@ impl MainWindow {
             .id("microphone-warning")
             .absolute()
             .inset_0()
+            .when(cfg!(target_os = "linux"), |overlay| overlay.occlude())
             .when(cfg!(target_os = "windows"), |overlay| {
                 overlay.top(px(HEADER_HEIGHT))
             })
@@ -5018,12 +5053,160 @@ impl MainWindow {
         )
     }
 
-    fn render_clean_capture_preflight(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    #[cfg(target_os = "linux")]
+    fn floating_controls_prompt(
+        &self,
+        panel: app_windows::floating::Panel,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        use app_windows::floating::{self, Panel};
+
+        let theme = self.theme;
+        let (title, body) = match panel {
+            Panel::Busy => (tr::main::clean_capture::checking(), None),
+            Panel::Offer(backend) => (
+                tr::main::clean_capture::controls(),
+                Some(backend.description()),
+            ),
+            Panel::Login => (
+                tr::main::clean_capture::login_title(),
+                Some(tr::main::clean_capture::login()),
+            ),
+            Panel::Failed => (
+                tr::main::clean_capture::failed_title(),
+                Some(tr::main::clean_capture::failed()),
+            ),
+            Panel::Unprotected => (
+                tr::main::clean_capture::visible_title(),
+                Some(tr::main::clean_capture::visible_body()),
+            ),
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .bg(theme.gray_1)
+            .text_color(theme.gray_12)
+            .when(self.window_corner_radius > 0., |overlay| {
+                overlay.rounded(px(self.window_corner_radius))
+            })
+            .flex()
+            .flex_col()
+            .justify_center()
+            .p(px(22.))
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .size(px(34.))
+                            .flex()
+                            .flex_shrink_0()
+                            .justify_center()
+                            .items_center()
+                            .rounded(px(10.))
+                            .bg(theme.blue_3)
+                            .child(
+                                svg()
+                                    .path("icons/monitor.svg")
+                                    .size(px(20.))
+                                    .text_color(theme.blue_11),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(17.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    ),
+            )
+            .when_some(body, |view, body| {
+                view.child(
+                    div()
+                        .text_size(px(13.))
+                        .line_height(px(19.))
+                        .text_color(theme.gray_11)
+                        .child(body),
+                )
+            })
+            .when(panel == Panel::Unprotected, |view| {
+                view.child(
+                    ui::Button::body(
+                        &theme,
+                        "record-with-visible-controls",
+                        ui::ButtonVariant::Blue,
+                        ui::ButtonSize::Lg,
+                    )
+                    .label(tr::main::clean_capture::visible_action())
+                    .full_width()
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.defer(app_windows::confirm_unprotected_controls)
+                    })),
+                )
+            })
+            .when(matches!(panel, Panel::Offer(_)), |view| {
+                view.child(
+                    ui::Button::body(
+                        &theme,
+                        "enable-floating-controls",
+                        ui::ButtonVariant::Blue,
+                        ui::ButtonSize::Lg,
+                    )
+                    .label(tr::main::clean_capture::enable())
+                    .full_width()
+                    .on_click(cx.listener(|_, _, _, cx| cx.defer(floating::enable))),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        ui::Button::body(
+                            &theme,
+                            "cancel-clean-capture",
+                            ui::ButtonVariant::Gray,
+                            ui::ButtonSize::Md,
+                        )
+                        .label(tr::common::cancel())
+                        .on_click(
+                            cx.listener(|_, _, _, cx| cx.defer(app_windows::cancel_clean_capture)),
+                        ),
+                    )
+                    .when(!matches!(panel, Panel::Busy | Panel::Unprotected), |view| {
+                        view.child(
+                            ui::Button::body(
+                                &theme,
+                                "use-other-controls",
+                                ui::ButtonVariant::Gray,
+                                ui::ButtonSize::Md,
+                            )
+                            .label(tr::main::clean_capture::fallback())
+                            .on_click(cx.listener(|_, _, _, cx| cx.defer(floating::use_fallback))),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_clean_capture_preflight(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        #[cfg(target_os = "linux")]
+        if let Some(panel) = app_windows::floating::panel(cx) {
+            return self.floating_controls_prompt(panel, cx);
+        }
         let theme = self.theme;
         let countdown = app_windows::clean_capture_countdown(cx);
         div()
             .absolute()
             .inset_0()
+            .occlude()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(self.window_corner_radius > 0., |overlay| {
                 overlay.rounded(px(self.window_corner_radius))
             })
@@ -5062,6 +5245,7 @@ impl MainWindow {
                         cx.listener(|_, _, _, cx| cx.defer(app_windows::cancel_clean_capture)),
                     ),
             )
+            .into_any_element()
     }
 
     fn render_recovery_toast(
@@ -9935,7 +10119,7 @@ impl MainWindow {
             },
         )
         .on_click(cx.listener(move |this, _, _window, cx| {
-            if !this.shoot_display(target, cx) {
+            if !this.shoot_directly(target, cx) {
                 this.toggle_target(target, cx);
             }
         }))
@@ -9945,17 +10129,22 @@ impl MainWindow {
     /// pointer at once, as the shortcut and the menu do. A display armed from
     /// the chevron's list keeps its own Take Screenshot, so a click on the
     /// armed tile still cancels it.
-    fn shoot_display(&mut self, target: TargetType, cx: &mut Context<Self>) -> bool {
-        let shoots = target == TargetType::Display
-            && self.target != Some(TargetType::Display)
-            && screenshot_mode_hooks(cx).is_some()
-            && self.effective_mode(cx) == Mode::Screenshot;
-        if shoots {
-            cx.defer(|cx| {
-                crate::screenshot_entry::run(crate::screenshot_entry::ShotAction::Fullscreen, cx)
-            });
+    fn shoot_directly(&mut self, target: TargetType, cx: &mut Context<Self>) -> bool {
+        if self.target == Some(target)
+            || screenshot_mode_hooks(cx).is_none()
+            || self.effective_mode(cx) != Mode::Screenshot
+        {
+            return false;
         }
-        shoots
+        #[cfg(target_os = "linux")]
+        let wayland = app_windows::uses_wayland();
+        #[cfg(not(target_os = "linux"))]
+        let wayland = false;
+        let Some(action) = direct_screenshot_action(target, wayland) else {
+            return false;
+        };
+        cx.defer(move |cx| crate::screenshot_entry::run(action, cx));
+        true
     }
 
     /// A tile click. `toggleTargetMode`: clicking the armed tile again is a
@@ -10018,7 +10207,7 @@ impl MainWindow {
         }
         match tile.target() {
             Some(target) => {
-                if !self.shoot_display(target, cx) {
+                if !self.shoot_directly(target, cx) {
                     self.toggle_target(target, cx);
                 }
             }

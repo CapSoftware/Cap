@@ -41,6 +41,23 @@ enum Behavior {
     CursorMetadata,
 }
 
+struct PendingRequest {
+    session_closes: Arc<AtomicUsize>,
+}
+
+static REQUEST_CLOSED_FIRST: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[zbus::interface(name = "org.freedesktop.portal.Request", crate = "ashpd::zbus")]
+impl PendingRequest {
+    fn close(&self) {
+        REQUEST_CLOSED_FIRST.store(
+            self.session_closes.load(Ordering::SeqCst) == 0,
+            Ordering::SeqCst,
+        );
+    }
+}
+
 struct PortalSession {
     closes: Arc<AtomicUsize>,
     live: Arc<AtomicUsize>,
@@ -202,11 +219,21 @@ impl Portal {
         #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> zbus::fdo::Result<OwnedObjectPath> {
-        if self.behavior == Behavior::PendingStart {
-            self.started.notify_one();
-            self.closed.notified().await;
-        }
         let handle_token = options["handle_token"].downcast_ref::<&str>().unwrap();
+        if self.behavior == Behavior::PendingStart {
+            let path = request_path(&header, handle_token, "request");
+            connection
+                .object_server()
+                .at(
+                    path.clone(),
+                    PendingRequest {
+                        session_closes: self.closes.clone(),
+                    },
+                )
+                .await?;
+            self.started.notify_one();
+            return Ok(path);
+        }
         let (sent_token, persist_mode) = self.selects.lock().unwrap().last().cloned().unwrap();
         if sent_token.is_some() {
             let code = match self.behavior {
@@ -369,6 +396,7 @@ async fn probe(case: &str) -> anyhow::Result<()> {
             "cancelled startup must close its acquired session"
         );
         assert_eq!(closes.load(Ordering::SeqCst), 1);
+        assert!(REQUEST_CLOSED_FIRST.load(Ordering::SeqCst));
         return Ok(());
     }
     if case == "fd-error" {

@@ -1093,6 +1093,73 @@ pub(crate) fn delete_recording_directory_for_automation(path: &Path) -> Result<(
     )
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn delete_cancelled_countdown(
+    project: &Path,
+    original: &std::fs::File,
+) -> Result<(), String> {
+    delete_recording_after_check(&known_recordings_dirs(), project, |path| {
+        check_cancelled_countdown(path, original).map_err(|error| error.to_string())
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn check_cancelled_countdown(path: &Path, original: &std::fs::File) -> anyhow::Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    let expected = original.metadata()?;
+    let current = path.symlink_metadata()?;
+    anyhow::ensure!(
+        current.is_dir() && current.dev() == expected.dev() && current.ino() == expected.ino(),
+        "The countdown project changed"
+    );
+    let mut pending = vec![PathBuf::new()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(path.join(&dir))? {
+            let entry = entry?;
+            let relative = dir.join(entry.file_name());
+            let kind = entry.file_type()?;
+            let name = relative.to_str().unwrap_or_default();
+            if kind.is_dir()
+                && matches!(
+                    name,
+                    "content"
+                        | "content/cursors"
+                        | "content/segments"
+                        | "content/empty-segments"
+                        | "content/empty-segments/segment-0-0"
+                        | "content/empty-segments/segment-0-0/display"
+                )
+            {
+                pending.push(relative);
+                continue;
+            }
+            let cursor = name
+                .strip_prefix("content/cursors/cursor_")
+                .and_then(|name| name.strip_suffix(".png"))
+                .is_some_and(|id| id.parse::<u32>().is_ok());
+            anyhow::ensure!(
+                kind.is_file()
+                    && (cursor
+                        || matches!(
+                            name,
+                            ".recovery.lock"
+                                | "recording-meta.json"
+                                | "content/empty-segments/segment-0-0/cursor.json"
+                        )),
+                "The countdown project contains unexpected files"
+            );
+        }
+    }
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path.join("recording-meta.json"))?)?;
+    anyhow::ensure!(
+        metadata["segments"].as_array().is_some_and(Vec::is_empty)
+            && metadata["status"]["status"] == "Failed",
+        "The countdown project is not empty"
+    );
+    Ok(())
+}
+
 fn delete_recording_after_check(
     dirs: &[PathBuf],
     path: &Path,
@@ -2476,6 +2543,38 @@ mod tests {
     /// sleep can leave two bundles tied and sorted in directory order.
     fn next_timestamp() {
         std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cancelled_countdown_requires_the_original_empty_failed_project() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("countdown.cap");
+        let segment = project.join("content/empty-segments/segment-0-0");
+        let display = segment.join("display");
+        std::fs::create_dir_all(&display).unwrap();
+        std::fs::write(segment.join("cursor.json"), "{}").unwrap();
+        let original = std::fs::File::open(&project).unwrap();
+        let metadata = project.join("recording-meta.json");
+        std::fs::write(&metadata, r#"{"segments":[],"status":{"status":"Failed"}}"#).unwrap();
+        check_cancelled_countdown(&project, &original).unwrap();
+        let unexpected = display.join("video.m4s");
+        std::fs::write(&unexpected, b"keep").unwrap();
+        assert!(check_cancelled_countdown(&project, &original).is_err());
+        std::fs::remove_file(&unexpected).unwrap();
+        std::os::unix::fs::symlink(&metadata, project.join(".recovery.lock")).unwrap();
+        assert!(check_cancelled_countdown(&project, &original).is_err());
+        std::fs::remove_file(project.join(".recovery.lock")).unwrap();
+        std::fs::write(
+            &metadata,
+            r#"{"segments":[{}],"status":{"status":"Failed"}}"#,
+        )
+        .unwrap();
+        assert!(check_cancelled_countdown(&project, &original).is_err());
+        std::fs::rename(&project, root.path().join("old.cap")).unwrap();
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(&metadata, r#"{"segments":[],"status":{"status":"Failed"}}"#).unwrap();
+        assert!(check_cancelled_countdown(&project, &original).is_err());
     }
 
     #[test]

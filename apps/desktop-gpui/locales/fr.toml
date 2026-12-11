@@ -1124,6 +1124,22 @@ delete_recording_confirm = "Voulez-vous vraiment supprimer cet enregistrement ?"
 delete_screenshot_confirm = "Voulez-vous vraiment supprimer cette capture d'écran ?"
 
 [main.clean_capture]
+visible_title = "Filmer la barre de commandes ?"
+visible_body = "Aucun raccourci ni icône ne permet d’arrêter cet enregistrement. La barre sera visible dans la vidéo."
+visible_action = "Enregistrer avec la barre"
+controls = "Commandes flottantes"
+checking = "Vérification des commandes…"
+kde = "Utilisez le script KWin de Cap pour suspendre ou arrêter l’enregistrement. KDE masquera la barre dans les vidéos et les captures d’écran."
+gnome = "Installez et activez l’extension GNOME Shell de Cap pour suspendre ou arrêter l’enregistrement sans filmer la barre. Vous devrez peut-être vous déconnecter une fois."
+xfce = "Suspendez ou arrêtez l’enregistrement sans filmer la barre. Cap utilisera le compositeur intégré à Xfce."
+enable = "Activer les commandes"
+fallback = "Autres commandes"
+login_title = "Terminer la configuration"
+login = "Déconnectez-vous de GNOME et reconnectez-vous pour utiliser la barre. Vous pouvez déjà enregistrer sans elle."
+failed_title = "Commandes indisponibles"
+failed = "Cap n’a pas pu masquer la barre dans l’enregistrement. Vous pouvez utiliser les commandes habituelles."
+lost = "Cap a perdu la connexion aux commandes et arrêté l’enregistrement."
+setting = "Afficher la barre sur les bureaux compatibles. Cap vous demandera votre accord avant d’activer une extension."
 title = "Gardez votre capture propre"
 
 [main.clip]
@@ -1386,10 +1402,10 @@ paused_for_sleep = "L'enregistrement a été mis en pause car votre Mac s'est mi
 
 [controls.confirm]
 delete = "Supprimer"
-delete_message = "Voulez-vous vraiment supprimer l'enregistrement ?"
+delete_message = "Supprimer cet enregistrement ?"
 delete_title = "Confirmer la suppression"
 restart = "Recommencer"
-restart_message = "Voulez-vous vraiment recommencer l'enregistrement ? L'enregistrement actuel sera supprimé."
+restart_message = "L’enregistrement actuel sera supprimé."
 restart_title = "Confirmer le redémarrage"
 
 [controls.pause]

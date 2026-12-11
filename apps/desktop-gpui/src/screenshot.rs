@@ -191,6 +191,63 @@ fn window_shot_plan(target: &ScreenCaptureTarget, desktop: bool) -> Option<Windo
 static WAYLAND_SCREENSHOTS_ALLOWED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+#[cfg(target_os = "linux")]
+pub(crate) fn can_grab_picker_backdrop() -> bool {
+    WAYLAND_SCREENSHOTS_ALLOWED.load(std::sync::atomic::Ordering::Acquire)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn permission_for_picker(request: app_windows::OverlayRequest, cx: &mut App) -> bool {
+    if request.recording_mode != crate::main_window::Mode::Screenshot
+        || can_grab_picker_backdrop()
+        || !matches!(
+            request.mode,
+            crate::main_window::TargetType::Area | crate::main_window::TargetType::Display
+        )
+        || !crate::capture_overlay::stills_under_gnome_picker(|| {
+            scap_targets::Display::list().len()
+        })
+        || !cx.global::<app_windows::AppWindows>().overlays.is_empty()
+        || crate::session::RecordingSession::global(cx).read(cx).phase
+            != crate::session::Phase::Idle
+    {
+        return false;
+    }
+    // The picker needs a still before it covers the desktop. The 1.5 s frame
+    // budget cannot include the time a person spends granting permission.
+    let turn = app_windows::CaptureTurn::begin_wait(cx);
+    let permission = gpui_tokio::Tokio::spawn_result(
+        cx,
+        cap_recording::screenshot::request_wayland_screenshot_permission(),
+    );
+    cx.spawn(async move |cx| {
+        let result = permission.await;
+        cx.update(|cx| {
+            turn.resume(cx, |cx| {
+                if crate::session::RecordingSession::global(cx).read(cx).phase
+                    != crate::session::Phase::Idle
+                {
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        wayland_screenshots_allowed();
+                        app_windows::open_target_overlays(request, cx);
+                    }
+                    Err(error) => {
+                        app_windows::dismiss_target_overlays(cx);
+                        if !portal_cancelled(&error) {
+                            crate::text_capture::show_capture_failed(false, cx);
+                        }
+                    }
+                }
+            })
+        });
+    })
+    .detach();
+    true
+}
+
 /// A portal screenshot came back, so the desktop allows Cap's screenshots.
 #[cfg(target_os = "linux")]
 pub fn wayland_screenshots_allowed() {
@@ -331,11 +388,7 @@ fn capture_without_overlays(
     #[cfg(not(target_os = "linux"))]
     let desktop_sounds = false;
     #[cfg(target_os = "linux")]
-    let says_failure = cap_recording::screenshot::uses_wayland_portal()
-        && matches!(
-            target,
-            ScreenCaptureTarget::Display { .. } | ScreenCaptureTarget::Area { .. }
-        );
+    let says_failure = cap_recording::screenshot::uses_wayland_portal();
     if !shutter_on_capture {
         crate::screenshot_output::shutter::play_shutter(desktop_sounds);
     }
@@ -468,7 +521,7 @@ pub(crate) fn deliver_scrolling(
 
 /// The person closed the desktop's own dialog: nothing failed.
 #[cfg(target_os = "linux")]
-fn portal_cancelled(error: &anyhow::Error) -> bool {
+pub(crate) fn portal_cancelled(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         matches!(
             cause.downcast_ref::<ashpd::Error>(),
@@ -492,7 +545,7 @@ struct Finish {
     held_picker: Vec<gpui::WindowHandle<crate::target_overlay::OverlayWindow>>,
     /// Linux: the recording bar, off screen until the grab has its pixels.
     bar_hold: crate::controls_window::CaptureHold,
-    /// Linux: a failed Wayland Display or Area screenshot is said, not only
+    /// Linux: a failed Wayland screenshot is said, not only
     /// logged. A Window is picked in the desktop's own picker, and some
     /// desktops report a cancelled pick as an error.
     #[cfg(target_os = "linux")]

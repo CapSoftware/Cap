@@ -1124,6 +1124,22 @@ delete_recording_confirm = "Möchten Sie diese Aufnahme wirklich löschen?"
 delete_screenshot_confirm = "Möchten Sie dieses Bildschirmfoto wirklich löschen?"
 
 [main.clean_capture]
+visible_title = "Leiste mit aufnehmen?"
+visible_body = "Es gibt weder ein Tastenkürzel noch ein Symbol zum Stoppen. Die Leiste wird im Video zu sehen sein."
+visible_action = "Mit Leiste aufnehmen"
+controls = "Schwebende Aufnahmeleiste"
+checking = "Aufnahmeleiste wird geprüft …"
+kde = "Mit dem KWin-Skript von Cap kannst du die Aufnahme auf dem Bildschirm pausieren und stoppen. KDE blendet die Leiste bei Aufnahmen und Screenshots aus."
+gnome = "Installiere und aktiviere die GNOME-Shell-Erweiterung von Cap. Damit kannst du die Aufnahme pausieren und stoppen, ohne die Leiste aufzunehmen. Eventuell musst du dich einmal abmelden."
+xfce = "Pausiere und stoppe die Aufnahme, ohne die Leiste aufzunehmen. Cap nutzt den integrierten Compositor von Xfce."
+enable = "Leiste aktivieren"
+fallback = "Andere Steuerung"
+login_title = "Einrichtung abschließen"
+login = "Melde dich bei GNOME ab und wieder an, um die Leiste zu verwenden. Du kannst jetzt auch ohne sie aufnehmen."
+failed_title = "Leiste nicht verfügbar"
+failed = "Cap konnte die Leiste nicht ausblenden. Du kannst die gewohnte Steuerung verwenden."
+lost = "Cap hat die Verbindung zur Leiste verloren und die Aufnahme gestoppt."
+setting = "Auf unterstützten Desktops anzeigen. Cap fragt nach, bevor eine Erweiterung aktiviert wird."
 title = "Halten Sie Ihre Aufnahme sauber"
 
 [main.clip]
@@ -1386,10 +1402,10 @@ paused_for_sleep = "Die Aufnahme wurde pausiert, weil Ihr Mac in den Ruhezustand
 
 [controls.confirm]
 delete = "Löschen"
-delete_message = "Möchten Sie die Aufnahme wirklich löschen?"
+delete_message = "Diese Aufnahme löschen?"
 delete_title = "Löschen bestätigen"
 restart = "Neu starten"
-restart_message = "Möchten Sie die Aufnahme wirklich neu starten? Die aktuelle Aufnahme wird verworfen."
+restart_message = "Die aktuelle Aufnahme wird gelöscht."
 restart_title = "Neustart bestätigen"
 
 [controls.pause]

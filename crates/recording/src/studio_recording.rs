@@ -1254,7 +1254,7 @@ async fn prepare_resume_pipeline(
         tokio::select! {
             biased;
             _ = cancellation.cancelled() => Err("Recording resume was cancelled".to_string()),
-            result = std::panic::AssertUnwindSafe(factory.prepare_next(cursors, next_cursor_id)).catch_unwind() => {
+            result = std::panic::AssertUnwindSafe(factory.prepare_next(cursors, next_cursor_id, None)).catch_unwind() => {
                 match result {
                     Ok(result) => result.map_err(|error| format!("{error:#}")),
                     Err(_) => Err("Recording resume setup panicked".to_string()),
@@ -3011,7 +3011,11 @@ impl ActorBuilder {
         let recording_lock = lifecycle.0.recording_lock.clone();
         #[cfg(not(target_os = "linux"))]
         let recording_lock = crate::recovery::RecordingLockHolder::default();
+        #[cfg(target_os = "linux")]
+        let mut metadata_written = false;
         let startup = spawn_studio_recording_actor(
+            #[cfg(target_os = "linux")]
+            &mut metadata_written,
             #[cfg(target_os = "linux")]
             self.lifetime,
             self.output_path,
@@ -3053,7 +3057,7 @@ impl ActorBuilder {
             if let Err(error) = &result {
                 lifecycle.fail(format!("{error:#}"));
                 lifecycle.join().await;
-                if recording_dir.join("recording-meta.json").exists()
+                if metadata_written
                     && let Err(persist_error) =
                         persist_failed_recording(&recording_dir, &format!("{error:#}"))
                 {
@@ -3090,6 +3094,7 @@ fn preserve_failed_startup<T>(
 #[tracing::instrument("studio_recording", skip_all)]
 #[allow(clippy::too_many_arguments)]
 async fn spawn_studio_recording_actor(
+    #[cfg(target_os = "linux")] metadata_written: &mut bool,
     #[cfg(target_os = "linux")] lifetime: StudioLifetimeOwner,
     recording_dir: PathBuf,
     base_inputs: RecordingBaseInputs,
@@ -3148,6 +3153,21 @@ async fn spawn_studio_recording_actor(
         ));
     }
     diagnostic.stage("initializing_capture");
+    #[cfg(target_os = "linux")]
+    let initial_portal = {
+        let new_project = !recording_dir.try_exists()?;
+        let portal = screen_capture::request_initial_wayland_share(
+            &base_inputs.capture_target,
+            !custom_cursor_capture && base_inputs.cursor_mode != CursorCaptureMode::Hidden,
+            custom_cursor_capture,
+            base_inputs.start_gate.as_ref(),
+        )
+        .await?;
+        if new_project && portal.is_some() {
+            std::fs::create_dir(&recording_dir)?;
+        }
+        portal
+    };
     ensure_dir(&recording_dir)?;
     recording_lock.hold(&recording_dir);
 
@@ -3193,11 +3213,20 @@ async fn spawn_studio_recording_actor(
             pretty_name.as_deref(),
             base_inputs.capture_target.is_audio_only(),
         )?;
+        #[cfg(target_os = "linux")]
+        {
+            *metadata_written = true;
+        }
     }
 
     let index = 0;
     let pipeline = segment_pipeline_factory
-        .create_next(Default::default(), 0)
+        .create_next(
+            Default::default(),
+            0,
+            #[cfg(target_os = "linux")]
+            initial_portal,
+        )
         .await?;
 
     let done_fut = completion_rx_to_done_fut(completion_rx);
@@ -3967,8 +3996,11 @@ impl SegmentPipelineFactory {
         &mut self,
         cursors: Cursors,
         next_cursors_id: u32,
+        initial_portal: Option<screen_capture::WaylandPortalCapture>,
     ) -> anyhow::Result<Pipeline> {
-        let mut pipeline = self.prepare_next(cursors, next_cursors_id).await?;
+        let mut pipeline = self
+            .prepare_next(cursors, next_cursors_id, initial_portal)
+            .await?;
         self.commit_next(&mut pipeline);
         Ok(pipeline)
     }
@@ -3978,6 +4010,7 @@ impl SegmentPipelineFactory {
         &mut self,
         cursors: Cursors,
         next_cursors_id: u32,
+        initial_portal: Option<screen_capture::WaylandPortalCapture>,
     ) -> anyhow::Result<Pipeline> {
         let camera_input = self.next_camera_input();
         #[cfg(test)]
@@ -4002,6 +4035,7 @@ impl SegmentPipelineFactory {
             self.video_encoder,
             self.video_bitrate,
             segment_start_time,
+            initial_portal,
             #[cfg(windows)]
             self.encoder_preferences.clone(),
             #[cfg(target_os = "macos")]
@@ -4225,6 +4259,7 @@ async fn create_segment_pipeline(
     video_encoder: VideoEncoderChoice,
     video_bitrate: Option<u32>,
     start_time: Timestamps,
+    #[cfg(target_os = "linux")] initial_portal: Option<screen_capture::WaylandPortalCapture>,
     #[cfg(windows)] encoder_preferences: crate::capture_pipeline::EncoderPreferences,
     #[cfg(target_os = "macos")]
     screen_frames: &sources::screen_capture::frame_accounting::ScreenFrameLedger,
@@ -4429,7 +4464,7 @@ async fn create_segment_pipeline(
         let (capture_source, system_audio) = {
             let (samples_tx, samples_rx) = crate::cursor::wayland::channel();
             let (capture_source, system_audio, cursor_track) = screen_config
-                .to_sources_with_wayland_cursor(wayland_cursor_wanted.then_some(samples_tx))
+                .to_sources_with_portal(wayland_cursor_wanted.then_some(samples_tx), initial_portal)
                 .await?;
             wayland_cursor = cursor_track.then_some(samples_rx);
             (capture_source, system_audio)
@@ -6123,7 +6158,12 @@ mod tests {
             completion_tx,
         );
         let pipeline = factory
-            .create_next(Default::default(), 0)
+            .create_next(
+                Default::default(),
+                0,
+                #[cfg(target_os = "linux")]
+                None,
+            )
             .await
             .expect("a real display segment");
         let epoch = pipeline.epoch().instant();

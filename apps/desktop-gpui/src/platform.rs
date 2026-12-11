@@ -4506,7 +4506,7 @@ mod stub {
             (hole.2 * scale).round() as i32,
             (hole.3 * scale).round() as i32,
         );
-        x11_bounding_shape(window_id, &rects_around(size, hole))
+        x11_bounding_shape(window_id, Some(&rects_around(size, hole)))
             .inspect_err(|error| tracing::debug!(%error, "x11 shape hole not set"))
             .is_ok()
     }
@@ -4559,7 +4559,7 @@ mod stub {
                 (radius * scale).ceil() as i32,
             )
         });
-        x11_bounding_shape(window_id, &rects)
+        x11_bounding_shape(window_id, Some(&rects))
             .inspect_err(|error| tracing::debug!(%error, "x11 disc shape not set"))
             .is_ok()
     }
@@ -4588,18 +4588,32 @@ mod stub {
     }
 
     #[cfg(target_os = "linux")]
-    fn x11_bounding_shape(
+    pub(crate) fn x11_bounding_shape(
         window_id: u32,
-        rects: &[x11rb::protocol::xproto::Rectangle],
+        rects: Option<&[x11rb::protocol::xproto::Rectangle]>,
     ) -> anyhow::Result<()> {
         use x11rb::connection::Connection;
         use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
         use x11rb::protocol::xproto::ClipOrdering;
 
         let (connection, _) = x11rb::connect(None)?;
-        connection
-            .shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::UNSORTED, window_id, 0, 0, rects)?
-            .check()?;
+        if let Some(rects) = rects {
+            connection
+                .shape_rectangles(
+                    SO::SET,
+                    SK::BOUNDING,
+                    ClipOrdering::UNSORTED,
+                    window_id,
+                    0,
+                    0,
+                    rects,
+                )?
+                .check()?;
+        } else {
+            connection
+                .shape_mask(SO::SET, SK::BOUNDING, window_id, 0, 0, x11rb::NONE)?
+                .check()?;
+        }
         connection.flush()?;
         Ok(())
     }

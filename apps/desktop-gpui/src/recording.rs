@@ -228,6 +228,8 @@ pub struct ActiveRecording {
     #[cfg(windows)]
     hidden_icons: Option<crate::desktop_icons::RecordingIcons>,
     pub project_dir: PathBuf,
+    #[cfg(target_os = "linux")]
+    countdown_project: Option<Arc<std::fs::File>>,
     start_gate: Option<cap_recording::RecordingStartGate>,
     instant_upload: Option<SharedInstantUpload>,
     instant_share_link: Option<String>,
@@ -1765,8 +1767,30 @@ impl ActiveRecording {
     /// that wrote media by the time capture stopped keeps it, as after a crash.
     pub(crate) async fn discard_cancelled_start(self) -> anyhow::Result<()> {
         #[cfg(target_os = "linux")]
-        if !matches!(self.handle, Handle::Instant(_)) {
-            return self.cancel_preserving().await;
+        if let Handle::Studio(handle) = &self.handle {
+            let (Some(gate), Some(original)) = (&self.start_gate, &self.countdown_project) else {
+                return self.cancel_preserving().await;
+            };
+            gate.hold_failsafe();
+            let report = handle
+                .stop_with_intent(studio_recording::StudioStopIntent::Discard)
+                .await;
+            anyhow::ensure!(
+                report.accepted_intent
+                    && report.quiescence == studio_recording::StudioQuiescence::Joined,
+                "Studio countdown cancellation is unconfirmed"
+            );
+            if gate.is_armed() {
+                return report.result.map(|_| ()).map_err(anyhow::Error::msg);
+            }
+            let project = self.project_dir.clone();
+            let original = original.clone();
+            drop(self);
+            return tokio::task::spawn_blocking(move || {
+                crate::library::delete_cancelled_countdown(&project, &original)
+                    .map_err(anyhow::Error::msg)
+            })
+            .await?;
         }
         let query = crate::upload::instant_cleanup::delete_query(
             crate::upload::instant_cleanup::CleanupReason::StartCancelled,
@@ -3828,6 +3852,12 @@ async fn start_attempt_with_upload(
     let instant_upload =
         instant_upload.map(|upload| Arc::new(tokio::sync::Mutex::new(Some(upload))));
     Ok(ActiveRecording {
+        #[cfg(target_os = "linux")]
+        countdown_project: if matches!(&handle, Handle::Studio(_)) && config.start_gate.is_some() {
+            std::fs::File::open(&project_dir).ok().map(Arc::new)
+        } else {
+            None
+        },
         handle,
         #[cfg(windows)]
         hidden_icons,

@@ -33,6 +33,8 @@ struct Inner {
     failsafe_held: AtomicBool,
     failsafe_logged: AtomicBool,
     video_origin_at_arm: AtomicBool,
+    #[cfg(target_os = "linux")]
+    portal_cancelled: tokio_util::sync::CancellationToken,
 }
 
 impl Default for RecordingStartGate {
@@ -50,6 +52,8 @@ impl RecordingStartGate {
             failsafe_held: AtomicBool::new(false),
             failsafe_logged: AtomicBool::new(false),
             video_origin_at_arm: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            portal_cancelled: tokio_util::sync::CancellationToken::new(),
         }))
     }
 
@@ -79,6 +83,23 @@ impl RecordingStartGate {
         self.armed_at_or_failsafe()?;
         let offset = admitted.signed_duration_since_secs(origin);
         Some(Duration::from_secs_f64(offset.max(0.0)))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn cancel_pending_portal(&self) {
+        self.0.portal_cancelled.cancel();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn await_portal<T>(
+        &self,
+        request: impl Future<Output = anyhow::Result<T>>,
+    ) -> anyhow::Result<T> {
+        tokio::select! {
+            biased;
+            () = self.0.portal_cancelled.cancelled() => anyhow::bail!("Screen sharing cancelled"),
+            result = request => result,
+        }
     }
 
     pub fn arm(&self) -> bool {
@@ -200,6 +221,35 @@ pub(crate) enum AudioAdmission {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn portal_cancel_drops_pending_share_and_wins_over_late_approval() {
+        let gate = RecordingStartGate::new();
+        let (started, pending) = tokio::sync::oneshot::channel();
+        let (approve, approved) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn({
+            let gate = gate.clone();
+            async move {
+                gate.await_portal(async move {
+                    started.send(()).unwrap();
+                    Ok(approved.await?)
+                })
+                .await
+            }
+        });
+        pending.await.unwrap();
+        gate.cancel_pending_portal();
+        assert!(task.await.unwrap().is_err());
+        assert!(approve.send(()).is_err());
+        assert!(gate.await_portal(async { Ok(()) }).await.is_err());
+        assert!(
+            RecordingStartGate::new()
+                .await_portal(async { Ok(()) })
+                .await
+                .is_ok()
+        );
+    }
+
     fn at(base: Timestamps, offset_ms: i64) -> Timestamp {
         let instant = base.instant();
         if offset_ms >= 0 {
@@ -221,6 +271,8 @@ mod tests {
             failsafe_held: AtomicBool::new(false),
             failsafe_logged: AtomicBool::new(false),
             video_origin_at_arm: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            portal_cancelled: tokio_util::sync::CancellationToken::new(),
         }))
     }
 

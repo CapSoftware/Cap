@@ -745,6 +745,26 @@ drawn (synthetic drags are dropped without Accessibility). The area variant
 was verified end to end: a seeded 800×500 crop recorded a 1600×1000 (2×)
 display track.
 
+### Floating recording controls on Linux
+
+Choose **Display** and click **Start Recording**. If the controls would be in
+the picture, Cap checks whether your desktop can keep them out of the video.
+Choose **Enable controls** to see the timer, pause, resume and stop with the
+mouse. Cap remembers your choice for that desktop. You can change it in
+**Settings → General → Recording**.
+
+- **KDE Plasma on Wayland** uses a temporary KWin script on KWin 6.6 or later
+  in the 6.x series.
+- **GNOME 46–50 on Wayland** uses the bundled Cap Recording Controls extension.
+  The first time you enable it, you may need to sign out of GNOME and back in.
+  You can disable the extension in the GNOME Extensions app.
+- **Xfce on X11** uses Xfwm4’s built-in compositor on a single display.
+
+If you choose **Use other controls**, or your desktop can’t hide the bar,
+follow the tray or shortcut instructions in Cap. When neither is available,
+Cap asks before recording the bar in your video. If the desktop stops hiding
+the floating controls during a recording, Cap stops to save your work.
+
 ### Stop links on Linux
 
 When you record a display or area, Cap keeps Stop requests off the screen.

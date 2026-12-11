@@ -1338,6 +1338,51 @@ fn crop_cursor_frame(
     }
 }
 
+#[cfg(target_os = "linux")]
+fn prepare_kde_screenshot_directory() {
+    if !is_kde_session() {
+        return;
+    }
+    let Some(home) = std::env::home_dir().filter(|path| path.is_absolute()) else {
+        return;
+    };
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    let pictures = home.join("Pictures");
+    if pictures.symlink_metadata().is_ok() {
+        return;
+    }
+    // Plasma’s portal writes a temporary PNG here, even for a permission
+    // request. A fresh account can have no Pictures folder yet.
+    let settings = std::fs::read_to_string(config.join("user-dirs.dirs"));
+    if let Ok(settings) = settings.as_deref()
+        && !uses_default_picture_directory(settings)
+    {
+        return;
+    }
+    if settings.is_err_and(|err| err.kind() != std::io::ErrorKind::NotFound) {
+        return;
+    }
+    use std::os::unix::fs::DirBuilderExt as _;
+    if let Err(err) = std::fs::DirBuilder::new().mode(0o700).create(&pictures)
+        && err.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        tracing::debug!(%err, "Could not prepare the Plasma screenshot directory");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn uses_default_picture_directory(settings: &str) -> bool {
+    settings.lines().all(|line| {
+        let Some((key, value)) = line.split_once('=') else {
+            return true;
+        };
+        key.trim() != "XDG_PICTURES_DIR" || value.trim() == r#""$HOME/Pictures""#
+    })
+}
+
 /// Asks the screenshot portal for one screenshot and throws it away. Before
 /// an app's first non-interactive screenshot the portal asks the user whether
 /// to allow it, and GNOME Shell only shows that question for the focused app,
@@ -1346,6 +1391,7 @@ fn crop_cursor_frame(
 #[cfg(target_os = "linux")]
 pub async fn request_wayland_screenshot_permission() -> anyhow::Result<()> {
     let _permit = screenshot_permit()?;
+    prepare_kde_screenshot_directory();
     let screenshot = ashpd::desktop::screenshot::Screenshot::request()
         .interactive(false)
         .send()
@@ -1923,6 +1969,7 @@ fn kwin_raw_to_rgb(
 #[cfg(target_os = "linux")]
 async fn take_wayland_portal_screenshot() -> anyhow::Result<RgbImage> {
     let requested = whole_second(std::time::SystemTime::now());
+    prepare_kde_screenshot_directory();
     let screenshot = ashpd::desktop::screenshot::Screenshot::request()
         .interactive(false)
         .send()
@@ -3007,6 +3054,20 @@ mod x11_screenshot_tests {
 mod wayland_screenshot_tests {
     use super::*;
     use scap_targets::bounds::{LogicalBounds, LogicalPosition, LogicalSize};
+
+    #[test]
+    fn kde_screenshot_setup_respects_custom_and_disabled_picture_directories() {
+        assert!(uses_default_picture_directory(""));
+        assert!(uses_default_picture_directory(
+            r#"XDG_PICTURES_DIR="$HOME/Pictures""#
+        ));
+        assert!(!uses_default_picture_directory(
+            r#"XDG_PICTURES_DIR="$HOME/""#
+        ));
+        assert!(!uses_default_picture_directory(
+            r#"XDG_PICTURES_DIR="/media/photos""#
+        ));
+    }
 
     #[tokio::test]
     async fn a_private_dialog_and_captures_exclude_each_other() {

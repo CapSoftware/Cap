@@ -1231,8 +1231,14 @@ impl RecordingSession {
                         }
                     }
                     Ok(Err(error)) => {
-                        tracing::error!("recording failed to start: {error:#}");
-                        this.error = Some(format!("{error:#}"));
+                        #[cfg(target_os = "linux")]
+                        let cancelled = crate::screenshot::portal_cancelled(&error);
+                        #[cfg(not(target_os = "linux"))]
+                        let cancelled = false;
+                        if !cancelled {
+                            tracing::error!("recording failed to start: {error:#}");
+                            this.error = Some(format!("{error:#}"));
+                        }
                         this.abort_start_cue();
                         this.countdown_remaining = None;
                         #[cfg(target_os = "linux")]
@@ -1406,7 +1412,7 @@ impl RecordingSession {
     fn discard_stale_start(&mut self, active: ActiveRecording, cx: &mut Context<Self>) {
         let previous = self.discarding.take();
         let video_id = active.instant_video_id().map(str::to_owned);
-        self.discarding = Some(gpui_tokio::Tokio::spawn(cx, async move {
+        let discard = gpui_tokio::Tokio::spawn(cx, async move {
             use crate::upload::instant_cleanup::{self, CleanupReason};
             if let Some(video_id) = &video_id {
                 instant_cleanup::abandon(video_id, CleanupReason::StartCancelled, None);
@@ -1425,7 +1431,16 @@ impl RecordingSession {
                     tracing::warn!(%error, "discarding a cancelled recording start failed");
                 }
             }
-        }));
+        });
+        #[cfg(target_os = "linux")]
+        let discard = cx.spawn(async move |_, cx| {
+            let result = discard.await;
+            if result.is_ok() {
+                cx.update(crate::import::refresh_libraries);
+            }
+            result
+        });
+        self.discarding = Some(discard);
     }
 
     fn monitor_recording_failure(&mut self, done: cap_recording::DoneFut, cx: &mut Context<Self>) {
@@ -1675,6 +1690,13 @@ impl RecordingSession {
         {
             cx.defer(crate::app_windows::cancel_clean_capture);
             return;
+        }
+        #[cfg(target_os = "linux")]
+        if self.phase == Phase::Starting
+            && self.countdown_remaining.is_some()
+            && let Some(gate) = &self.start_gate
+        {
+            gate.cancel_pending_portal();
         }
         #[cfg(target_os = "linux")]
         if matches!(self.phase, Phase::Starting | Phase::Stopping)

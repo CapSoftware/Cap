@@ -27,7 +27,12 @@ use crate::{
     ui,
 };
 
+#[cfg(target_os = "linux")]
+pub(crate) mod x11_shape;
+
 pub struct ControlsWindow {
+    #[cfg(target_os = "linux")]
+    shape: Option<std::rc::Rc<x11_shape::Shape>>,
     session: Entity<RecordingSession>,
     theme: Theme,
     has_microphone: bool,
@@ -92,9 +97,28 @@ fn settings_panel_cap(issue: bool, draw_tools: bool, room_below: f32) -> f32 {
         let window =
             crate::app_windows::CONTROLS_HEIGHT + room_below.max(0.) - SETTINGS_LINUX_SCREEN_MARGIN;
         (window - controls_height(issue, draw_tools, None) - SETTINGS_PANEL_GAP)
-            .clamp(2. * SETTINGS_ROW_HEIGHT, SETTINGS_PANEL_MAX_HEIGHT)
+            .clamp(0., SETTINGS_PANEL_MAX_HEIGHT)
     } else {
         SETTINGS_PANEL_MAX_HEIGHT
+    }
+}
+
+fn separate_rows(issue: bool, drawing: bool, settings_open: bool, room_below: f32) -> (bool, bool) {
+    if !cfg!(target_os = "linux") {
+        return (issue, drawing);
+    }
+    if !settings_open {
+        return (
+            issue,
+            drawing && (!issue || room_below >= DRAW_TOOLS_HEIGHT),
+        );
+    }
+    let fits =
+        |issue, drawing| settings_panel_cap(issue, drawing, room_below) >= 2. * SETTINGS_ROW_HEIGHT;
+    if fits(issue, drawing) {
+        (issue, drawing)
+    } else {
+        (issue && fits(true, false), false)
     }
 }
 
@@ -192,6 +216,8 @@ impl ControlsWindow {
         });
 
         let mut this = Self {
+            #[cfg(target_os = "linux")]
+            shape: x11_shape::Shape::new(window, cx),
             session,
             theme,
             has_microphone,
@@ -239,16 +265,20 @@ impl ControlsWindow {
     }
 
     fn fit_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let issue = self.issue(cx).is_some();
+        let (issue, draw_tools) = separate_rows(
+            self.issue(cx).is_some(),
+            self.draw_mode.read(cx).drawing,
+            self.settings_open,
+            self.room_below,
+        );
         let panel = self.settings_open.then(|| {
             let (microphones, cameras) = self.settings_rows(cx);
             settings_panel_height(
                 microphones,
                 cameras,
-                settings_panel_cap(issue, self.draw_mode.read(cx).drawing, self.room_below),
+                settings_panel_cap(issue, draw_tools, self.room_below),
             )
         });
-        let draw_tools = self.draw_mode.read(cx).drawing;
         let height = controls_height(issue, draw_tools, panel);
         if height == self.fitted_height {
             return;
@@ -1072,7 +1102,12 @@ impl ControlsWindow {
             .bg(self.theme.gray_4)
     }
 
-    fn render_settings_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_settings_panel(
+        &self,
+        cap: f32,
+        inline_issue: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = self.theme;
         let session = self.session.read(cx);
         let instant = session.mode() == Some(RecordingMode::Instant);
@@ -1105,11 +1140,7 @@ impl ControlsWindow {
         let mut panel = div()
             .id("settings-panel")
             .w_full()
-            .max_h(px(settings_panel_cap(
-                self.issue(cx).is_some(),
-                self.draw_mode.read(cx).drawing,
-                self.room_below,
-            )))
+            .max_h(px(cap))
             .mb(px(8.))
             .flex()
             .flex_col()
@@ -1132,6 +1163,16 @@ impl ControlsWindow {
                     this.close_settings(window, cx);
                 }
             }))
+            .when_some(inline_issue, |this, issue| {
+                this.child(
+                    div()
+                        .flex_shrink_0()
+                        .p(px(4.))
+                        .text_size(px(12.))
+                        .text_color(theme.red_11)
+                        .child(issue_message(&issue)),
+                )
+            })
             .child(
                 div()
                     .id("show-camera-preview")
@@ -1325,7 +1366,7 @@ impl ControlsWindow {
                             .child(self.render_microphone(cx))
                             .child(
                                 self.action_button(
-                                    "pause",
+                                    if paused { "resume" } else { "pause" },
                                     if paused {
                                         "icons/play-circle.svg"
                                     } else {
@@ -1392,7 +1433,9 @@ impl ControlsWindow {
                     .hover(|style| style.bg(Theme::with_alpha(theme.gray_12, 0.04)))
                     .on_mouse_down(MouseButton::Left, |_, window, _cx| {
                         #[cfg(target_os = "linux")]
-                        if crate::app_windows::controls_drag_locked(_cx) {
+                        if crate::app_windows::controls_drag_locked(_cx)
+                            || crate::app_windows::floating::begin_x11_drag(_cx)
+                        {
                             return;
                         }
                         window.start_window_move();
@@ -1408,15 +1451,25 @@ impl ControlsWindow {
 }
 
 impl Render for ControlsWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(target_os = "linux")]
-        if self.hidden_for_capture {
+        if self.hidden_for_capture || crate::app_windows::floating::blank_window(cx) {
+            if window.wayland_surface().is_some() {
+                window.set_input_region(Some(&[]));
+            }
             return div().size_full().into_any_element();
         }
         self.theme.refresh(window, cx, false);
-        let issue = self.issue(cx);
+        let mut issue = self.issue(cx);
+        let (separate_issue, drawing) = separate_rows(
+            issue.is_some(),
+            self.draw_mode.read(cx).drawing,
+            self.settings_open,
+            self.room_below,
+        );
+        let inline_issue = if separate_issue { None } else { issue.take() };
 
-        div()
+        let content = div()
             .size_full()
             .flex()
             .flex_col()
@@ -1427,7 +1480,8 @@ impl Render for ControlsWindow {
             // `body { font-weight: 500 }` (`ui-solid/src/main.css:189-192`).
             .font_weight(FontWeight::MEDIUM)
             .when(self.settings_open, |this| {
-                this.child(self.render_settings_panel(cx))
+                let cap = settings_panel_cap(separate_issue, drawing, self.room_below);
+                this.child(self.render_settings_panel(cap, inline_issue, cx))
             })
             .when_some(issue, |this, issue| {
                 this.child(
@@ -1455,11 +1509,24 @@ impl Render for ControlsWindow {
                         .child(recording_issue_text(issue)),
                 )
             })
-            .when(self.draw_mode.read(cx).drawing, |this| {
-                this.child(self.render_draw_tools(cx))
+            .when(drawing, |this| this.child(self.render_draw_tools(cx)))
+            .child(self.render_bar(cx));
+        #[cfg(target_os = "linux")]
+        let content = content.when_some(self.shape.as_ref(), |content, shape| {
+            shape.track(content, self.settings_open, drawing)
+        });
+        #[cfg(target_os = "linux")]
+        let content = content.when(window.wayland_surface().is_some(), |content| {
+            let settings = self.settings_open;
+            content.on_children_prepainted(move |panels, window, _| {
+                if settings || window.has_active_prompt() {
+                    window.set_input_region(None);
+                } else {
+                    window.set_input_region(Some(&panels));
+                }
             })
-            .child(self.render_bar(cx))
-            .into_any_element()
+        });
+        content.into_any_element()
     }
 }
 
@@ -1598,7 +1665,7 @@ mod capture_hold {
         let hold = cx.default_global::<Holds>().take(picker);
         cx.spawn(async move |cx| {
             cx.background_executor().timer(LONGEST).await;
-            let _ = cx.update(|cx| end(hold, cx));
+            cx.update(|cx| end(hold, cx));
         })
         .detach();
         (hold, sync(cx))
@@ -1624,6 +1691,9 @@ mod capture_hold {
     /// Takes the bar off screen while any hold is on, and back once none is.
     /// Returns whether this call took it off screen.
     fn sync(cx: &mut App) -> bool {
+        if crate::app_windows::floating::protected_x11(cx) {
+            return false;
+        }
         let hidden = cx.try_global::<Holds>().is_some_and(Holds::active);
         let Some(handle) = cx
             .try_global::<crate::app_windows::AppWindows>()
@@ -1744,15 +1814,16 @@ fn recording_issue_text(error: String) -> impl IntoElement + Styled {
         .max_h(px(56.))
         .overflow_x_scroll()
         .overflow_y_scroll()
-        .child(
-            if error.contains("Insufficient disk space")
-                && error.contains("Your recording is still paused")
-            {
-                tr::controls::disk_full_resume().to_owned()
-            } else {
-                crate::i18n::messages::localize(&error)
-            },
-        )
+        .child(issue_message(&error))
+}
+
+fn issue_message(error: &str) -> String {
+    if error.contains("Insufficient disk space") && error.contains("Your recording is still paused")
+    {
+        tr::controls::disk_full_resume().to_owned()
+    } else {
+        crate::i18n::messages::localize(error)
+    }
 }
 
 fn disconnected_issue(disconnected: crate::session::DisconnectedInputs) -> Option<String> {
@@ -1820,18 +1891,39 @@ mod repaint_tests {
     fn the_linux_bar_never_grows_past_the_room_below_it() {
         for issue in [false, true] {
             for draw_tools in [false, true] {
-                for room in [48., 120., 400.] {
+                for room in [0., 16., 48., 60., 75., 76., 120., 400.] {
+                    let (closed_issue, closed_draw) = separate_rows(issue, draw_tools, false, room);
+                    assert_eq!(closed_issue, issue);
+                    assert!(
+                        controls_height(closed_issue, closed_draw, None)
+                            <= crate::app_windows::CONTROLS_HEIGHT + room
+                    );
+                    let (issue, draw_tools) = separate_rows(issue, draw_tools, true, room);
                     let cap = settings_panel_cap(issue, draw_tools, room);
+                    assert!(cap >= 2. * SETTINGS_ROW_HEIGHT);
                     let panel = settings_panel_height(40, 40, cap);
                     let grown = controls_height(issue, draw_tools, Some(panel))
                         .max(crate::app_windows::CONTROLS_HEIGHT)
                         - crate::app_windows::CONTROLS_HEIGHT;
                     assert!(
-                        grown <= room || panel <= 2. * SETTINGS_ROW_HEIGHT,
+                        grown <= room,
                         "issue {issue}, drawing {draw_tools}, room {room}: grew {grown}"
                     );
                 }
             }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tight_settings_keep_stop_in_place_when_a_warning_appears() {
+        let room = 16.;
+        for drawing in [false, true] {
+            assert_eq!(separate_rows(false, drawing, true, room), (false, false));
+            assert_eq!(separate_rows(true, drawing, true, room), (false, false));
+            assert_eq!(separate_rows(true, drawing, false, room), (true, false));
+            assert_eq!(separate_rows(false, drawing, false, room), (false, drawing));
+            assert_eq!(separate_rows(true, drawing, true, 400.), (true, drawing));
         }
     }
 

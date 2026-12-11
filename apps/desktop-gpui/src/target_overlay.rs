@@ -3396,6 +3396,11 @@ impl OverlayWindow {
     /// A click on the window picker takes the window under the pointer, or
     /// the display over the desktop.
     fn pick_window(&mut self, modifiers: gpui::Modifiers, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if app_windows::uses_wayland() {
+            cx.defer(crate::screenshot::take_wayland_window_screenshot);
+            return;
+        }
         let listed = self.window_stack_loaded && cfg!(target_os = "macos");
         let picked = if listed {
             self.window_hover.clone()
@@ -7111,10 +7116,9 @@ impl OverlayWindow {
 
     /// See `capture_overlay::stills_under_gnome_picker`.
     fn still_under_gnome_picker(&self, cx: &App) -> Option<Arc<gpui::RenderImage>> {
-        if self.select.read(cx).recording_mode != Mode::Screenshot
-            || !crate::capture_overlay::stills_under_gnome_picker(|| {
-                cx.global::<app_windows::AppWindows>().overlays.len()
-            })
+        if !crate::capture_overlay::stills_under_gnome_picker(|| {
+            cx.global::<app_windows::AppWindows>().overlays.len()
+        })
         {
             return None;
         }

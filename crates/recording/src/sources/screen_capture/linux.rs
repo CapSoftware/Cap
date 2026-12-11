@@ -34,12 +34,14 @@ use x11rb::protocol::Event;
 use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
 use x11rb::protocol::xproto::{
     ChangeWindowAttributesAux, ConnectionExt as _, EventMask, ImageFormat, ImageOrder, MapState,
+    Rectangle,
 };
 use x11rb::rust_connection::RustConnection;
 
 mod frame_scaler;
 mod pactl_subscribe;
 mod portal_grants;
+pub mod xfwm;
 
 #[cfg(test)]
 mod x11_tests;
@@ -117,17 +119,37 @@ struct WaylandInputConfig {
 
 struct WaylandPortalSession {
     session: Arc<Session<'static, Screencast<'static>>>,
-    _close_on_drop: tokio::sync::oneshot::Sender<()>,
+    pending_start: Option<ashpd::zbus::Proxy<'static>>,
+    close_on_drop: Option<tokio::sync::oneshot::Sender<Option<ashpd::zbus::Proxy<'static>>>>,
+}
+
+impl Drop for WaylandPortalSession {
+    fn drop(&mut self) {
+        if let Some(close) = self.close_on_drop.take() {
+            let _ = close.send(self.pending_start.take());
+        }
+    }
 }
 
 impl WaylandPortalSession {
     fn new(session: Session<'static, Screencast<'static>>) -> Self {
         let session = Arc::new(session);
-        let (close_on_drop, dropped) = tokio::sync::oneshot::channel::<()>();
+        let (close_on_drop, dropped) =
+            tokio::sync::oneshot::channel::<Option<ashpd::zbus::Proxy<'static>>>();
         let close = {
             let session = session.clone();
             async move {
-                let _ = dropped.await;
+                // GNOME can leave the chooser alive and crash on the next Start
+                // if its session disappears before the outstanding request.
+                if let Ok(Some(request)) = dropped.await {
+                    let close = request.call::<_, _, ()>("Close", &());
+                    if !matches!(
+                        tokio::time::timeout(Duration::from_secs(3), close).await,
+                        Ok(Ok(()))
+                    ) {
+                        tracing::warn!("Screen share request closure was not acknowledged");
+                    }
+                }
                 let failure =
                     match tokio::time::timeout(Duration::from_secs(3), session.close()).await {
                         Ok(Ok(())) => return Ok(()),
@@ -173,7 +195,66 @@ impl WaylandPortalSession {
         }
         Self {
             session,
-            _close_on_drop: close_on_drop,
+            pending_start: None,
+            close_on_drop: Some(close_on_drop),
+        }
+    }
+
+    async fn start(
+        &mut self,
+        proxy: &Screencast<'static>,
+    ) -> anyhow::Result<ashpd::desktop::screencast::Streams> {
+        use ashpd::desktop::Response;
+        use ashpd::zbus::{
+            Proxy,
+            zvariant::{OwnedObjectPath, Value},
+        };
+
+        // ashpd returns the Request only after the user answers. Subscribe
+        // before Start so even a restored share can answer immediately.
+        let connection = proxy.connection();
+        let sender = connection
+            .unique_name()
+            .context("Missing portal connection name")?
+            .as_str()
+            .trim_start_matches(':')
+            .replace('.', "_");
+        let token = format!("cap_{}", uuid::Uuid::new_v4().simple());
+        let path = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
+        let request = Proxy::new(
+            connection,
+            "org.freedesktop.portal.Desktop",
+            path.clone(),
+            "org.freedesktop.portal.Request",
+        )
+        .await?;
+        let mut responses = request.receive_signal("Response").await?;
+        let options =
+            std::collections::HashMap::from([("handle_token", Value::from(token.as_str()))]);
+        self.pending_start = Some(request.clone());
+        let actual: OwnedObjectPath = proxy
+            .call("Start", &(self.session.as_ref(), "", options))
+            .await
+            .context("start Wayland screen capture portal request")?;
+        anyhow::ensure!(
+            actual.as_str() == path,
+            "Unexpected screen share request path"
+        );
+        let message = responses
+            .next()
+            .await
+            .context("Missing screen share response")?;
+        self.pending_start = None;
+        match message
+            .body()
+            .deserialize::<Response<ashpd::desktop::screencast::Streams>>()?
+        {
+            Response::Ok(streams) => Ok(streams),
+            Response::Err(error @ ashpd::desktop::ResponseError::Cancelled) => {
+                Err(ashpd::Error::Response(error))
+                    .context("Wayland screen capture portal request was cancelled")
+            }
+            Response::Err(error) => Err(ashpd::Error::Response(error).into()),
         }
     }
 }
@@ -356,9 +437,17 @@ impl ScreenCaptureConfig<X11Capture> {
         &self,
         cursor: Option<WaylandCursorSender>,
     ) -> anyhow::Result<(VideoSourceConfig, Option<SystemAudioSourceConfig>, bool)> {
+        self.to_sources_with_portal(cursor, None).await
+    }
+
+    pub(crate) async fn to_sources_with_portal(
+        &self,
+        cursor: Option<WaylandCursorSender>,
+        portal: Option<WaylandPortalCapture>,
+    ) -> anyhow::Result<(VideoSourceConfig, Option<SystemAudioSourceConfig>, bool)> {
         let mut cursor_track = false;
-        let source = if prefers_wayland_portal() {
-            let (video_info, input) = create_wayland_source_config(self, cursor).await?;
+        let source = if portal.is_some() || prefers_wayland_portal() {
+            let (video_info, input) = create_wayland_source_config(self, cursor, portal).await?;
             cursor_track = input.cursor.is_some();
             VideoSourceConfig {
                 video_info,
@@ -566,7 +655,7 @@ impl OutputVideoSource for VideoSource {
     }
 }
 
-struct WaylandPortalCapture {
+pub(crate) struct WaylandPortalCapture {
     stream: PortalStream,
     fd: OwnedFd,
     portal_session: WaylandPortalSession,
@@ -575,6 +664,7 @@ struct WaylandPortalCapture {
 }
 
 struct PipewireCaptureState {
+    memfd_only: bool,
     format: spa::param::video::VideoInfoRaw,
     scaler: Option<FrameScaler>,
     video_info: VideoInfo,
@@ -608,17 +698,50 @@ impl PipewireCaptureState {
     }
 }
 
+pub(crate) async fn request_initial_wayland_share(
+    target: &ScreenCaptureTarget,
+    show_cursor: bool,
+    cursor_track: bool,
+    gate: Option<&crate::RecordingStartGate>,
+) -> anyhow::Result<Option<WaylandPortalCapture>> {
+    let Some(gate) = gate else {
+        return Ok(None);
+    };
+    if matches!(
+        target,
+        ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly
+    ) || !prefers_wayland_portal()
+    {
+        return Ok(None);
+    }
+    let display = target.display().context("Display not found")?;
+    gate.await_portal(open_wayland_portal(
+        &LinuxCaptureSource::from_target(target),
+        show_cursor,
+        cursor_track,
+        Some(&display.id()),
+    ))
+    .await
+    .map(Some)
+}
+
 async fn create_wayland_source_config(
     config: &ScreenCaptureConfig<X11Capture>,
     cursor: Option<WaylandCursorSender>,
+    portal: Option<WaylandPortalCapture>,
 ) -> anyhow::Result<(VideoInfo, WaylandInputConfig)> {
-    let portal = open_wayland_portal(
-        &config.config.linux_source,
-        config.config.show_cursor,
-        cursor.is_some(),
-        Some(&config.config.display),
-    )
-    .await?;
+    let portal = match portal {
+        Some(portal) => portal,
+        None => {
+            open_wayland_portal(
+                &config.config.linux_source,
+                config.config.show_cursor,
+                cursor.is_some(),
+                Some(&config.config.display),
+            )
+            .await?
+        }
+    };
     record_wayland_share_place(WaylandSharePlace {
         position: portal.stream.position(),
         size: portal.stream.size(),
@@ -777,7 +900,7 @@ async fn request_wayland_portal(
         .create_session()
         .await
         .context("create XDG Desktop Portal ScreenCast session")?;
-    let portal_session = WaylandPortalSession::new(session);
+    let mut portal_session = WaylandPortalSession::new(session);
 
     proxy
         .select_sources(
@@ -791,12 +914,7 @@ async fn request_wayland_portal(
         .await
         .context("select Wayland screen capture source")?;
 
-    let response = proxy
-        .start(&portal_session.session, None)
-        .await
-        .context("start Wayland screen capture portal request")?
-        .response()
-        .context("Wayland screen capture portal request was cancelled")?;
+    let response = portal_session.start(proxy).await?;
     let stream = response
         .streams()
         .first()
@@ -938,6 +1056,36 @@ fn wayland_video_info(
     )
 }
 
+static SEPARATE_MONITOR_PAINT: AtomicBool = AtomicBool::new(false);
+
+pub struct SeparateMonitorPaint(());
+
+impl SeparateMonitorPaint {
+    pub fn acquire() -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            !SEPARATE_MONITOR_PAINT.swap(true, Ordering::AcqRel),
+            "Another capture already requires a separate monitor paint"
+        );
+        Ok(Self(()))
+    }
+}
+
+impl Drop for SeparateMonitorPaint {
+    fn drop(&mut self) {
+        SEPARATE_MONITOR_PAINT.store(false, Ordering::Release);
+    }
+}
+
+#[test]
+fn separate_monitor_paint_is_exclusive_and_released_with_its_guard() {
+    let first = SeparateMonitorPaint::acquire().unwrap();
+    assert!(SeparateMonitorPaint::acquire().is_err());
+    assert!(SEPARATE_MONITOR_PAINT.load(Ordering::Acquire));
+    drop(first);
+    assert!(!SEPARATE_MONITOR_PAINT.load(Ordering::Acquire));
+    assert!(SeparateMonitorPaint::acquire().is_ok());
+}
+
 fn capture_wayland(
     video_info: VideoInfo,
     input: WaylandInputConfig,
@@ -957,6 +1105,7 @@ fn capture_wayland(
     capture_pipewire_node(
         video_info,
         PipewireNodeInput {
+            memfd_only: !window && SEPARATE_MONITOR_PAINT.load(Ordering::Acquire),
             fd,
             node_id,
             fps,
@@ -1069,6 +1218,7 @@ async fn first_wayland_window_frame(fd: OwnedFd, node_id: u32) -> anyhow::Result
             capture_pipewire_node(
                 native_size_video_info(),
                 PipewireNodeInput {
+                    memfd_only: false,
                     fd,
                     node_id,
                     fps: WAYLAND_WINDOW_FRAME_FPS,
@@ -1141,6 +1291,7 @@ fn bgrz_frame_to_rgb(frame: &ffmpeg::frame::Video) -> anyhow::Result<image::RgbI
 /// A PipeWire video node to capture: the portal's remote and node, or in
 /// tests any producer on a PipeWire daemon.
 struct PipewireNodeInput {
+    memfd_only: bool,
     fd: OwnedFd,
     node_id: u32,
     fps: u32,
@@ -1195,6 +1346,7 @@ fn capture_pipewire_node(
         .unwrap_or_default();
 
     let state = PipewireCaptureState {
+        memfd_only: input.memfd_only,
         format: Default::default(),
         scaler: None,
         video_info,
@@ -1238,6 +1390,9 @@ fn capture_pipewire_node(
         })
         .param_changed(|stream, state, id, param| {
             match update_pipewire_format(state, id, param) {
+                Ok(PipewireFormatChange::DmaBuf) if state.memfd_only => {
+                    state.set_fatal_error("Display capture switched to a shared GPU buffer");
+                }
                 Ok(change @ (PipewireFormatChange::DmaBuf | PipewireFormatChange::Memory))
                     if state.video_crop_meta || state.cursor.is_some() =>
                 {
@@ -1288,11 +1443,11 @@ fn capture_pipewire_node(
     // Shared memory, then LINEAR DMA-BUFs, both read on the CPU; then the
     // tiled modifiers a GPU can import, for compositors that cannot render
     // LINEAR. PipeWire takes the first offer the producer can meet.
-    let mut param_bytes = vec![
-        pipewire_format_param(input.fps)?,
-        pipewire_dmabuf_format_param(input.fps)?,
-    ];
-    param_bytes.extend(imported_params);
+    let mut param_bytes = vec![pipewire_format_param(input.fps)?];
+    if !input.memfd_only {
+        param_bytes.push(pipewire_dmabuf_format_param(input.fps)?);
+        param_bytes.extend(imported_params);
+    }
     let mut params = param_bytes
         .iter()
         .map(|bytes| {
@@ -1835,6 +1990,11 @@ fn process_pipewire_frame(
         return Ok(None);
     }
 
+    // GNOME can copy the physical display, including the bar, for DMA-BUF.
+    // Recheck every frame because the portal can renegotiate during capture.
+    if state.memfd_only && datas[0].type_() != spa::buffer::DataType::MemFd {
+        bail!("Display capture no longer supplies separate shared-memory frames");
+    }
     let captured_at = Instant::now();
     let ticks = i64::try_from(
         captured_at
@@ -2109,12 +2269,12 @@ fn frame_from_pipewire_data(
     let (crop_x, crop_y, crop_width, crop_height) =
         pipewire_crop(source_width, source_height, crop_bounds)?;
     let mut offset = chunk_offset as usize;
-    let dmabuf_fd = (data.type_() == spa::buffer::DataType::DmaBuf).then(|| data.fd() as i32);
+    let dmabuf_fd = (data.type_() == spa::buffer::DataType::DmaBuf).then(|| data.fd());
     let fd = matches!(
         data.type_(),
         spa::buffer::DataType::DmaBuf | spa::buffer::DataType::MemFd
     )
-    .then(|| data.fd() as i32);
+    .then(|| data.fd());
     let (mapped, mapped_len, map_offset) = {
         let raw = data.as_raw();
         (
@@ -4456,6 +4616,17 @@ fn capture_x11(
 ) -> anyhow::Result<()> {
     let mut grabber = X11Grabber::new(&input_config)?;
     grabber.output = video_info;
+    let output = if input_config.window_id.is_none() {
+        xfwm::Output::recording(
+            grabber.root,
+            grabber.x,
+            grabber.y,
+            grabber.width,
+            grabber.height,
+        )?
+    } else {
+        None
+    };
     let frame_interval = Duration::from_secs_f64(1.0 / f64::from(input_config.fps.max(1)));
     let started = Instant::now();
     let mut next_capture = Instant::now();
@@ -4463,10 +4634,23 @@ fn capture_x11(
     let mut dropped = 0u64;
 
     while !stop_token.is_cancelled() {
-        let mut frame = match grabber.grab() {
-            Ok(frame) => frame,
-            Err(error) if input_config.window_id.is_some() => return Err(error),
-            Err(error) => {
+        let mut frame = match (grabber.grab_from(output.as_deref()), output.as_deref()) {
+            (Ok(frame), _) => frame,
+            (Err(error), Some(output)) => {
+                output.mark_lost();
+                // Give the app's loss handler time to finalize the valid frames.
+                // Never switch to the root drawable while controls may be visible.
+                let lost = Instant::now();
+                while sent > 0 && lost.elapsed() < Duration::from_secs(3) {
+                    if stop_token.is_cancelled() {
+                        return Ok(());
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                return Err(error);
+            }
+            (Err(error), None) if input_config.window_id.is_some() => return Err(error),
+            (Err(error), None) => {
                 // X11 servers can transiently fail GetImage (e.g. while the
                 // root geometry changes). Log, back off one interval, retry.
                 tracing::warn!(error = %error, "X11 frame capture failed");
@@ -4580,10 +4764,7 @@ impl ShmPool {
     fn read_frame(
         &mut self,
         drawable: u32,
-        x: i16,
-        y: i16,
-        width: u16,
-        height: u16,
+        area: Rectangle,
         image_bytes: usize,
         format: ffmpeg::format::Pixel,
         force_copy: bool,
@@ -4592,8 +4773,7 @@ impl ShmPool {
         self.slots.retain(|slot| slot.len() == required);
 
         if let Some(index) = self.slots.iter_mut().position(|slot| slot.is_exclusive()) {
-            return self
-                .publish_or_copy_slot(index, drawable, x, y, width, height, format, force_copy);
+            return self.publish_or_copy_slot(index, drawable, area, format, force_copy);
         }
 
         if !force_copy && self.slots.len() < X11_SHM_PUBLISH_SLOTS {
@@ -4602,24 +4782,26 @@ impl ShmPool {
                     .context("allocate X11 shared-memory frame")?,
             );
             let index = self.slots.len() - 1;
-            return self
-                .publish_or_copy_slot(index, drawable, x, y, width, height, format, force_copy);
+            return self.publish_or_copy_slot(index, drawable, area, format, force_copy);
         }
 
-        self.copy_from_scratch(drawable, x, y, width, height, required, format, force_copy)
+        self.copy_from_scratch(drawable, area, required, format, force_copy)
     }
 
     fn publish_or_copy_slot(
         &mut self,
         index: usize,
         drawable: u32,
-        x: i16,
-        y: i16,
-        width: u16,
-        height: u16,
+        area: Rectangle,
         format: ffmpeg::format::Pixel,
         force_copy: bool,
     ) -> anyhow::Result<ffmpeg::frame::Video> {
+        let Rectangle {
+            x,
+            y,
+            width,
+            height,
+        } = area;
         let segment = &mut self.slots[index];
         let written = segment
             .get_image(drawable, x, y, width, height)
@@ -4649,10 +4831,7 @@ impl ShmPool {
     fn copy_from_scratch(
         &mut self,
         drawable: u32,
-        x: i16,
-        y: i16,
-        width: u16,
-        height: u16,
+        area: Rectangle,
         required: usize,
         format: ffmpeg::format::Pixel,
         force_copy: bool,
@@ -4674,6 +4853,12 @@ impl ShmPool {
                     .context("allocate X11 shared-memory scratch")?,
             );
         }
+        let Rectangle {
+            x,
+            y,
+            width,
+            height,
+        } = area;
         let scratch = self
             .scratch
             .as_mut()
@@ -5036,6 +5221,22 @@ impl X11Grabber {
 
     /// Capture one frame of the configured region as a BGRZ video frame.
     pub fn grab(&mut self) -> anyhow::Result<ffmpeg::frame::Video> {
+        if self.window.is_some() {
+            return self.grab_from(None);
+        }
+        let output = xfwm::Output::screenshot(
+            self.root,
+            Rectangle {
+                x: self.x,
+                y: self.y,
+                width: self.width,
+                height: self.height,
+            },
+        )?;
+        self.grab_from(output.as_deref())
+    }
+
+    fn grab_from(&mut self, output: Option<&xfwm::Output>) -> anyhow::Result<ffmpeg::frame::Video> {
         self.refresh_window_pixmap()?;
         let (drawable, x, y) = match &self.window {
             Some(window) => {
@@ -5043,7 +5244,11 @@ impl X11Grabber {
                     .context("X11 window border exceeds capture limits")?;
                 (window.pixmap, border, border)
             }
-            None => (self.root, self.x, self.y),
+            None => (
+                output.map_or(self.root, xfwm::Output::drawable),
+                self.x,
+                self.y,
+            ),
         };
         let source = if self.uses_shm() {
             match self.read_shm_frame(drawable, x, y) {
@@ -5067,6 +5272,9 @@ impl X11Grabber {
             source
         };
 
+        if let Some(output) = output {
+            output.confirm_frame()?;
+        }
         let mut frame = prepare_pipewire_frame(source, &mut self.scaler, self.output)?;
 
         if self.show_cursor
@@ -5102,10 +5310,12 @@ impl X11Grabber {
         };
         pool.read_frame(
             drawable,
-            x,
-            y,
-            width,
-            height,
+            Rectangle {
+                x,
+                y,
+                width,
+                height,
+            },
             image_bytes,
             format,
             force_copy,
@@ -6231,6 +6441,7 @@ mod pipewire_frame_tests {
                 capture_pipewire_node(
                     VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 640, 360, 30),
                     PipewireNodeInput {
+                        memfd_only: false,
                         fd: socket.into(),
                         node_id,
                         fps: 30,
