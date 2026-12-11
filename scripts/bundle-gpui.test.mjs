@@ -22,8 +22,10 @@ import {
 	parseOptions,
 	stageMacosFramework,
 	targetPlatform,
+	verifyLinuxBundleConfig,
 	verifyWindowsFfmpeg,
 } from "./bundle-gpui.mjs";
+import { createLinuxBundleConfig } from "./linux-bundle-config.mjs";
 
 const readJson = (relative) =>
 	JSON.parse(readFileSync(new URL(relative, import.meta.url), "utf8"));
@@ -248,6 +250,25 @@ test("the Windows installer copies nothing while a CLI from this install runs", 
 		"Pop $0",
 		"!undef CapToolsCheck",
 	]);
+});
+
+test("Linux bundling rejects old configs that ship libheif without its notice", async (t) => {
+	const root = await fs.mkdtemp(path.join(tmpdir(), "cap bundle "));
+	t.after(() => fs.rm(root, { recursive: true, force: true }));
+	const file = path.join(root, "tauri.linux.conf.json");
+	await assert.rejects(verifyLinuxBundleConfig(file), /Missing .*cap-setup/);
+	for (const format of ["deb", "rpm", "appimage"]) {
+		const config = createLinuxBundleConfig([
+			"libavcodec.so.61",
+			"libheif.so.1",
+		]);
+		await fs.writeFile(file, JSON.stringify(config));
+		await verifyLinuxBundleConfig(file);
+		config.bundle.linux[format].files["/usr/lib/cap/libheif.so.1"] =
+			"../../target/native-deps/cap-deb-libs/libheif.so.1";
+		await fs.writeFile(file, JSON.stringify(config));
+		await assert.rejects(verifyLinuxBundleConfig(file), /libheif.*cap-setup/);
+	}
 });
 
 test(

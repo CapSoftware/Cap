@@ -1,5 +1,4 @@
 use std::{
-    borrow::Cow,
     io::IsTerminal,
     path::{Path, PathBuf},
 };
@@ -13,82 +12,21 @@ use crate::{OutputFormat, atomic, resolve_format, write_json};
 
 const BUNDLED_SKILL: &str = include_str!("../skill/cap/SKILL.md");
 
-#[cfg(not(cap_cli_bundle_music))]
+// The cap-demo companion skill ships as a directory tree (scripts, cursor and
+// music assets) embedded into the binary alongside the main cap skill.
 static CAP_DEMO_SKILL: include_dir::Dir<'static> =
     include_dir::include_dir!("$CARGO_MANIFEST_DIR/skill/cap-demo");
-#[cfg(cap_cli_bundle_music)]
-static CAP_DEMO_SKILL: include_dir::Dir<'static> = include_dir::include_dir!("$OUT_DIR/cap-demo");
-#[cfg(cap_cli_bundle_music)]
-static SHARED_MUSIC: include_dir::Dir<'static> = include_dir::include_dir!("$OUT_DIR/shared-music");
 
-type DemoFile<'a> = (PathBuf, Cow<'a, [u8]>);
-
-fn collect_demo_files<'a>(dir: &'a include_dir::Dir<'a>, out: &mut Vec<DemoFile<'a>>) {
+// Flatten every embedded file (recursively) so each becomes its own install
+// change. include_dir gives direct files via `files()` and nested dirs via
+// `dirs()`; file paths are already relative to the embedded root.
+fn collect_demo_files<'a>(dir: &'a include_dir::Dir<'a>, out: &mut Vec<&'a include_dir::File<'a>>) {
     for file in dir.files() {
-        out.push((file.path().to_owned(), Cow::Borrowed(file.contents())));
+        out.push(file);
     }
     for sub in dir.dirs() {
         collect_demo_files(sub, out);
     }
-}
-
-#[cfg(any(cap_cli_bundle_music, test))]
-fn collect_shared_music(
-    executable: &Path,
-    platform: &str,
-    music: &include_dir::Dir<'_>,
-    out: &mut Vec<DemoFile<'_>>,
-) -> Result<(), String> {
-    use ring::digest::{SHA256, digest};
-
-    let executable = executable
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
-    let directory = executable
-        .parent()
-        .ok_or("Could not locate the Cap CLI directory")?;
-    let resources = match platform {
-        "windows" => Some(directory.to_owned()),
-        "macos" if directory.ends_with("Contents/MacOS") => {
-            directory.parent().map(|parent| parent.join("Resources"))
-        }
-        "linux" if directory.ends_with("bin") => {
-            directory.parent().map(|prefix| prefix.join("lib/Cap"))
-        }
-        _ => None,
-    }
-    .ok_or("Could not locate Cap's bundled music for cap-demo")?;
-    let read_track = |track: &include_dir::File<'_>| {
-        let relative = PathBuf::from(format!("assets/music/{}", track.path().display()));
-        let path = resources.join(&relative);
-        let bytes = std::fs::read(&path)
-            .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
-        if digest(&SHA256, &bytes).as_ref() != track.contents() {
-            return Err(format!(
-                "Unexpected cap-demo music file: {}",
-                path.display()
-            ));
-        }
-        Ok((relative, Cow::Owned(bytes)))
-    };
-    std::thread::scope(|scope| {
-        let pending = music
-            .files()
-            .map(|track| {
-                std::thread::Builder::new()
-                    .spawn_scoped(scope, move || read_track(track))
-                    .map_err(|_| track)
-            })
-            .collect::<Vec<_>>();
-        for result in pending {
-            let file = match result {
-                Ok(task) => task.join().map_err(|_| "Could not load cap-demo music")?,
-                Err(track) => read_track(track),
-            };
-            out.push(file?);
-        }
-        Ok(())
-    })
 }
 
 #[derive(Args)]
@@ -300,31 +238,24 @@ impl InstallArgs {
                 content,
             });
 
+            // Ship the cap-demo companion skill as one change per embedded file.
             let demo_dir = cap_demo_skill_dir(self.target)?;
             let mut demo_files = Vec::new();
             collect_demo_files(&CAP_DEMO_SKILL, &mut demo_files);
-            #[cfg(cap_cli_bundle_music)]
-            if SHARED_MUSIC.files().next().is_some() {
-                let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-                collect_shared_music(
-                    &executable,
-                    std::env::consts::OS,
-                    &SHARED_MUSIC,
-                    &mut demo_files,
-                )?;
-            }
-            demo_files.sort_by(|a, b| a.0.cmp(&b.0));
-            for (relative, bytes) in demo_files {
-                let dest = demo_dir.join(&relative);
+            demo_files.sort_by(|a, b| a.path().cmp(b.path()));
+            for file in demo_files {
+                let relative = file.path();
+                let dest = demo_dir.join(relative);
                 let expected = read_optional(&dest)?;
-                let action = if expected.as_deref() == Some(bytes.as_ref()) {
+                let bytes = file.contents();
+                let action = if expected.as_deref() == Some(bytes) {
                     "unchanged"
                 } else if expected.is_some() {
                     "replace"
                 } else {
                     "create"
                 };
-                let content = (action != "unchanged").then(|| bytes.into_owned());
+                let content = (action != "unchanged").then(|| bytes.to_vec());
                 changes.push(PlannedChange {
                     component: "skill",
                     path: dest,
@@ -454,57 +385,10 @@ impl AgentsArgs {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[test]
-    fn shared_demo_music_follows_the_cli_shim_and_verifies_the_bundle() {
-        use include_dir::{Dir, DirEntry, File};
-        use sha2::{Digest, Sha256};
-
-        for (platform, binary, assets) in [
-            (
-                "macos",
-                "Renamed Cap.app/Contents/MacOS/cap-cli",
-                "Renamed Cap.app/Contents/Resources",
-            ),
-            ("linux", "usr/bin/cap-cli", "usr/lib/Cap"),
-            (
-                "windows",
-                "Program Files/Cap/cap-cli.exe",
-                "Program Files/Cap",
-            ),
-        ] {
-            let root = tempfile::tempdir().unwrap();
-            let executable = root.path().join(binary);
-            let resource = root.path().join(assets).join("assets/music/song.mp3");
-            std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
-            std::fs::create_dir_all(resource.parent().unwrap()).unwrap();
-            std::fs::write(&executable, []).unwrap();
-            #[cfg(unix)]
-            let executable = {
-                let shim = root.path().join("cap");
-                std::os::unix::fs::symlink(executable, &shim).unwrap();
-                shim
-            };
-            let digest = Sha256::digest(b"original song");
-            let entries = [DirEntry::File(File::new("song.mp3", &digest))];
-            let music = Dir::new("", &entries);
-            let mut files = Vec::new();
-            assert!(collect_shared_music(&executable, platform, &music, &mut files).is_err());
-            std::fs::write(&resource, b"modified song").unwrap();
-            assert!(collect_shared_music(&executable, platform, &music, &mut files).is_err());
-            assert!(files.is_empty());
-            std::fs::write(&resource, b"original song").unwrap();
-            collect_shared_music(&executable, platform, &music, &mut files).unwrap();
-            assert_eq!(files.len(), 1);
-            assert_eq!(files[0].0.to_str(), Some("assets/music/song.mp3"));
-            assert_eq!(files[0].1.as_ref(), b"original song");
-        }
-    }
-
-    #[cfg(unix)]
     #[test]
     fn a_symlinked_mcp_config_aborts_before_installing_skills() {
         let directory = tempfile::tempdir().unwrap();

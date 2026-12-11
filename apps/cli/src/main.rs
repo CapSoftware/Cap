@@ -609,12 +609,6 @@ fn main() {
             }
             let _pattern_shutdown = PatternShutdown;
 
-            if _diagnostic_guard.is_none()
-                && let Some(Commands::Agents(args)) = cli.command
-            {
-                return args.run(cli.json).map_err(CliFailure::from);
-            }
-
             let mut builder = tokio::runtime::Builder::new_multi_thread();
             #[cfg(target_os = "linux")]
             if let Some(workers) = cli.recording_worker_threads(

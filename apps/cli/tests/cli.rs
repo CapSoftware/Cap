@@ -1492,12 +1492,13 @@ fn standalone_agent_installer_copies_the_entire_demo_skill_offline() {
             "--target",
             "codex",
             "--component",
-            "skill",
+            "all",
             "--yes",
         ])
         .output()
         .unwrap();
     assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(codex_home.join("config.toml").is_file());
     assert_files_match(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("skill/cap-demo"),
         &codex_home.join("skills/cap-demo"),

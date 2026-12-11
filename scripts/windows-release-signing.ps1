@@ -179,11 +179,6 @@ function Verify-Installer {
 				throw "Installer payload '$($entry.name)' hash differs from the signed payload manifest."
 			}
 		}
-		$cli = Find-UniqueFile $extractRoot "cap-cli.exe"
-		& node (Join-Path $WorkspaceRoot "scripts/verify-bundled-cli.mjs") $cli.FullName $cli.DirectoryName
-		if ($LASTEXITCODE -ne 0) {
-			throw "The bundled Cap CLI could not install its demo skill."
-		}
 		$manifest.verifiedInstallers = @($manifest.verifiedInstallers) + @([ordered]@{
 			name = [System.IO.Path]::GetFileName($installer)
 			sha256 = Get-Sha256 $installer

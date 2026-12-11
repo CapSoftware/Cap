@@ -42,7 +42,6 @@ keyring = "4.1.5"
 open = "5.3.6"
 rmcp = { version = "2.2.0", features = ["transport-io"] }
 rpassword = "7.5.4"
-ring = "0.17.14"
 sha2 = "0.10.9"
 url = "2.5.7"
 tracing.workspace = true
@@ -76,9 +75,6 @@ windows = { workspace = true, features = [
 [target.'cfg(target_os = "macos")'.dependencies]
 cidre = { workspace = true }
 scap-screencapturekit = { path = "../../crates/scap-screencapturekit" }
-
-[build-dependencies]
-sha2 = "0.10.9"
 
 [dev-dependencies]
 

@@ -366,7 +366,6 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_DEBUG: "0"
           CARGO_PROFILE_RELEASE_STRIP: symbols
-          CAP_CLI_BUNDLE_MUSIC: "1"
         run: ./scripts/build-desktop-binaries.sh ${{ matrix.settings.target }}
 
       # The final link used to peak well above the 16GB stock Linux runner and
@@ -598,10 +597,8 @@ jobs:
             test -s "$CAP_BUNDLE/macos/Cap.app/Contents/Resources/licenses/$licence"
           done
           test -s "$CAP_BUNDLE/macos/Cap.app/Contents/Frameworks/Spacedrive.framework/Resources/Licenses/ffmpeg.COPYING.GPLv3"
-          if [[ -f scripts/verify-bundled-cli.mjs ]]; then
-            contents="$CAP_BUNDLE/macos/Cap.app/Contents"
-            test ! -e "$contents/Frameworks/Spacedrive.framework/Headers"
-            node scripts/verify-bundled-cli.mjs "$contents/MacOS/cap-cli" "$contents/Resources"
+          if grep -Fq 'target/macos-bundle-deps/Spacedrive.framework' apps/desktop-gpui/tauri.macos.conf.json; then
+            test ! -e "$CAP_BUNDLE/macos/Cap.app/Contents/Frameworks/Spacedrive.framework/Headers"
           fi
           if [[ -e "$CAP_BUNDLE/macos/Cap.app/Contents/MacOS/cap-exporter" ]]; then
             echo "::error::Cap still bundles the duplicate cap-exporter sidecar."
@@ -679,9 +676,6 @@ jobs:
             test -s "$WORK/usr/lib/cap/licenses/$licence"
           done
           head -n1 "$WORK/usr/lib/cap/licenses/NOTICE.txt" | grep -q 'deb'
-          if [[ -f scripts/verify-bundled-cli.mjs ]]; then
-            node scripts/verify-bundled-cli.mjs "$WORK/usr/bin/cap-cli" "$WORK/usr/lib/Cap"
-          fi
 
           EXECUTABLES=()
           for binary in Cap cap-muxer cap-cli; do
@@ -787,9 +781,6 @@ jobs:
                 test -f "$root/usr/lib/cap/$soname"
               done < <(objdump -p "$root/usr/bin/$binary" | awk '/NEEDED/{print $2}' | grep -E '^lib(av|sw|postproc)' || true)
             done
-            if [[ -f scripts/verify-bundled-cli.mjs ]]; then
-              node scripts/verify-bundled-cli.mjs "$root/usr/bin/cap-cli" "$root/usr/lib/Cap"
-            fi
             test ! -e "$root/usr/bin/cap-gpui"
           }
           verify_licenses() {

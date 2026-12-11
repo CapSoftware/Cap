@@ -124,6 +124,25 @@ function run(command, args, options = {}) {
 	}
 }
 
+export async function verifyLinuxBundleConfig(file) {
+	const contents = await fs.readFile(file, "utf8").catch((error) => {
+		if (error.code !== "ENOENT") throw error;
+		throw new Error(
+			"Missing apps/desktop-gpui/tauri.linux.conf.json. Run `RUST_TARGET_TRIPLE=<target> bun run cap-setup` first.",
+		);
+	});
+	const { linux } = JSON.parse(contents).bundle;
+	for (const format of ["deb", "rpm", "appimage"]) {
+		if (
+			Object.hasOwn(linux[format]?.files ?? {}, "/usr/lib/cap/libheif.so.1")
+		) {
+			throw new Error(
+				"Outdated tauri.linux.conf.json still bundles libheif. Run `RUST_TARGET_TRIPLE=<target> bun run cap-setup` to regenerate it.",
+			);
+		}
+	}
+}
+
 export async function stageMacosFramework(source, destination) {
 	const framework = path.join(destination, ffmpegFramework);
 	await fs.rm(framework, { recursive: true, force: true });
@@ -238,13 +257,9 @@ export async function bundleGpui(target, args, { env = process.env } = {}) {
 	}
 	await writePlatformConfig(platform);
 	if (platform === "linux") {
-		await fs
-			.access(path.join(gpuiDirectory, platformConfigNames.linux))
-			.catch(() => {
-				throw new Error(
-					"Missing apps/desktop-gpui/tauri.linux.conf.json; run `RUST_TARGET_TRIPLE=<target> bun run cap-setup` first",
-				);
-			});
+		await verifyLinuxBundleConfig(
+			path.join(gpuiDirectory, platformConfigNames.linux),
+		);
 	}
 
 	if (platform === "darwin") {
