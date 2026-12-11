@@ -2048,6 +2048,14 @@ impl RecordingSession {
 
     pub fn toggle_pause(&mut self, cx: &mut Context<Self>) {
         #[cfg(target_os = "linux")]
+        if wayland_studio_pause_blocked(
+            self.mode(),
+            self.is_paused(),
+            crate::app_windows::uses_wayland(),
+        ) {
+            return;
+        }
+        #[cfg(target_os = "linux")]
         if crate::app_windows::clean_capture_active(cx) {
             self.toggle_clean_capture_pause(cx);
             return;
@@ -2233,6 +2241,13 @@ impl RecordingSession {
     pub fn show_clean_capture_controls(&mut self, cx: &mut Context<Self>) {
         if self.mode() == Some(crate::recording::RecordingMode::Instant) {
             self.stop(cx);
+            return;
+        }
+        if wayland_studio_pause_blocked(
+            self.mode(),
+            self.is_paused(),
+            crate::app_windows::uses_wayland(),
+        ) {
             return;
         }
         self.show_controls_after_pause = true;
@@ -2759,6 +2774,18 @@ impl RecordingSession {
     }
 }
 
+/// On Wayland, resuming a Studio recording asks for the screen again, so a
+/// running Studio recording there is never paused. Resuming one that is
+/// already paused still works.
+#[cfg(target_os = "linux")]
+pub(crate) fn wayland_studio_pause_blocked(
+    mode: Option<recording::RecordingMode>,
+    paused: bool,
+    wayland: bool,
+) -> bool {
+    wayland && !paused && mode == Some(recording::RecordingMode::Studio)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SleepAction {
     None,
@@ -2980,6 +3007,46 @@ fn clean_capture_controls_can_reveal(
     mode == Some(crate::recording::RecordingMode::Studio)
         && phase == (Phase::Recording { paused: true })
         && paused_acknowledged
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod wayland_pause_tests {
+    use super::*;
+    use crate::recording::RecordingMode;
+
+    #[test]
+    fn running_wayland_studio_recording_cannot_pause() {
+        assert!(wayland_studio_pause_blocked(
+            Some(RecordingMode::Studio),
+            false,
+            true
+        ));
+    }
+
+    #[test]
+    fn paused_wayland_studio_recording_can_still_resume() {
+        assert!(!wayland_studio_pause_blocked(
+            Some(RecordingMode::Studio),
+            true,
+            true
+        ));
+    }
+
+    #[test]
+    fn instant_and_x11_recordings_keep_pause() {
+        for paused in [false, true] {
+            assert!(!wayland_studio_pause_blocked(
+                Some(RecordingMode::Instant),
+                paused,
+                true
+            ));
+            assert!(!wayland_studio_pause_blocked(
+                Some(RecordingMode::Studio),
+                paused,
+                false
+            ));
+        }
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

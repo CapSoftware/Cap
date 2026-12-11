@@ -1268,6 +1268,14 @@ impl ControlsWindow {
         let studio = session.mode() == Some(RecordingMode::Studio);
         let draw_offered = live_draw::offered(session);
         let paused = session.is_paused();
+        #[cfg(target_os = "linux")]
+        let pause_hidden = crate::session::wayland_studio_pause_blocked(
+            session.mode(),
+            paused,
+            crate::app_windows::uses_wayland(),
+        );
+        #[cfg(not(target_os = "linux"))]
+        let pause_hidden = false;
         let busy = !matches!(session.phase, Phase::Recording { .. }) || session.pause_unavailable();
         let pause_pending = session.pause_pending();
         let pause_tooltip = if session.pause_uncertain() {
@@ -1323,7 +1331,7 @@ impl ControlsWindow {
                             .gap(px(2.))
                             .flex_shrink_0()
                             .child(self.render_microphone(cx))
-                            .child(
+                            .children((!pause_hidden).then(|| {
                                 self.action_button(
                                     "pause",
                                     if paused {
@@ -1349,8 +1357,8 @@ impl ControlsWindow {
                                                 .update(cx, |session, cx| session.toggle_pause(cx));
                                         }),
                                     )
-                                }),
-                            )
+                                })
+                            }))
                             .child(
                                 self.action_button("restart", "icons/restart.svg", busy)
                                     .when(!busy, |this| {
