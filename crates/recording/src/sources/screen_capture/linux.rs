@@ -3346,10 +3346,10 @@ impl AudioSource for SystemAudioSource {
     }
 
     async fn stop(&mut self) -> anyhow::Result<()> {
-        drop(self.monitor_route.take());
-        // Stop waits until held samples have been handed to the muxer.
-        // Killing the feed first drops that flush on a dead actor.
+        // Mixed audio stops here without a separate finish_capture pass.
+        // Restoring the input first makes the last monitor check discard the tail.
         self.inner.stop().await?;
+        drop(self.monitor_route.take());
         self.feed.actor.kill();
         self.feed.actor.wait_for_stop().await;
         self.feed.stopped = true;
@@ -4289,6 +4289,13 @@ pub(crate) fn watch_system_audio_route(
             let check_started = Instant::now();
             last_inspection = Some(check_started);
             let (plan, monitor) = inspect_system_audio_source_output(current.source_output);
+            if cancel.is_cancelled() {
+                break;
+            }
+            if *route.lock().unwrap() != Some(current) {
+                event_pending = true;
+                continue;
+            }
             let resolved = match plan {
                 SystemAudioRoutePlan::Reattach => {
                     on_watch(

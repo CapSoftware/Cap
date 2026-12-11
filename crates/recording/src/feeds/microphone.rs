@@ -3154,18 +3154,20 @@ struct SystemAudioHold {
 
 #[cfg(target_os = "linux")]
 impl SystemAudioHold {
-    fn flush_confirmed(&self) -> Vec<MicrophoneSamples> {
-        use crate::sources::screen_capture::{
-            SystemAudioRouteCheck, system_audio_output_is_monitor,
-        };
+    fn flush_confirmed(
+        &self,
+        expected: Option<crate::sources::screen_capture::SystemAudioCaptureRoute>,
+        is_monitor: impl FnOnce(u32) -> bool,
+    ) -> Vec<MicrophoneSamples> {
+        use crate::sources::screen_capture::SystemAudioRouteCheck;
+
         let check_started = Instant::now();
-        let source_output = self
-            .route
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|route| route.source_output);
-        let on_monitor = source_output.is_some_and(system_audio_output_is_monitor);
+        let on_monitor = expected.is_some_and(|route| is_monitor(route.source_output));
+        // A blocking route query can finish after the capture task timed out.
+        let current = self.route.lock().unwrap();
+        if *current != expected {
+            return Vec::new();
+        }
         let check = if on_monitor {
             SystemAudioRouteCheck::OnMonitor { check_started }
         } else {
@@ -3266,13 +3268,26 @@ impl MicrophoneFeedLock {
     }
 
     #[cfg(target_os = "linux")]
+    pub(crate) fn retire_system_audio_route(&self) {
+        if let Some(hold) = &self.system_audio_hold {
+            *hold.route.lock().unwrap() = None;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     pub(crate) async fn flush_confirmed_system_audio(&self) {
         let Some(hold) = self.system_audio_hold.clone() else {
             return;
         };
-        let released = tokio::task::spawn_blocking(move || hold.flush_confirmed())
-            .await
-            .unwrap_or_default();
+        let expected = *hold.route.lock().unwrap();
+        let released = tokio::task::spawn_blocking(move || {
+            hold.flush_confirmed(
+                expected,
+                crate::sources::screen_capture::system_audio_output_is_monitor,
+            )
+        })
+        .await
+        .unwrap_or_default();
         for sample in released {
             let _ = self.actor.tell(sample).await;
         }
@@ -5400,6 +5415,55 @@ mod tests {
         assert!(receiver.is_empty());
         drop(receiver);
         report(StreamError::DeviceNotAvailable);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn system_audio_stop_flush_requires_the_same_confirmed_monitor() {
+        use crate::sources::screen_capture::{SystemAudioCaptureRoute, SystemAudioStaging};
+
+        let route = SystemAudioCaptureRoute {
+            stream_id: 7,
+            source_output: 12,
+        };
+        let replacement = SystemAudioCaptureRoute {
+            stream_id: 8,
+            ..route
+        };
+        let sample_at = Instant::now();
+        let mut staging = SystemAudioStaging::new(Duration::from_secs(2));
+        staging.note_attached(sample_at.checked_sub(Duration::from_millis(10)).unwrap());
+        let sample = MicrophoneSamples {
+            stream_id: route.stream_id,
+            data: vec![1; 480 * 4],
+            format: SampleFormat::F32,
+            sample_rate: 48_000,
+            channels: 1,
+            info: synthetic::zero_callback_info(),
+            timestamp: Timestamp::Instant(sample_at),
+            capture_epoch: 0,
+        };
+        assert!(staging.push(sample_at, sample.clone()));
+        let hold = SystemAudioHold {
+            staging: Arc::new(std::sync::Mutex::new(staging)),
+            route: Arc::new(std::sync::Mutex::new(Some(route))),
+        };
+        for changed in [None, Some(replacement)] {
+            *hold.route.lock().unwrap() = Some(route);
+            let released = hold.flush_confirmed(Some(route), |output| {
+                assert_eq!(output, route.source_output);
+                *hold.route.lock().unwrap() = changed;
+                true
+            });
+            assert!(released.is_empty());
+        }
+        *hold.route.lock().unwrap() = Some(route);
+        let released = hold.flush_confirmed(Some(route), |_| true);
+        assert_eq!(released.len(), 1);
+        assert_eq!(released[0].data, sample.data);
+        assert!(hold.staging.lock().unwrap().push(Instant::now(), sample));
+        assert!(hold.flush_confirmed(Some(route), |_| false).is_empty());
+        assert!(hold.flush_confirmed(Some(route), |_| true).is_empty());
     }
 
     #[cfg(target_os = "linux")]
