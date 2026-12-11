@@ -95,10 +95,11 @@ pub fn start_renderer_layers_creation(
     if let Err(error) = std::thread::Builder::new()
         .name("renderer-layers-init".into())
         .spawn(move || {
-            let mut layers = RendererLayers::new_with_options(
+            let mut layers = RendererLayers::new_for_editor(
                 &constants.device,
                 &constants.queue,
                 constants.is_software_adapter,
+                &constants._adapter.get_info(),
             );
             layers.prepare_for_video_dimensions(
                 &constants.device,
@@ -210,10 +211,11 @@ impl Renderer {
             Ok(layers) => layers,
             Err(_) => {
                 tracing::warn!("Failed to receive pre-created renderer layers, creating inline");
-                let mut layers = RendererLayers::new_with_options(
+                let mut layers = RendererLayers::new_for_editor(
                     &render_constants.device,
                     &render_constants.queue,
                     render_constants.is_software_adapter,
+                    &render_constants._adapter.get_info(),
                 );
                 layers.prepare_for_video_dimensions(
                     &render_constants.device,

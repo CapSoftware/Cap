@@ -1191,7 +1191,16 @@ fn agent_installer_dry_run_is_machine_readable() {
     assert_eq!(json["target"], "codex");
     assert_eq!(json["dryRun"], true);
     assert_eq!(json["applied"], false);
-    assert_eq!(json["changes"].as_array().map(Vec::len), Some(2));
+    let changes = json["changes"].as_array().expect("changes array");
+    let count = |component: &str| {
+        changes
+            .iter()
+            .filter(|change| change["component"] == component)
+            .count()
+    };
+    assert_eq!(count("mcp"), 1);
+    assert!(count("skill") >= 2, "the cap skill and the cap-demo files");
+    assert_eq!(count("mcp") + count("skill"), changes.len());
 }
 
 #[test]

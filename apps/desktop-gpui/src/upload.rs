@@ -35,6 +35,11 @@ const SEGMENT_RETRY_MIN_DELAY: Duration = Duration::from_secs(2);
 const SEGMENT_RETRY_MAX_DELAY: Duration = Duration::from_secs(30);
 const MANIFEST_UPLOAD_INTERVAL: Duration = Duration::from_secs(1);
 const MANIFEST_SUBPATH: &str = "segments/manifest.json";
+/// Shown when the account's Google Drive has no room left. Retrying cannot
+/// help until its owner frees space, so the upload stops and waits for Retry.
+pub(crate) const GOOGLE_DRIVE_FULL: &str =
+    "Your Google Drive is full. Free up space in Google Drive, then retry the upload.";
+const GOOGLE_DRIVE_FULL_CODE: &str = "google_drive_storage_full";
 // Presigned S3 PUT URLs are signed for 30 minutes and accept repeated PUTs, so
 // the manifest reuses one well inside that window instead of signing a new URL
 // every second. Google Drive upload sessions are single use and never reused.
@@ -852,6 +857,10 @@ async fn upload_segments(
         Ok(transport.prefetch(video_id, 1, SEGMENT_URL_PREFETCH).await)
     })
     .await?;
+    let prefetched = match prefetched {
+        Err(error) if error == GOOGLE_DRIVE_FULL => return Err(error),
+        prefetched => prefetched,
+    };
     let signed_urls = Arc::new(Mutex::new(prefetched.unwrap_or_else(|error| {
         tracing::warn!("Failed to prefetch instant upload URLs: {error}");
         HashMap::new()
@@ -920,6 +929,7 @@ async fn upload_segments(
                                     signed_urls.lock().unwrap_or_else(|error| error.into_inner()).extend(urls);
                                     next_prefetch = next_prefetch.saturating_add(SEGMENT_URL_PREFETCH);
                                 }
+                                Err(error) if error == GOOGLE_DRIVE_FULL => return Err(error),
                                 Err(error) => tracing::warn!("Failed to extend instant upload URLs: {error}"),
                             }
                         }
@@ -988,6 +998,9 @@ async fn upload_segments(
                     let uploaded = transport.manifest(video_id, &manifest, &cancel).await;
                     check_segment_cancelled(&cancel)?;
                     if let Err(error) = uploaded {
+                        if error == GOOGLE_DRIVE_FULL {
+                            return Err(error);
+                        }
                         tracing::warn!("Instant progress manifest upload failed; retrying at the next interval: {error}");
                     }
                     last_manifest_upload = Some(tokio::time::Instant::now());
@@ -1092,6 +1105,10 @@ async fn prefetch_segment_urls(
     .await?;
     let status = response.status();
     if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        if signed_upload_refused_for_full_drive(&body) {
+            return Err(google_drive_full(status));
+        }
         return Err(AuthApiError::Other(format!(
             "api/upload_signed_batch/{status}"
         )));
@@ -1147,6 +1164,9 @@ async fn upload_segment_with_retry(
                 return Err(SegmentUploadError::Fatal(
                     "Authentication expired while uploading the instant recording".into(),
                 ));
+            }
+            Err(error) if is_google_drive_full(&error) => {
+                return Err(SegmentUploadError::Fatal(GOOGLE_DRIVE_FULL.into()));
             }
             Err(error) if attempt + 1 == SEGMENT_UPLOAD_ATTEMPTS => {
                 return Err(exhausted_segment_error(event, error));
@@ -1237,6 +1257,7 @@ async fn upload_segment_manifest(
                 transport.keep_manifest_target(Some(reusable));
                 return Ok(());
             }
+            Err(error) if is_google_drive_full(&error) => return Err(GOOGLE_DRIVE_FULL.into()),
             Err(error @ AuthApiError::Status(..)) => {
                 check_segment_cancelled(cancel)?;
                 tracing::debug!(
@@ -1278,6 +1299,9 @@ async fn upload_segment_manifest_with_retry(
         .await
         {
             Ok(()) => return Ok(()),
+            Err(error) if error.contains(GOOGLE_DRIVE_FULL) => {
+                return Err(GOOGLE_DRIVE_FULL.into());
+            }
             Err(error) if attempt + 1 == SEGMENT_UPLOAD_ATTEMPTS => return Err(error),
             Err(error) => {
                 tracing::warn!(
@@ -2621,6 +2645,10 @@ async fn presign_put_target(
     .await?;
     let status = response.status();
     if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        if signed_upload_refused_for_full_drive(&body) {
+            return Err(google_drive_full(status));
+        }
         return Err(AuthApiError::Status(
             status,
             format!("api/upload_signed/{}", status.as_u16()),
@@ -2673,6 +2701,7 @@ async fn upload_signed_bytes_inner(
 ) -> Result<(), AuthApiError> {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
+    let google_drive = is_google_drive_resumable_url(&target.url);
     let request = signed_upload_request(CLIENT.get_or_init(upload_client), target, subpath, bytes);
     let response = optional_upload_step(cancel, || async {
         send_upload_request(request).await.map_err(|error| {
@@ -2686,12 +2715,44 @@ async fn upload_signed_bytes_inner(
     .await?;
     let status = response.status();
     if !status.is_success() {
+        if google_drive && status == StatusCode::FORBIDDEN {
+            let body = response.text().await.unwrap_or_default();
+            if google_drive_storage_quota_exceeded(&body) {
+                return Err(google_drive_full(status));
+            }
+        }
         return Err(AuthApiError::Status(
             status,
             format!("upload failed: {status}"),
         ));
     }
     Ok(())
+}
+
+fn google_drive_full(status: StatusCode) -> AuthApiError {
+    AuthApiError::Status(status, GOOGLE_DRIVE_FULL.into())
+}
+
+pub(crate) fn is_google_drive_full(error: &AuthApiError) -> bool {
+    matches!(error, AuthApiError::Status(_, message) if message == GOOGLE_DRIVE_FULL)
+}
+
+fn signed_upload_refused_for_full_drive(body: &str) -> bool {
+    serde_json::from_str::<Value>(body)
+        .is_ok_and(|body| body.get("code").and_then(Value::as_str) == Some(GOOGLE_DRIVE_FULL_CODE))
+}
+
+/// Google Drive answers a PUT into a full Drive with 403 `storageQuotaExceeded`.
+fn google_drive_storage_quota_exceeded(body: &str) -> bool {
+    serde_json::from_str::<Value>(body).is_ok_and(|body| {
+        body.pointer("/error/errors")
+            .and_then(Value::as_array)
+            .is_some_and(|errors| {
+                errors.iter().any(|error| {
+                    error.get("reason").and_then(Value::as_str) == Some("storageQuotaExceeded")
+                })
+            })
+    })
 }
 
 fn upload_client() -> reqwest::Client {
@@ -4591,6 +4652,43 @@ mod tests {
         assert!(segment_error_is_retryable(&AuthApiError::Timeout));
         assert!(segment_error_is_retryable(&AuthApiError::Other(
             "error sending request".into()
+        )));
+    }
+
+    #[test]
+    fn full_google_drive_is_read_only_from_its_own_code_and_reason() {
+        assert!(signed_upload_refused_for_full_drive(
+            r#"{"error":"full","code":"google_drive_storage_full"}"#
+        ));
+        for body in [
+            r#"{"error":"Internal server error"}"#,
+            r#"{"error":"Forbidden"}"#,
+            "google_drive_storage_full",
+            "",
+        ] {
+            assert!(!signed_upload_refused_for_full_drive(body), "{body}");
+        }
+        let drive = |reason: &str| {
+            format!(r#"{{"error":{{"code":403,"errors":[{{"reason":"{reason}"}}]}}}}"#)
+        };
+        assert!(google_drive_storage_quota_exceeded(&drive(
+            "storageQuotaExceeded"
+        )));
+        for reason in ["userRateLimitExceeded", "rateLimitExceeded", "forbidden"] {
+            assert!(
+                !google_drive_storage_quota_exceeded(&drive(reason)),
+                "{reason}"
+            );
+        }
+        assert!(is_google_drive_full(&google_drive_full(
+            StatusCode::FORBIDDEN
+        )));
+        assert!(!is_google_drive_full(&AuthApiError::Status(
+            StatusCode::FORBIDDEN,
+            "api/upload_signed/403".into()
+        )));
+        assert!(!segment_error_is_retryable(&google_drive_full(
+            StatusCode::FORBIDDEN
         )));
     }
 

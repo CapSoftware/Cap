@@ -20,7 +20,7 @@ members = [
 
 [package]
 name = "cap-desktop-gpui"
-version = "0.6.3"
+version = "0.6.4"
 description = "Beautiful screen recordings, owned by you."
 edition = "2024"
 license = "AGPL-3.0"
@@ -155,6 +155,7 @@ chrono = "0.4"
 # The JSON `store` file in the app-data directory (`src/store.rs`).
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
+same-file = "1.0.6"
 sanitize-filename = "0.6.0"
 tempfile = "3"
 # Moves media of clips removed from a project to the OS trash, so the user
@@ -241,7 +242,6 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 clipboard-rs = "0.2.4"
 raw-window-handle = "0.6"
-same-file = "1.0.6"
 scap-cpal = { path = "../../crates/scap-cpal" }
 tray-icon = { version = "0.21.1", default-features = false }
 windows-sys = { version = "0.59", features = [

@@ -1067,6 +1067,7 @@ async fn run_probe(config: &ProbeConfig, evidence: &mut Value) -> Result<()> {
         cursor_data: Default::default(),
         clean_stopped: Some(receipt),
         screen_frames: None,
+        screen_stopped_updating_at: None,
     };
     let (job, observer) =
         PreparingStudioJob::claim(&completed, 1).context("Fresh receipt claim failed")?;

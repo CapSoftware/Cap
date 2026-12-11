@@ -18,19 +18,15 @@ on:
     - cron: "0 5 * * *"
   pull_request:
     paths:
-      - "crates/recording/**"
-      - "crates/enc-ffmpeg/**"
-      - "crates/enc-avfoundation/**"
-      - "crates/enc-mediafoundation/**"
-      - "crates/timestamp/**"
-      - "crates/rendering/**"
-      - "crates/render-farm/**"
-      - "crates/editor/**"
-      - "crates/export/**"
-      - "crates/audio/**"
-      - "crates/rnnoise/**"
-      - "crates/media-info/**"
-      - "crates/project/**"
+      - "crates/**"
+      - "apps/cli/**"
+      - "vendor/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "scripts/setup.js"
+      - ".github/actions/install-desktop-deps/**"
+      - ".github/actions/setup-rust-cache/**"
       - "scripts/recording-reliability.py"
       - "scripts/recording-reliability-owned-process.cs"
       - "scripts/test-recording-reliability.py"
@@ -206,8 +202,14 @@ jobs:
         # input into the runner's session (they send none without it).
         env:
           CAP_REQUIRE_INPUT_INJECTION: "1"
+        # On macOS cap-enc-ffmpeg runs in the encoders part, one test at a
+        # time: in parallel its VideoToolbox sessions fail with -12903.
         run: |
-          cargo test --locked -p cap-timestamp -p cap-enc-ffmpeg -p ffmpeg-hw-device
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            cargo test --locked -p cap-timestamp -p ffmpeg-hw-device
+          else
+            cargo test --locked -p cap-timestamp -p cap-enc-ffmpeg -p ffmpeg-hw-device
+          fi
           cargo test --locked -p cap-camera-effects --lib
           cargo test --locked -p cap-recording --lib -- --test-threads=1
           # --nocapture so a WARP-adapter notch skip prints instead of
@@ -224,9 +226,7 @@ jobs:
           cargo test --locked -p cap-audio --lib
           cargo test --locked -p cap-media-info --lib
           cargo test --locked -p cap-export --lib
-          cargo test --locked -p cap-editor --lib audio::tests::
-          cargo test --locked -p cap-editor --lib audio_output::tests::
-          cargo test --locked -p cap-editor --lib playback::tests::
+          cargo test --locked -p cap-editor --lib
 
       - name: Render farm engine
         if: contains(format(',{0},', matrix.parts), ',units,')

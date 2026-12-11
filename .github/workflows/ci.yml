@@ -53,6 +53,7 @@ jobs:
               - 'scripts/setup*'
               - 'Cargo.toml'
               - 'Cargo.lock'
+              - 'rust-toolchain.toml'
             rust-without-cli:
               - '.cargo/**'
               - '.github/actions/install-desktop-deps/**'
@@ -64,6 +65,7 @@ jobs:
               - 'scripts/setup*'
               - 'Cargo.toml'
               - 'Cargo.lock'
+              - 'rust-toolchain.toml'
             gpui:
               - '.gitattributes'
               - 'scripts/setup.js'
@@ -109,7 +111,7 @@ jobs:
 
       - name: Test Loops profile sync
         run: |
-          bun test scripts/loops/profile.test.ts scripts/loops/lifecycle.test.ts
+          bun test scripts/loops/profile.test.ts scripts/loops/lifecycle.test.ts scripts/loops/behaviour.test.ts
           bun run tsc --noEmit --strict --jsx react-jsx --allowImportingTsExtensions --target ESNext --module ESNext --moduleResolution bundler --resolveJsonModule --types bun --skipLibCheck scripts/loops/*.ts
 
       - name: Test Chrome extension
@@ -137,9 +139,34 @@ jobs:
 
       - run: bun run --cwd apps/web next typegen
 
-      # The whole web unit suite, about a minute on this runner.
+      # The whole web unit suite, about a minute on this runner. The
+      # transcribe integration files mock every service, so they run here too.
       - name: Test web
-        run: bun run --cwd apps/web test __tests__/unit
+        run: bun run --cwd apps/web test __tests__/unit __tests__/integration/transcribe
+
+  package-tests:
+    name: Package tests
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-js
+
+      - name: Test infra MCP
+        run: |
+          bun run --cwd packages/infra-mcp test
+          bun run --cwd packages/infra-mcp typecheck
+
+      - name: Test recorder core
+        if: ${{ !cancelled() }}
+        run: bun run --cwd packages/recorder-core test
+
+      - name: Test embed SDK
+        if: ${{ !cancelled() }}
+        run: |
+          bun run --cwd packages/sdk-embed test
+          bun run --cwd packages/sdk-embed typecheck
 
   ios:
     name: iOS
@@ -236,21 +263,6 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --all-features --locked -- -D warnings
 
-  lint-biome:
-    name: Lint (Biome)
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Biome
-        uses: biomejs/setup-biome@v2
-        with:
-          version: latest
-
-      - name: Run Biome
-        run: biome ci . || true
-
   rust-tests:
     name: Rust tests (Linux)
     needs: changes
@@ -282,33 +294,29 @@ jobs:
       - name: Run setup
         run: node scripts/setup.js
 
-      - name: Test CLI Studio automation duration
-        run: cargo test --locked -p cap --bin cap automation::tests::studio_recording_duration_conditions_use_recorded_media
-
       - name: Test desktop regressions
         run: |
           cargo test --locked -p cap-utils -p cap-cli-install --lib
           cargo test --locked -p cap-automation
-          cargo test --locked -p cap --bin cap record::tests
-          cargo test --locked -p cap --bin cap recordings::tests
-          cargo test --locked -p cap --bin cap credentials::tests
-          cargo test --locked -p cap --test cli auth_status_
-          cargo test --locked -p cap --test cli mcp_cancellation_stops_wait_polling
-          cargo test --locked -p cap --bin cap automation::tests::cli_save_to_location
-          cargo test --locked -p cap --bin cap export::tests::instant_export_preserves_a_hard_link_to_the_recording
-          cargo test --locked -p cap --test cli recordings_list
-          cargo test --locked -p cap --test cli project_config_get_without_file_returns_default
-          cargo test --locked -p cap --test cli caps_json_errors_include_the_standard_error_field
-          cargo test --locked -p cap --bin cap caps::tests::cap_operations_validate_wait_timeouts_before_submitting
-          cargo test --locked -p cap --test cli organization_operations_validate_wait_timeouts_before_submitting
-          cargo test --locked -p cap --bin cap developer_media::tests
-          cargo test --locked -p cap --test cli developer_ids_that_begin_with_a_dash_are_read_as_values
-          cargo test --locked -p cap --test cli developer_dry_runs_show_the_target_and_change_nothing
-          cargo test --locked -p cap --test cli commands_without_their_own_json_errors_still_print_one
           cargo test --locked -p cap-recording --lib -- --test-threads=1
           cargo test --locked -p cap-recording --test x11_shm_capture -- --test-threads=1
           cargo test --locked -p scap-targets --lib --test linux_targets
           cargo test --locked -p cap-enc-ffmpeg -p cap-camera-ffmpeg
+
+      # The whole CLI suite, under Xvfb for the commands that read displays.
+      - name: Test CLI
+        if: ${{ !cancelled() }}
+        run: xvfb-run -a cargo test --locked -p cap
+
+      - name: Test muxers, decoders and project files
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked -p cap-muxer -p cap-muxer-protocol -p cap-enc-gif -p cap-cursor-info -p cap-verify-expect -p cap-video-decode
+          cargo test --locked -p cap-project --tests
+
+      - name: Test recording integration targets
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p cap-recording --features test-utils --test oop_muxer --test recovery --test segmented_pipeline --test synthetic_recording -- --test-threads=1
 
   build-gpui:
     name: Build GPUI Desktop
@@ -401,9 +409,9 @@ jobs:
           fi
           if [[ "$RUNNER_OS" == "Linux" ]]; then
             xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" \
-              cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.settings.target }} --bin cap-gpui
+              cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.settings.target }} --bin cap-gpui --tests
           else
-            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.settings.target }} --bin cap-gpui
+            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.settings.target }} --bin cap-gpui --tests
           fi
           cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.settings.target }} -p cap-gpui-kernels
           cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.settings.target }} -p cap-glass

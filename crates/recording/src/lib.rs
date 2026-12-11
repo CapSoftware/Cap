@@ -16,6 +16,8 @@ pub mod recovery;
 mod resolution_limits;
 pub mod screenshot;
 pub mod sources;
+#[cfg(windows)]
+mod stop_progress;
 pub mod studio_recording;
 pub mod sync_calibration;
 pub mod track_heal;

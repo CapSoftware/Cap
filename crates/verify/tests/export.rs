@@ -115,45 +115,18 @@ fn run_project(
                             common::check_faststart(&mut case, &path);
                         }
                         if determinism {
-                            let second = dir.path().join(format!("b.{ext}"));
-                            match rt.block_on(common::export(&project, config, &run, &second)) {
-                                Err(e) => {
-                                    case.problem("error", format!("second export failed: {e}"))
-                                }
-                                Ok(path) => {
-                                    let again = common::read_output(&path, None);
-                                    let differing: Vec<usize> = frames
-                                        .iter()
-                                        .zip(&again)
-                                        .enumerate()
-                                        .filter(|(_, (a, b))| a.hash != b.hash)
-                                        .map(|(i, _)| i)
-                                        .collect();
-                                    if !differing.is_empty() || frames.len() != again.len() {
-                                        case.count(
-                                            "nondeterministic",
-                                            "frames",
-                                            differing.len() as f64,
-                                        );
-                                        case.measure(
-                                            "nondeterministic",
-                                            "length-difference",
-                                            again.len() as f64 - frames.len() as f64,
-                                        );
-                                        for &i in &differing {
-                                            case.measure("nondeterministic", "frame", i as f64);
-                                        }
-                                        case.problem(
-                                            "nondeterministic",
-                                            format!(
-                                            "nondeterministic: {} of {} frames differ between two exports (first {:?})",
-                                            differing.len(),
-                                            frames.len(),
-                                            &differing[..differing.len().min(5)]
-                                        ));
-                                    }
-                                }
-                            }
+                            let first = Export {
+                                x264: x264_output(format, &path),
+                                hashes: frames.iter().map(|f| f.hash).collect(),
+                            };
+                            check_determinism(
+                                &mut case,
+                                &rt,
+                                (&project, &config, &run),
+                                dir.path(),
+                                ext,
+                                first,
+                            );
                         }
                     }
                 }
@@ -164,6 +137,97 @@ fn run_project(
         }
     }
     failures
+}
+
+struct Export {
+    x264: bool,
+    hashes: Vec<u64>,
+}
+
+fn x264_output(format: Format, path: &std::path::Path) -> bool {
+    matches!(format, Format::Mp4 | Format::Mp4Turbo { .. }) && common::written_by_x264(path)
+}
+
+fn encoder_name(x264: bool) -> &'static str {
+    if x264 {
+        "libx264"
+    } else {
+        "the default encoder"
+    }
+}
+
+/// Exports again and requires the same decoded pictures. When the hardware
+/// encoder fails mid-export, the MP4 export starts over on libx264
+/// (`cap_export::mp4`), whose pictures differ from the hardware encoder's.
+/// Only two exports written by the same encoder are compared: after a
+/// mismatch one more export is made, and two of the three share an encoder.
+fn check_determinism(
+    case: &mut Case,
+    rt: &tokio::runtime::Runtime,
+    (project, config, run): (&common::Project, &ProjectConfiguration, &ExportRun),
+    dir: &std::path::Path,
+    ext: &str,
+    first: Export,
+) {
+    let mut exports = vec![first];
+    for name in ["b", "c"] {
+        let out = dir.join(format!("{name}.{ext}"));
+        let path = match rt.block_on(common::export(project, config.clone(), run, &out)) {
+            Ok(path) => path,
+            Err(e) => {
+                case.problem("error", format!("export {name} failed: {e}"));
+                return;
+            }
+        };
+        let again = Export {
+            x264: x264_output(run.format, &path),
+            hashes: common::read_output(&path, None)
+                .iter()
+                .map(|f| f.hash)
+                .collect(),
+        };
+        if let Some(earlier) = exports.iter().find(|e| e.x264 == again.x264) {
+            compare_exports(case, &earlier.hashes, &again.hashes);
+            return;
+        }
+        case.note(format!(
+            "export {name} was written by {}, export a by {}: exporting once more",
+            encoder_name(again.x264),
+            encoder_name(exports[0].x264)
+        ));
+        exports.push(again);
+    }
+}
+
+fn compare_exports(case: &mut Case, frames: &[u64], again: &[u64]) {
+    let differing: Vec<usize> = frames
+        .iter()
+        .zip(again)
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .map(|(i, _)| i)
+        .collect();
+    if differing.is_empty() && frames.len() == again.len() {
+        return;
+    }
+    case.count("nondeterministic", "frames", differing.len() as f64);
+    case.measure(
+        "nondeterministic",
+        "length-difference",
+        again.len() as f64 - frames.len() as f64,
+    );
+    for &i in &differing {
+        case.measure("nondeterministic", "frame", i as f64);
+    }
+    case.problem(
+        "nondeterministic",
+        format!(
+            "nondeterministic: {} of {} frames differ between two exports (first {:?})",
+            differing.len(),
+            frames.len(),
+            &differing[..differing.len().min(5)]
+        ),
+    );
 }
 
 const RES: (u32, u32) = (480, 270);
@@ -709,27 +773,136 @@ fn instant_output() {
 }
 
 fn instant_case(spec: cap_verify::pipeline::InstantSpec) -> Option<String> {
-    use cap_verify::{
-        audio_code::{self, AudioSource},
-        fixture, media,
-        pipeline::{self, Emitted},
-        video_code::{self, StreamKind},
-    };
+    use cap_verify::{fixture, pipeline};
     let id = format!("export/{}/output/mp4/native", spec.name);
     if !report::selected(&id) {
         return None;
     }
     common::init();
-    let dir = fixture::ensure_fixture_keyed(spec.cache_key(), |dir| {
-        common::runtime().block_on(pipeline::record_instant(&spec, dir))
-    })
-    .expect("instant fixture");
+    let record = || {
+        fixture::ensure_fixture_keyed(spec.cache_key(), |dir| {
+            common::runtime().block_on(pipeline::record_instant(&spec, dir))
+        })
+        .expect("instant fixture")
+    };
+    let mut case = Case::new(&id);
+    let start = case.checkpoint();
+    let stall = check_instant_output(&mut case, &record());
+    // A frame the test emitter itself handed over late was lost to a stalled
+    // machine while the fixture was recorded, and every later read of that
+    // fixture would fail the same way: record it once more. Content missing
+    // with the emitter on time is the recorder's and is reported.
+    if let Some((slot, late)) = stall {
+        let first = case.problems[start.problems()..].join("; ");
+        case.rollback(start);
+        fixture::discard_keyed(&spec.cache_key());
+        case.note(format!(
+            "{RERECORDED}: slot {slot} missing, test emitter {:.2} ms late there; first recording: {first}",
+            late * 1e3
+        ));
+        // One re-record only: the second recording reports whatever it shows.
+        let _ = check_instant_output(&mut case, &record());
+    }
+    report::settle(case).err()
+}
+
+/// Note prefix of a case that passed or failed on a second recording of its
+/// fixture; the job summary counts them.
+const RERECORDED: &str = "re-recorded fixture";
+
+/// When every missing screen slot sits at or next to a slot whose frame the
+/// test emitter had ready more than half a frame late (a starved test
+/// runtime), the first missing slot and the worst such lateness in seconds.
+/// A slot counts only when the emitter was free to be on time: the previous
+/// slot's hand-over had returned by this slot's planned time, so lateness
+/// left over from a recorder blocking its queue is never counted.
+fn stalled_slot(emitted: &cap_verify::pipeline::Emitted, missing: &[u32]) -> Option<(u32, f64)> {
+    let half_frame = 0.5 / f64::from(emitted.fps);
+    let planned = |slot: u32| emitted.screen.iter().find(|e| e.0 == slot).map(|e| e.1);
+    let free_at = |slot: u32, planned: f64| {
+        emitted
+            .screen_sent
+            .iter()
+            .filter(|(sent_slot, _)| *sent_slot < slot)
+            .max_by_key(|(sent_slot, _)| *sent_slot)
+            .is_none_or(|&(_, sent)| sent <= planned)
+    };
+    let late_near = |slot: u32| {
+        emitted
+            .screen_ready
+            .iter()
+            .filter(|(ready_slot, _)| ready_slot.abs_diff(slot) <= 1)
+            .filter_map(|&(ready_slot, ready)| {
+                let planned = planned(ready_slot)?;
+                free_at(ready_slot, planned).then_some(ready - planned)
+            })
+            .filter(|late| *late > half_frame)
+            .max_by(f64::total_cmp)
+    };
+    let mut worst: Option<f64> = None;
+    for &slot in missing {
+        let late = late_near(slot)?;
+        worst = Some(worst.map_or(late, |w| w.max(late)));
+    }
+    Some((*missing.first()?, worst?))
+}
+
+#[test]
+fn instant_fixture_records_again_only_after_a_late_emitter() {
+    use cap_verify::pipeline::Emitted;
+    let emitted = |late_slot: u32, late: f64| Emitted {
+        screen: (0..120).map(|i| (i, f64::from(i) / 30.0)).collect(),
+        fps: 30,
+        screen_ready: (0..120)
+            .map(|i| {
+                let delay = if i == late_slot { late } else { 0.001 };
+                (i, f64::from(i) / 30.0 + delay)
+            })
+            .collect(),
+        screen_sent: (0..120).map(|i| (i, f64::from(i) / 30.0 + 0.002)).collect(),
+        ..Default::default()
+    };
+    let slot = |e: &Emitted, missing: &[u32]| stalled_slot(e, missing).map(|(slot, _)| slot);
+    assert_eq!(slot(&emitted(18, 0.026), &[18]), Some(18));
+    assert_eq!(slot(&emitted(17, 0.026), &[18]), Some(18));
+    assert_eq!(slot(&emitted(18, 0.010), &[18]), None);
+    assert_eq!(slot(&emitted(10, 0.026), &[18]), None);
+    assert_eq!(slot(&emitted(18, 0.026), &[]), None);
+    // A loss the stall does not explain keeps the first recording's report.
+    assert_eq!(slot(&emitted(18, 0.026), &[18, 90]), None);
+    // Only the frame being ready late counts: a late hand-over (a recorder
+    // whose queue was full) is the recorder's.
+    let mut queued = emitted(0, 0.0);
+    queued.screen_sent[18].1 += 0.026;
+    assert_eq!(slot(&queued, &[18]), None);
+    // Slot 18 ready late only because slot 17's hand-over was still blocked
+    // on the recorder's queue past slot 18's planned time: the recorder's.
+    let mut blocked = emitted(18, 0.026);
+    blocked.screen_sent[17].1 = 18.0 / 30.0 + 0.020;
+    assert_eq!(slot(&blocked, &[18]), None);
+    // The first slot has no previous hand-over and counts.
+    assert_eq!(slot(&emitted(0, 0.026), &[0]), Some(0));
+}
+
+/// Checks an Instant fixture's output and returns the missing screen slot a
+/// stalled test emitter explains, if any, when lost content is all it found.
+fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<(u32, f64)> {
+    use cap_verify::{
+        audio_code::{self, AudioSource},
+        media,
+        pipeline::Emitted,
+        video_code::{self, StreamKind},
+    };
+    // Problems that are content lost and nothing else (missing frames,
+    // audio markers missing with none unexpected); only those may be put
+    // down to a stalled emitter.
+    let first_problem = case.problems.len();
+    let mut lost_only = 0;
     let emitted: Emitted = serde_json::from_str(
         &std::fs::read_to_string(dir.join("verify-emitted.json")).expect("emitted"),
     )
     .expect("emitted json");
     let output = dir.join("content/output.mp4");
-    let mut case = Case::new(&id);
     let mut frames = Vec::new();
     media::decode_video(&output, |p| {
         frames.push((
@@ -777,6 +950,7 @@ fn instant_case(spec: cap_verify::pipeline::InstantSpec) -> Option<String> {
                 &missing[..missing.len().min(8)]
             ),
         );
+        lost_only += 1;
     }
     if !repeated.is_empty() {
         case.count("stale", "frames", repeated.len() as f64);
@@ -818,6 +992,7 @@ fn instant_case(spec: cap_verify::pipeline::InstantSpec) -> Option<String> {
             "frames-missing",
             "no emitted screen frame identified in the output",
         );
+        lost_only += 1;
         case.unobserved("timestamps", "no emitted screen frame identified");
         case.unobserved("sync-mic", "no emitted screen frame identified");
         case.unobserved("sync-system", "no emitted screen frame identified");
@@ -885,6 +1060,9 @@ fn instant_case(spec: cap_verify::pipeline::InstantSpec) -> Option<String> {
             let undecoded = found.iter().filter(|f| f.index.is_none()).count();
             case.count(&audio_class, "missing", absent.len() as f64);
             case.count(&audio_class, "unexpected", extra as f64);
+            if extra == 0 {
+                lost_only += 1;
+            }
             case.problem(
                 &audio_class,
                 format!(
@@ -1003,7 +1181,10 @@ fn instant_case(spec: cap_verify::pipeline::InstantSpec) -> Option<String> {
             );
         }
     }
-    report::settle(case).err()
+    if case.problems.len() - first_problem != lost_only {
+        return None;
+    }
+    stalled_slot(&emitted, &missing)
 }
 
 /// ProRes MOV export.

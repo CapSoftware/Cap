@@ -388,6 +388,7 @@ fn active(state: crate::meetings::ActiveState) -> crate::meetings::ActiveMeeting
         not_hearing: false,
         audio_failed: false,
         low_disk: false,
+        lid_closed: false,
     }
 }
 

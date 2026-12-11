@@ -249,24 +249,20 @@ mod platform {
         cfg!(debug_assertions) && std::env::var_os("CAP_GPUI_TEST_READER_EXCLUDE_FAIL").is_some()
     }
 
-    fn run(program: &str, args: &[&str]) -> Result<String, String> {
-        let out = Command::new(program)
-            .args(args)
-            .env("LC_ALL", "C")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .map_err(|e| format!("{program}: {e}"))?;
-        if !out.status.success() {
-            return Err(format!("{program} {} failed", args.first().unwrap_or(&"")));
+    fn run(program: &str, args: &[&str], stop: &AtomicBool) -> Result<String, String> {
+        let asked = || format!("{program} {}", args.first().unwrap_or(&""));
+        let (status, out) = super::super::ask_sound_server(program, args, stop)
+            .ok_or_else(|| format!("{} did not answer", asked()))?;
+        if !status.success() {
+            return Err(format!("{} failed", asked()));
         }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
     /// The graph. Older pw-dump (0.3.65) can print a second document when
     /// the graph changes while it dumps; the first is the whole graph.
-    fn dump() -> Result<serde_json::Value, String> {
-        let text = run("pw-dump", &[])?;
+    fn dump(stop: &AtomicBool) -> Result<serde_json::Value, String> {
+        let text = run("pw-dump", &[], stop)?;
         match serde_json::Deserializer::from_str(&text)
             .into_iter::<serde_json::Value>()
             .next()
@@ -291,18 +287,18 @@ mod platform {
 
     /// Links every non-reader stream that plays to `output` into our capture
     /// too. The number of links made.
-    fn link(output: &str) -> Result<usize, String> {
-        let plan = plan_links(&dump()?, output, NODE);
+    fn link(output: &str, stop: &AtomicBool) -> Result<usize, String> {
+        let plan = plan_links(&dump(stop)?, output, NODE);
         for (from, to) in &plan {
-            run("pw-link", &[&from.to_string(), &to.to_string()])?;
+            run("pw-link", &[&from.to_string(), &to.to_string()], stop)?;
         }
         Ok(plan.len())
     }
 
     /// Links what plays to `output` into our capture and removes our links
     /// from streams that play elsewhere now, from one look at the graph.
-    fn reconcile(output: &str) -> Result<(), String> {
-        let graph = dump()?;
+    fn reconcile(output: &str, stop: &AtomicBool) -> Result<(), String> {
+        let graph = dump(stop)?;
         let links = plan_links(&graph, output, NODE);
         let unlinks = plan_unlinks(&graph, output, NODE);
         tracing::debug!(
@@ -312,10 +308,10 @@ mod platform {
             "reader-free links reconciled"
         );
         for (from, to) in links {
-            run("pw-link", &[&from.to_string(), &to.to_string()])?;
+            run("pw-link", &[&from.to_string(), &to.to_string()], stop)?;
         }
         for id in unlinks {
-            run("pw-link", &["-d", &id.to_string()])?;
+            run("pw-link", &["-d", &id.to_string()], stop)?;
         }
         Ok(())
     }
@@ -496,6 +492,8 @@ mod platform {
         events: Option<Child>,
         thread: Option<JoinHandle<()>>,
         reconciler: Option<JoinHandle<()>>,
+        /// Set as it goes: a question to PipeWire still waiting is given up.
+        gone: Arc<AtomicBool>,
         /// Wakes the reconciler: every link update runs there, one at a time.
         wake: Option<flume::Sender<()>>,
     }
@@ -503,10 +501,11 @@ mod platform {
     impl ReaderFree {
         /// Starts our capture and links what plays to `output` (the output
         /// the meeting reads now) into it. Samples reach `sink` only once
-        /// live. Everything is undone on failure.
+        /// live. Everything is undone on failure, and on `stop`.
         pub fn start(
             output: &str,
             mut sink: impl FnMut(&[f32]) + Send + 'static,
+            stop: &AtomicBool,
         ) -> Result<Self, String> {
             if refused_for_test() {
                 return Err("refused for the test".into());
@@ -526,11 +525,12 @@ mod platform {
                 thread: None,
                 reconciler: None,
                 wake: None,
+                gone: Arc::new(AtomicBool::new(false)),
             };
             // Our node appears in the graph a moment after it connects.
             let waited = Instant::now();
             loop {
-                if dump().is_ok_and(|d| node_present(&d)) {
+                if dump(stop).is_ok_and(|d| node_present(&d)) {
                     break;
                 }
                 if waited.elapsed() > Duration::from_secs(2) {
@@ -550,8 +550,9 @@ mod platform {
                 .map_err(|e| e.to_string())?;
             let stdout = events.stdout.take();
             made.events = Some(events);
-            link(output)?;
+            link(output, stop)?;
             let current = made.output.clone();
+            let gone = made.gone.clone();
             // A stream that appears or changes (moved to another output, or
             // only its volume) wakes one look at the graph; a burst of
             // changes is one look.
@@ -573,7 +574,7 @@ mod platform {
                         std::thread::sleep(Duration::from_millis(30));
                         while woken.try_recv().is_ok() {}
                         let output = current.lock().map(|o| o.clone()).unwrap_or_default();
-                        if let Err(error) = reconcile(&output) {
+                        if let Err(error) = reconcile(&output, &gone) {
                             tracing::debug!(%error, "could not update the reader-free capture's links");
                         }
                         std::thread::sleep(Duration::from_millis(100));
@@ -638,6 +639,7 @@ mod platform {
     impl Drop for ReaderFree {
         fn drop(&mut self) {
             self.live.store(false, Ordering::Release);
+            self.gone.store(true, Ordering::Release);
             if let Some(mut events) = self.events.take() {
                 let _ = events.kill();
                 let _ = events.wait();

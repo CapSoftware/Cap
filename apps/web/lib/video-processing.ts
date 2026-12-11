@@ -113,6 +113,7 @@ export async function startVideoProcessingWorkflow({
 	startFailureMessage,
 	mode,
 	forceRestart,
+	prefetchToken,
 }: {
 	videoId: Video.VideoId;
 	userId: string;
@@ -122,6 +123,7 @@ export async function startVideoProcessingWorkflow({
 	startFailureMessage: string;
 	mode?: "singlepart" | "multipart";
 	forceRestart?: boolean;
+	prefetchToken?: string;
 }): Promise<VideoProcessingStartStatus> {
 	const status = await transitionVideoToProcessing({
 		videoId,
@@ -142,6 +144,7 @@ export async function startVideoProcessingWorkflow({
 				userId,
 				rawFileKey,
 				bucketId: bucketId as S3Bucket.S3BucketId | null,
+				...(prefetchToken ? { prefetchToken } : {}),
 			},
 		]);
 		return "started";

@@ -18,6 +18,11 @@ pub struct Scan {
     pub folders_loaded: bool,
     pub visual_jobs: Vec<visuals::Job>,
     pub seed_visuals: std::collections::HashMap<ItemKey, visuals::Visual>,
+    /// Part of the fingerprint: a picture rewritten in place changes nothing
+    /// else in the scan.
+    pub thumb_versions: Vec<(PathBuf, u128)>,
+    /// Recordings whose upload is not done, with what to say about it.
+    pub uploads: std::collections::BTreeMap<PathBuf, String>,
 }
 
 /// Everything a scan found, as one number: two scans of a library that did
@@ -40,6 +45,8 @@ pub fn fingerprint(scan: &Scan) -> u64 {
             scan.items, scan.folders, scan.folders_loaded, scan.visual_jobs
         ),
     );
+    std::hash::Hash::hash(&scan.thumb_versions, &mut hasher.0);
+    std::hash::Hash::hash(&scan.uploads, &mut hasher.0);
     hasher.0.finish()
 }
 
@@ -220,8 +227,26 @@ pub fn read_folders_once<E>(read: impl FnOnce() -> Result<Vec<Folder>, E>) -> (V
 pub fn scan(library: Option<Library>) -> Scan {
     let mut items = Vec::new();
     let mut visual_jobs = Vec::new();
+    let mut thumb_versions = Vec::new();
+    let mut uploads = std::collections::BTreeMap::new();
     for rec in crate::library::list_recordings() {
+        if let Some(upload) = &rec.upload
+            && upload.label() != crate::i18n::tr::upload::status::uploaded()
+        {
+            let note = upload.last_error.as_deref().map_or_else(
+                || upload.label().to_string(),
+                crate::i18n::messages::localize,
+            );
+            uploads.insert(rec.path.clone(), note);
+        }
         let at = millis_to_utc(rec.sort_time_millis);
+        // The listing's own version is the mtime alone; a preview rewritten
+        // with its mtime kept still changes length.
+        if let Some(path) = &rec.thumbnail
+            && let Some(version) = crate::library::source_version(path)
+        {
+            thumb_versions.push((path.clone(), version));
+        }
         visual_jobs.push(visuals::recording_job(
             ItemKey::Path(rec.path.clone()),
             rec.path.clone(),
@@ -239,6 +264,11 @@ pub fn scan(library: Option<Library>) -> Scan {
         ));
     }
     for shot in crate::library::list_screenshots() {
+        if let Some(version) = shot.thumbnail_version {
+            let picture = shot.thumbnail.as_ref().unwrap_or(&shot.path);
+            thumb_versions.push((picture.clone(), version));
+        }
+
         items.push(Item::new(
             ItemKey::Path(shot.bundle.clone()),
             ItemKind::Screenshot,
@@ -289,6 +319,8 @@ pub fn scan(library: Option<Library>) -> Scan {
         folders_loaded,
         visual_jobs,
         seed_visuals,
+        thumb_versions,
+        uploads,
     }
 }
 
@@ -539,6 +571,8 @@ pub fn seed(count: usize, images: &[PathBuf], now: DateTime<Utc>) -> Scan {
         folders_loaded: false,
         visual_jobs: Vec::new(),
         seed_visuals,
+        thumb_versions: Vec::new(),
+        uploads: Default::default(),
     }
 }
 
@@ -651,5 +685,12 @@ mod tests {
         let mut unknown = scan("Demo", "/r/a.cap");
         unknown.folders_loaded = false;
         assert_ne!(fingerprint(&unknown), shown, "folders no longer known");
+        let mut edited = scan("Demo", "/r/a.cap");
+        edited.thumb_versions = vec![("/r/a.cap/screenshots/display.jpg".into(), 2)];
+        assert_ne!(
+            fingerprint(&edited),
+            shown,
+            "a picture was rewritten in place"
+        );
     }
 }

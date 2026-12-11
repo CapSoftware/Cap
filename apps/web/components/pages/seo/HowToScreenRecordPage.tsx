@@ -14,12 +14,12 @@ export const howToScreenRecordContent: SeoPageContent = {
 		{
 			title: "How to Screen Record on Mac with Cap",
 			description:
-				"Here is how to do a screen recording on Mac with Cap. Download Cap from <a href='/download'>cap.so/download</a> and install it on your Mac. Cap Desktop runs on macOS 12.3 or later, with native builds for Apple silicon and Intel Macs. Open Cap, choose Instant Mode or Studio Mode, and start recording. Cap Desktop can capture the screen at up to 120 frames per second, with 60 fps as the recommended setting. When you stop, Instant Mode has your share link ready, and Studio Mode opens the editor, where you can export to a file, copy to the clipboard, or create a shareable link.",
+				"Here is how to do a screen recording on Mac with Cap. Download Cap from <a href='/download'>cap.so/download</a> and install it on your Mac. Cap Desktop runs on macOS 12.3 or later, with native builds for Apple silicon and Intel Macs. Open Cap, choose Instant Mode or Studio Mode, and start recording. Cap Desktop can capture the screen at up to 120 frames per second, with 60 fps as the recommended setting. When you stop, Instant Mode has your share link ready, and Studio Mode opens the editor, where you can export to a file, copy to the clipboard, or create a shareable link. To follow it step by step, read our <a href='/blog/how-to-screen-record-on-mac'>guide to screen recording on a Mac</a>.",
 		},
 		{
 			title: "How to Screen Record with Audio on Mac",
 			description:
-				"To screen record with audio on Mac, use Cap Desktop on macOS 13 or later, which records your microphone and your Mac's system audio together. Studio recordings can be exported as separate screen, camera, microphone and system audio files for use in other video editors. Use it to record presentations with narration, video calls, software tutorials or gameplay with sound. For a step-by-step walkthrough, see our <a href='/blog/record-screen-mac-system-audio'>guide to recording a Mac screen with audio</a>.",
+				"To screen record with audio on Mac, use Cap Desktop on macOS 13 or later, which records your microphone and your Mac's system audio together. Use it to record presentations with narration, video calls, software tutorials or gameplay with sound. To keep a copy of a call, follow our guide to <a href='/blog/how-to-record-a-zoom-meeting'>recording a Zoom meeting</a>. For a step-by-step walkthrough, see our <a href='/blog/record-screen-mac-system-audio'>guide to recording a Mac screen with audio</a>.",
 		},
 		{
 			title: "How to Screen Record on Windows with Cap",
@@ -39,7 +39,7 @@ export const howToScreenRecordContent: SeoPageContent = {
 		{
 			title: "How to Record a Specific Window or Region",
 			description:
-				"Cap Desktop can record a whole display, a single window or an area of the screen you select. The Cap Chrome extension can also record a window or a single browser tab. On macOS, you can draw on screen while recording with a pen, highlighter, arrows and rectangles.",
+				"Cap Desktop can record a whole display, a single window or an area of the screen you select. The Cap Chrome extension can also record a window or a single browser tab.",
 		},
 	],
 

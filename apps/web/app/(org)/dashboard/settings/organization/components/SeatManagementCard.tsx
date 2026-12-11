@@ -17,6 +17,7 @@ import {
 } from "@/actions/organization/update-seat-quantity";
 import { ConfirmationDialog } from "@/app/(org)/dashboard/_components/ConfirmationDialog";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
+import { SeatChangeNotice } from "@/components/SeatChangeNotice";
 import { formatAmount } from "@/utils/currency";
 import { calculateSeats } from "@/utils/organization";
 import { SeatMeter, SeatsDoodle } from "../_components/doodles";
@@ -72,6 +73,7 @@ export function SeatManagementCard() {
 	}, []);
 
 	const updateDesiredQuantity = (newQuantity: number) => {
+		updateMutation.reset();
 		setDesiredQuantity(newQuantity);
 		if (debounceTimer.current) {
 			clearTimeout(debounceTimer.current);
@@ -105,7 +107,7 @@ export function SeatManagementCard() {
 			return updateSeatQuantity(organizationId, quantity);
 		},
 		onSuccess: (result, quantity) => {
-			setCancelDialogOpen(false);
+			if (!result.success) return;
 			if (quantity === 0) {
 				toast.success("Cap Pro will cancel at the end of the billing period");
 				setDesiredQuantity(proSeatsTotal);
@@ -113,23 +115,35 @@ export function SeatManagementCard() {
 			} else {
 				toast.success(`Seat quantity updated to ${result.newQuantity}`);
 			}
+		},
+		onError: () => {
+			toast.error(
+				"We couldn't confirm the seat change. Refresh and check your seats before trying again.",
+			);
+		},
+		onSettled: () => {
+			setCancelDialogOpen(false);
 			queryClient.invalidateQueries({
 				queryKey: ["subscription-details", organizationId],
 			});
-			router.refresh();
-		},
-		onError: (error) => {
-			setCancelDialogOpen(false);
-			toast.error(
-				error instanceof Error ? error.message : "Failed to update seats",
-			);
 			queryClient.invalidateQueries({
-				queryKey: ["subscription-details", organizationId],
+				queryKey: ["seat-requests", organizationId],
+			});
+			queryClient.invalidateQueries({
+				queryKey: ["seat-preview", organizationId],
+				refetchType: "none",
 			});
 			router.refresh();
 		},
 	});
 
+	const failure =
+		updateMutation.data?.success === false &&
+		updateMutation.variables === desiredQuantity
+			? updateMutation.data
+			: !debounceInFlight && preview && !preview.success
+				? preview
+				: null;
 	const MAX_SEATS = 500;
 	// With no member seats assigned (only the owner's), stepping to 0 is
 	// allowed and means canceling the subscription entirely.
@@ -174,7 +188,7 @@ export function SeatManagementCard() {
 									canDecrease && updateDesiredQuantity(desiredQuantity - 1)
 								}
 								className={stepperButton}
-								disabled={!canDecrease}
+								disabled={!canDecrease || updateMutation.isPending}
 							>
 								<Minus className="size-3.5" />
 							</button>
@@ -190,7 +204,7 @@ export function SeatManagementCard() {
 									canIncrease && updateDesiredQuantity(desiredQuantity + 1)
 								}
 								className={stepperButton}
-								disabled={!canIncrease}
+								disabled={!canIncrease || updateMutation.isPending}
 							>
 								<Plus className="size-3.5" />
 							</button>
@@ -200,7 +214,11 @@ export function SeatManagementCard() {
 			>
 				{hasChanges && (
 					<div className="flex flex-wrap gap-3 justify-between items-center px-4 py-3 mt-4 rounded-xl bg-gray-2">
-						{debounceInFlight ? (
+						{failure ? (
+							<span className="flex-1 text-[13px] text-gray-12">
+								<SeatChangeNotice {...failure} />
+							</span>
+						) : debounceInFlight ? (
 							<span className="text-[13px] text-gray-10">Calculating...</span>
 						) : isCancelRequest ? (
 							<span className="text-[13px] text-amber-700">
@@ -212,7 +230,7 @@ export function SeatManagementCard() {
 							<span className="text-[13px] text-red-500">
 								Unable to calculate preview
 							</span>
-						) : preview ? (
+						) : preview?.success ? (
 							<span className="text-[13px] text-gray-11">
 								{preview.proratedAmount === 0
 									? "No prorated adjustment"
@@ -228,6 +246,7 @@ export function SeatManagementCard() {
 								variant="outline"
 								className="px-4"
 								onClick={() => {
+									updateMutation.reset();
 									setDesiredQuantity(proSeatsTotal);
 									setDebouncedQuantity(proSeatsTotal);
 									if (debounceTimer.current) {
@@ -236,26 +255,29 @@ export function SeatManagementCard() {
 								}}
 								disabled={updateMutation.isPending}
 							>
-								Cancel
+								{failure ? "Dismiss" : "Cancel"}
 							</Button>
-							<Button
-								type="button"
-								size="xs"
-								variant={isCancelRequest ? "destructive" : "dark"}
-								className="px-4"
-								onClick={() => {
-									if (isCancelRequest) setCancelDialogOpen(true);
-									else updateMutation.mutate(desiredQuantity);
-								}}
-								disabled={
-									updateMutation.isPending ||
-									debounceInFlight ||
-									(!isCancelRequest && (previewLoading || previewError))
-								}
-								spinner={updateMutation.isPending}
-							>
-								{updateMutation.isPending ? "Updating..." : "Confirm"}
-							</Button>
+							{!failure && (
+								<Button
+									type="button"
+									size="xs"
+									variant={isCancelRequest ? "destructive" : "dark"}
+									className="px-4"
+									onClick={() => {
+										if (isCancelRequest) setCancelDialogOpen(true);
+										else updateMutation.mutate(desiredQuantity);
+									}}
+									disabled={
+										updateMutation.isPending ||
+										debounceInFlight ||
+										(!isCancelRequest &&
+											(previewLoading || previewError || !preview?.success))
+									}
+									spinner={updateMutation.isPending}
+								>
+									{updateMutation.isPending ? "Updating..." : "Confirm"}
+								</Button>
+							)}
 						</div>
 					</div>
 				)}

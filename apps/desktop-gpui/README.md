@@ -786,6 +786,24 @@ merge (`new-main/index.tsx:2217-2263`):
 set, it is the *only* directory listed. A verification run that redirects the
 library would otherwise still be reading the user's real one.
 
+## HDR screenshots
+
+On Apple silicon Macs running macOS 26 or later, turn on **Settings →
+Screenshots → HDR screenshots**. It’s off by default. When available, Cap
+saves a 10-bit HDR `original.heic` alongside the usual `original.png`.
+If HDR capture fails, Cap still takes a standard screenshot.
+
+Editing, copying and sharing use the standard PNG. Choose **Save HDR
+original (unedited)** from the screenshot’s Library menu or the editor’s
+**More** menu to save the HEIC. The original includes anything you cropped
+out or redacted in the editor.
+
+The **Save to location** automation saves both files together. If the rule
+also deletes local files, Cap checks both copies before deleting the
+project.
+
+![Save an unedited HDR screenshot from the Library](docs/hdr-screenshot.png)
+
 ## Camera preview and app-scoped feeds
 
 Selecting a camera spins up an app-scoped `CameraFeed` actor and opens the

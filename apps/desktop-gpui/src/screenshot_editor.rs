@@ -43,8 +43,9 @@ use gpui::{
 
 use crate::editor_edits::ProjectHistory;
 use crate::editor_sidebar::{
-    self, BACKGROUND_COLORS, BACKGROUND_IMAGE_EXTENSIONS, BACKGROUND_THEMES, DEFAULT_GRADIENT_FROM,
-    DEFAULT_GRADIENT_TO, GRADIENT_PRESETS, color_to_hsla, hex_to_rgb,
+    self, BACKGROUND_COLORS, BACKGROUND_IMAGE_EXTENSIONS, BACKGROUND_THEMES, DEFAULT_COLOR,
+    DEFAULT_GRADIENT_ANGLE, DEFAULT_GRADIENT_FROM, DEFAULT_GRADIENT_TO, GRADIENT_PRESETS,
+    color_to_hsla, hex_to_rgb,
 };
 use crate::i18n::tr;
 use crate::screenshot_annotations::{self as annotations, AnnotationState, Tool};
@@ -304,6 +305,7 @@ async fn render_still(
         segment_time: 0.0,
         recording_time: 0.0,
         segment_has_camera: false,
+        display_placeholder: false,
     };
 
     let resolution_base = resolution_base.unwrap_or_else(|| {
@@ -917,6 +919,7 @@ type BoundsCell = Rc<Cell<Option<Bounds<Pixels>>>>;
 pub struct ScreenshotEditorWindow {
     pub(crate) theme: Theme,
     pub(crate) bundle: PathBuf,
+    hdr_original: Option<PathBuf>,
     pretty_name: String,
     error: Option<String>,
     /// The live config, published to the render loop on every edit.
@@ -1009,6 +1012,7 @@ impl ScreenshotEditorWindow {
         let mut this = Self {
             theme: Theme::for_window(window, cx, false),
             bundle,
+            hdr_original: None,
             pretty_name,
             error: None,
             project: ProjectConfiguration::default(),
@@ -2521,10 +2525,23 @@ impl ScreenshotEditorWindow {
     fn menu_items(&self, kind: MenuKind) -> Vec<ui::MenuItem> {
         match kind {
             MenuKind::Aspect => self.aspect_menu_items(),
-            MenuKind::More => vec![
-                ui::MenuItem::new(tr::screenshot_editor::menu::open_folder(), false),
-                ui::MenuItem::new(tr::screenshot_editor::menu::delete(), false),
-            ],
+            MenuKind::More => {
+                let mut items = vec![ui::MenuItem::new(
+                    tr::screenshot_editor::menu::open_folder(),
+                    false,
+                )];
+                if self.hdr_original.is_some() {
+                    items.push(ui::MenuItem::new(
+                        tr::settings::screenshots::save_hdr_original(),
+                        false,
+                    ));
+                }
+                items.push(ui::MenuItem::new(
+                    tr::screenshot_editor::menu::delete(),
+                    false,
+                ));
+                items
+            }
             MenuKind::CornerStyle => Self::CORNER_STYLES
                 .iter()
                 .map(|style| {
@@ -2545,9 +2562,15 @@ impl ScreenshotEditorWindow {
             MenuKind::Aspect => self.choose_aspect(index, window, cx),
             MenuKind::More => {
                 self.menu = None;
-                match index {
-                    0 => crate::library::reveal_path(&self.bundle.join("original.png"), cx),
-                    1 => self.delete_screenshot(window, cx),
+                match (index, self.hdr_original.as_ref()) {
+                    (0, _) => crate::library::reveal_path(&self.bundle.join("original.png"), cx),
+                    (1, Some(original)) => crate::screenshot::save_original(
+                        original.clone(),
+                        self.pretty_name.clone(),
+                        window,
+                        cx,
+                    ),
+                    (1, None) | (2, Some(_)) => self.delete_screenshot(window, cx),
                     _ => {}
                 }
                 cx.notify();
@@ -2585,6 +2608,10 @@ impl ScreenshotEditorWindow {
             self.menu = None;
             cx.notify();
             return;
+        }
+        if kind == MenuKind::More {
+            self.hdr_original =
+                crate::screenshot::hdr_original_path(&self.bundle.join("original.png"));
         }
         let items = self.menu_items(kind);
         let origin = self
@@ -3344,20 +3371,25 @@ impl ScreenshotEditorWindow {
         if tab == BgTab::Wallpaper {
             self.ensure_wallpapers(cx);
         }
+        let fallback_wallpaper = (tab == BgTab::Wallpaper)
+            .then(|| editor_sidebar::default_wallpaper(BACKGROUND_THEMES[self.wallpaper_theme].0))
+            .flatten();
         self.edit_project(
             move |project| {
                 if BgTab::for_source(&project.background.source) != tab {
                     project.background.source = match tab {
-                        BgTab::Wallpaper => BackgroundSource::Wallpaper { path: None },
+                        BgTab::Wallpaper => BackgroundSource::Wallpaper {
+                            path: fallback_wallpaper.clone(),
+                        },
                         BgTab::Image => BackgroundSource::Image { path: None },
                         BgTab::Color => BackgroundSource::Color {
-                            value: DEFAULT_GRADIENT_FROM,
+                            value: DEFAULT_COLOR,
                             alpha: 255,
                         },
                         BgTab::Gradient => BackgroundSource::Gradient {
                             from: DEFAULT_GRADIENT_FROM,
                             to: DEFAULT_GRADIENT_TO,
-                            angle: 90,
+                            angle: DEFAULT_GRADIENT_ANGLE,
                             noise_intensity: None,
                             noise_scale: None,
                             animated: None,
@@ -3592,7 +3624,7 @@ impl ScreenshotEditorWindow {
             .gap(px(12.))
             .child(self.render_rgb_input(
                 HexTarget::BackgroundColor,
-                current.map_or(DEFAULT_GRADIENT_FROM, |(value, _)| value),
+                current.map_or(DEFAULT_COLOR, |(value, _)| value),
             ))
             .child(
                 div().flex().flex_row().flex_wrap().gap(px(8.)).children(
@@ -3656,7 +3688,11 @@ impl ScreenshotEditorWindow {
             BackgroundSource::Gradient {
                 from, to, angle, ..
             } => (*from, *to, *angle),
-            _ => (DEFAULT_GRADIENT_FROM, DEFAULT_GRADIENT_TO, 90),
+            _ => (
+                DEFAULT_GRADIENT_FROM,
+                DEFAULT_GRADIENT_TO,
+                DEFAULT_GRADIENT_ANGLE,
+            ),
         };
 
         div()

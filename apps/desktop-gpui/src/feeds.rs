@@ -744,6 +744,9 @@ pub struct Feeds {
     camera_preview_not_before: Option<cap_timestamp::Timestamps>,
     mic_input_pending: bool,
     mic_input_released: bool,
+    /// The inputs were released while a Cap Notes note kept the microphone
+    /// open; the note releases it when it ends.
+    mic_release_deferred: bool,
     microphone_error: Option<String>,
     camera_ready: Option<InputReady>,
     microphone_ready: Option<InputReady>,
@@ -839,6 +842,7 @@ impl Feeds {
             camera_preview_not_before: None,
             mic_input_pending: false,
             mic_input_released: false,
+            mic_release_deferred: false,
             microphone_error: None,
             camera_ready: None,
             microphone_ready: None,
@@ -1140,6 +1144,7 @@ impl Feeds {
         }
 
         self.camera_preview_parked = false;
+        self.mic_release_deferred = false;
         #[cfg(not(target_os = "macos"))]
         self.camera_preview_active.store(true, Ordering::Release);
         if let Some(selection) = self.camera.clone() {
@@ -1404,6 +1409,31 @@ impl Feeds {
         }
         self.set_mic_level(-96.0, cx);
         cx.notify();
+    }
+
+    /// `release_inputs` while a note records: the camera is parked the same
+    /// way and the microphone stays open for the note, which calls
+    /// [`Self::finish_deferred_mic_release`] when it ends.
+    pub fn release_inputs_except_note_mic(&mut self, cx: &mut Context<Self>) {
+        self.park_camera_preview(cx);
+        self.mic_release_deferred = true;
+    }
+
+    pub fn mic_input_released(&self) -> bool {
+        self.mic_input_released
+    }
+
+    /// A note reopened a microphone the inputs had released.
+    pub fn defer_mic_release(&mut self) {
+        self.mic_release_deferred = true;
+    }
+
+    /// A note ended: releases the microphone it kept open, unless a screen
+    /// recording now holds the feed.
+    pub fn finish_deferred_mic_release(&mut self, screen_idle: bool, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.mic_release_deferred) && screen_idle {
+            self.release_inputs(cx);
+        }
     }
 
     /// Opens the selected camera again on the same feed, for a camera that was

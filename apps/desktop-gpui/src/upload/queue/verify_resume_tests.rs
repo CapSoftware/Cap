@@ -482,6 +482,91 @@ fn live_authentication_failure_survives_stop_and_retries_the_same_video() {
     });
 }
 
+/// A full Google Drive refuses every upload URL. The live upload stops at the
+/// first refusal, and the queue keeps the recording on this computer without
+/// asking again on its own; once Drive has room, the user's retry verifies.
+#[test]
+fn full_google_drive_stops_the_upload_until_the_user_retries() {
+    const DRIVE_FULL: &str = r#"{"error":"Your Google Drive is full. Free up space in Google Drive, then try the upload again.","code":"google_drive_storage_full"}"#;
+    let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+    let scratch = Scratch::new("queue_full_google_drive");
+    virtual_time(async {
+        let mock = MockCap::start(vec![
+            rule(
+                Route::Api("/api/upload/signed"),
+                Fault::Json(403, DRIVE_FULL),
+            )
+            .times(u32::MAX),
+        ])
+        .await;
+        scratch.sign_in(&mock.url);
+        let (project, video, audio) = saved_instant_project(&scratch.0, &mock.url);
+        let mut state = read_state(&project).unwrap().unwrap();
+        state.phase = UploadPhase::Recording;
+        write_state(&project, &state).unwrap();
+        let meta = RecordingMeta::load_for_project(&project).unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let started = tokio::time::Instant::now();
+        let upload = start_instant_upload(
+            pending_video(&meta).unwrap(),
+            project.clone(),
+            Some(receiver),
+            Arc::new(Mutex::new(())),
+            Some(CompletionAuthorization::new()),
+        )
+        .unwrap();
+        for event in &video {
+            sender.send(event.clone()).unwrap();
+        }
+        while !upload.segment_upload.as_ref().unwrap().is_finished() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let live = started.elapsed();
+        let live_requests = mock.count("POST", "/api/upload/signed");
+        drop(sender);
+
+        let manager = Arc::new(Manager::new(LiveBackend, CONFIRMATION_TIMEOUT));
+        manager.admit(project.clone(), upload, false).await.unwrap();
+        settle(&manager).await;
+        let after_stop = mock.count("POST", "/api/upload/signed");
+        run_queue(&manager, &project, Duration::from_secs(2 * 60 * 60)).await;
+        let after_two_hours = mock.count("POST", "/api/upload/signed");
+        eprintln!(
+            "live upload stopped after {live:?} and {live_requests} upload URL requests; \
+             {after_stop} after Stop; {after_two_hours} two hours later\n{}",
+            mock.timeline()
+        );
+
+        let state = read_state(&project).unwrap().unwrap();
+        assert_eq!(state.phase, UploadPhase::Failed, "{state:?}");
+        assert_eq!(state.last_error.as_deref(), Some(GOOGLE_DRIVE_FULL));
+        assert!(state.next_retry_at.is_none());
+        assert!(state.can_retry());
+        assert!(live < Duration::from_secs(1), "{live:?}");
+        assert!(live_requests <= 2, "{}", mock.timeline());
+        assert_eq!(after_two_hours, after_stop, "{}", mock.timeline());
+        assert!(mock.confirmations().is_empty());
+        assert_eq!(
+            std::fs::read(project.join("content/output.mp4")).unwrap(),
+            SAMPLE_MP4
+        );
+
+        mock.clear_faults();
+        mock.new_session();
+        crate::auth::reset_shared_api_client();
+        let mut state = state;
+        state.phase = UploadPhase::Pending;
+        state.attempt_count = 0;
+        state.last_error = None;
+        write_state(&project, &state).unwrap();
+        launch(&manager, &project).await;
+        settle(&manager).await;
+        assert_verified(&mock, &project, &video, &audio);
+        assert_eq!(mock.confirmations().len(), 1);
+        assert_eq!(mock.count("GET", "/api/desktop/video/create"), 0);
+    });
+}
+
 /// What `Manager::run` does for one recording over `window` of virtual time:
 /// a reconcile pass on every wake and at least every `RECONCILE_INTERVAL`,
 /// resuming the recording whenever its saved state is due. The real loop

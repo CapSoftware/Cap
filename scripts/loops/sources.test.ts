@@ -19,7 +19,7 @@ describe.skipIf(!url)("profile source SQL preserves the previous reads", () => {
 	});
 
 	const userQuery =
-		"SELECT id,email,name,lastName,emailVerified,stripeCustomerId,stripeSubscriptionStatus,thirdPartyStripeSubscriptionId,inviteQuota,created_at,defaultOrgId,marketingOrigin FROM users WHERE id=?";
+		"SELECT id,email,name,lastName,emailVerified,stripeCustomerId,stripeSubscriptionId,stripeSubscriptionStatus,thirdPartyStripeSubscriptionId,inviteQuota,created_at,defaultOrgId,marketingOrigin FROM users WHERE id=?";
 
 	function fixtureRows(columns: string[], values: (string | null)[][]) {
 		return values.length
@@ -83,6 +83,7 @@ describe.skipIf(!url)("profile source SQL preserves the previous reads", () => {
 					null,
 					verified ? "2026-09-12 01:00:00" : null,
 					null,
+					"sub_owner",
 					"active",
 					null,
 					"3",
@@ -99,6 +100,7 @@ describe.skipIf(!url)("profile source SQL preserves the previous reads", () => {
 							"lastName",
 							"emailVerified",
 							"stripeCustomerId",
+							"stripeSubscriptionId",
 							"stripeSubscriptionStatus",
 							"thirdPartyStripeSubscriptionId",
 							"inviteQuota",

@@ -53,6 +53,7 @@ docker run -d --name "$name" --privileged --cgroupns=host "${docker_extra[@]}" \
   -v "$package":/pkgs/"$(basename "$package")":ro -v "$here":/harness:ro -v "$out":/out \
   "${cache_mounts[@]}" "${dev_mounts[@]}" "$image" >/dev/null
 trap 'docker rm -f "$name" >/dev/null 2>&1' EXIT
+docker exec "$name" cat /var/log/apt-install.log 2>/dev/null || true
 for _ in $(seq 60); do
   state=$(docker exec "$name" systemctl is-system-running 2>/dev/null || true)
   [[ $state == running || $state == degraded ]] && break
@@ -62,27 +63,19 @@ done
 # test user the access a seat grants it on a real machine.
 docker exec "$name" sh -c 'chmod 666 /dev/dri/* 2>/dev/null || true'
 envs=(-e HARNESS_OUT=/out -e DESKTOP="$desktop" "${extra_env[@]}")
-# Ubuntu's mirrors answer 502 for minutes at a time: apt retries each file,
-# a failed install is tried again, and then again from another mirror.
+# Ubuntu's mirrors answer 502 for minutes at a time: apt-install.sh falls back
+# to another mirror, and a failed install is tried again.
 install_deb() {
-  local deb mirror attempt
+  local deb attempt
   deb=/pkgs/$(basename "$package")
   : >"$out/install.log"
   # The image's apt deletes packages once installed; keep them in the cache.
   docker exec "$name" rm -f /etc/apt/apt.conf.d/docker-clean
-  for mirror in "" http://azure.archive.ubuntu.com/ubuntu; do
-    if [[ -n $mirror ]]; then
-      echo "switching to $mirror" >>"$out/install.log"
-      docker exec "$name" sed -i "s#http://archive.ubuntu.com/ubuntu#$mirror#g" \
-        /etc/apt/sources.list.d/ubuntu.sources >>"$out/install.log" 2>&1 || continue
-      docker exec "$name" apt-get update -qq >>"$out/install.log" 2>&1 || continue
-    fi
-    for attempt in 1 2; do
-      docker exec "$name" apt-get install -y -qq -o Acquire::Retries=4 "$deb" \
-        >>"$out/install.log" 2>&1 && return 0
-      echo "install attempt $attempt failed" >>"$out/install.log"
-      sleep $((attempt * 15))
-    done
+  for attempt in 1 2; do
+    docker exec "$name" sh /harness/apt-install.sh --no-update -qq "$deb" \
+      >>"$out/install.log" 2>&1 && return 0
+    echo "install attempt $attempt failed" >>"$out/install.log"
+    sleep $((attempt * 15))
   done
   return 100
 }

@@ -472,6 +472,21 @@ async fn run_instant_operation<T>(
     (true, result)
 }
 
+/// Where the picture of the Studio recording stopped last stops changing,
+/// when its screen capture lost its device. Stop takes it once, for its
+/// notice.
+static SCREEN_STOPPED_UPDATING: Mutex<Option<(PathBuf, std::time::Duration)>> = Mutex::new(None);
+
+pub(crate) fn take_screen_stopped_updating(
+    project: &std::path::Path,
+) -> Option<std::time::Duration> {
+    SCREEN_STOPPED_UPDATING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .and_then(|(recording, at)| (recording == project).then_some(at))
+}
+
 async fn finalize_studio(
     completed: studio_recording::CompletedRecording,
     capture_target: ScreenCaptureTarget,
@@ -480,6 +495,11 @@ async fn finalize_studio(
 ) -> anyhow::Result<PathBuf> {
     let started = std::time::Instant::now();
     let project_path = completed.project_path.clone();
+    *SCREEN_STOPPED_UPDATING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = completed
+        .screen_stopped_updating_at
+        .map(|at| (project_path.clone(), at));
     let needs_remux = matches!(
         completed.meta.status(),
         cap_project::StudioRecordingStatus::NeedsRemux
@@ -669,6 +689,22 @@ impl std::fmt::Display for StudioStillSaving {
 #[cfg(windows)]
 impl std::error::Error for StudioStillSaving {}
 
+/// Stop handed the app back because the recording stopped making progress
+/// while saving, so it is not expected to finish.
+#[cfg(windows)]
+#[derive(Debug)]
+pub(crate) struct StudioSaveStalled;
+
+#[cfg(windows)]
+impl std::fmt::Display for StudioSaveStalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The recording stopped making progress while saving")
+    }
+}
+
+#[cfg(windows)]
+impl std::error::Error for StudioSaveStalled {}
+
 #[cfg(windows)]
 async fn wait_for_studio_finish(
     outcome: studio_recording::StudioStopOutcome,
@@ -676,10 +712,12 @@ async fn wait_for_studio_finish(
     let Some(finishing) = outcome.finishing.clone() else {
         return Ok(outcome);
     };
-    match tokio::time::timeout(STUDIO_FINISH_WAIT, finishing.wait()).await {
-        Ok(outcome) => Ok(outcome),
-        Err(_) => Err(finishing),
-    }
+    let finished = tokio::select! {
+        biased;
+        finished = tokio::time::timeout(STUDIO_FINISH_WAIT, finishing.wait()) => finished.ok(),
+        () = finishing.stalled() => None,
+    };
+    finished.ok_or(finishing)
 }
 
 /// Keeps waiting for a failed Studio stop the app stopped waiting for and
@@ -718,6 +756,7 @@ async fn finish_late_studio_stop(
     in_progress: Arc<crate::library::RecordingInProgress>,
 ) -> (bool, anyhow::Result<PathBuf>) {
     let path = finishing.project_path().to_path_buf();
+    let tracks = finishing.clone();
     let mut save = tokio::spawn(async move {
         let _in_progress = in_progress;
         let _finishing = finishing.clone();
@@ -733,7 +772,14 @@ async fn finish_late_studio_stop(
         )
         .await
     });
-    match tokio::time::timeout(STUDIO_FINISH_WAIT, &mut save).await {
+    let saved = tokio::select! {
+        biased;
+        saved = tokio::time::timeout(STUDIO_FINISH_WAIT, &mut save) => {
+            saved.map_err(|_| anyhow::Error::new(StudioStillSaving))
+        }
+        () = tracks.stalled() => Err(anyhow::Error::new(StudioSaveStalled)),
+    };
+    match saved {
         Ok(joined) => joined.unwrap_or_else(|error| {
             (
                 true,
@@ -742,7 +788,7 @@ async fn finish_late_studio_stop(
                 )),
             )
         }),
-        Err(_) => {
+        Err(handed_back) => {
             tracing::warn!(path = %path.display(), "Studio recording is still saving; finishing it in the background");
             drop(tokio::spawn(async move {
                 match save.await {
@@ -759,7 +805,7 @@ async fn finish_late_studio_stop(
                 }
                 refresh_library_after_background_save().await;
             }));
-            (true, Err(anyhow::Error::new(StudioStillSaving)))
+            (true, Err(handed_back))
         }
     }
 }
@@ -5058,6 +5104,7 @@ mod studio_finalization_tests {
             cursor_data: Default::default(),
             clean_stopped: None,
             screen_frames: None,
+            screen_stopped_updating_at: None,
         }
     }
 
@@ -5341,6 +5388,7 @@ mod studio_finalization_tests {
             cursor_data: Default::default(),
             clean_stopped: None,
             screen_frames: None,
+            screen_stopped_updating_at: None,
         }
     }
 

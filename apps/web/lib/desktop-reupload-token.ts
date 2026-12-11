@@ -4,6 +4,7 @@ import {
 	randomUUID,
 	timingSafeEqual,
 } from "node:crypto";
+import { type ServerSecret, serverSecrets } from "@cap/database/server-secrets";
 import { serverEnv } from "@cap/env";
 import { Video } from "@cap/web-domain";
 import { Option, Schema } from "effect";
@@ -78,9 +79,16 @@ function parseToken(value: unknown): DesktopReuploadToken {
 	return parsed.data;
 }
 
-function signature(payload: string): Buffer {
-	const secret = serverEnv().NEXTAUTH_SECRET;
-	if (!secret) throw new Error("Desktop reupload signing is unavailable");
+function signingSecrets() {
+	if (!serverEnv().NEXTAUTH_SECRET)
+		throw new Error("Desktop reupload signing is unavailable");
+	return serverSecrets("desktop-reupload-token");
+}
+
+function signature(
+	payload: string,
+	secret: ServerSecret = signingSecrets().sign,
+): Buffer {
 	return createHmac("sha256", secret)
 		.update(SIGNING_DOMAIN)
 		.update(payload)
@@ -146,7 +154,9 @@ export function decodeDesktopReuploadToken(
 	if (
 		bytes.toString("base64url") !== payload ||
 		suppliedSignature.toString("base64url") !== signed ||
-		!timingSafeEqual(signature(payload), suppliedSignature)
+		!signingSecrets().verify.some((secret) =>
+			timingSafeEqual(signature(payload, secret), suppliedSignature),
+		)
 	) {
 		throw new Error("Invalid desktop reupload token");
 	}

@@ -9,8 +9,10 @@ use crate::{
     AudioFrame, AudioMuxer, Muxer, SharedPauseState, TaskPool, VideoMuxer,
     output_pipeline::{NativeCameraFrame, camera_frame_to_ffmpeg},
     screen_capture,
+    stop_progress::StopProgress,
 };
 use anyhow::{Context, anyhow};
+use cap_enc_ffmpeg::StorageCall;
 use cap_enc_ffmpeg::h264::{H264EncoderBuilder, H264Preset};
 use cap_enc_ffmpeg::segmented_stream::{
     DiskSpaceCallback, QueueFrameError, SegmentedVideoEncoder, SegmentedVideoEncoderConfig,
@@ -150,18 +152,35 @@ const ENCODER_FINISH_LIMIT: Duration = Duration::from_secs(5);
 /// waits for the encoder thread however long it takes, so a slow encoder is
 /// finalized instead of abandoned while still writing.
 #[derive(Clone, Debug, Default)]
-pub struct EncoderFinishWait(Arc<AtomicBool>);
+pub struct EncoderFinishWait {
+    without_limit: Arc<AtomicBool>,
+    progress: StopProgress,
+}
 
 impl EncoderFinishWait {
     pub fn wait_without_limit(&self) {
-        self.0.store(true, Ordering::Release);
+        self.without_limit.store(true, Ordering::Release);
+    }
+
+    /// What the encoders of this recording report while they stop.
+    pub(crate) fn progress(&self) -> &StopProgress {
+        &self.progress
     }
 
     fn limit(wait: Option<&Self>) -> Duration {
         match wait {
-            Some(wait) if wait.0.load(Ordering::Acquire) => Duration::MAX,
+            Some(wait) if wait.without_limit.load(Ordering::Acquire) => Duration::MAX,
             _ => ENCODER_FINISH_LIMIT,
         }
+    }
+
+    fn watch(wait: Option<&Self>, encoder: &mut SegmentedVideoEncoder) -> Option<StorageCall> {
+        let wait = wait?;
+        wait.progress
+            .watch_packets(encoder.packets_written_counter());
+        let storage_call = encoder.watch_storage_calls();
+        wait.progress.watch_storage_calls(storage_call.clone());
+        Some(storage_call)
     }
 }
 
@@ -280,8 +299,10 @@ fn finish_segmented_encoder_impl(
     thread_label: &str,
     finish_label: &str,
     health_tx: &SharedHealthSender,
-    limit: Duration,
+    wait: Option<&EncoderFinishWait>,
 ) -> anyhow::Result<()> {
+    let limit = EncoderFinishWait::limit(wait);
+    let progress = wait.map(EncoderFinishWait::progress);
     state.close_channel(thread_label);
 
     let thread_result = state
@@ -295,9 +316,14 @@ fn finish_segmented_encoder_impl(
         BlockingThreadFinish::TimedOut(error) => return Err(error),
     };
 
+    let storage_stage = progress.map(|progress| {
+        progress.step();
+        progress.storage_stage(thread_label)
+    });
     let finalize_error = state
         .finish_encoder(timestamp, finish_label, health_tx, limit)
         .err();
+    drop(storage_stage);
 
     match (thread_error, finalize_error) {
         (None, None) => Ok(()),
@@ -439,7 +465,7 @@ impl Muxer for WindowsFragmentedM4SMuxer {
                 "Windows M4S encoder",
                 "Failed to finish segmented encoder",
                 &self.health_tx,
-                EncoderFinishWait::limit(self.finish_wait.as_ref()),
+                self.finish_wait.as_ref(),
             )
         {
             return Ok(Err(error));
@@ -492,6 +518,7 @@ impl WindowsFragmentedM4SMuxer {
         if let Some(tx) = self.segment_tx.take() {
             encoder.set_segment_callback(tx);
         }
+        let storage_call = EncoderFinishWait::watch(self.finish_wait.as_ref(), &mut encoder);
         let encoder = Arc::new(Mutex::new(encoder));
         let encoder_clone = encoder.clone();
 
@@ -518,6 +545,9 @@ impl WindowsFragmentedM4SMuxer {
                 let mut total_frames = 0u64;
                 let mut duplicated_frames = 0u64;
                 let mut disk_monitor = DiskSpaceMonitor::new();
+                if let Some(storage_call) = storage_call {
+                    disk_monitor.report_query_to(storage_call);
+                }
                 let mut disk_exhausted = false;
                 const SLOW_THRESHOLD_MS: u128 = 5;
                 let encode_failures = Cell::new(0u64);
@@ -880,7 +910,7 @@ impl Muxer for WindowsFragmentedM4SCameraMuxer {
                 "Windows M4S camera encoder",
                 "Failed to finish camera segmented encoder",
                 &self.health_tx,
-                EncoderFinishWait::limit(self.finish_wait.as_ref()),
+                self.finish_wait.as_ref(),
             )
         {
             return Ok(Err(error));
@@ -972,6 +1002,7 @@ impl WindowsFragmentedM4SCameraMuxer {
         {
             warn!(%error, "Camera segment bookkeeping thread unavailable, keeping it on the encoder thread");
         }
+        let storage_call = EncoderFinishWait::watch(self.finish_wait.as_ref(), &mut encoder);
         let encoder = Arc::new(Mutex::new(encoder));
         let encoder_clone = encoder.clone();
 
@@ -1000,6 +1031,9 @@ impl WindowsFragmentedM4SCameraMuxer {
                 let mut total_frames = 0u64;
                 let mut duplicated_frames = 0u64;
                 let mut disk_monitor = DiskSpaceMonitor::new();
+                if let Some(storage_call) = storage_call {
+                    disk_monitor.report_query_to(storage_call);
+                }
                 let mut disk_exhausted = false;
                 let mut mjpeg_decoder = MjpegDecoder::default();
                 const SLOW_THRESHOLD_MS: u128 = 5;
@@ -1288,8 +1322,7 @@ mod tests {
     fn late_stop_still_ends_promptly_when_the_encoder_thread_died() {
         let wait = EncoderFinishWait::default();
         wait.wait_without_limit();
-        let limit = EncoderFinishWait::limit(Some(&wait));
-        assert_eq!(limit, Duration::MAX);
+        assert_eq!(EncoderFinishWait::limit(Some(&wait)), Duration::MAX);
         let failed = std::thread::spawn(|| Err(anyhow::anyhow!("encoder failed")));
         let panicked = std::thread::spawn(|| -> anyhow::Result<()> { panic!("encoder panicked") });
         for (thread, expected) in [(failed, "encoder failed"), (panicked, "panicked")] {
@@ -1300,7 +1333,7 @@ mod tests {
                 "test encoder",
                 "Failed to finish test encoder",
                 &SharedHealthSender::new(),
-                limit,
+                Some(&wait),
             )
             .expect_err("an encoder thread that died must fail the finish");
             assert!(started.elapsed() < Duration::from_secs(2));

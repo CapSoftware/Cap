@@ -78,6 +78,31 @@ pub(crate) trait MuxTarget: Send + 'static {
     fn writer_started(&mut self) {}
 
     fn packet_written(&mut self) {}
+
+    /// The marker to raise around this target's writes, when someone waits
+    /// on its writer.
+    #[cfg(windows)]
+    fn storage_call(&self) -> Option<&StorageCall> {
+        None
+    }
+}
+
+/// Raised while a write to an output has not returned. A writer blocked on
+/// slow storage and one stuck anywhere else both stop producing packets;
+/// this tells whoever waits on the writer which of the two it is.
+#[cfg(windows)]
+#[derive(Clone, Debug, Default)]
+pub struct StorageCall(Arc<AtomicBool>);
+
+#[cfg(windows)]
+impl StorageCall {
+    pub fn in_progress(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub fn set(&self, in_progress: bool) {
+        self.0.store(in_progress, Ordering::Relaxed);
+    }
 }
 
 /// The writer thread did not finish the output in time and may still write
@@ -237,7 +262,19 @@ impl<M: MuxTarget> PacketSink for MuxSink<M> {
 
     fn write_packet(&mut self, packet: Packet) -> Result<(), ffmpeg::Error> {
         match self {
+            #[cfg(not(windows))]
             Self::Direct(target) => packet.write_interleaved(target.output_mut()),
+            #[cfg(windows)]
+            Self::Direct(target) => {
+                if let Some(call) = target.storage_call() {
+                    call.set(true);
+                }
+                let written = packet.write_interleaved(target.output_mut());
+                if let Some(call) = target.storage_call() {
+                    call.set(false);
+                }
+                written
+            }
             Self::Behind(writer) => writer.write_packet(packet),
             Self::Detached => unreachable!("mux sink detached"),
         }

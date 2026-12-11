@@ -136,6 +136,11 @@ impl UploadState {
     }
 
     fn fail(&mut self, error: String, now: i64) {
+        let error = if error.contains(GOOGLE_DRIVE_FULL) {
+            GOOGLE_DRIVE_FULL.to_string()
+        } else {
+            error
+        };
         let auth = error.to_ascii_lowercase();
         let needs_authentication = auth.contains("authenticat")
             || auth.contains("sign in")
@@ -148,6 +153,7 @@ impl UploadState {
         } else if self.attempt_count < MAX_AUTOMATIC_ATTEMPTS
             && error != RECORDING_DELETED_ON_WEB
             && error != RECORDING_REPLACED_ON_WEB
+            && error != GOOGLE_DRIVE_FULL
         {
             UploadPhase::Retrying
         } else {
@@ -730,6 +736,14 @@ impl<B: UploadBackend> Manager<B> {
         }
         state.preserve_local |= preserve_local;
         let deferred = self.stopping.load(Ordering::Acquire) || jobs.len() >= 2;
+        if deferred
+            && state.phase == UploadPhase::Failed
+            && state.last_error.as_deref() == Some(GOOGLE_DRIVE_FULL)
+        {
+            write_state(&canonical, &state)?;
+            self.backend.notify_failure();
+            return Ok(());
+        }
         if !deferred {
             state.attempt_count = upload.prior_attempts;
         }
@@ -1226,6 +1240,7 @@ pub(crate) fn init(cx: &mut gpui::App) {
                 let main = windows.main;
                 let settings = windows.settings;
                 let _ = main.update(cx, |view, window, cx| view.refresh_open_library(window, cx));
+                crate::library_window::refresh(cx);
                 if let Some(settings) = settings {
                     let _ =
                         settings.update(cx, |view, window, cx| view.refresh_recordings(window, cx));
@@ -2776,6 +2791,55 @@ mod tests {
         let state = fixture.state();
         assert_eq!(state.attempt_count, 2);
         assert_eq!(state.phase, UploadPhase::Retrying);
+        fixture.assert_retained();
+    }
+
+    #[tokio::test]
+    async fn deferred_handoff_keeps_a_full_google_drive_failed() {
+        let fixture = Fixture::new();
+        let upload = fixture.upload();
+        crate::recording::persist_instant_upload_failure(
+            &fixture.project(),
+            GOOGLE_DRIVE_FULL,
+            upload.metadata_lock(),
+        )
+        .unwrap();
+        assert_eq!(fixture.state().phase, UploadPhase::Failed);
+        let manager = Arc::new(Manager::new(FakeBackend::default(), Duration::from_secs(1)));
+        for slot in 0..2 {
+            let (cancel, _) = tokio::sync::watch::channel(false);
+            manager.jobs.lock().await.insert(
+                PathBuf::from(format!("/busy-{slot}")),
+                Job {
+                    video_id: format!("busy-{slot}"),
+                    cancel,
+                    cancel_upload: Arc::new(AtomicBool::new(false)),
+                    task: tokio::spawn(std::future::pending()),
+                },
+            );
+        }
+        manager
+            .admit(fixture.project(), upload, true)
+            .await
+            .unwrap();
+        for job in manager.jobs.lock().await.drain().map(|(_, job)| job) {
+            job.task.abort();
+        }
+        let state = fixture.state();
+        assert_eq!(state.phase, UploadPhase::Failed);
+        assert_eq!(state.last_error.as_deref(), Some(GOOGLE_DRIVE_FULL));
+        assert!(state.next_retry_at.is_none());
+        assert!(state.preserve_local);
+        assert!(!state.pending(now(), true));
+        assert!(state.can_retry());
+        assert_eq!(manager.backend.transfers.load(Ordering::Acquire), 0);
+        assert_eq!(
+            manager
+                .backend
+                .failure_notifications
+                .load(Ordering::Acquire),
+            1
+        );
         fixture.assert_retained();
     }
 

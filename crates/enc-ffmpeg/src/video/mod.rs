@@ -8,6 +8,8 @@ pub mod hevc;
 pub mod isolated_self_test;
 mod packed_yuv;
 pub mod prores;
+#[cfg(windows)]
+pub mod retired_encoder;
 mod rgb_to_yuv;
 pub mod standin;
 #[cfg(target_os = "linux")]
