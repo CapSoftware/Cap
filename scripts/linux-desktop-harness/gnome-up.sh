@@ -3,7 +3,8 @@
 # GNOME Shell (with the AppIndicator extension, as Ubuntu ships it) in the
 # user's systemd session and exports the session environment to the user bus.
 set -euo pipefail
-export XDG_RUNTIME_DIR=/run/user/$(id -u)
+XDG_RUNTIME_DIR=/run/user/$(id -u)
+export XDG_RUNTIME_DIR
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 out=${HARNESS_OUT:-/out}
 mkdir -p "$out"
@@ -66,4 +67,14 @@ done
 export WAYLAND_DISPLAY=wayland-0 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=ubuntu:GNOME XDG_SESSION_DESKTOP=ubuntu GSK_RENDERER=cairo "${software[@]}"
 systemctl --user set-environment WAYLAND_DISPLAY=wayland-0
 dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP GSK_RENDERER "${software[@]%%=*}"
+# ShellVersion is available while GNOME still blocks input and clips windows to the primary display.
+shell_log="$out/compositor${MUTTER_DEBUG:+.debug}.log"
+for _ in $(seq 300); do
+  grep -aFq 'GNOME Shell started at ' "$shell_log" && break
+  sleep 0.1
+done
+if ! grep -aFq 'GNOME Shell started at ' "$shell_log"; then
+  echo "gnome-up: GNOME Shell did not finish startup within 30 seconds. See $shell_log" >&2
+  exit 1
+fi
 echo "gnome-up: $(gnome-shell --version) on wayland-0"
