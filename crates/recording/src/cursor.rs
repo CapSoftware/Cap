@@ -16,6 +16,13 @@ use std::{
 use tokio::sync::oneshot;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
+#[cfg(target_os = "linux")]
+mod keyboard_privacy;
+#[cfg(target_os = "linux")]
+pub use keyboard_privacy::{HiddenKeyboardInput, hide_keyboard_input};
+#[cfg(target_os = "linux")]
+pub mod wayland;
+
 #[derive(Clone)]
 pub struct Cursor {
     pub file_name: String,
@@ -50,12 +57,71 @@ pub struct IncrementalCaptureOutputs {
 
 pub struct CursorCaptureTarget {
     pub crop_bounds: CursorCropBounds,
+    pub limit_to_target: bool,
     pub display: scap_targets::Display,
     pub window: Option<scap_targets::WindowId>,
     /// The size of the frames the screen capture writes. A window-only
     /// capture keeps it when the window is resized, so the cursor is placed
     /// against it rather than against the window alone.
     pub frame_size: Option<(u32, u32)>,
+}
+
+#[derive(Default)]
+struct CursorBoundary {
+    outside: bool,
+    pressed: Vec<u8>,
+}
+
+impl CursorBoundary {
+    fn includes(
+        &mut self,
+        position: Option<(f64, f64)>,
+        time_ms: f64,
+        response: &mut CursorActorResponse,
+    ) -> bool {
+        if position.is_some_and(|(x, y)| (0.0..1.0).contains(&x) && (0.0..1.0).contains(&y)) {
+            self.outside = false;
+            return true;
+        }
+        if !std::mem::replace(&mut self.outside, true) {
+            // End any drag and hide the last cursor without recording where it went.
+            let cursor_id = response
+                .moves
+                .last()
+                .map(|event| event.cursor_id.clone())
+                .unwrap_or_default();
+            for cursor_num in self.pressed.drain(..) {
+                response.clicks.push(CursorClickEvent {
+                    down: false,
+                    active_modifiers: vec![],
+                    cursor_num,
+                    cursor_id: cursor_id.clone(),
+                    time_ms,
+                });
+            }
+            let (x, y) = CursorMoveEvent::HIDDEN_POSITION;
+            response.moves.push(CursorMoveEvent {
+                active_modifiers: vec![],
+                cursor_id,
+                time_ms,
+                x,
+                y,
+            });
+        }
+        false
+    }
+
+    fn accept_button_change(&mut self, button: u8, down: bool) -> bool {
+        if down {
+            self.pressed.push(button);
+            true
+        } else if let Some(index) = self.pressed.iter().position(|&b| b == button) {
+            self.pressed.swap_remove(index);
+            true
+        } else {
+            false
+        }
+    }
 }
 
 /// `frame_aspect` is the shape of the recording's frame, width over height.
@@ -678,6 +744,18 @@ fn push_key_changes(
     }
 }
 
+fn release_recorded_key(code: &str, time_ms: f64, presses: &mut Vec<KeyPressEvent>) {
+    if let Some(event) = presses.iter().rev().find(|event| event.key_code == code)
+        && event.down
+    {
+        presses.push(KeyPressEvent {
+            down: false,
+            time_ms,
+            ..event.clone()
+        });
+    }
+}
+
 /// Time zero for cursor, click and key events: the start gate's arm point
 /// when the pipeline was primed ahead of the recording, else the pipeline
 /// epoch. `None` while a primed recording is still waiting for its cue.
@@ -773,8 +851,20 @@ pub fn spawn_cursor_recorder(
                 Vec::new()
             }
         };
+        #[cfg(target_os = "linux")]
+        let mut privacy = keyboard_privacy::KeyboardPoll::default();
+        #[cfg(target_os = "linux")]
+        let mut held_keys = || {
+            if keyboard_capture {
+                privacy.sample(held_keys)
+            } else {
+                Some(Vec::new())
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
+        let held_keys = || Some(held_keys());
         let mut last_mouse_state = device_state.get_mouse();
-        let mut last_keys: Vec<device_query::Keycode> = held_keys();
+        let mut last_keys = held_keys().unwrap_or_default();
 
         let mut last_position =
             cap_cursor_capture::RawCursorPosition::from_coords(last_mouse_state.coords);
@@ -803,7 +893,8 @@ pub fn spawn_cursor_recorder(
         let mut last_cursor_fingerprint: Option<CursorFingerprint> = None;
         let mut last_shape_check = Instant::now();
         let mut last_cursor_activity = Instant::now();
-        let mut awaiting_start = start_gate.is_some();
+        let mut boundary = target.limit_to_target.then(CursorBoundary::default);
+        let mut awaiting_start = start_gate.is_some() || target.limit_to_target;
 
         loop {
             if stop_token_child.is_cancelled() {
@@ -834,7 +925,7 @@ pub fn spawn_cursor_recorder(
                 last_mouse_state = device_state.get_mouse();
                 last_position =
                     cap_cursor_capture::RawCursorPosition::from_coords(last_mouse_state.coords);
-                last_keys = held_keys();
+                last_keys = held_keys().unwrap_or_default();
                 continue;
             };
             #[cfg(windows)]
@@ -884,87 +975,93 @@ pub fn spawn_cursor_recorder(
             #[cfg(any(windows, target_os = "macos"))]
             let crop_bounds = last_window_crop.unwrap_or(crop_bounds);
 
-            // Reading the cursor image builds a full TIFF of every
-            // representation (~0.5 ms, ~580 KB on a Retina Mac), so a still
-            // pointer only compares the cheap fingerprint, and only every
-            // STATIONARY_SHAPE_CHECK_INTERVAL. The TIFF is built only for a
-            // shape that has not been registered yet.
-            let buttons_changed = buttons_changed(
-                &last_mouse_state.button_pressed,
-                &mouse_state.button_pressed,
-            );
-            let previous_cursor_id = last_cursor_id.clone();
-            let sample_image = should_sample_cursor_image(
-                position_changed,
-                buttons_changed,
-                previous_cursor_id.is_some(),
-                last_shape_check.elapsed()
-                    >= stationary_shape_check_interval(last_cursor_activity.elapsed()),
-            );
-            if position_changed || buttons_changed {
-                last_cursor_activity = Instant::now();
-            }
-            if sample_image {
-                last_shape_check = Instant::now();
-            }
-            let cursor_id = if !sample_image {
-                last_cursor_id.clone()
-            } else {
-                // While the pointer moves the shape rarely changes, so compare
-                // the raw bitmap first and build the TIFF only for a new shape.
-                let known = last_cursor_id
-                    .is_some()
-                    .then_some(last_cursor_fingerprint.as_ref())
-                    .flatten();
-                match sample_cursor(known) {
-                    CursorSample::Unchanged => last_cursor_id.clone(),
-                    CursorSample::Read {
-                        fingerprint,
-                        data: Some(data),
-                    } => {
-                        let cursor_id = cursor_id_for_image(
-                            data,
-                            &mut response,
-                            &cursors_dir,
-                            writer.as_ref(),
-                            &mut last_cursor_image,
-                        );
-                        last_cursor_id = Some(cursor_id.clone());
-                        // Only a registered image may short-circuit later ticks;
-                        // a failed decode or save keeps retrying.
-                        last_cursor_fingerprint = last_cursor_image.as_ref().and(fingerprint);
-                        Some(cursor_id)
-                    }
-                    CursorSample::Read { data: None, .. } => last_cursor_id.clone(),
+            let position_changed = position_changed || boundary.as_ref().is_some_and(|b| b.outside);
+            let normalized_position = std::cell::LazyCell::new(|| {
+                #[cfg(target_os = "linux")]
+                if target.window.is_some() {
+                    return window_position;
                 }
-            };
-
-            if let Some(cursor_id) = cursor_id {
-                if previous_cursor_id
-                    .as_deref()
-                    .is_some_and(|previous| previous != cursor_id)
-                {
+                position
+                    .relative_to_display(display)
+                    .and_then(|p| p.normalize())
+                    .map(|p| p.with_crop(crop_bounds))
+                    .map(|p| (p.x(), p.y()))
+            });
+            if boundary.as_mut().is_none_or(|boundary| {
+                boundary.includes(*normalized_position, elapsed, &mut response)
+            }) {
+                // Reading the cursor image builds a full TIFF of every
+                // representation (~0.5 ms, ~580 KB on a Retina Mac), so a still
+                // pointer only compares the cheap fingerprint, and only every
+                // STATIONARY_SHAPE_CHECK_INTERVAL. The TIFF is built only for a
+                // shape that has not been registered yet.
+                let buttons_changed = buttons_changed(
+                    &last_mouse_state.button_pressed,
+                    &mouse_state.button_pressed,
+                );
+                let previous_cursor_id = last_cursor_id.clone();
+                let sample_image = should_sample_cursor_image(
+                    position_changed,
+                    buttons_changed,
+                    previous_cursor_id.is_some(),
+                    last_shape_check.elapsed()
+                        >= stationary_shape_check_interval(last_cursor_activity.elapsed()),
+                );
+                if position_changed || buttons_changed {
                     last_cursor_activity = Instant::now();
                 }
+                if sample_image {
+                    last_shape_check = Instant::now();
+                }
+                let cursor_id = if !sample_image {
+                    last_cursor_id.clone()
+                } else {
+                    // While the pointer moves the shape rarely changes, so compare
+                    // the raw bitmap first and build the TIFF only for a new shape.
+                    let known = last_cursor_id
+                        .is_some()
+                        .then_some(last_cursor_fingerprint.as_ref())
+                        .flatten();
+                    match sample_cursor(known) {
+                        CursorSample::Unchanged => last_cursor_id.clone(),
+                        CursorSample::Read {
+                            fingerprint,
+                            data: Some(data),
+                        } => {
+                            let cursor_id = cursor_id_for_image(
+                                data,
+                                &mut response,
+                                &cursors_dir,
+                                writer.as_ref(),
+                                &mut last_cursor_image,
+                            );
+                            last_cursor_id = Some(cursor_id.clone());
+                            // Only a registered image may short-circuit later ticks;
+                            // a failed decode or save keeps retrying.
+                            last_cursor_fingerprint = last_cursor_image.as_ref().and(fingerprint);
+                            Some(cursor_id)
+                        }
+                        CursorSample::Read { data: None, .. } => last_cursor_id.clone(),
+                    }
+                };
 
-                // Playback takes the drawn shape from move events only, so a shape
-                // change under a still pointer is written as a move to the same
-                // position.
-                if records_cursor_move(position_changed, previous_cursor_id.as_deref(), &cursor_id)
-                {
-                    let cropped_norm_pos = position
-                        .relative_to_display(display)
-                        .and_then(|p| p.normalize())
-                        .map(|p| p.with_crop(crop_bounds))
-                        .map(|p| (p.x(), p.y()));
-                    #[cfg(target_os = "linux")]
-                    let cropped_norm_pos = if target.window.is_some() {
-                        window_position
-                    } else {
-                        cropped_norm_pos
-                    };
+                if let Some(cursor_id) = cursor_id {
+                    if previous_cursor_id
+                        .as_deref()
+                        .is_some_and(|previous| previous != cursor_id)
+                    {
+                        last_cursor_activity = Instant::now();
+                    }
 
-                    if let Some((x, y)) = cropped_norm_pos {
+                    // Playback takes the drawn shape from move events only, so a shape
+                    // change under a still pointer is written as a move to the same
+                    // position.
+                    if records_cursor_move(
+                        position_changed,
+                        previous_cursor_id.as_deref(),
+                        &cursor_id,
+                    ) && let Some((x, y)) = *normalized_position
+                    {
                         let mouse_event = CursorMoveEvent {
                             active_modifiers: vec![],
                             cursor_id: cursor_id.clone(),
@@ -974,40 +1071,52 @@ pub fn spawn_cursor_recorder(
                         };
                         response.moves.push(mouse_event);
                     }
-                }
 
-                for (num, &pressed) in mouse_state.button_pressed.iter().enumerate() {
-                    let Some(prev) = last_mouse_state.button_pressed.get(num) else {
-                        continue;
-                    };
+                    for (num, &pressed) in mouse_state.button_pressed.iter().enumerate() {
+                        let Some(prev) = last_mouse_state.button_pressed.get(num) else {
+                            continue;
+                        };
 
-                    if pressed == *prev {
-                        continue;
+                        if pressed == *prev
+                            || boundary.as_mut().is_some_and(|boundary| {
+                                !boundary.accept_button_change(num as u8, pressed)
+                            })
+                        {
+                            continue;
+                        }
+
+                        let mouse_event = CursorClickEvent {
+                            down: pressed,
+                            active_modifiers: vec![],
+                            cursor_num: num as u8,
+                            cursor_id: cursor_id.clone(),
+                            time_ms: elapsed,
+                        };
+                        response.clicks.push(mouse_event);
                     }
 
-                    let mouse_event = CursorClickEvent {
-                        down: pressed,
-                        active_modifiers: vec![],
-                        cursor_num: num as u8,
-                        cursor_id: cursor_id.clone(),
-                        time_ms: elapsed,
-                    };
-                    response.clicks.push(mouse_event);
+                    // Mouse state only advances once a shape is known, so a button
+                    // change made before the first shape is still written with it.
+                    last_mouse_state = mouse_state;
                 }
-
-                // Mouse state only advances once a shape is known, so a button
-                // change made before the first shape is still written with it.
+            } else {
                 last_mouse_state = mouse_state;
             }
 
-            let current_keys = held_keys();
-            push_key_changes(
-                &last_keys,
-                &current_keys,
-                elapsed,
-                &mut response.keyboard_presses,
-            );
-            last_keys = current_keys;
+            if let Some(current_keys) = held_keys() {
+                push_key_changes(
+                    &last_keys,
+                    &current_keys,
+                    elapsed,
+                    &mut response.keyboard_presses,
+                );
+                last_keys = current_keys;
+            } else {
+                for key in last_keys.drain(..) {
+                    let (_, code) = keycode_to_string(&key);
+                    release_recorded_key(&code, elapsed, &mut response.keyboard_presses);
+                }
+            }
 
             if has_incremental_outputs && last_flush.elapsed() >= flush_interval {
                 let delta = flushed.take(&incremental_outputs, &response);
@@ -2066,6 +2175,26 @@ mod key_change_tests {
     }
 
     #[test]
+    fn a_private_interval_closes_only_recorded_key_downs_once() {
+        let control = press("LControl", "LControl", true);
+        let mut presses = vec![control.clone()];
+        for code in ["LShift", "LControl", "LControl"] {
+            release_recorded_key(code, 48.0, &mut presses);
+        }
+        assert_eq!(
+            presses,
+            vec![
+                control.clone(),
+                KeyPressEvent {
+                    down: false,
+                    time_ms: 48.0,
+                    ..control
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn held_or_absent_keys_record_nothing() {
         let mut presses = vec![];
         push_key_changes(
@@ -2112,7 +2241,6 @@ mod input_epoch_tests {
 mod incremental_writer_tests {
     use super::*;
     use cap_project::CursorEvents;
-    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
     fn delta(events: std::ops::Range<usize>) -> IncrementalDelta {
@@ -2311,6 +2439,7 @@ mod incremental_writer_tests {
         use std::io::Read;
         use std::os::unix::ffi::OsStrExt;
         use std::os::unix::fs::OpenOptionsExt;
+        use std::sync::atomic::AtomicBool;
 
         let dir = tempfile::tempdir().unwrap();
         let outputs = IncrementalCaptureOutputs {
@@ -2358,7 +2487,7 @@ mod incremental_writer_tests {
         // for that rename before the last flush, so the last write always
         // replaces it with a regular file.
         let deadline = Instant::now() + Duration::from_secs(30);
-        while !(outputs.cursor.as_ref().unwrap().exists() && !fifo.exists()) {
+        while !outputs.cursor.as_ref().unwrap().exists() || fifo.exists() {
             assert!(
                 Instant::now() < deadline,
                 "the stalled write never completed"
@@ -2514,6 +2643,70 @@ mod cursor_image_tests {
             clicks: vec![],
             keyboard_presses: vec![],
         }
+    }
+
+    #[test]
+    fn target_cursor_rejects_other_displays_and_unavailable_positions() {
+        let mut boundary = CursorBoundary::default();
+        let mut response = empty_response();
+        for position in [
+            Some((-0.01, 0.5)),
+            Some((0.5, -0.01)),
+            Some((1.0, 0.5)),
+            Some((0.5, 1.0)),
+            Some((f64::NAN, 0.5)),
+            None,
+        ] {
+            assert!(!boundary.includes(position, 10.0, &mut response));
+        }
+        assert_eq!(response.moves.len(), 1);
+        let hidden = &response.moves[0];
+        assert!(hidden.is_visibility_break());
+        assert!(response.clicks.is_empty());
+        assert!(response.cursors.is_empty());
+        assert!(boundary.includes(Some((0.0, 0.0)), 30.0, &mut response));
+        assert!(boundary.includes(Some((0.999, 0.999)), 40.0, &mut response));
+        assert!(!boundary.accept_button_change(0, false));
+        assert!(boundary.accept_button_change(0, true));
+        assert!(boundary.accept_button_change(0, false));
+        assert!(!boundary.includes(None, 50.0, &mut response));
+        assert!(response.clicks.is_empty());
+    }
+
+    #[test]
+    fn target_cursor_ends_a_drag_once_when_leaving_the_frame() {
+        let mut boundary = CursorBoundary::default();
+        let mut response = empty_response();
+        assert!(boundary.includes(Some((0.5, 0.2)), 0.0, &mut response));
+        response.moves.push(CursorMoveEvent {
+            active_modifiers: vec![],
+            cursor_id: "arrow".into(),
+            time_ms: 0.0,
+            x: 0.5,
+            y: 0.2,
+        });
+        assert!(boundary.accept_button_change(1, true));
+        assert!(!boundary.includes(Some((2.1, 0.6)), 10.0, &mut response));
+        assert!(!boundary.includes(Some((2.2, 0.7)), 20.0, &mut response));
+        assert_eq!(response.moves.len(), 2);
+        assert!(response.moves[1].is_visibility_break());
+        assert_eq!(response.clicks.len(), 1);
+        let release = &response.clicks[0];
+        assert!(!release.down);
+        assert_eq!(release.cursor_id, "arrow");
+        assert_eq!(release.cursor_num, 1);
+        assert_eq!(release.time_ms, 10.0);
+        assert!(boundary.includes(Some((0.2, 0.8)), 30.0, &mut response));
+        assert!(!boundary.accept_button_change(1, false));
+        assert!(boundary.accept_button_change(1, true));
+    }
+
+    #[test]
+    fn unrestricted_cursor_capture_remains_the_default() {
+        assert_eq!(
+            crate::CursorCaptureMode::default(),
+            crate::CursorCaptureMode::Unrestricted
+        );
     }
 
     #[test]
@@ -2796,10 +2989,10 @@ pub(crate) mod test_input {
         }
     }
 
-    /// Every 20 ms: moves the pointer 6 px back and forth, presses the
-    /// middle button over the test's own window, and taps F20 (no app or
-    /// accessibility shortcut uses it). Only started when injection is
-    /// required.
+    // Two 10 ms sleeps can line up with a single 16 ms recorder poll on a
+    // coarse Windows clock. Keep each input state visible across polls.
+    const INPUT_HOLD: Duration = Duration::from_millis(40);
+
     pub(crate) struct Injector {
         stop: Arc<AtomicBool>,
         sent: Arc<AtomicUsize>,
@@ -2826,22 +3019,22 @@ pub(crate) mod test_input {
                     let Some(target) = target else {
                         return;
                     };
-                    let mut step = 0_i32;
+                    let down = [
+                        mouse(6, MOUSEEVENTF_MOVE),
+                        mouse(0, MOUSEEVENTF_MIDDLEDOWN),
+                        key(KEYBD_EVENT_FLAGS(0)),
+                    ];
+                    let up = [
+                        mouse(0, MOUSEEVENTF_MIDDLEUP),
+                        key(KEYEVENTF_KEYUP),
+                        mouse(-6, MOUSEEVENTF_MOVE),
+                    ];
                     while !stop.load(Ordering::Relaxed) {
-                        let dx = if step % 2 == 0 { 6 } else { -6 };
-                        let down = [
-                            mouse(dx, MOUSEEVENTF_MOVE),
-                            mouse(0, MOUSEEVENTF_MIDDLEDOWN),
-                            key(KEYBD_EVENT_FLAGS(0)),
-                        ];
-                        sent.fetch_add(send(&down), Ordering::Relaxed);
-                        pump();
-                        std::thread::sleep(Duration::from_millis(10));
-                        let up = [mouse(0, MOUSEEVENTF_MIDDLEUP), key(KEYEVENTF_KEYUP)];
-                        sent.fetch_add(send(&up), Ordering::Relaxed);
-                        pump();
-                        std::thread::sleep(Duration::from_millis(10));
-                        step += 1;
+                        for inputs in [&down, &up] {
+                            sent.fetch_add(send(inputs), Ordering::Relaxed);
+                            pump();
+                            std::thread::sleep(INPUT_HOLD);
+                        }
                     }
                     unsafe { DestroyWindow(target).ok() };
                 }
@@ -2978,6 +3171,7 @@ mod stop_cut_input_tests {
         spawn_cursor_recorder(
             CursorCaptureTarget {
                 crop_bounds,
+                limit_to_target: false,
                 display,
                 window: None,
                 frame_size: None,

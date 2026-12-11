@@ -11,6 +11,7 @@ scap-cpal = { optional = true, path = "../scap-cpal" }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [target.'cfg(windows)'.dependencies]
+cap-media-info = { path = "../media-info" }
 scap-direct3d = { path = "../scap-direct3d" }
 windows = { workspace = true, features = [] }
 

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	chmod,
+	copyFile,
 	lstat,
 	mkdir,
 	mkdtemp,
@@ -32,6 +33,7 @@ import {
 	relativizeDirIcon,
 	removeWebviewRuntime,
 	selectAppImageGtkBackend,
+	writeBundledPackageNotices,
 } from "./finalize-linux-appimage.mjs";
 
 const runtimeSize = 64;
@@ -918,8 +920,95 @@ test("an AppDir extracted with 0700 directories becomes packable like chmod -R a
 	assert.equal((await stat(appDir)).mode & 0o7777, 0o755);
 });
 
+async function packageRoot(root) {
+	const installRoot = path.join(root, "installed");
+	const admin = path.join(installRoot, "var/lib/dpkg");
+	const docRoot = path.join(installRoot, "usr/share");
+	await mkdir(admin, { recursive: true });
+	const architecture = execFileSync("dpkg", ["--print-architecture"], {
+		encoding: "utf8",
+	}).trim();
+	async function install(name, source, version, licence, files) {
+		const directory = path.join(root, name);
+		const archive = path.join(root, `${name}.deb`);
+		await mkdir(path.join(directory, "DEBIAN"), { recursive: true });
+		await writeFile(
+			path.join(directory, "DEBIAN/control"),
+			[
+				`Package: ${name}`,
+				`Source: ${source}`,
+				`Version: ${version}`,
+				`Architecture: ${architecture}`,
+				"Multi-Arch: same",
+				"Maintainer: Test <test@example.invalid>",
+				"Description: AppImage package fixture",
+				"",
+			].join("\n"),
+		);
+		for (const file of files) {
+			const dest = path.join(directory, file);
+			await mkdir(path.dirname(dest), { recursive: true });
+			await copyFile("/usr/bin/true", dest);
+		}
+		const docs = path.join(directory, "usr/share/doc", name);
+		await mkdir(docs, { recursive: true });
+		await writeFile(
+			path.join(docs, "copyright"),
+			`${name} copyright\nSee /usr/share/common-licenses/${licence}.\n`,
+		);
+		execFileSync("dpkg-deb", [
+			"-Znone",
+			"--root-owner-group",
+			"--build",
+			directory,
+			archive,
+		]);
+		execFileSync("dpkg", [
+			`--root=${installRoot}`,
+			`--log=${root}/dpkg.log`,
+			"--force-not-root",
+			"--no-triggers",
+			"--install",
+			archive,
+		]);
+	}
+	await install("pulseaudio-utils", "pulseaudio", "1:15.99.1", "LGPL-2.1", [
+		"usr/bin/parec",
+		"usr/bin/pactl",
+	]);
+	await install("libpulse0", "pulseaudio", "1:15.99.1", "LGPL-2.1", [
+		"usr/lib/libpulse.so.0",
+	]);
+	await install("libsndfile1", "libsndfile", "1.0.31", "LGPL-2.1", [
+		"usr/lib/libsndfile.so.1",
+	]);
+	await install("libasound2-plugins", "alsa-plugins", "1.2.6-1", "GPL-2", [
+		"usr/lib/alsa-lib/libasound_module_pcm_pulse.so",
+	]);
+	await install("libssl3", "openssl", "3.0.1", "Apache-2.0", [
+		"usr/lib/libssl.so.3",
+		"usr/lib/libcrypto.so.3",
+	]);
+	await mkdir(path.join(docRoot, "common-licenses"), { recursive: true });
+	for (const licence of ["LGPL-2.1", "GPL-2", "Apache-2.0"]) {
+		await copyFile(
+			`/usr/share/common-licenses/${licence}`,
+			path.join(docRoot, "common-licenses", licence),
+		);
+	}
+	return {
+		install,
+		installRoot,
+		docRoot,
+		env: { PATH: "/usr/bin", DPKG_ADMINDIR: admin },
+	};
+}
+
 test("webview-free finalization hands the pruned AppDir to the output plugin", async (t) => {
-	const { image, plugin } = await fixture(t);
+	if (process.platform !== "linux")
+		return t.skip("Requires Debian packaging tools");
+	const { image, plugin, root } = await fixture(t);
+	const { env, docRoot } = await packageRoot(root);
 	let extracted;
 	const run = async (command, args, options) => {
 		assert.equal(options.env.PATH, "/usr/bin");
@@ -964,6 +1053,13 @@ test("webview-free finalization hands the pruned AppDir to the output plugin", a
 			stat(path.join(appDir, "usr/lib/libwebkit2gtk-4.1.so.0")),
 		);
 		await stat(path.join(appDir, "usr/lib/libssl.so.3"));
+		assert.match(
+			await readFile(
+				path.join(appDir, "usr/lib/cap/licenses/packages/PACKAGES.txt"),
+				"utf8",
+			),
+			/^usr\/bin\/pactl\tpulseaudio-utils\t/m,
+		);
 		assert.equal(
 			await readFile(path.join(appDir, "AppRun"), "utf8"),
 			directAppRunWrapper,
@@ -985,13 +1081,23 @@ test("webview-free finalization hands the pruned AppDir to the output plugin", a
 	);
 	await symlink("libva.so.2.2300.0", path.join(newLibva, "libva.so.2"));
 	await symlink("libva-drm.so.2.2300.0", path.join(newLibva, "libva-drm.so.2"));
+	let noticesFor;
 	const excluded = await finalizeLinuxAppImage(image, {
 		outputPlugin: plugin,
 		unsigned: true,
 		webview: false,
+		packageNotices: async (appDir, options) => {
+			assert.equal(options.env.PATH, "/usr/bin");
+			assert.equal(options.env.TAURI_SIGNING_PRIVATE_KEY, undefined);
+			noticesFor = path.basename(appDir);
+			return writeBundledPackageNotices(appDir, {
+				env: options.env,
+				docRoot,
+			});
+		},
 		env: {
 			CAP_APPIMAGE_LIBVA_DIR: newLibva,
-			PATH: "/usr/bin",
+			...env,
 			TAURI_SIGNING_PRIVATE_KEY: "key",
 			TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "password",
 			TAURI_PRIVATE_KEY: "legacy",
@@ -1001,7 +1107,79 @@ test("webview-free finalization hands the pruned AppDir to the output plugin", a
 	});
 	assert.ok(excluded.includes("usr/lib/libwebkit2gtk-4.1.so.0"));
 	assert.ok(excluded.includes("usr/share/glib-2.0"));
+	assert.equal(noticesFor, "squashfs-root");
 	assert.deepEqual(await readFile(image), finalImage());
+});
+
+test("every library from the build image ships with its package, versions and copyright", async (t) => {
+	if (process.platform !== "linux")
+		return t.skip("Requires Debian packaging tools");
+	const { root } = await fixture(t);
+	const { install, installRoot, docRoot, env } = await packageRoot(root);
+	const appDir = path.join(root, "AppDir");
+	for (const file of [
+		"usr/bin/parec",
+		"usr/lib/libpulse.so.0",
+		"usr/lib/libsndfile.so.1",
+		"usr/lib/alsa-lib/libasound_module_pcm_pulse.so",
+	]) {
+		await mkdir(path.dirname(path.join(appDir, file)), { recursive: true });
+		await copyFile(path.join(installRoot, file), path.join(appDir, file));
+	}
+	await mkdir(path.join(appDir, "usr/lib/cap"), { recursive: true });
+	for (const file of [
+		"usr/bin/Cap",
+		"usr/lib/libavcodec.so.61",
+		"usr/lib/cap/libavcodec.so.61",
+	]) {
+		await copyFile("/usr/bin/true", path.join(appDir, file));
+	}
+	await writeFile(path.join(appDir, "usr/bin/xdg-mime"), "#!/bin/sh\n");
+	const rows = await writeBundledPackageNotices(appDir, { env, docRoot });
+	assert.deepEqual(rows, [
+		"usr/bin/parec\tpulseaudio-utils\t1:15.99.1\tpulseaudio\t1:15.99.1",
+		"usr/lib/alsa-lib/libasound_module_pcm_pulse.so\tlibasound2-plugins\t1.2.6-1\talsa-plugins\t1.2.6-1",
+		"usr/lib/libpulse.so.0\tlibpulse0\t1:15.99.1\tpulseaudio\t1:15.99.1",
+		"usr/lib/libsndfile.so.1\tlibsndfile1\t1.0.31\tlibsndfile\t1.0.31",
+	]);
+	const notices = path.join(appDir, "usr/lib/cap/licenses/packages");
+	const listing = await readFile(path.join(notices, "PACKAGES.txt"), "utf8");
+	for (const row of rows) assert.ok(listing.includes(`${row}\n`), row);
+	assert.equal(
+		await readFile(path.join(notices, "libsndfile1/copyright"), "utf8"),
+		"libsndfile1 copyright\nSee /usr/share/common-licenses/LGPL-2.1.\n",
+	);
+	for (const licence of ["LGPL-2.1", "GPL-2"]) {
+		assert.deepEqual(
+			await readFile(path.join(notices, "common-licenses", licence)),
+			await readFile(path.join(docRoot, "common-licenses", licence)),
+		);
+	}
+	const unknown = path.join(appDir, "usr/lib/libunknown.so.1");
+	await copyFile("/usr/bin/true", unknown);
+	await assert.rejects(
+		writeBundledPackageNotices(appDir, { env, docRoot }),
+		/No Debian package owns usr\/lib\/libunknown\.so\.1/,
+	);
+	await assert.rejects(
+		writeBundledPackageNotices(appDir, { env: { PATH: root }, docRoot }),
+		/need dpkg-query/,
+	);
+	await rm(unknown);
+	await install("vendor-app", "vendor", "1.0", "GPL-2", [
+		"opt/vendor/lib/libsndfile.so.1",
+	]);
+	assert.deepEqual(
+		await writeBundledPackageNotices(appDir, { env, docRoot }),
+		rows,
+	);
+	await install("libsndfile-other", "libsndfile", "2.0", "LGPL-2.1", [
+		"lib/other/libsndfile.so.1",
+	]);
+	await assert.rejects(
+		writeBundledPackageNotices(appDir, { env, docRoot }),
+		/libsndfile\.so\.1 belongs to more than one package/,
+	);
 });
 
 async function directAppDir(root) {

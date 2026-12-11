@@ -1,3 +1,5 @@
+import { sendEmail } from "@cap/database/emails/config";
+import { Feedback } from "@cap/database/emails/feedback";
 import { Hono } from "hono";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -227,9 +229,7 @@ describe("POST /api/desktop/logs", () => {
 });
 
 const sendFeedback = (feedback: string, token: string | null = API_KEY) => {
-	const form = new FormData();
-	form.append("feedback", feedback);
-	form.append("os", "macos");
+	const form = new URLSearchParams({ feedback, os: "macos", version: "0.7.0" });
 	return app.request("https://cap.so/api/desktop/feedback", {
 		method: "POST",
 		body: form,
@@ -242,29 +242,81 @@ const sendFeedback = (feedback: string, token: string | null = API_KEY) => {
 };
 
 describe("POST /api/desktop/feedback", () => {
-	beforeEach(async () => {
+	beforeEach(() => {
 		mocks.requestsPerKey.clear();
 		mocks.rateLimitCalls = [];
-		const { sendEmail } = await import("@cap/database/emails/config");
 		vi.mocked(sendEmail)
 			.mockReset()
-			.mockResolvedValue(undefined as never);
+			.mockResolvedValue({
+				data: { id: "email-1" },
+				error: null,
+			});
+		vi.mocked(Feedback).mockClear();
 	});
 
-	it("sends feedback for a signed-in user", async () => {
-		const { sendEmail } = await import("@cap/database/emails/config");
-
-		const response = await sendFeedback("The editor is great");
+	it.each([
+		["plain feedback", "Please add a shortcut for this."],
+		[
+			"feedback with diagnostics",
+			`Audio & video drifted.\n\nCap diagnostics\n${JSON.stringify({ cpuPercent: 2.8 }, null, 2)}`,
+		],
+	])("submits %s intact after the provider accepts it", async (_, feedback) => {
+		const response = await sendFeedback(feedback);
 
 		expect(response.status).toBe(200);
-		expect(sendEmail).toHaveBeenCalledTimes(1);
+		expect(await response.json()).toMatchObject({ success: true });
+		expect(Feedback).toHaveBeenCalledWith({
+			feedback,
+			userEmail: "person@example.com",
+			os: "macos",
+			version: "0.7.0",
+		});
 		expect(mocks.rateLimitCalls).toEqual([
 			{ ruleId: "rl_desktop_feedback", key: "desktop-feedback:user-1" },
 		]);
+		expect(sendEmail).toHaveBeenCalledOnce();
+		expect(sendEmail).toHaveBeenCalledWith(
+			expect.objectContaining({
+				email: "hello@cap.so",
+				cc: "person@example.com",
+				replyTo: "person@example.com",
+			}),
+		);
+	});
+
+	it.each([
+		{
+			data: null,
+			error: { name: "validation_error", message: "Provider rejected email" },
+		},
+		{ data: null, error: null },
+		{ data: { id: "" }, error: null },
+		{ data: { id: " " }, error: null },
+		undefined,
+	])(
+		"fails when the provider does not confirm acceptance: %j",
+		async (result) => {
+			vi.mocked(sendEmail).mockResolvedValueOnce(result);
+			const response = await sendFeedback("My export froze.");
+
+			expect(response.status).toBe(500);
+			expect(await response.json()).toEqual({
+				error: "Failed to submit feedback",
+			});
+		},
+	);
+
+	it("reports an email exception without disclosing provider details", async () => {
+		vi.mocked(sendEmail).mockRejectedValueOnce(new Error("Network failure"));
+		const response = await sendFeedback("My export froze.");
+
+		expect(response.status).toBe(500);
+		expect(await response.json()).toEqual({
+			error: "Failed to submit feedback",
+		});
 	});
 
 	it("stops sending email once a user passes the limit", async () => {
-		const { sendEmail } = await import("@cap/database/emails/config");
 		for (let index = 0; index < REQUESTS_PER_KEY_LIMIT; index++) {
 			const response = await sendFeedback(`feedback ${index}`);
 			expect(response.status).toBe(200);
@@ -280,8 +332,6 @@ describe("POST /api/desktop/feedback", () => {
 	});
 
 	it("still requires a signed-in user", async () => {
-		const { sendEmail } = await import("@cap/database/emails/config");
-
 		const response = await sendFeedback("anonymous", null);
 
 		expect(response.status).toBe(401);

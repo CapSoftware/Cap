@@ -2,6 +2,7 @@
 
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -140,7 +141,9 @@ describe("CapCardContent title edit", () => {
 		container.remove();
 	});
 
-	const title = () => container.querySelector("p")?.textContent;
+	const titleButton = () =>
+		container.querySelector<HTMLButtonElement>("button[title]");
+	const title = () => titleButton()?.textContent;
 	const editor = () => container.querySelector("textarea");
 
 	const mount = () =>
@@ -159,7 +162,7 @@ describe("CapCardContent title edit", () => {
 	const type = async (value: string) => {
 		if (!editor()) {
 			act(() => {
-				container.querySelector("p")?.click();
+				titleButton()?.click();
 			});
 		}
 		const textarea = editor();
@@ -200,6 +203,19 @@ describe("CapCardContent title edit", () => {
 
 		expect(mocks.editTitle).toHaveBeenCalledWith("video-1", "Launch demo");
 		expect(title()).toBe("Launch demo");
+	});
+
+	it("keeps the draft and hides a masked title save error", async () => {
+		mocks.editTitle.mockRejectedValueOnce(
+			new Error("Minified React error #441"),
+		);
+		mount();
+		await editTo("Launch demo");
+
+		expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+			"Could not update the video title.",
+		);
+		expect(editor()?.value).toBe("Launch demo");
 	});
 
 	it("compares and restores against the last saved title", async () => {

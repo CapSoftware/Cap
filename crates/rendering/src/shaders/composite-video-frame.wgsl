@@ -460,6 +460,7 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     }
 
     let shrink = shrink_ring(crop_bounds_uv);
+    // layer filters: begin preview_motion
     let detail = detail_amount(crop_bounds_uv);
     let sample_target_uv = clamp(target_uv, vec2<f32>(0.0), vec2<f32>(1.0));
     var base_color: vec4<f32>;
@@ -594,6 +595,7 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
         apply_color_grade(smeared, target_uv, p),
         shadow_color
     );
+    // layer filters: end preview_motion
 }
 
 // The regions between "layer filters" markers are swapped for the stand-ins

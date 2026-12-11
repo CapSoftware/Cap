@@ -79,8 +79,6 @@ dependencies = [
 [[package]]
 name = "accesskit_unix"
 version = "0.21.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b016ca8db0ea0ea2ceff29a9d6240391492d960716aa471967c00e8cc8cb197c"
 dependencies = [
  "accesskit",
  "accesskit_atspi_common",
@@ -1488,6 +1486,7 @@ dependencies = [
  "cap-camera",
  "cap-camera-avfoundation",
  "cap-camera-windows",
+ "cap-media-info",
  "cidre",
  "ffmpeg-next",
  "thiserror 1.0.69",
@@ -1529,7 +1528,12 @@ name = "cap-cli-install"
 version = "0.1.0"
 dependencies = [
  "dirs 6.0.0",
+ "libc",
  "serde",
+ "serde_json",
+ "tempfile",
+ "toml_edit 0.23.10+spec-1.0.0",
+ "windows-sys 0.59.0",
  "workspace-hack",
 ]
 
@@ -1566,8 +1570,10 @@ dependencies = [
 
 [[package]]
 name = "cap-desktop-gpui"
-version = "0.6.4"
+version = "0.7.0"
 dependencies = [
+ "accesskit",
+ "accesskit_unix",
  "anyhow",
  "ashpd 0.11.1",
  "base64 0.22.1",
@@ -1590,6 +1596,7 @@ dependencies = [
  "cap-media-info",
  "cap-meeting-platform",
  "cap-meetings",
+ "cap-nano-metal",
  "cap-notes",
  "cap-notes-ui",
  "cap-project",
@@ -1616,6 +1623,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "gpui_tokio",
+ "hound",
  "iana-time-zone",
  "image 0.25.10",
  "jpeg-decoder",
@@ -1625,6 +1633,7 @@ dependencies = [
  "lyon_tessellation",
  "memmap2",
  "minisign-verify",
+ "moxcms",
  "notify-rust",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -1635,12 +1644,14 @@ dependencies = [
  "ort",
  "parakeet-rs",
  "pipewire",
+ "qrcode",
  "raw-window-handle",
  "reqwest 0.12.28",
  "resvg 0.45.1",
  "resvg 0.46.0",
  "rfd",
  "rodio",
+ "rqrr",
  "same-file",
  "sanitize-filename",
  "scap-cpal",
@@ -1651,6 +1662,7 @@ dependencies = [
  "sha2",
  "smallvec",
  "sys-locale",
+ "sysinfo 0.35.2",
  "tauri-winres",
  "tempfile",
  "tiny-skia",
@@ -1662,10 +1674,14 @@ dependencies = [
  "tray-icon",
  "unicode-segmentation",
  "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
  "wgpu 25.0.2",
  "whisper-rs",
+ "windows 0.60.0",
  "windows-sys 0.59.0",
  "x11rb",
+ "zbus",
 ]
 
 [[package]]
@@ -1855,6 +1871,7 @@ dependencies = [
  "flate2",
  "image 0.25.10",
  "md-5",
+ "moxcms",
  "simd-adler32",
  "tracing",
 ]
@@ -1921,11 +1938,14 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-event-kit",
  "objc2-foundation 0.3.2",
+ "serde",
  "thiserror 2.0.20",
+ "tokio",
  "tracing",
  "windows 0.61.3",
  "windows-core 0.61.2",
  "windows-sys 0.59.0",
+ "zbus",
 ]
 
 [[package]]
@@ -1948,6 +1968,14 @@ dependencies = [
  "byteorder",
  "crc32fast",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "cap-nano-metal"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4284,6 +4312,34 @@ checksum = "c31b6d751ae2c7f11320402d34e41349dd1016f8d5d45e48c4312bc8625af50c"
 dependencies = [
  "byteorder",
 ]
+
+[[package]]
+name = "g2gen"
+version = "1.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c5a7e0eb46f83a20260b850117d204366674e85d3a908d90865c78df9a6b1dfc"
+dependencies = [
+ "g2poly",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "g2p"
+version = "1.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "539e2644c030d3bf4cd208cb842d2ce2f80e82e6e8472390bcef83ceba0d80ad"
+dependencies = [
+ "g2gen",
+ "g2poly",
+]
+
+[[package]]
+name = "g2poly"
+version = "1.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "312d2295c7302019c395cfb90dacd00a82a2eabd700429bba9c7a3f38dbbe11b"
 
 [[package]]
 name = "gdk"
@@ -8854,6 +8910,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
+
+[[package]]
 name = "quick-error"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9639,6 +9701,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rqrr"
+version = "0.9.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2260da7f69877ba68c49a0c2d9946829848236c708dd40d2a6baf8c868ee887"
+dependencies = [
+ "g2p",
+ "lru",
+]
+
+[[package]]
 name = "rrule"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9855,6 +9927,7 @@ dependencies = [
 name = "scap-ffmpeg"
 version = "0.1.0"
 dependencies = [
+ "cap-media-info",
  "cidre",
  "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=a8c4b41d719b)",
  "ffmpeg-next",

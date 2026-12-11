@@ -547,16 +547,7 @@ impl KeyboardLayer {
                     active.segment.start + offset / 1000.0
                 });
             let since_press = current_time - first_key;
-            // With typing shown, what is not a shortcut is typed text, from
-            // its first letter on.
-            let typed = |segment: &cap_project::KeyboardTrackSegment| {
-                // Text typed into the composer is typing, shown or not; a
-                // space struck on its own there is the space bar.
-                let manual = cap_project::is_manual_keyboard_segment(segment);
-                (settings.show_typing || manual)
-                    && !is_shortcut(segment)
-                    && !(manual && segment.display_text == "␣")
-            };
+            let typed = |segment| is_typed_text(segment, settings.show_typing);
             // What the keys showed just before the latest key went down, when
             // that key changed them (a typed letter, a key added).
             let before_strike = (struck > first_key + 1e-6)
@@ -572,7 +563,7 @@ impl KeyboardLayer {
                 && typed(active.segment)
                 && before_strike.is_some();
             let manual_shortcut = cap_project::is_manual_shortcut_segment(active.segment);
-            let (change, from_manual_shortcut) = match before_strike {
+            let (change, from_manual_shortcut, next_start) = match before_strike {
                 Some(before) if since_press >= (KEYCAP_MOVE + KEYCAP_ENTER) * pace => (
                     KeyChange {
                         from: Some((before, typed(active.segment))),
@@ -580,12 +571,17 @@ impl KeyboardLayer {
                         since: current_time - struck,
                     },
                     manual_shortcut,
+                    f64::INFINITY,
                 ),
                 // Keys appearing, or taking over from the keys before them as
                 // those last stood.
                 _ => {
-                    let previous =
-                        handed_from(active.segment, &timeline.keyboard_segments, settings);
+                    let (previous, next_start) = keyboard_handoffs(
+                        active.segment,
+                        &timeline.keyboard_segments,
+                        settings,
+                        uniforms.frame_rate,
+                    );
                     (
                         KeyChange {
                             from: previous
@@ -603,6 +599,7 @@ impl KeyboardLayer {
                             since: since_press,
                         },
                         previous.is_some_and(cap_project::is_manual_shortcut_segment),
+                        next_start,
                     )
                 }
             };
@@ -633,6 +630,16 @@ impl KeyboardLayer {
                     fresh: typing.then_some(current_time - struck),
                     position,
                     margin,
+                },
+                || {
+                    ChordWindow::new(
+                        active.segment,
+                        next_start,
+                        timeline,
+                        first_key,
+                        segment_fade,
+                        uniforms.frame_rate,
+                    )
                 },
                 (width, height),
                 caption_layout,
@@ -1009,6 +1016,112 @@ fn match_keys(from: &[Keycap], to: &[Keycap], by_identity: bool) -> Vec<Option<u
         .collect()
 }
 
+#[derive(Clone, Copy)]
+struct ChordWindow {
+    first_key: f64,
+    end: f64,
+    fade: f64,
+    cut: f64,
+    fps: f64,
+}
+
+impl ChordWindow {
+    fn new(
+        segment: &cap_project::KeyboardTrackSegment,
+        next: f64,
+        timeline: &cap_project::TimelineConfiguration,
+        first_key: f64,
+        fade: f64,
+        frame_rate: u32,
+    ) -> Self {
+        let mut cut = next.min(segment.end + fade);
+        if !timeline.segments.is_empty() {
+            cut = cut.min(timeline.duration());
+        }
+        // A handoff keeps the keys up through the gap instead of fading them out.
+        let end = if next < segment.end + fade {
+            next
+        } else {
+            segment.end
+        };
+        Self {
+            first_key,
+            end,
+            fade,
+            cut,
+            fps: f64::from(frame_rate.max(1)),
+        }
+    }
+
+    fn last_frame(self) -> f64 {
+        (((self.end.min(self.cut) * self.fps).ceil() - 1.0) / self.fps - self.first_key).max(0.0)
+    }
+
+    fn legible(self, delay: f64, pace: f64) -> bool {
+        if self.last_frame() >= delay + KEYCAP_ENTER * pace {
+            return true;
+        }
+        // The last key is the faintest. Keep the original stagger if even one
+        // frame shows it at half opacity, including during the outro.
+        let start = ((self.first_key + delay) * self.fps).floor() as u32;
+        let end = (self.cut * self.fps).ceil() as u32;
+        (start..end).take(128).any(|frame| {
+            let time = f64::from(frame) / self.fps;
+            let entered =
+                ease_out_cubic(progress(time - self.first_key - delay, KEYCAP_ENTER * pace)) as f32;
+            let out = ease_in_out_cubic(progress(time - self.end, self.fade)) as f32;
+            entered * (1.0 - out) >= 0.5
+        })
+    }
+}
+
+fn keycap_delay(held: bool, replacing: bool) -> f64 {
+    if held {
+        KEYCAP_AFTER_MOVE
+    } else if replacing {
+        KEYCAP_EXIT * 0.7
+    } else {
+        0.0
+    }
+}
+
+fn chord_pace(
+    pace: f64,
+    since: f64,
+    window: impl FnOnce() -> ChordWindow,
+    from: &[Keycap],
+    to: &[Keycap],
+) -> f64 {
+    let longest = KEYCAP_EXIT
+        + to.len().saturating_sub(1) as f64 * KEYCAP_STAGGER
+        + KEYCAP_RISE
+        + KEYCAP_SHUTTER;
+    if pace == 0.0 || since < 0.0 || since >= longest * pace {
+        return pace;
+    }
+    let entering = if from.is_empty() {
+        to.len()
+    } else {
+        match_keys(from, to, true)
+            .iter()
+            .filter(|key| key.is_none())
+            .count()
+    };
+    if entering == 0 {
+        return pace;
+    }
+    let delay = keycap_delay(entering < to.len(), !from.is_empty())
+        + (entering - 1) as f64 * KEYCAP_STAGGER;
+    if delay == 0.0 {
+        return pace;
+    }
+    let window = window();
+    if window.legible(delay * pace, pace) {
+        return pace;
+    }
+    pace.min(window.last_frame() / (delay + KEYCAP_RISE.max(KEYCAP_ENTER)))
+}
+
 /// Where every key is drawn `change.since` after a change: those in `to`
 /// (at rest at `to_x`), then the ones from `from` that have gone (at rest at
 /// `from_x`).
@@ -1027,13 +1140,7 @@ fn key_motions(
     } as f32;
     // New keys wait for the keys carrying over to make room, or for the
     // keys they replace to have mostly gone, so no two keys share a place.
-    let delay = if matches.iter().any(Option::is_some) {
-        KEYCAP_AFTER_MOVE * pace
-    } else if !from.0.is_empty() {
-        KEYCAP_EXIT * 0.7 * pace
-    } else {
-        0.0
-    };
+    let delay = keycap_delay(matches.iter().any(Option::is_some), !from.0.is_empty()) * pace;
     let mut entering = 0;
     let current =
         to.1.iter()
@@ -1195,6 +1302,7 @@ impl KeyboardLayer {
     fn prepare_keycaps(
         &mut self,
         frame: KeycapFrame<'_>,
+        intro_window: impl FnOnce() -> ChordWindow,
         (width, height): (u32, u32),
         caption_layout: Option<CaptionOverlayLayout>,
         constants: &RenderVideoConstants,
@@ -1225,6 +1333,17 @@ impl KeyboardLayer {
             .as_ref()
             .map(|(text, typed)| keys_for(text, *typed, frame.from_manual_shortcut))
             .unwrap_or_default();
+        let pace = if !frame.typed && frame.change.by_identity {
+            chord_pace(
+                frame.pace,
+                frame.change.since,
+                intro_window,
+                &from_caps,
+                &caps,
+            )
+        } else {
+            frame.pace
+        };
         let available = (width as f32 - frame.margin * 2.0).max(1.0);
         let geometry = frame.style.geometry();
         let (face, face_weight) = keycaps::keycap_font(frame.style, frame.theme);
@@ -1307,7 +1426,7 @@ impl KeyboardLayer {
                     by_identity: frame.change.by_identity,
                     since: frame.change.since - before,
                 },
-                frame.pace,
+                pace,
                 cap_height,
             );
             // Leaving for good: every key fades as it settles a little
@@ -1322,7 +1441,7 @@ impl KeyboardLayer {
             (current, leaving_from)
         };
         let (current, leaving_from) = motions_at(0.0);
-        let (earlier, earlier_leaving) = motions_at(KEYCAP_SHUTTER * frame.pace.min(1.0));
+        let (earlier, earlier_leaving) = motions_at(KEYCAP_SHUTTER * pace.min(1.0));
         let travel = |now: &KeyMotion, then: Option<&KeyMotion>| {
             then.map_or([0.0, 0.0], |then| [now.x - then.x, now.drop - then.drop])
         };
@@ -1728,22 +1847,32 @@ struct ActiveKeyboardSegment<'a> {
     segment: &'a cap_project::KeyboardTrackSegment,
 }
 
-/// The segment whose keys are still on screen when `segment` starts, which
-/// it takes over from.
-fn handed_from<'a>(
+fn keyboard_handoffs<'a>(
     segment: &cap_project::KeyboardTrackSegment,
     segments: &'a [cap_project::KeyboardTrackSegment],
     settings: &cap_project::KeyboardSettings,
-) -> Option<&'a cap_project::KeyboardTrackSegment> {
-    segments
+    frame_rate: u32,
+) -> (Option<&'a cap_project::KeyboardTrackSegment>, f64) {
+    let fps = f64::from(frame_rate.max(1));
+    let mut next_start = f64::INFINITY;
+    let previous = segments
         .iter()
         .filter(|other| {
+            // A nested key entirely between frames never takes over. Keep the
+            // same first handoff even if this segment later resumes.
+            if other.start > segment.start
+                && other.start < next_start
+                && (other.end >= segment.end || (other.start * fps).ceil() / fps < other.end)
+            {
+                next_start = other.start;
+            }
             let fade = other
                 .fade_duration_override
                 .unwrap_or(settings.fade_duration) as f64;
             other.start < segment.start && other.end + fade > segment.start
         })
-        .max_by(|a, b| a.start.total_cmp(&b.start))
+        .max_by(|a, b| a.start.total_cmp(&b.start));
+    (previous, next_start)
 }
 
 /// Whether other keys start before `segment` has faded out, taking over
@@ -1820,6 +1949,12 @@ fn build_visible_text(segment: &cap_project::KeyboardTrackSegment, current_time:
     chars[..covered.max(shown).min(chars.len())]
         .iter()
         .collect()
+}
+
+fn is_typed_text(segment: &cap_project::KeyboardTrackSegment, show_typing: bool) -> bool {
+    (show_typing || cap_project::is_manual_keyboard_segment(segment))
+        && segment.display_text != "␣"
+        && !is_shortcut(segment)
 }
 
 /// A shortcut shows whole from the start, however many times it was struck:
@@ -1986,6 +2121,25 @@ mod tests {
             (100.0, 100.0, 1.0)
         );
         assert!(leaving.is_empty());
+    }
+
+    #[test]
+    fn a_recorded_space_is_a_key_even_when_typing_is_shown() {
+        use cap_project::{KeyPressEvent, KeyboardEvents, group_key_events, group_shortcuts};
+
+        let events = KeyboardEvents {
+            presses: vec![KeyPressEvent {
+                key: "Space".into(),
+                key_code: "Space".into(),
+                time_ms: 1000.0,
+                down: true,
+            }],
+        };
+        let segments = group_key_events(&events, 500.0, 800.0, true, true);
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].display_text, "␣");
+        assert!(!super::is_typed_text(&segments[0], true));
+        assert!(group_shortcuts(&events, 800.0, false).is_empty());
     }
 
     #[test]
@@ -3197,6 +3351,46 @@ mod gpu_tests {
     }
 
     #[test]
+    #[ignore = "requires a working wgpu adapter"]
+    fn a_short_chord_reaches_its_last_key_before_fading_out() {
+        let size = XY::new(512, 288);
+        let constants = constants(size);
+        let frames = frames(size);
+        let render = |end, frame| {
+            let mut segment = shortcut_segment("short", 0.0, "⌃⌥⇧⌘Z");
+            segment.end = end;
+            segment.fade_duration_override = Some(0.15);
+            let mut uniforms = uniforms(&constants, &[segment], size);
+            with_keycaps(&mut uniforms, "macos", "dark");
+            uniforms.frame_number = frame;
+            let mut layer = KeyboardLayer::new(&constants.device, &constants.queue);
+            layer.prepare(&uniforms, &frames, size, &constants, None);
+            render_pixels(&constants, &layer, size)
+        };
+        let right_edge = |pixels: &[u8]| {
+            pixels
+                .chunks_exact(4)
+                .enumerate()
+                .filter(|(_, pixel)| pixel[3] > 192)
+                .map(|(i, _)| i % size.x as usize)
+                .max()
+                .unwrap()
+        };
+        let settled = render(1.5, 36);
+        let short = render(0.1, 5);
+        assert!(right_edge(&settled).abs_diff(right_edge(&short)) <= 1);
+        let alpha = |pixels: &[u8]| {
+            pixels
+                .chunks_exact(4)
+                .map(|pixel| u64::from(pixel[3]))
+                .sum::<u64>()
+        };
+        let fading = alpha(&render(0.1, 11));
+        assert!(fading > 0 && fading < alpha(&short));
+        assert_eq!(alpha(&render(0.1, 16)), 0);
+    }
+
+    #[test]
     #[ignore = "benchmark; requires a working wgpu adapter"]
     fn benchmark_keyboard_layer_prepare() {
         let size = XY::new(1920, 1080);
@@ -3244,5 +3438,152 @@ mod gpu_tests {
                 samples.iter().sum::<f64>() / samples.len() as f64,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod short_chord_tests {
+    use super::{
+        ChordWindow, KeyChange, chord_pace, ease_in_out_cubic, find_active_keyboard_segment,
+        key_motions, keyboard_handoffs, keycap_pace, progress,
+    };
+    use crate::layers::keycaps::{KeycapStyle, keycaps_for};
+
+    #[test]
+    fn staggered_keys_get_a_readable_frame_even_after_held_keys() {
+        let replacement = keycaps_for("V", KeycapStyle::MacOs);
+        let rest = [(30.0, 20.0); 6];
+        for text in ["⌃⌥⇧⌘Z", "Z", "⌘Z", "⇧⌘Z", "⌥⇧⌘Z", "⌃⌃⌥⇧⌘Z"] {
+            let caps = keycaps_for(text, KeycapStyle::MacOs);
+            let count = caps.len();
+            assert_eq!(count, text.chars().count());
+            let to = &caps[..];
+            for from in [&caps[..0], &caps[..1], &replacement[..]] {
+                for linger in [0.1_f64, 0.0, 0.05, 0.8, 1.5] {
+                    for fade in [0.15, 0.0, 0.01, 0.5] {
+                        for fps in [24, 30, 60] {
+                            let window = ChordWindow {
+                                first_key: 0.0,
+                                end: linger,
+                                fade,
+                                cut: linger + fade,
+                                fps: f64::from(fps),
+                            };
+                            let original = keycap_pace(fade);
+                            let pace = chord_pace(original, 0.0, || window, from, to);
+                            let legible = |pace| {
+                                let first_sample = u32::from(fade > 0.0);
+                                (first_sample..(window.cut * window.fps).ceil() as u32).any(
+                                    |frame| {
+                                        let since = f64::from(frame) / window.fps;
+                                        let (keys, _) = key_motions(
+                                            (to, &rest[..count]),
+                                            (from, &rest[..from.len()]),
+                                            &KeyChange {
+                                                from: None,
+                                                by_identity: true,
+                                                since,
+                                            },
+                                            pace,
+                                            100.0,
+                                        );
+                                        let out = if since >= linger {
+                                            ease_in_out_cubic(progress(since - linger, fade)) as f32
+                                        } else {
+                                            0.0
+                                        };
+                                        keys.iter().all(|key| key.opacity * (1.0 - out) >= 0.5)
+                                    },
+                                )
+                            };
+                            if legible(original) || (count == 1 && from.is_empty()) || fade == 0.0 {
+                                assert_eq!(pace.to_bits(), original.to_bits());
+                            } else if legible(0.0) {
+                                assert!(
+                                    legible(pace),
+                                    "{count} keys, {from:?}, linger {linger}, fade {fade}, {fps} fps"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn window_at(
+        timeline: &cap_project::TimelineConfiguration,
+        time: f64,
+        first_key: f64,
+    ) -> ChordWindow {
+        let active = find_active_keyboard_segment(time, &timeline.keyboard_segments, 0.15).unwrap();
+        let (_, next) = keyboard_handoffs(
+            active.segment,
+            &timeline.keyboard_segments,
+            &cap_project::KeyboardSettings::default(),
+            30,
+        );
+        ChordWindow::new(active.segment, next, timeline, first_key, 0.15, 30)
+    }
+
+    #[test]
+    fn a_key_between_frames_does_not_interrupt_a_long_chord() {
+        let mut timeline: cap_project::TimelineConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "segments": [{"start": 0.0, "end": 2.5, "timescale": 1.0}],
+                "zoomSegments": [],
+                "keyboardSegments": [
+                    {"id":"kb-manual-1", "start":1.0, "end":2.2, "displayText":"⌃⌥⇧⌘Z"},
+                    {"id":"kb-1", "start":1.08, "end":1.09, "displayText":"A"}
+                ]
+            }))
+            .unwrap();
+        let keys = keycaps_for("⌃⌥⇧⌘Z", KeycapStyle::MacOs);
+        for frame in [32, 33] {
+            let time = f64::from(frame) / 30.0;
+            let window = window_at(&timeline, time, 1.0);
+            assert_eq!(chord_pace(1.0, time - 1.0, || window, &[], &keys), 1.0);
+        }
+        timeline.keyboard_segments[1].end = 1.12;
+        for frame in [32, 34] {
+            let time = f64::from(frame) / 30.0;
+            assert_eq!(window_at(&timeline, time, 1.0).cut, 1.08);
+        }
+    }
+
+    #[test]
+    fn the_first_key_and_the_next_cut_bound_a_short_chord() {
+        let mut timeline: cap_project::TimelineConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "segments": [{"start": 0.0, "end": 1.2, "timescale": 1.0}],
+                "zoomSegments": [],
+                "keyboardSegments": [
+                    {"id":"one", "start":1.0, "end":2.0, "displayText":"⌘C"},
+                    {"id":"two", "start":1.08, "end":1.2, "displayText":"⌘V"}
+                ]
+            }))
+            .unwrap();
+        let keys = keycaps_for("⌘C", KeycapStyle::MacOs);
+        let rapid = window_at(&timeline, 1.0, 1.0);
+        assert!((rapid.last_frame() - 2.0 / 30.0).abs() < 1e-9);
+        let pace = chord_pace(1.0, 0.0, || rapid, &[], &keys);
+        let rest = [(0.0, 20.0), (25.0, 20.0)];
+        let (arrived, _) = key_motions(
+            (&keys, &rest),
+            (&[], &[]),
+            &KeyChange {
+                from: None,
+                by_identity: true,
+                since: rapid.last_frame(),
+            },
+            pace,
+            100.0,
+        );
+        assert_eq!(arrived[1].opacity, 1.0);
+        assert_eq!(window_at(&timeline, 1.0, 1.07).last_frame(), 0.0);
+        timeline.keyboard_segments.truncate(1);
+        let clipped = window_at(&timeline, 1.0, 1.0);
+        assert!((clipped.last_frame() - 5.0 / 30.0).abs() < 1e-9);
+        assert_eq!(chord_pace(1.0, 0.0, || clipped, &[], &keys), 1.0);
     }
 }

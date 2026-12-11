@@ -14,6 +14,9 @@ use crate::i18n::tr;
 use crate::meetings::{ActiveMeeting, ActiveState, MeetingWarning, StopReason};
 use crate::theme::{LocaleFont as _, Theme};
 
+#[cfg(target_os = "linux")]
+mod linux;
+
 pub const TITLE: &str = "Cap Meeting Indicator";
 const RADIUS: f32 = 24.;
 const COLLAPSE_AFTER: Duration = Duration::from_millis(650);
@@ -51,6 +54,8 @@ pub struct Indicator {
     tick_fast: bool,
     /// Hidden for good: a short line says recording goes on, then it fades.
     hiding: Option<Task<()>>,
+    #[cfg(target_os = "linux")]
+    linux: linux::State,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,6 +113,9 @@ pub fn health_text(active: &ActiveMeeting) -> Option<String> {
     Some(match concern {
         Concern::MicPermission => tr::meeting::health::mic_permission().into(),
         Concern::NoMicrophone => tr::meeting::health::mic_no_device().into(),
+        Concern::LidClosed if cfg!(target_os = "linux") => {
+            tr::meeting::health::lid_closed_linux().into()
+        }
         Concern::LidClosed => tr::meeting::health::lid_closed().into(),
         Concern::MicNotWorking => tr::meeting::health::mic_failed().into(),
         Concern::MicSilent => tr::meeting::health::mic_no_audio().into(),
@@ -174,6 +182,8 @@ impl Indicator {
             countdown: None,
             tick_fast: false,
             hiding: None,
+            #[cfg(target_os = "linux")]
+            linux: Default::default(),
         };
         if !native::can_move_windows() {
             cx.observe_window_bounds(window, |this, window, cx| this.window_moved(window, cx))
@@ -320,7 +330,7 @@ impl Indicator {
     }
 
     fn start_drag(&mut self, cx: &mut Context<Self>) {
-        if self.button_pressed {
+        if std::mem::take(&mut self.button_pressed) {
             return;
         }
         let (Some(cursor), Some(panel)) = (native::cursor(cx), &self.panel) else {
@@ -381,6 +391,10 @@ impl Indicator {
     }
 
     fn snap(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if self.linux_snap(cx) {
+            return;
+        }
         let Some(panel) = self.panel.clone() else {
             return;
         };
@@ -417,7 +431,6 @@ impl Indicator {
         label: &'static str,
         destructive: bool,
         on_click: impl Fn(&mut App) + 'static,
-        cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
         let paper = crate::onboarding_window::Paper::new(&theme);
@@ -435,6 +448,7 @@ impl Indicator {
         };
         div()
             .id(id)
+            .debug_selector(move || id.into())
             .role(gpui::Role::Button)
             .aria_label(label)
             .flex()
@@ -450,10 +464,7 @@ impl Indicator {
             .text_color(fg)
             .whitespace_nowrap()
             .child(label)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.button_pressed = true),
-            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 on_click(cx);
@@ -512,7 +523,7 @@ impl Indicator {
             .pr(px(10.))
             .gap(px(10.))
             .child(if recording {
-                self.render_stop(30., cx).into_any_element()
+                self.render_stop(30.).into_any_element()
             } else {
                 div()
                     .size(px(8.))
@@ -551,6 +562,7 @@ impl Indicator {
             .child(
                 div()
                     .id("indicator-hide")
+                    .debug_selector(|| "indicator-hide".into())
                     .role(gpui::Role::Button)
                     .aria_label(tr::meeting::live::hide())
                     .flex()
@@ -571,10 +583,7 @@ impl Indicator {
                     .when(!self.hovered && !super::debug_indicator_hover(cx), |this| {
                         this.invisible()
                     })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, _| this.button_pressed = true),
-                    )
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         this.hide_for_good(cx);
@@ -612,7 +621,7 @@ impl Indicator {
             self.start_drag(cx);
             return;
         }
-        if self.button_pressed {
+        if std::mem::take(&mut self.button_pressed) {
             return;
         }
         self.drag = Some(Drag {
@@ -638,6 +647,11 @@ impl Indicator {
 
     /// Off macOS the window manager moved it: remember where, per display.
     fn window_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Cap moved it itself, and remembered where on the drop.
+        #[cfg(target_os = "linux")]
+        if self.moves_itself() {
+            return;
+        }
         let bounds = window.bounds();
         // A banner widened a right-side indicator leftward: where it rests is
         // still its collapsed spot at the same right edge.
@@ -665,7 +679,7 @@ impl Indicator {
         }
     }
 
-    fn render_details(&self, active: &ActiveMeeting, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_details(&self, active: &ActiveMeeting) -> gpui::AnyElement {
         let theme = self.theme;
         let line1 = div()
             .truncate()
@@ -699,7 +713,6 @@ impl Indicator {
                             tr::meeting::live::keep_recording(),
                             false,
                             super::keep_recording,
-                            cx,
                         )
                         .into_any_element(),
                     ],
@@ -709,7 +722,6 @@ impl Indicator {
                             tr::meeting::live::keep_recording(),
                             false,
                             super::keep_recording,
-                            cx,
                         )
                         .into_any_element(),
                         self.small_button(
@@ -717,7 +729,6 @@ impl Indicator {
                             tr::meeting::live::stop(),
                             true,
                             |cx| super::stop(StopReason::UserFromIndicator, cx),
-                            cx,
                         )
                         .into_any_element(),
                     ],
@@ -727,7 +738,6 @@ impl Indicator {
                             tr::meeting::live::resume(),
                             false,
                             super::resume,
-                            cx,
                         )
                         .into_any_element(),
                     ],
@@ -738,7 +748,6 @@ impl Indicator {
                             tr::meeting::live::stop(),
                             true,
                             |cx| super::stop(StopReason::UserFromIndicator, cx),
-                            cx,
                         )
                         .into_any_element(),
                     ],
@@ -768,7 +777,11 @@ impl Indicator {
                 let title = if active.title.trim().is_empty() {
                     tr::meeting::live::untitled().to_string()
                 } else {
-                    active.title.clone()
+                    crate::streaming_mode::title(
+                        crate::streaming_mode::TitleKind::Meeting,
+                        &active.title,
+                    )
+                    .into_owned()
                 };
                 let problem = health_text(active);
                 column
@@ -785,10 +798,11 @@ impl Indicator {
         }
     }
 
-    fn render_stop(&self, size: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_stop(&self, size: f32) -> impl IntoElement {
         let paper = crate::onboarding_window::Paper::new(&self.theme);
         div()
             .id("indicator-stop-circle")
+            .debug_selector(|| "indicator-stop-circle".into())
             .role(gpui::Role::Button)
             .aria_label(tr::meeting::live::stop())
             .flex()
@@ -806,10 +820,7 @@ impl Indicator {
                     .rounded(px(3.))
                     .bg(gpui::white()),
             )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.button_pressed = true),
-            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| {
                 cx.stop_propagation();
                 cx.defer(|cx| super::stop(StopReason::UserFromIndicator, cx));
@@ -833,7 +844,19 @@ impl Render for Indicator {
 
         // Off macOS the window keeps the size it opened with; a banner (or
         // the hidden line) widens it, toward the free side of the screen.
-        if !native::can_move_windows() {
+        #[cfg(target_os = "linux")]
+        let moves_itself = self.moves_itself();
+        #[cfg(not(target_os = "linux"))]
+        let moves_itself = false;
+        #[cfg(target_os = "linux")]
+        if moves_itself {
+            self.linux_fit_width(window, cx);
+        }
+        #[cfg(target_os = "linux")]
+        let opacity = self.linux_opacity(window, cx);
+        #[cfg(not(target_os = "linux"))]
+        let opacity = 1.;
+        if !native::can_move_windows() && !moves_itself {
             let want = px(self.width() as f32);
             if window.bounds().size.width != want {
                 let keep_right = self.dock.right();
@@ -860,6 +883,7 @@ impl Render for Indicator {
             .rounded(px(RADIUS))
             .bg(bg)
             .when_some(border, |this, border| this.border_1().border_color(border))
+            .when(opacity < 1., |this| this.opacity(opacity))
             .font_family(crate::theme::UI_FONT)
             .locale_font()
             .font_weight(FontWeight::MEDIUM)
@@ -882,6 +906,10 @@ impl Render for Indicator {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                    #[cfg(target_os = "linux")]
+                    if this.linux_press(event.position, cx) {
+                        return;
+                    }
                     this.press(event.position, cx)
                 }),
             )
@@ -900,6 +928,12 @@ impl Render for Indicator {
                                     }
                                     mover
                                         .update(cx, |this, cx| {
+                                            #[cfg(target_os = "linux")]
+                                            if event.dragging()
+                                                && this.linux_drag_move(event.position, window, cx)
+                                            {
+                                                return;
+                                            }
                                             if !event.dragging() {
                                                 this.end_drag(cx);
                                             } else if native::can_move_windows() {
@@ -961,12 +995,12 @@ impl Render for Indicator {
                                 active.state,
                                 ActiveState::Recording | ActiveState::Starting
                             ) {
-                                self.render_stop(30., cx).into_any_element()
+                                self.render_stop(30.).into_any_element()
                             } else {
                                 div().size(px(8.)).mx(px(11.)).into_any_element()
                             },
                         )
-                        .child(self.render_details(active, cx)),
+                        .child(self.render_details(active)),
                 ),
                 Some(active) => this.child(self.render_row(active, cx)),
                 None => this,
@@ -1136,30 +1170,46 @@ fn open_window(cx: &mut App) {
             model::INDICATOR_WIDTH,
             model::INDICATOR_HEIGHT,
         ));
+    // KDE and wlroots: an overlay Cap places, on the display it belongs to.
+    #[cfg(target_os = "linux")]
+    let layer = {
+        let screen_id = screen.as_ref().map(|screen| screen.id.clone());
+        linux::open_layer(
+            frame,
+            screen.as_ref(),
+            move |window, cx| Indicator::new(dock, screen_id, window, cx),
+            cx,
+        )
+    };
+    #[cfg(not(target_os = "linux"))]
+    let layer: Option<(WindowHandle<Indicator>, (f64, f64))> = None;
     let screen_id = screen.map(|screen| screen.id);
-    let opened = cx.open_window(
-        WindowOptions {
-            #[cfg(target_os = "linux")]
-            app_id: Some(crate::app_windows::app_id().into()),
-            window_bounds: Some(WindowBounds::Windowed(Bounds {
-                origin: point(px(frame.x as f32), px(frame.y as f32)),
-                size: size(px(frame.w as f32), px(frame.h as f32)),
-            })),
-            titlebar: None,
-            kind: WindowKind::PopUp,
-            focus: false,
-            show: !native::can_move_windows(),
-            is_movable: !native::can_move_windows(),
-            is_resizable: false,
-            is_minimizable: false,
-            window_background: WindowBackgroundAppearance::Transparent,
-            ..Default::default()
-        },
-        move |window, cx| {
-            native::window_title(window, TITLE);
-            cx.new(|cx| Indicator::new(dock, screen_id, window, cx))
-        },
-    );
+    let opened = match layer {
+        Some((handle, _)) => Ok(handle),
+        None => cx.open_window(
+            WindowOptions {
+                #[cfg(target_os = "linux")]
+                app_id: Some(crate::app_windows::app_id().into()),
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: point(px(frame.x as f32), px(frame.y as f32)),
+                    size: size(px(frame.w as f32), px(frame.h as f32)),
+                })),
+                titlebar: None,
+                kind: WindowKind::PopUp,
+                focus: false,
+                show: !native::can_move_windows(),
+                is_movable: !native::can_move_windows(),
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            },
+            move |window, cx| {
+                native::window_title(window, TITLE);
+                cx.new(|cx| Indicator::new(dock, screen_id, window, cx))
+            },
+        ),
+    };
     let handle = match opened {
         Ok(handle) => handle,
         Err(error) => {
@@ -1190,6 +1240,8 @@ fn open_window(cx: &mut App) {
     slot.hidden_for_app = native::app_is_active() && !super::debug_tour();
     crate::meetings_ui::MeetingWindows::get(cx).indicator = Some(handle.into());
     watch_app(cx);
+    #[cfg(target_os = "linux")]
+    linux::opened(handle, layer.map(|(_, display)| display), frame, cx);
     let hidden = cx.global::<IndicatorSlot>().hidden_for_app;
     let panel = handle
         .update(cx, |indicator, _, _| indicator.panel.clone())
@@ -1347,5 +1399,55 @@ pub(super) fn surface_ink(theme: &Theme) -> Hsla {
         gpui::hsla(240. / 360., 0.06, 0.1, 1.)
     } else {
         gpui::white()
+    }
+}
+
+#[cfg(test)]
+impl Indicator {
+    pub(super) fn new_for_tests(
+        active: ActiveMeeting,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            theme: Theme::light(),
+            hovered: false,
+            expanded: true,
+            collapse: None,
+            tick: None,
+            drag: None,
+            button_pressed: false,
+            dock: Dock::default(),
+            screen: None,
+            panel: None,
+            active: Some(active),
+            meter: (0, 0),
+            material: false,
+            countdown: None,
+            tick_fast: false,
+            hiding: None,
+            #[cfg(target_os = "linux")]
+            linux: Default::default(),
+        }
+    }
+
+    pub(super) fn is_button_pressed(&self) -> bool {
+        self.button_pressed
+    }
+
+    pub(super) fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    pub(super) fn set_button_pressed_for_tests(&mut self, pressed: bool) {
+        self.button_pressed = pressed;
+    }
+
+    pub(super) fn press_for_tests(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.press(position, cx);
     }
 }

@@ -53,6 +53,7 @@ pub struct Item {
     pub title: String,
     pub at: DateTime<Utc>,
     pub duration_ms: Option<u64>,
+    pub recording_mode: Option<crate::library::RecordingMode>,
     /// Speakers and attendees, as shown.
     pub people: Vec<String>,
     /// The meeting app or the recorded app, as shown.
@@ -164,6 +165,7 @@ fn push_part(text: &mut String, part: &str) {
 #[derive(Clone, Debug, Default)]
 pub struct ItemFacts {
     pub duration_ms: Option<u64>,
+    pub recording_mode: Option<crate::library::RecordingMode>,
     pub people: Vec<String>,
     pub app: Option<String>,
     pub has_transcript: bool,
@@ -208,6 +210,7 @@ impl Item {
             title,
             at,
             duration_ms: facts.duration_ms,
+            recording_mode: facts.recording_mode,
             people,
             app: facts.app.filter(|a| !a.trim().is_empty()),
             has_transcript: facts.has_transcript,

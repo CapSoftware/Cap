@@ -83,6 +83,47 @@ export const screenRecordingSoftwareContent: SeoPageContent = {
 		],
 	},
 
+	guideSection: {
+		title: "How to record your screen with Cap",
+		paragraphs: [
+			"Cap Desktop is a native app for macOS, Windows and Linux. It runs on macOS 12.3 or later, on Apple silicon and Intel Macs, and on 64-bit Windows 10 version 1903 or later, including Windows 11. Here is how to go from download to a file or a share link.",
+		],
+		steps: [
+			"<a href='/download'>Download Cap</a> and open it.",
+			"Pick a recording mode: <strong>Instant</strong> uploads while you record, so the share link is ready the moment you stop. <strong>Studio</strong> records to your computer and opens the editor when you stop.",
+			"Choose a capture source: <strong>Display</strong> for a whole screen, <strong>Window</strong> for a single window, or <strong>Area</strong> for a part of the screen you select.",
+			"Click <strong>Start Recording</strong>. When you finish, click <strong>Stop Recording</strong>.",
+			"In Studio Mode, add backgrounds, zooms and captions in the editor, then choose <strong>Export to File</strong>, <strong>Export to Clipboard</strong> or <strong>Create shareable link</strong>. Cap exports MP4 video at up to 4K and 60 frames per second.",
+		],
+	},
+
+	comparisonTable: {
+		title: "Ways to record your screen with Cap",
+		headers: ["Where you record", "What you can capture", "Where it runs"],
+		rows: [
+			[
+				"Cap Desktop",
+				"A whole display, a single window or an area you select, in Instant, Studio or Screenshot mode",
+				"<a href='/screen-recorder-mac'>macOS</a>, <a href='/screen-recorder-windows'>Windows</a> and Linux",
+			],
+			[
+				"<a href='/google-chrome-screen-recorder'>Cap Chrome extension</a>",
+				"A browser tab, a window, the full screen, or the camera on its own",
+				"Chrome, from the Chrome Web Store",
+			],
+			[
+				"Web recorder",
+				"Your screen, straight from the browser",
+				"The Cap dashboard in your browser",
+			],
+			[
+				"Cap for iPhone",
+				"The camera or the screen, uploading while you record",
+				"iOS 26 or later",
+			],
+		],
+	},
+
 	useCasesTitle: "Popular Uses for Screen Recording Software",
 	useCasesDescription:
 		"Explore how professionals, educators, and teams use Cap's screen recording software every day",

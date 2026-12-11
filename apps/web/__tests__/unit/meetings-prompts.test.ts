@@ -114,13 +114,48 @@ describe("buildNotesPrompt", () => {
 
 	it("uses topic headings and action items without a template", () => {
 		const { system, user } = buildNotes();
+		expect(system).toContain("Lead with the most important outcome");
+		expect(system).toContain("one heading is enough");
+		expect(system).toContain("in the language of the notes");
 		expect(system).toContain("a small number of (usually two to six)");
 		expect(system).toContain("Action items");
 		expect(system).not.toContain("<template_");
 		expect(between(user, "template")).toBeNull();
-		expect(buildNotes({ headingCount: 4 }).system).toContain(
-			'under 4 "##" headings',
-		);
+		const withCount = buildNotes({ headingCount: 4 }).system;
+		expect(withCount).toContain('under 4 "##" headings');
+		expect(withCount).not.toContain("one heading is enough");
+	});
+
+	it("grounds names, attributions and commitments before and after condensation", () => {
+		const request = notesInput();
+		const part = prompts.buildNotesChunkPrompt({
+			boundary: B,
+			part: request.transcript,
+			index: 0,
+			total: 2,
+			participants: request.participants,
+			vocabulary: request.vocabulary,
+			summaryLanguage: request.summaryLanguage,
+		});
+		const condensed = prompts.buildNotesPrompt({
+			...request,
+			boundary: B,
+			source: { kind: "sections", sections: ["A conditional offer"] },
+			titleRequested: false,
+		});
+		for (const { system } of [buildNotes(), part, condensed]) {
+			expect(system).toContain("Check repeated mentions");
+			expect(system).toContain("shared microphone");
+			expect(system).toContain("only when someone committed");
+			expect(system).toContain("Keep any condition attached");
+			expect(system).toContain(
+				'Leave out invitations such as "feel free to reach out"',
+			);
+			expect(system).toContain("unless someone agreed to follow up");
+			expect(system).toContain("Omit unknown owners and dates silently");
+			expect(system).not.toContain("Kubernetes");
+			expect(system).not.toContain(INJECTION);
+		}
 	});
 
 	it("follows the template's sections when one is given", () => {
@@ -136,6 +171,7 @@ describe("buildNotesPrompt", () => {
 		expect(system).toContain(`<template_${B}>`);
 		expect(system).toContain("Leave a section out entirely");
 		expect(system).not.toContain("Action items");
+		expect(system).not.toContain("Lead with the most important outcome");
 		expect(between(user, "template")).toBe(
 			"Name: 1:1\nSections:\n- Wins: Good news\n- Blockers",
 		);
@@ -151,6 +187,10 @@ describe("buildNotesPrompt", () => {
 			previous: { markdown: "## Old", instruction: "Make it shorter" },
 		});
 		expect(revising.system).toContain(`<revision_request_${B}>`);
+		expect(revising.system).toContain("Keep the existing headings");
+		expect(revising.system).not.toContain(
+			"Lead with the most important outcome",
+		);
 		expect(between(revising.user, "previous_notes")).toBe("## Old");
 		expect(between(revising.user, "revision_request")).toBe("Make it shorter");
 		expect(revising.user).toContain("complete revised meeting notes");
@@ -226,6 +266,7 @@ describe("buildNotesPrompt", () => {
 			titleRequested: false,
 		});
 		expect(system).toContain(`<decisions_and_tasks_${B}>`);
+		expect(system).toContain("leave out withdrawn items");
 		expect(between(user, "decisions_and_tasks")).toBe(
 			"Decisions\n- Code freeze is March 3\n- Launch the Orion beta on April 17\n\nAction items\n- Ben: cutover checklist\n- Priya: rollback plan by Friday",
 		);
@@ -256,6 +297,7 @@ describe("buildNotesPrompt", () => {
 		expect(between(user, "vocabulary")).toBeNull();
 		expect(system).toContain(`"${prompts.CARRIED_DECISIONS_LABEL}"`);
 		expect(system).toContain(`"${prompts.CARRIED_TASKS_LABEL}"`);
+		expect(system).toContain("Record corrections and withdrawals");
 	});
 });
 

@@ -40,7 +40,19 @@ pub const RECENT: usize = 8;
 pub struct RecentRow {
     pub id: String,
     pub title: String,
+    /// Whether `title` is the doc's own, which streaming mode hides, rather
+    /// than the untitled stand-in.
+    pub titled: Option<crate::streaming_mode::TitleKind>,
     pub when: String,
+}
+
+impl RecentRow {
+    fn shown_title(&self) -> String {
+        match self.titled {
+            Some(kind) => crate::streaming_mode::title(kind, &self.title).into_owned(),
+            None => self.title.clone(),
+        }
+    }
 }
 
 /// The newest notes, as home lists them. The library is already kept in that
@@ -66,6 +78,12 @@ pub fn recent_rows(
                 } else {
                     title.to_string()
                 },
+                titled: (!title.is_empty()).then_some(match meta.kind {
+                    cap_meetings::library::DocKind::Meeting => {
+                        crate::streaming_mode::TitleKind::Meeting
+                    }
+                    _ => crate::streaming_mode::TitleKind::Note,
+                }),
                 when,
             }
         })
@@ -269,6 +287,10 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) {
         self.start_editing(Editing::NewFolder { move_ids }, "", window, cx);
+    }
+
+    pub fn naming(&self) -> bool {
+        self.editing.is_some()
     }
 
     fn start_editing(
@@ -485,7 +507,7 @@ impl Render for Sidebar {
                         .text_color(palette.text)
                         .when(active, |el| el.bg(palette.selected))
                         .when(!active, |el| el.hover(move |s| s.bg(palette.hover)))
-                        .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
+                        .child(div().flex_1().min_w_0().truncate().child(row.shown_title()))
                         .child(
                             div()
                                 .flex_shrink_0()

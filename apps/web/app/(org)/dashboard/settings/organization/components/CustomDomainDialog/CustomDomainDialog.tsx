@@ -19,6 +19,7 @@ import { updateDomain } from "@/actions/organization/update-domain";
 import type { ConfettiRef } from "@/app/(org)/dashboard/_components/Confetti";
 import { Confetti } from "@/app/(org)/dashboard/_components/Confetti";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import { useDashboardContext } from "../../../../Contexts";
 import DomainStep from "./DomainStep";
 import { Stepper } from "./Stepper";
@@ -171,9 +172,7 @@ const CustomDomainDialog = ({
 		},
 		onError: (error) => {
 			toast.error(
-				error instanceof Error
-					? error.message
-					: "Failed to update domain settings",
+				getClientErrorMessage(error, "Failed to update domain settings"),
 			);
 		},
 	});

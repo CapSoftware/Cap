@@ -1,25 +1,88 @@
 use crate::{
-    ProjectConfiguration, RenderingError,
+    DecodedSegmentFrames, ProjectConfiguration, ProjectUniforms, RenderVideoConstants,
+    RenderingError, XY,
     layers::{CaptionsLayer, ImageLayer, KeyboardLayer, ShapeLayer, TextLayer},
     readiness,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OverlayPlan {
+    None,
+    All,
+    DeferKeyboard,
+    DeferAll,
+}
+
+impl OverlayPlan {
+    pub(super) fn for_export(project: &ProjectConfiguration) -> Self {
+        if OverlayLayers::validate_omission(project, false).is_ok() {
+            return Self::DeferAll;
+        }
+        if project
+            .keyboard
+            .as_ref()
+            .is_some_and(|data| data.settings.enabled)
+            && project
+                .timeline
+                .as_ref()
+                .is_some_and(|timeline| !timeline.keyboard_segments.is_empty())
+        {
+            Self::All
+        } else {
+            Self::DeferKeyboard
+        }
+    }
+}
 
 pub(super) struct OverlayLayers {
     pub(super) text: TextLayer,
     pub(super) images: ImageLayer,
     pub(super) shapes: ShapeLayer,
     pub(super) captions: CaptionsLayer,
-    pub(super) keyboard: KeyboardLayer,
+    pub(super) keyboard: Option<KeyboardLayer>,
 }
 
 impl OverlayLayers {
-    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        Self {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        plan: OverlayPlan,
+    ) -> Option<Self> {
+        if matches!(plan, OverlayPlan::None | OverlayPlan::DeferAll) {
+            return None;
+        }
+        Some(Self {
             text: readiness::measure("layers.text", || TextLayer::new(device, queue)),
             images: readiness::measure("layers.images", || ImageLayer::new(device)),
             shapes: readiness::measure("layers.shapes", || ShapeLayer::new(device)),
             captions: readiness::measure("layers.captions", || CaptionsLayer::new(device, queue)),
-            keyboard: readiness::measure("layers.keyboard", || KeyboardLayer::new(device, queue)),
+            keyboard: (plan == OverlayPlan::All).then(|| Self::new_keyboard(device, queue)),
+        })
+    }
+
+    fn new_keyboard(device: &wgpu::Device, queue: &wgpu::Queue) -> KeyboardLayer {
+        readiness::measure("layers.keyboard", || KeyboardLayer::new(device, queue))
+    }
+
+    pub(super) fn prepare_keyboard(
+        &mut self,
+        uniforms: &ProjectUniforms,
+        segment_frames: &DecodedSegmentFrames,
+        constants: &RenderVideoConstants,
+    ) {
+        // An export can reuse layers built before the user added or enabled keys.
+        if self.keyboard.is_none() && OverlayPlan::for_export(&uniforms.project) == OverlayPlan::All
+        {
+            self.keyboard = Some(Self::new_keyboard(&constants.device, &constants.queue));
+        }
+        if let Some(keyboard) = &mut self.keyboard {
+            keyboard.prepare(
+                uniforms,
+                segment_frames,
+                XY::new(uniforms.output_size.0, uniforms.output_size.1),
+                constants,
+                self.captions.active_layout(),
+            );
         }
     }
 

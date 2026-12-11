@@ -56,13 +56,24 @@ pub enum HotkeyAction {
     ToggleMeetingNotes,
     OpenMeetingNotes,
     NewNote,
+    /// The screenshot slots added after the three above, keyed by
+    /// `screenshot_entry::ShotAction::store_key`.
+    Shot(crate::screenshot_entry::ShotAction),
+    CaptureTextWithLineBreaks,
+    CaptureTextWithoutLineBreaks,
+    PinLastScreenshot,
+    TogglePinsVisibility,
+    CloseAllPins,
 }
 
 pub const MEETING_TOGGLE_HOTKEY: &str = "toggleMeetingNotes";
 pub const MEETING_OPEN_HOTKEY: &str = "openMeetingNotes";
 pub const NEW_NOTE_HOTKEY: &str = "newNote";
+pub const CAPTURE_TEXT_WITH_LINE_BREAKS_HOTKEY: &str = "captureTextWithLineBreaks";
+pub const CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY: &str = "captureTextWithoutLineBreaks";
 
-const ACTION_KEYS: [(&str, HotkeyAction); 19] = [
+
+const ACTION_KEYS: [(&str, HotkeyAction); 24] = [
     ("startRecording", HotkeyAction::StartRecording),
     ("startStudioRecording", HotkeyAction::StartStudioRecording),
     ("startInstantRecording", HotkeyAction::StartInstantRecording),
@@ -94,19 +105,49 @@ const ACTION_KEYS: [(&str, HotkeyAction); 19] = [
     (MEETING_TOGGLE_HOTKEY, HotkeyAction::ToggleMeetingNotes),
     (MEETING_OPEN_HOTKEY, HotkeyAction::OpenMeetingNotes),
     (NEW_NOTE_HOTKEY, HotkeyAction::NewNote),
+    (
+        CAPTURE_TEXT_WITH_LINE_BREAKS_HOTKEY,
+        HotkeyAction::CaptureTextWithLineBreaks,
+    ),
+    (
+        CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY,
+        HotkeyAction::CaptureTextWithoutLineBreaks,
+    ),
+    (
+        crate::pinned_screenshots::PIN_LAST_HOTKEY,
+        HotkeyAction::PinLastScreenshot,
+    ),
+    (
+        crate::pinned_screenshots::TOGGLE_PINS_HOTKEY,
+        HotkeyAction::TogglePinsVisibility,
+    ),
+    (
+        crate::pinned_screenshots::CLOSE_ALL_PINS_HOTKEY,
+        HotkeyAction::CloseAllPins,
+    ),
 ];
 
 impl HotkeyAction {
     /// `#[serde(other)] Other` over there: a newer app's action survives in
     /// the store and registers nothing here.
-    fn from_store_key(key: &str) -> Option<Self> {
+    pub(crate) fn from_store_key(key: &str) -> Option<Self> {
         ACTION_KEYS
             .iter()
             .find(|(stored, _)| *stored == key)
             .map(|(_, action)| *action)
+            .or_else(|| crate::screenshot_entry::ShotAction::from_store_key(key).map(Self::Shot))
     }
 
-    fn store_key(self) -> &'static str {
+    /// The shortcut behind a screenshot slot: the older three keep their
+    /// own variants.
+    pub(crate) fn for_shot(action: crate::screenshot_entry::ShotAction) -> Self {
+        Self::from_store_key(action.store_key()).unwrap_or(Self::Shot(action))
+    }
+
+    pub(crate) fn store_key(self) -> &'static str {
+        if let Self::Shot(action) = self {
+            return action.store_key();
+        }
         ACTION_KEYS
             .iter()
             .find(|(_, action)| *action == self)
@@ -150,7 +191,9 @@ pub(crate) fn mode_plan(action: HotkeyAction, selected: Mode) -> ModePlan {
             ModePlan::Picker(TargetType::Area, selected.for_recording())
         }
         HotkeyAction::ScreenshotArea => ModePlan::Picker(TargetType::Area, Mode::Screenshot),
-        HotkeyAction::ScreenshotDisplay | HotkeyAction::ScreenshotWindow => ModePlan::Capture,
+        HotkeyAction::ScreenshotWindow => ModePlan::Picker(TargetType::Window, Mode::Screenshot),
+        HotkeyAction::ScreenshotDisplay
+        | HotkeyAction::Shot(_) => ModePlan::Capture,
         HotkeyAction::CycleRecordingMode => ModePlan::Select(match selected {
             Mode::Studio => Mode::Instant,
             Mode::Instant => Mode::Screenshot,
@@ -164,7 +207,12 @@ pub(crate) fn mode_plan(action: HotkeyAction, selected: Mode) -> ModePlan {
         | HotkeyAction::ToggleDrawing
         | HotkeyAction::ToggleMeetingNotes
         | HotkeyAction::OpenMeetingNotes
-        | HotkeyAction::NewNote => ModePlan::Unrelated,
+        | HotkeyAction::NewNote
+        | HotkeyAction::CaptureTextWithLineBreaks
+        | HotkeyAction::CaptureTextWithoutLineBreaks
+        | HotkeyAction::PinLastScreenshot
+        | HotkeyAction::TogglePinsVisibility
+        | HotkeyAction::CloseAllPins => ModePlan::Unrelated,
     }
 }
 
@@ -190,6 +238,11 @@ struct Hotkeys {
     /// The [`HotkeyAction::recording_scoped`] bindings the live recording
     /// has registered.
     recording_scopes: RecordingScopes,
+    /// Combos another feature holds for a moment, such as the screenshot
+    /// card's keys while the pointer is over it (see [`hold`]). They share
+    /// this manager: a second one cannot register on macOS while this one is
+    /// alive.
+    held: Vec<HotKey>,
     #[cfg(target_os = "linux")]
     capture_stop: Option<HotKey>,
 }
@@ -211,7 +264,7 @@ impl Hotkeys {
         if self.capture_stop.is_some() {
             return false;
         }
-        self.bindings.is_empty()
+        self.bindings.is_empty() && self.held.is_empty()
     }
 
     fn release_idle_manager(&mut self) {
@@ -232,6 +285,7 @@ pub fn init(cx: &mut App) {
         unavailable: Vec::new(),
         paused: false,
         recording_scopes: RecordingScopes::default(),
+        held: Vec::new(),
         #[cfg(target_os = "linux")]
         capture_stop: None,
     });
@@ -262,6 +316,12 @@ pub fn init(cx: &mut App) {
             }) {
                 continue;
             }
+            // The screenshot card's keys, held only while the pointer is
+            // over a card.
+            let pressed = event.state == HotKeyState::Pressed;
+            if cx.update(|cx| crate::screenshot_card::hotkey_event(event.id(), pressed, cx)) {
+                continue;
+            }
             // Pressed only, like the Tauri handler (`hotkeys.rs:183-185`).
             if event.state == HotKeyState::Pressed {
                 cx.update(|cx| dispatch_id(event.id(), pressed_at, cx));
@@ -285,6 +345,65 @@ pub fn set_recording_scopes(scopes: RecordingScopes, cx: &mut App) {
     unregister_scoped(cx);
     register_scoped_from_store(cx);
     crate::tray::refresh_menu(cx);
+}
+
+/// Registers `keys` for as long as another feature needs them, through the
+/// one manager the store's shortcuts use. A combo one of those shortcuts
+/// already owns, or one the OS refuses, is left out. Returns the combos now
+/// held; nothing while the Shortcuts page is recording a combo.
+pub fn hold(keys: &[HotKey], cx: &mut App) -> Vec<HotKey> {
+    if !cx.has_global::<Hotkeys>() || cx.global::<Hotkeys>().paused {
+        return Vec::new();
+    }
+    let hotkeys = cx.global_mut::<Hotkeys>();
+    let mut held = Vec::new();
+    for key in keys {
+        let taken = hotkeys
+            .bindings
+            .iter()
+            .any(|(existing, _)| existing.id() == key.id())
+            || hotkeys.held.iter().any(|existing| existing.id() == key.id());
+        if taken {
+            continue;
+        }
+        match hotkeys
+            .manager()
+            .and_then(|manager| manager.register(*key).map_err(|error| error.to_string()))
+        {
+            Ok(()) => {
+                hotkeys.held.push(*key);
+                held.push(*key);
+            }
+            Err(error) => tracing::debug!(id = key.id(), "held hotkey not registered: {error}"),
+        }
+    }
+    hotkeys.release_idle_manager();
+    held
+}
+
+/// Lets go of combos [`hold`] registered.
+pub fn release(keys: &[HotKey], cx: &mut App) {
+    if !cx.has_global::<Hotkeys>() {
+        return;
+    }
+    let hotkeys = cx.global_mut::<Hotkeys>();
+    let mine: Vec<HotKey> = keys
+        .iter()
+        .filter(|key| hotkeys.held.iter().any(|held| held.id() == key.id()))
+        .copied()
+        .collect();
+    if mine.is_empty() {
+        return;
+    }
+    if let Some(manager) = &hotkeys.manager
+        && let Err(error) = manager.unregister_all(&mine)
+    {
+        tracing::warn!("releasing held hotkeys failed: {error}");
+    }
+    hotkeys
+        .held
+        .retain(|held| !mine.iter().any(|key| key.id() == held.id()));
+    hotkeys.release_idle_manager();
 }
 
 /// Re-read the store and swap every OS registration -- the settings page's
@@ -313,12 +432,19 @@ pub fn pause(cx: &mut App) -> bool {
         return false;
     }
     unregister_all(cx);
+    #[cfg(target_os = "linux")]
+    crate::wayland_shortcuts::suspend(cx);
     let hotkeys = cx.global_mut::<Hotkeys>();
     hotkeys.paused = true;
     hotkeys.release_idle_manager();
     tracing::info!("global hotkeys paused while a shortcut is recorded");
     crate::tray::refresh_menu(cx);
     true
+}
+
+#[cfg(debug_assertions)]
+pub fn is_initialized(cx: &App) -> bool {
+    cx.has_global::<Hotkeys>()
 }
 
 pub fn is_paused(cx: &App) -> bool {
@@ -331,6 +457,7 @@ pub fn editing_blocked(cx: &App) -> bool {
     if cx
         .try_global::<Hotkeys>()
         .is_some_and(|hotkeys| hotkeys.capture_stop.is_some())
+        || crate::wayland_shortcuts::held_by_recording(cx)
     {
         return true;
     }
@@ -358,6 +485,20 @@ pub(crate) fn accelerator(action: HotkeyAction, cx: &App) -> Option<HotKey> {
         .iter()
         .find(|(_, bound)| *bound == action)
         .map(|(hotkey, _)| *hotkey)
+}
+
+/// Actions the OS registration currently carries, by store key. Empty before
+/// `init` and while the Shortcuts page has the bindings paused.
+pub fn registered_actions(cx: &App) -> Vec<&'static str> {
+    cx.try_global::<Hotkeys>()
+        .map(|hotkeys| {
+            hotkeys
+                .bindings
+                .iter()
+                .map(|(_, action)| action.store_key())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn unavailable_actions(cx: &App) -> Vec<&'static str> {
@@ -404,6 +545,7 @@ struct WaylandStop {
     label: String,
     ready: bool,
     cancel: flume::Sender<()>,
+    ended: flume::Sender<()>,
     worker: Option<tokio::task::JoinHandle<Result<(), String>>>,
     cleanup: Option<futures_util::future::Shared<gpui::Task<Result<(), String>>>>,
 }
@@ -417,6 +559,9 @@ enum WaylandStopEvent {
     Key(HotKeyState),
     Activate,
     Unavailable(String),
+    PortalApproved(usize),
+    PortalReleased,
+    Screenshot(String),
 }
 
 #[cfg(target_os = "linux")]
@@ -491,34 +636,120 @@ fn shortcut_change<'a>(
     }
 }
 
+/// GNOME and KDE remember an approved shortcut by its id, so every recording
+/// asks for the same one and the approval dialog appears only the first time.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const RECORDING_STOP_SHORTCUT_ID: &str = "cap-recording-stop";
+
+/// The combo the recording Stop shortcut asks the desktop for.
+#[cfg(target_os = "linux")]
+pub(crate) const RECORDING_STOP_TRIGGER: &str = "CTRL+SHIFT+F9";
+
+/// GNOME stores exactly the shortcuts of the last bind, approved in its dialog
+/// or granted without one (seen on GNOME 50: a screenshot-only bind after a
+/// recording dropped Stop, and the next recording asked again). So the
+/// screenshot session and a recording's session both bind this whole set.
+#[cfg(target_os = "linux")]
+pub(crate) fn portal_bind(
+    screenshots: &[crate::wayland_shortcuts::Request],
+) -> Vec<(&'static str, &'static str, Option<&str>)> {
+    std::iter::once((
+        RECORDING_STOP_SHORTCUT_ID,
+        tr::dialog::capture::shortcut_description(),
+        Some(RECORDING_STOP_TRIGGER),
+    ))
+    .chain(
+        screenshots
+            .iter()
+            .filter(|shortcut| shortcut.id != RECORDING_STOP_SHORTCUT_ID)
+            .map(|shortcut| {
+                (
+                    shortcut.id,
+                    shortcut.description,
+                    shortcut.trigger.as_deref(),
+                )
+            }),
+    )
+    .collect()
+}
+
 #[cfg(target_os = "linux")]
 fn reserve_wayland_stop(generation: u64, cx: &mut App) -> anyhow::Result<()> {
+    reserve_wayland_stop_for(generation, false, cx)
+}
+
+/// A Wayland Stop control is still reserved or being cleaned up.
+#[cfg(target_os = "linux")]
+pub fn wayland_stop_reserved(cx: &App) -> bool {
+    cx.has_global::<WaylandStop>()
+}
+
+/// The Stop control of a Wayland recording that keeps its controls on
+/// screen: the tray Stop icon wherever a hidden recording would land on it,
+/// and no shortcut that would have to be approved. Start does not wait.
+#[cfg(target_os = "linux")]
+pub fn reserve_visible_wayland_stop(generation: u64, cx: &mut App) -> anyhow::Result<()> {
+    reserve_wayland_stop_for(generation, true, cx)
+}
+
+#[cfg(target_os = "linux")]
+fn reserve_wayland_stop_for(generation: u64, visible: bool, cx: &mut App) -> anyhow::Result<()> {
     anyhow::ensure!(
         !cx.has_global::<WaylandStop>(),
         "A recording Stop control is already reserved"
     );
+    // A recording with its controls on screen binds no shortcut, so the
+    // screenshot shortcuts keep their session.
+    let hold = if visible {
+        crate::wayland_shortcuts::RecordingHold::default()
+    } else {
+        crate::wayland_shortcuts::hold_for_recording(cx)
+    };
     let (cancel, cancelled) = flume::bounded(1);
+    let (ended, capture_ended) = flume::bounded(1);
     let (events, received) = flume::unbounded();
-    let worker =
-        gpui_tokio::Tokio::handle(cx).spawn(run_wayland_stop(generation, cancelled, events));
+    let worker = gpui_tokio::Tokio::handle(cx).spawn(run_wayland_stop(
+        generation,
+        visible,
+        hold,
+        cancelled,
+        capture_ended,
+        events,
+    ));
     cx.set_global(WaylandStop {
         generation,
         label: tr::dialog::capture::approve_shortcut().into(),
         ready: false,
         cancel,
+        ended,
         worker: Some(worker),
         cleanup: None,
     });
     cx.spawn(async move |cx| {
         while let Ok(event) = received.recv_async().await {
             cx.update(|cx| {
-                if !cx.has_global::<WaylandStop>() {
+                if cx
+                    .try_global::<WaylandStop>()
+                    .is_none_or(|stop| stop.generation != generation)
+                {
                     return;
                 }
+                let event = match event {
+                    WaylandStopEvent::PortalApproved(screenshots) => {
+                        crate::wayland_shortcuts::recording_approved(screenshots, cx);
+                        return;
+                    }
+                    WaylandStopEvent::PortalReleased => {
+                        crate::wayland_shortcuts::release_from_recording(cx);
+                        return;
+                    }
+                    WaylandStopEvent::Screenshot(id) => {
+                        crate::wayland_shortcuts::activated_by_recording(&id, cx);
+                        return;
+                    }
+                    event => event,
+                };
                 let stop = cx.global_mut::<WaylandStop>();
-                if stop.generation != generation {
-                    return;
-                }
                 match event {
                     WaylandStopEvent::Ready(label) => {
                         tracing::info!(%label, "recording Stop control ready");
@@ -574,14 +805,90 @@ fn reserve_wayland_stop(generation: u64, cx: &mut App) -> anyhow::Result<()> {
 #[cfg(target_os = "linux")]
 async fn run_wayland_stop(
     generation: u64,
+    visible: bool,
+    hold: crate::wayland_shortcuts::RecordingHold,
     cancel: flume::Receiver<()>,
+    capture_ended: flume::Receiver<()>,
     events: flume::Sender<WaylandStopEvent>,
 ) -> Result<(), String> {
+    if visible {
+        // Binding the shortcut may ask the person, and no question may come
+        // up while a recording runs. GNOME and KDE ask; where their portal
+        // opens a session a hidden recording would use the shortcut, so none
+        // then. Everywhere else a hidden recording ends on the tray (Hyprland
+        // binds without describing the shortcut), and so does this one.
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        if asks_before_binding(&desktop) {
+            match portal_session_opens().await {
+                Ok(()) => {
+                    tracing::info!(
+                        "the Stop shortcut needs the person's approval; the controls stop this recording"
+                    );
+                    return Ok(());
+                }
+                Err(error) => {
+                    tracing::info!(%error, "the shortcut portal is unavailable");
+                }
+            }
+        }
+        tracing::info!("Using the recording Stop tray while the controls are on screen");
+        return match run_tray_stop(generation, &cancel, &capture_ended, &events).await {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let _ = events.send(WaylandStopEvent::Unavailable(error.to_string()));
+                if error.is::<StopTrayNeverRegistered>() {
+                    Ok(())
+                } else {
+                    Err(error.to_string())
+                }
+            }
+        };
+    }
     let mut ready = false;
     let mut fallback_safe = true;
-    let result =
-        run_portal_stop(generation, &cancel, &events, &mut ready, &mut fallback_safe).await;
+    // Two Cap sessions binding the same shortcuts must not overlap: without a
+    // confirmed close of the screenshot session, use the tray instead.
+    // Nothing is opened before that close, so a cancel while waiting has
+    // nothing to clean up. A session still closing is handed back, so the
+    // next screenshot session waits for it instead of overlapping it.
+    let idle_closed = match hold.idle_session {
+        Some(mut idle_session) => {
+            let waited = tokio::select! {
+                _ = cancel.recv_async() => None,
+                closed = tokio::time::timeout(std::time::Duration::from_secs(8), &mut idle_session) => Some(closed),
+            };
+            match waited {
+                None => {
+                    crate::wayland_shortcuts::hand_back_closing_session(idle_session);
+                    return Ok(());
+                }
+                Some(Ok(closed)) => matches!(closed, Ok(true)),
+                Some(Err(_)) => {
+                    crate::wayland_shortcuts::hand_back_closing_session(idle_session);
+                    false
+                }
+            }
+        }
+        None => true,
+    };
+    let result = if idle_closed {
+        run_portal_stop(
+            &hold.screenshots,
+            &cancel,
+            &events,
+            &mut ready,
+            &mut fallback_safe,
+        )
+        .await
+    } else {
+        Err(anyhow::anyhow!(
+            "The screenshot shortcut session has not closed"
+        ))
+    };
     if cancel.is_disconnected() || !cancel.is_empty() {
+        if !idle_closed {
+            return Ok(());
+        }
         return result.map_err(|error| error.to_string());
     }
     if result.is_ok() {
@@ -604,7 +911,8 @@ async fn run_wayland_stop(
     if let Err(error) = result {
         tracing::info!(%error, "Using the recording Stop tray instead of GlobalShortcuts");
     }
-    match run_tray_stop(generation, &cancel, &events).await {
+    let _ = events.send(WaylandStopEvent::PortalReleased);
+    match run_tray_stop(generation, &cancel, &capture_ended, &events).await {
         Ok(()) => Ok(()),
         Err(error) => {
             let _ = events.send(WaylandStopEvent::Unavailable(error.to_string()));
@@ -636,8 +944,8 @@ impl std::fmt::Display for StopTrayNeverRegistered {
 impl std::error::Error for StopTrayNeverRegistered {}
 
 #[cfg(target_os = "linux")]
-fn wayland_stop_icon() -> anyhow::Result<cap_utils::linux_recording_stop::StopTrayIcon> {
-    let image = image::load_from_memory(include_bytes!("../assets/tray/tray-stop-icon.png"))?
+fn wayland_tray_icon(png: &[u8]) -> anyhow::Result<cap_utils::linux_recording_stop::StopTrayIcon> {
+    let image = image::load_from_memory(png)?
         .resize_exact(32, 32, image::imageops::FilterType::Triangle)
         .into_rgba8();
     cap_utils::linux_recording_stop::StopTrayIcon::from_rgba(
@@ -646,6 +954,27 @@ fn wayland_stop_icon() -> anyhow::Result<cap_utils::linux_recording_stop::StopTr
         image.as_raw(),
     )
     .map_err(anyhow::Error::msg)
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_stop_icons() -> anyhow::Result<(
+    cap_utils::linux_recording_stop::StopTrayIcon,
+    cap_utils::linux_recording_stop::StopTrayIcon,
+)> {
+    Ok((
+        wayland_tray_icon(include_bytes!("../assets/tray/tray-start-icon.png"))?,
+        wayland_tray_icon(include_bytes!("../assets/tray/tray-stop-icon.png"))?,
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_stop_labels() -> cap_utils::linux_recording_stop::StopTrayLabels {
+    cap_utils::linux_recording_stop::StopTrayLabels {
+        start_title: tr::dialog::capture::tray_start_title().into(),
+        stop_title: tr::dialog::capture::tray_stop_title().into(),
+        start_entry: tr::dialog::capture::tray_start_entry().into(),
+        stop_entry: tr::dialog::capture::tray_stop_entry().into(),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -662,25 +991,37 @@ async fn join_wayland_stop_worker(
 async fn run_tray_stop(
     generation: u64,
     cancel: &flume::Receiver<()>,
+    capture_ended: &flume::Receiver<()>,
     events: &flume::Sender<WaylandStopEvent>,
 ) -> anyhow::Result<()> {
     use cap_utils::linux_recording_stop::{StopTray, StopTrayEvent};
-    let icon = wayland_stop_icon()
+    // Cap's own tray item leaves until this control's item is closed again.
+    let _aside = crate::tray::StepAside::begin().await;
+    let (start_icon, stop_icon) = wayland_stop_icons()
         .map_err(|error| anyhow::Error::new(StopTrayNeverRegistered(error.to_string())))?;
-    let tray = StopTray::open(generation, icon).await.map_err(|error| {
-        if error.can_fallback() {
-            anyhow::Error::new(StopTrayNeverRegistered(error.to_string()))
-        } else {
-            anyhow::anyhow!("Recording Stop tray registration cleanup is unconfirmed: {error}")
-        }
-    })?;
+    let tray = StopTray::open(generation, start_icon, stop_icon, wayland_stop_labels())
+        .await
+        .map_err(|error| {
+            if error.can_fallback() {
+                anyhow::Error::new(StopTrayNeverRegistered(error.to_string()))
+            } else {
+                anyhow::anyhow!("Recording Stop tray registration cleanup is unconfirmed: {error}")
+            }
+        })?;
     let received = tray.events();
     let outcome = async {
         events.send(WaylandStopEvent::Ready(tr::dialog::capture::tray_stop_hint().into()))?;
+        let mut ended = false;
         loop {
             tokio::select! {
                 biased;
                 _ = cancel.recv_async() => return Ok(()),
+                signal = capture_ended.recv_async(), if !ended => {
+                    ended = true;
+                    if signal.is_ok() {
+                        tray.show_ended().await;
+                    }
+                }
                 event = received.recv_async() => match event? {
                     StopTrayEvent::Activated { generation: owner } if owner == generation => events.send(WaylandStopEvent::Activate)?,
                     StopTrayEvent::Unavailable { generation: owner } if owner == generation => anyhow::bail!("The recording Stop tray is no longer available"),
@@ -693,9 +1034,37 @@ async fn run_tray_stop(
     outcome.and(closed)
 }
 
+/// Whether the desktop asks the person before a GlobalShortcuts bind: GNOME
+/// and KDE do, from `XDG_CURRENT_DESKTOP` (a `:`-separated list).
+#[cfg(any(target_os = "linux", test))]
+fn asks_before_binding(current_desktop: &str) -> bool {
+    current_desktop
+        .split(':')
+        .any(|desktop| desktop.eq_ignore_ascii_case("GNOME") || desktop.eq_ignore_ascii_case("KDE"))
+}
+
+/// Whether the GlobalShortcuts portal opens a session for Cap, closed again
+/// at once. Nothing is bound, so nothing is asked or stored.
+#[cfg(target_os = "linux")]
+async fn portal_session_opens() -> anyhow::Result<()> {
+    use ashpd::desktop::global_shortcuts::GlobalShortcuts;
+    use std::time::Duration;
+    let portal = tokio::time::timeout(Duration::from_secs(5), GlobalShortcuts::new()).await??;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        portal.get_property::<u32>("version"),
+    )
+    .await??;
+    let session = tokio::time::timeout(Duration::from_secs(5), portal.create_session()).await??;
+    if let Err(error) = tokio::time::timeout(Duration::from_secs(3), session.close()).await {
+        tracing::warn!(%error, "the probe shortcut session did not close in time");
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 async fn run_portal_stop(
-    generation: u64,
+    screenshots: &[crate::wayland_shortcuts::Request],
     cancel: &flume::Receiver<()>,
     events: &flume::Sender<WaylandStopEvent>,
     ready: &mut bool,
@@ -714,13 +1083,13 @@ async fn run_portal_stop(
     *fallback_safe = false;
     let outcome = async {
         let session_path = serde_json::to_value(&session)?.as_str().ok_or_else(|| anyhow::anyhow!("Invalid shortcut session identity"))?.to_owned();
-        let shortcut_id = format!("cap-recording-stop-{generation}");
+        let shortcut_id = RECORDING_STOP_SHORTCUT_ID;
         let activated = portal.receive_activated().await?;
         let deactivated = portal.receive_deactivated().await?;
         let changed = portal.receive_shortcuts_changed().await?;
         let closed = session.receive_closed().await?;
         futures_util::pin_mut!(activated, deactivated, changed, closed);
-        let shortcuts = [NewShortcut::new(&shortcut_id, tr::dialog::capture::shortcut_description()).preferred_trigger("CTRL+SHIFT+F9")];
+        let shortcuts: Vec<NewShortcut> = portal_bind(screenshots).iter().map(|(id, description, trigger)| NewShortcut::new(*id, *description).preferred_trigger(*trigger)).collect();
         let bind = portal.bind_shortcuts(&session, &shortcuts, None);
         let response = tokio::select! {
             _ = cancel.recv_async() => return Ok(()),
@@ -729,6 +1098,8 @@ async fn run_portal_stop(
         let shortcut = response.shortcuts().iter().find(|shortcut| shortcut.id() == shortcut_id).ok_or_else(|| anyhow::anyhow!("The portal did not grant the recording Stop shortcut"))?;
         let label = shortcut.trigger_description();
         anyhow::ensure!(!label.trim().is_empty(), "The portal did not describe the granted Stop shortcut");
+        let granted_screenshots = response.shortcuts().iter().filter(|granted| screenshots.iter().any(|shortcut| shortcut.id == granted.id())).count();
+        events.send(WaylandStopEvent::PortalApproved(granted_screenshots))?;
         events.send(WaylandStopEvent::Ready(clean_capture_shortcut_label(label)))?;
         *ready = true;
         loop {
@@ -737,17 +1108,19 @@ async fn run_portal_stop(
                 _ = cancel.recv_async() => return Ok(()),
                 event = activated.next() => {
                     let event = event.ok_or_else(|| anyhow::anyhow!("Recording shortcut activation stream closed"))?;
-                    if event.session_handle().as_str() == session_path && event.shortcut_id() == shortcut_id { events.send(WaylandStopEvent::Key(HotKeyState::Pressed))?; }
+                    if event.session_handle().as_str() != session_path { continue; }
+                    if event.shortcut_id() == shortcut_id { crate::wayland_clipboard::remember_stop_activation(event.options().get("activation_token").and_then(|token| token.downcast_ref::<&str>().ok())); events.send(WaylandStopEvent::Key(HotKeyState::Pressed))?; }
+                    else if screenshots.iter().any(|shortcut| shortcut.id == event.shortcut_id()) { events.send(WaylandStopEvent::Screenshot(event.shortcut_id().to_owned()))?; }
                 }
                 event = deactivated.next() => {
                     let event = event.ok_or_else(|| anyhow::anyhow!("Recording shortcut release stream closed"))?;
-                    if event.session_handle().as_str() == session_path && event.shortcut_id() == shortcut_id { events.send(WaylandStopEvent::Key(HotKeyState::Released))?; }
+                    if event.session_handle().as_str() == session_path && event.shortcut_id() == shortcut_id { crate::wayland_clipboard::remember_stop_release_activation(event.options().get("activation_token").and_then(|token| token.downcast_ref::<&str>().ok())); events.send(WaylandStopEvent::Key(HotKeyState::Released))?; }
                 }
                 event = changed.next() => {
                     let event = event.ok_or_else(|| anyhow::anyhow!("Recording shortcut change stream closed"))?;
                     if event.session_handle().as_str() != session_path { continue; }
                     let shortcuts = event.shortcuts().iter().map(|shortcut| (shortcut.id(), shortcut.trigger_description()));
-                    match shortcut_change(shortcuts, &shortcut_id) {
+                    match shortcut_change(shortcuts, shortcut_id) {
                         ShortcutChange::Relabel(label) => events.send(WaylandStopEvent::Ready(clean_capture_shortcut_label(&label)))?,
                         ShortcutChange::Unchanged => {}
                         ShortcutChange::Removed => anyhow::bail!("The recording shortcut was removed. Recording has stopped."),
@@ -757,6 +1130,9 @@ async fn run_portal_stop(
             }
         }
     }.await;
+    // The recording this Stop control served has ended; a later link copy
+    // must not raise Cap with its press's token.
+    crate::wayland_clipboard::forget_stop_activation();
     let closed = tokio::time::timeout(Duration::from_secs(3), session.close()).await;
     match closed {
         Ok(Ok(())) => {
@@ -767,6 +1143,11 @@ async fn run_portal_stop(
         Err(error) => Err(error.into()),
     }
 }
+
+/// The engine's own text for a taken key is a debug dump; the person reads
+/// this (translated where it is shown) and the log keeps the dump.
+#[cfg(target_os = "linux")]
+const STOP_KEY_TAKEN: &str = "Another app is using Ctrl+Shift+F9, so recording has not started. Close that app or change its shortcut, then try again.";
 
 #[cfg(target_os = "linux")]
 pub fn reserve_clean_capture_stop(
@@ -795,11 +1176,22 @@ pub fn reserve_clean_capture_stop(
         anyhow::bail!(tr::dialog::capture::shortcut_conflict());
     }
     if actions.is_empty() {
-        let registered = hotkeys
-            .manager()
-            .and_then(|manager| manager.register(key).map_err(|error| error.to_string()));
+        let registered = hotkeys.manager().and_then(|manager| {
+            manager.register(key).map_err(|error| {
+                // X11 reports a key another client grabbed as already registered.
+                if matches!(error, global_hotkey::Error::AlreadyRegistered(_)) {
+                    tracing::warn!(%error, "another app holds the recording Stop shortcut");
+                    STOP_KEY_TAKEN.to_string()
+                } else {
+                    error.to_string()
+                }
+            })
+        });
         if let Err(error) = registered {
             hotkeys.release_idle_manager();
+            if error == STOP_KEY_TAKEN {
+                anyhow::bail!(STOP_KEY_TAKEN);
+            }
             anyhow::bail!("Ctrl+Shift+F9 is unavailable: {error}. Recording has not started.");
         }
     }
@@ -833,6 +1225,18 @@ pub fn begin_wayland_stop_cleanup(cx: &mut App) -> CleanStopCleanup {
     Box::pin(async { Ok(()) })
 }
 
+/// The tray control stops showing a recording at once; its removal still waits
+/// for Cap's windows to come back.
+#[cfg(target_os = "linux")]
+pub fn clean_capture_stop_ended(generation: u64, cx: &mut App) {
+    if let Some(stop) = cx
+        .try_global::<WaylandStop>()
+        .filter(|stop| stop.generation == generation)
+    {
+        let _ = stop.ended.try_send(());
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub fn release_clean_capture_stop(cx: &mut App) {
     if !cx.has_global::<Hotkeys>() {
@@ -858,6 +1262,7 @@ pub fn complete_clean_capture_stop(generation: u64, cx: &mut App) {
         .is_some_and(|stop| stop.generation == generation && stop.cleanup.is_some())
     {
         let _closed = cx.remove_global::<WaylandStop>();
+        crate::wayland_shortcuts::release_from_recording(cx);
     }
 }
 
@@ -948,6 +1353,10 @@ fn registers_now(action: HotkeyAction, scopes: RecordingScopes) -> bool {
     match action {
         HotkeyAction::AddRecordingMarker => scopes.markers,
         HotkeyAction::ToggleDrawing => scopes.drawing,
+        // Unregistered where no engine exists, so the combos stay with other apps.
+        HotkeyAction::Shot(crate::screenshot_entry::ShotAction::Text)
+        | HotkeyAction::CaptureTextWithLineBreaks
+        | HotkeyAction::CaptureTextWithoutLineBreaks => crate::text_capture::SUPPORTED,
         _ => true,
     }
 }
@@ -968,6 +1377,8 @@ fn register_from_store(cx: &mut App) {
     hotkeys.release_idle_manager();
     tracing::info!(count = hotkeys.bindings.len(), "global hotkeys registered");
     crate::tray::refresh_menu(cx);
+    #[cfg(target_os = "linux")]
+    crate::wayland_shortcuts::sync(cx);
 }
 
 fn register_scoped_from_store(cx: &mut App) {
@@ -1035,6 +1446,13 @@ pub fn dispatch_for_harness(key: &str, cx: &mut App) {
     }
 }
 
+/// A shortcut the desktop pressed for Cap (the Wayland GlobalShortcuts
+/// portal), dispatched as if its own grab had fired.
+#[cfg(target_os = "linux")]
+pub(crate) fn dispatch_now(action: HotkeyAction, cx: &mut App) {
+    dispatch(action, std::time::Instant::now(), cx);
+}
+
 // The Tauri handler carries a ⌘, special case (`shortcut.mods ==
 // Modifiers::META && shortcut.key == Code::Comma` opens Settings,
 // `hotkeys.rs:191-196` over there) that is dead code at this pin:
@@ -1065,11 +1483,58 @@ fn actions_for(bindings: &[(HotKey, HotkeyAction)], id: u32) -> Vec<HotkeyAction
 /// Tauri commands' own early returns.
 fn dispatch(action: HotkeyAction, pressed_at: std::time::Instant, cx: &mut App) {
     tracing::info!(?action, "global hotkey");
+    // Another capture asked for during a self-timer countdown: the countdown
+    // stops with nothing taken, and the new capture starts as it would once
+    // the countdown's overlays and dim are off screen.
+    if starts_a_capture(action)
+        && let Some(leaving) = crate::capture_overlay::cancel_countdown(cx)
+    {
+        tracing::info!(?action, "self-timer countdown cancelled for a new capture");
+        cx.spawn(async move |cx| {
+            app_windows::overlays_gone(leaving, cx.background_executor().clone()).await;
+            cx.update(|cx| dispatch_capture(action, pressed_at, cx));
+        })
+        .detach();
+        return;
+    }
+    dispatch_capture(action, pressed_at, cx);
+}
+
+fn dispatch_capture(action: HotkeyAction, pressed_at: std::time::Instant, cx: &mut App) {
     match mode_plan(action, selected_mode(action, cx)) {
         ModePlan::Start(mode) => start_from_hotkey(mode, cx),
         ModePlan::Picker(kind, mode) => app_windows::arm_picker(kind, mode, cx),
         ModePlan::Select(mode) => app_windows::set_recording_mode(mode, cx),
         ModePlan::Capture | ModePlan::Unrelated => dispatch_without_mode(action, pressed_at, cx),
+    }
+}
+
+/// Whether `action` starts a screenshot capture (a picker, a session or a
+/// shot), as opposed to opening a window or acting on earlier captures.
+fn starts_a_capture(action: HotkeyAction) -> bool {
+    use crate::screenshot_entry::ShotAction;
+    match action {
+        HotkeyAction::ScreenshotDisplay
+        | HotkeyAction::ScreenshotWindow
+        | HotkeyAction::ScreenshotArea
+        | HotkeyAction::CaptureTextWithLineBreaks
+        | HotkeyAction::CaptureTextWithoutLineBreaks => true,
+        HotkeyAction::Shot(shot) => matches!(
+            shot,
+            ShotAction::AllInOne
+                | ShotAction::Area
+                | ShotAction::PreviousArea
+                | ShotAction::Fullscreen
+                | ShotAction::Window
+                | ShotAction::Scrolling
+                | ShotAction::SelfTimer
+                | ShotAction::Text
+                | ShotAction::AreaCopy
+                | ShotAction::AreaSave
+                | ShotAction::AreaAnnotate
+                | ShotAction::AreaPin
+        ),
+        _ => false,
     }
 }
 
@@ -1100,7 +1565,12 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
         }
         HotkeyAction::ToggleDrawing => crate::live_draw::toggle(cx),
         HotkeyAction::StopRecording => {
-            RecordingSession::global(cx).update(cx, |session, cx| session.stop(cx));
+            let session = RecordingSession::global(cx);
+            if session.read(cx).phase == Phase::Idle && app_windows::preparing_recording(cx) {
+                crate::deeplink::stop_recording(cx);
+            } else {
+                session.update(cx, |session, cx| session.stop(cx));
+            }
         }
         HotkeyAction::RestartRecording => {
             RecordingSession::global(cx).update(cx, |session, cx| session.restart(cx));
@@ -1120,17 +1590,6 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
                 cx,
             );
         }
-        // Falls through our own windows to the one beneath, like the picker
-        // list and the overlay hover (`devices::topmost_foreign_window_at_cursor`).
-        HotkeyAction::ScreenshotWindow => {
-            match crate::devices::topmost_foreign_window_at_cursor() {
-                Some(window) => crate::screenshot::take_screenshot(
-                    ScreenCaptureTarget::Window { id: window.id() },
-                    cx,
-                ),
-                None => tracing::warn!("no window under the cursor to screenshot"),
-            }
-        }
         HotkeyAction::StartRecording
         | HotkeyAction::StartStudioRecording
         | HotkeyAction::StartInstantRecording
@@ -1138,6 +1597,7 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
         | HotkeyAction::OpenRecordingPickerDisplay
         | HotkeyAction::OpenRecordingPickerWindow
         | HotkeyAction::OpenRecordingPickerArea
+        | HotkeyAction::ScreenshotWindow
         | HotkeyAction::ScreenshotArea => {
             tracing::error!(?action, "mode shortcut reached the modeless dispatch");
         }
@@ -1152,6 +1612,16 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
             crate::meetings_ui::documents::new_note(cx);
             cx.activate(true);
         }
+        HotkeyAction::Shot(action) => crate::screenshot_entry::run(action, cx),
+        HotkeyAction::CaptureTextWithLineBreaks => {
+            crate::text_capture::start(crate::text_capture::LineBreaks::Keep, cx)
+        }
+        HotkeyAction::CaptureTextWithoutLineBreaks => {
+            crate::text_capture::start(crate::text_capture::LineBreaks::Remove, cx)
+        }
+        HotkeyAction::PinLastScreenshot => crate::pinned_screenshots::pin_last_screenshot(cx),
+        HotkeyAction::TogglePinsVisibility => crate::pinned_screenshots::toggle_visibility(cx),
+        HotkeyAction::CloseAllPins => crate::pinned_screenshots::close_all(cx),
     }
 }
 
@@ -1344,6 +1814,46 @@ fn stored_target() -> Option<ScreenCaptureTarget> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn only_gnome_and_kde_ask_before_a_shortcut_bind() {
+        for desktop in ["GNOME", "ubuntu:GNOME", "KDE", "kde"] {
+            assert!(super::asks_before_binding(desktop), "{desktop}");
+        }
+        for desktop in ["Hyprland", "sway", "niri", "wlroots", ""] {
+            assert!(!super::asks_before_binding(desktop), "{desktop}");
+        }
+    }
+
+    #[test]
+    fn only_capture_shortcuts_cut_a_self_timer_countdown_short() {
+        use super::{HotkeyAction, starts_a_capture};
+        use crate::screenshot_entry::ShotAction;
+        for action in [
+            HotkeyAction::ScreenshotArea,
+            HotkeyAction::ScreenshotWindow,
+            HotkeyAction::ScreenshotDisplay,
+            HotkeyAction::CaptureTextWithLineBreaks,
+            HotkeyAction::Shot(ShotAction::Scrolling),
+            HotkeyAction::Shot(ShotAction::AllInOne),
+            HotkeyAction::Shot(ShotAction::PreviousArea),
+            HotkeyAction::Shot(ShotAction::SelfTimer),
+        ] {
+            assert!(starts_a_capture(action), "{action:?}");
+        }
+        for action in [
+            HotkeyAction::StartRecording,
+            HotkeyAction::StopRecording,
+            HotkeyAction::ToggleMeetingNotes,
+            HotkeyAction::PinLastScreenshot,
+            HotkeyAction::CloseAllPins,
+            HotkeyAction::Shot(ShotAction::CaptureHistory),
+            HotkeyAction::Shot(ShotAction::ToggleDesktopIcons),
+            HotkeyAction::Shot(ShotAction::OpenFile),
+        ] {
+            assert!(!starts_a_capture(action), "{action:?}");
+        }
+    }
+
+    #[test]
     fn the_manager_is_only_kept_while_a_shortcut_is_registered() {
         use super::{Code, HotKey, HotkeyAction, Hotkeys, Modifiers};
 
@@ -1353,6 +1863,7 @@ mod tests {
             unavailable: Vec::new(),
             paused: false,
             recording_scopes: super::RecordingScopes::default(),
+            held: Vec::new(),
             #[cfg(target_os = "linux")]
             capture_stop: None,
         };
@@ -1394,23 +1905,30 @@ mod tests {
             drawing: true,
         };
         for (_, action) in ACTION_KEYS {
-            assert!(registers_now(action, both));
+            let available = crate::text_capture::SUPPORTED
+                || !matches!(
+                    action,
+                    HotkeyAction::CaptureTextWithLineBreaks
+                        | HotkeyAction::CaptureTextWithoutLineBreaks
+                );
+            assert_eq!(registers_now(action, both), available, "{action:?}");
             assert_eq!(
                 registers_now(action, RecordingScopes::default()),
-                !matches!(
-                    action,
-                    HotkeyAction::AddRecordingMarker | HotkeyAction::ToggleDrawing
-                ),
+                available
+                    && !matches!(
+                        action,
+                        HotkeyAction::AddRecordingMarker | HotkeyAction::ToggleDrawing
+                    ),
                 "{action:?}"
             );
             assert_eq!(
                 registers_now(action, markers),
-                action != HotkeyAction::ToggleDrawing,
+                available && action != HotkeyAction::ToggleDrawing,
                 "{action:?}"
             );
             assert_eq!(
                 registers_now(action, drawing),
-                action != HotkeyAction::AddRecordingMarker,
+                available && action != HotkeyAction::AddRecordingMarker,
                 "{action:?}"
             );
         }
@@ -1466,7 +1984,34 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn actual_stop_asset_is_resized_for_shared_tray_contract() {
-        assert!(super::wayland_stop_icon().is_ok());
+        assert!(super::wayland_stop_icons().is_ok());
+    }
+
+    /// A recording start cancelled while the screenshot session is still
+    /// closing opened nothing, so its Stop worker must end cleanly; an error
+    /// here is kept by the cleanup and blocks every later recording.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_start_cancelled_during_the_handoff_ends_cleanly() {
+        let idle_session = tokio::spawn(std::future::pending::<bool>());
+        let (cancel, cancelled) = flume::bounded(1);
+        let (_ended, capture_ended) = flume::bounded(1);
+        let (events, _received) = flume::unbounded();
+        cancel.send(()).unwrap();
+        let hold = crate::wayland_shortcuts::RecordingHold {
+            screenshots: Vec::new(),
+            idle_session: Some(idle_session),
+        };
+        let ended = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            super::run_wayland_stop(1, false, hold, cancelled, capture_ended, events),
+        )
+        .await;
+        assert_eq!(ended, Ok(Ok(())));
+        // The still-closing session is handed back for the next screenshot
+        // session to wait on.
+        let closing = crate::wayland_shortcuts::take_closing_session();
+        assert!(closing.is_some_and(|session| !session.is_finished()));
     }
 
     #[cfg(target_os = "linux")]
@@ -1544,9 +2089,11 @@ mod tests {
                     HotkeyAction::ScreenshotArea => {
                         ModePlan::Picker(TargetType::Area, Mode::Screenshot)
                     }
-                    HotkeyAction::ScreenshotWindow | HotkeyAction::ScreenshotDisplay => {
-                        ModePlan::Capture
+                    HotkeyAction::ScreenshotWindow => {
+                        ModePlan::Picker(TargetType::Window, Mode::Screenshot)
                     }
+                    HotkeyAction::ScreenshotDisplay
+                    | HotkeyAction::Shot(_) => ModePlan::Capture,
                     HotkeyAction::CycleRecordingMode => ModePlan::Select(match selected {
                         Mode::Studio => Mode::Instant,
                         Mode::Instant => Mode::Screenshot,
@@ -1560,7 +2107,12 @@ mod tests {
                     | HotkeyAction::ToggleDrawing
                     | HotkeyAction::ToggleMeetingNotes
                     | HotkeyAction::OpenMeetingNotes
-                    | HotkeyAction::NewNote => ModePlan::Unrelated,
+                    | HotkeyAction::NewNote
+                    | HotkeyAction::CaptureTextWithLineBreaks
+                    | HotkeyAction::CaptureTextWithoutLineBreaks
+                    | HotkeyAction::PinLastScreenshot
+                    | HotkeyAction::TogglePinsVisibility
+                    | HotkeyAction::CloseAllPins => ModePlan::Unrelated,
                 };
                 assert_eq!(
                     mode_plan(action, selected),
@@ -1618,6 +2170,8 @@ mod tests {
             "screenshotDisplay",
             "screenshotWindow",
             "screenshotArea",
+            "screenshotPreviousArea",
+            "screenshotSelfTimer",
         ] {
             assert!(
                 HotkeyAction::from_store_key(key).is_some(),
@@ -1637,9 +2191,44 @@ mod tests {
             HotkeyAction::from_store_key("openMeetingNotes"),
             Some(HotkeyAction::OpenMeetingNotes)
         );
+        assert_eq!(
+            HotkeyAction::from_store_key("toggleDesktopIcons"),
+            Some(HotkeyAction::Shot(
+                crate::screenshot_entry::ShotAction::ToggleDesktopIcons
+            ))
+        );
         for (key, action) in ACTION_KEYS {
             assert_eq!(action.store_key(), key);
         }
+    }
+
+    /// The newer screenshot slots parse from their own keys and never run
+    /// a picker in a mode; the older three keep their variants.
+    #[test]
+    fn screenshot_slots_parse_and_capture_without_a_mode() {
+        use crate::screenshot_entry::{ALL, ShotAction};
+        for action in ALL {
+            let hotkey = HotkeyAction::for_shot(action);
+            assert_eq!(
+                HotkeyAction::from_store_key(action.store_key()),
+                Some(hotkey)
+            );
+            assert_eq!(hotkey.store_key(), action.store_key());
+            assert_eq!(
+                matches!(hotkey, HotkeyAction::Shot(_)),
+                !action.is_legacy(),
+                "{action:?}"
+            );
+            if !action.is_legacy() {
+                for selected in MODES {
+                    assert_eq!(mode_plan(hotkey, selected), ModePlan::Capture);
+                }
+            }
+        }
+        assert_eq!(
+            HotkeyAction::for_shot(ShotAction::Area),
+            HotkeyAction::ScreenshotArea
+        );
     }
 
     fn window(id: &str) -> ScreenCaptureTarget {
@@ -1776,7 +2365,7 @@ mod tests {
     /// every Wayland recording on GNOME 50.
     #[test]
     fn shortcuts_changed_after_bind_keeps_the_stop_control() {
-        let id = "cap-recording-stop-1";
+        let id = RECORDING_STOP_SHORTCUT_ID;
         assert_eq!(
             shortcut_change([(id, "Shift+Ctrl+F9")], id),
             ShortcutChange::Relabel("Shift+Ctrl+F9".into())
@@ -1791,6 +2380,14 @@ mod tests {
             shortcut_change([("other", "F8"), (id, "F9")], id),
             ShortcutChange::Relabel("F9".into())
         );
+    }
+
+    /// GNOME stores an approval under the shortcut's id. 0.6.3 asked for a
+    /// new id on every recording, so GNOME showed its approval dialog before
+    /// each one; the id must not change between recordings or releases.
+    #[test]
+    fn every_recording_asks_for_the_already_approved_stop_shortcut() {
+        assert_eq!(RECORDING_STOP_SHORTCUT_ID, "cap-recording-stop");
     }
 
     #[test]

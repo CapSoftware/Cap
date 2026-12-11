@@ -306,7 +306,7 @@ jobs:
       # The whole CLI suite, under Xvfb for the commands that read displays.
       - name: Test CLI
         if: ${{ !cancelled() }}
-        run: xvfb-run -a cargo test --locked -p cap
+        run: xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo test --locked -p cap
 
       - name: Test muxers, decoders and project files
         if: ${{ !cancelled() }}
@@ -400,6 +400,11 @@ jobs:
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             debug_path="$(cygpath "$GITHUB_WORKSPACE/target/debug")"
             export PATH="$debug_path:$PATH"
+            # cap-rendering only looks for DXC next to the test binary or in
+            # its profile dir, and setup.js fills the workspace target only.
+            profile="apps/desktop-gpui/target/${{ matrix.settings.target }}/debug"
+            mkdir -p "$profile"
+            cp target/native-deps/dxc/dxcompiler.dll target/native-deps/dxc/dxil.dll "$profile/"
           elif [[ "$RUNNER_OS" == "macOS" ]]; then
             frameworks="$GITHUB_WORKSPACE/apps/desktop-gpui/target/${{ matrix.settings.target }}/debug/Frameworks"
             mkdir -p "$frameworks"

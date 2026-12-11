@@ -15,6 +15,23 @@ import rows as rowlib  # noqa: E402
 import stats  # noqa: E402
 
 
+class PlaybackMetricsTest(unittest.TestCase):
+    def test_distinct_painted_frames_can_regress_while_delivery_holds(self):
+        line = ("playback fps=60.0 frames=1800 dropped=0 (rendered=1800 rendered_fps=60.0 "
+                "paints=1900 convert_avg=123us over 30.00s painted_frames=537 paint_submitted_fps=17.9)")
+        measured = rowlib.playback_metrics(line)
+        self.assertEqual(measured, {"fps": 60.0, "dropped": 0, "paint_submitted_fps": 17.9})
+        row = rowlib.ROWS["playback.reference"]
+        baseline = [dict(measured, paint_submitted_fps=58.0)] * 3
+        summary = stats.summarize_row(row.metrics, baseline, baseline)
+        self.assertEqual(proof.judge(row, summary, [measured] * 3, [], [], set())[1], ["paint_submitted_fps"])
+
+    def test_older_reports_do_not_borrow_paint_rates_from_other_samples(self):
+        log = ("playback fps=59.1 frames=1773 dropped=6 (paints=700)\n"
+               "playback fps=60.0 frames=1800 dropped=0 (paint_submitted_fps=58.0)")
+        self.assertEqual(rowlib.playback_metrics(log), {"fps": 59.1, "dropped": 6})
+
+
 class StatsTest(unittest.TestCase):
     def test_envelope_takes_the_widest_noise(self):
         s = stats.summarize_perf([10.0, 10.2, 9.9], [10.6, 10.5, 10.7])

@@ -157,6 +157,7 @@ pub struct Voices {
     /// Microphone lines the end-of-meeting pass found to be only the call
     /// heard through the speakers: duplicates of the call's own lines.
     echoes: Vec<String>,
+    echo_prefixes: HashMap<String, Vec<Word>>,
     /// The farm's voice turns per track (mic, system), source ms, by the
     /// meeting's own farm voice (see `farm_clip`).
     farm: [Vec<(u64, u64, usize)>; 2],
@@ -201,6 +202,7 @@ impl Voices {
             open: [None, None],
             published: Vec::new(),
             echoes: Vec::new(),
+            echo_prefixes: HashMap::new(),
             farm: [Vec::new(), Vec::new()],
             farm_voices: [Vec::new(), Vec::new()],
             farm_letters: [HashMap::new(), HashMap::new()],
@@ -512,6 +514,7 @@ impl Voices {
         if commit && let State::Ready(diarizer) = &mut self.state {
             let middles: Vec<u64> = words
                 .iter()
+                .filter(|w| w.text != crate::transcription::UNCLEAR_SPEECH)
                 .map(|w| (w.start_ms + w.end_ms.max(w.start_ms)) / 2)
                 .collect();
             diarizer.transcribed(track, start_sample, &middles);
@@ -526,7 +529,19 @@ impl Voices {
         let base = utterance_id(source, start_sample);
         let segment_start = timeline::samples_to_ms(start_sample);
         let groups: Vec<(Option<u32>, Vec<Word>)> = match labels {
-            Some(labels) if !labels.spans.is_empty() => group_words(labels, words),
+            Some(labels) if !labels.spans.is_empty() => {
+                let mut prefix = Vec::new();
+                let groups = group_words(labels, words, &mut prefix);
+                if commit
+                    && source == Source::Mic
+                    && !groups.is_empty()
+                    && (6..=128).contains(&prefix.len())
+                    && self.echo_prefixes.len() < 256
+                {
+                    self.echo_prefixes.insert(base.clone(), prefix);
+                }
+                groups
+            }
             _ => {
                 let speaker = if self.is_off() {
                     None
@@ -644,6 +659,10 @@ impl Voices {
         self.echo_stretches = stretches;
     }
 
+    pub fn take_echo_prefixes(&mut self) -> HashMap<String, Vec<Word>> {
+        std::mem::take(&mut self.echo_prefixes)
+    }
+
     pub fn take_echoes(&mut self) -> Vec<String> {
         std::mem::take(&mut self.echoes)
     }
@@ -696,7 +715,11 @@ fn best_overlap(labels: &SegmentLabels, start_ms: u64, end_ms: u64) -> Option<u3
         .or_else(|| labels.main_speaker().map(|s| s.0))
 }
 
-fn group_words(labels: &SegmentLabels, words: Vec<Word>) -> Vec<(Option<u32>, Vec<Word>)> {
+fn group_words(
+    labels: &SegmentLabels,
+    words: Vec<Word>,
+    prefix: &mut Vec<Word>,
+) -> Vec<(Option<u32>, Vec<Word>)> {
     let mut groups: Vec<((u32, bool), Vec<Word>)> = Vec::new();
     for word in words {
         let mid = (word.start_ms + word.end_ms.max(word.start_ms)) / 2;
@@ -721,6 +744,9 @@ fn group_words(labels: &SegmentLabels, words: Vec<Word>) -> Vec<(Option<u32>, Ve
             Some((last, words)) if *last == key => words.push(word),
             _ => groups.push((key, vec![word])),
         }
+    }
+    for (_, words) in groups.iter_mut().take_while(|((_, echo), _)| *echo) {
+        prefix.append(words);
     }
     groups
         .into_iter()

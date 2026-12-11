@@ -6,6 +6,7 @@ use gpui::{
 
 use crate::editor::{ContextMenu, Drag, DragUnit, NotesEditor, NotesEvent};
 use crate::layout;
+use crate::store::SourceTarget;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Hit {
@@ -125,11 +126,27 @@ impl NotesEditor {
                 .borrow()
                 .source_hits
                 .iter()
-                .find(|(bounds, _, label)| *label && bounds.contains(&event.position))
-                .and_then(|(_, mark, _)| self.sources.get(*mark))
-                .map(|mark| mark.key);
-            if let Some(key) = source {
-                cx.emit(NotesEvent::SourceClicked(key));
+                .find(|(bounds, _, target)| {
+                    *target != SourceTarget::Text && bounds.contains(&event.position)
+                })
+                .and_then(|(_, index, target)| {
+                    let mark = self.sources.get(*index)?;
+                    let block = self.document().blocks.get(mark.block)?;
+                    if block.origin != cap_notes::Origin::Generated
+                        || block.text.as_str() != mark.text.as_ref()
+                    {
+                        return None;
+                    }
+                    match target {
+                        SourceTarget::Timestamp => Some(NotesEvent::SourceClicked(mark.key)),
+                        SourceTarget::Play if mark.playable => {
+                            Some(NotesEvent::SourcePlay(mark.key))
+                        }
+                        _ => None,
+                    }
+                });
+            if let Some(event) = source {
+                cx.emit(event);
                 return;
             }
             let person = self
@@ -337,10 +354,10 @@ impl NotesEditor {
             let label = store
                 .source_hits
                 .iter()
-                .find(|(bounds, _, label)| *label && bounds.contains(&at));
+                .find(|(bounds, _, target)| *target != SourceTarget::Text && bounds.contains(&at));
             label
                 .or_else(|| store.source_hits.iter().find(|(b, _, _)| b.contains(&at)))
-                .map(|(_, mark, label)| (*mark, *label))
+                .map(|(_, mark, target)| (*mark, *target != SourceTarget::Text))
         });
         let before = self.source_hover.map(|h| (h.mark, h.on_label));
         if found == before {

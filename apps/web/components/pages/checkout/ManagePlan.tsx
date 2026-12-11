@@ -24,6 +24,7 @@ import { trackEvent } from "@/app/utils/analytics";
 import { useEnded } from "@/components/pages/blackfriday/Claim";
 import { CODE } from "@/components/pages/blackfriday/content";
 import { BTN_PRIMARY } from "@/components/pages/HomeTwo/theme";
+import { SeatChangeNotice } from "@/components/SeatChangeNotice";
 import type {
 	CapFridayQuote,
 	CapFridayRedeemResult,
@@ -329,6 +330,8 @@ function AddSeats({
 	const preview = quote?.plan === planVersion ? quote.preview : null;
 	const [submitting, setSubmitting] = useState(false);
 	const [result, setResult] = useState<AddSeatsResult | null>(null);
+	const failure =
+		result?.ok === false ? result : preview?.ok === false ? preview : null;
 	const [friday, setFriday] = useState<CapFridayView | null>(capFriday);
 	const [fridayResult, setFridayResult] =
 		useState<CapFridayRedeemResult | null>(null);
@@ -400,15 +403,21 @@ function AddSeats({
 			: formatAmount(perSeatPerPeriod * seats, details.currency);
 
 	const submit = async () => {
-		if (submitting || pastDue || !preview?.ok) return;
+		if (submitting || pastDue || !preview?.ok || failure?.paymentUrl) return;
 		setSubmitting(true);
-		trackEvent("checkout_seats_added", { from: current, to: seats });
 		const next = await addSeats(seats).catch(
-			(): AddSeatsResult => ({ ok: false, message: "Couldn't add the seats." }),
+			(): AddSeatsResult => ({
+				ok: false,
+				message:
+					"We couldn't confirm the seat change. Refresh and check your seats before trying again.",
+			}),
 		);
 		setResult(next);
 		setSubmitting(false);
-		if (next.ok) router.refresh();
+		if (next.ok) {
+			trackEvent("checkout_seats_added", { from: current, to: seats });
+			router.refresh();
+		}
 	};
 
 	const summary = (
@@ -517,9 +526,10 @@ function AddSeats({
 							<div className="flex items-center gap-1.5">
 								<button
 									type="button"
-									onClick={() =>
-										setSeats((value) => Math.max(current + 1, value - 1))
-									}
+									onClick={() => {
+										setResult(null);
+										setSeats((value) => Math.max(current + 1, value - 1));
+									}}
 									disabled={seats <= current + 1 || submitting}
 									className={STEP_BTN}
 									aria-label="Remove a seat"
@@ -531,9 +541,10 @@ function AddSeats({
 								</span>
 								<button
 									type="button"
-									onClick={() =>
-										setSeats((value) => Math.min(MAX_SEATS, value + 1))
-									}
+									onClick={() => {
+										setResult(null);
+										setSeats((value) => Math.min(MAX_SEATS, value + 1));
+									}}
 									disabled={seats >= MAX_SEATS || submitting}
 									className={STEP_BTN}
 									aria-label="Add a seat"
@@ -576,18 +587,25 @@ function AddSeats({
 							</p>
 						) : null}
 
-						{preview?.ok === false || result?.ok === false ? (
-							<p
-								role="alert"
-								className="mt-5 rounded-[12px] border border-[rgba(180,50,46,0.2)] bg-[#FDF3F2] px-3.5 py-3 text-[14px] leading-[1.45] text-[#8F2724]"
-							>
-								{result?.ok === false
-									? result.message
-									: preview?.ok === false
-										? preview.message
-										: null}
+						{failure && (
+							<p className="mt-5 rounded-[12px] border border-[rgba(180,50,46,0.2)] bg-[#FDF3F2] px-3.5 py-3 text-[14px] leading-[1.45] text-[#8F2724]">
+								<SeatChangeNotice
+									{...failure}
+									afterPayment={
+										<>
+											After paying,{" "}
+											<Link
+												href="/dashboard/settings/organization/members"
+												className="underline underline-offset-2"
+											>
+												check your seats on the Members page
+											</Link>
+											.
+										</>
+									}
+								/>
 							</p>
-						) : null}
+						)}
 
 						{pastDue ? (
 							<Link
@@ -600,7 +618,7 @@ function AddSeats({
 							<button
 								type="button"
 								onClick={submit}
-								disabled={submitting || !preview?.ok}
+								disabled={submitting || !preview?.ok || !!failure?.paymentUrl}
 								className={classNames(
 									BTN_PRIMARY,
 									"mt-7 w-full gap-2 disabled:cursor-not-allowed disabled:opacity-60",

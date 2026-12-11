@@ -14,13 +14,9 @@ fn find_device(
     info: &CameraInfo,
 ) -> Result<Option<cap_camera_windows::VideoDeviceInfo>, cap_camera_windows::GetDevicesError> {
     let devices = cap_camera_windows::get_devices()?;
-    Ok(devices.into_iter().find(
-        |d| match (ModelID::from_windows(d).as_ref(), info.model_id()) {
-            (Some(a), Some(b)) => a == b,
-            (None, None) => d.id() == info.device_id(),
-            _ => false,
-        },
-    ))
+    Ok(devices
+        .into_iter()
+        .find(|device| device.id() == info.device_id()))
 }
 
 impl CameraInfo {

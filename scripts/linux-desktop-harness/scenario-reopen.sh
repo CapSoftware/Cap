@@ -5,6 +5,8 @@
 # not pass them). Prints key=value results to $HARNESS_OUT/result.txt.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=panics.sh
+source "$here/panics.sh"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 out=${HARNESS_OUT:-/out}
@@ -40,3 +42,4 @@ else
   grep -h "reopen\|activation" "$out/second.log" | tail -2 >>"$out/actions.log"
 fi
 if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then result cap_alive yes; else result cap_alive no; fi
+result panics "$(cap_panics "$out"/*.log "$out/profile/logs")"

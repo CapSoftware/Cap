@@ -1,21 +1,28 @@
-//! A new blank project opens as a blank slate in the player's place: a short
-//! title, adding clips as the lead action and the other add flows under it,
-//! and files dropped on it are imported. It is editor chrome only, never
-//! rendered into frames, and once anything is added it fades out for good.
+//! A new blank project opens as an empty state in the player's place: it
+//! says the project is empty, shows clips landing on a small timeline, and
+//! offers the three ways to fill it: drop files anywhere on the window,
+//! import, or record a clip into this project. It is editor chrome only,
+//! never rendered into frames, and once anything is added it fades out for
+//! good.
 
 use std::path::PathBuf;
 
-use gpui::{App, ExternalPaths};
+use gpui::{App, ExternalPaths, FileDropEvent};
 
 use super::*;
 use crate::editor_timeline::TrackKind;
 
+#[path = "blank_start_art.rs"]
+mod art;
+
 const LEAVE: Duration = Duration::from_millis(220);
 const ENTER: Duration = Duration::from_millis(240);
 const PANEL_REVEAL: Duration = Duration::from_millis(260);
-const COLUMN_WIDTH: f32 = 300.;
+const COLUMN_WIDTH: f32 = 380.;
 const SLATE_PADDING: f32 = 32.;
-const SECONDARY: [Action; 4] = [Action::Keys, Action::Text, Action::Music, Action::Image];
+const BUTTON_HEIGHT: f32 = 36.;
+/// A quick switch away and back does not replay the picture.
+const REPLAY_AFTER: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum BlankStart {
@@ -34,55 +41,11 @@ pub(super) struct BlankPanel {
     reveals: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Action {
-    Clips,
-    Keys,
-    Text,
-    Music,
-    Image,
-}
-
-impl Action {
-    fn track(self) -> TrackKind {
-        match self {
-            Self::Clips => TrackKind::Clip,
-            Self::Keys => TrackKind::Keyboard,
-            Self::Text => TrackKind::Text,
-            Self::Music => TrackKind::Audio,
-            Self::Image => TrackKind::Image,
-        }
-    }
-
-    fn id(self) -> &'static str {
-        match self {
-            Self::Clips => "blank-start-clips",
-            Self::Keys => "blank-start-keys",
-            Self::Text => "blank-start-text",
-            Self::Music => "blank-start-music",
-            Self::Image => "blank-start-image",
-        }
-    }
-
-    fn detail(self) -> Option<&'static str> {
-        Some(match self {
-            Self::Clips => return None,
-            Self::Keys => tr::editor::window::blank_start::keys_detail(),
-            Self::Text => tr::editor::window::blank_start::text_item_detail(),
-            Self::Music => tr::editor::window::blank_start::music_detail(),
-            Self::Image => tr::editor::window::blank_start::image_detail(),
-        })
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Clips => tr::editor::window::blank_start::clips(),
-            Self::Keys => tr::editor::window::blank_start::keys(),
-            Self::Text => tr::editor::window::blank_start::text_item(),
-            Self::Music => tr::editor::window::blank_start::music(),
-            Self::Image => tr::editor::window::blank_start::image(),
-        }
-    }
+#[derive(Default)]
+pub(super) struct BlankDrop {
+    art: Option<Entity<art::BlankStartArt>>,
+    files: Option<Vec<PathBuf>>,
+    backgrounded: Option<Instant>,
 }
 
 /// Whether a blank project still holds only the canvas it started with and
@@ -226,7 +189,7 @@ impl EditorWindow {
     }
 
     pub(super) fn render_blank_start(
-        &self,
+        &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -242,52 +205,58 @@ impl EditorWindow {
             .get()
             .map_or(600., |bounds| f32::from(bounds.size.height));
         let compact = height < 460.;
+        let hot = !leaving && self.blank_drop.files.is_some() && !self.clip_import_running();
+        let art = self
+            .blank_drop
+            .art
+            .get_or_insert_with(|| cx.new(|_| art::BlankStartArt::new(theme)))
+            .clone();
+        art.update(cx, |art, _| art.set_state(theme, hot));
 
         let content = div()
             .flex()
             .flex_col()
+            .items_center()
             .w(px(COLUMN_WIDTH))
             .max_w_full()
+            .text_center()
+            .when(height >= 360., |column| {
+                column.child(div().mb(px(if compact { 20. } else { 28. })).child(art))
+            })
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(6.))
-                    .mb(px(if compact { 20. } else { 28. }))
-                    .text_center()
-                    .child(
-                        div()
-                            .text_size(px(if compact { 18. } else { 22. }))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(Hsla::from(editor.text_1))
-                            .child(tr::editor::window::blank_start::title()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(Hsla::from(editor.text_2))
-                            .child(tr::editor::window::blank_start::body()),
-                    ),
+                    .text_size(px(if compact { 18. } else { 20. }))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(Hsla::from(editor.text_1))
+                    .child(if hot {
+                        tr::editor::window::blank_start::drop_here()
+                    } else {
+                        tr::editor::window::blank_start::title()
+                    }),
             )
-            .child(self.render_blank_start_primary(window, cx))
             .child(
                 div()
-                    .mt(px(12.))
+                    .when(hot, |body| body.opacity(0.4))
+                    .mt(px(6.))
+                    .text_size(px(13.))
+                    .line_height(px(18.))
+                    .text_color(Hsla::from(editor.text_2))
+                    .child(tr::editor::window::blank_start::body()),
+            )
+            .child(
+                div()
+                    .when(hot, |actions| actions.opacity(0.4))
+                    .mt(px(if compact { 18. } else { 22. }))
                     .flex()
-                    .flex_col()
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(Hsla::from(editor.line_strong))
-                    .overflow_hidden()
-                    .children(SECONDARY.into_iter().enumerate().map(|(index, action)| {
-                        self.render_blank_start_row(action, index > 0, window, cx)
-                    })),
+                    .flex_row()
+                    .justify_center()
+                    .gap(px(8.))
+                    .child(self.render_blank_start_import(window, cx))
+                    .child(self.render_blank_start_record(window, cx)),
             )
             .children(self.sidebar.image_import_error.clone().map(|error| {
                 div()
                     .mt(px(12.))
-                    .text_center()
                     .text_size(px(12.))
                     .text_color(Hsla::from(theme.red_9))
                     .child(error)
@@ -303,9 +272,13 @@ impl EditorWindow {
             .justify_center()
             .p(px(SLATE_PADDING))
             .rounded(px(crate::theme::EDITOR_CARD_RADIUS))
-            .bg(Hsla::from(editor.card))
+            .bg(Hsla::from(if hot {
+                crate::theme::mix(editor.card, editor.accent, 0.05)
+            } else {
+                editor.card
+            }))
             .border_1()
-            .border_color(Hsla::from(editor.line))
+            .border_color(Hsla::from(if hot { editor.accent } else { editor.line }))
             .shadow(editor.card_shadow())
             .child(content);
         if leaving {
@@ -326,18 +299,15 @@ impl EditorWindow {
                 .into_any_element();
         }
         let slate = surface
-            .drag_over::<ExternalPaths>(move |style, _, _, _| {
-                style
-                    .border_color(Hsla::from(editor.accent))
-                    .bg(Hsla::from(crate::theme::mix(
-                        editor.card,
-                        editor.accent,
-                        0.04,
-                    )))
-            })
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                this.import_dropped(paths.paths(), window, cx);
-            }));
+            .on_drag_move::<ExternalPaths>(cx.listener(
+                |this, event: &gpui::DragMoveEvent<ExternalPaths>, _, cx| {
+                    if this.blank_drop.files.is_none() {
+                        let paths = event.drag(cx).paths().to_vec();
+                        this.files_over_window(paths, cx);
+                    }
+                },
+            ))
+            .child(self.render_blank_drop_listener(cx));
         if cx.reduce_motion() {
             return slate.into_any_element();
         }
@@ -350,10 +320,86 @@ impl EditorWindow {
             .into_any_element()
     }
 
+    /// Files dragged anywhere over the window, not just over the slate,
+    /// light it up and land when let go. gpui's own drop handler only fires
+    /// over the element that has it, so the release is read off the window:
+    /// a file drop's release is a mouse-up with no mouse-down before it, so
+    /// any press clears what was being dragged.
+    fn render_blank_drop_listener(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let editor = cx.entity().downgrade();
+        gpui::canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                let press = editor.clone();
+                window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+                    if phase == gpui::DispatchPhase::Capture {
+                        press.update(cx, |this, cx| this.files_left_window(cx)).ok();
+                    }
+                });
+                let left = editor.clone();
+                window.on_mouse_event(move |event: &FileDropEvent, phase, _, cx| {
+                    if phase == gpui::DispatchPhase::Capture
+                        && matches!(event, FileDropEvent::Exited)
+                    {
+                        left.update(cx, |this, cx| this.files_left_window(cx)).ok();
+                    }
+                });
+                let release = editor.clone();
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Capture || !cx.has_active_drag() {
+                        return;
+                    }
+                    release
+                        .update(cx, |this, cx| {
+                            if let Some(paths) = this.blank_drop.files.take() {
+                                cx.notify();
+                                this.import_dropped(&paths, window, cx);
+                            }
+                        })
+                        .ok();
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
+    fn files_over_window(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.blank_drop.files.is_some() || !self.blank_start_shown() {
+            return;
+        }
+        self.blank_drop.files = Some(paths);
+        cx.notify();
+    }
+
+    fn files_left_window(&mut self, cx: &mut Context<Self>) {
+        if self.blank_drop.files.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn blank_start_backgrounded(&mut self) {
+        self.blank_drop.backgrounded = Some(Instant::now());
+    }
+
+    pub(super) fn wake_blank_start(&mut self, cx: &mut Context<Self>) {
+        let away = self.blank_drop.backgrounded.take();
+        if !self.blank_start_shown() || away.is_none_or(|since| since.elapsed() < REPLAY_AFTER) {
+            return;
+        }
+        if let Some(art) = self.blank_drop.art.clone() {
+            art.update(cx, |art, cx| {
+                if art.wake() {
+                    cx.notify();
+                }
+            });
+        }
+    }
+
     /// The side panel and its grip. The slate hides them, since nothing on
-    /// it has a picture to act on yet, unless a flow the actions start lives
-    /// there (Add Keystrokes, the music library); when they come back they
-    /// open out rather than jumping in.
+    /// it has a picture to act on yet, unless a flow started from the
+    /// timeline's Add track lives there (Add Keystrokes, the music library);
+    /// when they come back they open out rather than jumping in.
     pub(super) fn render_side_panel_slot(
         &mut self,
         viewport_width: f32,
@@ -424,29 +470,20 @@ impl EditorWindow {
             .into_any_element()
     }
 
-    /// Adding clips leads: it is the one action that makes the project a
-    /// video of something.
-    fn render_blank_start_primary(
+    fn render_blank_start_import(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let editor = self.theme.editor;
-        let (fade, level) = ui::hover_fade(window, cx, "blank-start-clips-fade");
+        let (fade, level) = ui::hover_fade(window, cx, "blank-start-import-fade");
         let rest = Hsla::from(editor.accent_fill);
         let hover = Hsla::from(crate::theme::mix(
             editor.accent_fill,
             gpui::rgb(0x000000),
             0.08,
         ));
-        let button = div()
-            .id(Action::Clips.id())
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(px(40.))
-            .rounded(px(10.))
-            .cursor_pointer()
+        let button = blank_start_button("blank-start-import")
             .bg(ui::hover_blend(rest, hover, level))
             .active(move |style| {
                 style.bg(Hsla::from(crate::theme::mix(
@@ -455,8 +492,6 @@ impl EditorWindow {
                     0.16,
                 )))
             })
-            .text_size(px(14.))
-            .font_weight(FontWeight::MEDIUM)
             .text_color(gpui::white())
             .on_hover(move |hovered, _, cx| {
                 fade.update(cx, |fade, cx| {
@@ -464,7 +499,21 @@ impl EditorWindow {
                     cx.notify();
                 });
             })
-            .child(Action::Clips.label());
+            .child(
+                svg()
+                    .path("icons/circle-plus.svg")
+                    .size(px(15.))
+                    .flex_none()
+                    .text_color(gpui::white()),
+            )
+            .child(if self.clip_import_running() {
+                tr::editor::clips::importing()
+            } else {
+                tr::editor::clips::import()
+            });
+        if self.clip_import_running() {
+            return button.cursor_default().opacity(0.6).into_any_element();
+        }
         let this = cx.entity().downgrade();
         ui::Menu::trigger(button, move |bounds, window, cx| {
             this.update(cx, |this, cx| {
@@ -475,41 +524,21 @@ impl EditorWindow {
         .into_any_element()
     }
 
-    /// The quieter actions: plain rows between hairlines.
-    fn render_blank_start_row(
+    fn render_blank_start_record(
         &self,
-        action: Action,
-        divided: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let theme = self.theme;
-        let editor = theme.editor;
-        let (fade, level) = ui::hover_fade(
-            window,
-            cx,
-            SharedString::from(format!("{}-fade", action.id())),
-        );
-        let hover = Hsla::from(editor.ctl);
-        let kind = action.track();
-        div()
-            .id(action.id())
+        let editor = self.theme.editor;
+        let (fade, level) = ui::hover_fade(window, cx, "blank-start-record-fade");
+        let rest = Hsla::from(editor.ctl);
+        let hover = Hsla::from(editor.ctl_hover);
+        blank_start_button("blank-start-record")
             .tab_index(0)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(12.))
-            .h(px(54.))
-            .px(px(14.))
-            .cursor_pointer()
-            .when(divided, |row| {
-                row.border_t_1().border_color(Hsla::from(editor.line))
-            })
-            .when(level > 0., |row| {
-                row.bg(ui::hover_blend(hover.opacity(0.), hover, level))
-            })
-            .active(move |style| style.bg(Hsla::from(editor.ctl_hover)))
-            .text_size(px(13.))
+            .bg(ui::hover_blend(rest, hover, level))
+            .active(move |style| style.bg(Hsla::from(editor.ctl_active)))
+            .border_1()
+            .border_color(Hsla::from(editor.line))
             .text_color(Hsla::from(editor.text_1))
             .on_hover(move |hovered, _, cx| {
                 fade.update(cx, |fade, cx| {
@@ -517,26 +546,18 @@ impl EditorWindow {
                     cx.notify();
                 });
             })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.add_track = None;
-                this.add_track_kind(kind, window, cx);
-            }))
-            .child(crate::editor_timeline::track_tile(&theme, kind))
+            .when(self.clip_import_running(), |button| {
+                button.cursor_default().opacity(0.6)
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.record_new_clip(cx)))
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .gap(px(1.))
-                    .child(div().truncate().child(action.label()))
-                    .children(action.detail().map(|detail| {
-                        div()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(Hsla::from(editor.text_2))
-                            .child(detail)
-                    })),
+                    .flex_none()
+                    .size(px(9.))
+                    .rounded_full()
+                    .bg(Hsla::from(editor.playhead)),
             )
+            .child(tr::editor::clips::record())
             .into_any_element()
     }
 
@@ -547,6 +568,7 @@ impl EditorWindow {
         match sort_dropped(paths) {
             Some(DroppedFiles::Recording(path)) => self.import_recording_path(path, window, cx),
             Some(DroppedFiles::Media { images, audio }) => {
+                crate::library::release_fresh_blank(&self.project_path, cx);
                 let at = self.playhead;
                 let project_path = self.project_path.clone();
                 cx.spawn_in(window, async move |this, cx| {
@@ -632,6 +654,23 @@ impl EditorWindow {
             .find(|lane| !segments.iter().any(|segment| segment.track == *lane))
             .unwrap_or(lane_count)
     }
+}
+
+fn blank_start_button(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(7.))
+        .h(px(BUTTON_HEIGHT))
+        .min_w(px(116.))
+        .px(px(16.))
+        .rounded(px(10.))
+        .cursor_pointer()
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
 }
 
 #[cfg(test)]

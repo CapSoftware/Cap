@@ -1,0 +1,74 @@
+Third-party libraries and data in the Cap AppImage
+
+Each entry names a native library, data set or model this package ships, the
+exact version, its licence and where its source code is published. Paths are
+inside /usr/lib/cap/licenses unless they start with /.
+
+FFmpeg 7.1
+  Files: /usr/lib/cap/libavcodec.so.61 (61.19.100), libavdevice.so.61
+  (61.3.100), libavfilter.so.10 (10.4.100), libavformat.so.61 (61.7.100),
+  libavutil.so.59 (59.39.100), libpostproc.so.58 (58.3.100),
+  libswresample.so.5 (5.3.100) and libswscale.so.8 (8.3.100).
+  Build: native-deps v0.26, configured with --enable-gpl and
+  --enable-version3, with x264, x265, dav1d, LAME, Opus, SoX Resampler,
+  SVT-AV1, Theora, Vorbis, libvpx, VVenC, zimg, shaderc, libplacebo, AMF
+  and oneVPL enabled.
+  Licence: GNU General Public License, version 3 or later, for the libraries
+  as built. The texts for FFmpeg and for the libraries built into it are in
+  native-deps/.
+  These archives contain the patched FFmpeg source and its dependencies.
+  https://github.com/spacedriveapp/native-deps/releases/download/v0.26/native-deps-x86_64-linux-gnu-src.tar.xz
+  https://github.com/spacedriveapp/native-deps/releases/download/v0.26/native-deps-aarch64-linux-gnu-src.tar.xz
+  Build recipe: https://github.com/spacedriveapp/native-deps/tree/v0.26
+
+ONNX Runtime 1.30.0
+  Files: /usr/lib/cap/libonnxruntime.so and libonnxruntime.so.1, from the
+  Microsoft.ML.OnnxRuntime NuGet package.
+  Licence: MIT, in onnxruntime/LICENSE.txt.
+  Source: https://github.com/microsoft/onnxruntime
+
+whisper.cpp 1.5.4
+  Compiled into Cap through the whisper-rs-sys 0.9.0 crate.
+  Licence: MIT, in whisper.cpp/LICENSE.txt.
+  Source: https://github.com/ggerganov/whisper.cpp
+
+FreeType 2.13.2
+  Compiled into Cap through the freetype-sys 0.20.1 crate.
+  Licence: The FreeType Project License, in freetype/FTL.TXT. Portions of
+  this software are copyright (C) 2023 The FreeType Project
+  (www.freetype.org). All rights reserved.
+  Source: https://download.savannah.gnu.org/releases/freetype/
+
+Unicode CLDR 48
+  The emoji names and keywords for the annotation emoji picker, compiled into
+  Cap, come from CLDR 48's annotations data.
+  Licence: Unicode License v3, in cldr/LICENSE.txt.
+  Source: https://cldr.unicode.org/ (https://github.com/unicode-org/cldr)
+
+alsa-plugins 1.2.6, PulseAudio plugin
+  Files: /usr/lib/alsa-lib/libasound_module_pcm_pulse.so,
+  copied from the build image's Ubuntu package libasound2-plugins 1.2.6-1
+  (source package alsa-plugins).
+  Licence: GNU Lesser General Public License, version 2.1 or later, in
+  alsa-plugins/LGPL-2.1.txt.
+  Source: https://github.com/alsa-project/alsa-plugins
+  Ubuntu source package: https://launchpad.net/ubuntu/+source/alsa-plugins
+
+PulseAudio 15.99.1
+  Files: /usr/bin/pactl, /usr/bin/parec, and the libpulse and libpulsecommon
+  libraries they load, from the build image's Ubuntu source package
+  pulseaudio. See pulseaudio/NOTICE.txt.
+
+libva 2.23.0
+  Files: /usr/lib/cap/libva, used only when the system has no libva. Built
+  from the Ubuntu source package libva 2.23.0-1ubuntu1 on the build image.
+  Licence: MIT, in native-deps/va.COPYING.
+  Source: https://github.com/intel/libva
+  Ubuntu source package: https://launchpad.net/ubuntu/+source/libva
+
+Other libraries from the build image
+  The AppImage also carries Ubuntu libraries that Cap, pactl, parec and the
+  ALSA plugin load. packages/PACKAGES.txt lists every program and library
+  taken from the build image with its Debian package, source package and
+  exact versions. Each package's copyright file is in packages/, and the
+  licence texts those files refer to are in packages/common-licenses/.

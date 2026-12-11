@@ -778,6 +778,52 @@ fn similar_levels_keep_the_usual_choice() {
     assert_eq!(d.finish().user, Some(first));
 }
 
+#[test]
+fn a_wordless_opening_cannot_keep_the_user_from_the_main_voice() {
+    let mut d = diarizer(speakers(5));
+    let noise = only(&push(&mut d, Track::Mic, 0, &[(1, 9_000)]));
+    d.transcribed(Track::Mic, 0, &[]);
+    let main = only(&push(&mut d, Track::Mic, 10_000, &[(3, 11_000)]));
+    assert_ne!(main, noise);
+    assert_eq!(d.user(), Some(noise));
+
+    d.transcribed(
+        Track::Mic,
+        10_000,
+        &[10_500, 11_400, 13_000, 15_000, 17_000, 19_100],
+    );
+    push(&mut d, Track::Mic, 22_000, &[(3, 6_000)]);
+    assert_eq!(d.user(), Some(main));
+    assert_eq!(d.finish().user, Some(main));
+}
+
+#[test]
+fn quiet_speech_or_pending_words_are_not_room_noise() {
+    for response in [None, Some(&[2_000_u64, 4_000][..])] {
+        let mut d = diarizer(speakers(5));
+        let first = only(&push(&mut d, Track::Mic, 0, &[(1, 9_000)]));
+        if let Some(words) = response {
+            d.transcribed(Track::Mic, 0, words);
+        }
+        push(&mut d, Track::Mic, 10_000, &[(3, 12_000)]);
+        d.transcribed(Track::Mic, 10_000, &[11_000, 15_000, 18_000]);
+        push(&mut d, Track::Mic, 23_000, &[(3, 5_000)]);
+        assert_eq!(d.user(), Some(first));
+    }
+}
+
+#[test]
+fn the_call_cannot_take_over_from_a_wordless_opening() {
+    let mut d = diarizer(speakers(5));
+    let opening = only(&push(&mut d, Track::Mic, 0, &[(1, 9_000)]));
+    d.transcribed(Track::Mic, 0, &[]);
+    push(&mut d, Track::System, 10_000, &[(2, 18_000)]);
+    push(&mut d, Track::Mic, 10_000, &[(3, 12_000)]);
+    d.transcribed(Track::Mic, 10_000, &[10_500, 12_000, 15_000, 18_000]);
+    push(&mut d, Track::Mic, 23_000, &[(3, 5_000)]);
+    assert_eq!(d.user(), Some(opening));
+}
+
 /// Speech of voice `k` whose loudness rises and falls frame by frame (20 ms)
 /// in the rhythm numbered `rhythm`, `lag` frames late. The scripted model
 /// still hears voice `k`: most of every frame stays at its value.

@@ -8,6 +8,8 @@
 # key=value results to $HARNESS_OUT/result.txt.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=panics.sh
+source "$here/panics.sh"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 export HARNESS_OUT=${HARNESS_OUT:-/out}
@@ -59,5 +61,5 @@ result rounds "$rounds"
 result fresh_registered "$fresh"
 result again_registered "$again"
 result entry_written "$([[ -f $entry ]] && echo yes || echo no)"
-result panics "$(cat "$out"/fresh*.log "$out"/again*.log 2>/dev/null | grep -ac 'panicked at')"
+result panics "$(cap_panics "$out"/fresh*.log "$out"/again*.log "$out/profile/logs")"
 cat "$out/result.txt"

@@ -294,7 +294,10 @@ fn tint(theme: Theme, light: f32, dark: f32) -> Hsla {
 
 pub fn title_text(title: &PromptTitle) -> String {
     match title {
-        PromptTitle::Event(title) => title.clone(),
+        PromptTitle::Event(title) => {
+            crate::streaming_mode::title(crate::streaming_mode::TitleKind::Meeting, title)
+                .into_owned()
+        }
         PromptTitle::Upcoming => tr::meeting::prompt::upcoming().to_string(),
         PromptTitle::Detected(noun) => match noun {
             cap_meetings::apps::CallNoun::Meeting => tr::meeting::prompt::meeting_detected(),

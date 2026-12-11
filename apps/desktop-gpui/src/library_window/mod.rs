@@ -60,6 +60,56 @@ pub const TITLE: &str = "Cap Library";
 struct LibraryWindowSlot(Option<AnyWindowHandle>);
 impl Global for LibraryWindowSlot {}
 
+#[derive(Default)]
+struct LibraryMainRestore {
+    hid_main: bool,
+    hide_settled: bool,
+}
+impl Global for LibraryMainRestore {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MainRestoreState {
+    library_hid_main: bool,
+    main_hidden_by_app: bool,
+    idle: bool,
+    editors_open: bool,
+    settings_open: bool,
+    onboarding_open: bool,
+    mode_select_open: bool,
+    notes_open: bool,
+    overlays_open: bool,
+    picker_active: bool,
+}
+
+fn main_was_visible_before_library(
+    has_app_windows: bool,
+    main_hidden_by_app: bool,
+    native_visible: bool,
+) -> bool {
+    has_app_windows && !main_hidden_by_app && native_visible
+}
+
+fn should_clear_library_hid_main(
+    window_active: bool,
+    main_hidden_by_app: bool,
+    hide_settled: bool,
+) -> bool {
+    !window_active && !main_hidden_by_app && hide_settled
+}
+
+fn should_restore_main_after_library(state: MainRestoreState) -> bool {
+    state.library_hid_main
+        && state.main_hidden_by_app
+        && state.idle
+        && !state.editors_open
+        && !state.settings_open
+        && !state.onboarding_open
+        && !state.mode_select_open
+        && !state.notes_open
+        && !state.overlays_open
+        && !state.picker_active
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
     /// Edge-to-edge glass sidebar, a gallery home.
@@ -120,9 +170,93 @@ pub enum Section {
     Trash,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RecordingModeFilter {
+    #[default]
+    All,
+    Studio,
+    Instant,
+}
+
+fn recording_mode_label(mode: crate::library::RecordingMode) -> &'static str {
+    match mode {
+        crate::library::RecordingMode::Studio => tr::main::mode::name::studio(),
+        crate::library::RecordingMode::Instant => tr::main::mode::name::instant(),
+    }
+}
+
+fn badge_mode_for_item(item: &Item) -> Option<crate::library::RecordingMode> {
+    item.recording_mode
+        .filter(|_| item.kind == ItemKind::Recording)
+}
+
+impl RecordingModeFilter {
+    const ALL: [Self; 3] = [Self::All, Self::Studio, Self::Instant];
+
+    fn all() -> &'static [Self] {
+        &Self::ALL
+    }
+
+    fn matches(self, mode: Option<crate::library::RecordingMode>) -> bool {
+        match self {
+            Self::All => true,
+            Self::Studio => mode == Some(crate::library::RecordingMode::Studio),
+            Self::Instant => mode == Some(crate::library::RecordingMode::Instant),
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::All => Self::Studio,
+            Self::Studio => Self::Instant,
+            Self::Instant => Self::All,
+        }
+    }
+
+    fn prev(self) -> Self {
+        match self {
+            Self::All => Self::Instant,
+            Self::Studio => Self::All,
+            Self::Instant => Self::Studio,
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::All => 0,
+            Self::Studio => 1,
+            Self::Instant => 2,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => tr::library::filter_all(),
+            Self::Studio => recording_mode_label(crate::library::RecordingMode::Studio),
+            Self::Instant => recording_mode_label(crate::library::RecordingMode::Instant),
+        }
+    }
+
+    fn icon(self) -> Option<&'static str> {
+        match self {
+            Self::All => None,
+            Self::Studio => Some(crate::library::RecordingMode::Studio.icon()),
+            Self::Instant => Some(crate::library::RecordingMode::Instant.icon()),
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::All => "library-recording-filter-all",
+            Self::Studio => "library-recording-filter-studio",
+            Self::Instant => "library-recording-filter-instant",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
-    /// Magazine: big pictures, a lead story, a balanced grid.
+    /// Tile view: big pictures, a lead story, a balanced grid.
     Grid,
     /// Calm rows grouped by day.
     List,
@@ -139,6 +273,13 @@ impl Layout {
         }
     }
 
+    fn from_saved(slug: Option<&str>) -> Self {
+        match slug {
+            Some("magazine") => Self::Grid,
+            _ => Self::List,
+        }
+    }
+
     /// The person's saved choice; list until they pick, because a calm list
     /// is the least cluttered first view.
     fn saved() -> Self {
@@ -148,10 +289,7 @@ impl Layout {
                 .get(LAYOUT_KEY)
                 .and_then(|v| v.as_str().map(str::to_string))
         });
-        match saved.as_deref() {
-            Some("magazine") => Self::Grid,
-            _ => Self::List,
-        }
+        Self::from_saved(saved.as_deref())
     }
 }
 
@@ -230,10 +368,12 @@ pub(crate) fn section_after(section: &Section, file: &store::LibraryFile) -> Sec
 
 pub struct LibraryWindow {
     focus: FocusHandle,
+    recording_filter_focus: [FocusHandle; 3],
     theme: Theme,
     palette: Palette,
     direction: Direction,
     section: Section,
+    recording_filter: RecordingModeFilter,
     layout: Layout,
     scan: Rc<Scan>,
     file: store::LibraryFile,
@@ -300,6 +440,12 @@ pub fn enabled() -> bool {
     std::env::var_os("CAP_GPUI_LIBRARY_PANEL").is_none()
 }
 
+pub fn is_open(cx: &App) -> bool {
+    cx.try_global::<LibraryWindowSlot>()
+        .and_then(|slot| slot.0)
+        .is_some()
+}
+
 pub fn refresh(cx: &mut App) {
     let Some(handle) = cx.try_global::<LibraryWindowSlot>().and_then(|s| s.0) else {
         return;
@@ -313,16 +459,104 @@ pub fn refresh(cx: &mut App) {
         .ok();
 }
 
-pub fn open(cx: &mut App) {
-    crate::app_windows::hide_main_for_meeting_window(cx);
-    if let Some(handle) = cx.try_global::<LibraryWindowSlot>().and_then(|s| s.0)
-        && handle
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
+fn main_visible_before_open(cx: &mut App) -> bool {
+    let Some((main_hidden_by_app, main)) = cx
+        .try_global::<crate::app_windows::AppWindows>()
+        .map(|windows| (windows.main_hidden_by_app, windows.main))
+    else {
+        return false;
+    };
+    let native_visible = cfg!(target_os = "linux")
+        || main
+            .update(cx, |_, window, _| platform::window_is_visible(window))
+            .unwrap_or(false);
+    main_was_visible_before_library(true, main_hidden_by_app, native_visible)
+}
+
+fn clear_hid_main_if_main_shown(cx: &mut App) {
+    let main_hidden_by_app = cx
+        .try_global::<crate::app_windows::AppWindows>()
+        .map(|windows| windows.main_hidden_by_app);
+    if let Some(false) = main_hidden_by_app
+        && cx
+            .try_global::<LibraryMainRestore>()
+            .is_some_and(|restore| restore.hid_main && restore.hide_settled)
     {
-        return;
+        cx.global_mut::<LibraryMainRestore>().hid_main = false;
     }
-    open_new(cx);
+}
+
+fn record_library_hid_main(cx: &mut App) {
+    cx.set_global(LibraryMainRestore {
+        hid_main: true,
+        hide_settled: false,
+    });
+    cx.defer(|cx| {
+        if cx.has_global::<LibraryMainRestore>() {
+            cx.global_mut::<LibraryMainRestore>().hide_settled = true;
+        }
+    });
+}
+
+fn restore_main_after_library_close(library_hid_main: bool, cx: &mut App) {
+    let Some(windows) = cx.try_global::<crate::app_windows::AppWindows>() else {
+        return;
+    };
+    let idle = crate::session::RecordingSession::try_global(cx)
+        .is_none_or(|session| session.read(cx).phase == crate::session::Phase::Idle);
+    let notes_open = cx
+        .try_global::<crate::meetings_ui::MeetingWindows>()
+        .is_some_and(|meetings| meetings.documents.is_some() || meetings.setup.is_some());
+    let state = MainRestoreState {
+        library_hid_main,
+        main_hidden_by_app: windows.main_hidden_by_app,
+        idle,
+        editors_open: !windows.editors.is_empty() || !windows.screenshot_editors.is_empty(),
+        settings_open: windows.settings.is_some(),
+        onboarding_open: windows.onboarding.is_some(),
+        mode_select_open: windows.mode_select.is_some(),
+        notes_open,
+        overlays_open: !windows.overlays.is_empty(),
+        picker_active: windows.main_hidden_for_picker || windows.controls.is_some(),
+    };
+    if should_restore_main_after_library(state) {
+        crate::app_windows::show_main_window(cx);
+    } else {
+        crate::menus::schedule_dock_sync(cx);
+    }
+}
+
+pub fn open(cx: &mut App) {
+    let will_hide_main = main_visible_before_open(cx);
+    crate::app_windows::hide_main_for_meeting_window(cx);
+    if let Some(handle) = cx.try_global::<LibraryWindowSlot>().and_then(|s| s.0) {
+        let revealed = handle.update(cx, |_, window, _| {
+            window.activate_window();
+            platform::native_window(window)
+        });
+        if let Ok(native) = revealed {
+            if will_hide_main {
+                record_library_hid_main(cx);
+            }
+            if let Some(native) = native {
+                cx.spawn(async move |_| platform::show_native(&native))
+                    .detach();
+            }
+            cx.activate(true);
+            crate::menus::schedule_dock_sync(cx);
+            return;
+        }
+        cx.set_global(LibraryWindowSlot(None));
+    }
+    if open_new(cx) {
+        if will_hide_main {
+            record_library_hid_main(cx);
+        } else {
+            cx.set_global(LibraryMainRestore::default());
+        }
+        cx.activate(true);
+        crate::menus::schedule_dock_sync(cx);
+    }
 }
 
 /// `CAP_GPUI_AUTO_LIBRARY=home|recordings|screenshots|notes|smart|editor|new-menu|screenshots-menu`:
@@ -360,15 +594,39 @@ pub fn auto_open_from_env(cx: &mut App) {
         .ok();
 }
 
-fn open_new(cx: &mut App) {
-    let opened_at = Instant::now();
+fn placement(cx: &App) -> (gpui::Bounds<gpui::Pixels>, Option<gpui::DisplayId>) {
     let preferred = size(px(style::DEFAULT_WIDTH), px(style::DEFAULT_HEIGHT));
-    let bounds = gpui::Bounds::centered(None, preferred, cx);
+    let target = scap_targets::Display::get_containing_cursor();
+    let display_id = crate::app_windows::gpui_display_id(target.as_ref(), cx);
+    let bounds = match crate::app_windows::display_work_area(target.as_ref(), cx) {
+        Some(available) => {
+            let inset = px(16.);
+            let width = preferred
+                .width
+                .min((available.size.width - inset * 2.).max(px(1.)));
+            let height = preferred
+                .height
+                .min((available.size.height - inset * 2.).max(px(1.)));
+            let fitted = size(
+                width.max(px(style::MIN_WIDTH)).min(available.size.width),
+                height.max(px(style::MIN_HEIGHT)).min(available.size.height),
+            );
+            gpui::Bounds::centered_at(available.center(), fitted)
+        }
+        None => gpui::Bounds::centered(display_id, preferred, cx),
+    };
+    (bounds, display_id)
+}
+
+fn open_new(cx: &mut App) -> bool {
+    let opened_at = Instant::now();
+    let (bounds, display_id) = placement(cx);
     let handle = cx.open_window(
         WindowOptions {
             #[cfg(target_os = "linux")]
             app_id: Some(crate::app_windows::app_id().into()),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            display_id,
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some(TITLE.into()),
                 appears_transparent: true,
@@ -379,7 +637,10 @@ fn open_new(cx: &mut App) {
             show: true,
             is_resizable: true,
             is_minimizable: true,
-            window_min_size: Some(size(px(style::MIN_WIDTH), px(style::MIN_HEIGHT))),
+            window_min_size: Some(size(
+                px(style::MIN_WIDTH).min(bounds.size.width),
+                px(style::MIN_HEIGHT).min(bounds.size.height),
+            )),
             window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
         },
@@ -389,10 +650,24 @@ fn open_new(cx: &mut App) {
         Ok(handle) => handle,
         Err(error) => {
             tracing::error!("library window failed to open: {error:#}");
-            return;
+            return false;
         }
     };
     cx.set_global(LibraryWindowSlot(Some(handle.into())));
+    let main_handle = cx
+        .try_global::<crate::app_windows::AppWindows>()
+        .map(|windows| windows.main);
+    if let Some(main_entity) =
+        main_handle.and_then(|main| main.update(cx, |_, _, cx| cx.entity()).ok())
+    {
+        handle
+            .update(cx, |root, _, cx| {
+                root._subscriptions.push(cx.observe(&main_entity, |_, _, cx| {
+                    clear_hid_main_if_main_shown(cx);
+                }));
+            })
+            .ok();
+    }
     let native = handle
         .update(cx, |_, window, _| {
             platform::kick_display_link(window);
@@ -408,6 +683,7 @@ fn open_new(cx: &mut App) {
                     cx.set_global(platform::WindowMaterial(kind));
                 }
             });
+            platform::show_native(native);
         }
         handle
             .update(cx, |root, window, cx| {
@@ -419,6 +695,7 @@ fn open_new(cx: &mut App) {
             .ok();
     })
     .detach();
+    true
 }
 
 fn today() -> NaiveDate {
@@ -434,6 +711,201 @@ struct Rescan {
     /// A folder's members can vanish from places no scan lists, so they are
     /// checked every time; the check runs off the main thread.
     check_members: bool,
+}
+
+fn picture_image(image: std::sync::Arc<gpui::RenderImage>, radius: f32) -> gpui::Img {
+    img(image)
+        .absolute()
+        .inset_0()
+        .size_full()
+        .rounded(px(radius))
+        .object_fit(ObjectFit::Cover)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LibraryKeyAction {
+    None,
+    CloseMenu,
+    CloseEditor,
+    BlurSearch,
+    SelectSection(Section),
+    StepSidebar(isize),
+    StepRecordingFilter(isize),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LibraryKeyContext {
+    menu_open: bool,
+    editor_open: bool,
+    editor_saving: bool,
+    search_focused: bool,
+    recordings_section: bool,
+    macos: bool,
+}
+
+fn library_key_action(keystroke: &gpui::Keystroke, ctx: LibraryKeyContext) -> LibraryKeyAction {
+    let key = keystroke.key.as_str();
+    if key == "escape" {
+        if ctx.menu_open {
+            return LibraryKeyAction::CloseMenu;
+        }
+        if ctx.editor_open {
+            return if ctx.editor_saving {
+                LibraryKeyAction::None
+            } else {
+                LibraryKeyAction::CloseEditor
+            };
+        }
+        if ctx.search_focused {
+            return LibraryKeyAction::BlurSearch;
+        }
+        return LibraryKeyAction::None;
+    }
+    if ctx.menu_open || ctx.editor_open {
+        return LibraryKeyAction::None;
+    }
+    let primary_mod = if ctx.macos {
+        keystroke.modifiers.platform && !keystroke.modifiers.control
+    } else {
+        keystroke.modifiers.control && !keystroke.modifiers.platform
+    };
+    if primary_mod && !keystroke.modifiers.alt && !keystroke.modifiers.shift {
+        let section = match key {
+            "1" => Some(Section::Home),
+            "2" => Some(Section::Kind(KindView::Recordings)),
+            "3" => Some(Section::Kind(KindView::Screenshots)),
+            "4" => Some(Section::Kind(KindView::Notes)),
+            _ => None,
+        };
+        if let Some(section) = section {
+            return LibraryKeyAction::SelectSection(section);
+        }
+    }
+    if !ctx.search_focused
+        && !keystroke.modifiers.platform
+        && !keystroke.modifiers.control
+        && !keystroke.modifiers.alt
+        && !keystroke.modifiers.shift
+    {
+        match key {
+            "up" => return LibraryKeyAction::StepSidebar(-1),
+            "down" => return LibraryKeyAction::StepSidebar(1),
+            "left" if ctx.recordings_section => return LibraryKeyAction::StepRecordingFilter(-1),
+            "right" if ctx.recordings_section => return LibraryKeyAction::StepRecordingFilter(1),
+            _ => {}
+        }
+    }
+    LibraryKeyAction::None
+}
+
+fn section_shortcut_for(section: &Section, macos: bool) -> Option<&'static str> {
+    match section {
+        Section::Home => Some(if macos { "⌘1" } else { "Ctrl+1" }),
+        Section::Kind(KindView::Recordings) => Some(if macos { "⌘2" } else { "Ctrl+2" }),
+        Section::Kind(KindView::Screenshots) => Some(if macos { "⌘3" } else { "Ctrl+3" }),
+        Section::Kind(KindView::Notes) => Some(if macos { "⌘4" } else { "Ctrl+4" }),
+        Section::Pinned | Section::Folder(_) | Section::Smart(_) | Section::Trash => None,
+    }
+}
+
+fn section_shortcut(section: &Section) -> Option<&'static str> {
+    section_shortcut_for(section, cfg!(target_os = "macos"))
+}
+
+fn grid_columns_for_width(width: f32) -> usize {
+    (((width + style::GRID_GAP) / (style::GRID_MIN_TILE + style::GRID_GAP)).floor() as usize)
+        .clamp(1, 6)
+}
+
+fn step_nav_section(sections: &[Section], current: &Section, delta: isize) -> Option<Section> {
+    if sections.is_empty() || delta == 0 {
+        return None;
+    }
+    let index = sections
+        .iter()
+        .position(|section| section == current)
+        .unwrap_or(0);
+    let next = index.saturating_add_signed(delta).min(sections.len() - 1);
+    (next != index).then(|| sections[next].clone())
+}
+
+fn section_item_indexes(
+    items: &[Item],
+    section: &Section,
+    recording_filter: RecordingModeFilter,
+    membership: &index::Membership,
+    smart_members: &HashMap<String, Vec<u32>>,
+) -> Vec<u32> {
+    let all = || (0..items.len() as u32).filter(|i| !items[*i as usize].trashed);
+    match section {
+        Section::Home => all().collect(),
+        Section::Kind(kind) => all()
+            .filter(|i| {
+                let item = &items[*i as usize];
+                kind.holds(item.kind)
+                    && (*kind != KindView::Recordings
+                        || recording_filter.matches(item.recording_mode))
+            })
+            .collect(),
+        Section::Pinned => all().filter(|i| items[*i as usize].pinned).collect(),
+        Section::Folder(id) => all()
+            .filter(|i| membership.holds(id, &items[*i as usize]))
+            .collect(),
+        Section::Smart(id) => smart_members.get(id).cloned().unwrap_or_default(),
+        Section::Trash => (0..items.len() as u32)
+            .filter(|i| items[*i as usize].trashed)
+            .collect(),
+    }
+}
+
+fn filter_visible(items: &[Item], indexes: Vec<u32>, folded_query: &str) -> Vec<u32> {
+    indexes
+        .into_iter()
+        .filter(|i| items[*i as usize].matches_query(folded_query))
+        .collect()
+}
+
+fn empty_state(
+    section: &Section,
+    recording_filter: RecordingModeFilter,
+    has_query: bool,
+) -> (&'static str, &'static str) {
+    if *section == Section::Kind(KindView::Recordings) {
+        match (recording_filter, has_query) {
+            (RecordingModeFilter::Studio, false) => (
+                tr::settings::recordings::empty::studio(),
+                tr::library::nothing_yet_body(),
+            ),
+            (RecordingModeFilter::Studio, true) => (
+                tr::settings::recordings::empty::studio_matching(),
+                tr::library::no_matches_body(),
+            ),
+            (RecordingModeFilter::Instant, false) => (
+                tr::settings::recordings::empty::instant(),
+                tr::library::nothing_yet_body(),
+            ),
+            (RecordingModeFilter::Instant, true) => (
+                tr::settings::recordings::empty::instant_matching(),
+                tr::library::no_matches_body(),
+            ),
+            (RecordingModeFilter::All, true) => (
+                tr::library::no_matches(),
+                tr::library::no_matches_body(),
+            ),
+            (RecordingModeFilter::All, false) => (
+                tr::library::nothing_yet(),
+                tr::library::nothing_yet_body(),
+            ),
+        }
+    } else if has_query {
+        (tr::library::no_matches(), tr::library::no_matches_body())
+    } else {
+        match section {
+            Section::Smart(_) => (tr::library::smart_empty(), tr::library::smart_empty_body()),
+            Section::Trash => (tr::library::trash_empty(), tr::library::trash_empty_body()),
+            _ => (tr::library::nothing_yet(), tr::library::nothing_yet_body()),
+        }
+    }
 }
 
 fn rescan_plan(same_scan: bool, evaluated_on: Option<NaiveDate>, today: NaiveDate) -> Rescan {
@@ -465,16 +937,50 @@ impl LibraryWindow {
             })
         });
         let subscriptions = vec![
-            cx.subscribe(&search, |this, input, event: &TextInputEvent, cx| {
-                if matches!(event, TextInputEvent::Changed) {
-                    this.query = text::fold(input.read(cx).text());
-                    this.refilter(cx);
-                }
+            crate::ui::keyboard_nav::install(window, cx, |this: &Self, _| {
+                this.menu.is_some() || this.editor.is_some()
             }),
+            cx.on_focus_lost(window, |this, window, cx| {
+                window.focus(&this.focus, cx);
+            }),
+            cx.subscribe_in(
+                &search,
+                window,
+                |this, input, event: &TextInputEvent, window, cx| match event {
+                    TextInputEvent::Changed => {
+                        this.query = text::fold(input.read(cx).text());
+                        this.refilter(cx);
+                    }
+                    TextInputEvent::Cancelled => {
+                        window.focus(&this.focus, cx);
+                    }
+                    _ => {}
+                },
+            ),
             cx.on_release(|_, cx| {
+                let hid_main = cx
+                    .try_global::<LibraryMainRestore>()
+                    .is_some_and(|restore| restore.hid_main);
                 cx.set_global(LibraryWindowSlot(None));
+                cx.set_global(LibraryMainRestore::default());
+                cx.defer(move |cx| restore_main_after_library_close(hid_main, cx));
             }),
             cx.observe_window_activation(window, |this, window, cx| {
+                let main_hidden_by_app = cx
+                    .try_global::<crate::app_windows::AppWindows>()
+                    .map(|windows| windows.main_hidden_by_app);
+                if let Some(main_hidden_by_app) = main_hidden_by_app
+                    && cx.try_global::<LibraryMainRestore>().is_some_and(|restore| {
+                        restore.hid_main
+                            && should_clear_library_hid_main(
+                                window.is_window_active(),
+                                main_hidden_by_app,
+                                restore.hide_settled,
+                            )
+                    })
+                {
+                    cx.global_mut::<LibraryMainRestore>().hid_main = false;
+                }
                 // Recordings and screenshots have no change events: look again
                 // when the person comes back, unless we just did.
                 if window.is_window_active()
@@ -510,14 +1016,17 @@ impl LibraryWindow {
             ));
         }
         let focus = cx.focus_handle();
+        let recording_filter_focus = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
         // Escape closes menus and the smart folder sheet from the start.
         window.focus(&focus, cx);
         let mut this = Self {
             focus,
+            recording_filter_focus,
             theme,
             palette,
             direction: Direction::from_env(),
             section: Section::Home,
+            recording_filter: RecordingModeFilter::All,
             layout: Layout::saved(),
             scan: Rc::new(Scan::default()),
             file: loaded.file,
@@ -995,34 +1504,31 @@ impl LibraryWindow {
     }
 
     fn section_indexes(&self) -> Vec<u32> {
-        let items = &self.scan.items;
-        let all = || (0..items.len() as u32).filter(|i| !items[*i as usize].trashed);
-        match &self.section {
-            Section::Home => all().collect(),
-            Section::Kind(kind) => all()
-                .filter(|i| kind.holds(items[*i as usize].kind))
-                .collect(),
-            Section::Pinned => all().filter(|i| items[*i as usize].pinned).collect(),
-            Section::Folder(id) => all()
-                .filter(|i| self.in_folder(id, &items[*i as usize]))
-                .collect(),
-            Section::Smart(id) => self.smart_members.get(id).cloned().unwrap_or_default(),
-            Section::Trash => (0..items.len() as u32)
-                .filter(|i| items[*i as usize].trashed)
-                .collect(),
-        }
+        section_item_indexes(
+            &self.scan.items,
+            &self.section,
+            self.recording_filter,
+            &self.membership,
+            &self.smart_members,
+        )
     }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
-        let query = self.query.clone();
-        let items = &self.scan.items;
-        let visible: Vec<u32> = self
-            .section_indexes()
-            .into_iter()
-            .filter(|i| items[*i as usize].matches_query(&query))
-            .collect();
+        let visible = filter_visible(&self.scan.items, self.section_indexes(), &self.query);
         self.visible = Rc::new(visible);
         cx.notify();
+    }
+
+    fn set_recording_filter(&mut self, filter: RecordingModeFilter, cx: &mut Context<Self>) {
+        if self.recording_filter == filter {
+            return;
+        }
+        self.recording_filter = filter;
+        self.list_scroll
+            .scroll_to_item(0, gpui::ScrollStrategy::Top);
+        self.grid_scroll
+            .scroll_to_item(0, gpui::ScrollStrategy::Top);
+        self.refilter(cx);
     }
 
     fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
@@ -1784,6 +2290,30 @@ fn when_line(item: &Item, today: NaiveDate) -> String {
     }
 }
 
+fn shown_title(item: &Item) -> String {
+    let kind = match item.kind {
+        ItemKind::Recording => crate::streaming_mode::TitleKind::Recording,
+        ItemKind::Screenshot => crate::streaming_mode::TitleKind::Screenshot,
+        ItemKind::Meeting => crate::streaming_mode::TitleKind::Meeting,
+        ItemKind::Note => crate::streaming_mode::TitleKind::Note,
+    };
+    crate::streaming_mode::title(kind, &item.title).into_owned()
+}
+
+fn shown_excerpt(item: &Item) -> Option<&String> {
+    item.excerpt
+        .as_ref()
+        .filter(|_| !crate::streaming_mode::enabled())
+}
+
+fn first_name(name: &str) -> String {
+    if crate::streaming_mode::enabled() {
+        crate::streaming_mode::contact(name).into_owned()
+    } else {
+        name.split(' ').next().unwrap_or(name).to_string()
+    }
+}
+
 fn meta_line(item: &Item) -> String {
     // A meeting rebuilt from its folder has no details worth listing; say so
     // once instead of a bare "Meeting".
@@ -1799,7 +2329,7 @@ fn meta_line(item: &Item) -> String {
             .people
             .iter()
             .take(2)
-            .map(|p| p.split(' ').next().unwrap_or(p).to_string())
+            .map(|p| first_name(p))
             .collect::<Vec<_>>()
             .join(", ");
         if item.people.len() > 2 {
@@ -1857,12 +2387,16 @@ impl LibraryWindow {
                    icon: &'static str,
                    label: SharedString,
                    count: Option<usize>,
-                   section: Section| Row::Nav {
-            id,
-            icon,
-            label,
-            count,
-            section,
+                   section: Section| {
+            let shortcut = section_shortcut(&section);
+            Row::Nav {
+                id,
+                icon,
+                label,
+                count,
+                shortcut,
+                section,
+            }
         };
         let mut rows = vec![nav(
             "nav-home".into(),
@@ -2099,6 +2633,75 @@ impl LibraryWindow {
             .into_any_element()
     }
 
+    fn render_recording_filter(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let dark = p.dark;
+        let track = div()
+            .id("library-recording-filter")
+            .role(gpui::Role::Group)
+            .aria_label(tr::library::mode_filter())
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(8.))
+            .bg(p.field)
+            .children(RecordingModeFilter::all().iter().copied().map(|filter| {
+                let selected = self.recording_filter == filter;
+                let label = filter.label();
+                let ink = if selected { p.text } else { p.muted };
+                let focus_handle = &self.recording_filter_focus[filter.index()];
+                div()
+                    .id(filter.id())
+                    .when(p.keyboard, |el| {
+                        crate::ui::keyboard_nav::stop(el.track_focus(focus_handle))
+                    })
+                    .h(px(24.))
+                    .px(px(10.))
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(5.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .role(gpui::Role::Button)
+                    .aria_label(label)
+                    .aria_selected(selected)
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ink)
+                    .when(selected, |el| {
+                        el.bg(if dark {
+                            gpui::hsla(0., 0., 1., 0.16)
+                        } else {
+                            gpui::white()
+                        })
+                        .when(!dark, |el| el.shadow(crate::theme::raised_pill_shadow()))
+                    })
+                    .when(!selected, |el| el.hover(move |s| s.bg(p.hover)))
+                    .children(filter.icon().map(|icon| {
+                        svg()
+                            .path(icon)
+                            .size(px(11.))
+                            .flex_shrink_0()
+                            .text_color(ink)
+                    }))
+                    .child(self.text(label))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_recording_filter(filter, cx);
+                    }))
+            }));
+        div()
+            .flex_shrink_0()
+            .w_full()
+            .px(px(style::CONTENT_PAD))
+            .pb(px(10.))
+            .flex()
+            .items_center()
+            .child(track)
+            .into_any_element()
+    }
+
     /// An installed app's icon at `size` points, nothing for the moment it
     /// is looked up or when the app is not on this computer.
     fn app_icon(&self, app: &'static AppInfo, size: f32) -> Option<AnyElement> {
@@ -2195,13 +2798,14 @@ impl LibraryWindow {
     /// No extra elements and no fade: a fade repainted the window for every
     /// batch of pictures that landed. `None` when the file is missing or
     /// unreadable, so the caller draws something else.
-    fn picture(&self, item: &Item, path: &Path, height: f32, radius: f32) -> Option<gpui::Div> {
+    fn picture(&self, path: &Path, height: f32, radius: f32) -> Option<gpui::Div> {
         let dark = self.palette.dark;
         let image = match self.thumbs.picture(path) {
             thumbs::Picture::Failed => return None,
             thumbs::Picture::Loading => None,
             thumbs::Picture::Ready(image) => Some(image),
         };
+        let loaded = image.is_some();
         Some(
             div()
                 .relative()
@@ -2214,13 +2818,12 @@ impl LibraryWindow {
                 } else {
                     style::thumb_well(dark)
                 })
-                .children(image.map(|image| {
-                    img(image)
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)
-                })),
+                .children(image.map(|image| picture_image(image, radius)))
+                .children(
+                    loaded
+                        .then(|| crate::streaming_mode::veil(radius, style::thumb_well(dark)))
+                        .flatten(),
+                ),
         )
     }
 
@@ -2268,7 +2871,7 @@ impl LibraryWindow {
         if let Some(well) = item
             .thumbnail
             .as_deref()
-            .and_then(|path| self.picture(item, path, height, radius))
+            .and_then(|path| self.picture(path, height, radius))
         {
             return well
                 .when_some(
@@ -2296,6 +2899,30 @@ impl LibraryWindow {
             .text_color(if on_picture { gpui::white() } else { p.muted })
             .child(self.text(format::duration(ms)))
             .into_any_element()
+    }
+
+    fn mode_badge(&self, mode: crate::library::RecordingMode) -> impl IntoElement {
+        let p = self.palette;
+        div()
+            .flex_shrink_0()
+            .h(px(18.))
+            .px(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .rounded_full()
+            .bg(p.field)
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(p.muted)
+            .child(
+                svg()
+                    .path(mode.icon())
+                    .size(px(10.))
+                    .flex_shrink_0()
+                    .text_color(p.muted),
+            )
+            .child(self.text(recording_mode_label(mode)))
     }
 
     fn media(&self, item: &Item, height: f32, radius: f32) -> AnyElement {
@@ -2326,12 +2953,12 @@ impl LibraryWindow {
                         .text_color(p.text)
                         .line_clamp(3)
                         .text_ellipsis()
-                        .child(self.text(item.title.clone())),
+                        .child(self.text(shown_title(item))),
                 )
                 .into_any_element()
         };
         match item.kind {
-            ItemKind::Note => match &item.excerpt {
+            ItemKind::Note => match shown_excerpt(item) {
                 Some(text) => {
                     let line_h = if big { 26. } else { 20. };
                     let lines = (((height - pad * 2.) / line_h).floor() as usize).clamp(1, 8);
@@ -2357,14 +2984,10 @@ impl LibraryWindow {
                 let who = if item.people.is_empty() {
                     item.meeting_app.map(|app| app.name.to_string())
                 } else if item.people.len() == 1 {
-                    Some(item.people[0].clone())
+                    Some(crate::streaming_mode::contact(&item.people[0]).into_owned())
                 } else {
-                    let names: Vec<&str> = item
-                        .people
-                        .iter()
-                        .take(3)
-                        .map(|n| n.split(' ').next().unwrap_or(n))
-                        .collect();
+                    let names: Vec<String> =
+                        item.people.iter().take(3).map(|n| first_name(n)).collect();
                     let extra = item.people.len().saturating_sub(names.len());
                     Some(if extra > 0 {
                         format!("{} +{extra}", names.join(", "))
@@ -2400,7 +3023,7 @@ impl LibraryWindow {
                 let wave_h = if big { 40. } else { 26. };
                 let has_header = header.is_some();
                 let mut surface = surface.children(header);
-                match (&item.excerpt, wave) {
+                match (shown_excerpt(item), wave) {
                     (Some(text), wave) => {
                         let line_h = if big { 24. } else { 19. };
                         let room = height
@@ -2464,7 +3087,7 @@ impl LibraryWindow {
         if let Some(well) = item
             .thumbnail
             .as_deref()
-            .and_then(|path| self.picture(item, path, h, radius))
+            .and_then(|path| self.picture(path, h, radius))
         {
             return well.w(px(w)).flex_shrink_0().into_any_element();
         }
@@ -2490,9 +3113,9 @@ impl LibraryWindow {
                 .child(img(image).w(px(iw)).h(px(ih)))
                 .into_any_element();
         }
-        let (text, weight) = match (&item.excerpt, item.kind) {
+        let (text, weight) = match (shown_excerpt(item), item.kind) {
             (Some(text), ItemKind::Note) => (text.clone(), FontWeight::NORMAL),
-            _ => (item.title.clone(), FontWeight::SEMIBOLD),
+            _ => (shown_title(item), FontWeight::SEMIBOLD),
         };
         well.px(px(6.))
             .py(px(5.))
@@ -2517,7 +3140,7 @@ impl LibraryWindow {
             .text_size(px(13.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(p.text)
-            .child(self.text(item.title.clone()));
+            .child(self.text(shown_title(item)));
         let title = if item.pinned {
             div()
                 .flex()
@@ -2547,12 +3170,35 @@ impl LibraryWindow {
             .cursor_pointer()
             .when(menu_open, |el| el.bg(p.hover))
             .role(gpui::Role::Button)
-            .aria_label(SharedString::from(item.title.clone()))
+            .aria_label(SharedString::from(shown_title(item)))
             .hover(move |s| s.bg(p.hover))
             .child(self.thumb(item, thumb_h, style::MEDIA_RADIUS))
             .child(title.mt(px(8.)).px(px(4.)))
-            .child(
-                div()
+            .child(match badge_mode_for_item(item) {
+                Some(mode) => div()
+                    .mt(px(2.))
+                    .px(px(4.))
+                    .h(px(18.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .child(self.mode_badge(mode))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(p.muted)
+                            .child(self.text(format!(
+                                "{}  ·  {}",
+                                when_line(item, today),
+                                self.meta(item)
+                            ))),
+                    )
+                    .into_any_element(),
+                None => div()
                     .mt(px(2.))
                     .px(px(4.))
                     .truncate()
@@ -2562,8 +3208,9 @@ impl LibraryWindow {
                         "{}  ·  {}",
                         when_line(item, today),
                         self.meta(item)
-                    ))),
-            )
+                    )))
+                    .into_any_element(),
+            })
             .when(has_menu, |el| {
                 el.when(self.shows_more(index, &item.key), |el| {
                     el.child(
@@ -2615,7 +3262,7 @@ impl LibraryWindow {
             .cursor_pointer()
             .when(menu_open, |el| el.bg(p.hover))
             .role(gpui::Role::Button)
-            .aria_label(SharedString::from(item.title.clone()))
+            .aria_label(SharedString::from(shown_title(item)))
             .hover(move |s| s.bg(p.hover))
             .child(leading)
             .child(
@@ -2631,10 +3278,38 @@ impl LibraryWindow {
                             .text_size(px(13.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text)
-                            .child(self.text(item.title.clone())),
+                            .child(self.text(shown_title(item))),
                     )
-                    .child(
-                        div()
+                    .child(match badge_mode_for_item(item) {
+                        Some(mode) => div()
+                            .h(px(18.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .min_w_0()
+                            .child(self.mode_badge(mode))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(p.muted)
+                                    .child(self.text(match when {
+                                        When::Inline => {
+                                            let local = format::local(item.at);
+                                            let day = if local.date() == today {
+                                                format::clock(local)
+                                            } else {
+                                                format::short_date(local.date(), today)
+                                            };
+                                            format!("{day}  ·  {}", self.meta(item))
+                                        }
+                                        When::Full | When::Time => self.meta(item),
+                                    })),
+                            )
+                            .into_any_element(),
+                        None => div()
                             .truncate()
                             .text_size(px(12.))
                             .text_color(p.muted)
@@ -2649,8 +3324,9 @@ impl LibraryWindow {
                                     format!("{day}  ·  {}", self.meta(item))
                                 }
                                 When::Full | When::Time => self.meta(item),
-                            })),
-                    ),
+                            }))
+                            .into_any_element(),
+                    }),
             )
             .when(item.pinned, |el| {
                 el.child(
@@ -2757,7 +3433,15 @@ impl LibraryWindow {
                                 .text_size(px(14.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(p.text)
-                                .child(self.text(next.title.clone())),
+                                .child(
+                                    self.text(
+                                        crate::streaming_mode::title(
+                                            crate::streaming_mode::TitleKind::Meeting,
+                                            &next.title,
+                                        )
+                                        .into_owned(),
+                                    ),
+                                ),
                         )
                         .when(!next.people.is_empty(), |el| {
                             el.child(
@@ -2765,7 +3449,18 @@ impl LibraryWindow {
                                     .truncate()
                                     .text_size(px(12.))
                                     .text_color(p.muted)
-                                    .child(self.text(next.people.join(", "))),
+                                    .child(
+                                        self.text(
+                                            next.people
+                                                .iter()
+                                                .map(|person| {
+                                                    crate::streaming_mode::contact(person)
+                                                        .into_owned()
+                                                })
+                                                .collect::<Vec<_>>()
+                                                .join(", "),
+                                        ),
+                                    ),
                             )
                         }),
                 )
@@ -2904,7 +3599,7 @@ impl LibraryWindow {
                         div()
                             .id(SharedString::from(format!("pin-{i}")))
                             .role(gpui::Role::Button)
-                            .aria_label(SharedString::from(item.title.clone()))
+                            .aria_label(SharedString::from(shown_title(item)))
                             .h(px(32.))
                             .px(px(12.))
                             .flex()
@@ -2922,7 +3617,7 @@ impl LibraryWindow {
                                     .and_then(|app| self.app_icon(app, 16.))
                                     .unwrap_or_else(|| self.kind_mark(item.kind, 13.)),
                             )
-                            .child(self.text(item.title.clone()))
+                            .child(self.text(shown_title(item)))
                             .on_click(cx.listener(move |this, _, _, cx| this.open_item(i, cx)))
                     })),
             );
@@ -2952,8 +3647,7 @@ impl LibraryWindow {
     }
 
     fn columns(&self, width: f32) -> usize {
-        (((width + style::GRID_GAP) / (style::GRID_MIN_TILE + style::GRID_GAP)).floor() as usize)
-            .clamp(1, 6)
+        grid_columns_for_width(width)
     }
 
     fn grid_rows(&self, indexes: &[u32], width: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -2980,13 +3674,6 @@ impl LibraryWindow {
     }
 
     fn render_collection(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.visible.is_empty() {
-            return div()
-                .flex_1()
-                .px(px(style::CONTENT_PAD))
-                .child(self.render_empty())
-                .into_any_element();
-        }
         let width = self.content_width(window);
         match self.layout {
             Layout::List => {
@@ -3043,29 +3730,53 @@ impl LibraryWindow {
 
     fn render_empty(&self) -> AnyElement {
         let p = self.palette;
-        let (title, body) = if !self.query.is_empty() {
-            (tr::library::no_matches(), tr::library::no_matches_body())
+        let (title, body) =
+            empty_state(&self.section, self.recording_filter, !self.query.is_empty());
+        let icon = if !self.query.is_empty() {
+            "icons/search.svg"
         } else {
             match &self.section {
-                Section::Smart(_) => (tr::library::smart_empty(), tr::library::smart_empty_body()),
-                Section::Trash => (tr::library::trash_empty(), tr::library::trash_empty_body()),
-                _ => (tr::library::nothing_yet(), tr::library::nothing_yet_body()),
+                Section::Home => "icons/layers.svg",
+                Section::Kind(kind) => kind.icon(),
+                Section::Pinned => "icons/pin.svg",
+                Section::Folder(_) => "icons/folder.svg",
+                Section::Smart(_) => "icons/sliders-horizontal.svg",
+                Section::Trash => "icons/trash.svg",
             }
         };
         div()
-            .pt(px(80.))
+            .flex_1()
             .flex()
             .flex_col()
             .items_center()
+            .justify_center()
+            .text_center()
+            .px(px(24.))
+            .py(px(48.))
             .gap(px(6.))
             .child(
+                svg()
+                    .path(icon)
+                    .size(px(36.))
+                    .mb(px(10.))
+                    .text_color(p.muted),
+            )
+            .child(
                 div()
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(17.))
+                    .line_height(px(23.))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.text)
                     .child(title),
             )
-            .child(div().text_size(px(13.)).text_color(p.muted).child(body))
+            .child(
+                div()
+                    .max_w(px(420.))
+                    .text_size(px(13.))
+                    .line_height(px(19.))
+                    .text_color(p.muted)
+                    .child(body),
+            )
             .into_any_element()
     }
 
@@ -3431,7 +4142,7 @@ impl LibraryWindow {
                             .min_w_0()
                             .truncate()
                             .text_color(p.text)
-                            .child(item.title.clone()),
+                            .child(shown_title(item)),
                     )
                     .child(
                         div()
@@ -3634,6 +4345,7 @@ impl LibraryWindow {
 impl Render for LibraryWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_theme(window, cx);
+        self.palette.keyboard = crate::ui::keyboard_nav::active(window, cx);
         self.a11y = window.is_a11y_active();
         self.texts.borrow_mut().next_frame();
         if !self.first_paint {
@@ -3663,6 +4375,13 @@ impl Render for LibraryWindow {
             style::PLAIN_WINDOW_RADIUS
         };
         let body = match (&self.section, self.layout) {
+            _ if self.visible.is_empty()
+                && (self.section != Section::Home
+                    || !self.query.is_empty()
+                    || self.up_next.is_none()) =>
+            {
+                self.render_empty()
+            }
             (Section::Home, Layout::Grid) if self.query.is_empty() => {
                 self.render_home_gallery(window, cx)
             }
@@ -3676,6 +4395,9 @@ impl Render for LibraryWindow {
             .flex()
             .flex_col()
             .child(self.render_toolbar(window, cx))
+            .when(self.section == Section::Kind(KindView::Recordings), |el| {
+                el.child(self.render_recording_filter(cx))
+            })
             .child(body);
         let main = match self.direction {
             Direction::Gallery => main.bg(p.content).into_any_element(),
@@ -3718,6 +4440,7 @@ impl Render for LibraryWindow {
             .font_family(crate::theme::UI_FONT)
             .locale_font()
             .text_color(p.text)
+            .child(crate::ui::keyboard_nav::pointer_watcher())
             .child(
                 self.sidebar.clone().cached(
                     gpui::StyleRefinement::default()
@@ -3732,17 +4455,57 @@ impl Render for LibraryWindow {
             .child(main)
             .children(editor)
             .children(menu)
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key != "escape" {
-                    return;
-                }
-                if this.menu.is_some() {
-                    this.close_menu(cx);
-                    cx.stop_propagation();
-                } else if this.editor.as_ref().is_some_and(|editor| !editor.saving) {
-                    this.editor = None;
-                    cx.notify();
-                    cx.stop_propagation();
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let ctx = LibraryKeyContext {
+                    menu_open: this.menu.is_some(),
+                    editor_open: this.editor.is_some(),
+                    editor_saving: this.editor.as_ref().is_some_and(|editor| editor.saving),
+                    search_focused: this.search.read(cx).is_focused(window),
+                    recordings_section: this.section == Section::Kind(KindView::Recordings),
+                    macos: cfg!(target_os = "macos"),
+                };
+                match library_key_action(&event.keystroke, ctx) {
+                    LibraryKeyAction::None => {}
+                    LibraryKeyAction::CloseMenu => {
+                        this.close_menu(cx);
+                        cx.stop_propagation();
+                    }
+                    LibraryKeyAction::CloseEditor => {
+                        this.editor = None;
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    LibraryKeyAction::BlurSearch => {
+                        window.focus(&this.focus, cx);
+                        cx.stop_propagation();
+                    }
+                    LibraryKeyAction::SelectSection(section) => {
+                        this.show(section, cx);
+                        cx.stop_propagation();
+                    }
+                    LibraryKeyAction::StepSidebar(delta) => {
+                        let sections = this.sidebar.read(cx).nav_sections();
+                        if let Some(next) = step_nav_section(&sections, &this.section, delta) {
+                            this.show(next, cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                    LibraryKeyAction::StepRecordingFilter(delta) => {
+                        let filter_focused = this
+                            .recording_filter_focus
+                            .iter()
+                            .any(|handle| handle.is_focused(window));
+                        let next = if delta < 0 {
+                            this.recording_filter.prev()
+                        } else {
+                            this.recording_filter.next()
+                        };
+                        this.set_recording_filter(next, cx);
+                        if filter_focused {
+                            window.focus(&this.recording_filter_focus[next.index()], cx);
+                        }
+                        cx.stop_propagation();
+                    }
                 }
             }))
     }
@@ -3948,5 +4711,637 @@ mod save_tests {
             SaveError::Failed
         );
         assert_ne!(SaveError::ReadOnly.message(), SaveError::Failed.message());
+    }
+
+    fn restorable_state() -> MainRestoreState {
+        MainRestoreState {
+            library_hid_main: true,
+            main_hidden_by_app: true,
+            idle: true,
+            editors_open: false,
+            settings_open: false,
+            onboarding_open: false,
+            mode_select_open: false,
+            notes_open: false,
+            overlays_open: false,
+            picker_active: false,
+        }
+    }
+
+    #[test]
+    fn restores_main_when_library_hid_it_and_app_is_idle() {
+        assert!(should_restore_main_after_library(restorable_state()));
+    }
+
+    #[test]
+    fn skips_restore_when_library_did_not_hide_main() {
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            library_hid_main: false,
+            ..restorable_state()
+        }));
+        assert!(!main_was_visible_before_library(true, true, false));
+        assert!(!main_was_visible_before_library(true, true, true));
+        assert!(!main_was_visible_before_library(true, false, false));
+        assert!(!main_was_visible_before_library(false, false, true));
+        assert!(main_was_visible_before_library(true, false, true));
+    }
+
+    #[test]
+    fn skips_restore_when_recording_or_editor_or_overlay_is_active() {
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            idle: false,
+            ..restorable_state()
+        }));
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            editors_open: true,
+            ..restorable_state()
+        }));
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            settings_open: true,
+            ..restorable_state()
+        }));
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            onboarding_open: true,
+            ..restorable_state()
+        }));
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            mode_select_open: true,
+            ..restorable_state()
+        }));
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            notes_open: true,
+            ..restorable_state()
+        }));
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            overlays_open: true,
+            ..restorable_state()
+        }));
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            picker_active: true,
+            ..restorable_state()
+        }));
+    }
+
+    #[test]
+    fn skips_restore_after_user_reopens_and_closes_main() {
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            main_hidden_by_app: false,
+            ..restorable_state()
+        }));
+        assert!(!should_clear_library_hid_main(false, false, false));
+        assert!(!should_clear_library_hid_main(true, false, true));
+        assert!(!should_clear_library_hid_main(false, true, true));
+        assert!(should_clear_library_hid_main(false, false, true));
+    }
+
+    fn key(spec: &str) -> gpui::Keystroke {
+        gpui::Keystroke::parse(spec).unwrap()
+    }
+
+    #[test]
+    fn cmd_or_ctrl_digits_jump_to_primary_sections() {
+        let mac = LibraryKeyContext {
+            macos: true,
+            ..Default::default()
+        };
+        let other = LibraryKeyContext {
+            macos: false,
+            ..Default::default()
+        };
+        let expected = [
+            ("1", Section::Home),
+            ("2", Section::Kind(KindView::Recordings)),
+            ("3", Section::Kind(KindView::Screenshots)),
+            ("4", Section::Kind(KindView::Notes)),
+        ];
+        for (digit, section) in expected {
+            assert_eq!(
+                library_key_action(&key(&format!("cmd-{digit}")), mac),
+                LibraryKeyAction::SelectSection(section.clone())
+            );
+            assert_eq!(
+                library_key_action(&key(&format!("ctrl-{digit}")), mac),
+                LibraryKeyAction::None
+            );
+            assert_eq!(
+                library_key_action(&key(&format!("ctrl-{digit}")), other),
+                LibraryKeyAction::SelectSection(section.clone())
+            );
+            assert_eq!(
+                library_key_action(&key(&format!("cmd-{digit}")), other),
+                LibraryKeyAction::None
+            );
+            assert_eq!(
+                library_key_action(&key(&format!("cmd-shift-{digit}")), mac),
+                LibraryKeyAction::None
+            );
+            assert_eq!(
+                library_key_action(
+                    &key(&format!("cmd-{digit}")),
+                    LibraryKeyContext {
+                        search_focused: true,
+                        ..mac
+                    }
+                ),
+                LibraryKeyAction::SelectSection(section)
+            );
+        }
+        assert_eq!(library_key_action(&key("cmd-5"), mac), LibraryKeyAction::None);
+        assert_eq!(
+            library_key_action(
+                &key("cmd-1"),
+                LibraryKeyContext {
+                    menu_open: true,
+                    ..mac
+                }
+            ),
+            LibraryKeyAction::None
+        );
+        assert_eq!(
+            library_key_action(
+                &key("cmd-1"),
+                LibraryKeyContext {
+                    editor_open: true,
+                    ..mac
+                }
+            ),
+            LibraryKeyAction::None
+        );
+    }
+
+    #[test]
+    fn bare_digit_keys_never_switch_sections() {
+        for macos in [true, false] {
+            let ctx = LibraryKeyContext {
+                macos,
+                ..Default::default()
+            };
+            for digit in ["1", "2", "3", "4"] {
+                assert_eq!(
+                    library_key_action(&key(digit), ctx),
+                    LibraryKeyAction::None
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn up_and_down_step_sidebar_only_when_idle_and_unfocused() {
+        let idle = LibraryKeyContext {
+            macos: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            library_key_action(&key("down"), idle),
+            LibraryKeyAction::StepSidebar(1)
+        );
+        assert_eq!(
+            library_key_action(&key("up"), idle),
+            LibraryKeyAction::StepSidebar(-1)
+        );
+        assert_eq!(
+            library_key_action(
+                &key("down"),
+                LibraryKeyContext {
+                    search_focused: true,
+                    ..idle
+                }
+            ),
+            LibraryKeyAction::None
+        );
+        assert_eq!(
+            library_key_action(
+                &key("up"),
+                LibraryKeyContext {
+                    menu_open: true,
+                    ..idle
+                }
+            ),
+            LibraryKeyAction::None
+        );
+        assert_eq!(
+            library_key_action(
+                &key("down"),
+                LibraryKeyContext {
+                    editor_open: true,
+                    ..idle
+                }
+            ),
+            LibraryKeyAction::None
+        );
+        assert_eq!(
+            library_key_action(&key("shift-down"), idle),
+            LibraryKeyAction::None
+        );
+
+        let sections = vec![
+            Section::Home,
+            Section::Kind(KindView::Recordings),
+            Section::Kind(KindView::Screenshots),
+            Section::Trash,
+        ];
+        assert_eq!(step_nav_section(&sections, &Section::Home, -1), None);
+        assert_eq!(
+            step_nav_section(&sections, &Section::Home, 1),
+            Some(Section::Kind(KindView::Recordings))
+        );
+        assert_eq!(
+            step_nav_section(&sections, &Section::Kind(KindView::Screenshots), -1),
+            Some(Section::Kind(KindView::Recordings))
+        );
+        assert_eq!(step_nav_section(&sections, &Section::Trash, 1), None);
+    }
+
+    #[test]
+    fn escape_blurs_search_and_respects_menu_and_editor_priority() {
+        let base = LibraryKeyContext {
+            macos: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            library_key_action(
+                &key("escape"),
+                LibraryKeyContext {
+                    search_focused: true,
+                    ..base
+                }
+            ),
+            LibraryKeyAction::BlurSearch
+        );
+        assert_eq!(
+            library_key_action(
+                &key("escape"),
+                LibraryKeyContext {
+                    menu_open: true,
+                    search_focused: true,
+                    ..base
+                }
+            ),
+            LibraryKeyAction::CloseMenu
+        );
+        assert_eq!(
+            library_key_action(
+                &key("escape"),
+                LibraryKeyContext {
+                    editor_open: true,
+                    editor_saving: false,
+                    ..base
+                }
+            ),
+            LibraryKeyAction::CloseEditor
+        );
+        assert_eq!(
+            library_key_action(
+                &key("escape"),
+                LibraryKeyContext {
+                    editor_open: true,
+                    editor_saving: true,
+                    ..base
+                }
+            ),
+            LibraryKeyAction::None
+        );
+        assert_eq!(library_key_action(&key("escape"), base), LibraryKeyAction::None);
+    }
+
+    #[test]
+    fn saved_magazine_slug_loads_tile_view_layout() {
+        assert_eq!(Layout::Grid.slug(), "magazine");
+        assert_eq!(Layout::from_saved(Some("magazine")), Layout::Grid);
+        assert_eq!(Layout::from_saved(Some("list")), Layout::List);
+        assert_eq!(Layout::from_saved(None), Layout::List);
+        assert_eq!(Layout::from_saved(Some("unknown")), Layout::List);
+    }
+
+    #[test]
+    fn picture_image_matches_frame_corner_radius() {
+        let image = crate::library::rgba_to_render_image(image::RgbaImage::new(2, 2));
+        for radius in [style::MEDIA_RADIUS, style::LEAD_RADIUS] {
+            let mut frame = div().rounded(px(radius));
+            let mut thumb = picture_image(image.clone(), radius);
+            assert_eq!(thumb.style().corner_radii, frame.style().corner_radii);
+        }
+    }
+
+    #[test]
+    fn primary_nav_sections_have_platform_aware_shortcut_hints() {
+        let expected_mac = [
+            (Section::Home, Some("⌘1")),
+            (Section::Kind(KindView::Recordings), Some("⌘2")),
+            (Section::Kind(KindView::Screenshots), Some("⌘3")),
+            (Section::Kind(KindView::Notes), Some("⌘4")),
+        ];
+        let expected_other = [
+            (Section::Home, Some("Ctrl+1")),
+            (Section::Kind(KindView::Recordings), Some("Ctrl+2")),
+            (Section::Kind(KindView::Screenshots), Some("Ctrl+3")),
+            (Section::Kind(KindView::Notes), Some("Ctrl+4")),
+        ];
+        for (section, hint) in expected_mac {
+            assert_eq!(section_shortcut_for(&section, true), hint);
+        }
+        for (section, hint) in expected_other {
+            assert_eq!(section_shortcut_for(&section, false), hint);
+        }
+        let without_hints = [
+            Section::Pinned,
+            Section::Folder("folder-1".into()),
+            Section::Smart("smart-1".into()),
+            Section::Trash,
+        ];
+        for section in without_hints {
+            assert_eq!(section_shortcut_for(&section, true), None);
+            assert_eq!(section_shortcut_for(&section, false), None);
+        }
+        assert_eq!(
+            section_shortcut(&Section::Home),
+            section_shortcut_for(&Section::Home, cfg!(target_os = "macos"))
+        );
+    }
+
+    #[test]
+    fn min_width_keeps_two_grid_columns_for_both_sidebar_widths() {
+        for sidebar_width in [236., 244.] {
+            let content_width =
+                (style::MIN_WIDTH - sidebar_width - style::CONTENT_PAD * 2.).max(320.);
+            assert_eq!(grid_columns_for_width(content_width), 2);
+        }
+    }
+
+    fn recording_item(
+        path: &str,
+        title: &str,
+        mode: Option<crate::library::RecordingMode>,
+        trashed: bool,
+    ) -> Item {
+        Item::new(
+            ItemKey::Path(PathBuf::from(path)),
+            ItemKind::Recording,
+            title,
+            Utc::now(),
+            items::ItemFacts {
+                recording_mode: mode,
+                trashed,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn recording_mode_filter_partitions_studio_instant_and_untyped_recordings() {
+        use crate::library::RecordingMode::{Instant, Studio};
+
+        let items = vec![
+            recording_item("/r/studio.cap", "Studio demo", Some(Studio), false),
+            recording_item("/r/instant.cap", "Instant demo", Some(Instant), false),
+            recording_item("/r/untyped.cap", "Legacy demo", None, false),
+            recording_item("/r/trashed.cap", "Deleted studio", Some(Studio), true),
+            Item::new(
+                ItemKey::Path(PathBuf::from("/s/shot.cap")),
+                ItemKind::Screenshot,
+                "Shot",
+                Utc::now(),
+                items::ItemFacts::default(),
+            ),
+            Item::new(
+                ItemKey::Doc("note-1".into()),
+                ItemKind::Note,
+                "Note",
+                Utc::now(),
+                items::ItemFacts::default(),
+            ),
+        ];
+        let membership = index::Membership::default();
+        let smart = HashMap::new();
+        let recordings = Section::Kind(KindView::Recordings);
+
+        assert_eq!(
+            section_item_indexes(
+                &items,
+                &recordings,
+                RecordingModeFilter::All,
+                &membership,
+                &smart,
+            ),
+            vec![0, 1, 2]
+        );
+        assert_eq!(
+            section_item_indexes(
+                &items,
+                &recordings,
+                RecordingModeFilter::Studio,
+                &membership,
+                &smart,
+            ),
+            vec![0]
+        );
+        assert_eq!(
+            section_item_indexes(
+                &items,
+                &recordings,
+                RecordingModeFilter::Instant,
+                &membership,
+                &smart,
+            ),
+            vec![1]
+        );
+        assert_eq!(
+            section_item_indexes(
+                &items,
+                &Section::Home,
+                RecordingModeFilter::Studio,
+                &membership,
+                &smart,
+            ),
+            vec![0, 1, 2, 4, 5]
+        );
+        assert_eq!(
+            section_item_indexes(
+                &items,
+                &Section::Kind(KindView::Screenshots),
+                RecordingModeFilter::Instant,
+                &membership,
+                &smart,
+            ),
+            vec![4]
+        );
+    }
+
+    #[test]
+    fn untyped_recordings_show_no_mode_badge_and_only_match_all() {
+        use crate::library::RecordingMode::{Instant, Studio};
+
+        let studio = recording_item("/r/a.cap", "A", Some(Studio), false);
+        let instant = recording_item("/r/b.cap", "B", Some(Instant), false);
+        let untyped = recording_item("/r/c.cap", "C", None, false);
+        let screenshot = Item::new(
+            ItemKey::Path(PathBuf::from("/s/d.cap")),
+            ItemKind::Screenshot,
+            "D",
+            Utc::now(),
+            items::ItemFacts {
+                recording_mode: Some(Studio),
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(badge_mode_for_item(&studio), Some(Studio));
+        assert_eq!(badge_mode_for_item(&instant), Some(Instant));
+        assert_eq!(badge_mode_for_item(&untyped), None);
+        assert_eq!(badge_mode_for_item(&screenshot), None);
+
+        assert!(RecordingModeFilter::All.matches(None));
+        assert!(!RecordingModeFilter::Studio.matches(None));
+        assert!(!RecordingModeFilter::Instant.matches(None));
+        assert_eq!(recording_mode_label(Studio), "Studio");
+        assert_eq!(recording_mode_label(Instant), "Instant");
+    }
+
+    #[test]
+    fn recording_mode_filter_composes_with_search_query() {
+        use crate::library::RecordingMode::{Instant, Studio};
+
+        let items = vec![
+            recording_item("/r/0.cap", "Release Walkthrough", Some(Studio), false),
+            recording_item("/r/1.cap", "Release Quick Clip", Some(Instant), false),
+            recording_item("/r/2.cap", "Release Legacy", None, false),
+            recording_item("/r/3.cap", "Standup", Some(Studio), false),
+        ];
+        let membership = index::Membership::default();
+        let smart = HashMap::new();
+        let recordings = Section::Kind(KindView::Recordings);
+
+        let visible = |filter: RecordingModeFilter, query: &str| {
+            let indexes = section_item_indexes(&items, &recordings, filter, &membership, &smart);
+            filter_visible(&items, indexes, &text::fold(query))
+        };
+
+        assert_eq!(visible(RecordingModeFilter::All, "release"), vec![0, 1, 2]);
+        assert_eq!(visible(RecordingModeFilter::Studio, "release"), vec![0]);
+        assert_eq!(visible(RecordingModeFilter::Instant, "release"), vec![1]);
+        assert_eq!(visible(RecordingModeFilter::All, "legacy"), vec![2]);
+        assert!(visible(RecordingModeFilter::Studio, "legacy").is_empty());
+        assert!(visible(RecordingModeFilter::Instant, "legacy").is_empty());
+        assert_eq!(visible(RecordingModeFilter::Studio, "standup"), vec![3]);
+    }
+
+    #[test]
+    fn recording_mode_filter_cycles_and_keys_respect_section_and_focus() {
+        use RecordingModeFilter::{All, Instant, Studio};
+
+        assert_eq!(RecordingModeFilter::all(), &[All, Studio, Instant]);
+        assert_eq!(All.next(), Studio);
+        assert_eq!(Studio.next(), Instant);
+        assert_eq!(Instant.next(), All);
+        assert_eq!(All.prev(), Instant);
+        assert_eq!(Instant.prev(), Studio);
+        assert_eq!(Studio.prev(), All);
+
+        let in_recordings = LibraryKeyContext {
+            recordings_section: true,
+            macos: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            library_key_action(&key("left"), in_recordings),
+            LibraryKeyAction::StepRecordingFilter(-1)
+        );
+        assert_eq!(
+            library_key_action(&key("right"), in_recordings),
+            LibraryKeyAction::StepRecordingFilter(1)
+        );
+        assert_eq!(
+            library_key_action(&key("up"), in_recordings),
+            LibraryKeyAction::StepSidebar(-1)
+        );
+        assert_eq!(
+            library_key_action(&key("down"), in_recordings),
+            LibraryKeyAction::StepSidebar(1)
+        );
+        assert_eq!(
+            library_key_action(
+                &key("right"),
+                LibraryKeyContext {
+                    recordings_section: false,
+                    ..in_recordings
+                }
+            ),
+            LibraryKeyAction::None
+        );
+        assert_eq!(
+            library_key_action(
+                &key("right"),
+                LibraryKeyContext {
+                    search_focused: true,
+                    ..in_recordings
+                }
+            ),
+            LibraryKeyAction::None
+        );
+        assert_eq!(
+            library_key_action(
+                &key("left"),
+                LibraryKeyContext {
+                    menu_open: true,
+                    ..in_recordings
+                }
+            ),
+            LibraryKeyAction::None
+        );
+        assert_eq!(
+            library_key_action(
+                &key("left"),
+                LibraryKeyContext {
+                    editor_open: true,
+                    ..in_recordings
+                }
+            ),
+            LibraryKeyAction::None
+        );
+        assert_eq!(
+            library_key_action(&key("shift-right"), in_recordings),
+            LibraryKeyAction::None
+        );
+    }
+
+    #[test]
+    fn recording_mode_filter_empty_states_use_localized_copy() {
+        let recordings = Section::Kind(KindView::Recordings);
+        assert_eq!(
+            empty_state(&recordings, RecordingModeFilter::Studio, false),
+            (
+                tr::settings::recordings::empty::studio(),
+                tr::library::nothing_yet_body(),
+            )
+        );
+        assert_eq!(
+            empty_state(&recordings, RecordingModeFilter::Studio, true),
+            (
+                tr::settings::recordings::empty::studio_matching(),
+                tr::library::no_matches_body(),
+            )
+        );
+        assert_eq!(
+            empty_state(&recordings, RecordingModeFilter::Instant, false),
+            (
+                tr::settings::recordings::empty::instant(),
+                tr::library::nothing_yet_body(),
+            )
+        );
+        assert_eq!(
+            empty_state(&recordings, RecordingModeFilter::Instant, true),
+            (
+                tr::settings::recordings::empty::instant_matching(),
+                tr::library::no_matches_body(),
+            )
+        );
+        assert_eq!(
+            empty_state(&recordings, RecordingModeFilter::All, false),
+            (tr::library::nothing_yet(), tr::library::nothing_yet_body())
+        );
+        assert_eq!(
+            empty_state(&recordings, RecordingModeFilter::All, true),
+            (tr::library::no_matches(), tr::library::no_matches_body())
+        );
     }
 }

@@ -458,92 +458,28 @@ pub fn next_minute_boundary(now: DateTime<Utc>) -> std::time::Duration {
     std::time::Duration::from_millis(60_000 - into.min(59_999))
 }
 
-/// How early the main window offers to record a calendar meeting.
-pub const ROW_LEAD_SECS: i64 = 5 * 60;
-
-/// The main window's one meeting row. Absent in every other case, so the
-/// window otherwise looks exactly as it does without meetings.
+/// The main window's one meeting row: there only while notes record, so the
+/// window otherwise looks exactly as it does without meetings. A detected
+/// call or a meeting about to start is offered by the prompt card, the tray
+/// and the Notes window instead.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MainRow {
-    Recording {
-        title: String,
-        secs: u64,
-    },
-    Offer {
-        title: String,
-        /// Whole minutes until it starts; `None` when it is happening now.
-        starts_in_minutes: Option<i64>,
-        event_id: Option<String>,
-    },
+    Recording { title: String, secs: u64 },
 }
 
-pub fn main_row(
-    active: Option<&crate::meetings::ActiveMeeting>,
-    calls: &[ActiveCall],
-    events: &[CalendarEvent],
-    detection_on: bool,
-    now: DateTime<Utc>,
-) -> Option<MainRow> {
+pub fn main_row(active: Option<&crate::meetings::ActiveMeeting>) -> Option<MainRow> {
     use crate::meetings::ActiveState;
-    if let Some(active) = active {
-        if matches!(active.state, ActiveState::Starting | ActiveState::Recording) {
-            return Some(MainRow::Recording {
-                title: active.title.trim().to_string(),
-                secs: active.started.elapsed().as_secs(),
-            });
+    let active = active?;
+    matches!(active.state, ActiveState::Starting | ActiveState::Recording).then(|| {
+        MainRow::Recording {
+            title: active.title.trim().to_string(),
+            secs: active.started.elapsed().as_secs(),
         }
-    }
-    if !detection_on {
-        return None;
-    }
-    let event = events
-        .iter()
-        .filter(|event| !event.all_day)
-        .filter(|event| {
-            let starts_in = (event.start - now).num_seconds();
-            (event.start <= now && now < event.end) || (0..=ROW_LEAD_SECS).contains(&starts_in)
-        })
-        .min_by_key(|event| ((event.start - now).num_seconds().abs(), event.start));
-    let call = calls.last();
-    match (event, call) {
-        (Some(event), call) => Some(MainRow::Offer {
-            title: event.title.trim().to_string(),
-            starts_in_minutes: (event.start > now && call.is_none())
-                .then(|| minutes_until(event.start, now)),
-            event_id: Some(event_key(event)),
-        }),
-        (None, Some(call)) => Some(MainRow::Offer {
-            title: call.app_name.clone(),
-            starts_in_minutes: None,
-            event_id: None,
-        }),
-        (None, None) => None,
-    }
+    })
 }
 
 /// When the row's text next changes on its own: every second while
-/// recording, at the next minute while a meeting is close, and when the next
-/// meeting comes within reach. `None` means nothing will change by itself.
-pub fn main_row_wake(
-    row: Option<&MainRow>,
-    events: &[CalendarEvent],
-    detection_on: bool,
-    now: DateTime<Utc>,
-) -> Option<std::time::Duration> {
-    match row {
-        Some(MainRow::Recording { .. }) => return Some(std::time::Duration::from_secs(1)),
-        Some(MainRow::Offer { .. }) => return Some(next_minute_boundary(now)),
-        None => {}
-    }
-    if !detection_on {
-        return None;
-    }
-    events
-        .iter()
-        .filter(|event| !event.all_day)
-        .map(|event| event.start - chrono::Duration::seconds(ROW_LEAD_SECS))
-        .filter(|at| *at > now)
-        .min()
-        .and_then(|at| (at - now).to_std().ok())
-        .map(|wait| wait + std::time::Duration::from_millis(50))
+/// recording. `None` means nothing will change by itself.
+pub fn main_row_wake(row: Option<&MainRow>) -> Option<std::time::Duration> {
+    row.map(|MainRow::Recording { .. }| std::time::Duration::from_secs(1))
 }

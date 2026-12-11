@@ -2,6 +2,7 @@
 Reads the saved document (doc.json, transcript.jsonl, files), the auto-meeting summary, the stub
 server's request log and the app log."""
 import collections, json, os, re, sys
+from panics import scan as panic_scan
 R, DOC, ENGINE = sys.argv[1], sys.argv[2], sys.argv[3]
 TRUTH = json.load(open(os.path.join(sys.argv[4], "truth.json"))) if len(sys.argv) > 4 else {}
 truth_tracks = collections.Counter(u["track"] for u in TRUTH.get("utterances", []))
@@ -14,6 +15,63 @@ def check(name, ok, detail=""):
 def load(p, default=None):
     try: return json.load(open(p))
     except Exception: return default
+
+def speaker_trace():
+    def number(value):
+        return value if type(value) is int else None
+
+    def sample(key):
+        match = re.fullmatch(r"s([0-9]{1,20})(?:#[0-9]+)?", key)
+        return int(match[1]) if match else None
+
+    gaps, closed, initial, repaired, seen = {}, set(), {}, {}, set()
+    with open(tpath, encoding="utf-8-sig") as transcript:
+        for line in transcript:
+            try: row = json.loads(line)
+            except ValueError: continue
+            op = row.get("op")
+            if op == "gap":
+                gap = row["gap"]
+                if gap.get("source") == "system" and gap.get("reason") == "sweep":
+                    closed.discard(gap["id"])
+                    for start, length in gap["segments"]:
+                        if number(start) is not None and number(length) is not None:
+                            gaps[start] = (length, gap["id"], sorted(seen))
+            elif op == "gapClosed":
+                closed.update(row["ids"])
+            elif op == "delete":
+                for key in row["ids"]:
+                    initial.pop(key, None)
+            elif op == "speakers":
+                for key, speaker in row["assign"]:
+                    if key in initial and number(speaker) is not None:
+                        seen.add(speaker)
+            elif op == "upsert":
+                u = row["utterance"]
+                if u.get("source") == "system" and u.get("isFinal", True):
+                    key = u["id"]
+                    speaker = number(u.get("speakerId"))
+                    initial.setdefault(key, speaker)
+                    if speaker is not None:
+                        seen.add(speaker)
+                    at = sample(key)
+                    repaired[key] = at in gaps and gaps[at][1] not in closed
+    capture = (summary.get("beforeStop") or {}).get("captureStats") or {}
+    stats = capture.get("system") or {}
+    fields = ("speechMs", "paddedMs", "skippedMs", "gaps", "driftCorrections",
+              "offsetMs", "realAtMs", "soundAtMs", "droppedBatches", "droppedSegments")
+    return {
+        "playbackOffsetMs": number((load(os.path.join(R, "offsets.json"), {}) or {}).get("system")),
+        "capture": {k: number(stats[k]) for k in fields if k in stats},
+        "sweeps": [{"key": at, "lengthMs": length // 16, "closed": gid in closed,
+                    "earlierIds": earlier} for at, (length, gid, earlier) in gaps.items()],
+        "lines": [{"key": sample(u["id"]), "startMs": number(u.get("startMs")),
+                   "endMs": number(u.get("endMs")), "words": len((u.get("text") or "").split()),
+                   "initial": initial.get(u["id"]), "final": number(u.get("speakerId")),
+                   "sweep": repaired.get(u["id"])} for u in final if u.get("source") == "system"],
+    }
+
+
 summary = load(os.path.join(R, "summary.json"), {})
 meta = load(os.path.join(DOC, "doc.json"), {}) if DOC else {}
 m = meta.get("meeting") or {}
@@ -60,6 +118,11 @@ check("system words transcribed", words.get("system", 0) >= 20, str(words.get("s
 if ENGINE == "local":
     if remote_people:
         check("system voices match the remote people", len(voices.get("system", ())) == remote_people, f"{len(voices.get('system', ()))} vs {remote_people}")
+        if len(voices.get("system", ())) != remote_people:
+            try:
+                print("speakerTrace", json.dumps(speaker_trace(), separators=(",", ":")))
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                print("speakerTrace unavailable")
     if truth_tracks.get("mic", 0):
         check("user is You", bool(score.get("you_ok")), str(score.get("you_ok")))
     check("after-Stop speaker pass ran", bool(re.search(r"final pass over the meeting|Nemotron", clean)))
@@ -97,5 +160,6 @@ if app_names and ENGINE == "local":
         from_app = [int(n) for n in re.findall(r"from_app=(\d+)", clean)]
         named = {"Ana Ruiz", "Ben Okafor"} & set(renamed)
         check("no voice named from the meeting app", not named and not any(from_app), f"{renamed} from_app={from_app}")
-check("no panics", "panicked" not in clean, str(clean.count("panicked")))
+found = panic_scan(R)
+check("no panics", not found, f"{len(found)} {found[0][:200]}" if found else "0")
 print("ALL_PASS" if ok_all else "SOME_FAILED")

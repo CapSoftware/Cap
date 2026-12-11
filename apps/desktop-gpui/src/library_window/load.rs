@@ -99,6 +99,7 @@ pub fn doc_item(library: Option<&Library>, meta: &DocMeta) -> Item {
         meta.sort_time(),
         ItemFacts {
             duration_ms: meeting.map(|m| m.duration_ms).filter(|d| *d > 0),
+            recording_mode: None,
             people: crate::meetings_ui::documents::export::participants(meta),
             app: meeting.and_then(|m| m.app_name.clone()),
             has_transcript: meeting.is_some_and(|m| m.transcript_chars > 0),
@@ -230,7 +231,14 @@ pub fn scan(library: Option<Library>) -> Scan {
     let mut thumb_versions = Vec::new();
     let mut uploads = std::collections::BTreeMap::new();
     for rec in crate::library::list_recordings() {
-        if let Some(upload) = &rec.upload
+        if rec.mode == crate::library::RecordingMode::Instant
+            && let Some(loss) = rec
+                .status
+                .error()
+                .and_then(crate::instant_integrity::Loss::from_message)
+        {
+            uploads.insert(rec.path.clone(), loss.local_warning());
+        } else if let Some(upload) = &rec.upload
             && upload.label() != crate::i18n::tr::upload::status::uploaded()
         {
             let note = upload.last_error.as_deref().map_or_else(
@@ -259,6 +267,7 @@ pub fn scan(library: Option<Library>) -> Scan {
             at,
             ItemFacts {
                 thumbnail: rec.thumbnail.clone(),
+                recording_mode: Some(rec.mode),
                 ..Default::default()
             },
         ));
@@ -275,7 +284,12 @@ pub fn scan(library: Option<Library>) -> Scan {
             shot.pretty_name.clone(),
             millis_to_utc(shot.sort_time_millis),
             ItemFacts {
-                thumbnail: shot.thumbnail.clone().or(Some(shot.path.clone())),
+                // Never the capture itself in place of an edit still being
+                // drawn again: that would show what the edit redacts.
+                thumbnail: shot
+                    .thumbnail
+                    .clone()
+                    .or_else(|| crate::screenshot_canvas::output::display_image(&shot.bundle)),
                 ..Default::default()
             },
         ));

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { test } from "node:test";
 import {
 	createLinuxBundleConfig,
@@ -46,6 +47,13 @@ test("Linux packages keep the required media libraries and omit unused libheif",
 test("AppImage includes the system-audio control tool without a webview media framework", () => {
 	const { appimage, deb, rpm } = createLinuxBundleConfig([]).bundle.linux;
 	assert.equal(appimage.files["/usr/bin/pactl"], "/usr/bin/pactl");
+	assert.equal(appimage.files["/usr/bin/parec"], "/usr/bin/parec");
+	for (const name of ["LGPL-2.1.txt", "NOTICE.txt"]) {
+		assert.equal(
+			appimage.files[`/usr/lib/cap/licenses/pulseaudio/${name}`],
+			`../../packaging/linux/licenses/pulseaudio/${name}`,
+		);
+	}
 	assert.equal(appimage.bundleMediaFramework, false);
 	assert.equal(
 		appimage.files["/usr/lib/alsa-lib/libasound_module_pcm_pulse.so"],
@@ -117,4 +125,76 @@ test("package dependencies carry no webview packages", () => {
 	}
 	assert.deepEqual(rpm.depends, RPM_DEPENDS);
 	assert.notEqual(rpm.depends, RPM_DEPENDS);
+});
+
+test("packages recommend Tesseract for Capture Text without requiring it", () => {
+	const { deb, rpm, appimage } = createLinuxBundleConfig([]).bundle.linux;
+	assert.deepEqual(deb.recommends, ["tesseract-ocr", "tesseract-ocr-eng"]);
+	assert.ok(
+		!deb.depends.some((dependency) => dependency.includes("tesseract")),
+	);
+	assert.deepEqual(rpm.recommends, ["/usr/bin/tesseract"]);
+	assert.ok(
+		!rpm.depends.some((dependency) => dependency.includes("tesseract")),
+	);
+	assert.equal(appimage.recommends, undefined);
+});
+
+test("every Linux format ships the third-party licences and its own notice", () => {
+	const { deb, rpm, appimage } = createLinuxBundleConfig(
+		[],
+		[],
+		["x264.COPYING", "ffmpeg.LICENSE.md", "x264.COPYING"],
+	).bundle.linux;
+	for (const [format, { files }] of Object.entries({ deb, rpm, appimage })) {
+		assert.equal(
+			files["/usr/lib/cap/licenses/NOTICE.txt"],
+			`../../packaging/linux/licenses/${format}/NOTICE.txt`,
+		);
+		for (const name of ["onnxruntime/LICENSE.txt", "whisper.cpp/LICENSE.txt"]) {
+			assert.equal(
+				files[`/usr/lib/cap/licenses/${name}`],
+				`../../packaging/licenses/${name}`,
+			);
+		}
+		for (const name of ["freetype/FTL.TXT", "cldr/LICENSE.txt"]) {
+			assert.equal(
+				files[`/usr/lib/cap/licenses/${name}`],
+				`../../packaging/linux/licenses/${name}`,
+			);
+		}
+		assert.deepEqual(
+			Object.keys(files).filter((file) => file.includes("/native-deps/")),
+			[
+				"/usr/lib/cap/licenses/native-deps/ffmpeg.LICENSE.md",
+				"/usr/lib/cap/licenses/native-deps/x264.COPYING",
+			],
+		);
+		assert.equal(
+			files["/usr/lib/cap/licenses/native-deps/x264.COPYING"],
+			"../../target/native-deps/licenses/x264.COPYING",
+		);
+	}
+	for (const { files } of [rpm, appimage]) {
+		assert.equal(
+			files["/usr/lib/cap/licenses/alsa-plugins/LGPL-2.1.txt"],
+			"../../packaging/linux/licenses/pulseaudio/LGPL-2.1.txt",
+		);
+	}
+	assert.equal(
+		deb.files["/usr/lib/cap/licenses/alsa-plugins/LGPL-2.1.txt"],
+		undefined,
+	);
+});
+
+test("the licence texts every Linux format ships are committed", () => {
+	const appDirectory = new URL("../apps/desktop-gpui/", import.meta.url);
+	const { linux } = createLinuxBundleConfig([]).bundle;
+	for (const { files } of Object.values(linux)) {
+		for (const source of Object.values(files).filter((source) =>
+			source.startsWith("../../packaging/"),
+		)) {
+			assert.ok(existsSync(new URL(source, appDirectory)), source);
+		}
+	}
 });
