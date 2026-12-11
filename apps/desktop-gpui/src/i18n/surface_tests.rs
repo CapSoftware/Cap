@@ -507,6 +507,7 @@ fn main_surfaces_match_the_literals_they_replaced() {
         ),
         (tr::main::device::access::allow_access(), "Allow access"),
         (tr::controls::stop::starting(), "Starting"),
+        (tr::controls::stop::cancelling(), "Cancelling"),
         (tr::controls::stop::saving(), "Saving…"),
         (tr::controls::stop::resuming(), "Resuming…"),
         (tr::controls::stop::pausing(), "Pausing…"),

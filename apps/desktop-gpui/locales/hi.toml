@@ -1416,7 +1416,7 @@ resuming = "रिकॉर्डिंग फिर से शुरू हो 
 unconfirmed = "कैप्चर की स्थिति पक्की नहीं है। रोकें इस्तेमाल करें।"
 
 [controls.stop]
-cancelling = "रद्द हो रहा…"
+cancelling = "रद्द हो रहा"
 error = "त्रुटि"
 paused = "पॉज़"
 pausing = "पॉज़…"
