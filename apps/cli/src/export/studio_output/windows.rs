@@ -21,15 +21,15 @@ use ::windows::{
     Win32::{
         Foundation::{HANDLE, HLOCAL, LocalFree},
         Security::{
-            ACL, ACL_REVISION, AddAccessAllowedAceEx,
+            ACE_HEADER, ACL, ACL_REVISION, AddAccessAllowedAceEx,
             Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
             CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, EqualSid, GROUP_SECURITY_INFORMATION,
             GetSecurityDescriptorControl, GetTokenInformation, InitializeAcl,
-            InitializeSecurityDescriptor, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION,
-            PSECURITY_DESCRIPTOR, PSID, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERITED,
-            SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE,
-            SetSecurityDescriptorControl, SetSecurityDescriptorDacl, SetSecurityDescriptorOwner,
-            TOKEN_QUERY, TOKEN_USER, TokenUser,
+            InitializeSecurityDescriptor, IsValidAcl, OBJECT_INHERIT_ACE,
+            OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_AUTO_INHERIT_REQ,
+            SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR,
+            SECURITY_MAX_SID_SIZE, SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
+            SetSecurityDescriptorOwner, TOKEN_QUERY, TOKEN_USER, TokenUser,
         },
         Storage::FileSystem::{
             CreateDirectoryW, DELETE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_ENCRYPTED,
@@ -183,6 +183,32 @@ fn delete(file: &File) -> io::Result<()> {
     Ok(())
 }
 
+struct Ace<'a> {
+    kind: u8,
+    flags: u8,
+    body: &'a [u8],
+}
+
+fn split_ace(entries: &[u8]) -> io::Result<(Ace<'_>, &[u8])> {
+    let [kind, flags, low, high, ..] = entries else {
+        return Err(changed());
+    };
+    let size = usize::from(u16::from_le_bytes([*low, *high]));
+    if !size.is_multiple_of(size_of::<u32>()) {
+        return Err(changed());
+    }
+    let (entry, remaining) = entries.split_at_checked(size).ok_or_else(changed)?;
+    let body = entry.get(size_of::<ACE_HEADER>()..).ok_or_else(changed)?;
+    Ok((
+        Ace {
+            kind: *kind,
+            flags: *flags,
+            body,
+        },
+        remaining,
+    ))
+}
+
 #[derive(Default)]
 struct Access {
     descriptor: PSECURITY_DESCRIPTOR,
@@ -239,6 +265,14 @@ impl Access {
     fn acl(&self) -> &[u8] {
         // GetSecurityInfo owns this entire ACL inside the descriptor until LocalFree.
         unsafe { std::slice::from_raw_parts(self.dacl.cast(), (*self.dacl).AclSize as usize) }
+    }
+
+    fn ace_data(&self) -> io::Result<(u16, &[u8])> {
+        if !unsafe { IsValidAcl(self.dacl) }.as_bool() {
+            return Err(changed());
+        }
+        let entries = self.acl().get(size_of::<ACL>()..).ok_or_else(changed)?;
+        Ok((unsafe { (*self.dacl).AceCount }, entries))
     }
 
     fn matches(&self, other: &Self) -> bool {
@@ -703,9 +737,8 @@ mod tests {
     use ::windows::Win32::{
         Foundation::STATUS_ACCESS_DENIED,
         Security::{
-            ACE_HEADER, AddAccessDeniedAceEx, Authorization::SetSecurityInfo, GetAce,
-            INHERIT_ONLY_ACE, INHERITED_ACE, IsValidAcl, PROTECTED_DACL_SECURITY_INFORMATION,
-            UNPROTECTED_DACL_SECURITY_INFORMATION,
+            AddAccessDeniedAceEx, Authorization::SetSecurityInfo, INHERIT_ONLY_ACE, INHERITED_ACE,
+            PROTECTED_DACL_SECURITY_INFORMATION, UNPROTECTED_DACL_SECURITY_INFORMATION,
         },
         Storage::FileSystem::{
             CREATE_NEW, CreateFileW, FILE_ACCESS_RIGHTS, FILE_ATTRIBUTE_NORMAL, FILE_EXECUTE,
@@ -1337,25 +1370,43 @@ mod tests {
     }
 
     fn ace_counts(access: &Access) -> AceCounts {
-        unsafe {
-            assert!(IsValidAcl(access.dacl).as_bool());
-            let total = (*access.dacl).AceCount;
-            let mut explicit = 0;
-            let mut inherited = 0;
-            for index in 0..total {
-                let mut ace = ptr::null_mut();
-                GetAce(access.dacl, u32::from(index), &mut ace).unwrap();
-                let header = &*ace.cast::<ACE_HEADER>();
-                if u32::from(header.AceFlags) & INHERITED_ACE.0 != 0 {
-                    inherited += 1;
-                } else {
-                    explicit += 1;
-                }
+        let (total, mut entries) = access.ace_data().unwrap();
+        let mut inherited = 0;
+        for _ in 0..total {
+            let (ace, remaining) = split_ace(entries).unwrap();
+            if u32::from(ace.flags) & INHERITED_ACE.0 != 0 {
+                inherited += 1;
             }
-            AceCounts {
-                explicit,
-                inherited,
-            }
+            entries = remaining;
+        }
+        AceCounts {
+            explicit: total - inherited,
+            inherited,
+        }
+    }
+
+    #[test]
+    fn ace_reads_stay_within_each_entry() {
+        let entries = [0, 3, 8, 0, 1, 2, 3, 4, 1, 16, 4, 0, 0, 0, 0, 0];
+        let (first, remaining) = split_ace(&entries).unwrap();
+        assert_eq!(
+            (first.kind, first.flags, first.body),
+            (0, 3, &entries[4..8])
+        );
+        let (second, slack) = split_ace(remaining).unwrap();
+        assert_eq!((second.kind, second.flags), (1, 16));
+        assert!(second.body.is_empty());
+        assert_eq!(slack, &[0; 4]);
+    }
+
+    #[test]
+    fn refuses_invalid_ace_lengths() {
+        for length in 0..4 {
+            assert!(split_ace(&[0, 0, 4, 0][..length]).is_err());
+        }
+        for size in [0u16, 1, 2, 3, 5, 12, 256, u16::MAX] {
+            let [low, high] = size.to_le_bytes();
+            assert!(split_ace(&[0, 3, low, high, 1, 2, 3, 4]).is_err());
         }
     }
 

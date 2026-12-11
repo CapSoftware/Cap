@@ -1,41 +1,32 @@
-use std::{fs::File, io, mem::offset_of, ptr};
+use std::{fs::File, io};
 
 use ::windows::Win32::{
-    Security::{
-        ACCESS_ALLOWED_ACE, ACE_HEADER, CONTAINER_INHERIT_ACE, EqualSid, GetAce, GetLengthSid,
-        IsValidAcl, OBJECT_INHERIT_ACE,
-    },
+    Security::{CONTAINER_INHERIT_ACE, EqualSid, GetLengthSid, OBJECT_INHERIT_ACE},
     Storage::FileSystem::FILE_ALL_ACCESS,
     System::SystemServices::ACCESS_ALLOWED_ACE_TYPE,
 };
 
-use super::{Access, changed, with_current_user};
+use super::{Access, Ace, changed, split_ace, with_current_user};
+
+fn grants_private_access(ace: &Ace<'_>, sid: &[u8]) -> bool {
+    u32::from(ace.kind) == ACCESS_ALLOWED_ACE_TYPE
+        && u32::from(ace.flags) == (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE).0
+        && ace.body.strip_prefix(&FILE_ALL_ACCESS.0.to_le_bytes()) == Some(sid)
+}
 
 pub(super) fn verify(file: &File) -> io::Result<()> {
     let access = Access::read(file)?;
-    with_current_user(|sid| unsafe {
-        if !access.protected || !IsValidAcl(access.dacl).as_bool() || (*access.dacl).AceCount != 1 {
+    let (1, entries) = access.ace_data()? else {
+        return Err(changed());
+    };
+    let (ace, _) = split_ace(entries)?;
+    with_current_user(|sid| {
+        if !access.protected || unsafe { EqualSid(access.owner, sid) }.is_err() {
             return Err(changed());
         }
-        if EqualSid(access.owner, sid).is_err() {
-            return Err(changed());
-        }
-        let mut ace = ptr::null_mut();
-        GetAce(access.dacl, 0, &mut ace)?;
-        let header = &*ace.cast::<ACE_HEADER>();
-        let sid_offset = offset_of!(ACCESS_ALLOWED_ACE, SidStart);
-        let sid_len = GetLengthSid(sid) as usize;
-        if u32::from(header.AceType) != ACCESS_ALLOWED_ACE_TYPE
-            || u32::from(header.AceFlags) != (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE).0
-            || usize::from(header.AceSize) != sid_offset + sid_len
-            || (*ace.cast::<ACCESS_ALLOWED_ACE>()).Mask != FILE_ALL_ACCESS.0
-        {
-            return Err(changed());
-        }
-        // SidStart is the first DWORD of a variable-length SID in this ACE.
-        let granted = std::slice::from_raw_parts(ace.cast::<u8>().add(sid_offset), sid_len);
-        let expected = std::slice::from_raw_parts(sid.0.cast::<u8>(), sid_len);
-        if granted != expected {
+        let expected =
+            unsafe { std::slice::from_raw_parts(sid.0.cast::<u8>(), GetLengthSid(sid) as usize) };
+        if !grants_private_access(&ace, expected) {
             return Err(changed());
         }
         Ok(())
@@ -45,8 +36,28 @@ pub(super) fn verify(file: &File) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::super::Stage;
-    use super::verify;
+    use super::{FILE_ALL_ACCESS, grants_private_access, split_ace, verify};
     use std::fs;
+
+    #[test]
+    fn private_grant_requires_the_exact_mask_and_sid() {
+        let sid = [1, 2, 3, 4];
+        let mut entry = [0, 3, 12, 0, 0, 0, 0, 0, 1, 2, 3, 4];
+        entry[4..8].copy_from_slice(&FILE_ALL_ACCESS.0.to_le_bytes());
+        let valid = |bytes: &[u8]| grants_private_access(&split_ace(bytes).unwrap().0, &sid);
+        assert!(valid(&entry));
+        for index in [0, 1, 4, 7, 8, 11] {
+            let mut changed = entry;
+            changed[index] ^= 1;
+            assert!(!valid(&changed));
+        }
+        for size in [4, 8, 16] {
+            let mut resized = entry.to_vec();
+            resized[2] = size;
+            resized.resize(usize::from(size), 0);
+            assert!(!valid(&resized));
+        }
+    }
 
     #[test]
     fn accepts_the_private_directory_on_its_pinned_handle() {
