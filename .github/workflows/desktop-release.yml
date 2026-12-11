@@ -855,7 +855,7 @@ jobs:
           fi
           test -e "$APPROOT/usr/lib/cap/libva/libva.so.2"
           test -e "$APPROOT/usr/lib/cap/libva/libva-drm.so.2"
-          grep -qx 'exec "$cap_appdir/usr/bin/Cap" "$@"' "$APPROOT/AppRun"
+          grep -Fqx $'exec "$cap_appdir/usr/bin/Cap" "$@"' "$APPROOT/AppRun"
           if grep -q 'AppRun.cap-original' "$APPROOT/AppRun"; then
             echo "::error::The Cap AppImage still starts through the generic AppImage launcher"
             exit 1
@@ -919,6 +919,7 @@ jobs:
           $forbiddenFiles = @("cap-gpui.exe", "cap-exporter.exe")
           $requiredLicenses = @(
             "licenses\NOTICE.txt", "licenses\onnxruntime\LICENSE.txt", "licenses\whisper.cpp\LICENSE.txt",
+            "licenses\onnxruntime\ThirdPartyNotices.txt",
             "licenses\ffmpeg\LICENSE.txt", "licenses\ffmpeg\README.txt",
             "licenses\dxc\LICENSE-LLVM.txt", "licenses\dxc\LICENSE-MS.txt"
           )
@@ -1077,28 +1078,34 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          one() {
-            if [[ $# -ne 1 || ! -s "$1" ]]; then
-              echo "::error::Expected exactly one non-empty release asset, found $# ($*)." >&2
+          asset() {
+            local key="$1"
+            shift
+            if [[ $# -ne 1 || ! -f "$1" || ! -s "$1" || -L "$1" ]]; then
+              echo "::error::Expected one non-empty file for $key, found $# ($*)." >&2
               exit 1
             fi
-            printf '%s' "$1"
+            if [[ "$key" != cap_dmg && ( ! -f "$1.sig" || ! -s "$1.sig" || -L "$1.sig" ) ]]; then
+              echo "::error::Missing or invalid updater signature file for $1." >&2
+              exit 1
+            fi
+            printf '%s=%s\n' "$key" "$1"
           }
           {
             case "$RUNNER_OS" in
               macOS)
-                echo "cap_dmg=$(one "$CAP_BUNDLE"/dmg/*.dmg)"
-                echo "cap_update=$(one "$CAP_BUNDLE"/macos/*.app.tar.gz)"
+                asset cap_dmg "$CAP_BUNDLE"/dmg/*.dmg
+                asset cap_update "$CAP_BUNDLE"/macos/*.app.tar.gz
                 ;;
               Windows)
-                echo "cap_installer=$(one "$CAP_BUNDLE"/nsis/*.exe)"
+                asset cap_installer "$CAP_BUNDLE"/nsis/*.exe
                 ;;
               Linux)
-                echo "cap_deb=$(one "$CAP_BUNDLE"/deb/*.deb)"
-                echo "cap_appimage=$(one "$CAP_BUNDLE"/appimage/*.AppImage)"
-                echo "cap_arch=$(one "$CAP_BUNDLE"/arch/*.pkg.tar.zst)"
+                asset cap_deb "$CAP_BUNDLE"/deb/*.deb
+                asset cap_appimage "$CAP_BUNDLE"/appimage/*.AppImage
+                asset cap_arch "$CAP_BUNDLE"/arch/*.pkg.tar.zst
                 if [[ "$VERSION" != *-* ]]; then
-                  echo "cap_rpm=$(one "$CAP_BUNDLE"/rpm/*.rpm)"
+                  asset cap_rpm "$CAP_BUNDLE"/rpm/*.rpm
                 fi
                 ;;
             esac

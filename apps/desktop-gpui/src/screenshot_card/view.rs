@@ -1410,6 +1410,114 @@ impl CardView {
             .into_any_element()
     }
 
+    fn render_preparing(
+        &self,
+        row: &super::preparing::Preparing,
+        layout: (f32, f32, settings::Side),
+        motion: Motion,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = row.id;
+        let title = if row.failed {
+            tr::capture_overlay::timer::screenshot_failed()
+        } else {
+            tr::recordings_overlay::progress::saving_image()
+        };
+        let spin = ring_angle(
+            motion.now.saturating_duration_since(row.started),
+            motion.reduce,
+        );
+        let close: SharedString = format!("screenshot-saving-close-{id}").into();
+        let group: SharedString = format!("screenshot-saving-{id}").into();
+        div()
+            .id(("screenshot-saving", id))
+            .debug_selector(move || format!("screenshot-saving-{id}"))
+            .group(group.clone())
+            .relative()
+            .flex_shrink_0()
+            .w(px(layout.0))
+            .h(px(layout.1))
+            .top(px(motion.stack_y))
+            .rounded(px(RADIUS))
+            .bg(gpui::rgb(0x28292b))
+            .shadow_lg()
+            .aria_label(title)
+            .when_some(row.image.as_ref(), |this, image| {
+                this.child(
+                    img(image.read(cx).clone())
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .rounded(px(RADIUS))
+                        .object_fit(ObjectFit::Cover),
+                )
+            })
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(RADIUS))
+                    .when(row.image.is_some(), |this| {
+                        this.bg(gpui::black().opacity(0.68))
+                    })
+                    .border_1()
+                    .border_color(gpui::white().opacity(0.12))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .text_color(gpui::white())
+                    .when(!row.failed, |this| {
+                        this.child(upload_ring(Some(spin), gpui::white()))
+                    })
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_center()
+                            .child(title),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(CORNER_INSET))
+                    .left(px(CORNER_INSET))
+                    .invisible()
+                    .group_hover(group, |style| style.visible())
+                    .child(
+                        div()
+                            .id(("screenshot-saving-close", id))
+                            .group(close.clone())
+                            .role(gpui::Role::Button)
+                            .aria_label(tr::screenshot_card::close_tooltip())
+                            .size(px(CORNER_BUTTON))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .bg(gpui::black().opacity(0.5))
+                            .hover(|this| this.bg(gpui::black().opacity(0.72)))
+                            .child(control_icon(
+                                "icon",
+                                &close,
+                                "icons/x.svg",
+                                corner_glyph("icons/x.svg"),
+                                gpui::white(),
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.update_stack(cx, |stack, cx| {
+                                    stack.dismiss_preparing(id, cx);
+                                });
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// One card at `now`. Returns it and whether anything on it is still
     /// moving, so the window keeps drawing frames until it settles.
     #[allow(clippy::too_many_arguments)]
@@ -1444,7 +1552,11 @@ impl CardView {
 
         let appear = anim::progress(card.added, now, anim::APPEAR);
         animating |= appear < 1.;
-        let appear = if reduce { 1. } else { anim::EASE_IN_OUT.at(appear) };
+        let appear = if reduce || card.initial.is_some() {
+            1.
+        } else {
+            anim::EASE_IN_OUT.at(appear)
+        };
 
         let since_added = now.saturating_duration_since(card.added);
         let outline = if newest && !reduce {
@@ -1498,7 +1610,10 @@ impl CardView {
             animating |= now.saturating_duration_since(since) < length;
         }
         let checked = |job: Job| card.check.is_some_and(|(done, _)| done == job);
-        let thumbnail = card.sharp.clone().or_else(|| card.shown.clone());
+        let thumbnail = card
+            .sharp
+            .clone()
+            .or_else(|| card.initial.is_none().then(|| card.shown.clone()).flatten());
 
         let image = thumbnail.map(|thumbnail| {
             img(thumbnail)
@@ -1653,6 +1768,7 @@ impl CardView {
 
         let card_element = div()
             .id(("screenshot-card", id))
+            .debug_selector(move || format!("screenshot-card-{id}"))
             .group(group)
             .relative()
             .flex_shrink_0()
@@ -1664,6 +1780,16 @@ impl CardView {
             .bg(self.theme.gray_12)
             .shadow_lg()
             .opacity(appear * opacity)
+            .when_some(card.initial.as_ref(), |this, image| {
+                this.child(
+                    img(image.read(cx).clone())
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .rounded(px(RADIUS))
+                        .object_fit(ObjectFit::Cover),
+                )
+            })
             .children(image)
             .when(card.link_earlier && idle, |this| {
                 this.child(earlier_link_chip(1. - hover))
@@ -1918,11 +2044,21 @@ impl Render for CardView {
         }
         let now = std::time::Instant::now();
         let reduce = cx.reduce_motion();
-        let (cards, fold_anim, leave_distance, distance, top_anchor, extend, placed) = {
+        let (preparing, cards, fold_anim, leave_distance, distance, top_anchor, extend, placed) = {
             let stack = self.model.read(cx);
             (
                 stack
-                    .visible_cards()
+                    .preparing
+                    .iter()
+                    .take(if stack.limit == 0 {
+                        usize::MAX
+                    } else {
+                        stack.limit
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                stack
+                    .displayed_cards()
                     .map(CardSnapshot::from)
                     .collect::<Vec<_>>(),
                 stack.fold_anim,
@@ -1992,21 +2128,27 @@ impl Render for CardView {
             words,
         };
         let last = cards.len().saturating_sub(1);
+        let mut pending = Vec::new();
+        if tab_here.is_none() {
+            for row in &preparing {
+                animating |= !reduce && !row.failed;
+                pending.push(self.render_preparing(row, card_layout, motion, cx));
+            }
+        }
         let elements: Vec<AnyElement> = cards
             .iter()
             .enumerate()
             .filter(|_| tab_here.is_none())
             .map(|(index, card)| {
-                let (element, moving) =
-                    self.render_card(
-                        card,
-                        index == 0,
-                        index == last,
-                        card_layout,
-                        motion,
-                        window,
-                        cx,
-                    );
+                let (element, moving) = self.render_card(
+                    card,
+                    index == 0 && preparing.is_empty(),
+                    index == last,
+                    card_layout,
+                    motion,
+                    window,
+                    cx,
+                );
                 animating |= moving;
                 element
             })
@@ -2071,6 +2213,7 @@ impl Render for CardView {
             .font_family(crate::theme::UI_FONT)
             .locale_font()
             .font_weight(FontWeight::MEDIUM)
+            .children(pending)
             .children(elements)
             .when_some(tab_here, |this, (at, size)| {
                 this.child(
@@ -2488,6 +2631,7 @@ struct CardSnapshot {
     /// What the card shows before its thumbnail is made: the capture as
     /// last edited, or nothing while an older edit is drawn again.
     shown: Option<std::path::PathBuf>,
+    initial: Option<Entity<std::sync::Arc<gpui::RenderImage>>>,
     sharp: Option<std::path::PathBuf>,
     link_earlier: bool,
     state: CardState,
@@ -2500,6 +2644,10 @@ struct CardSnapshot {
 
 impl From<&Card> for CardSnapshot {
     fn from(card: &Card) -> Self {
+        let shown = card.ready_content();
+        let initial = (card.edits == 0 && shown.as_ref() == Some(&card.png))
+            .then(|| card.initial.clone())
+            .flatten();
         Self {
             hover: card.hover,
             leaving: card.leaving,
@@ -2509,7 +2657,8 @@ impl From<&Card> for CardSnapshot {
             check: card.check,
             dim: card.dim,
             id: card.id,
-            shown: card.ready_content(),
+            shown,
+            initial,
             sharp: card.sharp.clone(),
             link_earlier: card.link_earlier,
             state: card.state.clone(),

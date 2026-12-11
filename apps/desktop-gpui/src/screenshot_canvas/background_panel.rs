@@ -14,10 +14,34 @@ use super::background::{self, Alignment, BackgroundPreset};
 use super::{CanvasAnchor, CanvasMenu};
 use crate::editor_sidebar::{self, color_to_hsla};
 use crate::i18n::tr;
-use crate::screenshot_editor::{Anchor, Popover, ScreenshotEditorWindow, StyleSlider};
+use crate::screenshot_editor::{Anchor, MenuKind, ScreenshotEditorWindow, StyleSlider};
 use crate::ui;
 
 pub(crate) const PANEL_WIDTH: f32 = 250.;
+const PANEL_LEFT: f32 = 15.;
+const PANEL_RIGHT: f32 = 14.;
+const PANEL_CONTENT: f32 = PANEL_WIDTH - PANEL_LEFT - PANEL_RIGHT - 1.;
+const PRESET_BUTTON: f32 = 24.;
+const PRESET_GAP: f32 = 4.;
+
+fn preset_width(active: bool, modified: bool) -> f32 {
+    let buttons = 1 + usize::from(active) + usize::from(active && modified);
+    PANEL_CONTENT - buttons as f32 * (PRESET_BUTTON + PRESET_GAP)
+}
+
+fn preset_button(
+    theme: &crate::theme::Theme,
+    id: &'static str,
+    icon: &'static str,
+) -> ui::EditorButton {
+    ui::EditorButton::plain(theme, id)
+        .left_icon(icon)
+        .icon_size(px(14.))
+        .width(px(PRESET_BUTTON))
+        .height(px(PRESET_BUTTON))
+        .padding_x(px(0.))
+}
+
 /// The reference's panel close: 239 ms on cubic-bezier(0, 0.407, 0.739, 1).
 /// Run 13 ms longer here: the shared motion tool reads this collapse ~15 ms
 /// short of the reference across four runs (the last pixels of the clipped
@@ -605,10 +629,10 @@ impl ScreenshotEditorWindow {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(4.))
+                .gap(px(PRESET_GAP))
                 .child(
                     ui::TextInput::plain(&theme, "screenshot-canvas-preset-name", &input)
-                        .width(px(200.))
+                        .width(px(preset_width(false, false)))
                         .height(px(24.))
                         .padding_x(px(8.))
                         .radius(px(6.))
@@ -617,11 +641,7 @@ impl ScreenshotEditorWindow {
                         .border(Hsla::from(theme.blue_9)),
                 )
                 .child(
-                    ui::EditorButton::plain(&theme, "screenshot-canvas-name-preset")
-                        .left_icon("icons/check.svg")
-                        .icon_size(px(13.))
-                        .width(px(18.))
-                        .height(px(24.))
+                    preset_button(&theme, "screenshot-canvas-name-preset", "icons/check.svg")
                         .tooltip(&theme, tr::screenshot_canvas::background::add_preset_tooltip())
                         .on_click(cx.listener(|this, _, _window, cx| {
                             cx.stop_propagation();
@@ -1150,25 +1170,18 @@ impl ScreenshotEditorWindow {
             Some(name) => name.clone().into(),
             None => tr::screenshot_canvas::background::presets().into(),
         };
-        let small_button = |id: &'static str, icon: &'static str| {
-            ui::EditorButton::plain(&theme, id)
-                .left_icon(icon)
-                .icon_size(px(13.))
-                .width(px(18.))
-                .height(px(24.))
-        };
         let presets = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(4.))
+            .gap(px(PRESET_GAP))
             .child(super::anchored(
                 presets_cell,
                 super::dropdown(
                     &theme,
                     "screenshot-canvas-presets",
                     presets_label,
-                    (if active.is_some() { 160. } else { 200. }, 24.),
+                    (preset_width(active.is_some(), modified), PRESET_BUTTON),
                     cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.toggle_canvas_menu(CanvasMenu::Presets, CanvasAnchor::Presets, window, cx);
@@ -1177,7 +1190,7 @@ impl ScreenshotEditorWindow {
             ))
             .when(active.is_some(), |row| {
                 row.child(
-                    small_button("screenshot-canvas-delete-preset", "icons/trash.svg")
+                    preset_button(&theme, "screenshot-canvas-delete-preset", "icons/trash.svg")
                         .tooltip(&theme, tr::screenshot_canvas::background::delete_preset())
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
@@ -1187,7 +1200,7 @@ impl ScreenshotEditorWindow {
             })
             .when(active.is_some() && modified, |row| {
                 row.child(
-                    small_button("screenshot-canvas-save-preset", "icons/check.svg")
+                    preset_button(&theme, "screenshot-canvas-save-preset", "icons/check.svg")
                         .tooltip(&theme, tr::screenshot_canvas::background::save_preset())
                         .on_click(cx.listener(|this, _, _window, cx| {
                             cx.stop_propagation();
@@ -1196,7 +1209,7 @@ impl ScreenshotEditorWindow {
                 )
             })
             .child(
-                small_button("screenshot-canvas-add-preset", "icons/plus.svg")
+                preset_button(&theme, "screenshot-canvas-add-preset", "icons/plus.svg")
                     .tooltip(&theme, tr::screenshot_canvas::background::add_preset_tooltip())
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
@@ -1420,6 +1433,9 @@ impl ScreenshotEditorWindow {
         row_one.push(
             div()
                 .id("screenshot-canvas-color-transparent")
+                .flex()
+                .items_center()
+                .justify_center()
                 .size(px(COLOR_DOT))
                 .rounded_full()
                 .border_1()
@@ -1477,7 +1493,8 @@ impl ScreenshotEditorWindow {
             .id("screenshot-canvas-auto-balance")
             .flex()
             .flex_row()
-            .items_center()
+            .items_start()
+            .w(px(100.))
             .gap(px(6.))
             .cursor_pointer()
             .on_click(cx.listener(|this, _, window, cx| {
@@ -1486,18 +1503,16 @@ impl ScreenshotEditorWindow {
             }))
             .child(
                 div()
-                    .size(px(14.))
-                    .rounded(px(3.))
-                    .border_1()
-                    .border_color(if auto_balance { theme.blue_9 } else { theme.gray_7 })
-                    .when(auto_balance, |this| {
-                        this.bg(theme.blue_9)
-                            .child(gpui::svg().path("icons/check.svg").size(px(10.)).text_color(gpui::white()))
-                    }),
+                    .pt(px(1.))
+                    .flex_shrink_0()
+                    .child(super::checkbox(&theme, auto_balance)),
             )
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .text_size(px(12.))
+                    .line_height(px(16.))
                     .text_color(theme.gray_12)
                     .child(tr::screenshot_canvas::background::auto_balance()),
             );
@@ -1651,52 +1666,28 @@ impl ScreenshotEditorWindow {
                     .child(ratio),
             );
 
-        let more_button = |popover: Popover, anchor: Anchor, id: &'static str, icon: &'static str, tooltip: &'static str| {
-            super::anchored(
-                self.anchor(anchor),
-                ui::EditorButton::plain(&theme, id)
-                    .left_icon(icon)
-                    .icon_size(px(16.))
-                    .pressed(self.active_popover == Some(popover))
-                    .tooltip(&theme, tooltip)
-                    .on_click(cx.listener(move |this, _, window, cx| {
+        let more_options = super::anchored(
+            self.anchor(Anchor::Style),
+            super::pill(
+                &theme,
+                ui::EditorButton::plain(&theme, "screenshot-canvas-style-options")
+                    .label(tr::screenshot_output::output::more_options())
+                    .right_icon("icons/chevron-down.svg")
+                    .right_icon_end(true)
+                    .width(px(PANEL_CONTENT))
+                    .padding_x(px(9.))
+                    .text_size(px(12.))
+                    .pressed(
+                        self.menu
+                            .as_ref()
+                            .is_some_and(|(kind, _)| *kind == MenuKind::Style),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
-                        this.toggle_popover(popover, window, cx);
+                        this.toggle_menu(MenuKind::Style, Anchor::Style, window, cx);
                     })),
-            )
-        };
-        let more_options = div()
-            .flex()
-            .flex_row()
-            .gap(px(4.))
-            .child(more_button(
-                Popover::Background,
-                Anchor::Background,
-                "screenshot-canvas-more-background",
-                "icons/palette.svg",
-                tr::screenshot_editor::style::background(),
-            ))
-            .child(more_button(
-                Popover::Shadow,
-                Anchor::Shadow,
-                "screenshot-canvas-more-shadow",
-                "icons/shadow.svg",
-                tr::screenshot_editor::style::shadow(),
-            ))
-            .child(more_button(
-                Popover::Rounding,
-                Anchor::Rounding,
-                "screenshot-canvas-more-corners",
-                "icons/corners.svg",
-                tr::screenshot_editor::style::corner_rounding(),
-            ))
-            .child(more_button(
-                Popover::Border,
-                Anchor::Border,
-                Popover::Border.id(),
-                "icons/square.svg",
-                Popover::Border.tooltip(),
-            ));
+            ),
+        );
 
         let tab = self
             .canvas
@@ -1711,8 +1702,6 @@ impl ScreenshotEditorWindow {
                 .map(|item| ui::SegmentOption::new(item.label(), tab == item))
                 .collect(),
         )
-        // Four labels share the 221 pt panel: 11 pt text and 2 pt sides keep
-        // "Wallpaper" whole (the video editor's sidebar is wider).
         .fill()
         .text_size(px(11.))
         .item_height(px(28.))
@@ -1759,8 +1748,8 @@ impl ScreenshotEditorWindow {
             .border_r_1()
             .border_color(crate::screenshot_canvas::chrome_line(&theme))
             .bg(crate::screenshot_canvas::chrome_bg(&theme))
-            .pl(px(15.))
-            .pr(px(14.))
+            .pl(px(PANEL_LEFT))
+            .pr(px(PANEL_RIGHT))
             .py(px(12.))
             .gap(px(14.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1849,13 +1838,79 @@ mod tests {
         assert_eq!(alignment_shift((-150., 20.), (300., 200.), (300., 200.), (-150., 20.)), (0., 0.));
     }
 
-    #[cfg(target_os = "linux")]
     struct PanelShell(gpui::Entity<ScreenshotEditorWindow>);
 
-    #[cfg(target_os = "linux")]
     impl gpui::Render for PanelShell {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().size_full().child(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn preset_actions_fit_the_panel_in_every_state() {
+        for (active, modified, actions) in [(false, false, 1.), (true, false, 2.), (true, true, 3.)]
+        {
+            let width = preset_width(active, modified);
+            assert!(width >= 120.);
+            assert_eq!(
+                width + actions * (PRESET_BUTTON + PRESET_GAP),
+                PANEL_CONTENT
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn more_options_opens_each_style_editor_without_changing_the_image(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::screenshot_editor::Popover;
+
+        let project = tempfile::tempdir().unwrap();
+        let bundle = project.path().to_path_buf();
+        let (shell, cx) = cx.add_window_view(move |window, cx| {
+            PanelShell(cx.new(|cx| ScreenshotEditorWindow::new(bundle.clone(), window, cx)))
+        });
+        let editor = shell.read_with(cx, |shell, _| shell.0.clone());
+        let before = editor.update(cx, |editor, cx| {
+            editor.ready = true;
+            editor.canvas.background_open = true;
+            editor.project.background.source = BackgroundSource::Color {
+                value: [32, 64, 96],
+                alpha: 255,
+            };
+            editor.project.background.padding = 10.;
+            cx.notify();
+            serde_json::to_value(&editor.project).unwrap()
+        });
+        cx.simulate_resize(gpui::size(px(990.), px(875.)));
+        cx.run_until_parked();
+        let trigger = editor.read_with(cx, |editor, _| editor.anchor(Anchor::Style).get().unwrap());
+        assert_eq!(trigger.size.width, px(PANEL_CONTENT));
+        assert!(trigger.right() < px(PANEL_WIDTH));
+        for (keys, expected) in [
+            ("home enter", Popover::Background),
+            ("home down enter", Popover::Shadow),
+            ("end up enter", Popover::Rounding),
+            ("end space", Popover::Border),
+        ] {
+            cx.simulate_click(trigger.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| {
+                assert!(matches!(editor.menu, Some((MenuKind::Style, _))));
+            });
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| {
+                assert_eq!(editor.active_popover, Some(expected));
+                assert!(editor.menu.is_none());
+                assert_eq!(serde_json::to_value(&editor.project).unwrap(), before);
+            });
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| {
+                assert!(editor.active_popover.is_none());
+                assert!(editor.canvas.background_open);
+            });
         }
     }
 

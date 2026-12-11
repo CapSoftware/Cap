@@ -474,6 +474,20 @@ fn a_feed_that_redirects_to_this_machine_fails_without_asking_it() {
 }
 
 #[test]
+fn a_failed_sync_keeps_the_private_calendar_url_out_of_diagnostics() {
+    let url = reqwest::Url::parse("https://example.invalid/private.ics?token=secret").unwrap();
+    let error = reqwest::Client::new()
+        .get("invalid")
+        .build()
+        .unwrap_err()
+        .with_url(url);
+    assert!(error.to_string().contains("private.ics"));
+    let detail = request_error(error).detail;
+    assert!(!detail.contains("private.ics"));
+    assert!(!detail.contains("secret"));
+}
+
+#[test]
 fn each_redirect_of_a_feed_must_stay_on_public_https_within_five_hops() {
     let url = |s: &str| reqwest::Url::parse(s).unwrap();
     let public = url("https://calendar.example.com/feed.ics");
@@ -558,6 +572,153 @@ fn connecting_the_same_account_twice_keeps_one_source_and_the_newest_token() {
     assert!(!stored.contains("token-2") && stored.contains("token-3"));
 }
 
+fn account_page(id: &str, events: Vec<CalendarEvent>) -> RefreshResult {
+    RefreshResult {
+        id: id.to_string(),
+        at: Utc::now(),
+        outcome: Ok(Fetched {
+            events,
+            calendars: Some(
+                ["work", "team"]
+                    .map(|id| SubCalendar {
+                        id: id.into(),
+                        title: id.into(),
+                        subscribed: true,
+                    })
+                    .to_vec(),
+            ),
+            ..Fetched::default()
+        }),
+    }
+}
+
+#[test]
+fn account_selection_persists_and_prunes_stale_results_and_cache_per_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = CalendarState::in_dir(dir.path().to_path_buf());
+    let first = state
+        .add_account(accounts::Provider::Google, "ada@example.com", "first")
+        .unwrap();
+    let second = state
+        .add_account(accounts::Provider::Microsoft, "ada@example.com", "second")
+        .unwrap();
+    let page = || {
+        account_page(
+            &first,
+            vec![timed("one", "work", 10, 30), timed("two", "team", 90, 30)],
+        )
+    };
+    state.apply(vec![page(), account_page(&second, Vec::new())]);
+    assert!(state.events().is_empty());
+    assert!(
+        state
+            .sources
+            .iter()
+            .all(CalendarSource::needs_calendar_selection)
+    );
+    assert!(state.sources[0].status.last_sync.is_some());
+    assert_eq!(state.sources[0].status.calendars.len(), 2);
+    state
+        .set_account_calendars(&first, vec!["work".into(), "team".into()])
+        .unwrap();
+    state.apply(vec![page()]);
+    assert_eq!(state.events().len(), 2);
+    let cache = dir.path().join(CALENDAR_CACHE_FILE);
+    let stale = std::fs::read(&cache).unwrap();
+    state
+        .set_account_calendars(&first, vec!["team".into(), "team".into()])
+        .unwrap();
+    assert_eq!(state.events().len(), 1);
+    assert_eq!(state.events()[0].id, "two");
+    assert_eq!(state.sources[0].status.event_count, 1);
+    assert!(!state.sources[0].status.calendars[0].subscribed);
+    assert!(state.sources[1].needs_calendar_selection());
+    assert!(state.sources[1].status.calendars[0].subscribed);
+    assert!(
+        !std::fs::read_to_string(&cache)
+            .unwrap()
+            .contains("Meeting one")
+    );
+    state.apply(vec![page()]);
+    assert_eq!(state.events().len(), 1);
+    assert!(!state.sources[0].status.calendars[0].subscribed);
+    std::fs::write(&cache, stale).unwrap();
+    let mut reopened = CalendarState::in_dir(dir.path().to_path_buf());
+    reopened.ensure_loaded();
+    assert_eq!(reopened.events().len(), 1);
+    assert_eq!(reopened.events()[0].id, "two");
+    assert!(reopened.sources[1].needs_calendar_selection());
+    let reconnect = reopened
+        .add_account(accounts::Provider::Google, "ada@example.com", "rotated")
+        .unwrap();
+    assert_eq!(reconnect, first);
+    assert!(!reopened.sources[0].needs_calendar_selection());
+    assert!(!reopened.sources[0].status.calendars[0].subscribed);
+    reopened.set_account_calendars(&first, Vec::new()).unwrap();
+    assert!(reopened.events().is_empty());
+    assert!(!reopened.sources[0].needs_calendar_selection());
+    assert_eq!(reopened.sources[0].status.event_count, 0);
+    assert!(
+        reopened.sources[0]
+            .status
+            .calendars
+            .iter()
+            .all(|c| !c.subscribed)
+    );
+}
+
+#[test]
+fn older_connections_keep_their_last_known_subscriptions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(CALENDARS_FILE);
+    let old = serde_json::json!({"sources": [{
+        "id": "old",
+        "config": {"kind": "account", "provider": "microsoft", "email": "ada@example.com"},
+        "status": {"calendars": [
+            {"id":"work", "title":"Work", "subscribed":true},
+            {"id":"team", "title":"Team", "subscribed":false}
+        ]}
+    }]});
+    std::fs::write(path, old.to_string()).unwrap();
+    let mut state = CalendarState::in_dir(dir.path().to_path_buf());
+    state.ensure_loaded();
+    assert!(!state.sources[0].needs_calendar_selection());
+    state.apply(vec![account_page(
+        "old",
+        vec![timed("a", "work", 10, 30), timed("b", "team", 90, 30)],
+    )]);
+    assert_eq!(state.events().len(), 1);
+    assert_eq!(state.events()[0].calendar_id, "work");
+    assert!(!state.sources[0].status.calendars[1].subscribed);
+}
+
+#[test]
+fn unknown_calendars_and_failed_writes_leave_new_accounts_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = CalendarState::in_dir(dir.path().to_path_buf());
+    let first = state
+        .add_account(accounts::Provider::Microsoft, "", "first")
+        .unwrap();
+    let second = state
+        .add_account(accounts::Provider::Microsoft, "", "second")
+        .unwrap();
+    assert_ne!(first, second);
+    state.apply(vec![account_page(&first, Vec::new())]);
+    assert_eq!(
+        state.set_account_calendars(&first, vec!["gone".into()]),
+        Err(CalendarError::NotFound)
+    );
+    let path = dir.path().join(CALENDARS_FILE);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(path).unwrap();
+    assert_eq!(
+        state.set_account_calendars(&first, vec!["team".into()]),
+        Err(CalendarError::SaveFailed)
+    );
+    assert!(state.sources[0].needs_calendar_selection());
+    assert!(state.sources[0].status.calendars[0].subscribed);
+}
+
 #[test]
 fn a_calendar_that_could_not_be_read_keeps_its_last_events() {
     use super::accounts::Provider;
@@ -566,6 +727,10 @@ fn a_calendar_that_could_not_be_read_keeps_its_last_events() {
     let mut state = CalendarState::in_dir(dir.path().to_path_buf());
     let id = state
         .add_account(Provider::Google, "ada@example.com", "token-1")
+        .unwrap();
+    state.apply(vec![account_page(&id, Vec::new())]);
+    state
+        .set_account_calendars(&id, vec!["work".into(), "team".into()])
         .unwrap();
     let fetched = |events: Vec<CalendarEvent>, unread: &[&str]| RefreshResult {
         id: id.clone(),

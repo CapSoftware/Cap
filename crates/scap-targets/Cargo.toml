@@ -24,6 +24,7 @@ tokio = { workspace = true, features = ["sync", "rt"] }
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { workspace = true, features = [
 	"Graphics_Capture",
+	"Win32_Devices_Display",
 	"Win32_Foundation",
 	"Win32_System_Threading",
 	"Win32_System_WinRT",

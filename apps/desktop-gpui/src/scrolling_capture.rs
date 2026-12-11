@@ -16,7 +16,7 @@ use gpui::{
     App, AppContext as _, Context, FontWeight, Global, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, RenderImage, StatefulInteractiveElement as _, Styled as _, Task,
     Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, img, point,
-    prelude::FluentBuilder as _, px, size, svg,
+    prelude::FluentBuilder as _, px, size,
 };
 use scap_targets::DisplayId;
 
@@ -26,8 +26,11 @@ use crate::{
     main_window::TargetType,
     platform,
     scroll_stitch::{AnyDirection, Frame, Step},
+    target_overlay::AreaRect,
     theme::LocaleFont as _,
 };
+
+const AUTO_ONLY: bool = cfg!(target_os = "macos");
 
 pub const HOTKEY: &str = "scrollingCapture";
 
@@ -41,6 +44,7 @@ const PREVIEW_INTERVAL: Duration = Duration::from_millis(50);
 const UI_TICK: Duration = Duration::from_millis(50);
 const SLOW_DOWN_HOLD: Duration = Duration::from_millis(900);
 const CALM_FRAMES: u32 = 3;
+const LOST_PROMPT_DELAY: Duration = Duration::from_millis(250);
 /// Done leaves everything on screen this long, then clears it in one frame,
 /// as the reference does (about 160 ms after the mouse-up).
 const DONE_HOLD: Duration = Duration::from_millis(95);
@@ -50,7 +54,7 @@ const FAILED_GRABS_SHOWN: u32 = 30;
 const BAR_HEIGHT: f32 = 44.;
 const BAR_PADDING: f32 = 6.;
 const BAR_GAP: f32 = 2.;
-const BAR_BUTTON_HEIGHT: f32 = 28.;
+const BAR_BUTTON_HEIGHT: f32 = 30.;
 const BAR_TEXT: f32 = 13.;
 const COUNTER_ROW: f32 = 26.;
 /// "Slow down a little" sits on the region with the pointer near its
@@ -93,7 +97,11 @@ static FROM_LINK: AtomicBool = AtomicBool::new(false);
 /// leaves open: X11 shapes, or on Wayland input regions, with the panels
 /// anchored to a backdrop that fills its display.
 pub fn supported() -> bool {
-    cfg!(any(target_os = "macos", target_os = "windows", target_os = "linux"))
+    cfg!(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux"
+    ))
 }
 
 /// Auto-scroll posts wheel events: CGEvent on macOS, XTest on X11. Wayland
@@ -146,6 +154,8 @@ enum FadeClock {
 }
 
 fn choose_area(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    clear_window_pick();
     FROM_LINK.store(false, Ordering::Release);
     tracing::info!("scrolling capture: choose the area");
     app_windows::arm_screenshot_picker(TargetType::Area, cx);
@@ -161,6 +171,11 @@ pub(crate) fn picker_placed() {
     {
         *clock = Some(FadeClock::Placed);
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn capture_pending(cx: &App) -> bool {
+    picker_armed() || cx.has_global::<SessionWindows>()
 }
 
 pub(crate) fn picker_armed() -> bool {
@@ -222,6 +237,8 @@ fn target_scale(cx: &mut App) -> f64 {
 }
 
 pub fn begin(target: ScreenCaptureTarget, cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    clear_window_pick();
     FROM_LINK.store(false, Ordering::Release);
     begin_in(target, Phase::Capturing, cx);
 }
@@ -231,7 +248,9 @@ pub fn begin_for_link(target: ScreenCaptureTarget, start_now: bool, cx: &mut App
         tracing::info!("scrolling capture is not available on this platform");
         return;
     }
-    let phase = if start_now {
+    #[cfg(target_os = "macos")]
+    clear_window_pick();
+    let phase = if start_now && !cfg!(target_os = "macos") {
         Phase::Capturing
     } else {
         Phase::Ready
@@ -295,7 +314,7 @@ fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
             app_windows::prepare_for_screenshot_capture(cx);
             tracing::error!("scrolling capture needs an area on an available display");
             app_windows::screenshot_finished(
-                None,
+                Default::default(),
                 None,
                 false,
                 None,
@@ -450,7 +469,6 @@ pub(crate) const DIM: gpui::Hsla = gpui::Hsla {
 const HANDLE_ARM: f32 = 16.;
 const HANDLE_THICKNESS: f32 = 3.;
 const HANDLE_OUTSET: f32 = 2.;
-const START_PILL: (f32, f32) = (131., 32.);
 const CONTROLS_GAP: f32 = 20.;
 
 pub(crate) fn handle_knob(
@@ -520,17 +538,28 @@ pub(crate) fn handle_knob(
     }
 }
 
-pub(crate) fn picker_hint_text(has_crop: bool, interacting: bool) -> Option<&'static str> {
+pub(crate) fn picker_hint_text(
+    has_crop: bool,
+    interacting: bool,
+    window_available: bool,
+) -> Option<&'static str> {
     if has_crop || interacting {
         return None;
     }
-    Some(tr::scrolling_capture::picker_hint())
+    #[cfg(target_os = "linux")]
+    let window_available = window_available && !cap_recording::screenshot::uses_wayland_portal();
+    Some(if window_available {
+        tr::scrolling_capture::picker_hint()
+    } else {
+        tr::scrolling_capture::picker_hint_area()
+    })
 }
 
 pub(crate) fn picker_hint(
     display: (f32, f32),
     usable_bottom: f32,
     text: &'static str,
+    dark: bool,
 ) -> gpui::AnyElement {
     div()
         .absolute()
@@ -542,51 +571,76 @@ pub(crate) fn picker_hint(
         )))
         .flex()
         .justify_center()
-        .child(pill(text, false).whitespace_nowrap())
+        .child(crate::capture_overlay::picker_tip(
+            dark,
+            display.0,
+            "icons/tile-scrolling.svg",
+            text,
+        ))
         .into_any_element()
 }
 
 pub(crate) fn picker_controls(
-    crop: (f32, f32, f32, f32),
-    display: (f32, f32),
+    crop: AreaRect,
+    work_area: AreaRect,
+    cx: &App,
     on_start: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> gpui::AnyElement {
-    let (x, y, width, height) = crop;
-    if width < MIN_SIDE as f32 || height < MIN_SIDE as f32 {
+    if crop.width < MIN_SIDE as f32 || crop.height < MIN_SIDE as f32 {
         return div().into_any_element();
     }
-    let (left, row_width) = start_row(x, width, display.0);
-    let top = controls_top(y, height, START_PILL.1, display.1);
-    // The picker draws a new area on any mouse-down that reaches it.
-    let keep_press = |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| cx.stop_propagation();
-    div()
+    let metrics = BarMetrics::measure(cx);
+    let frame = bar_frame(crop, work_area, metrics.width);
+    let primary = metrics
+        .primary("scrolling-capture-start", start_label(), true)
+        .on_click(on_start);
+    let cancel = cancel_button().on_click(|_, _, cx| {
+        cx.defer(|cx| {
+            if PICKER_ARMED.load(Ordering::Acquire) {
+                app_windows::dismiss_target_overlays(cx);
+            }
+        });
+    });
+    metrics
+        .toolbar(tr::scrolling_capture::menu(), Some(cancel), None, primary)
         .absolute()
-        .left(px(left))
-        .top(px(top))
-        .w(px(row_width))
-        .h(px(START_PILL.1))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            bar_button(
-                "scrolling-capture-start",
-                "icons/arrow-down.svg",
-                tr::scrolling_capture::start_capture(),
-            )
-            .on_mouse_down(gpui::MouseButton::Left, keep_press)
-            .on_click(on_start),
-        )
+        .left(px(frame.x))
+        .top(px(frame.y))
+        .w(px(frame.width))
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .into_any_element()
 }
 
-/// The row Start sits in: as wide as the area, never narrower than Start,
-/// and kept on the display.
-fn start_row(x: f32, width: f32, display_width: f32) -> (f32, f32) {
-    let least = START_PILL.0 + 16.;
-    let row = width.max(least).min(display_width - 8.);
-    let left = (x + (width - row) / 2.).clamp(4., (display_width - row - 4.).max(4.));
-    (left, row)
+fn bar_frame(crop: AreaRect, work: AreaRect, width: f32) -> AreaRect {
+    let crop = AreaRect {
+        x: crop.x.round(),
+        y: crop.y.round(),
+        width: crop.width.round(),
+        height: crop.height.round(),
+    };
+    let inset = 12.;
+    let width = width.min((work.width - 2. * inset).max(1.));
+    let height = BAR_HEIGHT;
+    let left = work.x + inset;
+    let top = work.y + inset;
+    let bottom = work.y + work.height - inset;
+    let below = crop.y + crop.height + CONTROLS_GAP;
+    let above = crop.y - CONTROLS_GAP - height;
+    let y = if below + height <= bottom {
+        below
+    } else if above >= top {
+        above
+    } else {
+        (crop.y + crop.height).min(bottom) - CONTROLS_GAP - height
+    };
+    AreaRect {
+        x: (crop.x + (crop.width - width) / 2.)
+            .round()
+            .clamp(left, (work.x + work.width - inset - width).max(left)),
+        y: y.round().clamp(top, (bottom - height).max(top)),
+        width,
+        height,
+    }
 }
 
 fn controls_top(y: f32, area_height: f32, height: f32, display_height: f32) -> f32 {
@@ -660,7 +714,11 @@ impl Region {
     ) -> Option<Self> {
         let found = scap_targets::Display::from_id(display)?;
         let logical = found.raw_handle().logical_bounds()?;
-        let scale = if scale.is_finite() && scale > 0. { scale } else { 1. };
+        let scale = if scale.is_finite() && scale > 0. {
+            scale
+        } else {
+            1.
+        };
         let display_bounds = Rect {
             x: logical.position().x() / scale,
             y: logical.position().y() / scale,
@@ -704,6 +762,30 @@ impl Region {
 
     fn global(&self) -> Rect {
         self.local.offset(self.display_bounds)
+    }
+}
+
+fn session_bar_frame(display: Rect, selection: Rect, work: Rect, width: f32) -> Rect {
+    let frame = bar_frame(
+        AreaRect {
+            x: selection.x as f32,
+            y: selection.y as f32,
+            width: selection.width as f32,
+            height: selection.height as f32,
+        },
+        AreaRect {
+            x: (work.x - display.x) as f32,
+            y: (work.y - display.y) as f32,
+            width: work.width as f32,
+            height: work.height as f32,
+        },
+        width,
+    );
+    Rect {
+        x: f64::from(frame.x),
+        y: f64::from(frame.y),
+        width: f64::from(frame.width),
+        height: f64::from(frame.height),
     }
 }
 
@@ -785,33 +867,41 @@ enum Side {
     Right,
 }
 
-/// "Scroll back up a little" while the capture cannot find its place: shown
-/// after a few frames in a row are lost, so one blank frame from a browser
-/// drawing late never flashes it, and gone once a few in a row are placed
-/// again, whatever the speed.
 #[derive(Default)]
 struct LostPrompt {
+    lost_since: Option<Instant>,
     lost: u32,
     placed: u32,
     shown: bool,
+    slow_down_since: Option<Instant>,
 }
 
 impl LostPrompt {
-    fn see(&mut self, step: Step) -> bool {
+    fn see(&mut self, step: Step, too_fast: bool, now: Instant) {
         if step == Step::Lost {
+            let since = *self.lost_since.get_or_insert(now);
             self.lost = self.lost.saturating_add(1);
             self.placed = 0;
-            if self.lost >= CALM_FRAMES {
+            if !self.shown
+                && self.lost >= CALM_FRAMES
+                && now.saturating_duration_since(since) >= LOST_PROMPT_DELAY
+            {
                 self.shown = true;
+                self.slow_down_since = too_fast.then_some(now);
             }
         } else {
             self.placed = self.placed.saturating_add(1);
+            self.lost_since = None;
             self.lost = 0;
-            if self.placed >= CALM_FRAMES {
-                self.shown = false;
+            if matches!(step, Step::Moved { .. }) || self.placed >= CALM_FRAMES {
+                *self = Self::default();
             }
         }
-        self.shown
+    }
+
+    fn slow_down(&self, now: Instant) -> bool {
+        self.slow_down_since
+            .is_some_and(|since| now.saturating_duration_since(since) < SLOW_DOWN_HOLD)
     }
 }
 
@@ -821,11 +911,11 @@ struct Report {
     preview_generation: u64,
     lines: usize,
     moved: bool,
-    lost_at: Option<Instant>,
-    lost: bool,
+    lost_prompt: LostPrompt,
     full: bool,
     cursor_outside: bool,
     auto_ended: bool,
+    end: Option<AutoEnd>,
     grab_failed: bool,
     pointer: Option<(f64, f64)>,
 }
@@ -988,6 +1078,392 @@ fn wait_for_backdrop(shared: &Shared) {
     std::thread::sleep(FRAME_INTERVAL);
 }
 
+#[cfg(target_os = "macos")]
+fn process_while_grabbing<T: Send>(
+    mut frames: impl Iterator<Item = T> + Send,
+    mut process: impl FnMut(T),
+) {
+    let ran = std::thread::scope(|scope| {
+        let (send, receive) = std::sync::mpsc::sync_channel(0);
+        let source = &mut frames;
+        let reader = std::thread::Builder::new()
+            .name("scrolling-grab".into())
+            .spawn_scoped(scope, move || {
+                for frame in source {
+                    if send.send(frame).is_err() {
+                        break;
+                    }
+                }
+            });
+        if let Err(error) = reader {
+            tracing::warn!("scrolling grab thread unavailable: {error}");
+            return false;
+        }
+        receive.into_iter().for_each(&mut process);
+        true
+    });
+    if !ran {
+        frames.for_each(process);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone)]
+struct ScrollPick {
+    display: DisplayId,
+    point: (f64, f64),
+    window: u32,
+}
+
+#[cfg(target_os = "macos")]
+static SCROLL_PICK: Mutex<Option<ScrollPick>> = Mutex::new(None);
+
+#[cfg(target_os = "macos")]
+pub(crate) fn pick_window(display: &DisplayId, point: (f32, f32), window: &scap_targets::WindowId) {
+    if let Ok(mut pick) = SCROLL_PICK.lock() {
+        *pick = window.to_string().parse().ok().map(|window| ScrollPick {
+            display: display.clone(),
+            point: (f64::from(point.0), f64::from(point.1)),
+            window,
+        });
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn scroll_anchor(region: &Region, pick: Option<ScrollPick>) -> ((f64, f64), Option<u32>) {
+    let r = region.local;
+    let pick = pick.filter(|p| p.display == region.display && r.contains(p.point.0, p.point.1));
+    let x = pick.as_ref().map_or(r.width / 2., |p| {
+        (p.point.0 - r.x).clamp(r.width * 0.05, r.width * 0.95)
+    });
+    let y = pick.as_ref().map_or(r.height / 2., |p| {
+        let clicked = p.point.1 - r.y;
+        if (r.height * 0.2..r.height * 0.8).contains(&clicked) {
+            clicked
+        } else {
+            r.height / 2.
+        }
+    });
+    let global = region.global();
+    ((global.x + x, global.y + y), pick.map(|p| p.window))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn clear_window_pick() {
+    if let Ok(mut pick) = SCROLL_PICK.lock() {
+        *pick = None;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AutoEnd {
+    Bottom,
+    NoMovement,
+    Lost,
+    Full,
+    GrabFailed,
+    PostFailed,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AutoAction {
+    Wait,
+    Post(i32),
+    End(AutoEnd),
+}
+
+#[cfg(target_os = "macos")]
+struct AutoCapture {
+    height: f64,
+    posted_at: Option<Instant>,
+    started: Option<Instant>,
+    quiet_since: Option<Instant>,
+    stable_frames: u32,
+    anchor: Vec<[u8; 3]>,
+    moved: bool,
+    lost: bool,
+    step: Option<Step>,
+}
+
+#[cfg(target_os = "macos")]
+impl AutoCapture {
+    const COLUMNS: usize = 64;
+    const ROWS: usize = 96;
+    const QUIET: Duration = Duration::from_millis(120);
+    const DRAW: Duration = Duration::from_millis(450);
+    const RESPONSE: Duration = Duration::from_millis(1100);
+    const LIMIT: Duration = Duration::from_secs(3);
+
+    fn new(height: f64) -> Self {
+        Self {
+            height,
+            posted_at: None,
+            started: None,
+            quiet_since: None,
+            stable_frames: 0,
+            anchor: Vec::new(),
+            moved: false,
+            lost: false,
+            step: None,
+        }
+    }
+
+    fn points(&self) -> i32 {
+        (self.height * 0.19).round().clamp(2., 157.) as i32
+    }
+
+    fn posted(&mut self, now: Instant) {
+        self.posted_at = Some(now);
+        self.started = Some(now);
+        self.lost = false;
+        self.reset_quiet();
+    }
+
+    fn reset_quiet(&mut self) {
+        self.quiet_since = None;
+        self.stable_frames = 0;
+        self.anchor.clear();
+    }
+
+    fn sample(frame: &Frame) -> Vec<[u8; 3]> {
+        let width = frame.width as usize;
+        let height = frame.height as usize;
+        let mut sample = Vec::with_capacity(Self::COLUMNS * Self::ROWS);
+        for row in 0..Self::ROWS {
+            let y = (2 * row + 1) * height / (2 * Self::ROWS);
+            for col in 0..Self::COLUMNS {
+                let x = (2 * col + 1) * width / (2 * Self::COLUMNS);
+                let i = (y * width + x) * 4;
+                sample.push([frame.rgba[i], frame.rgba[i + 1], frame.rgba[i + 2]]);
+            }
+        }
+        sample
+    }
+
+    fn stable(&mut self, sample: Vec<[u8; 3]>, now: Instant) -> bool {
+        let changed = self
+            .anchor
+            .iter()
+            .zip(&sample)
+            .filter(|(a, b)| a.iter().zip(b.iter()).any(|(a, b)| a.abs_diff(*b) > 6))
+            .count();
+        if self.anchor.is_empty() || changed * 100 > sample.len() {
+            self.anchor = sample;
+            self.quiet_since = Some(now);
+            self.stable_frames = 1;
+            return false;
+        }
+        self.stable_frames = self.stable_frames.saturating_add(1);
+        let quiet = now.saturating_duration_since(self.quiet_since.unwrap_or(now));
+        if self.stable_frames < 3 || quiet < Self::QUIET {
+            return false;
+        }
+        if self.posted_at.is_some() && quiet < Self::DRAW {
+            let rows = (Self::ROWS as f64 * f64::from(self.points()) / self.height).ceil() as usize;
+            let mut blank = 0;
+            let mut color = [0; 3];
+            for row in sample.rchunks_exact(Self::COLUMNS).take(rows * 2) {
+                let body = &row[Self::COLUMNS / 4..3 * Self::COLUMNS / 4];
+                if body[0] != color {
+                    color = body[0];
+                    blank = 0;
+                }
+                if body.iter().all(|pixel| *pixel == color) {
+                    blank += 1;
+                    if blank * 2 >= rows {
+                        return false;
+                    }
+                } else {
+                    blank = 0;
+                }
+            }
+        }
+        true
+    }
+
+    fn see(&mut self, frame: Frame, now: Instant, stitcher: &mut AnyDirection) -> AutoAction {
+        self.step = None;
+        let elapsed = now.saturating_duration_since(*self.started.get_or_insert(now));
+        if elapsed >= Self::LIMIT {
+            return AutoAction::End(AutoEnd::Lost);
+        }
+        if !self.stable(Self::sample(&frame), now) {
+            return AutoAction::Wait;
+        }
+        let points = self.points();
+        let expected = f64::from(points) * f64::from(frame.height) / self.height;
+        let max_shift = (expected * 1.5).ceil() as i32 + 2;
+        let step = stitcher.push_verified(frame, max_shift);
+        self.step = Some(step);
+        match step {
+            Step::Started => AutoAction::Post(points),
+            Step::Moved { .. } => {
+                self.moved = true;
+                AutoAction::Post(points)
+            }
+            Step::Full => AutoAction::End(AutoEnd::Full),
+            Step::Lost => {
+                self.lost = true;
+                self.reset_quiet();
+                AutoAction::Wait
+            }
+            Step::Still if elapsed < Self::RESPONSE || self.lost => AutoAction::Wait,
+            Step::Still if self.moved => AutoAction::End(AutoEnd::Bottom),
+            Step::Still => AutoAction::End(AutoEnd::NoMovement),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn run_auto_capture(
+    region: Region,
+    target: ScreenCaptureTarget,
+    shared: Arc<Shared>,
+    grabber: Grabber,
+    preview_pixels: (u32, u32),
+    first: Option<Frame>,
+    anchor: ((f64, f64), Option<u32>),
+) -> AnyDirection {
+    let (scroll_at, expected) = anchor;
+    let mut window = mac::ScrollTarget::at(scroll_at, expected);
+    let mut waiting_for_target = None;
+    let mut stitcher = AnyDirection::vertical(MAX_BYTES);
+    let mut auto = AutoCapture::new(region.local.height);
+    let start = Instant::now();
+    let mut timings = Timings {
+        started: Some(start),
+        ..Timings::default()
+    };
+    let mut failed_since = None;
+    let mut last_grab = None::<Instant>;
+    let mut first = first;
+    let stopped = || shared.stop.load(Ordering::Acquire);
+    wait_for_backdrop(&shared);
+    let end = loop {
+        if stopped() {
+            break None;
+        }
+        if !shared.backdrop_shown.load(Ordering::Acquire) || HANDING_OFF.load(Ordering::Acquire) {
+            if start.elapsed() >= AutoCapture::LIMIT {
+                break Some(AutoEnd::GrabFailed);
+            }
+            std::thread::sleep(FRAME_INTERVAL);
+            continue;
+        }
+        if let Some(last) = last_grab
+            && let Some(rest) = FRAME_INTERVAL.checked_sub(last.elapsed())
+        {
+            std::thread::sleep(rest);
+        }
+        if stopped() {
+            break None;
+        }
+        let tick = Instant::now();
+        last_grab = Some(tick);
+        let below = shared.below_window.load(Ordering::Acquire);
+        let panels = shared.panels.lock().map(|p| p.clone()).unwrap_or_default();
+        let Some(frame) = grabber.grab(&region, &target, below, &panels) else {
+            auto.reset_quiet();
+            if failed_since.get_or_insert(tick).elapsed() >= Duration::from_secs(1) {
+                break Some(AutoEnd::GrabFailed);
+            }
+            continue;
+        };
+        if stopped() {
+            break None;
+        }
+        let current = mac::ScrollTarget::at(scroll_at, expected);
+        if timings.frames == 0
+            && let Some(candidate) = current
+            && candidate.matches_start(window, expected)
+        {
+            window = current;
+        }
+        if window.is_none() || current != window {
+            if timings.frames == 0
+                && (window.is_some() || expected.is_some())
+                && waiting_for_target.get_or_insert(tick).elapsed() < FIRST_GRAB_WAIT
+            {
+                continue;
+            }
+            tracing::warn!(
+                started = timings.frames != 0,
+                picked = expected.is_some(),
+                bound = window.is_some(),
+                visible = current.is_some(),
+                "scrolling capture could not verify the target window"
+            );
+            break Some(AutoEnd::PostFailed);
+        }
+        failed_since = None;
+        let now = Instant::now();
+        let action = auto.see(frame, now, &mut stitcher);
+        let grab_ms = now.saturating_duration_since(tick).as_secs_f32() * 1000.;
+        let stitch_ms = now.elapsed().as_secs_f32() * 1000.;
+        timings.grab_ms.push(grab_ms);
+        timings.stitch_ms.push(stitch_ms);
+        timings.frames += 1;
+        match auto.step {
+            Some(Step::Moved { .. }) => timings.moved += 1,
+            Some(Step::Still) => timings.still += 1,
+            Some(Step::Lost) => timings.lost += 1,
+            _ => {}
+        }
+        let repaired = stitcher.take_repaired();
+        if matches!(action, AutoAction::Post(_)) || repaired {
+            first = None;
+            let preview = stitcher.preview(preview_pixels.0, preview_pixels.1);
+            let lines = stitcher.length();
+            if let Ok(mut report) = shared.report.lock() {
+                if let Some(preview) = preview {
+                    report.preview = Some(preview);
+                    report.preview_generation += 1;
+                }
+                report.lines = lines;
+                report.moved = auto.moved;
+                let _ = shared.wake.try_send(());
+            }
+        }
+        match action {
+            AutoAction::Wait => {}
+            AutoAction::End(end) => break Some(end),
+            AutoAction::Post(points) => {
+                if stopped() {
+                    break None;
+                }
+                if !window.is_some_and(|window| window.post(scroll_at, points, &shared.stop)) {
+                    break Some(AutoEnd::PostFailed);
+                }
+                auto.posted(Instant::now());
+            }
+        }
+    };
+    if (end.is_none() || stitcher.length() == 0)
+        && let Some(first) = first
+    {
+        stitcher.push_verified(first, 0);
+    }
+    let lines = stitcher.length();
+    if let Some(end) = end
+        && let Ok(mut report) = shared.report.lock()
+    {
+        report.lines = lines;
+        report.full = end == AutoEnd::Full;
+        report.grab_failed = end == AutoEnd::GrabFailed;
+        report.end = Some(end);
+        let _ = shared.wake.try_send(());
+    }
+    let summary = timings.summary();
+    tracing::info!(
+        lines,
+        ?end,
+        identical = stitcher.identical_frames(),
+        "automatic scrolling capture stopped: {summary}"
+    );
+    stitcher
+}
+
 fn run_capture(
     region: Region,
     target: ScreenCaptureTarget,
@@ -998,14 +1474,21 @@ fn run_capture(
 ) -> AnyDirection {
     // `CAP_GPUI_SCROLL_MAX_BYTES`: a smaller size limit, for testing the full
     // capture without minutes of scrolling.
-    let max_bytes = std::env::var("CAP_GPUI_SCROLL_MAX_BYTES")
-        .ok()
-        .and_then(|bytes| bytes.parse().ok())
-        .unwrap_or(MAX_BYTES);
+    let max_bytes = if cfg!(debug_assertions) {
+        std::env::var("CAP_GPUI_SCROLL_MAX_BYTES")
+            .ok()
+            .and_then(|bytes| bytes.parse().ok())
+            .unwrap_or(MAX_BYTES)
+            .min(MAX_BYTES)
+    } else {
+        MAX_BYTES
+    };
     let mut stitcher = AnyDirection::new(max_bytes);
     // `CAP_GPUI_SCROLL_TRACE=<file>`: every frame's step, and for a lost frame
     // the numbers the match decided on.
-    let mut trace = std::env::var_os("CAP_GPUI_SCROLL_TRACE")
+    let mut trace = cfg!(debug_assertions)
+        .then(|| std::env::var_os("CAP_GPUI_SCROLL_TRACE"))
+        .flatten()
         .and_then(|path| std::fs::File::create(path).ok())
         .map(std::io::BufWriter::new);
     if trace.is_some() {
@@ -1019,26 +1502,37 @@ fn run_capture(
     let scroll_step = (region.local.height * 0.3).clamp(40., 300.) as i32;
 
     let mut failed_grabs = 0u32;
-    let mut calm_frames = 0u32;
-    let mut lost_prompt = LostPrompt::default();
-    let mut waited = false;
+    let mut previous_grab: Option<Instant> = None;
     timings.started = Some(Instant::now());
-    while !shared.stop.load(Ordering::Acquire) {
-        if first.is_none() && !waited {
+    let frames = std::iter::from_fn(|| {
+        if let Some(first) = first.take() {
+            return Some((Some(first), Duration::ZERO));
+        }
+        if shared.stop.load(Ordering::Acquire) {
+            return None;
+        }
+        if let Some(previous) = previous_grab {
+            if let Some(rest) = FRAME_INTERVAL.checked_sub(previous.elapsed()) {
+                std::thread::sleep(rest);
+            }
+        } else {
             wait_for_backdrop(&shared);
-            waited = true;
+        }
+        if shared.stop.load(Ordering::Acquire) {
+            return None;
         }
         let tick = Instant::now();
-        let frame = first.take().or_else(|| {
-            let below = shared.below_window.load(Ordering::Acquire);
-            let panels = shared
-                .panels
-                .lock()
-                .map(|panels| panels.clone())
-                .unwrap_or_default();
-            grabber.grab(&region, &target, below, &panels)
-        });
-        let grabbed = tick.elapsed();
+        previous_grab = Some(tick);
+        let below = shared.below_window.load(Ordering::Acquire);
+        let panels = shared
+            .panels
+            .lock()
+            .map(|panels| panels.clone())
+            .unwrap_or_default();
+        let frame = grabber.grab(&region, &target, below, &panels);
+        Some((frame, tick.elapsed()))
+    });
+    let process = |(frame, grabbed): (Option<Frame>, Duration)| {
         let Some(frame) = frame else {
             failed_grabs = failed_grabs.saturating_add(1);
             if failed_grabs == FAILED_GRABS_SHOWN {
@@ -1047,12 +1541,12 @@ fn run_capture(
                     report.grab_failed = true;
                 }
             }
-            std::thread::sleep(FRAME_INTERVAL);
-            continue;
+            return;
         };
         failed_grabs = 0;
+        let tick = Instant::now();
         let step = stitcher.push(frame);
-        let stitched = tick.elapsed().saturating_sub(grabbed);
+        let stitched = tick.elapsed();
         if let Some(trace) = trace.as_mut() {
             use std::io::Write as _;
             let at = timings
@@ -1112,40 +1606,31 @@ fn run_capture(
             }
             report.lines = stitcher.length();
             report.moved |= matches!(step, Step::Moved { .. });
-            // "Slow down a little" holds while frames come too fast to follow,
-            // and goes once a few in a row can be followed again, even while
-            // the capture still waits for the content to come back.
-            if step == Step::Lost && stitcher.too_fast() {
-                calm_frames = 0;
-                report.lost_at = Some(Instant::now());
-            } else {
-                calm_frames = calm_frames.saturating_add(1);
-                if calm_frames >= CALM_FRAMES {
-                    report.lost_at = None;
-                }
-            }
-            report.lost = lost_prompt.see(step);
+            let now = Instant::now();
+            report.lost_prompt.see(step, stitcher.too_fast(), now);
             report.full = stitcher.is_full();
             report.cursor_outside = cursor_outside;
             report.auto_ended |= auto_ended;
             report.grab_failed = false;
-            if step == Step::Lost {
+            if report.lost_prompt.shown && report.moved && step == Step::Lost {
                 report.pointer =
                     cursor_position().map(|(x, y)| (x / region.scale, y / region.scale));
             }
         }
-
-        if let Some(rest) = FRAME_INTERVAL.checked_sub(tick.elapsed()) {
-            std::thread::sleep(rest);
-        }
-    }
+    };
+    #[cfg(target_os = "macos")]
+    process_while_grabbing(frames, process);
+    #[cfg(not(target_os = "macos"))]
+    frames.for_each(process);
     let summary = timings.summary();
     tracing::info!(
         lines = stitcher.length(),
         axis = ?stitcher.axis(),
         "scrolling capture stopped: {summary}"
     );
-    if let Ok(path) = std::env::var("CAP_GPUI_SCROLL_STATS") {
+    if cfg!(debug_assertions)
+        && let Ok(path) = std::env::var("CAP_GPUI_SCROLL_STATS")
+    {
         let written = std::fs::write(path, format!("{summary} lines={}\n", stitcher.length()));
         if let Err(error) = written {
             tracing::warn!("could not write the scrolling capture stats: {error}");
@@ -1188,9 +1673,7 @@ impl Grabber {
         ) {
             let (width, height) = image.dimensions();
             let mut bytes = image.into_raw();
-            for pixel in bytes.chunks_exact_mut(4) {
-                pixel.swap(0, 2);
-            }
+            cap_gpui_kernels::frame::swap_red_blue(&mut bytes);
             return Frame::new(width, height, bytes);
         }
         mac::grab(&region.display, region.local)
@@ -1389,7 +1872,9 @@ mod x11 {
             Ok(())
         };
         posted()
-            .inspect_err(|error| tracing::debug!(%error, "scrolling capture could not post a scroll"))
+            .inspect_err(
+                |error| tracing::debug!(%error, "scrolling capture could not post a scroll"),
+            )
             .is_ok()
     }
 
@@ -1482,6 +1967,10 @@ mod mac {
             wheel3: i32,
         ) -> *mut c_void;
         fn CGEventSetLocation(event: *mut c_void, location: CGPoint);
+        fn CGEventSetFlags(event: *mut c_void, flags: u64);
+        fn CGEventSetIntegerValueField(event: *mut c_void, field: u32, value: i64);
+        fn CGEventGetIntegerValueField(event: *mut c_void, field: u32) -> i64;
+        fn CGEventPostToPid(pid: i32, event: *mut c_void);
         fn CGEventPost(tap: u32, event: *mut c_void);
         fn CGPreflightPostEventAccess() -> bool;
         fn CGRequestPostEventAccess() -> bool;
@@ -1581,25 +2070,21 @@ mod mac {
                 CGImageGetBitsPerPixel(image),
             )
         };
-        if bits != 32 || width == 0 || height == 0 || stride < width * 4 {
+        if bits != 32 || width == 0 || height == 0 || stride < width.checked_mul(4)? {
             return None;
         }
-        let data = unsafe { CGDataProviderCopyData(CGImageGetDataProvider(image)) };
+        let size = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
+        let provider = unsafe { CGImageGetDataProvider(image) };
+        if provider.is_null() {
+            return None;
+        }
+        let data = unsafe { CGDataProviderCopyData(provider) };
         if data.is_null() {
             return None;
         }
         let data = unsafe { CFData::wrap_under_create_rule(data) };
-        let bytes = data.bytes();
-        if bytes.len() < stride * (height - 1) + width * 4 {
-            return None;
-        }
-        let mut rgba = Vec::with_capacity(width * height * 4);
-        for row in bytes.chunks(stride).take(height) {
-            for pixel in row[..width * 4].chunks_exact(4) {
-                rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
-            }
-        }
-        Frame::new(width as u32, height as u32, rgba)
+        let rgba = cap_gpui_kernels::scroll::opaque_rgba(data.bytes(), width, height, stride)?;
+        Frame::new(size.0, size.1, rgba)
     }
 
     pub(super) fn cursor_position() -> Option<(f64, f64)> {
@@ -1611,6 +2096,158 @@ mod mac {
             let location = CGEventGetLocation(event);
             CFRelease(event);
             Some((location.x, location.y))
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(super) struct ScrollTarget {
+        pid: i32,
+        number: u32,
+        bounds: Rect,
+    }
+
+    impl ScrollTarget {
+        pub(super) fn matches_start(self, before: Option<Self>, picked: Option<u32>) -> bool {
+            match before {
+                Some(old) => old.pid == self.pid && old.number == self.number,
+                None => picked == Some(self.number),
+            }
+        }
+
+        fn selectable_layer(layer: i32, number: u32, picked: Option<u32>) -> bool {
+            layer == 0 || ((1..=5).contains(&layer) && picked == Some(number))
+        }
+
+        pub(super) fn at(at: (f64, f64), expected: Option<u32>) -> Option<Self> {
+            use core_foundation::array::CFArray;
+            use core_foundation::base::CFType;
+            use core_foundation::dictionary::CFDictionary;
+            use core_foundation::number::CFNumber;
+            use core_foundation::string::{CFString, CFStringRef};
+
+            #[link(name = "CoreGraphics", kind = "framework")]
+            unsafe extern "C" {
+                fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> CFArrayRef;
+                static kCGWindowOwnerPID: CFStringRef;
+                static kCGWindowNumber: CFStringRef;
+                static kCGWindowLayer: CFStringRef;
+                static kCGWindowBounds: CFStringRef;
+            }
+            let list = unsafe {
+                let raw = CGWindowListCopyWindowInfo(1 | (1 << 4), 0);
+                if raw.is_null() {
+                    return None;
+                }
+                CFArray::<CFDictionary<CFString, CFType>>::wrap_under_create_rule(raw)
+            };
+            let (owner, id, layer, frame) = unsafe {
+                (
+                    CFString::wrap_under_get_rule(kCGWindowOwnerPID),
+                    CFString::wrap_under_get_rule(kCGWindowNumber),
+                    CFString::wrap_under_get_rule(kCGWindowLayer),
+                    CFString::wrap_under_get_rule(kCGWindowBounds),
+                )
+            };
+            let number = |dict: &CFDictionary<CFString, CFType>, key: &CFString| {
+                dict.find(key)?.downcast::<CFNumber>()?.to_f64()
+            };
+            for entry in list.iter() {
+                let pid = number(&entry, &owner)? as i32;
+                if pid == std::process::id() as i32 {
+                    continue;
+                }
+                let level = number(&entry, &layer)? as i32;
+                let window = number(&entry, &id)? as u32;
+                if !Self::selectable_layer(level, window, expected) {
+                    continue;
+                }
+                let raw = entry.find(&frame)?.downcast::<CFDictionary>()?;
+                let fields: CFDictionary<CFString, CFType> =
+                    unsafe { CFDictionary::wrap_under_get_rule(raw.as_concrete_TypeRef()) };
+                let field = |key| number(&fields, &CFString::from_static_string(key));
+                let bounds = Rect {
+                    x: field("X")?,
+                    y: field("Y")?,
+                    width: field("Width")?,
+                    height: field("Height")?,
+                };
+                if bounds.contains(at.0, at.1) {
+                    return (pid > 0 && window != 0 && expected.is_none_or(|n| n == window))
+                        .then_some(Self {
+                            pid,
+                            number: window,
+                            bounds,
+                        });
+                }
+            }
+            None
+        }
+
+        fn wheel_event(self, at: (f64, f64), points: i32) -> Option<core_foundation::base::CFType> {
+            if points <= 0 || !self.bounds.contains(at.0, at.1) {
+                return None;
+            }
+            unsafe {
+                type SetWindowLocation = unsafe extern "C" fn(*mut c_void, CGPoint);
+                let symbol = libc::dlsym(libc::RTLD_DEFAULT, c"CGEventSetWindowLocation".as_ptr());
+                if symbol.is_null() {
+                    return None;
+                }
+                let set_window_location =
+                    std::mem::transmute::<*mut c_void, SetWindowLocation>(symbol);
+                let event = CGEventCreateScrollWheelEvent2(
+                    std::ptr::null(),
+                    SCROLL_UNIT_PIXEL,
+                    1,
+                    -points,
+                    0,
+                    0,
+                );
+                if event.is_null() {
+                    return None;
+                }
+                CGEventSetLocation(event, CGPoint { x: at.0, y: at.1 });
+                CGEventSetFlags(event, 0);
+                set_window_location(
+                    event,
+                    CGPoint {
+                        x: at.0 - self.bounds.x,
+                        y: at.1 - self.bounds.y,
+                    },
+                );
+                const TARGET_PID: u32 = 40;
+                // Process posts skip WindowServer routing. AppKit otherwise receives
+                // windowNumber 0 or a window-local point of (-1, -1).
+                const EVENT_WINDOW: u32 = 51;
+                const WINDOW_UNDER_POINTER: u32 = 91;
+                const WINDOW_HANDLING_EVENT: u32 = 92;
+                CGEventSetIntegerValueField(event, TARGET_PID, i64::from(self.pid));
+                for field in [EVENT_WINDOW, WINDOW_UNDER_POINTER, WINDOW_HANDLING_EVENT] {
+                    CGEventSetIntegerValueField(event, field, i64::from(self.number));
+                }
+                let owned = core_foundation::base::CFType::wrap_under_create_rule(event);
+                (CGEventGetIntegerValueField(event, EVENT_WINDOW) == i64::from(self.number))
+                    .then_some(owned)
+            }
+        }
+
+        pub(super) fn post(
+            self,
+            at: (f64, f64),
+            points: i32,
+            stop: &std::sync::atomic::AtomicBool,
+        ) -> bool {
+            let Some(event) = self.wheel_event(at, points) else {
+                return false;
+            };
+            if !post_events_allowed()
+                || Self::at(at, Some(self.number)) != Some(self)
+                || stop.load(std::sync::atomic::Ordering::Acquire)
+            {
+                return false;
+            }
+            unsafe { CGEventPostToPid(self.pid, event.as_CFTypeRef().cast_mut()) };
+            true
         }
     }
 
@@ -1646,6 +2283,76 @@ mod mac {
             CGRequestPostEventAccess();
         }
     }
+
+    #[test]
+    fn the_picker_handoff_keeps_the_same_window_and_process() {
+        let original = ScrollTarget {
+            pid: 11,
+            number: 42,
+            bounds: Rect {
+                x: 100.,
+                y: 40.,
+                width: 900.,
+                height: 600.,
+            },
+        };
+        let mut current = original;
+        current.bounds.y += 1.;
+        assert_ne!(original, current);
+        assert!(current.matches_start(Some(original), None));
+        assert!(current.matches_start(None, Some(42)));
+        assert!(!current.matches_start(None, None));
+        assert!(!current.matches_start(None, Some(43)));
+        current.pid += 1;
+        assert!(!current.matches_start(Some(original), Some(42)));
+        current.pid = original.pid;
+        current.number += 1;
+        assert!(!current.matches_start(Some(original), None));
+    }
+
+    #[test]
+    fn only_an_explicitly_picked_window_can_be_above_the_normal_layer() {
+        assert!(ScrollTarget::selectable_layer(0, 42, None));
+        assert!(ScrollTarget::selectable_layer(5, 42, Some(42)));
+        assert!(!ScrollTarget::selectable_layer(1, 42, None));
+        assert!(!ScrollTarget::selectable_layer(1, 42, Some(41)));
+        assert!(!ScrollTarget::selectable_layer(6, 42, Some(42)));
+        assert!(!ScrollTarget::selectable_layer(-1, 42, Some(42)));
+    }
+
+    #[test]
+    fn a_directed_wheel_has_a_window_and_a_point_inside_it_before_posting() {
+        let target = ScrollTarget {
+            pid: 32456,
+            number: 54321,
+            bounds: Rect {
+                x: -1210.,
+                y: 140.,
+                width: 1250.,
+                height: 840.,
+            },
+        };
+        let at = (-535., 640.);
+        assert!(target.wheel_event(at, 0).is_none());
+        assert!(target.wheel_event((40., 640.), 85).is_none());
+        let event = target.wheel_event(at, 85).unwrap();
+        unsafe {
+            let raw = event.as_CFTypeRef();
+            let cg = &*raw.cast::<objc2_core_graphics::CGEvent>();
+            let ns = objc2_app_kit::NSEvent::eventWithCGEvent(cg).unwrap();
+            assert_eq!(ns.windowNumber(), target.number as isize);
+            assert!(ns.hasPreciseScrollingDeltas());
+            assert_eq!(ns.scrollingDeltaY(), -85.);
+            let global = CGEventGetLocation(raw.cast_mut());
+            assert_eq!((global.x, global.y), at);
+            type GetWindowLocation = unsafe extern "C" fn(*const c_void) -> CGPoint;
+            let symbol = libc::dlsym(libc::RTLD_DEFAULT, c"CGEventGetWindowLocation".as_ptr());
+            assert!(!symbol.is_null());
+            let get = std::mem::transmute::<*mut c_void, GetWindowLocation>(symbol);
+            let local = get(raw);
+            assert_eq!((local.x, local.y), (675., 500.));
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1660,6 +2367,7 @@ enum Status {
     GrabFailed,
     Full,
     SlowDown,
+    NoOverlap,
     ScrollBack,
     VeryLarge,
     MoveCursorHere,
@@ -1672,6 +2380,7 @@ impl Status {
             Self::GrabFailed => tr::scrolling_capture::grab_failed(),
             Self::Full => tr::scrolling_capture::full(),
             Self::SlowDown => tr::scrolling_capture::slow_down(),
+            Self::NoOverlap => tr::scrolling_capture::no_overlap(),
             Self::ScrollBack => tr::scrolling_capture::scroll_back(),
             Self::VeryLarge => tr::scrolling_capture::very_large(),
             Self::MoveCursorHere => tr::scrolling_capture::move_cursor_here(),
@@ -1698,6 +2407,8 @@ fn status(phase: Phase, snapshot: Snapshot, auto: bool) -> Status {
         Status::GrabFailed
     } else if snapshot.full {
         Status::Full
+    } else if snapshot.lost && !snapshot.moved {
+        Status::NoOverlap
     } else if snapshot.slow_down {
         Status::SlowDown
     } else if snapshot.lost {
@@ -1712,7 +2423,7 @@ fn status(phase: Phase, snapshot: Snapshot, auto: bool) -> Status {
 }
 
 fn offers_auto_scroll(phase: Phase, auto: bool, auto_used: bool, moved: bool) -> bool {
-    auto_scroll_supported() && phase != Phase::Ready && (auto || auto_used || !moved)
+    !AUTO_ONLY && auto_scroll_supported() && phase != Phase::Ready && (auto || auto_used || !moved)
 }
 
 pub struct ScrollSession {
@@ -1728,6 +2439,7 @@ pub struct ScrollSession {
     snapshot: Snapshot,
     auto: bool,
     auto_used: bool,
+    end: Option<AutoEnd>,
     preview: Option<Arc<RenderImage>>,
     preview_generation: u64,
     preview_box: Option<(Rect, Side)>,
@@ -1751,6 +2463,14 @@ impl ScrollSession {
         if self.phase != Phase::Ready {
             return;
         }
+        #[cfg(target_os = "macos")]
+        if !scroll_events_allowed() {
+            cx.defer(|cx| {
+                cancel(cx);
+                cx.spawn(async move |_| ask_for_scroll_events()).detach();
+            });
+            return;
+        }
         let Some(grabber) = self.grabber.take() else {
             return;
         };
@@ -1761,9 +2481,28 @@ impl ScrollSession {
             self.preview_pixels,
             self.first.take(),
         );
+        #[cfg(target_os = "macos")]
+        let anchor = scroll_anchor(
+            &region,
+            SCROLL_PICK.lock().ok().and_then(|mut pick| pick.take()),
+        );
         let worker = std::thread::Builder::new()
             .name("scrolling-capture".into())
-            .spawn(move || run_capture(region, target, shared, grabber, preview_pixels, first));
+            .spawn(move || {
+                #[cfg(target_os = "macos")]
+                if AUTO_ONLY {
+                    return run_auto_capture(
+                        region,
+                        target,
+                        shared,
+                        grabber,
+                        preview_pixels,
+                        first,
+                        anchor,
+                    );
+                }
+                run_capture(region, target, shared, grabber, preview_pixels, first)
+            });
         match worker {
             Ok(worker) => {
                 self.worker = Some(worker);
@@ -1795,10 +2534,8 @@ impl ScrollSession {
             let snapshot = Snapshot {
                 lines: report.lines,
                 moved: report.moved,
-                slow_down: report
-                    .lost_at
-                    .is_some_and(|lost| lost.elapsed() < SLOW_DOWN_HOLD),
-                lost: report.lost,
+                slow_down: report.lost_prompt.slow_down(Instant::now()),
+                lost: report.lost_prompt.shown,
                 full: report.full,
                 cursor_outside: report.cursor_outside,
                 grab_failed: report.grab_failed,
@@ -1814,6 +2551,10 @@ impl ScrollSession {
             }
             if report.pointer != self.pointer {
                 self.pointer = report.pointer;
+                changed = true;
+            }
+            if let Some(end) = report.end.take() {
+                self.end = Some(end);
                 changed = true;
             }
             if std::mem::take(&mut report.auto_ended) && self.auto {
@@ -1841,7 +2582,7 @@ impl ScrollSession {
     }
 
     fn toggle_auto(&mut self, cx: &mut Context<Self>) {
-        if !auto_scroll_supported() || self.phase != Phase::Capturing {
+        if AUTO_ONLY || !auto_scroll_supported() || self.phase != Phase::Capturing {
             return;
         }
         if self.auto {
@@ -1878,7 +2619,21 @@ fn open(
 ) {
     let display = region.display_bounds;
     let selection = region.local;
-    let controls = controls_row(display, selection, bar_width(cx) as f64);
+    let metrics = BarMetrics::measure(cx);
+    let controls = if AUTO_ONLY {
+        let monitor = scap_targets::Display::from_id(&region.display);
+        let work = app_windows::display_work_area(monitor.as_ref(), cx)
+            .map(|available| Rect {
+                x: f64::from(f32::from(available.origin.x)),
+                y: f64::from(f32::from(available.origin.y)),
+                width: f64::from(f32::from(available.size.width)),
+                height: f64::from(f32::from(available.size.height)),
+            })
+            .unwrap_or(display);
+        session_bar_frame(display, selection, work, metrics.width)
+    } else {
+        controls_row(display, selection, f64::from(metrics.width))
+    };
     let panels_excluded = panels_excluded_from_frames();
     #[cfg(target_os = "windows")]
     let (chosen_region, chosen_target) = (region.clone(), target.clone());
@@ -1939,6 +2694,7 @@ fn open(
             snapshot: Snapshot::default(),
             auto: false,
             auto_used: false,
+            end: None,
             preview: None,
             preview_generation: 0,
             preview_box,
@@ -2039,7 +2795,7 @@ fn open(
     }
     let bar = {
         let session = session.clone();
-        move |_: &mut Window, cx: &mut Context<Bar>| Bar::new(session, cx)
+        move |_: &mut Window, cx: &mut Context<Bar>| Bar::new(session, metrics, cx)
     };
     #[cfg(target_os = "linux")]
     let bar = if wayland {
@@ -2070,8 +2826,12 @@ fn open(
                     })
                     .unwrap_or(false)
             {
-                let (trimmed, trimmed_target) =
-                    keep_controls_out(chosen_region.clone(), chosen_target.clone(), controls, false);
+                let (trimmed, trimmed_target) = keep_controls_out(
+                    chosen_region.clone(),
+                    chosen_target.clone(),
+                    controls,
+                    false,
+                );
                 tracing::warn!(
                     height = trimmed.local.height,
                     "scrolling capture bar is not excluded from capture; the region ends above it"
@@ -2223,7 +2983,14 @@ fn open_panel<V: Render + 'static>(
         show_x11_panel(handle, takes_mouse, cx)
     }
     #[cfg(not(target_os = "linux"))]
-    place_native_panel(handle, frame, takes_mouse, clear_while_handing_off, level, cx)
+    place_native_panel(
+        handle,
+        frame,
+        takes_mouse,
+        clear_while_handing_off,
+        level,
+        cx,
+    )
 }
 
 /// The dim around `hole` in a backdrop that fills `display`, as the rects
@@ -2232,9 +2999,19 @@ fn open_panel<V: Render + 'static>(
 fn around(display: Rect, hole: Rect) -> Vec<gpui::Bounds<gpui::Pixels>> {
     [
         (0., 0., display.width, hole.y),
-        (0., hole.bottom(), display.width, display.height - hole.bottom()),
+        (
+            0.,
+            hole.bottom(),
+            display.width,
+            display.height - hole.bottom(),
+        ),
         (0., hole.y, hole.x, hole.height),
-        (hole.right(), hole.y, display.width - hole.right(), hole.height),
+        (
+            hole.right(),
+            hole.y,
+            display.width - hole.right(),
+            hole.height,
+        ),
     ]
     .into_iter()
     .filter(|(_, _, width, height)| *width > 0. && *height > 0.)
@@ -2308,7 +3085,9 @@ fn open_wayland_panel<V: Render + 'static>(
         .ok()?;
     if !takes_mouse {
         handle
-            .update(cx, |_, window, _| crate::linux_input::set_click_through(window, true))
+            .update(cx, |_, window, _| {
+                crate::linux_input::set_click_through(window, true)
+            })
             .ok();
     }
     Some(handle)
@@ -2516,6 +3295,25 @@ fn cancel(cx: &mut App) {
     app_windows::dismiss_target_overlays(cx);
 }
 
+fn ended_empty(end: Option<AutoEnd>, snapshot: Snapshot) -> bool {
+    AUTO_ONLY && end.is_some() && !snapshot.moved && snapshot.lines == 0
+}
+
+fn card_preview(image: &image::RgbImage, width: u32, height: u32) -> Arc<RenderImage> {
+    let scale = (image.width() as f64 / width as f64).min(image.height() as f64 / height as f64);
+    let left = (image.width() as f64 - width as f64 * scale) * 0.5;
+    let top = (image.height() as f64 - height as f64 * scale) * 0.5;
+    let pixels = image::RgbaImage::from_fn(width, height, |x, y| {
+        let x = (left + (x as f64 + 0.5) * scale) as u32;
+        let y = (top + (y as f64 + 0.5) * scale) as u32;
+        let [r, g, b] = image.get_pixel(x, y).0;
+        image::Rgba([b, g, r, 255])
+    });
+    Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
+        pixels
+    )]))
+}
+
 fn done(cx: &mut App) {
     let Some(session) = cx
         .try_global::<SessionWindows>()
@@ -2523,6 +3321,11 @@ fn done(cx: &mut App) {
     else {
         return;
     };
+    let current = session.read(cx);
+    if ended_empty(current.end, current.snapshot) {
+        cancel(cx);
+        return;
+    }
     let worker = session.update(cx, |session, cx| {
         if session.phase != Phase::Capturing {
             return None;
@@ -2539,6 +3342,17 @@ fn done(cx: &mut App) {
     };
     let target = session.read(cx).target.clone();
     let holds_bar = session.update(cx, |session, _| std::mem::take(&mut session.holds_bar));
+    let after = FROM_LINK
+        .swap(false, Ordering::AcqRel)
+        .then_some(crate::screenshot_entry::AfterCapture::Link(None));
+    let turn = app_windows::CaptureTurn::current(cx);
+    let start = Instant::now();
+    let pending = if AUTO_ONLY {
+        crate::screenshot_card::PendingCapture::begin(after, turn, cx)
+    } else {
+        None
+    };
+    let size = pending.as_ref().map(|row| row.preview_size(cx));
     let task = cx.background_executor().spawn(async move {
         let stitcher = worker.join().ok()?;
         let stitched = stitcher.finish()?;
@@ -2547,41 +3361,64 @@ fn done(cx: &mut App) {
             height = stitched.height,
             "scrolling capture stitched"
         );
-        image::RgbImage::from_raw(stitched.width, stitched.height, stitched.rgb)
-            .map(image::DynamicImage::ImageRgb8)
+        let image = image::RgbImage::from_raw(stitched.width, stitched.height, stitched.rgb)?;
+        let preview = size.map(|(width, height)| card_preview(&image, width, height));
+        Some((image::DynamicImage::ImageRgb8(image), preview))
     });
-    cx.spawn(async move |cx| {
+    let close = cx.spawn(async move |cx| {
         cx.background_executor().timer(DONE_HOLD).await;
         cx.update(|cx| {
             close_windows(cx);
         });
-        let image = task.await;
+    });
+    cx.spawn(async move |cx| {
+        let result = task.await.map(|(image, preview)| {
+            cx.update(|cx| {
+                if let (Some(row), Some(preview)) = (&pending, preview) {
+                    row.preview(preview, cx);
+                }
+                tracing::info!(
+                    elapsed_ms = start.elapsed().as_millis(),
+                    "scrolling capture ready to write"
+                );
+                crate::screenshot::write_scrolling(image, target.clone(), cx)
+            })
+        });
+        close.await;
         cx.update(|cx| {
             release_desktop_icons(cx);
             if holds_bar {
                 crate::controls_window::hold_for_scrolling(false, cx);
             }
         });
-        cx.update(|cx| match image {
-            Some(image) => crate::screenshot::save_captured(
-                image,
-                target,
-                FROM_LINK
-                    .swap(false, Ordering::AcqRel)
-                    .then_some(crate::screenshot_entry::AfterCapture::Link(None)),
-                cx,
-            ),
-            None => {
-                tracing::error!("scrolling capture produced no image");
-                app_windows::screenshot_finished(
-                    None,
-                    None,
-                    false,
-                    None,
-                    crate::capture_overlay::CaptureOptions::default(),
-                    Vec::new(),
-                    cx,
-                );
+        cx.update(|cx| {
+            let pending = if AUTO_ONLY {
+                pending
+            } else {
+                crate::screenshot_card::PendingCapture::begin(after, turn, cx)
+            };
+            match result {
+                Some(write) => {
+                    crate::screenshot::deliver_scrolling(write, target, after, pending, turn, cx)
+                }
+                None => {
+                    if let Some(row) = pending {
+                        row.fail(cx);
+                    }
+                    tracing::error!("scrolling capture produced no image");
+                    app_windows::screenshot_finished(
+                        crate::screenshot::Delivery {
+                            turn: Some(turn),
+                            ..Default::default()
+                        },
+                        None,
+                        false,
+                        None,
+                        crate::capture_overlay::CaptureOptions::default(),
+                        Vec::new(),
+                        cx,
+                    );
+                }
             }
         });
     })
@@ -2617,12 +3454,6 @@ const LIGHT_PILL: gpui::Hsla = gpui::Hsla {
     s: 0.,
     l: 1.,
     a: 0.72,
-};
-const LIGHT_PILL_HOVER: gpui::Hsla = gpui::Hsla {
-    h: 0.,
-    s: 0.,
-    l: 1.,
-    a: 0.9,
 };
 const DARK_PILL: gpui::Hsla = gpui::Hsla {
     h: 0.67,
@@ -2802,6 +3633,9 @@ impl Render for Backdrop {
                     .locale_font()
                     .child(text),
             );
+        }
+        if AUTO_ONLY && session.end.is_some() {
+            return root;
         }
         let status_pill = status.text().zip(session.status_top).map(|(text, top)| {
             div()
@@ -2989,15 +3823,21 @@ fn group_digits(value: usize) -> String {
 }
 
 struct Bar {
+    metrics: BarMetrics,
     session: gpui::Entity<ScrollSession>,
     #[cfg(target_os = "linux")]
     focus: gpui::FocusHandle,
 }
 
 impl Bar {
-    fn new(session: gpui::Entity<ScrollSession>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        session: gpui::Entity<ScrollSession>,
+        metrics: BarMetrics,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
         Self {
+            metrics,
             session,
             #[cfg(target_os = "linux")]
             focus: cx.focus_handle(),
@@ -3005,35 +3845,7 @@ impl Bar {
     }
 }
 
-/// The picker's Start, before the capture's own bar exists.
-fn bar_button(
-    id: &'static str,
-    icon: &'static str,
-    text: &'static str,
-) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .h(px(START_PILL.1))
-        .min_w(px(START_PILL.0))
-        .px(px(13.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(px(6.))
-        .rounded_full()
-        .bg(LIGHT_PILL)
-        .hover(|style| style.bg(LIGHT_PILL_HOVER))
-        .cursor_pointer()
-        .text_size(px(13.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(DARK_TEXT)
-        .font_family(crate::theme::UI_FONT)
-        .locale_font()
-        .child(svg().path(icon).size(px(13.)).text_color(DARK_TEXT))
-        .child(text)
-}
-
-const HUD_FILL: u32 = 0x28292bd4;
+const HUD_FILL: u32 = 0x28292b;
 const HUD_LINE: gpui::Hsla = gpui::Hsla {
     h: 0.,
     s: 0.,
@@ -3072,76 +3884,131 @@ fn text_width(text: &str, size: f32, weight: FontWeight, cx: &App) -> f32 {
         .sum()
 }
 
-/// Wide enough for the hint and every button the bar can show, in the
-/// current language, so it never reflows as Auto-Scroll comes and goes.
-fn bar_width(cx: &App) -> f32 {
-    let text = |label: &str, weight| text_width(label, BAR_TEXT, weight, cx);
-    let hint = text(tr::scrolling_capture::bar_hint(), FontWeight::NORMAL) + 16.;
-    let divider = 1. + 8.;
-    let cancel = text(tr::scrolling_capture::cancel(), FontWeight::MEDIUM) + 20.;
-    let auto = if auto_scroll_supported() {
-        text(tr::scrolling_capture::auto_scroll(), FontWeight::MEDIUM).max(text(
-            tr::scrolling_capture::auto_scroll_stop(),
-            FontWeight::MEDIUM,
-        )) + 20.
-            + BAR_GAP
+fn start_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tr::scrolling_capture::start_auto()
     } else {
-        0.
+        tr::scrolling_capture::start_capture()
+    }
+}
+
+fn auto_labels(phase: Phase, end: Option<AutoEnd>, moved: bool) -> (&'static str, &'static str) {
+    use tr::scrolling_capture as text;
+    if phase == Phase::Ready {
+        return (text::menu(), text::start_auto());
+    }
+    let hint = match end {
+        None => text::scrolling_now(),
+        Some(AutoEnd::Bottom) => text::end_reached(),
+        Some(AutoEnd::Full) => text::full(),
+        Some(AutoEnd::Lost) if moved => text::paused(),
+        Some(AutoEnd::Lost | AutoEnd::NoMovement) => text::no_movement(),
+        Some(AutoEnd::GrabFailed) => text::grab_failed(),
+        Some(AutoEnd::PostFailed) => text::changed_target(),
     };
-    let primary = crate::ui::hud::primary_button_width(
-        text(tr::scrolling_capture::done(), FontWeight::SEMIBOLD).max(text(
-            tr::scrolling_capture::start_capture(),
-            FontWeight::SEMIBOLD,
-        )),
-        RETURN_FINISHES.then(|| text(crate::ui::hud::RETURN_KEY, FontWeight::NORMAL)),
-    );
-    let gaps = 3. * BAR_GAP;
-    hint + divider + cancel + auto + primary + gaps + 2. * BAR_PADDING + 2. + 8.
+    let action = match end {
+        None => text::stop_capture(),
+        Some(_) if !moved => text::save_frame(),
+        Some(AutoEnd::Bottom | AutoEnd::Full) => text::done(),
+        Some(_) => text::save_progress(),
+    };
+    (hint, action)
 }
 
-fn hud_button(id: &'static str, text: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .h(px(BAR_BUTTON_HEIGHT))
-        .px(px(10.))
-        .flex()
-        .items_center()
-        .rounded(px(8.))
-        .when(on, |this| this.bg(gpui::hsla(0., 0., 1., 0.12)))
-        .hover(|style| style.bg(gpui::hsla(0., 0., 1., 0.08)))
-        .cursor_pointer()
-        .text_size(px(BAR_TEXT))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(HUD_INK)
-        .child(text)
+#[derive(Clone, Copy)]
+struct BarMetrics {
+    width: f32,
+    primary_width: f32,
 }
 
-/// Quick Capture's main button, so Done reads the same in both HUDs.
-fn primary_button(id: &'static str, text: &'static str) -> gpui::Stateful<gpui::Div> {
-    crate::ui::hud::primary_button(id, text, true, RETURN_FINISHES)
-}
-
-impl Render for Bar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let session = self.session.read(cx);
-        let phase = session.phase;
-        let auto = session.auto;
-        let offered = offers_auto_scroll(phase, auto, session.auto_used, session.snapshot.moved);
-        let primary = match phase {
-            Phase::Ready => primary_button(
-                "scrolling-capture-start",
-                tr::scrolling_capture::start_capture(),
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.session
-                    .update(cx, |session, cx| session.start_capture(cx));
-            })),
-            Phase::Capturing | Phase::Finishing => {
-                primary_button("scrolling-capture-done", tr::scrolling_capture::done())
-                    .on_click(|_, _, cx| cx.defer(done))
-            }
+impl BarMetrics {
+    fn measure(cx: &App) -> Self {
+        let measure = |label: &str, weight| text_width(label, BAR_TEXT, weight, cx);
+        let hint = [
+            tr::scrolling_capture::menu(),
+            tr::scrolling_capture::scrolling_now(),
+            tr::scrolling_capture::end_reached(),
+            tr::scrolling_capture::no_movement(),
+            tr::scrolling_capture::paused(),
+            tr::scrolling_capture::changed_target(),
+            tr::scrolling_capture::full(),
+            tr::scrolling_capture::grab_failed(),
+        ];
+        let hints = if AUTO_ONLY {
+            hint.as_slice()
+        } else {
+            &[
+                tr::scrolling_capture::menu(),
+                tr::scrolling_capture::bar_hint(),
+            ]
         };
-        let pill = div()
+        let hint_width = hints
+            .iter()
+            .map(|label| measure(label, FontWeight::NORMAL))
+            .fold(0., f32::max)
+            + 16.;
+        let actions = [
+            start_label(),
+            tr::scrolling_capture::done(),
+            tr::scrolling_capture::save_frame(),
+            tr::scrolling_capture::stop_capture(),
+            tr::scrolling_capture::save_progress(),
+            tr::common::close(),
+        ];
+        let longest = actions[..if AUTO_ONLY { actions.len() } else { 3 }]
+            .iter()
+            .map(|label| measure(label, FontWeight::SEMIBOLD))
+            .fold(0., f32::max);
+        let primary_width = crate::ui::hud::primary_button_width(
+            longest,
+            RETURN_FINISHES.then(|| measure(crate::ui::hud::RETURN_KEY, FontWeight::NORMAL)),
+        )
+        .ceil();
+        let cancel_width = measure(tr::scrolling_capture::cancel(), FontWeight::MEDIUM) + 20.;
+        let auto_width = if !AUTO_ONLY && auto_scroll_supported() {
+            measure(tr::scrolling_capture::auto_scroll(), FontWeight::MEDIUM).max(measure(
+                tr::scrolling_capture::auto_scroll_stop(),
+                FontWeight::MEDIUM,
+            )) + 20.
+                + BAR_GAP
+        } else {
+            0.
+        };
+        let divider = 1. + 8.;
+        let spacing = 3. * BAR_GAP + 2. * BAR_PADDING + 2. + 8.;
+        Self {
+            width: (hint_width + divider + cancel_width + auto_width + primary_width + spacing)
+                .ceil(),
+            primary_width,
+        }
+    }
+
+    fn primary(
+        self,
+        id: &'static str,
+        label: &'static str,
+        return_hint: bool,
+    ) -> gpui::Stateful<gpui::Div> {
+        hud_button(id, label, true)
+            .w(px(self.primary_width))
+            .justify_center()
+            .gap(px(6.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(return_hint, |button| {
+                button.child(div().text_color(HUD_HINT).child(crate::ui::hud::RETURN_KEY))
+            })
+    }
+
+    fn toolbar(
+        self,
+        hint: &'static str,
+        cancel: Option<gpui::Stateful<gpui::Div>>,
+        auto: Option<gpui::Stateful<gpui::Div>>,
+        primary: gpui::Stateful<gpui::Div>,
+    ) -> gpui::Div {
+        div()
+            .w(px(self.width))
+            .max_w_full()
             .h(px(BAR_HEIGHT))
             .px(px(BAR_PADDING))
             .flex()
@@ -3150,54 +4017,119 @@ impl Render for Bar {
             .rounded(px(12.))
             .border_1()
             .border_color(HUD_LINE)
-            .bg(gpui::rgba(HUD_FILL))
+            .bg(gpui::rgb(HUD_FILL))
             .shadow_md()
+            .font_family(crate::theme::UI_FONT)
+            .locale_font()
             .child(
                 div()
                     .px(px(8.))
-                    .flex_shrink(1.)
+                    .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
                     .text_size(px(BAR_TEXT))
                     .text_color(HUD_HINT)
-                    .child(tr::scrolling_capture::bar_hint()),
+                    .child(hint),
             )
             .child(div().mx(px(4.)).w(px(1.)).h(px(20.)).bg(HUD_LINE))
-            .child(
-                hud_button(
-                    "scrolling-capture-cancel",
-                    tr::scrolling_capture::cancel(),
-                    false,
-                )
-                .on_click(|_, _, cx| cx.defer(cancel)),
+            .children(cancel)
+            .children(auto)
+            .child(primary)
+    }
+}
+
+fn hud_button(id: &'static str, text: &'static str, emphasized: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(text)
+        .h(px(BAR_BUTTON_HEIGHT))
+        .px(px(10.))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .rounded(px(8.))
+        .when(emphasized, |this| this.bg(gpui::hsla(0., 0., 1., 0.14)))
+        .hover(move |style| style.bg(gpui::hsla(0., 0., 1., if emphasized { 0.18 } else { 0.08 })))
+        .active(|style| style.bg(gpui::hsla(0., 0., 1., 0.24)))
+        .cursor_pointer()
+        .whitespace_nowrap()
+        .text_size(px(BAR_TEXT))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(HUD_INK)
+        .child(text)
+}
+
+fn cancel_button() -> gpui::Stateful<gpui::Div> {
+    hud_button(
+        "scrolling-capture-cancel",
+        tr::scrolling_capture::cancel(),
+        false,
+    )
+}
+
+impl Render for Bar {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let session = self.session.read(cx);
+        let phase = session.phase;
+        let auto = session.auto;
+        let offered = offers_auto_scroll(phase, auto, session.auto_used, session.snapshot.moved);
+        let (hint, action) = if AUTO_ONLY {
+            auto_labels(phase, session.end, session.snapshot.moved)
+        } else {
+            (
+                tr::scrolling_capture::bar_hint(),
+                tr::scrolling_capture::done(),
             )
-            .when(offered, |this| {
-                this.child(
-                    hud_button(
-                        "scrolling-capture-auto",
-                        if auto {
-                            tr::scrolling_capture::auto_scroll_stop()
-                        } else {
-                            tr::scrolling_capture::auto_scroll()
-                        },
-                        auto,
+        };
+        let empty = ended_empty(session.end, session.snapshot);
+        let primary = match phase {
+            Phase::Ready => self
+                .metrics
+                .primary("scrolling-capture-start", start_label(), false)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.session
+                        .update(cx, |session, cx| session.start_capture(cx));
+                })),
+            Phase::Capturing | Phase::Finishing => {
+                let label = if empty {
+                    tr::common::close()
+                } else if AUTO_ONLY {
+                    action
+                } else if session.status() == Status::NoOverlap {
+                    tr::scrolling_capture::save_frame()
+                } else {
+                    tr::scrolling_capture::done()
+                };
+                self.metrics
+                    .primary(
+                        "scrolling-capture-done",
+                        label,
+                        RETURN_FINISHES && phase == Phase::Capturing,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.session
-                            .update(cx, |session, cx| session.toggle_auto(cx));
-                    })),
-                )
-            })
-            .child(primary);
-        let root = div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .font_family(crate::theme::UI_FONT)
-            .locale_font();
+                    .on_click(|_, _, cx| cx.defer(done))
+            }
+        };
+        let toggle = offered.then(|| {
+            hud_button(
+                "scrolling-capture-auto",
+                if auto {
+                    tr::scrolling_capture::auto_scroll_stop()
+                } else {
+                    tr::scrolling_capture::auto_scroll()
+                },
+                auto,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.session
+                    .update(cx, |session, cx| session.toggle_auto(cx));
+            }))
+        });
+        let cancel = (!empty).then(|| cancel_button().on_click(|_, _, cx| cx.defer(cancel)));
+        let pill = self.metrics.toolbar(hint, cancel, toggle, primary);
+        let root = div().size_full().flex().items_center().justify_center();
         #[cfg(target_os = "linux")]
         let root = wayland_keys(root, &self.focus);
         root.child(pill)
@@ -3208,6 +4140,7 @@ impl Render for Bar {
 /// that area of the primary display as if it were drawn (the picker drops
 /// synthetic drags), presses Start, optionally Auto-Scroll, and Done after
 /// the given time.
+#[cfg(debug_assertions)]
 pub fn drive_from_env(cx: &mut App) {
     let Ok(spec) = std::env::var("CAP_GPUI_AUTO_SCROLLING") else {
         return;
@@ -3234,7 +4167,7 @@ pub fn drive_from_env(cx: &mut App) {
         cx.update(|cx| {
             app_windows::start_from_overlay(None, cx);
         });
-        if plan.auto {
+        if plan.auto && !AUTO_ONLY {
             wait(1000).await;
             cx.update(|cx| with_session(cx, |session, cx| session.toggle_auto(cx)));
         }
@@ -3248,6 +4181,7 @@ pub fn drive_from_env(cx: &mut App) {
     .detach();
 }
 
+#[cfg(any(debug_assertions, test))]
 #[derive(Clone, Debug, PartialEq)]
 struct HarnessPlan {
     area: Rect,
@@ -3255,6 +4189,7 @@ struct HarnessPlan {
     done_after: Option<f64>,
 }
 
+#[cfg(any(debug_assertions, test))]
 impl HarnessPlan {
     fn parse(spec: &str) -> Option<Self> {
         let mut parts = spec.split(',').map(str::trim);
@@ -3362,7 +4297,10 @@ mod tests {
         for rect in &rects {
             let (x0, y0) = (i32::from(rect.x), i32::from(rect.y));
             let (x1, y1) = (x0 + i32::from(rect.width), y0 + i32::from(rect.height));
-            assert!(x1 <= 600 || x0 >= 1000 || y1 <= 300 || y0 >= 600, "{rect:?}");
+            assert!(
+                x1 <= 600 || x0 >= 1000 || y1 <= 300 || y0 >= 600,
+                "{rect:?}"
+            );
         }
         // A hole at an edge leaves no empty bands; one past the window is clipped.
         let rects = crate::platform::rects_around((1920, 1080), (0, 0, 1920, 500));
@@ -3422,11 +4360,11 @@ mod tests {
 
     #[test]
     fn the_start_pill_follows_the_reference_offsets() {
-        let top = controls_top(100., 400., START_PILL.1, 900.);
+        let top = controls_top(100., 400., BAR_HEIGHT, 900.);
         assert_eq!(top, 520.);
         assert_eq!(
-            controls_top(500., 380., START_PILL.1, 900.),
-            500. - CONTROLS_GAP - START_PILL.1
+            controls_top(500., 380., BAR_HEIGHT, 900.),
+            500. - CONTROLS_GAP - BAR_HEIGHT
         );
     }
 
@@ -3504,6 +4442,11 @@ mod tests {
             ..lost
         };
         assert_eq!(status(capturing, lost_and_fast, true), Status::SlowDown);
+        let unmatched = Snapshot {
+            moved: false,
+            ..lost_and_fast
+        };
+        assert_eq!(status(capturing, unmatched, false), Status::NoOverlap);
         let full = Snapshot { full: true, ..fast };
         assert_eq!(status(capturing, full, true), Status::Full);
         let failed = Snapshot {
@@ -3517,7 +4460,7 @@ mod tests {
     #[test]
     fn auto_scroll_is_offered_until_a_manual_scroll() {
         let shown = |phase, auto, used, moved| offers_auto_scroll(phase, auto, used, moved);
-        if !auto_scroll_supported() {
+        if AUTO_ONLY || !auto_scroll_supported() {
             assert!(!shown(Phase::Capturing, false, false, false));
             return;
         }
@@ -3609,7 +4552,10 @@ mod tests {
             panic!("an area stays an area");
         };
         assert_eq!((bounds.position().x(), bounds.position().y()), (302., 200.));
-        assert_eq!((bounds.size().width(), bounds.size().height()), (600., 402.));
+        assert_eq!(
+            (bounds.size().width(), bounds.size().height()),
+            (600., 402.)
+        );
     }
 
     #[test]
@@ -3646,14 +4592,115 @@ mod tests {
     }
 
     #[test]
+    fn the_toolbar_does_not_move_when_the_picker_hands_off_to_capture() {
+        for (x, y) in [(0., 0.), (-1512., 0.), (200., -982.)] {
+            let display = rect(x, y, 1512., 982.);
+            let work = rect(x + 45., y + 33., 1467., 879.);
+            let area = AreaRect {
+                x: 45.,
+                y: 33.,
+                width: 1467.,
+                height: 879.,
+            };
+            for selection in [
+                rect(0., 33., 1512., 949.),
+                rect(130., 340., 800., 450.),
+                rect(1390., 760., 85., 122.),
+            ] {
+                let crop = AreaRect {
+                    x: selection.x as f32,
+                    y: selection.y as f32,
+                    width: selection.width as f32,
+                    height: selection.height as f32,
+                };
+                for width in [284., 382., 520.] {
+                    let first = bar_frame(crop, area, width);
+                    let active = session_bar_frame(display, selection, work, width);
+                    assert_eq!(active.x, f64::from(first.x));
+                    assert_eq!(active.y, f64::from(first.y));
+                    assert_eq!(active.width, f64::from(first.width));
+                    assert_eq!(active.height, f64::from(first.height));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_retina_selection_does_not_flip_the_toolbar_after_rounding() {
+        let crop = AreaRect {
+            x: 200.5,
+            y: 200.5,
+            width: 632.5,
+            height: 635.5,
+        };
+        let work = AreaRect {
+            x: 0.,
+            y: 33.,
+            width: 1512.,
+            height: 879.,
+        };
+        let first = bar_frame(crop, work, 420.);
+        let active = session_bar_frame(
+            rect(0., 0., 1512., 982.),
+            rect(201., 201., 633., 636.),
+            rect(0., 33., 1512., 879.),
+            420.,
+        );
+        assert_eq!(first.y, 137.);
+        assert_eq!(active.y, f64::from(first.y));
+        assert_eq!(active.x, f64::from(first.x));
+    }
+
+    #[test]
     fn the_start_row_fits_on_the_display() {
-        let (left, row) = start_row(500., 900., 1440.);
-        assert_eq!((left, row), (500., 900.));
-        let (left, row) = start_row(500., 100., 1440.);
-        assert!(row >= START_PILL.0);
-        assert_eq!(left + row / 2., 550.);
-        let (left, row) = start_row(1400., 40., 1440.);
-        assert!(left + row <= 1436.);
+        let work = AreaRect {
+            x: 52.,
+            y: 33.,
+            width: 1388.,
+            height: 805.,
+        };
+        for x in [0., 500., 1400.] {
+            for width in [40., 100., 900.] {
+                let crop = AreaRect {
+                    x,
+                    y: 100.,
+                    width,
+                    height: 300.,
+                };
+                let frame = bar_frame(crop, work, 382.);
+                assert_eq!(frame.width, 382.);
+                assert!(frame.x >= work.x + 12.);
+                assert!(frame.x + frame.width <= work.x + work.width - 12.);
+                assert_eq!(frame.y, 420.);
+                if x == 500. {
+                    assert_eq!(frame.x + frame.width / 2., x + width / 2.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_start_button_clears_the_dock_and_menu_on_a_full_chrome_window() {
+        let crop = AreaRect {
+            x: 0.,
+            y: 33.,
+            width: 1512.,
+            height: 949.,
+        };
+        let work = AreaRect {
+            height: 879.,
+            ..crop
+        };
+        let frame = bar_frame(crop, work, 382.);
+        assert_eq!(frame.x + frame.width / 2., 756.);
+        assert_eq!(frame.y + frame.height, 880.);
+        assert!(frame.height >= 44.);
+        let short = AreaRect {
+            y: 700.,
+            height: 200.,
+            ..crop
+        };
+        assert_eq!(bar_frame(short, work, 382.).y, 636.);
     }
 
     #[test]
@@ -3847,23 +4894,30 @@ mod tests {
         assert_eq!(tr::scrolling_capture::auto_scroll(), "Auto-Scroll");
         assert_eq!(
             tr::scrolling_capture::bar_hint(),
-            "Scroll slowly. Keep only the moving part inside."
+            "Scroll inside the selection"
         );
         assert_eq!(
             tr::scrolling_capture::picker_hint(),
-            "Drag over the area to scroll"
+            "Click a window or drag to select an area"
         );
     }
 
     #[test]
     fn picker_hint_shows_only_at_the_dim_step() {
         assert_eq!(
-            picker_hint_text(false, false),
+            picker_hint_text(false, false, false),
             Some("Drag over the area to scroll")
         );
-        assert_eq!(picker_hint_text(true, false), None);
-        assert_eq!(picker_hint_text(false, true), None);
-        assert_eq!(picker_hint_text(true, true), None);
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(
+            picker_hint_text(false, false, true),
+            Some("Click a window or drag to select an area")
+        );
+        for available in [false, true] {
+            assert_eq!(picker_hint_text(true, false, available), None);
+            assert_eq!(picker_hint_text(false, true, available), None);
+            assert_eq!(picker_hint_text(true, true, available), None);
+        }
     }
 
     /// A fling past the region: lost until the content is back within reach,
@@ -3875,20 +4929,97 @@ mod tests {
             shift: 40,
             added: 40,
         };
-        assert!(!prompt.see(moved));
-        assert!(!prompt.see(Step::Lost));
-        assert!(!prompt.see(moved));
+        let mut now = Instant::now();
+        let mut see = |step| {
+            now += LOST_PROMPT_DELAY;
+            prompt.see(step, false, now);
+            prompt.shown
+        };
+        assert!(!see(moved));
+        assert!(!see(Step::Lost));
+        assert!(!see(moved));
         for _ in 0..CALM_FRAMES - 1 {
-            assert!(!prompt.see(Step::Lost));
+            assert!(!see(Step::Lost));
         }
-        assert!(prompt.see(Step::Lost));
+        assert!(see(Step::Lost));
         for _ in 0..30 {
-            assert!(prompt.see(Step::Lost));
+            assert!(see(Step::Lost));
         }
         for _ in 0..CALM_FRAMES - 1 {
-            assert!(prompt.see(Step::Still));
+            assert!(see(Step::Still));
         }
-        assert!(!prompt.see(moved));
+        assert!(!see(moved));
+    }
+
+    #[test]
+    fn a_fast_burst_of_missed_frames_does_not_flash_a_warning() {
+        let mut prompt = LostPrompt::default();
+        let start = Instant::now();
+        for frame in 0..5 {
+            prompt.see(Step::Lost, true, start + UI_TICK * frame);
+            assert!(!prompt.shown);
+        }
+        prompt.see(Step::Still, false, start + LOST_PROMPT_DELAY);
+        assert!(!prompt.shown);
+        let next = start + Duration::from_secs(1);
+        prompt.see(Step::Lost, true, next);
+        prompt.see(Step::Lost, true, next + FRAME_INTERVAL);
+        assert!(!prompt.shown);
+        prompt.see(Step::Lost, true, next + LOST_PROMPT_DELAY);
+        assert!(prompt.shown);
+    }
+
+    #[test]
+    fn repeated_misses_do_not_restart_the_speed_warning() {
+        let start = Instant::now();
+        let mut prompt = LostPrompt::default();
+        for frame in 0..=5 {
+            prompt.see(Step::Lost, true, start + UI_TICK * frame);
+        }
+        let shown = start + LOST_PROMPT_DELAY;
+        assert!(prompt.shown && prompt.slow_down(shown));
+        for frame in 1..=60 {
+            prompt.see(Step::Lost, true, shown + UI_TICK * frame);
+        }
+        let later = shown + UI_TICK * 60;
+        assert!(prompt.shown && !prompt.slow_down(later));
+        prompt.see(
+            Step::Moved {
+                shift: 20,
+                added: 20,
+            },
+            false,
+            later,
+        );
+        assert!(!prompt.shown && !prompt.slow_down(later));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn capture_grabs_at_most_one_frame_ahead_and_drains_it_on_stop() {
+        let stop = AtomicBool::new(false);
+        let count = std::sync::atomic::AtomicUsize::new(0);
+        let (grabbed, ready) = std::sync::mpsc::channel();
+        let frames = std::iter::from_fn(|| {
+            if stop.load(Ordering::Acquire) {
+                return None;
+            }
+            let next = count.fetch_add(1, Ordering::AcqRel);
+            if next == 1 {
+                grabbed.send(()).unwrap();
+            }
+            Some(next)
+        });
+        let mut received = Vec::new();
+        process_while_grabbing(frames, |frame| {
+            received.push(frame);
+            if frame == 0 {
+                ready.recv_timeout(Duration::from_secs(2)).unwrap();
+                stop.store(true, Ordering::Release);
+                assert_eq!(count.load(Ordering::Acquire), 2);
+            }
+        });
+        assert_eq!(received, [0, 1]);
     }
 
     #[test]
@@ -3915,5 +5046,306 @@ mod tests {
         assert!(r.contains(39.9, 59.9));
         assert!(!r.contains(40., 30.));
         assert!(!r.contains(5., 30.));
+    }
+}
+
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+mod automatic {
+    use super::*;
+
+    fn page(offset: u32) -> Frame {
+        let mut rgba = Vec::new();
+        for y in offset..offset + 192 {
+            for x in 0..64 {
+                rgba.extend_from_slice(&[
+                    (y * 31 + x * 17) as u8,
+                    (y * 13 + x * y) as u8,
+                    (y * 3 + x * 29) as u8,
+                    255,
+                ]);
+            }
+        }
+        Frame::new(64, 192, rgba).unwrap()
+    }
+
+    struct TestCapture {
+        start: Instant,
+        auto: AutoCapture,
+        stitcher: AnyDirection,
+    }
+
+    impl TestCapture {
+        fn new() -> Self {
+            let mut capture = Self {
+                start: Instant::now(),
+                auto: AutoCapture::new(192.),
+                stitcher: AnyDirection::vertical(1_000_000),
+            };
+            capture.step(0, 0);
+            capture
+        }
+
+        fn see(&mut self, ms: u64, frame: Frame) -> AutoAction {
+            let now = self.start + Duration::from_millis(ms);
+            self.auto.see(frame, now, &mut self.stitcher)
+        }
+
+        fn step(&mut self, ms: u64, offset: u32) {
+            assert_eq!(self.see(ms, page(offset)), AutoAction::Wait);
+            assert_eq!(self.see(ms + 90, page(offset)), AutoAction::Wait);
+            assert_eq!(self.see(ms + 120, page(offset)), AutoAction::Post(36));
+            self.auto
+                .posted(self.start + Duration::from_millis(ms + 120));
+        }
+
+        fn check_image(self, shift: u32) {
+            let image = self.stitcher.finish().unwrap();
+            assert_eq!((image.width, image.height), (64, 192 + shift));
+            let mut expected = page(0).rgba;
+            expected.extend_from_slice(&page(shift).rgba[(192 - shift as usize) * 64 * 4..]);
+            assert!(
+                image
+                    .rgb
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .zip(expected.as_chunks::<4>().0)
+                    .all(|(a, b)| a == &b[..3])
+            );
+        }
+    }
+
+    #[test]
+    fn stop_keeps_only_finished_steps_even_during_smooth_scrolling() {
+        let mut capture = TestCapture::new();
+        for (ms, shift) in [(140, 5), (175, 5), (225, 13), (290, 21), (350, 21)] {
+            assert_eq!(capture.see(ms, page(shift)), AutoAction::Wait);
+        }
+        capture.step(380, 36);
+        assert_eq!(capture.see(510, page(48)), AutoAction::Wait);
+        assert_eq!(capture.see(585, page(54)), AutoAction::Wait);
+        capture.check_image(36);
+    }
+
+    #[test]
+    fn waits_for_delayed_draw_and_uses_the_painted_rows() {
+        let mut capture = TestCapture::new();
+        for ms in [150, 320, 600, 830] {
+            assert_eq!(capture.see(ms, page(0)), AutoAction::Wait);
+        }
+        for ms in [880, 980, 1060, 1190] {
+            let mut blank = page(36);
+            for row in blank.rgba[156 * 64 * 4..].as_chunks_mut::<{ 64 * 4 }>().0 {
+                row[12 * 4..52 * 4].fill(255);
+            }
+            assert_eq!(capture.see(ms, blank), AutoAction::Wait);
+        }
+        capture.step(1230, 36);
+        capture.check_image(36);
+    }
+
+    #[test]
+    fn a_stationary_page_is_the_bottom_only_after_progress() {
+        for moved in [false, true] {
+            let mut capture = TestCapture::new();
+            let (posted, shift, end) = if moved {
+                capture.step(140, 20);
+                (260, 20, AutoEnd::Bottom)
+            } else {
+                (120, 0, AutoEnd::NoMovement)
+            };
+            for ms in [15, 100, 150, 800, 1099] {
+                assert_eq!(capture.see(posted + ms, page(shift)), AutoAction::Wait);
+            }
+            assert_eq!(
+                capture.see(posted + 1100, page(shift)),
+                AutoAction::End(end)
+            );
+            capture.check_image(shift);
+        }
+    }
+
+    #[test]
+    fn a_lost_step_never_posts_again_or_trims_good_rows() {
+        let mut capture = TestCapture::new();
+        capture.step(130, 36);
+        for ms in [280, 370, 420, 750, 1050, 1790, 2220, 2980, 3240] {
+            assert_eq!(capture.see(ms, page(132)), AutoAction::Wait);
+        }
+        assert!(capture.auto.lost);
+        assert_eq!(capture.see(3250, page(132)), AutoAction::End(AutoEnd::Lost));
+        capture.check_image(36);
+    }
+
+    #[test]
+    fn small_animations_are_ignored_but_constant_motion_times_out() {
+        let mut capture = TestCapture::new();
+        for ms in [150, 240, 270] {
+            let mut frame = page(36);
+            frame.rgba[80 * 64 * 4..81 * 64 * 4].fill(ms as u8);
+            let action = capture.see(ms, frame);
+            assert_eq!(
+                action,
+                if ms == 270 {
+                    AutoAction::Post(36)
+                } else {
+                    AutoAction::Wait
+                }
+            );
+        }
+        capture
+            .auto
+            .posted(capture.start + Duration::from_millis(270));
+        for k in 1..30 {
+            assert_eq!(
+                capture.see(270 + k * 100, page(36 + k as u32)),
+                AutoAction::Wait
+            );
+        }
+        assert_eq!(capture.see(3270, page(66)), AutoAction::End(AutoEnd::Lost));
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod automatic_bar_tests {
+    use super::*;
+
+    #[test]
+    fn the_mac_picker_starts_and_stops_without_a_manual_mode() {
+        assert_eq!(start_label(), "Start Auto-Scroll");
+        for moved in [false, true] {
+            for auto in [false, true] {
+                for used in [false, true] {
+                    assert!(!offers_auto_scroll(Phase::Capturing, auto, used, moved));
+                }
+            }
+            assert_eq!(
+                auto_labels(Phase::Capturing, None, moved),
+                ("Scrolling automatically", "Stop")
+            );
+        }
+        assert_eq!(
+            auto_labels(Phase::Capturing, Some(AutoEnd::Bottom), true),
+            ("End of page", "Done")
+        );
+        assert_eq!(
+            auto_labels(Phase::Capturing, Some(AutoEnd::Lost), true),
+            ("Stopped at last match", "Save captured part")
+        );
+        assert_eq!(
+            auto_labels(Phase::Capturing, Some(AutoEnd::NoMovement), false),
+            ("Nothing scrolled", "Save single frame")
+        );
+    }
+
+    #[test]
+    fn saving_preview_is_bounded_and_centered_with_bgra_pixels() {
+        let tall =
+            image::RgbImage::from_fn(2, 10000, |x, y| image::Rgb([x as u8, (y % 256) as u8, 99]));
+        let preview = card_preview(&tall, 2, 2);
+        assert_eq!(
+            preview.as_bytes(0).unwrap(),
+            &[
+                99, 135, 0, 255, 99, 135, 1, 255, 99, 136, 0, 255, 99, 136, 1, 255
+            ]
+        );
+        let narrow = image::RgbImage::from_pixel(1, 1, image::Rgb([255, 0, 5]));
+        assert_eq!(
+            card_preview(&narrow, 700, 500).as_bytes(0).unwrap().len(),
+            700 * 500 * 4
+        );
+    }
+
+    #[test]
+    fn a_failed_grab_offers_close_only_when_there_is_no_frame_to_save() {
+        let empty = Snapshot::default();
+        assert!(!ended_empty(None, empty));
+        for end in [AutoEnd::PostFailed, AutoEnd::GrabFailed] {
+            assert!(ended_empty(Some(end), empty));
+            assert!(!ended_empty(
+                Some(end),
+                Snapshot {
+                    lines: 720,
+                    ..empty
+                },
+            ));
+        }
+        assert_eq!(
+            auto_labels(Phase::Capturing, Some(AutoEnd::Full), true),
+            ("Maximum size reached", "Done")
+        );
+    }
+
+    #[test]
+    fn the_same_action_slot_covers_every_auto_capture_result() {
+        for end in [
+            AutoEnd::Bottom,
+            AutoEnd::NoMovement,
+            AutoEnd::Lost,
+            AutoEnd::Full,
+            AutoEnd::GrabFailed,
+            AutoEnd::PostFailed,
+        ] {
+            for moved in [true, false] {
+                let (hint, label) = auto_labels(Phase::Capturing, Some(end), moved);
+                assert!(!hint.contains("Click Done"));
+                if !moved {
+                    assert_eq!(label, "Save single frame");
+                } else if matches!(end, AutoEnd::Bottom | AutoEnd::Full) {
+                    assert_eq!(label, "Done");
+                } else {
+                    assert_eq!(label, "Save captured part");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_window_click_selects_its_pane_and_drag_uses_the_center() {
+        let region = Region {
+            display: "1".parse().unwrap(),
+            display_bounds: Rect {
+                x: -1512.,
+                y: 240.,
+                width: 1512.,
+                height: 982.,
+            },
+            local: Rect {
+                x: 300.,
+                y: 100.,
+                width: 900.,
+                height: 600.,
+            },
+            scale: 1.,
+        };
+        let pick = ScrollPick {
+            display: region.display.clone(),
+            point: (980., 375.),
+            window: 123,
+        };
+        assert_eq!(scroll_anchor(&region, None), ((-762., 640.), None));
+        assert_eq!(
+            scroll_anchor(&region, Some(pick.clone())),
+            ((-532., 615.), Some(123))
+        );
+        let mut other = pick.clone();
+        other.display = "2".parse().unwrap();
+        assert_eq!(
+            scroll_anchor(&region, Some(other)),
+            scroll_anchor(&region, None)
+        );
+        let mut outside = pick.clone();
+        outside.point.0 = 1250.;
+        assert_eq!(
+            scroll_anchor(&region, Some(outside)),
+            scroll_anchor(&region, None)
+        );
+        let mut title = pick;
+        title.point.1 = 114.;
+        assert_eq!(
+            scroll_anchor(&region, Some(title)),
+            ((-532., 640.), Some(123))
+        );
     }
 }

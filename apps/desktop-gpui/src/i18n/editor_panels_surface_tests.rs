@@ -61,6 +61,15 @@ fn editor_panels_match_the_literals_they_replaced() {
         (tr::editor::panel::zoom::mode(), "Zoom mode"),
         (tr::editor::panel::zoom::amount(), "Zoom amount"),
         (tr::editor::panel::zoom::mixed(), "Mixed"),
+        (tr::editor::panel::zoom::instant_cut(), "Instant"),
+        (
+            tr::editor::panel::zoom::transition_speed(),
+            "Transition speed",
+        ),
+        (
+            tr::editor::panel::zoom::separate_speeds(),
+            "Separate start and end speeds",
+        ),
         (tr::editor::panel::zoom::start_early(), "Start zooms early"),
         (tr::editor::panel::zoom::speed_in(), "Zoom in"),
         (tr::editor::panel::zoom::speed_out(), "Zoom out"),

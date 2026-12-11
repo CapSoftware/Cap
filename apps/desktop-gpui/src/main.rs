@@ -45,7 +45,6 @@ mod editor_export;
 mod editor_hover_bench;
 mod editor_latency;
 mod editor_latency_bench;
-#[cfg(any(target_os = "linux", windows))]
 #[cfg_attr(windows, allow(dead_code))]
 mod editor_modal;
 mod editor_panels;
@@ -69,6 +68,7 @@ mod i18n;
 mod image_open;
 mod import;
 mod installer;
+mod instant_integrity;
 mod jpeg_thumbnail;
 mod keylat;
 mod library;
@@ -442,6 +442,7 @@ fn capture_startup(cx: &mut gpui::App) {
     pinned_screenshots::drive_from_env(cx);
     #[cfg(debug_assertions)]
     capture_history::drive_from_env(cx);
+    #[cfg(debug_assertions)]
     scrolling_capture::drive_from_env(cx);
 }
 
@@ -452,6 +453,11 @@ fn main() {
     // A copy of Cap started to self-test a hardware H264 encoder runs only
     // that test and exits, before logging, crash capture or single-instance.
     cap_enc_ffmpeg::isolated_self_test::run_child_or_register_host();
+
+    #[cfg(target_os = "linux")]
+    if let Some(status) = single_instance::stop_review::run_from_args() {
+        std::process::exit(status);
+    }
 
     // A copy of Cap started to read one image's text does only that and exits,
     // so Vision's model never stays in the app's own process.
@@ -547,7 +553,12 @@ fn main() {
     // Before gpui exists: its appearance read is a portal call, and the
     // portals only take an app id before the first one.
     #[cfg(target_os = "linux")]
-    runtime.block_on(linux_portal_id::register());
+    runtime.block_on(async {
+        tokio::join!(
+            linux_portal_id::register(),
+            capture_overlay::probe_gnome_picker()
+        );
+    });
     #[cfg(target_os = "linux")]
     runtime.spawn(linux_hand_off::probe());
 

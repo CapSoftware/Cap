@@ -821,7 +821,7 @@ pub struct Meetings {
     calendar_task: Option<Task<()>>,
     calendar_connect: accounts::ConnectState,
     calendar_connect_task: Option<Task<()>>,
-    calendar_connect_cancel: Option<accounts::Cancel>,
+    calendar_connect_cancel: Option<(accounts::Cancel, Subscription)>,
     calendar_dirty: bool,
     calendar_watch: Option<(cap_meeting_platform::CalendarWatcher, Task<()>)>,
     #[cfg(test)]
@@ -1769,6 +1769,31 @@ impl Meetings {
         self.calendar
             .add_account(provider, email, "refresh-for-tests")
             .unwrap()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_account_list_for_tests(
+        &mut self,
+        source_id: &str,
+        calendars: &[(&str, &str, bool)],
+    ) {
+        self.calendar.apply(vec![calendar::RefreshResult {
+            id: source_id.to_string(),
+            at: Utc::now(),
+            outcome: Ok(calendar::Fetched {
+                calendars: Some(
+                    calendars
+                        .iter()
+                        .map(|&(id, title, subscribed)| calendar::SubCalendar {
+                            id: id.to_string(),
+                            title: title.to_string(),
+                            subscribed,
+                        })
+                        .collect(),
+                ),
+                ..calendar::Fetched::default()
+            }),
+        }]);
     }
 
     #[cfg(test)]
@@ -6698,6 +6723,8 @@ impl Meetings {
     }
 
     fn on_quit(&mut self, cx: &mut Context<Self>) {
+        self.cancel_calendar_connect(cx);
+        self.calendar_task = None;
         if self.recording.is_some() {
             let actions = self.session.stop(self.now(), StopReason::Quit);
             self.apply_session_actions(actions, cx);
@@ -6961,9 +6988,28 @@ impl Meetings {
         self.calendar_connect
     }
 
-    pub fn connect_calendar_account(
+    pub fn set_account_calendars(
+        &mut self,
+        source_id: &str,
+        calendar_ids: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), CalendarError> {
+        self.calendar.ensure_loaded();
+        self.calendar
+            .set_account_calendars(source_id, calendar_ids)?;
+        self.calendar_task = None;
+        if self.calendar_active {
+            self.push_calendar_to_planner(cx);
+        }
+        cx.emit(MeetingEvent::CalendarChanged);
+        self.sync_calendars(cx);
+        Ok(())
+    }
+
+    pub fn connect_calendar_account<T: 'static>(
         &mut self,
         provider: accounts::Provider,
+        owner: &Entity<T>,
         cx: &mut Context<Self>,
     ) {
         if self.calendar_connect.busy().is_some() {
@@ -6978,17 +7024,33 @@ impl Meetings {
             }
         };
         cx.open_url(&pending.authorize_url);
+        let cancel = pending.cancel.clone();
+        let task = gpui_tokio::Tokio::spawn(cx, pending.finish());
+        self.wait_for_calendar_connection(
+            provider,
+            owner,
+            cancel,
+            async move { task.await.unwrap_or(Err(accounts::ConnectError::Rejected)) },
+            cx,
+        );
+    }
+
+    fn wait_for_calendar_connection<T: 'static>(
+        &mut self,
+        provider: accounts::Provider,
+        owner: &Entity<T>,
+        cancel: accounts::Cancel,
+        result: impl Future<Output = Result<accounts::Connected, accounts::ConnectError>> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let release = cx.observe_release(owner, |this, _, cx| this.cancel_calendar_connect(cx));
         self.calendar_connect = accounts::ConnectState::WaitingForBrowser(provider);
-        self.calendar_connect_cancel = Some(pending.cancel.clone());
+        self.calendar_connect_cancel = Some((cancel, release));
         self.calendar_connect_task = Some(cx.spawn(async move |this, cx| {
-            let result = gpui_tokio::Tokio::spawn(cx, pending.finish()).await;
+            let outcome = result.await;
             this.update(cx, |this, cx| {
                 this.calendar_connect_task = None;
                 this.calendar_connect_cancel = None;
-                let outcome = match result {
-                    Ok(outcome) => outcome,
-                    Err(_) => Err(accounts::ConnectError::Rejected),
-                };
                 this.calendar_connect = match outcome {
                     Ok(connected) => {
                         this.calendar.ensure_loaded();
@@ -7022,7 +7084,7 @@ impl Meetings {
     }
 
     pub fn cancel_calendar_connect(&mut self, cx: &mut Context<Self>) {
-        if let Some(cancel) = self.calendar_connect_cancel.take() {
+        if let Some((cancel, _)) = self.calendar_connect_cancel.take() {
             cancel.cancel();
         }
         self.calendar_connect_task = None;
@@ -7097,7 +7159,23 @@ impl Meetings {
         cx: &mut Context<Self>,
     ) -> Result<(), CalendarError> {
         self.calendar.ensure_loaded();
+        let account = self
+            .calendar
+            .sources
+            .iter()
+            .find_map(|source| match &source.config {
+                SourceConfig::Account { provider, .. } if source.id == id => Some(*provider),
+                _ => None,
+            });
         self.calendar.remove(id)?;
+        if let Some(provider) = account {
+            if self.calendar_connect.busy() == Some(provider) {
+                self.cancel_calendar_connect(cx);
+            }
+            if self.calendar_task.take().is_some() && !self.calendar.sources.is_empty() {
+                self.sync_calendars(cx);
+            }
+        }
         if self.calendar_active {
             self.push_calendar_to_planner(cx);
         }

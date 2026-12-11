@@ -11,6 +11,7 @@ const PREFIXES: &[&str] = &[
     "settings.feedback.",
     "settings.integrations.",
     "settings.license.",
+    "settings.mcp.",
     "settings.options.",
     "settings.prompt.",
     "settings.quality.",
@@ -43,6 +44,7 @@ const FORMATTED: &[&str] = &[
     "settings.cli.load_failed",
     "settings.cli.installs_command",
     "settings.cli.path_missing",
+    "settings.mcp.failed",
     "settings.dictionary.count",
     "settings.feedback.diagnostic.confirm_body",
     "settings.feedback.diagnostic.duration_option",
@@ -265,7 +267,15 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         (tr::settings::quality::instant::title(), "Instant mode"),
         (
             tr::settings::quality::instant::description(),
-            "Uploaded while you record, so the link is ready the moment you stop. For the best quality, use Studio mode: it records at the highest quality your screen allows, and you can export up to 4K.",
+            "Cap uploads as you record. For more detail, record in Studio mode and export up to 4K.",
+        ),
+        (
+            tr::settings::quality::instant::auto_resolution(),
+            "Auto resolution",
+        ),
+        (
+            tr::settings::quality::instant::auto_resolution_description(),
+            "When you start recording, Cap uses recent upload speeds to choose a resolution between 480p and your maximum.",
         ),
         (
             tr::settings::quality::instant::max_resolution(),
@@ -273,11 +283,15 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::settings::quality::instant::free_plan(),
-            "720p on the free plan. Cap Pro records up to 4K.",
+            "Record up to 720p on the free plan or up to 4K with Cap Pro.",
+        ),
+        (
+            tr::settings::quality::instant::res_480p(),
+            "Smallest files for very slow connections.",
         ),
         (
             tr::settings::quality::instant::res_720p(),
-            "Smallest uploads, so links are ready fastest.",
+            "Smaller files for slower connections.",
         ),
         (
             tr::settings::quality::instant::res_1080p(),
@@ -596,6 +610,46 @@ fn settings_surfaces_match_the_literals_they_replaced() {
             tr::settings::shortcuts::label::start_selected(),
             "Start in selected mode",
         ),
+        (tr::settings::mcp::arguments(), "Arguments"),
+        (tr::settings::mcp::both(), "Record & edit"),
+        (tr::settings::mcp::capture(), "Record"),
+        (tr::settings::mcp::checking(), "Checking…"),
+        (tr::settings::mcp::cloud(), "Cloud only"),
+        (
+            tr::settings::mcp::conflict(),
+            "This agent's existing MCP configuration for 'cap' is incompatible. Check its settings and retry.",
+        ),
+        (tr::settings::mcp::copy_config(), "Copy config"),
+        (tr::settings::mcp::custom(), "Use any MCP client over stdio"),
+        (
+            tr::settings::mcp::description(),
+            "Choose what each agent can do in Cap. Only allow recording for agents you trust with your screen, camera and microphone.",
+        ),
+        (tr::settings::mcp::disable(), "Disable"),
+        (tr::settings::mcp::disabling(), "Disabling…"),
+        (tr::settings::mcp::edit(), "Edit"),
+        (tr::settings::mcp::enable(), "Enable"),
+        (tr::settings::mcp::enabled(), "Local access enabled"),
+        (tr::settings::mcp::enabling(), "Enabling…"),
+        (tr::settings::mcp::fields(), "Fields"),
+        (tr::settings::mcp::hide(), "Hide"),
+        (
+            tr::settings::mcp::instructions(),
+            "Add Cap to your client’s MCP settings, then restart it. Merge this entry with any existing servers.",
+        ),
+        (tr::settings::mcp::other_agent(), "Other agent"),
+        (
+            tr::settings::mcp::passed(),
+            "Cap’s MCP server responded with the selected tools.",
+        ),
+        (
+            tr::settings::mcp::restart(),
+            "Restart your agent after changes. Cloud tools stay available when local access is off. No CLI install needed.",
+        ),
+        (tr::settings::mcp::setup(), "Set up"),
+        (tr::settings::mcp::test(), "Test server"),
+        (tr::settings::mcp::testing(), "Testing…"),
+        (tr::settings::mcp::title(), "Connect your agent"),
         (tr::settings::cli::title(), "Command line"),
         (
             tr::settings::cli::description(),
@@ -1684,6 +1738,10 @@ fn settings_surface_messages_format_like_the_code_they_replaced() {
     );
 
     let error = "permission denied".to_string();
+    assert_eq!(
+        tr::settings::mcp::failed(&error),
+        format!("Check the agent's settings and retry. {error}")
+    );
     assert_eq!(
         tr::settings::cli::load_failed(&error),
         format!("Couldn't load CLI status: {error}")

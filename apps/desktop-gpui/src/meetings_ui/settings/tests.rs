@@ -392,6 +392,161 @@ fn turning_on_before_setup_does_not_enable_silently(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn add_calendar_menu_matches_the_rows_and_never_retargets_a_choice(cx: &mut TestAppContext) {
+    use super::{AddChoice, LinkForm, accounts};
+    use crate::meetings::accounts::Provider;
+
+    let (settings, meetings, mut cx, _dir) = open(cx, MeetingSettings::default());
+    let menu = MeetingsMenu::AddCalendar;
+    cx.update(|window, cx| {
+        settings.update(cx, |s, cx| {
+            s.meetings_open_menu(menu, gpui::point(gpui::px(20.), gpui::px(20.)), window, cx);
+            let items = s.meetings_menu_items(menu);
+            assert_eq!(items.len(), s.pages.meetings.calendar_choices.len());
+            for (index, choice) in s.pages.meetings.calendar_choices.iter().enumerate() {
+                if let AddChoice::Account(provider, action) = choice {
+                    assert_eq!(items[index].label.as_ref(), accounts::name(*provider));
+                    assert_eq!(*action, accounts::Action::Connect);
+                }
+            }
+            assert_eq!(
+                s.pages.meetings.calendar_choices.last(),
+                Some(&AddChoice::Link)
+            );
+            s.pages.meetings.link_form = LinkForm::Closed;
+            s.pages.meetings.calendar_choices[0] =
+                AddChoice::Account(Provider::Google, accounts::Action::Connect);
+            meetings.update(cx, |m, _| {
+                m.add_calendar_account_for_tests(Provider::Google, "test@example.invalid")
+            });
+            s.meetings_choose(menu, 0, window, cx);
+            assert_eq!(s.pages.meetings.link_form, LinkForm::Closed);
+            assert!(
+                !s.meetings_add_choices(cx)
+                    .iter()
+                    .any(|choice| matches!(choice, AddChoice::Account(Provider::Google, _)))
+            );
+            s.pages.meetings.calendar_choices[items.len() - 1] = AddChoice::Link;
+            s.meetings_choose(menu, items.len() - 1, window, cx);
+            assert_eq!(s.pages.meetings.link_form, LinkForm::Other);
+        });
+    });
+}
+
+#[gpui::test]
+fn closing_and_cancelling_clear_private_calendar_links(cx: &mut TestAppContext) {
+    use super::{Field, LinkForm};
+    let (settings, _, mut cx, _dir) = open(cx, MeetingSettings::default());
+    cx.update(|window, cx| {
+        settings.update(cx, |s, cx| {
+            for _ in 0..2 {
+                s.meetings_show_link(LinkForm::Closed, window, cx);
+                s.meetings_show_link(LinkForm::Other, window, cx);
+                let state = &mut s.pages.meetings;
+                assert!(state.url_input.read(cx).text().is_empty());
+                assert!(state.name_input.read(cx).text().is_empty());
+                assert!(state.url_draft.is_empty());
+                assert!(state.name_draft.is_empty());
+                state.url_draft = "https://example.invalid/private.ics".into();
+                state.name_draft = "Work".into();
+                state
+                    .url_input
+                    .update(cx, |input, cx| input.set_text(state.url_draft.clone(), cx));
+                state
+                    .name_input
+                    .update(cx, |input, cx| input.set_text(state.name_draft.clone(), cx));
+            }
+            s.meetings_field_event(
+                Field::Name,
+                s.pages.meetings.name_input.clone(),
+                &crate::ui::TextInputEvent::Cancelled,
+                cx,
+            );
+            let state = &s.pages.meetings;
+            assert_eq!(state.link_form, LinkForm::Closed);
+            assert!(state.url_input.read(cx).text().is_empty());
+            assert!(state.name_input.read(cx).text().is_empty());
+            assert!(state.url_draft.is_empty());
+            assert!(state.name_draft.is_empty());
+        });
+    });
+}
+
+fn click_picker(cx: &mut VisualTestContext, target: &'static str) {
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
+    let bounds = cx.debug_bounds(target).expect(target);
+    cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn clearing_a_pending_selection_keeps_new_calendars_off_after_refresh(cx: &mut TestAppContext) {
+    use crate::meetings::{MeetingEvent, accounts::Provider};
+
+    let (_settings, meetings, mut cx, _dir) = open(cx, MeetingSettings::default());
+    let id = meetings.update(&mut cx, |m, cx| {
+        let id = m.add_calendar_account_for_tests(Provider::Microsoft, "team@example.invalid");
+        m.set_account_list_for_tests(&id, &[("work", "Work", true)]);
+        cx.emit(MeetingEvent::CalendarChanged);
+        id
+    });
+    click_picker(&mut cx, "calendar-picker-all");
+    meetings.update(&mut cx, |m, cx| {
+        m.set_account_list_for_tests(&id, &[("work", "Work", true), ("new", "New", true)]);
+        cx.emit(MeetingEvent::CalendarChanged);
+    });
+    click_picker(&mut cx, "calendar-picker-save");
+    meetings.read_with(&mut cx, |m, _| {
+        let account = &m.calendar_sources()[0];
+        assert!(!account.needs_calendar_selection());
+        assert_eq!(account.status.calendars.len(), 2);
+        assert!(account.status.calendars.iter().all(|cal| !cal.subscribed));
+    });
+}
+
+#[gpui::test]
+fn settings_can_cancel_and_edit_a_saved_outlook_selection(cx: &mut TestAppContext) {
+    use crate::meetings::accounts::Provider;
+
+    let (_settings, meetings, mut cx, _dir) = open(cx, MeetingSettings::default());
+    meetings.update(&mut cx, |m, cx| {
+        let id = m.add_calendar_account_for_tests(Provider::Microsoft, "team@example.invalid");
+        m.set_account_list_for_tests(&id, &[("work", "Work", true), ("shared", "Shared", false)]);
+        cx.emit(crate::meetings::MeetingEvent::CalendarChanged);
+    });
+    click_picker(&mut cx, "calendar-picker-save");
+    assert!(!meetings.read_with(&mut cx, |m, _| {
+        m.calendar_sources()[0].needs_calendar_selection()
+    }));
+    click_picker(&mut cx, "calendar-picker-edit");
+    click_picker(&mut cx, "calendar-picker-item-0");
+    click_picker(&mut cx, "calendar-picker-edit");
+    click_picker(&mut cx, "calendar-picker-edit");
+    click_picker(&mut cx, "calendar-picker-item-1");
+    click_picker(&mut cx, "calendar-picker-save");
+    assert!(meetings.read_with(&mut cx, |m, _| {
+        m.calendar_sources()[0]
+            .status
+            .calendars
+            .iter()
+            .all(|cal| cal.subscribed)
+    }));
+    click_picker(&mut cx, "calendar-picker-edit");
+    click_picker(&mut cx, "calendar-picker-all");
+    click_picker(&mut cx, "calendar-picker-save");
+    assert!(meetings.read_with(&mut cx, |m, _| {
+        m.calendar_sources()[0]
+            .status
+            .calendars
+            .iter()
+            .all(|cal| !cal.subscribed)
+    }));
+}
+
+#[gpui::test]
 fn calendar_links_are_added_rejected_and_removed(cx: &mut TestAppContext) {
     let (settings, meetings, mut cx, _dir) = open(cx, MeetingSettings::default());
     settings.update(&mut cx, |s, cx| {
@@ -405,7 +560,7 @@ fn calendar_links_are_added_rejected_and_removed(cx: &mut TestAppContext) {
     assert!(meetings.read_with(&mut cx, |m, _| m.calendar_sources().is_empty()));
 
     settings.update(&mut cx, |s, cx| {
-        s.pages.meetings.link_form = true;
+        s.pages.meetings.link_form = super::LinkForm::Other;
         s.pages.meetings.url_draft = "webcal://127.0.0.1:9/team.ics".into();
         s.pages.meetings.name_draft = "Team".into();
         s.meetings_add_link(cx);
@@ -418,7 +573,7 @@ fn calendar_links_are_added_rejected_and_removed(cx: &mut TestAppContext) {
         )
     });
     assert!(error.is_none());
-    assert!(!form);
+    assert_eq!(form, super::LinkForm::Closed);
     let id = added.unwrap();
     let sources = meetings.read_with(&mut cx, |m, _| m.calendar_sources().to_vec());
     assert_eq!(sources.len(), 1);

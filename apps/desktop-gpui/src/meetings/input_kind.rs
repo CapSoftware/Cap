@@ -382,7 +382,7 @@ pub fn lid() -> Option<bool> {
     }
     #[cfg(target_os = "macos")]
     {
-        macos::lid()
+        crate::platform::macos_lid_closed()
     }
     #[cfg(target_os = "linux")]
     {
@@ -424,56 +424,8 @@ mod linux;
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use std::ffi::{c_char, c_void};
-
-    use cidre::core_audio::{Device, DeviceTransportType, System};
-    use core_foundation::{
-        base::{CFType, TCFType, kCFAllocatorDefault},
-        boolean::CFBoolean,
-        string::CFString,
-    };
-
     use super::InputKind;
-
-    #[link(name = "IOKit", kind = "framework")]
-    unsafe extern "C" {
-        fn IOServiceMatching(name: *const c_char) -> *mut c_void;
-        fn IOServiceGetMatchingService(main_port: u32, matching: *mut c_void) -> u32;
-        fn IORegistryEntryCreateCFProperty(
-            entry: u32,
-            key: core_foundation::string::CFStringRef,
-            allocator: core_foundation::base::CFAllocatorRef,
-            options: u32,
-        ) -> core_foundation::base::CFTypeRef;
-        fn IOObjectRelease(object: u32) -> i32;
-    }
-
-    pub fn lid() -> Option<bool> {
-        // SAFETY: IOServiceGetMatchingService takes the matching dictionary
-        // (a null one finds nothing); the service and the property are
-        // released here.
-        unsafe {
-            let service =
-                IOServiceGetMatchingService(0, IOServiceMatching(c"IOPMrootDomain".as_ptr()));
-            if service == 0 {
-                return None;
-            }
-            let key = CFString::from_static_string("AppleClamshellState");
-            let value = IORegistryEntryCreateCFProperty(
-                service,
-                key.as_concrete_TypeRef(),
-                kCFAllocatorDefault,
-                0,
-            );
-            IOObjectRelease(service);
-            if value.is_null() {
-                return None;
-            }
-            CFType::wrap_under_create_rule(value)
-                .downcast::<CFBoolean>()
-                .map(bool::from)
-        }
-    }
+    use cidre::core_audio::{Device, DeviceTransportType, System};
 
     pub fn of(name: &str) -> Option<InputKind> {
         input_device(&System::devices().ok()?, name)
@@ -570,7 +522,7 @@ mod macos {
         #[test]
         fn the_lid_reads_without_failing() {
             // A Mac without a lid (the CI runners) has no clamshell state.
-            let _ = lid();
+            let _ = crate::platform::macos_lid_closed();
         }
     }
 }

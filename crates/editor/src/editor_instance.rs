@@ -411,7 +411,7 @@ pub struct EditorInstance {
     pub segment_medias: Arc<Vec<SegmentMedia>>,
     music_cache: Arc<std::sync::Mutex<crate::MusicTracks>>,
     meta: RecordingMeta,
-    pub export_preview_active: AtomicBool,
+    pub export_preview_active: Arc<AtomicBool>,
     pub export_active: AtomicBool,
     pub preview_layers: std::sync::Mutex<Option<RendererLayers>>,
     runtime_handle: tokio::runtime::Handle,
@@ -419,7 +419,7 @@ pub struct EditorInstance {
     preview_speed: crate::PreviewSpeedHandle,
     hover_analysis_cancel: Arc<AtomicBool>,
     hover_analysis_started: AtomicBool,
-    preview_activity_ms: AtomicU64,
+    preview_activity_ms: Arc<AtomicU64>,
 }
 
 /// Background hover analysis waits this long after the last preview request,
@@ -871,7 +871,7 @@ impl EditorInstance {
             meta: recording_meta,
             playback_active: playback_active_tx,
             playback_active_rx,
-            export_preview_active: AtomicBool::new(false),
+            export_preview_active: Arc::new(AtomicBool::new(false)),
             export_active: AtomicBool::new(false),
             preview_layers: std::sync::Mutex::new(None),
             playback_epoch: AtomicU64::new(0),
@@ -880,7 +880,7 @@ impl EditorInstance {
             preview_speed: crate::PreviewSpeedHandle::default(),
             hover_analysis_cancel: Arc::new(AtomicBool::new(false)),
             hover_analysis_started: AtomicBool::new(false),
-            preview_activity_ms: AtomicU64::new(0),
+            preview_activity_ms: Arc::new(AtomicU64::new(0)),
         });
 
         this.state.lock().await.preview_task =
@@ -895,7 +895,7 @@ impl EditorInstance {
         self.hover_analysis_started.load(Ordering::Acquire)
     }
 
-    fn ensure_hover_analysis(self: &Arc<Self>) {
+    fn ensure_hover_analysis(&self) {
         if !wants_hover_analysis(&self.project_config.1.borrow())
             || self.hover_analysis_started.swap(true, Ordering::AcqRel)
         {
@@ -927,38 +927,46 @@ impl EditorInstance {
                 })
                 .collect(),
         };
-        let jobs: Vec<(usize, PathBuf, f64)> = displays
+        let jobs: Vec<_> = displays
             .into_iter()
             .enumerate()
             .filter(|(_, (display, _))| crate::hover_analysis::needs_analysis(display))
-            .map(|(index, (display, offset_ms))| (index, display, offset_ms))
+            .filter_map(|(index, (display, offset_ms))| {
+                let segment = self.segment_medias.get(index)?;
+                Some((
+                    index,
+                    display,
+                    offset_ms,
+                    Arc::clone(&segment.cursor),
+                    Arc::clone(&segment.hover_changes),
+                ))
+            })
             .collect();
         if jobs.is_empty() {
             return;
         }
 
-        let segments = Arc::clone(&self.segment_medias);
         let cancel = Arc::clone(&self.hover_analysis_cancel);
-        let editor = Arc::downgrade(self);
+        let playback = self.playback_active_rx.clone();
+        let export_preview = Arc::clone(&self.export_preview_active);
+        let preview_activity = Arc::clone(&self.preview_activity_ms);
+        let project = self.project_config.1.clone();
         let should_pause = move || {
             cap_rendering::ExportActivity::any_running()
-                || editor.upgrade().is_some_and(|editor| {
-                    *editor.playback_active_rx.borrow()
-                        || editor.export_preview_active.load(Ordering::Acquire)
-                        || now_ms()
-                            .saturating_sub(editor.preview_activity_ms.load(Ordering::Acquire))
-                            < HOVER_ANALYSIS_IDLE_MS
-                        || !wants_hover_analysis(&editor.project_config.1.borrow())
-                })
+                || *playback.borrow()
+                || export_preview.load(Ordering::Acquire)
+                || now_ms().saturating_sub(preview_activity.load(Ordering::Acquire))
+                    < HOVER_ANALYSIS_IDLE_MS
+                || !wants_hover_analysis(&project.borrow())
         };
         let spawned = std::thread::Builder::new()
             .name("cursor-hover-analysis".into())
             .spawn(move || {
                 crate::hover_analysis::lower_thread_priority();
-                for (index, display, offset_ms) in jobs {
-                    let Some(segment) = segments.get(index) else {
-                        continue;
-                    };
+                for (index, display, offset_ms, cursor, hover_changes) in jobs {
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
                     let started = std::time::Instant::now();
                     let mut reported = 0;
                     let mut progress = |fraction: f32| {
@@ -970,7 +978,7 @@ impl EditorInstance {
                     };
                     match crate::hover_analysis::analyze(
                         &display,
-                        &segment.cursor,
+                        &cursor,
                         offset_ms,
                         &cancel,
                         &should_pause,
@@ -984,7 +992,7 @@ impl EditorInstance {
                                 "hover analysis finished"
                             );
                             if !changes.is_empty() {
-                                segment.hover_changes.replace(changes);
+                                hover_changes.replace(changes);
                             }
                         }
                         Ok(None) => return,
@@ -1061,7 +1069,7 @@ impl EditorInstance {
             return Ok(false);
         }
         let frame = crate::preparing_handoff::presentation_frame(&snapshot, fps);
-        self.start_playback_internal(fps, resolution, Some(frame), Some(adoption))
+        self.start_playback_internal(fps, resolution, Some(frame), Some(adoption), true)
             .await?;
         Ok(true)
     }
@@ -1113,7 +1121,7 @@ impl EditorInstance {
             segment_medias: self.segment_medias.clone(),
             music_cache: self.music_cache.clone(),
             meta: self.meta.clone(),
-            export_preview_active: AtomicBool::new(false),
+            export_preview_active: Arc::new(AtomicBool::new(false)),
             export_active: AtomicBool::new(false),
             preview_layers: std::sync::Mutex::new(None),
             runtime_handle: self.runtime_handle.clone(),
@@ -1121,7 +1129,7 @@ impl EditorInstance {
             preview_speed: self.preview_speed.clone(),
             hover_analysis_cancel: Arc::new(AtomicBool::new(false)),
             hover_analysis_started: AtomicBool::new(false),
-            preview_activity_ms: AtomicU64::new(0),
+            preview_activity_ms: Arc::new(AtomicU64::new(0)),
         });
         next.state.lock().await.preview_task =
             Some(next.clone().spawn_preview_renderer(preview_rx));
@@ -1240,6 +1248,17 @@ impl EditorInstance {
         resolution_base: XY<u32>,
         start_frame_number: Option<u32>,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
+        self.start_playback_with_audio(fps, resolution_base, start_frame_number, true)
+            .await
+    }
+
+    pub async fn start_playback_with_audio(
+        self: &Arc<Self>,
+        fps: u32,
+        resolution_base: XY<u32>,
+        start_frame_number: Option<u32>,
+        audio_enabled: bool,
+    ) -> Result<PlaybackHandle, PlaybackStartError> {
         let adoption = self.preparing_adoption();
         if let Some(adoption) = adoption {
             if !adoption.is_owner() {
@@ -1259,8 +1278,14 @@ impl EditorInstance {
                     .take(),
             );
         }
-        self.start_playback_internal(fps, resolution_base, start_frame_number, None)
-            .await
+        self.start_playback_internal(
+            fps,
+            resolution_base,
+            start_frame_number,
+            None,
+            audio_enabled,
+        )
+        .await
     }
 
     async fn start_playback_internal(
@@ -1269,8 +1294,13 @@ impl EditorInstance {
         resolution_base: XY<u32>,
         start_frame_number: Option<u32>,
         adoption: Option<crate::PreparingPlaybackAdoption>,
+        audio_enabled: bool,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
-        let music = self.load_music_tracks().await;
+        let music = if audio_enabled {
+            self.load_music_tracks().await
+        } else {
+            crate::MusicTracks::default()
+        };
 
         let (mut handle, prev, epoch) = {
             let mut state = self.state.lock().await;
@@ -1297,12 +1327,14 @@ impl EditorInstance {
                     .await?
             } else {
                 playback
-                    .start_with_diagnostics(
+                    .start_inner(
                         fps,
                         resolution_base,
                         Some(cap_utils::operation_diagnostics::resource_id(
                             &self.project_path,
                         )),
+                        None,
+                        audio_enabled,
                     )
                     .await?
             };
@@ -1510,7 +1542,9 @@ impl EditorInstance {
                         }
                     });
 
-                    let Some((segment_time, segment)) = project.get_segment_time(frame_time) else {
+                    let Some((segment_time, clip_index)) =
+                        cap_rendering::timeline_frame_source(&project, frame_time)
+                    else {
                         warn!(
                             "Preview renderer: no segment found for frame {}",
                             frame_number
@@ -1518,17 +1552,17 @@ impl EditorInstance {
                         break;
                     };
 
-                    let Some(segment_medias) =
-                        self.segment_medias.get(segment.recording_clip as usize)
-                    else {
+                    let recording_clip = clip_index as u32;
+                    let Some(segment_medias) = self.segment_medias.get(clip_index) else {
                         warn!(
-                            recording_segment = segment.recording_clip,
+                            recording_segment = recording_clip,
                             available = self.segment_medias.len(),
                             "Preview renderer: timeline uses a recording segment that does not exist"
                         );
                         break;
                     };
-                    let sharpens = segment_medias.decoders.has_source_video()
+                    let sharpens = segment_time.is_some()
+                        && segment_medias.decoders.has_source_video()
                         || transition_mapping.as_ref().is_some_and(|(outgoing, _, _)| {
                             self.segment_medias
                                 .get(outgoing.segment.recording_clip as usize)
@@ -1537,11 +1571,13 @@ impl EditorInstance {
                     if still_now && !sharpens {
                         break;
                     }
-                    let clip_config = project
-                        .clips
-                        .iter()
-                        .find(|v| v.index == segment.recording_clip);
+                    let clip_config = project.clips.iter().find(|v| v.index == recording_clip);
                     let clip_offsets = clip_config.map(|v| v.offsets).unwrap_or_default();
+                    let tail_frame = || {
+                        cap_rendering::DecodedSegmentFrames::timeline_tail(
+                            self.render_constants.options.screen_size,
+                        )
+                    };
 
                     let new_cancel_token = CancellationToken::new();
                     prefetch_cancel_token = Some(new_cancel_token.clone());
@@ -1565,6 +1601,9 @@ impl EditorInstance {
                         }
 
                         segment_frames_opt = async {
+                            let Some(segment_time) = segment_time else {
+                                return Some(tail_frame());
+                            };
                             if still_now {
                                 segment_medias.decoders.get_frames_still(
                                     segment_time as f32,
@@ -1603,7 +1642,7 @@ impl EditorInstance {
                             // precomputes from t=0, so rebuilding it per frame
                             // made each scrub frame cost O(playhead).
                             let zoom_timeline = zoom_timelines
-                                .entry(segment.recording_clip)
+                                .entry(recording_clip)
                                 .or_insert_with(|| {
                                     ZoomTransformTimeline::from_project_for_clip(
                                         &project,
@@ -1614,7 +1653,7 @@ impl EditorInstance {
                                             .options
                                             .camera_size
                                             .filter(|_| segment_medias.decoders.has_camera()),
-                                        segment.recording_clip,
+                                        recording_clip,
                                     )
                                 });
                             zoom_timeline
@@ -1653,7 +1692,7 @@ impl EditorInstance {
                                     }
                                     frames = async {
                                         let decoders = if outgoing.segment.recording_clip
-                                            == segment.recording_clip
+                                            == recording_clip
                                         {
                                             outgoing_media.decoders.transition_side().await
                                         } else {
@@ -1764,7 +1803,7 @@ impl EditorInstance {
                             }
 
                             let cursor_timeline = cursor_cache.get_from(
-                                segment.recording_clip,
+                                recording_clip,
                                 &segment_medias.cursor,
                                 &segment_medias.hover_changes,
                                 &project,
@@ -1862,15 +1901,19 @@ impl EditorInstance {
                                         PREVIEW_RENDER_RETRY_DELAY_MS,
                                     ))
                                     .await;
-                                    next_segment_frames = segment_medias
-                                        .decoders
-                                        .get_frames(
-                                            segment_time as f32,
-                                            project.requires_camera(),
-                                            true,
-                                            clip_offsets,
-                                        )
-                                        .await;
+                                    next_segment_frames = if let Some(segment_time) = segment_time {
+                                        segment_medias
+                                            .decoders
+                                            .get_frames(
+                                                segment_time as f32,
+                                                project.requires_camera(),
+                                                true,
+                                                clip_offsets,
+                                            )
+                                            .await
+                                    } else {
+                                        Some(tail_frame())
+                                    };
                                 }
                             }
 
@@ -1894,6 +1937,7 @@ impl EditorInstance {
                             }
 
                             if rendered
+                                && segment_time.is_some()
                                 && !preview_rx.has_changed().unwrap_or(true)
                                 && !*self.playback_active_rx.borrow()
                                 && !self.export_preview_active.load(Ordering::Acquire)

@@ -492,6 +492,8 @@ struct SegmentedEncoderState {
 }
 
 pub struct SegmentedVideoMuxer {
+    #[cfg(any(windows, target_os = "macos"))]
+    instant_origin: Option<Arc<super::core::InstantScreenOrigin>>,
     timed_fragments: bool,
     base_path: PathBuf,
     video_config: VideoInfo,
@@ -556,6 +558,8 @@ impl Muxer for SegmentedVideoMuxer {
             .unwrap_or_else(|| SharedPauseState::new(pause_flag));
 
         Ok(Self {
+            #[cfg(any(windows, target_os = "macos"))]
+            instant_origin: super::core::InstantScreenOrigin::current(),
             timed_fragments: config.timed_fragments,
             base_path: output_path,
             video_config,
@@ -853,6 +857,12 @@ impl VideoMuxer for SegmentedVideoMuxer {
         };
 
         if !self.started {
+            // FFmpeg receives an already converted picture. Cold encoder startup can
+            // outlast the audio wait, even when this first frame arrived on time.
+            #[cfg(any(windows, target_os = "macos"))]
+            if let Some(origin) = self.instant_origin.take() {
+                origin.converted(adjusted_timestamp);
+            }
             self.start_encoder()?;
         }
 
@@ -925,6 +935,11 @@ impl Muxer for DashSegmentedAudioMuxer {
         .map_err(|e| anyhow!("Failed to initialize DASH audio segment encoder: {e}"))?;
         if config.write_behind {
             warn_inline_fallback(encoder.enable_write_behind());
+            if cfg!(target_os = "macos")
+                && let Some(content) = encoder.base_path().parent().map(std::path::Path::to_owned)
+            {
+                encoder.on_packet_loss(move || crate::instant_audio::report_incomplete(&content));
+            }
         }
 
         if let Some(tx) = config.segment_tx {
@@ -938,10 +953,12 @@ impl Muxer for DashSegmentedAudioMuxer {
     }
 
     fn finish(&mut self, timestamp: Duration) -> anyhow::Result<anyhow::Result<()>> {
-        self.encoder
-            .finish_with_timestamp(timestamp)
-            .map_err(Into::into)
-            .map(|_| Ok(()))
+        let result = if cfg!(target_os = "macos") {
+            self.encoder.finish_instant()
+        } else {
+            self.encoder.finish_with_timestamp(timestamp)
+        };
+        result.map_err(Into::into).map(|_| Ok(()))
     }
 }
 

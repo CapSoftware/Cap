@@ -48,6 +48,20 @@ select_all = "Select All"
 title = "Edit"
 undo = "Undo"
 
+[menu.timeline]
+clear_range = "Clear In and Out"
+delete_range = "Delete Range"
+mark_in = "Mark In"
+mark_out = "Mark Out"
+select_tool = "Select Range Tool"
+split = "Split at Playhead"
+title = "Timeline"
+trim_end = "Trim End to Playhead"
+trim_start = "Trim Start to Playhead"
+zoom_in = "Zoom In"
+zoom_out = "Zoom Out"
+zoom_to_fit = "Zoom to Fit"
+
 [menu.view]
 enter_full_screen = "Enter Full Screen"
 title = "View"
@@ -132,7 +146,7 @@ screenshot = "Screenshot"
 annotate = { text = "Image editor", max_px = 171, size = 13 }
 automations = { text = "Automations", max_px = 171, size = 13 }
 changelog = { text = "Changelog", max_px = 171, size = 13 }
-cli = { text = "CLI", max_px = 171, size = 13 }
+cli = { text = "MCP & CLI", max_px = 171, size = 13 }
 experimental = { text = "Experimental", max_px = 171, size = 13 }
 feedback = { text = "Feedback", max_px = 171, size = 13 }
 general = { text = "General", max_px = 171, size = 13 }
@@ -422,13 +436,16 @@ label = "Frame rate"
 match_display = { text = "Match display", max_px = 180, size = 12 }
 
 [settings.quality.instant]
-description = "Uploaded while you record, so the link is ready the moment you stop. For the best quality, use Studio mode: it records at the highest quality your screen allows, and you can export up to 4K."
-free_plan = "720p on the free plan. Cap Pro records up to 4K."
+auto_resolution = "Auto resolution"
+auto_resolution_description = "When you start recording, Cap uses recent upload speeds to choose a resolution between 480p and your maximum."
+description = "Cap uploads as you record. For more detail, record in Studio mode and export up to 4K."
+free_plan = "Record up to 720p on the free plan or up to 4K with Cap Pro."
 max_resolution = "Maximum resolution"
 res_1080p = "Sharp text at a practical upload size."
 res_1440p = "Extra detail for large, high-resolution screens."
+res_480p = "Smallest files for very slow connections."
 res_4k = "The most detail. Best on a fast connection."
-res_720p = "Smallest uploads, so links are ready fastest."
+res_720p = "Smaller files for slower connections."
 title = "Instant mode"
 
 [settings.quality.sharing]
@@ -617,6 +634,34 @@ stop = "Stop the current recording."
 studio = "Record your selected screen or window in Studio mode."
 studio_open_editor = "Record your selected screen or window in Studio mode, then open the editor when you stop."
 toggle_drawing = "Start or stop drawing on screen while recording."
+
+[settings.mcp]
+arguments = "Arguments"
+both = "Record & edit"
+capture = "Record"
+checking = "Checking…"
+cloud = "Cloud only"
+conflict = "This agent's existing MCP configuration for 'cap' is incompatible. Check its settings and retry."
+copy_config = "Copy config"
+custom = "Use any MCP client over stdio"
+description = "Choose what each agent can do in Cap. Only allow recording for agents you trust with your screen, camera and microphone."
+disable = "Disable"
+disabling = "Disabling…"
+edit = "Edit"
+enable = "Enable"
+enabled = "Local access enabled"
+enabling = "Enabling…"
+failed = { text = "Check the agent's settings and retry. {error}", context = "{error} is a technical error from the agent configuration, usually in English." }
+fields = "Fields"
+hide = "Hide"
+instructions = "Add Cap to your client’s MCP settings, then restart it. Merge this entry with any existing servers."
+other_agent = "Other agent"
+passed = "Cap’s MCP server responded with the selected tools."
+restart = "Restart your agent after changes. Cloud tools stay available when local access is off. No CLI install needed."
+setup = "Set up"
+test = "Test server"
+testing = "Testing…"
+title = "Connect your agent"
 
 [settings.cli]
 command = "Command"
@@ -1186,6 +1231,11 @@ studio = { text = "Studio mode: {target}", context = "{target} is a display or w
 system_audio = "System audio: on"
 title = "Start recording?"
 
+[main.link_stop]
+message = "An app or website wants to stop your current recording."
+stop = "Stop recording"
+title = "Stop recording?"
+
 [main.mic_warning]
 body = "This recording will not include your voice. Select a microphone, or continue without one."
 dont_show_again = "Don't show again"
@@ -1233,6 +1283,14 @@ stop = "Stop recording"
 stopping = "Stopping..."
 
 [main.recovery]
+unverified = "The recording could not be verified. Recover saves a local copy only."
+local_unverified_warning = "Unverified recording · Saved locally"
+incomplete_audio = "Audio is incomplete. Recover saves a local copy only."
+local_audio_warning = "Incomplete audio · Saved locally"
+incomplete_video = "Video is incomplete. Recover saves a local copy only."
+local_video_warning = "Incomplete video · Saved locally"
+incomplete_both = "Audio and video are incomplete. Recover saves a local copy only."
+local_both_warning = "Incomplete audio and video · Saved locally"
 discard = "Discard"
 duration_minutes = "~{minutes}m"
 duration_minutes_seconds = "~{minutes}m {seconds}s"
@@ -1258,6 +1316,12 @@ timed_out = "Sign in timed out. Try again."
 title = "Sign in to use Instant mode"
 use_studio = "Use Studio"
 waiting = "Waiting for your browser"
+
+[main.slow_upload]
+body = "Last time, Cap recorded faster than it could upload. Use a lower resolution for this recording only?"
+keep_resolution = { text = "Keep {resolution}", context = "{resolution} is the selected maximum, such as 1080p or 4K." }
+title = "Upload fell behind"
+use_resolution = { text = "Use {resolution}", context = "{resolution} is a suggested lower resolution, such as 720p." }
 
 [main.storage]
 blocked = { text = "Only {available} GB is available on your recording drive. Free up space so at least 512 MB is available before recording.", context = "{available} is a number with two decimals, such as 0.40." }
@@ -1773,8 +1837,8 @@ microphone_turn_on = "Turn on microphone access in Settings…"
 
 [overlay.start]
 instant = { text = "Instant mode · Record shareable link", context = "Second line of the start button, 11px, truncates." }
-instant_sign_in = { text = "Instant mode · Sign in to record instantly", context = "Second line of the start button, 11px, truncates." }
-sign_in = "Sign in to use"
+instant_sign_in = { text = "Instant mode · Share with a link", context = "Second line of the start button, 11px, truncates." }
+sign_in = "Sign in to Cap"
 start_recording = "Start recording"
 studio = { text = "Studio mode · Record and edit locally", context = "Second line of the start button, 11px, truncates." }
 take_screenshot = "Take screenshot"
@@ -2000,7 +2064,6 @@ color = "Color"
 corner_rounding = "Corner rounding"
 opacity = "Opacity"
 padding = "Padding"
-rounding = "Rounding"
 shadow = "Shadow"
 size_label = "Size"
 width = "Width"
@@ -2039,6 +2102,7 @@ failed = "Upload needs attention"
 paused = "Upload paused"
 prepared = "Upload prepared"
 processing = "Processing upload"
+queued = "Upload queued"
 replaced = "Replaced on the web"
 retrying = "Upload will retry"
 sign_in = "Sign in to retry upload"
@@ -2472,6 +2536,9 @@ title = "Timing"
 to = { text = "to", context = "Sits between the start and end time boxes." }
 
 [editor.panel.zoom]
+instant_cut = "Instant"
+separate_speeds = "Separate start and end speeds"
+transition_speed = "Transition speed"
 amount = "Zoom amount"
 auto = "Auto"
 auto_help = "Automatic zoom follows your cursor around the screen."
@@ -2699,7 +2766,8 @@ split = { text = "Split {number}", context = "Default name of a later piece cut 
 title = "Clips"
 
 [editor.clips.error]
-audio_only_mix = "Audio only recordings and video clips cannot be combined in one project"
+audio_only_mix = "You can’t add video to an audio-only project"
+unreadable_audio = "Cap couldn’t read the audio for this clip"
 blank_source = "This project has no recording to add as a clip"
 cancelled = "Import cancelled"
 cannot_decode = "Cannot decode video {path}: {error}"
@@ -3463,8 +3531,6 @@ how_many = "How many shots?"
 prompt = "Add cinematic 3D shots to your recording"
 
 [editor.window.clip_menu]
-audio = { text = "Audio", context = "Section heading in the clip menu." }
-cursor = { text = "Cursor", context = "Section heading in the clip menu." }
 delete = "Delete clip"
 delete_only_clip = "Can't delete the only clip"
 hide_cursor = "Hide cursor"
@@ -3477,11 +3543,10 @@ mute = "Mute"
 mute_clip = "Mute clip"
 mute_clip_description = "Silence this clip's audio"
 rename = "Rename clip"
-speed = { text = "Speed", context = "Section heading in the clip menu." }
 split = "Split at playhead"
 split_hint = "Move the playhead into this clip"
 volume = "Volume"
-transition = { text = "Transition", context = "Section heading in the clip menu." }
+transition = { text = "Transition", context = "Row label in the clip menu that opens the transition picker; the current transition shows at the right of the row." }
 transition_none = { text = "None", context = "Transition chip: no transition before this clip." }
 transition_seconds = { text = "{seconds}s", context = "Transition length chip; {seconds} is a number such as 0.5." }
 voice_eq = "Voice EQ"
@@ -3633,8 +3698,24 @@ wipe_up = { text = "Wipe up", context = "Transition type: an edge sweeping upwar
 wipe_down = { text = "Wipe down", context = "Transition type: an edge sweeping downward uncovers the next clip." }
 zoom = { text = "Zoom", context = "Transition type: the picture zooms through the cut into the next clip." }
 
+[editor.window.timeline_menu]
+clear_range = "Clear in and out"
+delete_range = "Delete range"
+delete_selected = "Delete selected"
+mark_in = "Mark in"
+mark_out = "Mark out"
+playhead_hint = "Move the playhead into a clip"
+refused_everything = "That would cut the whole video."
+refused_hold = "A fullscreen text card holds part of that range."
+refused_transition = "That range touches a transition. Remove the transition first."
+trim_end = "Trim end to playhead"
+trim_start = "Trim start to playhead"
+zoom_to_fit = "Zoom to fit"
+zoom_to_range = "Zoom to range"
+
 [editor.window.transport]
-done_splitting = "Done splitting"
+select = "Select"
+select_tooltip = "Drag to select. Esc to finish."
 enhance = "Enhance"
 enhance_card_body = "Uses an AI model to sharpen small text and fine detail in every frame, so your video stays crisp when it is zoomed in or scaled down."
 enhance_card_export = "Applies to your export, which can take a little longer."
@@ -3643,6 +3724,7 @@ enhance_card_preview = "Pause the video to see it in the preview."
 enhance_off = "Off"
 enhance_on = "On"
 play_pause = "Play/pause video"
+pointer = "Pointer"
 speed = { text = "Preview speed", context = "Tooltip for the menu in the editor transport bar that sets how fast the preview plays. It never changes the exported video." }
 split = "Split"
 split_tooltip = "Click a segment to split. Esc to finish."
@@ -3657,13 +3739,11 @@ prompt = "Add zooms automatically"
 
 [editor.markers]
 add = "Add marker"
-button = { one = "{count} marker", other = "{count} markers" }
 default_name = { text = "Marker {number}", context = "{number} counts the markers in timeline order, starting at 1." }
 delete = "Delete marker"
 done = "Done"
 edit = "Edit marker"
 empty = "No markers yet. Press M to mark the playhead, or add markers while you record."
-finish = "Done marking"
 hidden = { one = "{count} marker is in a part you cut out.", other = "{count} markers are in parts you cut out." }
 list = "Show all markers"
 mode_tooltip = "Click the timeline to add a marker. Esc to finish."
@@ -3751,7 +3831,7 @@ capture_state_timed_out = "Timed out confirming capture state"
 pause_not_acknowledged = "Capture did not acknowledge the requested pause state"
 cleanup_unconfirmed_files_kept = { text = "Capture cleanup is unconfirmed. Local files are preserved; use Ctrl+Shift+F9 to retry Stop.", context = "Ctrl+Shift+F9 is a keyboard shortcut; keep it as written." }
 cleanup_unconfirmed_retry = "Capture cleanup is unconfirmed; retry Stop."
-discard_not_acknowledged = "Studio discard stop was not acknowledged; local recording retained"
+discard_not_acknowledged = "Discard stop was not acknowledged; local recording retained"
 window_still_resizing = "The window is still being resized. Try starting again."
 startup_cancelled = "Recording startup cancelled; local files preserved"
 instant_cleanup_unconfirmed = "Instant capture cleanup is unconfirmed; local files preserved"
@@ -3765,7 +3845,7 @@ completion_task_failed = { text = "Recording completion task failed: {error}", c
 stop_task_failed = { text = "Stop task failed: {error}", context = "{error} is a technical error message, usually in English." }
 control_task_failed = { text = "Capture control task failed: {error}", context = "{error} is a technical error message, usually in English." }
 restart_hide_failed = { text = "Restart could not hide Cap windows: {error}", context = "{error} is a technical error message, usually in English." }
-discard_task_failed = { text = "Studio discard task failed: {error}; cleanup is unconfirmed", context = "{error} is a technical error message, usually in English." }
+discard_task_failed = { text = "Discard task failed: {error}; cleanup is unconfirmed", context = "{error} is a technical error message, usually in English." }
 cancel_task_failed = { text = "Cancel task failed: {error}. Cleanup is unconfirmed; retry Stop.", context = "{error} is a technical error message, usually in English." }
 then_cleanup_unconfirmed_shortcut = { text = "{error}. Capture cleanup is unconfirmed. Use Ctrl+Shift+F9 to retry Stop.", context = "{error} is a technical error message, usually in English. Ctrl+Shift+F9 is a keyboard shortcut; keep it as written." }
 then_cleanup_unconfirmed_control = { text = "{error}. Capture cleanup is unconfirmed. Use your recording Stop control to retry.", context = "{error} is a technical error message, usually in English." }
@@ -4092,8 +4172,8 @@ error_other = "The calendar could not be read."
 invalid_link = "That does not look like a calendar link."
 duplicate = "That calendar is already connected."
 help = "Where do I find the link?"
-help_google = "Google Calendar: open the calendar's settings and copy the secret address in iCal format."
-help_outlook = "Outlook: in Calendar settings, choose Shared calendars, publish a calendar and copy the ICS link."
+help_google = "In Google Calendar settings, choose your calendar, then Integrate calendar. Copy the secret iCal address and keep it private."
+help_outlook = "In Outlook on the web, open Calendar settings, then Shared calendars. Copy the published ICS link. Anyone with the link can see shared events."
 help_icloud = "iCloud: share the calendar as a public calendar and copy its link."
 hide_declined = "Hide declined events"
 hide_all_day = "Hide all-day events"
@@ -4103,78 +4183,49 @@ menu_bar_tray = "Show the next meeting in the tray"
 
 [meeting_setup.nav]
 next = "Continue"
-get_started = "Get started"
-skip = { text = "Skip for now", context = "Button on the calendar step when no calendar is connected yet." }
+skip = { text = "Skip for now", context = "Button for leaving transcription or calendars to set up later." }
+later_transcription = "Set up transcription later"
 done = "Done"
 mic_needed = "Allow the microphone to continue."
+mic_only = "Continue with microphone only"
 audio_missing = "Without computer audio, only your side of the call is recorded."
-later = "You can change all of this later in Settings."
-
-[meeting_setup.welcome]
-title = "Record meetings"
-subtitle = "Cap stays out of the way until you are on a call."
-notices_title = "Cap notices a call"
-notices_body = "Zoom, Google Meet, Microsoft Teams and more."
-records_title = "Only when you say so"
-records_body = "Nothing records until you choose to."
-notes_title = "Notes when it ends"
-notes_body = "A transcript, decisions and next steps."
-privacy = "Audio is captured on this computer. Nothing joins the call."
 
 [meeting_setup.permissions]
 title = "Let Cap hear the call"
-lede = "The microphone hears you. The computer's audio carries everyone else."
 mic = "Microphone"
 audio = "Computer audio"
-ax = "Accessibility"
-required = "Required"
-optional = "Optional"
 allowed = "Allowed"
 ready = "Ready"
-off = "Turned off"
-skipped = "Skipped"
 unavailable = "Not available"
 waiting = { text = "Waiting for you", context = "Status under a permission while Cap waits for the person to answer." }
-mic_title = "Hear your side"
-mic_body = "Cap listens to the microphone only while it records."
-mic_done = "Cap can hear you"
-mic_done_body = "Your side of every call, recorded on this computer."
+mic_body = "Cap uses your mic only while recording."
 mic_denied = "The microphone is turned off for Cap. Turn it on in System Settings."
 mic_settings = "Turn on Cap under Microphone, then come back here."
 allow_mic = "Allow microphone"
-audio_title = "Hear everyone else"
-audio_body = "Cap records what the call plays on this computer. Nothing joins the call."
-audio_done = "Cap can hear the others"
-audio_done_body = "Everyone else in the call, straight from this computer."
+audio_body = "Cap records other speakers without a bot."
 audio_denied = "Computer audio is turned off for Cap. Turn it on in System Settings."
 audio_settings = "Turn on Cap under Screen & System Audio Recording, then come back here."
+audio_restart = "Already allowed? Try restarting Cap."
 allow_audio = "Allow computer audio"
 audio_old_macos = "This version of macOS cannot record the others in a call. Update to macOS 14.2 or later."
 audio_linux = "Install pulseaudio-utils (libpulse on Arch) so Cap can hear the others and notice calls. Until then only your side is recorded."
-ax_title = "Recognise meeting pages"
-ax_body = "Optional. Lets Cap tell a meeting in your browser from other microphone use, and name it."
-ax_done = "Meeting pages recognized"
-ax_done_body = "Cap can name the calls in your browser."
-ax_settings = "Turn on Cap under Accessibility, then come back here."
-allow_ax = "Allow Accessibility"
-skip = "Skip"
-prompt_title = "Look for the macOS prompt"
 prompt_body = "Choose Allow in the dialog macOS just showed. It may be behind this window."
-prompt_waiting = "Waiting for your answer..."
-settings_title = "Finish in System Settings"
-settings_waiting = "Cap notices the change on its own."
 open_settings = "Open System Settings"
-open_settings_again = "Open System Settings again"
 no_answer = "macOS did not ask. Try again, or turn it on in System Settings."
 try_again = "Try again"
-done_title = "Cap can hear the call"
-done_body = "Both sides of every call, captured on this computer."
-done_mic_only = "Your side is ready. This computer cannot record the others yet."
 
 [meeting_setup.transcription]
-title = "Where should Cap transcribe?"
-subtitle = "Choose one now. You can switch any time in Settings."
-cloud_body = "Most accurate. Nothing to download."
+title = "Set up Cap Notes"
+subtitle = "Turn conversations into searchable notes."
+cloud_body = "Cap Pro transcribes your audio in the cloud. No download needed."
+sign_in = "Sign in to Cap"
+use_local = "Transcribe on this computer"
+learn_more = "Learn more"
+show_less = "Show less"
+local_download = "Cap downloads a speech model (about {size}). After that, you can transcribe offline without an account."
+local_device = "Your computer turns speech into text. Audio stays here. Longer calls can take more time to process."
+local_ai = "When you’re signed in, Cap AI can send the transcript and your notes to the cloud for summaries. You can turn off automatic summaries in Settings."
+local_summary = "Automatic summaries send your transcript and notes to Cap AI."
 cloud_ready = "Included with your plan"
 local_body = "Private and works offline. Audio never leaves this computer."
 download_note = { text = "One-time download of about {size}.", context = "{size} is the speech model download size, such as 486 MB." }
@@ -4193,36 +4244,15 @@ system_description = "Every calendar in the Calendar app."
 system_waiting = "Waiting for macOS to ask..."
 connect = "Connect"
 connected = "Connected"
-link_toggle = "Use a calendar link instead"
+link_toggle = "Other calendar link"
 link_body = "Paste a private iCal link from any calendar service."
 skip_note = "Skipping is fine. Cap still takes notes for any call."
 
-[meeting_setup.behavior]
-title = "A few choices"
-subtitle = "Good defaults to start with. Change them any time in Settings."
-remind_title = "Remind me before meetings"
-remind_body = "A small reminder with a button to start notes."
-detect_title = "Notify me when a call starts"
-detect_body = "When an app starts using the microphone for a call."
-auto_title = "Record automatically"
-auto_off = "Cap always asks first."
-auto_on = { one = "Cap starts on its own after a {count} second countdown you can cancel.", other = "Cap starts on its own after a {count} second countdown you can cancel." }
-
 [meeting_setup.ready]
-title = "You're all set"
-subtitle = "Join a call and Cap will offer to take notes."
 allowed = "Allowed"
 not_allowed = "Not allowed"
 not_available = "Not available"
-only_you = "Only your side for now"
-downloading = "Downloading the speech model"
-no_calendar = "None yet"
-cap_ai = "Cap AI notes"
 fix = "Fix"
-try_title = "Try it now"
-try_body = "Record a few seconds and watch the notes come in."
-try_it = "Start a test recording"
-try_failed = "The recording could not start. Check the microphone and try again."
 
 [documents]
 untitled = "Untitled"
@@ -4534,9 +4564,22 @@ transcript = "Transcript"
 
 [settings.meetings.accounts]
 google = "Google Calendar"
-outlook = "Outlook"
+outlook = "Microsoft Outlook"
 google_detail = "Sign in with Google in your browser."
 outlook_detail = "Microsoft 365 or Outlook.com, in your browser."
+google_unavailable = "Google sign-in is unavailable in this build."
+outlook_unavailable = "Microsoft sign-in is unavailable in this build."
+choose = "Choose calendars"
+choose_body = "Cap checks only the calendars you save for upcoming meetings."
+save_calendars = "Save calendars"
+save_failed = "Couldn’t save your choices. Try again."
+select_all = "Select all"
+clear_all = "Clear all"
+previous_page = "Previous calendars"
+next_page = "Next calendars"
+none_found = "No readable calendars found."
+reconnect = "Reconnect"
+sign_in_again = "Sign in again to sync this account."
 connect = "Connect"
 cancel = "Cancel"
 try_again = "Try again"
@@ -4680,8 +4723,8 @@ sounds_like = "+ Sounds like"
 [local_page]
 signed_in_title = { text = "You’re signed in", context = "Heading of the browser page shown after signing in to Cap from the desktop app." }
 signed_in_body = "Head back to Cap to pick up where you left off."
-calendar_title = "Calendar connected"
-calendar_body = "Your upcoming meetings now show up in Cap."
+calendar_title = "Return to Cap"
+calendar_body = "Finish connecting your account and choose which calendars to sync."
 calendar_denied_title = "Nothing was connected"
 calendar_denied_body = "Cap didn’t get access to your calendar. You can try again from Cap."
 unknown_title = "Nothing to see here"
@@ -4928,6 +4971,9 @@ title = "Let another app control Cap?"
 [url_api.settings]
 description = "Lets other apps start captures and recordings with cap-desktop:// links."
 label = "Allow other apps to control Cap"
+linux_stop_code = "Get a one-time Stop code"
+linux_stop_code_prompt = "Enter the eight-digit code from Cap Settings."
+linux_stop_links = "Before recording a display or area, get a code here. When a Stop link arrives, you have 60 seconds to run Cap --review-stop in a terminal outside the capture."
 title = "Automation"
 
 [screenshot_output.output]
@@ -5214,12 +5260,29 @@ with_wallpaper = "With wallpaper"
 [text_capture]
 overlay_pill = "Copy text"
 
+[text_capture.download]
+title = "Choose a text reader"
+description = "Download a model to read text faster, or use Apple OCR without a download. Cap uses Apple OCR when you select a language."
+privacy = "Both read text on your Mac without uploading your screenshot."
+apple = "Use Apple OCR"
+download = "Download ({size} MB)"
+downloading = "Downloading text recognition model…"
+percent = "{percent}%"
+failed = "Couldn’t download the model"
+failed_description = "Try again or use Apple OCR without a download."
+retry = "Retry"
+use_installed = "Use downloaded model"
+installed = "The model is ready. Use it or switch to Apple OCR. Cap uses Apple OCR when you select a language."
+
 [text_capture.link]
 copy = "Copy"
 open = "Open"
 title = "Found a link"
 
 [text_capture.settings]
+reader = "Text reader"
+manage_reader = "Manage…"
+reader_description = "Choose between the downloaded model and Apple’s built-in reader. If you select a language, Cap uses Apple OCR."
 ask_before_opening_links = "Ask before opening links"
 ask_before_opening_links_description = "A link in a QR code offers Open and Copy. When off, the link is copied right away."
 automatic_language = "Detect language"
@@ -5247,6 +5310,7 @@ initializing = "Getting text recognition ready. This happens after an install or
 keep_lines = { text = "Keep lines", context = "Switch on the Copy Text from Screen result: copy the text with its line breaks." }
 needs_tesseract = { text = "Copy text needs Tesseract. Install it with your package manager, then try again.", context = "Linux, on a distribution Cap has no install command for. Tesseract is a product name; keep it." }
 needs_tesseract_command = { text = "Copy text needs Tesseract. Run this command to install it:", context = "Linux. Tesseract is a product name; keep it. The install command follows on its own line." }
+not_ready = "Text recognition is warming up. Try again shortly."
 paragraphs = { text = "Paragraphs", context = "Switch on the Copy Text from Screen result: copy the text joined into paragraphs." }
 reading = { text = "Reading text…", context = "Shown next to the area while Copy Text from Screen is still reading it." }
 undo = { text = "Undo", context = "Puts back what was on the clipboard before Copy Text from Screen." }
@@ -5351,21 +5415,32 @@ reset_warnings_description = { text = "Bring back every question you chose not t
 reset_warnings_label = { text = "“Don't ask again” questions", context = "Row label. Use the same wording as the Don't ask again checkbox." }
 
 [scrolling_capture]
+start_auto = "Start Auto-Scroll"
+scrolling_now = "Scrolling automatically"
+stop_capture = "Stop"
+end_reached = "End of page"
+no_movement = "Nothing scrolled"
+paused = "Stopped at last match"
+changed_target = "Scroll target unavailable"
+save_progress = "Save captured part"
 menu = "Scrolling screenshot"
 move_cursor_here = "Move the pointer here, then scroll"
 slow_down = "Slow down a little"
 scroll_back = "Scroll back up a little"
+no_overlap = "Scroll back to where you started"
 very_large = "Getting very long"
-full = "Maximum size reached. Click Done to save it."
+full = "Maximum size reached"
 needs_permission = "Auto-scroll needs Accessibility access"
 cancel = "Cancel"
 done = "Done"
-bar_hint = "Scroll slowly. Keep only the moving part inside."
-picker_hint = "Drag over the area to scroll"
+save_frame = "Save single frame"
+bar_hint = "Scroll inside the selection"
+picker_hint = "Click a window or drag to select an area"
+picker_hint_area = "Drag over the area to scroll"
 auto_scroll = "Auto-Scroll"
 auto_scroll_stop = "Stop Auto-Scroll"
 start_capture = "Start"
-grab_failed = "Cap can't capture this area right now. Click Done to keep what was captured."
+grab_failed = "Can’t capture this area"
 
 [all_in_one]
 capture = "Capture"
@@ -5577,7 +5652,6 @@ crop = "Crop"
 custom_ratio = "Custom ratio"
 fill = "Fill color"
 flatten = "Merge edits into image"
-flatten_hint = "(merged into the image)"
 flip_horizontal = "Flip horizontal"
 freeform = "Freeform"
 height = "Height:"
@@ -5668,7 +5742,7 @@ title = "Use Print Screen for Cap screenshots?"
 use_print_screen = { text = "Use Print Screen for screenshots...", context = "Button: turns off the Windows Snipping Tool binding and binds Print Screen to the Screenshot area shortcut." }
 
 [capture_overlay.picker]
-idle = "Drag for an area · click a window"
+idle = "Drag to select an area or click a window"
 
 [capture_overlay.hints]
 keys_mac = "Hold ⌃ to copy · ⇧ no background · arrows nudge 1 pt"
@@ -5731,3 +5805,35 @@ name = { text = "{target} ({kind}) {date} {time}", context = "Name of a new scre
 area = { text = "Area", context = "Screenshot of a dragged area, shown in brackets in the screenshot's name." }
 display = { text = "Display", context = "Screenshot of a whole display, shown in brackets in the screenshot's name." }
 window = { text = "Window", context = "Screenshot of one window, shown in brackets in the screenshot's name." }
+
+[editor.voiceover]
+storage_failed = "Cap couldn’t write the voiceover. Check the project folder and free disk space."
+storage_stopped = "Recording stopped early. Your voiceover may be incomplete. Check the available disk space."
+recovery = "Cap couldn’t finish saving the voiceover. The recovery file may be incomplete."
+playback_stopped = "Playback stopped before the end of the project."
+finish_before_closing = "Stop or discard your voiceover before closing the editor."
+interrupted = "The microphone stopped. Your voiceover was saved up to that point."
+title = "Voiceover"
+busy = "Finish recording or importing before you start a voiceover."
+play_audio = "Play project audio while recording"
+system_default = "System default"
+permission = "Allow Cap to use your microphone in System Settings."
+failed = "Couldn’t save the voiceover. Check your microphone and free disk space."
+starting = "Starting…"
+discard = "Discard"
+stop = "Stop"
+hint = "Keep recording past the video. Press Space to stop or Esc to discard."
+
+[editor.quick_tools]
+zoom = "Zoom to a point"
+sensitive = "Hide sensitive information"
+highlight = "Highlight an area"
+add_text = "Add text"
+place_zoom = "Click where you want to zoom in"
+move_zoom = "Click to move this zoom’s focus"
+draw_mask = "Drag over the area you want to hide"
+draw_highlight = "Drag around the area you want to highlight"
+place_text = "Click to place text"
+follow = "Follow cursor"
+no_room = "Leave at least one second between zooms."
+screen_only = "Click inside the recorded screen to set the zoom."

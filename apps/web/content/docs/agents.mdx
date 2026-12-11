@@ -8,7 +8,13 @@ Cap can be used end to end from an AI agent. Your agent can record your screen, 
 
 <CopyablePrompt />
 
+## Connect Cap Desktop
+
+In Cap 0.7, open **Settings → MCP & CLI**. Choose **Record**, **Edit** or **Record & edit** beside Codex, Claude Code or Cursor, switch on access and restart the agent. For any other MCP client, choose **Other agent → Set up**. You can work locally without signing in or installing a terminal command.
+
 ## The fastest way to start
+
+Use the setup prompt for the CLI, skill and cloud tools. It gives new MCP connections cloud tools only and preserves any Studio access you already enabled.
 
 1. Select **Copy Agent Setup Prompt** above.
 2. Paste it into Codex, Claude Code, Cursor, OpenCode, or another agent that can run shell commands.
@@ -52,7 +58,7 @@ The Cap skill teaches a compatible agent to reach for Cap CLI or MCP before brow
 
 ### Local MCP
 
-`cap mcp serve` exposes structured Cap tools over local stdio. MCP works well for library reads, safe writes, resources, and browser handoffs. Secure input and local file actions intentionally stay in the CLI.
+`cap mcp serve` exposes cloud tools over local stdio. For an agent you trust with your screen, devices and files, `cap mcp serve --studio` also provides local recording and editing tools. Enter passwords and storage credentials only in a secure terminal.
 
 [Set up your agent](/docs/agents/setup) covers Codex, Claude Code, OpenCode, Cursor, and generic MCP clients.
 
@@ -62,7 +68,8 @@ Cap's agent surface is designed around explicit boundaries:
 
 - Read operations and waits do not start AI, transcription, or paid processing.
 - Mutations require the agent to show the proposed action and get your confirmation.
-- Passwords, storage credentials, API keys, image files, and newly issued developer credentials stay out of MCP and chat.
+- Keep passwords, storage credentials, API keys, profile and organization images, and newly issued developer credentials out of MCP and chat.
+- With local access, `studio_screenshot` and `studio_frame` send PNG previews to your agent. Only authorize views you want the agent to see.
 - Browser approval uses a focused Cap or provider handoff; the agent re-reads state afterward.
 - Durable operations return an operation ID, and the agent waits for the terminal state instead of treating “accepted” as success.
 - Permissions remain server-enforced. Installing an integration does not grant it access to your Cap account.

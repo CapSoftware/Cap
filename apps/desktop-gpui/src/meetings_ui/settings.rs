@@ -2,6 +2,7 @@ pub(crate) mod accounts;
 mod calendars;
 mod dictionary;
 mod page;
+pub(crate) mod picker;
 pub(crate) mod shared;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -23,10 +24,27 @@ use crate::{
     ui,
 };
 
+use accounts::LinkForm;
 use shared::{Access, CloudState};
 
 pub fn open(cx: &mut App) {
     crate::app_windows::open_settings(Page::Meetings, cx);
+}
+
+pub(crate) fn open_calendars(cx: &mut App) {
+    open(cx);
+    cx.defer(|cx| {
+        if let Some(window) = cx.global::<crate::app_windows::AppWindows>().settings {
+            window
+                .update(cx, |view, _, cx| {
+                    if view.page == Page::Meetings {
+                        view.pages.meetings.scroll_to_calendars.set(true);
+                        cx.notify();
+                    }
+                })
+                .ok();
+        }
+    });
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,16 +172,9 @@ impl Flag {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AddChoice {
+    Account(crate::meetings::accounts::Provider, accounts::Action),
     System,
     Link,
-}
-
-pub(crate) fn add_choices(has_system: bool) -> Vec<AddChoice> {
-    if cfg!(target_os = "macos") && !has_system {
-        vec![AddChoice::System, AddChoice::Link]
-    } else {
-        vec![AddChoice::Link]
-    }
 }
 
 pub(crate) fn lead_label(secs: u32) -> &'static str {
@@ -270,7 +281,9 @@ pub(crate) struct PageState {
     pub(crate) sounds_for: Option<usize>,
     pub(crate) sounds_input: Entity<ui::TextInputState>,
     pub(crate) sounds_draft: String,
-    pub(crate) link_form: bool,
+    pub(crate) link_form: LinkForm,
+    calendar_choices: Vec<AddChoice>,
+    pub(crate) scroll_to_calendars: std::cell::Cell<bool>,
     pub(crate) add_error: Option<CalendarError>,
     pub(crate) added: Option<String>,
     /// The account just disconnected here, whose row says so until it is
@@ -278,6 +291,7 @@ pub(crate) struct PageState {
     pub(crate) disconnected: Option<crate::meetings::accounts::Provider>,
     pub(crate) help_open: bool,
     pub(crate) expanded_system: bool,
+    pub(crate) pickers: picker::Pickers,
     pub(crate) audio: Access,
     pub(crate) accessibility: Access,
     pub(crate) calendar: Access,
@@ -305,12 +319,6 @@ impl PageState {
             cx.subscribe(&sounds_input, |this, input, event, cx| {
                 this.meetings_field_event(Field::Sounds, input, event, cx)
             }),
-            cx.subscribe(&url_input, |this, input, event, cx| {
-                this.meetings_field_event(Field::Url, input, event, cx)
-            }),
-            cx.subscribe(&name_input, |this, input, event, cx| {
-                this.meetings_field_event(Field::Name, input, event, cx)
-            }),
             cx.subscribe(&vocab_input, |this, input, event, cx| {
                 this.meetings_field_event(Field::Vocabulary, input, event, cx)
             }),
@@ -322,6 +330,22 @@ impl PageState {
                 }
             }),
         ];
+        for (field, input) in [(Field::Url, &url_input), (Field::Name, &name_input)] {
+            subscriptions.push(cx.subscribe_in(
+                input,
+                window,
+                move |this, input, event, window, cx| {
+                    this.meetings_field_event(field, input.clone(), event, cx);
+                    if matches!(
+                        event,
+                        ui::TextInputEvent::Confirmed | ui::TextInputEvent::Cancelled
+                    ) && this.pages.meetings.link_form == LinkForm::Closed
+                    {
+                        this.focus_root(window, cx);
+                    }
+                },
+            ));
+        }
         let mut settings = MeetingSettings::default();
         let mut cloud = CloudState::SignedOut;
         if let Some(meetings) = Meetings::try_global(cx) {
@@ -332,7 +356,12 @@ impl PageState {
                     MeetingEvent::SettingsChanged => {
                         this.pages.meetings.settings = meetings.read(cx).settings().clone();
                     }
-                    MeetingEvent::CalendarChanged => {}
+                    MeetingEvent::CalendarChanged => {
+                        this.pages
+                            .meetings
+                            .pickers
+                            .reconcile(meetings.read(cx).calendar_sources());
+                    }
                     _ => return,
                 }
                 if this.page == Page::Meetings {
@@ -360,12 +389,15 @@ impl PageState {
             sounds_for: None,
             sounds_input,
             sounds_draft: String::new(),
-            link_form: false,
+            link_form: LinkForm::Closed,
+            calendar_choices: Vec::new(),
+            scroll_to_calendars: std::cell::Cell::new(false),
             add_error: None,
             added: None,
             disconnected: None,
             help_open: false,
             expanded_system: false,
+            pickers: picker::Pickers::default(),
             audio: Access::NotNeeded,
             accessibility: Access::NotNeeded,
             calendar: Access::Unsupported,
@@ -726,6 +758,41 @@ impl SettingsWindow {
         });
     }
 
+    fn meetings_clear_link(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.pages.meetings;
+        state.link_form = LinkForm::Closed;
+        state.add_error = None;
+        state.url_draft.clear();
+        state.name_draft.clear();
+        for field in [&state.url_input, &state.name_input] {
+            field.update(cx, |input, cx| {
+                input.set_text("", cx);
+                input.clear_history();
+            });
+        }
+    }
+
+    pub(crate) fn meetings_show_link(
+        &mut self,
+        form: LinkForm,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pages.meetings.link_form != form {
+            self.meetings_clear_link(cx);
+        }
+        self.pages.meetings.link_form = form;
+        if form == LinkForm::Closed {
+            self.focus_root(window, cx);
+        } else {
+            self.pages
+                .meetings
+                .url_input
+                .update(cx, |input, cx| input.focus_and_select_all(window, cx));
+        }
+        cx.notify();
+    }
+
     pub(crate) fn meetings_add_link(&mut self, cx: &mut Context<Self>) {
         let url = self.pages.meetings.url_draft.trim().to_string();
         if url.is_empty() {
@@ -738,15 +805,8 @@ impl SettingsWindow {
         };
         match meetings.update(cx, |m, cx| m.add_calendar_feed(&url, name, cx)) {
             Ok(id) => {
-                let state = &mut self.pages.meetings;
-                state.added = Some(id);
-                state.add_error = None;
-                state.link_form = false;
-                state.url_draft.clear();
-                state.name_draft.clear();
-                let (url_input, name_input) = (state.url_input.clone(), state.name_input.clone());
-                url_input.update(cx, |i, cx| i.set_text("", cx));
-                name_input.update(cx, |i, cx| i.set_text("", cx));
+                self.pages.meetings.added = Some(id);
+                self.meetings_clear_link(cx);
             }
             Err(error) => self.pages.meetings.add_error = Some(error),
         }
@@ -870,7 +930,7 @@ impl SettingsWindow {
                 self.meetings_edit_sounds(None, cx);
             }
             ui::TextInputEvent::Cancelled if matches!(field, Field::Url | Field::Name) => {
-                self.pages.meetings.link_form = false;
+                self.meetings_clear_link(cx);
                 cx.notify();
             }
             _ => {}
@@ -977,14 +1037,21 @@ impl SettingsWindow {
                 }));
                 items
             }
-            MeetingsMenu::AddCalendar => add_choices(false)
-                .into_iter()
+            MeetingsMenu::AddCalendar => self
+                .pages
+                .meetings
+                .calendar_choices
+                .iter()
+                .copied()
                 .map(|choice| match choice {
+                    AddChoice::Account(provider, _) => {
+                        ui::MenuItem::new(accounts::name(provider), false)
+                    }
                     AddChoice::System => {
                         ui::MenuItem::new(tr::settings::meetings::calendars::system(), false)
                     }
                     AddChoice::Link => {
-                        ui::MenuItem::new(tr::settings::meetings::calendars::link(), false)
+                        ui::MenuItem::new(tr::meeting_setup::calendar::link_toggle(), false)
                     }
                 })
                 .collect(),
@@ -1095,17 +1162,21 @@ impl SettingsWindow {
                     self.meetings_update(cx, |s| s.notes.summary_language = value);
                 }
             }
-            MeetingsMenu::AddCalendar => match add_choices(self.meetings_has_system(cx)).get(index)
-            {
-                Some(AddChoice::System) => self.meetings_add_system(window, cx),
-                Some(AddChoice::Link) => {
-                    self.pages.meetings.link_form = true;
-                    self.pages.meetings.add_error = None;
-                    let input = self.pages.meetings.url_input.clone();
-                    input.update(cx, |input, cx| input.focus_and_select_all(window, cx));
+            MeetingsMenu::AddCalendar => {
+                let Some(choice) = self.pages.meetings.calendar_choices.get(index).copied() else {
+                    return;
+                };
+                if !self.meetings_add_choices(cx).contains(&choice) {
+                    return;
                 }
-                None => {}
-            },
+                match choice {
+                    AddChoice::Account(provider, action) => {
+                        self.meetings_account_action(provider, action, window, cx)
+                    }
+                    AddChoice::System => self.meetings_add_system(window, cx),
+                    AddChoice::Link => self.meetings_show_link(LinkForm::Other, window, cx),
+                }
+            }
         }
         cx.notify();
     }
@@ -1117,6 +1188,13 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if menu == MeetingsMenu::AddCalendar {
+            self.pages.meetings.calendar_choices = self.meetings_add_choices(cx);
+            if self.pages.meetings.calendar_choices.as_slice() == [AddChoice::Link] {
+                self.meetings_show_link(LinkForm::Other, window, cx);
+                return;
+            }
+        }
         if menu == MeetingsMenu::Template
             && let Some(meetings) = Meetings::try_global(cx)
         {

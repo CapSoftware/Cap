@@ -40,17 +40,18 @@ mod writer;
 
 use gpui::{App, KeyBinding, SharedString, actions};
 
-/// The note the documents window has open, which cleanup leaves alone.
-pub fn open_doc_ids(cx: &App) -> Vec<String> {
+fn open_store(cx: &App) -> Option<&store::DocStore> {
     cx.try_global::<crate::meetings_ui::MeetingWindows>()
         .and_then(|windows| windows.documents)
         .and_then(|handle| handle.downcast::<window::DocumentsWindow>())
-        .and_then(|handle| {
-            handle
-                .read(cx)
-                .ok()
-                .and_then(|root| root.store.read(cx).open.clone())
-        })
+        .and_then(|handle| handle.read(cx).ok())
+        .map(|root| root.store.read(cx))
+}
+
+/// The note the documents window has open, which cleanup leaves alone.
+pub fn open_doc_ids(cx: &App) -> Vec<String> {
+    open_store(cx)
+        .and_then(|store| store.open.clone())
         .into_iter()
         .collect()
 }
@@ -187,13 +188,25 @@ pub fn open_upgrade_window(cx: &mut App) {
     upgrade::open_window(cx);
 }
 
+fn recording_note_missing(source: &crate::meetings::StartSource, store: &store::DocStore) -> bool {
+    use crate::meetings::StartSource;
+    let (StartSource::Resume(id) | StartSource::Into { doc_id: id, .. }) = source else {
+        return false;
+    };
+    // A trash or delete in the window can still be queued behind a save on disk.
+    store.listed && store.get(id).is_none_or(|doc| doc.is_trashed())
+}
+
 /// Start taking notes and land in the note, already listening. Every
 /// "start" entry point (the main window, setup's first run, the tray) should
 /// go through here so they all end in the same place.
 pub fn start_listening(source: crate::meetings::StartSource, cx: &mut App) {
     if !crate::meetings_ui::live::can_record(cx) {
-        crate::meetings_ui::setup::open(cx);
+        crate::meetings_ui::setup::open_for_recording(source, cx);
         return;
+    }
+    if open_store(cx).is_some_and(|store| recording_note_missing(&source, store)) {
+        return start_failed(crate::meetings::MeetingError::NotFound, cx);
     }
     match crate::meetings_ui::live::start(source, cx) {
         Ok(doc_id) => window::open_to_type(doc_id, cx),

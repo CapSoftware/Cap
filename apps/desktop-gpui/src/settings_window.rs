@@ -37,9 +37,9 @@ use crate::{
     sign_in::{SignIn, SignInEvent, SignInOrigin, SignInOutcome},
     store::{
         self, AppTheme, DEFAULT_PROJECT_NAME_TEMPLATE, DEFAULT_SERVER_URL, GENERAL_SETTINGS,
-        GeneralSettings, MainWindowStartBehaviour, PostDeletionBehaviour, RECORDING_START_SAFETY,
-        SettingsEnum, StudioFrameRate, StudioQuality, StudioQualityChoice, UpdateChannel,
-        UpdateDownloadPolicy, WindowCaptureStyle, WindowExclusion,
+        GeneralSettings, INSTANT_RESOLUTION_TIERS, MainWindowStartBehaviour, PostDeletionBehaviour,
+        RECORDING_START_SAFETY, SettingsEnum, StudioFrameRate, StudioQuality, StudioQualityChoice,
+        UpdateChannel, UpdateDownloadPolicy, WindowCaptureStyle, WindowExclusion,
     },
     theme::Theme,
     ui,
@@ -204,6 +204,7 @@ impl Page {
 /// index and, where present, the condition/action index within it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MenuKind {
+    AgentTools(Option<usize>),
     Countdown,
     /// Settings › Screenshots: the self-timer interval and crosshair mode,
     /// popups as the reference shows them.
@@ -374,15 +375,12 @@ const STUDIO_QUALITY_TIERS: &[(StudioQuality, Label, Label)] = &[
     ),
 ];
 
-const INSTANT_RESOLUTION_TIERS: &[(u32, &str, Label)] = &[
-    (1280, "720p", tr::settings::quality::instant::res_720p),
-    (1920, "1080p", tr::settings::quality::instant::res_1080p),
-    (2560, "1440p", tr::settings::quality::instant::res_1440p),
-    (3840, "4K", tr::settings::quality::instant::res_4k),
-];
-
-/// `FREE_INSTANT_MODE_MAX_RESOLUTION`.
-const FREE_INSTANT_MODE_MAX_RESOLUTION: u32 = 1280;
+pub(crate) fn instant_resolution_label(width: u32) -> Option<&'static str> {
+    INSTANT_RESOLUTION_TIERS
+        .iter()
+        .find(|(value, _, _)| *value == width)
+        .map(|(_, label, _)| *label)
+}
 
 // Linux has no way to keep another app's window out of a capture: the
 // ScreenCast portal hands Cap the composited output, and X11 capture reads
@@ -3692,13 +3690,16 @@ impl SettingsWindow {
                 ),
             );
             if let Some(link) = sharing {
+                let link_project = path.clone();
                 actions = actions.child(self.row_button(
                     "recording-instant-link",
                     "icons/link.svg",
                     tr::settings::recordings::open_link(),
                     false,
                     cx,
-                    move |_this, _window, cx| cx.open_url(&link),
+                    move |_this, _window, cx| {
+                        crate::instant_integrity::open_link(&link_project, &link, cx)
+                    },
                 ));
             }
         }
@@ -4166,31 +4167,24 @@ impl SettingsWindow {
         ]
     }
 
-    fn effective_instant_resolution(&self) -> u32 {
-        if self.has_cap_pro {
-            self.settings.instant_mode_max_resolution
-        } else {
-            FREE_INSTANT_MODE_MAX_RESOLUTION
-        }
-    }
-
     fn instant_resolution_locked(&self, resolution: u32) -> bool {
-        !self.has_cap_pro && resolution > FREE_INSTANT_MODE_MAX_RESOLUTION
+        !self.has_cap_pro && resolution > cap_recording::FREE_INSTANT_MODE_MAX_RESOLUTION
     }
 
     fn render_instant_quality(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        let effective = self.effective_instant_resolution();
+        let effective = self.settings.instant_resolution_limit(self.has_cap_pro);
         let summary = INSTANT_RESOLUTION_TIERS
             .iter()
             .find(|(value, _, _)| *value == effective)
             .map(|(_, _, summary)| summary())
             .unwrap_or_default();
-        let description = if self.has_cap_pro {
-            summary
-        } else {
-            tr::settings::quality::instant::free_plan()
-        };
+        let description =
+            if self.has_cap_pro || effective < cap_recording::FREE_INSTANT_MODE_MAX_RESOLUTION {
+                summary
+            } else {
+                tr::settings::quality::instant::free_plan()
+            };
 
         let options = INSTANT_RESOLUTION_TIERS
             .iter()
@@ -4214,12 +4208,39 @@ impl SettingsWindow {
                     self.segmented_raw("instant-resolution", options, cx, |this, index, cx| {
                         this.select_instant_resolution(index, cx)
                     })
+                    .item_padding(px(6.), px(0.))
                     .into_any_element(),
                 )
                 .description(description),
             );
 
-        let mut rows = vec![resolution.into_any_element()];
+        let auto_label = tr::settings::quality::instant::auto_resolution();
+        let auto = self.setting_row(
+            auto_label,
+            Some(tr::settings::quality::instant::auto_resolution_description()),
+            self.toggle(
+                "instant-auto-resolution",
+                auto_label,
+                self.settings.instant_mode_auto_resolution,
+                cx,
+                |this, cx| {
+                    let enabled = !this.settings.instant_mode_auto_resolution;
+                    if store::set_store_setting(
+                        GENERAL_SETTINGS,
+                        store::INSTANT_MODE_AUTO_RESOLUTION_KEY,
+                        Value::Bool(enabled),
+                    ) {
+                        this.settings.instant_mode_auto_resolution = enabled;
+                        this.instant_quality_notice = None;
+                    } else {
+                        this.instant_quality_notice = Some(InstantQualityNotice::SaveFailed);
+                    }
+                    cx.notify();
+                },
+            )
+            .into_any_element(),
+        );
+        let mut rows = vec![resolution.into_any_element(), auto];
         if let Some(InstantQualityNotice::SaveFailed) = self.instant_quality_notice {
             rows.push(
                 div()
@@ -4961,8 +4982,12 @@ impl SettingsWindow {
     /// `StorageSection` -- `recordingsPath`.
     fn render_storage(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        let path = self.settings.recordings_path.clone();
-        let is_custom = path.is_some();
+        let fixed = cap_cli_install::recordings_override();
+        let is_custom = fixed.is_none() && self.settings.recordings_path.is_some();
+        let path = fixed
+            .as_ref()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .or_else(|| self.settings.recordings_path.clone());
         // `Default (Application Support)`
         let display =
             path.unwrap_or_else(|| tr::settings::general::storage::default_location().to_string());
@@ -4987,7 +5012,7 @@ impl SettingsWindow {
             "recordings-pick",
             (ui::ButtonVariant::Dark, None),
             tr::settings::general::storage::choose_folder(),
-            false,
+            fixed.is_some(),
             cx,
             |_, window, cx| {
                 // `commands.pickRecordingsFolder()` opens an NSOpenPanel in
@@ -6411,6 +6436,15 @@ mod tests {
         assert_eq!(bitrate_mbps_at(1.), store::MAX_STUDIO_VIDEO_BITRATE_MBPS);
         assert_eq!(bitrate_fraction(0), 0.);
         assert_eq!(bitrate_fraction(9_999), 1.);
+    }
+
+    #[test]
+    fn instant_resolution_labels_include_the_low_bandwidth_option() {
+        for &(width, label, _) in INSTANT_RESOLUTION_TIERS {
+            assert_eq!(instant_resolution_label(width), Some(label));
+        }
+        assert_eq!(instant_resolution_label(854), Some("480p"));
+        assert_eq!(instant_resolution_label(0), None);
     }
 
     #[test]

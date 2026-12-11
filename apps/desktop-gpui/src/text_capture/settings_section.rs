@@ -27,6 +27,19 @@ impl SettingsWindow {
                 None,
                 vec![
                     self.rows(vec![
+                        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                        self.setting_row(
+                            tr::text_capture::settings::reader(),
+                            Some(tr::text_capture::settings::reader_description()),
+                            self.button(
+                                "text-reader",
+                                (ui::ButtonVariant::Gray, None),
+                                tr::text_capture::settings::manage_reader(),
+                                false,
+                                cx,
+                                |_, _, cx| super::download::manage(cx),
+                            ).into_any_element(),
+                        ),
                         self.setting_row(
                             tr::text_capture::settings::language(),
                             None,

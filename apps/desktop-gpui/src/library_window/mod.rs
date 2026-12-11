@@ -2798,7 +2798,7 @@ impl LibraryWindow {
     /// No extra elements and no fade: a fade repainted the window for every
     /// batch of pictures that landed. `None` when the file is missing or
     /// unreadable, so the caller draws something else.
-    fn picture(&self, item: &Item, path: &Path, height: f32, radius: f32) -> Option<gpui::Div> {
+    fn picture(&self, path: &Path, height: f32, radius: f32) -> Option<gpui::Div> {
         let dark = self.palette.dark;
         let image = match self.thumbs.picture(path) {
             thumbs::Picture::Failed => return None,
@@ -2871,7 +2871,7 @@ impl LibraryWindow {
         if let Some(well) = item
             .thumbnail
             .as_deref()
-            .and_then(|path| self.picture(item, path, height, radius))
+            .and_then(|path| self.picture(path, height, radius))
         {
             return well
                 .when_some(
@@ -3087,7 +3087,7 @@ impl LibraryWindow {
         if let Some(well) = item
             .thumbnail
             .as_deref()
-            .and_then(|path| self.picture(item, path, h, radius))
+            .and_then(|path| self.picture(path, h, radius))
         {
             return well.w(px(w)).flex_shrink_0().into_any_element();
         }
@@ -3674,13 +3674,6 @@ impl LibraryWindow {
     }
 
     fn render_collection(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.visible.is_empty() {
-            return div()
-                .flex_1()
-                .px(px(style::CONTENT_PAD))
-                .child(self.render_empty())
-                .into_any_element();
-        }
         let width = self.content_width(window);
         match self.layout {
             Layout::List => {
@@ -3737,25 +3730,53 @@ impl LibraryWindow {
 
     fn render_empty(&self) -> AnyElement {
         let p = self.palette;
-        let (title, body) = empty_state(
-            &self.section,
-            self.recording_filter,
-            !self.query.is_empty(),
-        );
+        let (title, body) =
+            empty_state(&self.section, self.recording_filter, !self.query.is_empty());
+        let icon = if !self.query.is_empty() {
+            "icons/search.svg"
+        } else {
+            match &self.section {
+                Section::Home => "icons/layers.svg",
+                Section::Kind(kind) => kind.icon(),
+                Section::Pinned => "icons/pin.svg",
+                Section::Folder(_) => "icons/folder.svg",
+                Section::Smart(_) => "icons/sliders-horizontal.svg",
+                Section::Trash => "icons/trash.svg",
+            }
+        };
         div()
-            .pt(px(80.))
+            .flex_1()
             .flex()
             .flex_col()
             .items_center()
+            .justify_center()
+            .text_center()
+            .px(px(24.))
+            .py(px(48.))
             .gap(px(6.))
             .child(
+                svg()
+                    .path(icon)
+                    .size(px(36.))
+                    .mb(px(10.))
+                    .text_color(p.muted),
+            )
+            .child(
                 div()
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(17.))
+                    .line_height(px(23.))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.text)
                     .child(title),
             )
-            .child(div().text_size(px(13.)).text_color(p.muted).child(body))
+            .child(
+                div()
+                    .max_w(px(420.))
+                    .text_size(px(13.))
+                    .line_height(px(19.))
+                    .text_color(p.muted)
+                    .child(body),
+            )
             .into_any_element()
     }
 
@@ -4354,6 +4375,13 @@ impl Render for LibraryWindow {
             style::PLAIN_WINDOW_RADIUS
         };
         let body = match (&self.section, self.layout) {
+            _ if self.visible.is_empty()
+                && (self.section != Section::Home
+                    || !self.query.is_empty()
+                    || self.up_next.is_none()) =>
+            {
+                self.render_empty()
+            }
             (Section::Home, Layout::Grid) if self.query.is_empty() => {
                 self.render_home_gallery(window, cx)
             }

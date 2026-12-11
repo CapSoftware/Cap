@@ -24,6 +24,27 @@ use crate::bounds::{
 mod wayland;
 
 #[derive(Clone, Copy)]
+enum Output {
+    X11(u32),
+    Wayland { uuid: uuid::Uuid, internal: bool },
+}
+
+fn internal_connector(name: &str) -> bool {
+    ["eDP", "LVDS", "DSI"].iter().any(|kind| {
+        let Some((prefix, index)) = name.split_at_checked(kind.len()) else {
+            return false;
+        };
+        prefix.eq_ignore_ascii_case(kind)
+            && (index.is_empty()
+                || index
+                    .strip_prefix('-')
+                    .unwrap_or(index)
+                    .split('-')
+                    .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())))
+    })
+}
+
+#[derive(Clone, Copy)]
 pub struct DisplayImpl {
     id: u32,
     x: i32,
@@ -32,7 +53,7 @@ pub struct DisplayImpl {
     height: u32,
     refresh_rate: f64,
     logical_bounds: Option<LogicalBounds>,
-    wayland_uuid: Option<uuid::Uuid>,
+    output: Option<Output>,
 }
 
 impl DisplayImpl {
@@ -45,28 +66,41 @@ impl DisplayImpl {
             height: 0,
             refresh_rate: 60.0,
             logical_bounds: None,
-            wayland_uuid: None,
+            output: None,
         })
     }
 
     pub fn list() -> Vec<Self> {
+        Self::list_for_session().unwrap_or_else(wayland_displays)
+    }
+
+    pub fn list_for_session() -> Option<Vec<Self>> {
         if prefers_wayland() {
-            return wayland_displays();
+            return Some(wayland_displays());
         }
-        let Ok((conn, screen_num)) = x11_connection() else {
-            return wayland_displays();
-        };
-        displays_on_connection(&conn, screen_num)
+        let (conn, screen_num) = x11_connection().ok()?;
+        Some(displays_on_connection(&conn, screen_num))
     }
 
     pub fn wayland_uuid(&self) -> Option<uuid::Uuid> {
-        self.wayland_uuid
+        match self.output {
+            Some(Output::Wayland { uuid, .. }) => Some(uuid),
+            _ => None,
+        }
+    }
+
+    pub fn is_internal_panel(&self) -> bool {
+        match self.output {
+            Some(Output::Wayland { internal, .. }) => internal,
+            Some(Output::X11(output)) => x11_internal_panel(output).unwrap_or(false),
+            None => false,
+        }
     }
 
     /// Whether this is the Wayland output with this name, for example a
     /// ScreenCast portal stream's `mapping_id`.
     pub fn is_wayland_output(&self, name: &str) -> bool {
-        self.wayland_uuid
+        self.wayland_uuid()
             .is_some_and(|uuid| wayland::output_uuid(name) == Some(uuid))
     }
 
@@ -369,6 +403,22 @@ fn x11_connection() -> Result<(RustConnection, usize), x11rb::errors::ConnectErr
     x11rb::connect(None)
 }
 
+fn x11_internal_panel(output: u32) -> Option<bool> {
+    let (conn, screen) = x11_connection().ok()?;
+    let root = conn.setup().roots.get(screen)?.root;
+    let resources = conn
+        .randr_get_screen_resources_current(root)
+        .ok()?
+        .reply()
+        .ok()?;
+    let info = conn
+        .randr_get_output_info(output, resources.config_timestamp)
+        .ok()?
+        .reply()
+        .ok()?;
+    Some(info.crtc != 0 && internal_connector(std::str::from_utf8(&info.name).ok()?))
+}
+
 fn wayland_displays() -> Vec<DisplayImpl> {
     if env::var_os("WAYLAND_DISPLAY").is_none() {
         return Vec::new();
@@ -662,7 +712,10 @@ fn recv_displays(
                     height: monitor.height.into(),
                     refresh_rate: 60.0,
                     logical_bounds: None,
-                    wayland_uuid: None,
+                    output: match monitor.outputs.as_slice() {
+                        [output] => Some(Output::X11(*output)),
+                        _ => None,
+                    },
                 })
                 .collect::<Vec<_>>()
         })
@@ -678,7 +731,7 @@ fn recv_displays(
         height: screen_height.into(),
         refresh_rate: 60.0,
         logical_bounds: None,
-        wayland_uuid: None,
+        output: None,
     }]
 }
 
@@ -890,8 +943,8 @@ fn resolve_owner_name(
 mod tests {
     use super::{
         DisplayImpl, PhysicalBounds, PhysicalPosition, PhysicalSize, ReplyOutcome, WindowImpl,
-        WindowReplies, cardinal_from_reply, display_for_bounds, is_vanished_error_kind,
-        parse_window_replies, property_text, resolve_owner_name,
+        WindowReplies, cardinal_from_reply, display_for_bounds, internal_connector,
+        is_vanished_error_kind, parse_window_replies, property_text, resolve_owner_name,
     };
     use x11rb::protocol::{
         ErrorKind,
@@ -902,6 +955,31 @@ mod tests {
         rust_connection::RustConnection,
     };
 
+    #[test]
+    fn only_builtin_connector_names_identify_internal_panels() {
+        for name in [
+            "eDP-1", "eDP1", "eDP-1-1", "LVDS-0", "LVDS1", "DSI-2", "edp", "DSI",
+        ] {
+            assert!(internal_connector(name), "{name}");
+        }
+        for name in [
+            "",
+            "DP-1",
+            "HDMI-A-1",
+            "DVI-D-1",
+            "XWAYLAND0",
+            "Virtual-1",
+            "DP-eDP-1",
+            "eDP-",
+            "eDP-1-test",
+            "LVDS dock",
+            "DSIfoo",
+            "🖥",
+        ] {
+            assert!(!internal_connector(name), "{name}");
+        }
+    }
+
     fn display_box(x: i32, y: i32, width: u32, height: u32) -> DisplayImpl {
         DisplayImpl {
             id: 0,
@@ -911,7 +989,7 @@ mod tests {
             height,
             refresh_rate: 60.0,
             logical_bounds: None,
-            wayland_uuid: None,
+            output: None,
         }
     }
 
@@ -924,7 +1002,7 @@ mod tests {
             height,
             refresh_rate: 60.0,
             logical_bounds: None,
-            wayland_uuid: None,
+            output: None,
         }
     }
 

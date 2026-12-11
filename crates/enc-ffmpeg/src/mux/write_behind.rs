@@ -79,6 +79,8 @@ pub(crate) trait MuxTarget: Send + 'static {
 
     fn packet_written(&mut self) {}
 
+    fn inline_write_failed(&mut self) {}
+
     /// The marker to raise around this target's writes, when someone waits
     /// on its writer.
     #[cfg(windows)]
@@ -177,6 +179,27 @@ impl<M: MuxTarget> MuxSink<M> {
         }
     }
 
+    pub fn on_packet_loss(&self, report: impl FnOnce() + Send + 'static) {
+        if let Self::Behind(writer) = self {
+            *lock(&writer.shared.on_loss) = Some(Box::new(report));
+        }
+    }
+
+    pub(super) fn on_incomplete_video(&mut self, report: impl Fn() + Send + Sync + 'static) {
+        if let Self::Behind(writer) = self {
+            let report = Arc::new(report);
+            writer.report_unclaimed = Some(report.clone());
+            self.on_packet_loss(move || report());
+        }
+    }
+
+    pub(super) fn video_failure_report(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        match self {
+            Self::Behind(writer) => writer.report_unclaimed.clone(),
+            Self::Direct(_) | Self::Detached => None,
+        }
+    }
+
     pub fn lost_packets_counter(&self) -> Option<Arc<AtomicU64>> {
         match self {
             Self::Behind(writer) => Some(writer.shared.packets_lost.clone()),
@@ -271,16 +294,18 @@ impl<M: MuxTarget> PacketSink for MuxSink<M> {
 
     fn write_packet(&mut self, packet: Packet) -> Result<(), ffmpeg::Error> {
         match self {
-            #[cfg(not(windows))]
-            Self::Direct(target) => packet.write_interleaved(target.output_mut()),
-            #[cfg(windows)]
             Self::Direct(target) => {
+                #[cfg(windows)]
                 if let Some(call) = target.storage_call() {
                     call.set(true);
                 }
                 let written = packet.write_interleaved(target.output_mut());
+                #[cfg(windows)]
                 if let Some(call) = target.storage_call() {
                     call.set(false);
+                }
+                if written.is_err() {
+                    target.inline_write_failed();
                 }
                 written
             }
@@ -373,6 +398,7 @@ struct Shared<M> {
     finalizer_claimed: AtomicBool,
     packets_written: Arc<AtomicU64>,
     packets_lost: Arc<AtomicU64>,
+    on_loss: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     target: Mutex<M>,
 }
 
@@ -392,6 +418,13 @@ impl<M> Shared<M> {
             .wait_timeout(queue, timeout)
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .0
+    }
+
+    fn report_loss(&self) {
+        let report = lock(&self.on_loss).take();
+        if let Some(report) = report {
+            report();
+        }
     }
 
     fn discard_packets(&self, queue: &mut Queue<M>) -> (usize, usize) {
@@ -434,6 +467,7 @@ pub(crate) struct WriteBehind<M: MuxTarget> {
     budget: usize,
     label: &'static str,
     limits: FinishLimits,
+    report_unclaimed: Option<Arc<dyn Fn() + Send + Sync>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -466,6 +500,7 @@ impl<M: MuxTarget> WriteBehind<M> {
             finalizer_claimed: AtomicBool::new(false),
             packets_written: Arc::new(AtomicU64::new(0)),
             packets_lost: Arc::new(AtomicU64::new(0)),
+            on_loss: Mutex::new(None),
             target: Mutex::new(target),
         });
         let spawned = std::thread::Builder::new()
@@ -492,6 +527,7 @@ impl<M: MuxTarget> WriteBehind<M> {
             budget,
             label,
             limits,
+            report_unclaimed: None,
             thread: Some(thread),
         })
     }
@@ -587,6 +623,9 @@ impl<M: MuxTarget> WriteBehind<M> {
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     let _ = thread.join();
+                    if let Some(report) = &self.report_unclaimed {
+                        report();
+                    }
                     tracing::error!(writer = self.label, "Output writer exited before finishing");
                     return Err(StorageStalled);
                 }
@@ -603,6 +642,7 @@ impl<M: MuxTarget> WriteBehind<M> {
                 truncated = true;
                 let (packets, bytes) = self.shared.discard_packets(&mut lock(&self.shared.queue));
                 if packets > 0 {
+                    self.shared.report_loss();
                     tracing::warn!(
                         writer = self.label,
                         discarded_packets = packets,
@@ -634,9 +674,15 @@ impl<M: MuxTarget> WriteBehind<M> {
                     );
                     return Err(StorageStalled);
                 }
+                let queued_bytes = queue.bytes;
+                drop(queue);
+                if !running && let Some(report) = &self.report_unclaimed {
+                    // The writer may already have taken the packet callback but not yet run it.
+                    report();
+                }
                 tracing::error!(
                     writer = self.label,
-                    queued_bytes = queue.bytes,
+                    queued_bytes,
                     "Output storage stalled while finishing; leaving the recording for recovery and writing the buffer once storage recovers"
                 );
                 return Err(StorageStalled);
@@ -659,6 +705,9 @@ impl<M: MuxTarget> Drop for WriteBehind<M> {
         }
         let exited = queue.exited;
         drop(queue);
+        if let Some(report) = &self.report_unclaimed {
+            report();
+        }
         if exited {
             let _ = thread.join();
         }
@@ -771,6 +820,9 @@ fn run_writer<M: MuxTarget>(shared: &Shared<M>, label: &'static str) {
         if let Some(Err(error)) = result
             && (error_count == 1 || error_count.is_multiple_of(WRITE_ERROR_LOG_INTERVAL))
         {
+            if error_count == 1 {
+                shared.report_loss();
+            }
             tracing::warn!(
                 writer = label,
                 %error,
@@ -1086,6 +1138,8 @@ mod tests {
             total: Duration::from_secs(2),
         };
         let mut sink = behind(target, 1 << 20, limits);
+        let (tx, rx) = mpsc::channel();
+        sink.on_packet_loss(move || tx.send(()).unwrap());
         for pts in 0..40 {
             sink.write_packet(packet(pts * 1024, 64)).unwrap();
         }
@@ -1104,6 +1158,7 @@ mod tests {
         assert!(in_file < 40, "the tail was discarded");
         assert_eq!(written_packets(&sink), in_file);
         assert_eq!(lost_packets(&sink), 40 - in_file);
+        rx.try_recv().unwrap();
     }
 
     #[test]
@@ -1119,6 +1174,155 @@ mod tests {
         assert_eq!(written_pts(&path).len(), 2);
         assert_eq!(written_packets(&sink), 2);
         assert_eq!(lost_packets(&sink), 1);
+    }
+
+    #[test]
+    fn incomplete_video_warning_precedes_an_unclaimed_timeout() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("out.nut");
+        let mut sink = behind(
+            nut_target(&path),
+            1 << 20,
+            FinishLimits {
+                drain: Duration::from_millis(100),
+                total: Duration::from_millis(300),
+            },
+        );
+        let (tx, rx) = mpsc::channel();
+        let shared = shared(&sink);
+        let check = Arc::downgrade(&shared);
+        sink.on_incomplete_video(move || {
+            let shared = check.upgrade().unwrap();
+            assert!(shared.queue.try_lock().is_ok());
+            tx.send(()).unwrap();
+        });
+        let stalled = lock(&shared.target);
+        sink.write_packet(packet(0, 64)).unwrap();
+        assert_eq!(
+            sink.finish(|_| Ok(()), |_, _| panic!("unclaimed")),
+            Err::<(), _>(StorageStalled)
+        );
+        rx.try_recv().unwrap();
+        drop(stalled);
+        sink.drain();
+        assert_eq!(lost_packets(&sink), 0);
+        assert_eq!(written_packets(&sink), 1);
+    }
+
+    #[test]
+    fn unclaimed_timeout_reports_even_while_the_packet_warning_is_stalled() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("out.nut");
+        let mut sink = behind(
+            nut_target(&path),
+            1 << 20,
+            FinishLimits {
+                drain: Duration::from_millis(100),
+                total: Duration::from_millis(300),
+            },
+        );
+        let first = AtomicBool::new(true);
+        let (started, inside) = mpsc::channel();
+        let (resume, release) = mpsc::channel();
+        let release = Mutex::new(release);
+        let (marked, marker) = mpsc::channel();
+        sink.on_incomplete_video(move || {
+            if first.swap(false, Ordering::AcqRel) {
+                started.send(()).unwrap();
+                lock(&release).recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+            marked.send(()).unwrap();
+        });
+        sink.write_packet(invalid_packet(0)).unwrap();
+        inside.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(sink.finish(|_| Ok(()), |_, _| ()), Err(StorageStalled));
+        marker.try_recv().unwrap();
+        resume.send(()).unwrap();
+        marker.recv_timeout(Duration::from_secs(2)).unwrap();
+        sink.drain();
+        assert_eq!(lost_packets(&sink), 1);
+    }
+
+    #[test]
+    fn abandoning_unfinished_video_warns_before_drop_returns() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut sink = behind(
+            nut_target(&directory.path().join("out.nut")),
+            1 << 20,
+            FinishLimits::DEFAULT,
+        );
+        let (tx, rx) = mpsc::channel();
+        sink.on_incomplete_video(move || tx.send(()).unwrap());
+        let shared = shared(&sink);
+        let stalled = lock(&shared.target);
+        sink.write_packet(packet(0, 64)).unwrap();
+        sink.write_packet(packet(1, 64)).unwrap();
+        drop(sink);
+        rx.try_recv().unwrap();
+        assert!(shared.packets_lost.load(Ordering::Relaxed) > 0);
+        drop(stalled);
+    }
+
+    #[test]
+    fn claimed_trailer_delay_alone_never_reports_lost_video() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("out.nut");
+        let mut sink = behind(
+            nut_target(&path),
+            1 << 20,
+            FinishLimits {
+                drain: Duration::from_millis(100),
+                total: Duration::from_millis(300),
+            },
+        );
+        let (tx, rx) = mpsc::channel();
+        sink.on_incomplete_video(move || tx.send(()).unwrap());
+        let (resume, blocked) = mpsc::channel();
+        let mut pending = None;
+        assert_eq!(
+            sink.finish_tracking(
+                |_| Ok(()),
+                move |_, _| {
+                    blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                },
+                Some(&mut pending)
+            ),
+            Err(StorageStalled)
+        );
+        assert!(rx.try_recv().is_err());
+        resume.send(()).unwrap();
+        pending
+            .unwrap()
+            .wait_until(Instant::now() + Duration::from_secs(2))
+            .unwrap();
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn packet_loss_after_a_stalled_finish_is_still_reported() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("out.nut");
+        let limits = FinishLimits {
+            drain: Duration::from_millis(100),
+            total: Duration::from_millis(300),
+        };
+        let mut sink = behind(nut_target(&path), 1 << 20, limits);
+        let (tx, rx) = mpsc::channel();
+        sink.on_packet_loss(move || tx.send(()).unwrap());
+        let shared = shared(&sink);
+        let stalled = lock(&shared.target);
+        sink.write_packet(invalid_packet(0)).unwrap();
+        sink.write_packet(invalid_packet(1024)).unwrap();
+        assert_eq!(sink.finish(|_| Ok(()), |_, _| ()), Err(StorageStalled));
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        drop(stalled);
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        sink.drain();
+        assert_eq!(lost_packets(&sink), 2);
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
     }
 
     #[test]

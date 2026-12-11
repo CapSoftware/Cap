@@ -13,6 +13,8 @@ import time
 
 from gi.repository import Gio, GLib
 
+from sni_host import own_host_name
+
 bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 
 
@@ -77,6 +79,7 @@ def wait_for_cap(seconds):
 
 
 def main():
+    own_host_name(bus)
     cap = None
     for line in sys.stdin:
         cmd, _, arg = line.strip().partition(" ")

@@ -103,6 +103,7 @@ fn segment(shot: Shot) -> ZoomSegment {
         out_speed: 1.0,
         instant_in: false,
         instant_out: false,
+        separate_transition_speeds: false,
     };
     for (side, speed) in [(ZoomSide::In, shot.into), (ZoomSide::Out, shot.out)] {
         match speed.rate() {

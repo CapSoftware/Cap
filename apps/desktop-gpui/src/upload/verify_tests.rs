@@ -101,6 +101,7 @@ pub(super) fn virtual_time<F: Future>(future: F) -> F::Output {
                 // (~1.3 us on Linux), so hour-long windows took minutes.
                 // Timers still fire at their exact deadlines; only quiet
                 // stretches advance in longer steps.
+                let metrics = tokio::runtime::Handle::current().metrics();
                 let mut idle_step = MIN_IDLE_STEP;
                 loop {
                     if activity.busy() {
@@ -108,9 +109,10 @@ pub(super) fn virtual_time<F: Future>(future: F) -> F::Output {
                         std::thread::sleep(Duration::from_micros(50));
                         tokio::task::yield_now().await;
                     } else {
-                        let step = std::time::Instant::now();
+                        // A slow park on a loaded host must not restart the settle window.
+                        let busy = metrics.worker_total_busy_duration(0);
                         tokio::time::sleep(idle_step).await;
-                        if step.elapsed() > WORKED {
+                        if metrics.worker_total_busy_duration(0).saturating_sub(busy) > WORKED {
                             activity.touch();
                             idle_step = MIN_IDLE_STEP;
                         } else {
@@ -513,6 +515,10 @@ impl MockCap {
 
     pub(super) fn deletes(&self) -> u32 {
         self.lock().deletes
+    }
+
+    pub(super) fn fault_injected(&self) -> bool {
+        self.lock().rules.iter().any(|rule| rule.fired > 0)
     }
 
     pub(super) fn count(&self, method: &str, fragment: &str) -> usize {
@@ -1977,6 +1983,16 @@ fn instant_live_manifest_timeout_on_the_reused_url_backs_off_before_resigning() 
                 .find(|(status, _)| *status == 0)
                 .map(|(_, at)| at)
                 .expect("no hung manifest PUT");
+            for track in ["video", "audio"] {
+                let last_segment = format!("segments/{track}/segment_{INSTANT_PAIRS:03}.m4s");
+                assert!(
+                    mock.responses("PUT", &last_segment)
+                        .iter()
+                        .any(|(status, at)| *status == 200 && *at < hung + Duration::from_secs(30)),
+                    "media blocked on a progress manifest:\n{}",
+                    mock.timeline()
+                );
+            }
             let resigned = mock
                 .responses("POST", "/api/upload/signed")
                 .into_iter()
@@ -2151,6 +2167,455 @@ fn instant_live_deferred_retries_back_off_after_recording_ends() {
                 mock.timeline()
             );
         }
+        mock.assert_clean();
+    });
+}
+
+#[test]
+fn instant_live_cached_media_and_stop_do_not_wait_for_unused_batch() {
+    let scratch = Scratch::new("instant_refill_hang");
+    virtual_time(async {
+        let mock = MockCap::start(vec![Rule {
+            skip: 1,
+            ..rule(Route::Api("signed/batch"), Fault::Hang)
+        }])
+        .await;
+        scratch.sign_in(&mock.url);
+        let (video, audio) = instant_tracks(&scratch.0, 18);
+        let (sender, events) = flume::unbounded();
+        let feeder = tokio::spawn(feed(video.clone(), audio.clone(), sender));
+        let started = tokio::time::Instant::now();
+        upload_segments(
+            &LiveSegmentTransport::default(),
+            INSTANT_VIDEO_ID,
+            events,
+            mock.cancel_flag(),
+            None,
+        )
+        .await
+        .unwrap();
+        feeder.await.unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(45),
+            "{}",
+            mock.timeline()
+        );
+        assert_eq!(mock.count("POST", "signed/batch"), 2);
+        assert_segments_stored(&mock, INSTANT_VIDEO_ID, &video, &audio);
+        assert_eq!(mock.confirmations().len(), 1);
+        mock.assert_clean();
+    });
+}
+
+#[test]
+fn instant_reservation_stays_with_the_initiating_account_during_a_switch() {
+    let scratch = Scratch::new("instant_reservation_account");
+    virtual_time(async {
+        let mock = MockCap::start(vec![rule(
+            Route::Api("/api/desktop/video/create"),
+            Fault::Delay(Duration::from_secs(3)),
+        )])
+        .await;
+        scratch.sign_in(&mock.url);
+        let switched = MockCap::start(Vec::new()).await;
+        let account = crate::recording::RecordingMode::Instant
+            .instant_account()
+            .unwrap();
+        let reserve = account.clone().run(async {
+            let prepared = prepare_instant_upload(false, "Recording".into(), None)
+                .await
+                .unwrap();
+            assert!(account.recording_auth().is_err());
+            assert_eq!(
+                prepared.video.link,
+                format!("{}/s/{}", mock.url, prepared.video.id)
+            );
+            queue::record_capture(&scratch.0, &prepared.video, true, false).unwrap();
+            let state = queue::read_state(&scratch.0).unwrap().unwrap();
+            assert_eq!(state.server_url(), mock.url);
+            assert_eq!(state.owner_id(), Some(OWNER));
+            assert!(state.request_context().is_err());
+            assert!(
+                delete_instant_video_with_query(&prepared.video.id, None)
+                    .await
+                    .is_err()
+            );
+        });
+        let switch = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            scratch.sign_in(&switched.url);
+            assert!(crate::store::set_store_setting(
+                "auth",
+                "user_id",
+                "other-owner".into()
+            ));
+        };
+        tokio::join!(reserve, switch);
+        assert!(switched.lock().requests.is_empty());
+        assert_eq!(mock.count("GET", "desktop/video/create"), 1);
+        assert_eq!(mock.count("DELETE", "desktop/video/delete"), 0);
+        mock.assert_clean();
+    });
+}
+
+#[test]
+fn instant_live_late_batch_supplies_pending_individual_signers() {
+    for (skip, pairs) in [(0, 10), (1, 30)] {
+        let scratch = Scratch::new("instant_late_batch");
+        virtual_time(async {
+            let mock = MockCap::start(vec![Rule {
+                skip,
+                ..rule(
+                    Route::Api("/api/upload/signed"),
+                    Fault::Delay(Duration::from_secs(13)),
+                )
+                .times(32)
+            }])
+            .await;
+            scratch.sign_in(&mock.url);
+            let (video, audio) = instant_tracks(&scratch.0, pairs);
+            let (sender, events) = flume::unbounded();
+            for (video, audio) in video.iter().zip(&audio) {
+                sender.send(video.clone()).unwrap();
+                sender.send(audio.clone()).unwrap();
+            }
+            drop(sender);
+            let started = tokio::time::Instant::now();
+            upload_segments(
+                &LiveSegmentTransport::default(),
+                INSTANT_VIDEO_ID,
+                events,
+                mock.cancel_flag(),
+                None,
+            )
+            .await
+            .unwrap();
+            let delayed = mock.lock().rules[0].fired;
+            assert!(
+                delayed > 1,
+                "no individual fallback started: {}",
+                mock.timeline()
+            );
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "{}",
+                mock.timeline()
+            );
+            assert_eq!(mock.count("POST", "signed/batch"), skip as usize + 1);
+            assert_eq!(mock.count("PUT", "/segments/video/"), video.len());
+            assert_eq!(mock.count("PUT", "/segments/audio/"), audio.len());
+            assert_segments_stored(&mock, INSTANT_VIDEO_ID, &video, &audio);
+            assert_eq!(mock.confirmations().len(), 1);
+            mock.assert_clean();
+        });
+    }
+}
+
+#[test]
+fn instant_live_late_batch_can_sign_the_final_manifest_after_individual_media() {
+    let scratch = Scratch::new("instant_late_manifest");
+    virtual_time(async {
+        let mock = MockCap::start(vec![
+            rule(
+                Route::Api("signed/batch"),
+                Fault::Delay(Duration::from_secs(18)),
+            ),
+            rule(
+                Route::Api("/api/upload/signed"),
+                Fault::Delay(Duration::from_secs(5)),
+            )
+            .times(3),
+        ])
+        .await;
+        scratch.sign_in(&mock.url);
+        let (video, _) = instant_tracks(&scratch.0, 1);
+        let (sender, events) = flume::unbounded();
+        for event in &video {
+            sender.send(event.clone()).unwrap();
+        }
+        drop(sender);
+        let started = tokio::time::Instant::now();
+        upload_segments(
+            &LiveSegmentTransport::default(),
+            INSTANT_VIDEO_ID,
+            events,
+            mock.cancel_flag(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(mock.lock().rules[1].fired, 3);
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{}",
+            mock.timeline()
+        );
+        assert_eq!(mock.count("PUT", "/segments/video/"), video.len());
+        assert_eq!(mock.count("PUT", "/segments/manifest.json"), 1);
+        assert_segments_stored(&mock, INSTANT_VIDEO_ID, &video, &[]);
+        assert_eq!(mock.confirmations().len(), 1);
+        mock.assert_clean();
+    });
+}
+
+#[test]
+fn instant_live_manifest_signing_and_put_failures_wait_only_for_the_original_batch() {
+    enum Outcome {
+        Recovered,
+        IncompleteAudio,
+        Cancelled,
+        TimedOut,
+        Forbidden,
+    }
+
+    for route in [
+        Route::Api("/api/upload/signed"),
+        Route::Object("segments/manifest.json"),
+    ] {
+        for outcome in [
+            Outcome::Recovered,
+            Outcome::IncompleteAudio,
+            Outcome::Cancelled,
+            Outcome::TimedOut,
+            Outcome::Forbidden,
+        ] {
+            let scratch = Scratch::new("instant_late_manifest_retry");
+            virtual_time(async {
+                let batch = if matches!(outcome, Outcome::TimedOut) {
+                    Fault::Hang
+                } else {
+                    Fault::Delay(Duration::from_secs(18))
+                };
+                let signing = matches!(route, Route::Api(_));
+                let status = if matches!(outcome, Outcome::Forbidden) {
+                    403
+                } else {
+                    503
+                };
+                let mock = MockCap::start(vec![
+                    rule(Route::Api("signed/batch"), batch),
+                    Rule {
+                        skip: if signing { 2 } else { 0 },
+                        ..rule(route, Fault::Status(status)).times(3)
+                    },
+                ])
+                .await;
+                scratch.sign_in(&mock.url);
+                let (video, _) = instant_tracks(&scratch.0, 1);
+                let (sender, events) = flume::unbounded();
+                for event in &video {
+                    sender.send(event.clone()).unwrap();
+                }
+                drop(sender);
+                let started = tokio::time::Instant::now();
+                let transport = LiveSegmentTransport {
+                    content: Some(scratch.0.join("content")),
+                    ..Default::default()
+                };
+                let upload = upload_segments(
+                    &transport,
+                    INSTANT_VIDEO_ID,
+                    events,
+                    mock.cancel_flag(),
+                    None,
+                );
+                let interrupt = async {
+                    if matches!(outcome, Outcome::IncompleteAudio) {
+                        tokio::time::sleep(Duration::from_secs(15)).await;
+                        assert_eq!(mock.lock().rules[1].fired, 3);
+                        assert!(transport.manifest_signing().pending);
+                        assert!(mock.responses("POST", "signed/batch").is_empty());
+                        let puts = mock.responses("PUT", "/segments/manifest.json");
+                        assert_eq!(puts.len(), if signing { 0 } else { 3 });
+                        assert!(puts.iter().all(|(status, _)| *status == 503));
+                        std::fs::write(scratch.0.join("content/.instant-audio-incomplete"), [])
+                            .unwrap();
+                    } else if matches!(outcome, Outcome::Cancelled) {
+                        tokio::time::sleep(Duration::from_secs(15)).await;
+                        mock.cancel_flag().store(true, Ordering::Release);
+                    }
+                };
+                let (result, ()) = tokio::time::timeout(Duration::from_secs(48), async {
+                    tokio::join!(upload, interrupt)
+                })
+                .await
+                .expect("the initial batch deadline must bound the wait");
+                assert_eq!(mock.lock().rules[1].fired, 3);
+                assert_eq!(mock.count("PUT", "/segments/video/"), video.len());
+                let failed_puts = if signing { 0 } else { 3 };
+                let writes = mock.count("PUT", "/segments/manifest.json");
+                if matches!(outcome, Outcome::Recovered | Outcome::IncompleteAudio) {
+                    let stats = mock.stats();
+                    assert_eq!(stats.media_puts, video.len());
+                    assert_eq!(
+                        stats.media_bytes,
+                        video.iter().map(|event| event.file_size).sum::<u64>()
+                    );
+                    assert_eq!(stats.reupload_bytes, 0);
+                    for event in &video {
+                        assert_eq!(mock.count("PUT", &segment_subpath(event)), 1);
+                    }
+                }
+                if matches!(outcome, Outcome::Recovered) {
+                    result.unwrap();
+                    assert!(started.elapsed() >= Duration::from_secs(18));
+                    assert!(started.elapsed() < Duration::from_secs(20));
+                    assert_eq!(writes, failed_puts + 1);
+                    assert_segments_stored(&mock, INSTANT_VIDEO_ID, &video, &[]);
+                    assert_eq!(mock.confirmations().len(), 1);
+                } else {
+                    let error = result.unwrap_err();
+                    if matches!(outcome, Outcome::IncompleteAudio) {
+                        assert_eq!(error, cap_recording::instant_audio::INCOMPLETE_MESSAGE);
+                        assert!(started.elapsed() >= Duration::from_secs(18));
+                        assert!(started.elapsed() < Duration::from_secs(20));
+                        assert!(matches!(
+                            mock.responses("POST", "signed/batch").as_slice(),
+                            [(200, _)]
+                        ));
+                        assert!(
+                            mock.object(&format!("{INSTANT_VIDEO_ID}/segments/manifest.json"))
+                                .is_none()
+                        );
+                        assert_eq!(mock.count("POST", "recording-complete"), 0);
+                    } else if matches!(outcome, Outcome::Cancelled) {
+                        assert!(error.contains("cancelled"));
+                    } else if matches!(outcome, Outcome::TimedOut) {
+                        assert!(error.contains("503"));
+                        assert!(started.elapsed() >= Duration::from_secs(45));
+                    } else {
+                        assert!(error.contains("403"));
+                        assert!(started.elapsed() < Duration::from_secs(18));
+                    }
+                    assert_eq!(writes, failed_puts);
+                    assert!(mock.confirmations().is_empty());
+                }
+                mock.assert_clean();
+            });
+        }
+    }
+}
+
+#[test]
+fn instant_live_hung_batch_falls_back_to_individual_urls() {
+    for (skip, pairs, seconds) in [(0, 3, 15), (1, 24, 52)] {
+        let scratch = Scratch::new("instant_batch_timeout");
+        virtual_time(async {
+            let mock = MockCap::start(vec![Rule {
+                skip,
+                ..rule(Route::Api("signed/batch"), Fault::Hang)
+            }])
+            .await;
+            scratch.sign_in(&mock.url);
+            let (video, audio) = instant_tracks(&scratch.0, pairs);
+            let (sender, events) = flume::unbounded();
+            let feeder = tokio::spawn(feed(video.clone(), audio.clone(), sender));
+            let started = tokio::time::Instant::now();
+            upload_segments(
+                &LiveSegmentTransport::default(),
+                INSTANT_VIDEO_ID,
+                events,
+                mock.cancel_flag(),
+                None,
+            )
+            .await
+            .unwrap();
+            feeder.await.unwrap();
+            assert!(
+                started.elapsed() < Duration::from_secs(seconds),
+                "{}",
+                mock.timeline()
+            );
+            assert!(
+                mock.count("POST", "/api/upload/signed") > 3,
+                "{}",
+                mock.timeline()
+            );
+            assert_segments_stored(&mock, INSTANT_VIDEO_ID, &video, &audio);
+            assert_eq!(mock.confirmations().len(), 1);
+            mock.assert_clean();
+        });
+    }
+}
+
+#[test]
+fn instant_live_failed_batch_recovers_without_resigning_every_segment() {
+    let scratch = Scratch::new("instant_refill_retry");
+    virtual_time(async {
+        let mock = MockCap::start(vec![Rule {
+            skip: 1,
+            ..rule(Route::Api("signed/batch"), Fault::Status(503))
+        }])
+        .await;
+        scratch.sign_in(&mock.url);
+        let (video, audio) = instant_tracks(&scratch.0, 24);
+        let (sender, events) = flume::unbounded();
+        let feeder = tokio::spawn(feed(video.clone(), audio.clone(), sender));
+        upload_segments(
+            &LiveSegmentTransport::default(),
+            INSTANT_VIDEO_ID,
+            events,
+            mock.cancel_flag(),
+            None,
+        )
+        .await
+        .unwrap();
+        feeder.await.unwrap();
+        let batches = mock.responses("POST", "signed/batch");
+        assert_eq!(batches.len(), 3, "{}", mock.timeline());
+        assert!(batches[2].1.saturating_sub(batches[1].1) >= Duration::from_secs(4));
+        assert_eq!(
+            mock.count("POST", "/api/upload/signed"),
+            3,
+            "{}",
+            mock.timeline()
+        );
+        assert_segments_stored(&mock, INSTANT_VIDEO_ID, &video, &audio);
+        assert_eq!(mock.confirmations().len(), 1);
+        mock.assert_clean();
+    });
+}
+
+#[test]
+fn instant_live_recovers_after_six_minutes_offline_before_stop() {
+    let scratch = Scratch::new("instant_live_long_outage");
+    virtual_time(async {
+        let mock = MockCap::start(vec![rule(
+            Route::Object("segments/video/segment_003"),
+            Fault::Outage(0.5, Duration::from_secs(360)),
+        )])
+        .await;
+        scratch.sign_in(&mock.url);
+        let (video, audio) = instant_tracks(&scratch.0, 14);
+        let authorization = CompletionAuthorization::new();
+        let (sender, events) = flume::unbounded();
+        let feeder = tokio::spawn(feed(video.clone(), audio.clone(), sender.clone()));
+        let monitor = async {
+            feeder.await.unwrap();
+            tokio::time::sleep(Duration::from_secs(390)).await;
+            assert!(mock.confirmations().is_empty());
+            assert_eq!(
+                mock.count("PUT", "segments/video/segment_014"),
+                1,
+                "{}",
+                mock.timeline()
+            );
+            drop(sender);
+            authorization.permit.send(()).unwrap();
+        };
+        let transport = LiveSegmentTransport::default();
+        let upload = upload_segments(
+            &transport,
+            INSTANT_VIDEO_ID,
+            events,
+            mock.cancel_flag(),
+            Some(authorization.required),
+        );
+        let (result, ()) = tokio::join!(upload, monitor);
+        result.unwrap();
+        assert_eq!(mock.count("PUT", "segments/video/segment_001"), 1);
+        assert_segments_stored(&mock, INSTANT_VIDEO_ID, &video, &audio);
+        assert_eq!(mock.confirmations().len(), 1);
         mock.assert_clean();
     });
 }

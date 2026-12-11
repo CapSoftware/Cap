@@ -55,6 +55,7 @@ async fn main() {
             out_speed: 1.0,
             instant_in: false,
             instant_out: false,
+            separate_transition_speeds: false,
             edge_snap_ratio: 0.25,
         })
         .collect();

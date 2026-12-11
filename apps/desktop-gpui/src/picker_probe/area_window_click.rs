@@ -127,6 +127,5 @@ fn warp_pointer(point: (f64, f64)) -> bool {
             point.0.round() as i16,
             point.1.round() as i16,
         )
-        .is_ok()
-        && connection.flush().is_ok()
+        .is_ok_and(|cookie| cookie.check().is_ok())
 }

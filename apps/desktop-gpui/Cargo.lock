@@ -1528,7 +1528,12 @@ name = "cap-cli-install"
 version = "0.1.0"
 dependencies = [
  "dirs 6.0.0",
+ "libc",
  "serde",
+ "serde_json",
+ "tempfile",
+ "toml_edit 0.23.10+spec-1.0.0",
+ "windows-sys 0.59.0",
  "workspace-hack",
 ]
 
@@ -1618,6 +1623,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "gpui_tokio",
+ "hound",
  "iana-time-zone",
  "image 0.25.10",
  "jpeg-decoder",

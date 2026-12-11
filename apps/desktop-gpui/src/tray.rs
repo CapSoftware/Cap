@@ -952,48 +952,68 @@ fn set_mode(mode: Mode, cx: &mut App) {
     mode_changed(mode, cx);
 }
 
-/// `handle_previous_item_click`.
-pub(crate) fn open_previous_item(path: PathBuf, cx: &mut App) {
+enum PreviousTarget {
+    Screenshot,
+    Studio,
+    Link(String),
+    Local(PathBuf),
+}
+
+fn previous_target(path: &Path) -> Option<PreviousTarget> {
     use cap_project::{RecordingMeta, RecordingMetaInner};
 
-    let screenshots_dir = library::screenshots_dir();
-    let is_screenshot = (path.extension().and_then(|ext| ext.to_str()) == Some("cap")
+    if (path.extension().and_then(|ext| ext.to_str()) == Some("cap")
         && path
             .parent()
-            .map(|parent| parent == screenshots_dir)
-            .unwrap_or(false))
-        || library::is_screenshot_bundle(&path);
-
-    if is_screenshot {
-        app_windows::open_screenshot_editor(path, cx);
-        cx.activate(true);
-        return;
+            .is_some_and(|parent| parent == library::screenshots_dir()))
+        || library::is_screenshot_bundle(path)
+    {
+        return Some(PreviousTarget::Screenshot);
     }
-
-    let meta = match RecordingMeta::load_for_project(&path) {
+    let meta = match RecordingMeta::load_for_project(path) {
         Ok(meta) => meta,
         Err(error) => {
             tracing::error!("Failed to load recording meta for previous item: {error}");
-            return;
+            return None;
         }
     };
-
     match &meta.inner {
-        RecordingMetaInner::Studio(_) => {
-            app_windows::open_editor(path, cx);
-            cx.activate(true);
-        }
+        RecordingMetaInner::Studio(_) => Some(PreviousTarget::Studio),
         RecordingMetaInner::Instant(_) => {
-            if let Some(sharing) = &meta.sharing {
-                cx.open_url(&sharing.link);
-            } else {
-                let mp4 = path.join("content/output.mp4");
-                if mp4.exists() {
-                    library::open_with_system(&mp4, cx);
-                }
+            if let Some(sharing) = &meta.sharing
+                && crate::upload::require_recording_uploadable(path, &meta).is_ok()
+            {
+                return Some(PreviousTarget::Link(sharing.link.clone()));
             }
+            cap_recording::instant_video::ensure_finished(&path.join("content")).ok()?;
+            let mp4 = path.join("content/output.mp4");
+            mp4.is_file().then_some(PreviousTarget::Local(mp4))
         }
     }
+}
+
+pub(crate) fn open_previous_item(path: PathBuf, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let bundle = path.clone();
+        let target = cx
+            .background_executor()
+            .spawn(async move { previous_target(&bundle) })
+            .await;
+        cx.update(|cx| match target {
+            Some(PreviousTarget::Screenshot) => {
+                app_windows::open_screenshot_editor(path, cx);
+                cx.activate(true);
+            }
+            Some(PreviousTarget::Studio) => {
+                app_windows::open_editor(path, cx);
+                cx.activate(true);
+            }
+            Some(PreviousTarget::Link(link)) => cx.open_url(&link),
+            Some(PreviousTarget::Local(mp4)) => library::open_with_system(&mp4, cx),
+            None => {}
+        });
+    })
+    .detach();
 }
 
 fn stop_recording(cx: &mut App) {
@@ -2428,6 +2448,40 @@ fn _global_bound<T: Global>() {}
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn incomplete_previous_recording_opens_only_its_local_movie() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("Previous.cap");
+        let content = project.join("content");
+        std::fs::create_dir_all(&content).unwrap();
+        let output = content.join("output.mp4");
+        std::fs::write(&output, b"local copy").unwrap();
+        std::fs::write(
+            project.join("recording-meta.json"),
+            r#"{"pretty_name":"Previous","fps":30,"sharing":{"id":"prior","link":"https://example.invalid/prior"}}"#,
+        ).unwrap();
+        assert!(matches!(
+            previous_target(&project),
+            Some(PreviousTarget::Link(link)) if link == "https://example.invalid/prior"
+        ));
+        assert_eq!(
+            crate::recordings_overlay::saved_recording_link(&project)
+                .unwrap()
+                .as_deref(),
+            Some("https://example.invalid/prior"),
+        );
+        for name in [".instant-video-incomplete", ".instant-audio-incomplete"] {
+            std::fs::write(content.join(name), []).unwrap();
+            assert!(matches!(
+                previous_target(&project),
+                Some(PreviousTarget::Local(path)) if path == output
+            ));
+            assert!(crate::recordings_overlay::saved_recording_link(&project).is_err());
+        }
+        std::fs::remove_file(output).unwrap();
+        assert!(previous_target(&project).is_none());
+    }
 
     /// `load_thumbnail_data`'s cover-crop: the scale is the *max* of the two
     /// ratios, so the short side reaches 32 and the long side overhangs, and

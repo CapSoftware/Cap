@@ -510,6 +510,28 @@ jobs:
             shortcut_approved=yes shortcut_capture=yes shortcut_after_relaunch=yes capture_failed=0 panics=0; do
             grep -qx "$line" "$RUNNER_TEMP/out/gnome-wayland-shots/result.txt"
           done
+          result="$RUNNER_TEMP/out/gnome-wayland-shots/result.txt"
+          grep -Fxq 'window_copy_focus_after="Harness target"' "$result"
+          if ! grep -Fxq window_copy_pixels=exact "$result"; then
+            for line in window_copy_placeholder=intact window_copy_refocus=unchanged window_copy_retry=clicked window_copy_retry_pixels=exact; do
+              grep -Fxq "$line" "$result"
+            done
+          fi
+
+      - name: GNOME 50 live area picker on one display
+        env:
+          DEV_BIN: ${{ runner.temp }}/build/cap-gpui
+          DEV_LIBS: ${{ runner.temp }}/build/libs
+          SCENARIO: wayland-shots
+        run: |
+          result="$RUNNER_TEMP/out/gnome-live-area/result.txt"
+          sudo -E timeout 12m bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
+            "$RUNNER_TEMP/out/gnome-live-area" GNOME_UNSAFE=1 VIRTUAL_MONITORS=1920x1080 STEPS=live-area
+          cat "$result"
+          for line in displays=1 live_area_picker_before=live live_area_picker_after=live \
+            live_area=pixels-match-live capture_failed=0 panics=0; do
+            grep -Fxq "$line" "$result"
+          done
 
       - name: GNOME 50 picker features on two displays (freeze, magnifier, text, self-timer, pins, scrolling, copy)
         env:
@@ -578,8 +600,9 @@ jobs:
           sudo modprobe uinput
           APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh python3-evdev
           mkdir -p "$RUNNER_TEMP/uinput"
-          sudo nohup python3 scripts/linux-desktop-harness/uinput-pointer.py "$RUNNER_TEMP/uinput" 1920 1080 \
-            >"$RUNNER_TEMP/uinput.log" 2>&1 &
+          {
+            sudo nohup python3 scripts/linux-desktop-harness/uinput-pointer.py "$RUNNER_TEMP/uinput" 1920 1080
+          } >"$RUNNER_TEMP/uinput.log" 2>&1 &
           sleep 3
           cat "$RUNNER_TEMP/uinput.log"
 

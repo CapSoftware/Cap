@@ -5,7 +5,7 @@ own, and a session per click removes the device again, so apps that bind the
 seat's pointer once (gpui does) never receive the clicks. Start it before the
 app. Needs GNOME_UNSAFE=1 for window lookups.
 
-Usage: mutter-pointer.py, then one command per line on stdin:
+Usage: mutter-pointer.py [--with-keyboard], then one command per line on stdin:
   click <window title regex> <x fraction> <y fraction> [dx dy]
   click-at <x> <y>
   move-to <x> <y>    (moves without clicking)
@@ -63,6 +63,11 @@ def main() -> int:
     time.sleep(0.5)
     # Park the pointer away from the hot corner and panels.
     remote("NotifyPointerMotionAbsolute", GLib.Variant("(sdd)", (stream, 960.0, 600.0)))
+    if "--with-keyboard" in sys.argv[1:]:
+        # Mutter creates the virtual keyboard on its first event and drops it
+        # when the session ends. Without it, a focused app gets no wl_keyboard.enter.
+        for pressed in (True, False):
+            remote("NotifyKeyboardKeysym", GLib.Variant("(ub)", (0xFFE1, pressed)))
     print("pointer ready", flush=True)
 
     for line in sys.stdin:

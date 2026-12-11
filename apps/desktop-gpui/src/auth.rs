@@ -136,39 +136,37 @@ pub enum SignInWaitError {
 /// and the browser URL that leads back to either. Dropping the session tears
 /// both down.
 pub fn begin_sign_in() -> Result<SignInSession, String> {
-    let server = server_url();
-    let local_only = should_use_local_server_session(&server);
+    let isolated = store::app_data_override().is_some();
+    sign_in_session(server_url(), isolated)
+}
+
+fn sign_in_session(server: String, isolated: bool) -> Result<SignInSession, String> {
     let id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
     let callback = Arc::new(CallbackControl::default());
     let state = new_sign_in_state()?;
 
-    // Without a port the server redirects straight to the `cap-desktop://`
-    // deep link, so a failed bind degrades to the deep-link path instead of
-    // failing sign-in outright.
     let custom_server = (!has_same_origin(&server, DEFAULT_SERVER_URL)).then(|| server.clone());
-    let local = match start_local_callback(callback.clone(), state.clone()) {
-        Ok(local) => Some(local),
-        Err(error) => {
-            tracing::warn!(
-                "sign-in loopback server unavailable, using the deep link only: {error}"
-            );
-            None
-        }
-    };
+    let local = sign_in_callback(
+        start_local_callback(callback.clone(), state.clone()),
+        isolated,
+    )?;
 
     let (deep_tx, deep_rx) = flume::bounded(8);
-    *deep_link_slot()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()) = Some(DeepLinkSlot {
-        session: id,
-        tx: deep_tx,
-    });
+    if !isolated {
+        let slot = DeepLinkSlot {
+            session: id,
+            tx: deep_tx,
+        };
+        *deep_link_slot()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(slot);
+    }
 
     Ok(SignInSession {
         url: sign_in_request_url(
             &server,
             local.as_ref().map(|local| local.port),
-            local_only,
+            isolated || should_use_local_server_session(&server),
             &state,
         ),
         id,
@@ -178,6 +176,23 @@ pub fn begin_sign_in() -> Result<SignInSession, String> {
         deep: deep_rx,
         callback,
     })
+}
+
+fn sign_in_callback(
+    result: std::io::Result<LocalCallback>,
+    isolated: bool,
+) -> Result<Option<LocalCallback>, String> {
+    match result {
+        Ok(local) => Ok(Some(local)),
+        // Without a port the server sends the token to the installed app's URL handler.
+        Err(error) if isolated => Err(error.to_string()),
+        Err(error) => {
+            tracing::warn!(
+                "sign-in loopback server unavailable, using the deep link only: {error}"
+            );
+            Ok(None)
+        }
+    }
 }
 
 fn new_sign_in_state() -> Result<String, String> {
@@ -324,7 +339,42 @@ tokio::task_local! {
     static UPLOAD_REQUEST: UploadRequestContext;
 }
 
+pub(crate) fn upload_identity() -> (String, Option<String>) {
+    UPLOAD_REQUEST
+        .try_with(|request| (request.server_url.clone(), Some(request.owner_id.clone())))
+        .unwrap_or_else(|_| {
+            let auth = store::auth_snapshot();
+            (normalize_server_url(&auth.server_url), auth.user_id)
+        })
+}
+
 impl UploadRequestContext {
+    pub(crate) fn for_recording() -> Option<Self> {
+        let auth = store::auth_snapshot();
+        if !auth.signed_in() {
+            return None;
+        }
+        Some(Self {
+            server_url: normalize_server_url(&auth.server_url),
+            owner_id: auth.user_id.filter(|owner| !owner.is_empty())?,
+        })
+    }
+
+    pub(crate) fn matches_identity(&self, server: &str, owner: &str) -> bool {
+        self.server_url == server && self.owner_id == owner
+    }
+
+    pub(crate) fn recording_auth(&self) -> anyhow::Result<store::AuthSnapshot> {
+        let auth = store::auth_snapshot();
+        anyhow::ensure!(
+            auth.signed_in()
+                && auth.user_id.as_deref() == Some(self.owner_id.as_str())
+                && normalize_server_url(&auth.server_url) == self.server_url,
+            "The account or server changed. Start the recording again."
+        );
+        Ok(auth)
+    }
+
     pub(crate) fn for_upload(
         server_url: &str,
         owner_id: Option<&str>,
@@ -1163,6 +1213,22 @@ mod tests {
         assert_eq!(read_request_target(&mut absolute, far_future()), None);
         let mut empty = "".as_bytes();
         assert_eq!(read_request_target(&mut empty, far_future()), None);
+    }
+
+    #[test]
+    fn an_isolated_profile_only_receives_sign_in_on_its_own_port() {
+        let session = sign_in_session(DEFAULT_SERVER_URL.to_owned(), true).unwrap();
+        assert!(session.url.contains("&port="));
+        assert!(session.url.contains("&platform=web&state="));
+        assert!(session.local.is_some());
+        assert!(session.deep.is_disconnected());
+    }
+
+    #[test]
+    fn an_isolated_profile_never_falls_back_to_the_installed_apps_deep_link() {
+        let unavailable = || Err(std::io::ErrorKind::AddrInUse.into());
+        assert!(sign_in_callback(unavailable(), true).is_err());
+        assert!(sign_in_callback(unavailable(), false).unwrap().is_none());
     }
 
     #[test]

@@ -64,11 +64,17 @@ stop_call() {
   pkill -f "user-data-dir=$1/chrome" || true
 }
 
+stage_models() {
+  local dir=$1/transcription_models
+  mkdir "$dir" || exit 1
+  ln -s "$MODELS"/* "$dir/" || exit 1
+  [ -s "$dir/parakeet-best/encoder-model.onnx" ] || { echo "Missing meeting model in $dir" >&2; exit 1; }
+}
+
 meeting() { # <case> <local|cloud> [ask question]
   local R=$WORK/$1 ENGINE=$2 ASK=${3:-}
   mkdir -p "$R/home" "$R/data/meetings" "$R/shots"
-  local M=$R/home/.local/share/so.cap.desktop/transcription_models
-  mkdir -p "$M"; for f in "$MODELS"/*; do ln -s "$f" "$M/"; done
+  stage_models "$R/data"
   echo "{\"enabled\": true, \"setupCompleted\": true, \"transcription\": {\"engine\": \"$ENGINE\", \"live\": true}}" > "$R/data/meetings/settings.json"
   echo "{\"general_settings\":{\"hasCompletedOnboarding\":true,\"hasCompletedStartup\":true,\"enableNotifications\":false,\"enableTelemetry\":false,\"recordingCountdown\":0,\"serverUrl\":\"http://127.0.0.1:8899\"},\"auth\":{\"secret\":{\"api_key\":\"ci-test-key\"},\"user_id\":\"citestuser0001\",\"plan\":{\"upgraded\":true,\"manual\":false,\"last_checked\":$(date +%s)},\"organizations\":[]}}" > "$R/data/store"
   cap_profile_guard "$R/data" http://127.0.0.1:8899 || exit 1
@@ -163,8 +169,7 @@ notes_window() { # opening the notes window again (its shortcut, then a meeting 
   echo '{"enabled": true, "setupCompleted": true, "transcription": {"engine": "local", "live": true}}' > "$R/data/meetings/settings.json"
   echo '{"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0},"hotkeys":{"hotkeys":{"openMeetingNotes":{"code":"KeyN","meta":false,"ctrl":true,"alt":true,"shift":false},"toggleMeetingNotes":{"code":"KeyY","meta":false,"ctrl":true,"alt":true,"shift":false}}}}' > "$R/data/store"
   cap_profile_guard "$R/data" || exit 1
-  local M=$R/home/.local/share/so.cap.desktop/transcription_models
-  mkdir -p "$M"; for f in "$MODELS"/*; do ln -s "$f" "$M/"; done
+  stage_models "$R/data"
   openbox > "$R/openbox.log" 2>&1 &
   local WM=$!
   sleep 1

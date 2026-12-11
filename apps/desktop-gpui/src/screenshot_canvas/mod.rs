@@ -39,6 +39,34 @@ pub(crate) fn chrome_line(theme: &crate::theme::Theme) -> gpui::Hsla {
     theme.editor.line.into()
 }
 
+fn checkbox(theme: &crate::theme::Theme, checked: bool) -> gpui::Div {
+    use gpui::{
+        InteractiveElement as _, ParentElement as _, Styled as _, div, prelude::FluentBuilder as _,
+        px, svg,
+    };
+
+    div()
+        .debug_selector(|| "screenshot-checkbox".into())
+        .size(px(14.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(3.))
+        .border_1()
+        .border_color(if checked { theme.blue_9 } else { theme.gray_7 })
+        .when(checked, |this| {
+            this.bg(theme.blue_9).child(
+                svg()
+                    .debug_selector(|| "screenshot-checkmark".into())
+                    .path("icons/check.svg")
+                    .size(px(10.))
+                    .flex_shrink_0()
+                    .text_color(gpui::white()),
+            )
+        })
+}
+
 pub(crate) fn canvas_color(theme: &crate::theme::Theme) -> gpui::Rgba {
     if theme.is_dark() {
         gpui::rgb(0x121316)
@@ -519,7 +547,7 @@ impl ScreenshotEditorWindow {
             return true;
         }
 
-        if key == "space" && !command {
+        if key == "space" && !command && self.menu.is_none() {
             if !self.canvas.space_held {
                 self.canvas.space_held = true;
                 cx.notify();
@@ -800,6 +828,42 @@ impl ScreenshotEditorWindow {
 mod tests {
     use super::*;
     use model::CanvasLayer;
+
+    #[gpui::test]
+    fn screenshot_checkbox_centers_its_mark_in_a_narrow_row(cx: &mut gpui::TestAppContext) {
+        use gpui::{ParentElement as _, Styled as _, div, px, size};
+
+        struct CheckRow(bool);
+
+        impl gpui::Render for CheckRow {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+                div()
+                    .flex()
+                    .w(px(100.))
+                    .items_center()
+                    .gap(px(6.))
+                    .child(checkbox(&crate::theme::Theme::light(), self.0))
+                    .child(div().flex_1().min_w_0().child("Automatisch ausgleichen"))
+            }
+        }
+
+        let (row, cx) = cx.add_window_view(|_, _| CheckRow(true));
+        cx.simulate_resize(size(px(100.), px(80.)));
+        cx.run_until_parked();
+        let square = cx.debug_bounds("screenshot-checkbox").unwrap();
+        let mark = cx.debug_bounds("screenshot-checkmark").unwrap();
+        assert_eq!(square.size, size(px(14.), px(14.)));
+        assert_eq!(mark.size, size(px(10.), px(10.)));
+        assert_eq!(mark.center(), square.center());
+
+        row.update(cx, |row, cx| {
+            row.0 = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("screenshot-checkbox"), Some(square));
+        assert!(cx.debug_bounds("screenshot-checkmark").is_none());
+    }
 
     fn stacked_bundle(layers: u32) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();

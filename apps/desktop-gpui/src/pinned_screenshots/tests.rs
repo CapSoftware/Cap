@@ -947,3 +947,36 @@ fn pin_layer_is_placed_from_the_display_edge_not_below_bars() {
 fn pins_offer_the_drag_out_handle_on_linux() {
     assert!(DRAG_OUT_SUPPORTED);
 }
+
+#[gpui::test]
+fn an_expired_text_grab_cannot_release_a_later_pin_hold(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        cx.set_global(Pins::default());
+        let first = hold_chrome_for_capture(cx);
+        end_capture_hold(first.id, cx);
+        assert!(!capture_held(cx));
+        hide_chrome_for_picker(cx);
+        let second = hold_chrome_for_capture(cx);
+        first.release(cx);
+        release_chrome_after_capture(cx);
+        assert_eq!(pins(cx).capture_holds.len(), 2);
+        release_picker_hold(cx);
+        assert!(capture_held(cx));
+        second.release(cx);
+        assert!(!capture_held(cx));
+    });
+}
+
+#[gpui::test]
+fn text_and_regular_grabs_release_only_their_own_pin_controls(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        cx.set_global(Pins::default());
+        let text = hold_chrome_for_capture(cx);
+        hide_chrome_for_capture(cx);
+        release_chrome_after_capture(cx);
+        assert_eq!(pins(cx).capture_holds.len(), 1);
+        assert_eq!(Some(pins(cx).capture_holds[0].id), text.id);
+        text.release(cx);
+        assert!(!capture_held(cx));
+    });
+}

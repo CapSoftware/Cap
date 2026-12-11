@@ -5,13 +5,13 @@ use gpui::{
 };
 
 use super::{
-    Flag, MeetingsMenu,
-    accounts::{self, Phase},
+    AddChoice, Flag, MeetingsMenu,
+    accounts::{self, LinkForm, Phase},
     shared::{self, Access, Palette, SourcePhase, glyph},
 };
 use crate::{
     i18n::tr,
-    meetings::{CalendarSource, Meetings, SourceConfig, SyncErrorKind},
+    meetings::{CalendarSource, Meetings, SourceConfig, SyncErrorKind, accounts::Provider},
     settings_window::SettingsWindow,
     ui,
 };
@@ -41,10 +41,42 @@ pub(crate) fn source_views(cx: &gpui::App) -> (Vec<SourceView>, bool) {
 }
 
 impl SettingsWindow {
+    pub(super) fn meetings_add_choices(&self, cx: &gpui::App) -> Vec<AddChoice> {
+        let mut choices = Vec::new();
+        for row in accounts::rows(cx) {
+            if row.phase.action_enabled()
+                && let Some(action) = accounts::action(&row.phase)
+                && action != accounts::Action::Cancel
+            {
+                choices.push(AddChoice::Account(row.provider, action));
+            }
+        }
+        if cfg!(target_os = "macos") && !self.meetings_has_system(cx) {
+            choices.push(AddChoice::System);
+        }
+        choices.push(AddChoice::Link);
+        choices
+    }
+
+    pub(super) fn meetings_account_action(
+        &mut self,
+        provider: Provider,
+        action: accounts::Action,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pages.meetings.disconnected = None;
+        if self.pages.meetings.link_form != LinkForm::Closed {
+            self.meetings_show_link(LinkForm::Closed, window, cx);
+        }
+        accounts::run(action, provider, cx);
+    }
+
     fn meetings_source_row(
         &self,
         index: usize,
         view: SourceView,
+        keyboard: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = Palette::new(&self.theme);
@@ -52,6 +84,10 @@ impl SettingsWindow {
         let source = view.source;
         let id = source.id.clone();
         let system = matches!(source.config, SourceConfig::System);
+        let account = accounts::provider_of(source.config.kind());
+        let pending = source.needs_calendar_selection();
+        let has_list = !source.status.calendars.is_empty();
+        let selecting = account.is_some() && state.pickers.expanded(&source) && has_list;
         let just_added = state.added.as_deref() == Some(id.as_str());
         let meta: AnyElement = match view.phase {
             SourcePhase::Syncing => div()
@@ -62,8 +98,15 @@ impl SettingsWindow {
                 .child(shared::spinner("meetings-calendar-spinner", palette.muted))
                 .child(tr::settings::meetings::calendars::syncing())
                 .into_any_element(),
+            SourcePhase::Failed(SyncErrorKind::AccessDenied) if account.is_some() => div()
+                .text_color(palette.red)
+                .child(tr::settings::meetings::accounts::sign_in_again())
+                .into_any_element(),
+            SourcePhase::Failed(SyncErrorKind::Unsupported) if account.is_some() => div()
+                .child(tr::settings::meetings::accounts::error_not_configured())
+                .into_any_element(),
             SourcePhase::Failed(SyncErrorKind::AccessDenied)
-                if state.calendar == Access::NotDetermined =>
+                if system && state.calendar == Access::NotDetermined =>
             {
                 div()
                     .child(tr::settings::meetings::calendars::access_needed())
@@ -73,6 +116,12 @@ impl SettingsWindow {
                 .text_color(palette.red)
                 .child(shared::sync_error_text(kind))
                 .into_any_element(),
+            SourcePhase::Synced if account.is_some() && !has_list => div()
+                .child(tr::settings::meetings::accounts::none_found())
+                .into_any_element(),
+            SourcePhase::Synced if pending => {
+                div().child(source_kind_label(&source)).into_any_element()
+            }
             SourcePhase::Synced if just_added => div()
                 .flex()
                 .flex_row()
@@ -93,9 +142,10 @@ impl SettingsWindow {
         };
         let failed = matches!(view.phase, SourcePhase::Failed(_));
         let denied = matches!(view.phase, SourcePhase::Failed(SyncErrorKind::AccessDenied));
-        let calendars = source.status.calendars.clone();
+        let calendars = &source.status.calendars;
         let expanded = system && state.expanded_system && !calendars.is_empty();
         let hidden = state.settings.calendar.hidden_calendar_ids.clone();
+        let edit_id = id.clone();
         let remove_id = id.clone();
         let remove_label = if accounts::provider_of(source.config.kind()).is_some() {
             tr::settings::meetings::calendars::disconnect()
@@ -121,7 +171,11 @@ impl SettingsWindow {
                             .justify_center()
                             .rounded(px(7.))
                             .bg(palette.fill)
-                            .child(glyph(source_icon(&source), 14., palette.text)),
+                            .child(shared::calendar_icon(
+                                source_icon(&source),
+                                15.,
+                                palette.text,
+                            )),
                     )
                     .child(
                         div()
@@ -143,6 +197,33 @@ impl SettingsWindow {
                                     .text_color(palette.muted)
                                     .child(meta),
                             )
+                            .when(account.is_some() && !pending && has_list, |el| {
+                                let label = if selecting {
+                                    tr::common::cancel()
+                                } else {
+                                    tr::settings::meetings::accounts::choose()
+                                };
+                                el.child(
+                                    div()
+                                        .id(("meetings-account-choose", index))
+                                        .when(keyboard, ui::keyboard_nav::stop)
+                                        .debug_selector(|| "calendar-picker-edit".into())
+                                        .role(gpui::Role::Button)
+                                        .aria_label(label)
+                                        .aria_expanded(selecting)
+                                        .self_start()
+                                        .mt(px(2.))
+                                        .text_size(px(12.))
+                                        .text_color(palette.accent)
+                                        .cursor_pointer()
+                                        .hover(|el| el.underline())
+                                        .child(label)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.pages.meetings.pickers.toggle(&edit_id);
+                                            cx.notify();
+                                        })),
+                                )
+                            })
                             .when(system && !calendars.is_empty(), |el| {
                                 el.child(
                                     div()
@@ -175,36 +256,71 @@ impl SettingsWindow {
                                 )
                             }),
                     )
-                    .when(denied && state.calendar == Access::NotDetermined, |el| {
+                    .when_some(account.filter(|_| denied), |el, provider| {
+                        let available = crate::meetings::accounts::configured(provider)
+                            && Meetings::global(cx)
+                                .read(cx)
+                                .calendar_connect_state()
+                                .busy()
+                                .is_none();
                         el.child(self.button(
-                            ("meetings-calendar-allow", index),
+                            ("meetings-calendar-reconnect", index),
                             (ui::ButtonVariant::Primary, None),
-                            tr::settings::meetings::calendars::allow_access(),
-                            state.calendar_requesting,
+                            tr::settings::meetings::accounts::reconnect(),
+                            !available,
                             cx,
-                            |this, window, cx| this.meetings_add_system(window, cx),
+                            move |this, window, cx| {
+                                this.meetings_account_action(
+                                    provider,
+                                    accounts::Action::Connect,
+                                    window,
+                                    cx,
+                                )
+                            },
                         ))
                     })
-                    .when(denied && state.calendar != Access::NotDetermined, |el| {
-                        el.child(self.button(
-                            ("meetings-calendar-settings", index),
-                            (ui::ButtonVariant::Gray, None),
-                            tr::settings::meetings::calendars::open_settings(),
-                            false,
-                            cx,
-                            |_, _, _| shared::open_calendar_settings(),
-                        ))
-                    })
-                    .when(failed && !denied, |el| {
-                        el.child(self.button(
-                            ("meetings-calendar-retry", index),
-                            (ui::ButtonVariant::Gray, None),
-                            tr::settings::meetings::calendars::retry(),
-                            false,
-                            cx,
-                            |this, _, cx| this.meetings_retry_calendars(cx),
-                        ))
-                    })
+                    .when(
+                        system && denied && state.calendar == Access::NotDetermined,
+                        |el| {
+                            el.child(self.button(
+                                ("meetings-calendar-allow", index),
+                                (ui::ButtonVariant::Primary, None),
+                                tr::settings::meetings::calendars::allow_access(),
+                                state.calendar_requesting,
+                                cx,
+                                |this, window, cx| this.meetings_add_system(window, cx),
+                            ))
+                        },
+                    )
+                    .when(
+                        system && denied && state.calendar != Access::NotDetermined,
+                        |el| {
+                            el.child(self.button(
+                                ("meetings-calendar-settings", index),
+                                (ui::ButtonVariant::Gray, None),
+                                tr::settings::meetings::calendars::open_settings(),
+                                false,
+                                cx,
+                                |_, _, _| shared::open_calendar_settings(),
+                            ))
+                        },
+                    )
+                    .when(
+                        (failed && !denied)
+                            || (account.is_some()
+                                && !has_list
+                                && view.phase == SourcePhase::Synced),
+                        |el| {
+                            el.child(self.button(
+                                ("meetings-calendar-retry", index),
+                                (ui::ButtonVariant::Gray, None),
+                                tr::settings::meetings::calendars::retry(),
+                                false,
+                                cx,
+                                |this, _, cx| this.meetings_retry_calendars(cx),
+                            ))
+                        },
+                    )
                     .child(self.button(
                         ("meetings-calendar-remove", index),
                         (ui::ButtonVariant::Gray, None),
@@ -214,6 +330,21 @@ impl SettingsWindow {
                         move |this, _, cx| this.meetings_remove_calendar(&remove_id, cx),
                     )),
             )
+            .when(selecting, |el| {
+                el.child(
+                    state
+                        .pickers
+                        .render(
+                            &source,
+                            palette,
+                            keyboard.then_some(&self.focus),
+                            |this| &mut this.pages.meetings.pickers,
+                            cx,
+                        )
+                        .px(px(12.))
+                        .pb(px(12.)),
+                )
+            })
             .when(expanded, |el| {
                 el.child(
                     div()
@@ -222,7 +353,7 @@ impl SettingsWindow {
                         .pl(px(50.))
                         .pr(px(12.))
                         .pb(px(8.))
-                        .children(calendars.into_iter().enumerate().map(|(row, calendar)| {
+                        .children(calendars.iter().enumerate().map(|(row, calendar)| {
                             let shown = !hidden.contains(&calendar.id);
                             let calendar_id = calendar.id.clone();
                             div()
@@ -239,7 +370,7 @@ impl SettingsWindow {
                                 ))
                                 .child(self.toggle(
                                     gpui::ElementId::Name(format!("meetings-subcal-{row}").into()),
-                                    calendar.title,
+                                    crate::streaming_mode::contact(&calendar.title).into_owned(),
                                     shown,
                                     cx,
                                     move |this, cx| this.meetings_toggle_calendar(&calendar_id, cx),
@@ -253,12 +384,13 @@ impl SettingsWindow {
     fn meetings_account_row(
         &self,
         row: accounts::AccountRow,
+        keyboard: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = Palette::new(&self.theme);
         let provider = row.provider;
-        let disconnected =
-            self.pages.meetings.disconnected == Some(provider) && row.phase == Phase::Available;
+        let disconnected = self.pages.meetings.disconnected == Some(provider)
+            && matches!(row.phase, Phase::Available | Phase::Unavailable);
         let detail = if disconnected {
             tr::settings::meetings::accounts::disconnected().to_string()
         } else {
@@ -271,6 +403,13 @@ impl SettingsWindow {
         };
         let busy = matches!(row.phase, Phase::Waiting | Phase::Finishing);
         div()
+            .id(gpui::SharedString::from(format!(
+                "meetings-account-row-{}",
+                accounts::slug(provider)
+            )))
+            .role(gpui::Role::Group)
+            .aria_label(accounts::name(provider))
+            .aria_description(detail.clone())
             .flex()
             .flex_row()
             .items_center()
@@ -285,7 +424,11 @@ impl SettingsWindow {
                     .justify_center()
                     .rounded(px(7.))
                     .bg(palette.fill)
-                    .child(glyph(accounts::icon(provider), 14., palette.text)),
+                    .child(shared::calendar_icon(
+                        accounts::icon(provider),
+                        15.,
+                        palette.text,
+                    )),
             )
             .child(
                 div()
@@ -316,21 +459,25 @@ impl SettingsWindow {
                     )
                     .children(remove_access.map(|url| {
                         let label = tr::settings::meetings::accounts::google_remove_access();
-                        ui::keyboard_nav::stop(div().id(gpui::ElementId::Name(
-                            format!("meetings-account-access-{}", accounts::slug(provider)).into(),
-                        )))
-                        .aria_label(label)
-                        .self_start()
-                        .text_size(px(12.))
-                        .line_height(px(16.))
-                        .text_color(palette.accent)
-                        .cursor_pointer()
-                        .child(label)
-                        .on_click(move |_, _, cx| cx.open_url(url))
+                        div()
+                            .id(gpui::ElementId::Name(
+                                format!("meetings-account-access-{}", accounts::slug(provider))
+                                    .into(),
+                            ))
+                            .when(keyboard, ui::keyboard_nav::stop)
+                            .role(gpui::Role::Link)
+                            .aria_label(label)
+                            .self_start()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(palette.accent)
+                            .cursor_pointer()
+                            .child(label)
+                            .on_click(move |_, _, cx| cx.open_url(url))
                     })),
             )
             .children(accounts::action(&row.phase).map(|action| {
-                self.button(
+                let button = self.button(
                     gpui::ElementId::Name(
                         format!("meetings-account-{}", accounts::slug(provider)).into(),
                     ),
@@ -343,13 +490,17 @@ impl SettingsWindow {
                         None,
                     ),
                     accounts::action_label(action),
-                    row.phase == Phase::Blocked,
+                    !row.phase.action_enabled(),
                     cx,
-                    move |this, _, cx| {
-                        this.pages.meetings.disconnected = None;
-                        accounts::run(action, provider, cx);
+                    move |this, window, cx| {
+                        this.meetings_account_action(provider, action, window, cx)
                     },
-                )
+                );
+                if row.phase.action_enabled() {
+                    button.exposed()
+                } else {
+                    button
+                }
             }))
             .into_any_element()
     }
@@ -373,6 +524,13 @@ impl SettingsWindow {
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
                     .child(tr::settings::meetings::calendars::link()),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .text_color(palette.muted)
+                    .child(tr::meeting_setup::calendar::link_body()),
             )
             .child(ui::TextInput::settings(
                 &self.theme,
@@ -402,11 +560,7 @@ impl SettingsWindow {
                         tr::settings::meetings::calendars::cancel(),
                         false,
                         cx,
-                        |this, _, cx| {
-                            this.pages.meetings.link_form = false;
-                            this.pages.meetings.add_error = None;
-                            cx.notify();
-                        },
+                        |this, window, cx| this.meetings_show_link(LinkForm::Closed, window, cx),
                     ))
                     .child(self.button(
                         "meetings-link-connect",
@@ -414,7 +568,12 @@ impl SettingsWindow {
                         tr::settings::meetings::calendars::connect(),
                         state.url_draft.trim().is_empty(),
                         cx,
-                        |this, _, cx| this.meetings_add_link(cx),
+                        |this, window, cx| {
+                            this.meetings_add_link(cx);
+                            if this.pages.meetings.link_form == LinkForm::Closed {
+                                this.focus_root(window, cx);
+                            }
+                        },
                     )),
             )
             .into_any_element()
@@ -471,7 +630,7 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    pub(super) fn meetings_calendars(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn meetings_calendars(&self, keyboard: bool, cx: &mut Context<Self>) -> AnyElement {
         let palette = Palette::new(&self.theme);
         let (views, _) = source_views(cx);
         let state = &self.pages.meetings;
@@ -486,18 +645,14 @@ impl SettingsWindow {
         .icon("icons/plus.svg")
         .disabled_settings(&self.theme, state.calendar_requesting)
         .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
-            if super::add_choices(this.meetings_has_system(cx)).len() == 1 {
-                this.meetings_choose(MeetingsMenu::AddCalendar, 0, window, cx);
-            } else {
-                this.meetings_open_menu(MeetingsMenu::AddCalendar, event.position(), window, cx);
-            }
+            this.meetings_open_menu(MeetingsMenu::AddCalendar, event.position(), window, cx);
         }))
         .into_any_element();
 
         let account_rows: Vec<AnyElement> = accounts::rows(cx)
             .into_iter()
             .filter(|row| !matches!(row.phase, Phase::Connected(_)))
-            .map(|row| self.meetings_account_row(row, cx))
+            .map(|row| self.meetings_account_row(row, keyboard, cx))
             .collect();
         let empty = views.is_empty() && account_rows.is_empty();
         let mut list: Vec<AnyElement> = account_rows;
@@ -514,7 +669,7 @@ impl SettingsWindow {
             views
                 .into_iter()
                 .enumerate()
-                .map(|(index, view)| self.meetings_source_row(index, view, cx))
+                .map(|(index, view)| self.meetings_source_row(index, view, keyboard, cx))
                 .collect()
         });
         if state.calendar_requesting {
@@ -560,7 +715,7 @@ impl SettingsWindow {
                     .into_any_element(),
             );
         }
-        if state.link_form {
+        if state.link_form == LinkForm::Other {
             list.push(self.meetings_link_form(cx));
         }
 

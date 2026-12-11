@@ -232,6 +232,12 @@ Everything below is real, not mocked.
   share and the eight per-segment panels, all writing `project-config.json`
   through the same debounced path. The controls the later units own render in
   place, disabled. See below.
+- **Timeline tools.** Use Pointer, Select (R), Split (S) or Marker. Press Esc
+  to return to Pointer. Drag across the video to select a time range, or
+  across effects to select several segments. I and O mark the range at the
+  playhead. Delete cuts the range and closes the gap. Q and W trim the start
+  or end to the playhead. Shift+Z fits the full recording in the timeline.
+  Press it again to return to the previous view.
 - **The teleprompter.** 560×320, resizable to 420×220, native level 101 on all
   Spaces, on the `"teleprompter"` material at radius 22 with the traffic lights
   at (14, 14). A typed script, word-count-driven auto-scroll, WPM / opacity /
@@ -738,6 +744,33 @@ button. `CAP_GPUI_AUTO_AREA=x,y,width,height` seeds the crop a drag would have
 drawn (synthetic drags are dropped without Accessibility). The area variant
 was verified end to end: a seeded 800×500 crop recorded a 1600×1000 (2×)
 display track.
+
+### Stop links on Linux
+
+When you record a display or area, Cap keeps Stop requests off the screen.
+Before recording, go to **Settings → General → Automation** and select
+**Get a one-time Stop code**. If Cap asks for permission to let other apps
+control it, review that prompt first. Keep the code private.
+
+When a Stop link arrives, you have 60 seconds to review it. Run
+`Cap --review-stop` in a terminal outside the capture. For an AppImage, use
+its path in place of `Cap`. Enter the eight-digit code, then type `STOP` or
+`CANCEL`. The code works only for the first such request in your next recording.
+Cap’s regular tray menu shows when a request is pending. The menu cannot
+approve a request.
+
+Use the Stop button or the shortcut Cap showed you if the tray is unavailable.
+If the desktop panel restarts during recording, its new tray icon can control
+the next recording. A change to the current recording or to Automation cancels
+a pending request. When Studio is already paused, Cap can show its usual
+confirmation window. Instant keeps capturing while paused.
+
+### Copying a window screenshot on Wayland
+
+Some desktops only let the focused app update the clipboard. If the captured
+window keeps focus and Cap cannot copy the screenshot, return to Cap and
+select **Copy**. Select **Dismiss** to leave the clipboard alone. Returning to
+Cap by itself does not replace the clipboard.
 
 ## Recents and the recordings library
 
@@ -1845,6 +1878,39 @@ becomes that box; dragged, the end follows the pointer from the segment's own
 start (`amount = defaultZoomAmount ?? 1.5`, `mode: "auto"`). Either way the new
 segment ends up selected.
 
+### Editing from the preview
+
+Move the playhead to the start of the edit. Choose a tool on the left of the
+preview. Press Escape to cancel.
+
+- **Zoom to a point** lets you click the part of the screen you want to bring
+  into view. If the playhead is inside a zoom, the click moves its focus.
+  Otherwise Cap adds a zoom of up to three seconds in the available gap.
+  Choose **Follow cursor** to use the recorded pointer instead.
+- **Hide sensitive information** pixelates the rectangle you drag. You can
+  switch to Blur or Solid in the mask settings.
+  **Highlight an area** dims everything outside it. Trim the segment in the
+  timeline to set how long it stays visible.
+- **Add text** places an editable label where you click. Drag to draw an arrow
+  with the arrow tool.
+- **Voiceover** adds narration over the existing clip. Choose a microphone and
+  press Record. The preview plays at normal speed with audio off by default. Press Space to
+  keep the take on a separate audio track or Escape to discard it.
+  To append an audio-only take after the last clip, use **Clips → Record**.
+
+To change how quickly a zoom moves in and out, select it and adjust
+**Transition speed** from 0.25× to 4×, or slide all the way to **Instant**.
+This sets both directions. Turn on **Separate start and end speeds** to
+adjust **Zoom in** and **Zoom out** independently. Each starts at the
+current speed. Turn the toggle off to use the start speed for both.
+When two zooms touch, the next zoom’s start speed controls the move between them.
+
+Use Command-click on macOS or Ctrl-click on Windows and Linux to select
+several zooms. Shift-click selects a range. One adjustment changes all
+selected zooms and keeps their start and end times.
+
+![Three zooms selected with a shared transition speed of 0.75×](docs/editor-zoom-speed.png)
+
 ### Undo and redo
 
 `createStoreHistory` (`ED/context.ts:1913-1961`) over
@@ -2126,7 +2192,7 @@ selected", with a "Select all") because the source's does.
 
 | Panel | Contents | Multi-select |
 |---|---|---|
-| **zoom** | Amount slider, Auto/Manual mode tabs, the "How does it work?" reveal, and — in Manual — a `PositionPad` writing `mode.manual.{x,y}` | `ZoomMultiSegmentConfig`: shared Amount and Mode with a **Mixed** badge when the selection disagrees, one shared pad, and a removable row per segment |
+| **zoom** | Zoom amount, linked or separate start and end speeds, Auto or Manual mode, and a position pad for manual focus | Change amount, speed, mode or focus for all selected zooms. **Mixed** marks settings that differ. You can remove individual zooms from the selection. |
 | **text** | multi-line content box, Enabled, Layout, **Templates** (8 preset cards), Font family / weight / italic / size, alignment, line height, letter spacing, colour, opacity, shadow, position, and in/out animations with durations | one card per segment |
 | **caption** | text box and Timing (Start / End `NumberField`s with a live duration) | one card per segment |
 | **mask** | Sensitive / Highlight kind, Enabled, then either Effect (Blur / Pixelate) + amount, or Outside Darkness + Fade Duration | one card per segment |

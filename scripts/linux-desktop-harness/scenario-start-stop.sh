@@ -11,7 +11,8 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=panics.sh
 source "$here/panics.sh"
-export XDG_RUNTIME_DIR=/run/user/$(id -u)
+XDG_RUNTIME_DIR=/run/user/$(id -u)
+export XDG_RUNTIME_DIR
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 out=${HARNESS_OUT:-/out}
 launch=${LAUNCH:-dock}
@@ -182,6 +183,10 @@ attempt() {
 # tray: GNOME_TRAY=0).
 if [[ ${GNOME_TRAY:-1} != 0 ]]; then
   coproc TRAY_HOST { python3 -u "$here/sni-click.py" "$out"; }
+  if ! read -r -t 10 host_ready <&"${TRAY_HOST[0]}" || [[ $host_ready != ready ]]; then
+    echo "The test tray host did not register" >&2
+    exit 1
+  fi
 fi
 if [[ ${TRAY_CLICK:-host} == pointer || ${GNOME_TRAY:-1} == 0 ]]; then
   # The pointer must exist before Cap starts (see mutter-pointer.py).

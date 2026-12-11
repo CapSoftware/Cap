@@ -231,7 +231,14 @@ pub fn scan(library: Option<Library>) -> Scan {
     let mut thumb_versions = Vec::new();
     let mut uploads = std::collections::BTreeMap::new();
     for rec in crate::library::list_recordings() {
-        if let Some(upload) = &rec.upload
+        if rec.mode == crate::library::RecordingMode::Instant
+            && let Some(loss) = rec
+                .status
+                .error()
+                .and_then(crate::instant_integrity::Loss::from_message)
+        {
+            uploads.insert(rec.path.clone(), loss.local_warning());
+        } else if let Some(upload) = &rec.upload
             && upload.label() != crate::i18n::tr::upload::status::uploaded()
         {
             let note = upload.last_error.as_deref().map_or_else(

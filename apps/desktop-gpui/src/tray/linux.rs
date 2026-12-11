@@ -90,7 +90,59 @@ struct Open {
     worker: tokio::task::JoinHandle<()>,
 }
 
+#[derive(Default)]
+struct RecordingHosts {
+    session: Option<u64>,
+    available: Vec<String>,
+    original: Vec<String>,
+    registered: Vec<String>,
+}
+
+impl RecordingHosts {
+    fn update(&mut self, active: bool, session: u64) {
+        if self.session.is_some() == active {
+            return;
+        }
+        self.session = active.then_some(session);
+        self.original.clear();
+        if active {
+            self.original.clone_from(&self.available);
+        }
+    }
+
+    fn idle_snapshot(&mut self, owners: Vec<String>) {
+        if self.session.is_none() {
+            self.available = owners;
+        }
+    }
+
+    fn detach(&mut self, session: u64) {
+        self.registered.clear();
+        if self.session.is_some() {
+            self.session = Some(session);
+        }
+    }
+
+    fn registration(&mut self, session: u64, owners: Vec<String>) {
+        self.registered = owners;
+        self.available.clone_from(&self.registered);
+        if self.session.is_some() {
+            self.session = Some(session);
+        }
+    }
+
+    fn allows(&self, session: u64, sender: &str) -> bool {
+        self.session.is_none_or(|pinned| {
+            pinned == session
+                && self.original.iter().any(|host| host == sender)
+                && self.registered.iter().any(|host| host == sender)
+        })
+    }
+}
+
 struct Tray {
+    recording_hosts: RecordingHosts,
+    link_review: bool,
     open: Option<Open>,
     opening: bool,
     /// Step-asides that came while an open was in progress: told once that
@@ -119,9 +171,35 @@ struct Tray {
 
 impl Global for Tray {}
 
+fn sync_recording_hosts(cx: &mut App) {
+    let tray = cx.global_mut::<Tray>();
+    tray.recording_hosts
+        .update(tray.recording || tray.notes_recording, tray.session);
+}
+
+// An icon hidden at launch cannot supply a registration. Only accept a
+// snapshot that finishes while idle, before any recording can use it.
+fn remember_idle_panels(cx: &mut App) {
+    let session = cx.global::<Tray>().session;
+    let snapshot =
+        gpui_tokio::Tokio::spawn(cx, cap_utils::linux_status_item::current_panel_owners());
+    cx.spawn(async move |cx| {
+        let owners = snapshot.await.unwrap_or_default();
+        cx.update(|cx| {
+            let tray = cx.global_mut::<Tray>();
+            if tray.session == session && tray.host_shown.is_none() {
+                tray.recording_hosts.idle_snapshot(owners);
+            }
+        });
+    })
+    .detach();
+}
+
 impl Tray {
     fn new(mode: Mode) -> Self {
         Self {
+            recording_hosts: RecordingHosts::default(),
+            link_review: false,
             open: None,
             opening: false,
             closing: Vec::new(),
@@ -160,6 +238,7 @@ pub fn init(cx: &mut App) {
         !crate::store::GeneralSettings::load().hide_menu_bar_icon,
         cx,
     );
+    remember_idle_panels(cx);
     refresh_previous(cx);
 }
 
@@ -412,11 +491,13 @@ fn open(cx: &mut App) {
                     }
                 }
             });
-            cx.global_mut::<Tray>().open = Some(Open {
+            let tray = cx.global_mut::<Tray>();
+            tray.open = Some(Open {
                 item,
                 updates,
                 worker,
             });
+            tray.recording_hosts.detach(session);
             tracing::info!("tray item open");
             cx.spawn(async move |cx| {
                 while let Ok(event) = events.recv_async().await {
@@ -449,6 +530,7 @@ fn close_with(done: Option<flume::Sender<()>>, cx: &mut App) {
     let tray = cx.global_mut::<Tray>();
     tray.session = tray.session.wrapping_add(1);
     tray.host_shown = None;
+    tray.recording_hosts.detach(tray.session);
     let Some(Open {
         item,
         updates,
@@ -501,6 +583,17 @@ fn tell(done: impl IntoIterator<Item = flume::Sender<()>>) {
 }
 
 fn handle_event(event: StatusItemEvent, cx: &mut App) {
+    let tray = cx.global::<Tray>();
+    if let StatusItemEvent::Clicked { host, .. } | StatusItemEvent::Activated { host, .. } = &event
+        && (!tray.recording_hosts.allows(tray.session, host)
+            || (tray.recording || tray.notes_recording)
+                && !tray
+                    .open
+                    .as_ref()
+                    .is_some_and(|open| open.item.has_registered_host(host)))
+    {
+        return;
+    }
     match event {
         StatusItemEvent::Clicked { id, .. } => {
             let action = cx.global::<Tray>().actions.get(&id).cloned();
@@ -521,11 +614,12 @@ fn handle_event(event: StatusItemEvent, cx: &mut App) {
         StatusItemEvent::Activated { kind, .. } => {
             tracing::debug!(?kind, "tray activation ignored");
         }
-        StatusItemEvent::HostChanged { host } => {
+        StatusItemEvent::HostChanged { host, owners } => {
             let shown = host == TrayHost::Shown;
             HOST_SHOWS_ICON.store(shown, Ordering::Release);
             login_host_changed(host, cx);
             let tray = cx.global_mut::<Tray>();
+            tray.recording_hosts.registration(tray.session, owners);
             if tray.host_shown != Some(shown) {
                 tray.host_shown = Some(shown);
                 if shown {
@@ -581,6 +675,13 @@ impl Tray {
     }
 }
 
+pub(crate) fn set_link_review(pending: bool, cx: &mut App) {
+    if cx.has_global::<Tray>() {
+        cx.global_mut::<Tray>().link_review = pending;
+        push(cx);
+    }
+}
+
 fn snapshot(cx: &mut App) -> StatusItemState {
     let (mode, recording, paused, notes_recording, meeting) = {
         let tray = cx.global::<Tray>();
@@ -615,6 +716,23 @@ fn snapshot(cx: &mut App) -> StatusItemState {
                 if actions.get(id) == Some(&Action::Tray(TrayItem::StopRecording)))
         });
         menu.insert(stop.map_or(0, |index| index + 1), row);
+    }
+    if tray.link_review {
+        let index = menu
+            .iter()
+            .position(|row| matches!(row, MenuRow::Separator { .. }))
+            .unwrap_or(menu.len());
+        menu.insert(
+            index,
+            MenuRow::Item {
+                id: tray.id_for("link-review".into()),
+                label: format!("{}  ·  Cap --review-stop", tr::main::link_stop::title()),
+                enabled: false,
+                icon_png: None,
+                shortcut: None,
+                children: Vec::new(),
+            },
+        );
     }
     tray.actions = actions;
     StatusItemState {
@@ -880,6 +998,7 @@ pub fn set_recording(recording: bool, cx: &mut App) {
     if !recording {
         tray.paused = false;
     }
+    sync_recording_hosts(cx);
     push(cx);
     tracing::info!(recording, "tray recording state");
 }
@@ -897,7 +1016,9 @@ pub fn set_notes_recording(on: bool, cx: &mut App) {
     if !cx.has_global::<Tray>() || cx.global::<Tray>().notes_recording == on {
         return;
     }
-    cx.global_mut::<Tray>().notes_recording = on;
+    let tray = cx.global_mut::<Tray>();
+    tray.notes_recording = on;
+    sync_recording_hosts(cx);
     push(cx);
 }
 
@@ -964,6 +1085,89 @@ pub fn menu_snapshot(cx: &App) -> Vec<Entry> {
 mod tests {
     use super::*;
     use global_hotkey::hotkey::{Code, Modifiers};
+
+    #[test]
+    fn recording_controls_stay_with_the_original_registration() {
+        let mut hosts = RecordingHosts::default();
+        assert!(hosts.allows(1, ":1.99"));
+        hosts.registration(1, vec![":1.42".into(), ":1.43".into()]);
+        hosts.update(true, 1);
+        assert!(hosts.allows(1, ":1.42"));
+        assert!(hosts.allows(1, ":1.43"));
+        assert!(!hosts.allows(1, ":1.99"));
+        hosts.registration(1, vec![":1.99".into()]);
+        hosts.update(true, 1);
+        assert!(!hosts.allows(1, ":1.99"));
+        assert!(!hosts.allows(2, ":1.42"));
+        hosts.update(false, 1);
+        assert!(hosts.allows(1, ":1.99"));
+        hosts.update(true, 1);
+        assert!(hosts.allows(1, ":1.99"));
+        assert!(!hosts.allows(1, ":1.42"));
+    }
+
+    #[test]
+    fn recording_controls_follow_the_original_panel_across_icon_reopens() {
+        let mut hosts = RecordingHosts::default();
+        hosts.idle_snapshot(vec![":1.42".into()]);
+        hosts.update(true, 1);
+        assert!(!hosts.allows(1, ":1.42"));
+        hosts.registration(2, vec![":1.42".into()]);
+        assert!(hosts.allows(2, ":1.42"));
+        hosts.detach(3);
+        assert!(!hosts.allows(2, ":1.42"));
+        assert!(!hosts.allows(3, ":1.42"));
+        hosts.registration(4, vec![":1.42".into(), ":1.99".into()]);
+        assert!(hosts.allows(4, ":1.42"));
+        assert!(!hosts.allows(4, ":1.99"));
+        hosts.registration(4, vec![":1.99".into()]);
+        assert!(!hosts.allows(4, ":1.42"));
+        assert!(!hosts.allows(4, ":1.99"));
+        hosts.registration(4, vec![":1.42".into()]);
+        assert!(hosts.allows(4, ":1.42"));
+    }
+
+    #[test]
+    fn queued_registrations_preserve_the_first_owner_set() {
+        for snapshot_first in [true, false] {
+            let mut hosts = RecordingHosts::default();
+            hosts.registration(1, vec![":1.42".into()]);
+            hosts.detach(2);
+            hosts.update(true, 2);
+            let both = || vec![":1.42".into(), ":1.99".into()];
+            if snapshot_first {
+                hosts.idle_snapshot(both());
+            }
+            hosts.registration(3, vec![":1.42".into()]);
+            hosts.registration(3, both());
+            if !snapshot_first {
+                hosts.idle_snapshot(both());
+            }
+            assert!(hosts.allows(3, ":1.42"));
+            assert!(!hosts.allows(3, ":1.99"));
+        }
+    }
+
+    #[test]
+    fn a_late_panel_cannot_take_over_a_trayless_recording() {
+        for snapshot_first in [true, false] {
+            let mut hosts = RecordingHosts::default();
+            hosts.update(true, 1);
+            if snapshot_first {
+                hosts.idle_snapshot(vec![":1.99".into()]);
+            }
+            hosts.registration(2, vec![":1.99".into()]);
+            if !snapshot_first {
+                hosts.idle_snapshot(vec![":1.99".into()]);
+            }
+            assert!(!hosts.allows(2, ":1.99"));
+            hosts.update(true, 2);
+            assert!(!hosts.allows(2, ":1.99"));
+            hosts.update(false, 2);
+            hosts.update(true, 2);
+            assert!(hosts.allows(2, ":1.99"));
+        }
+    }
 
     #[gpui::test]
     fn a_login_reveal_leaves_a_recording_alone(cx: &mut gpui::TestAppContext) {

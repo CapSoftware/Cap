@@ -42,6 +42,8 @@ const FORMATTED: &[&str] = &[
     "main.recovery.error.storage",
     "main.recovery.segments",
     "main.recovery.segments_with_duration",
+    "main.slow_upload.keep_resolution",
+    "main.slow_upload.use_resolution",
     "main.storage.blocked",
     "main.storage.can_start",
     "main.storage.check_failed",
@@ -328,6 +330,11 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (tr::common::search(), "Search"),
         (tr::common::loading(), "Loading..."),
         (tr::common::close(), "Close"),
+        (tr::main::slow_upload::title(), "Upload fell behind"),
+        (
+            tr::main::slow_upload::body(),
+            "Last time, Cap recorded faster than it could upload. Use a lower resolution for this recording only?",
+        ),
         (tr::main::storage::title(), "Low storage"),
         (tr::main::storage::record_anyway(), "Record anyway"),
         (tr::common::go_back(), "Go back"),
@@ -346,6 +353,12 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (
             tr::main::sign_in::timed_out(),
             "Sign in timed out. Try again.",
+        ),
+        (tr::main::link_stop::title(), "Stop recording?"),
+        (tr::main::link_stop::stop(), "Stop recording"),
+        (
+            tr::main::link_stop::message(),
+            "An app or website wants to stop your current recording.",
         ),
         (tr::main::link_start::title(), "Start recording?"),
         (tr::main::link_start::start(), "Start recording"),
@@ -390,6 +403,38 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (tr::main::recovery::title(), "Incomplete recording"),
         (tr::main::recovery::recover(), "Recover"),
         (tr::main::recovery::discard(), "Discard"),
+        (
+            tr::main::recovery::unverified(),
+            "The recording could not be verified. Recover saves a local copy only.",
+        ),
+        (
+            tr::main::recovery::local_unverified_warning(),
+            "Unverified recording · Saved locally",
+        ),
+        (
+            tr::main::recovery::incomplete_audio(),
+            "Audio is incomplete. Recover saves a local copy only.",
+        ),
+        (
+            tr::main::recovery::local_audio_warning(),
+            "Incomplete audio · Saved locally",
+        ),
+        (
+            tr::main::recovery::incomplete_video(),
+            "Video is incomplete. Recover saves a local copy only.",
+        ),
+        (
+            tr::main::recovery::local_video_warning(),
+            "Incomplete video · Saved locally",
+        ),
+        (
+            tr::main::recovery::incomplete_both(),
+            "Audio and video are incomplete. Recover saves a local copy only.",
+        ),
+        (
+            tr::main::recovery::local_both_warning(),
+            "Incomplete audio and video · Saved locally",
+        ),
         (
             tr::main::recovery::error::still_recording(),
             "Another Cap process is still recording this. Try again when that recording stops.",
@@ -860,6 +905,8 @@ fn recovery_errors_name_the_folder_and_say_nothing_was_deleted() {
 
 #[test]
 fn main_surface_messages_format_like_the_code_they_replaced() {
+    assert_eq!(tr::main::slow_upload::use_resolution("480p"), "Use 480p");
+    assert_eq!(tr::main::slow_upload::keep_resolution("4K"), "Keep 4K");
     for count in [0, 3, 4, 8] {
         assert_eq!(
             tr::main::device::format::channels(count),

@@ -16,6 +16,7 @@ pub mod clipboard;
 pub mod encode;
 pub mod name_prompt;
 pub mod naming;
+pub(super) mod original;
 pub mod presets;
 pub mod settings;
 pub mod shutter;
@@ -375,7 +376,7 @@ pub async fn bundle_pixels(bundle: PathBuf) -> Result<RgbaImage, String> {
     if let Some(edited) = crate::screenshot_canvas::output::edited_image(&bundle) {
         return tokio::task::spawn_blocking(move || {
             image::open(&edited)
-                .map(|image| image.to_rgba8())
+                .map(image::DynamicImage::into_rgba8)
                 .map_err(|error| error.to_string())
         })
         .await
@@ -407,7 +408,10 @@ pub async fn render_bundle_unedited(bundle: PathBuf) -> Result<RgbaImage, String
 // in the project config, so a bundle whose config is unstyled can still have
 // been edited.
 fn canvas_untouched(bundle: &Path) -> bool {
-    crate::screenshot_canvas::model::CanvasEdit::load(bundle).is_identity()
+    crate::screenshot_canvas::stale_edit::saved_canvas(bundle)
+        .is_some_and(|edit| edit.is_identity())
+        && !crate::screenshot_canvas::canvas_info(bundle)
+            .is_some_and(|info| !info.edit.is_identity())
 }
 
 fn unstyled_pixels(bundle: &Path, path: &Path, inset: u32) -> Result<RgbaImage, String> {
@@ -420,9 +424,10 @@ fn unstyled_pixels(bundle: &Path, path: &Path, inset: u32) -> Result<RgbaImage, 
         {
             return Err("The canvas edit did not load".into());
         }
-        return Ok(image.to_rgba8());
+        return Ok(image.into_rgba8());
     }
-    crate::screenshot_canvas::apply_canvas(bundle, image, inset).map(|image| image.to_rgba8())
+    crate::screenshot_canvas::apply_canvas(bundle, image, inset)
+        .map(image::DynamicImage::into_rgba8)
 }
 
 async fn render_bundle(bundle: PathBuf) -> Result<RgbaImage, String> {
@@ -451,7 +456,7 @@ async fn render_bundle(bundle: PathBuf) -> Result<RgbaImage, String> {
     }
     .map_err(|error| format!("{error}"))?;
     let config = source.config;
-    let decoded = DecodedFrame::new_with_arc(Arc::new(source.rgba), source.width, source.height);
+    let decoded = DecodedFrame::new_with_arc(source.rgba, source.width, source.height);
     let mut frame_renderer = FrameRenderer::new(&constants);
     let mut layers = RendererLayers::new_with_options(
         &constants.device,
@@ -471,39 +476,43 @@ async fn render_bundle(bundle: PathBuf) -> Result<RgbaImage, String> {
         .ok_or_else(|| "The rendered screenshot has the wrong size".to_string())
 }
 
+#[cfg(test)]
 pub fn finish_pixels(image: RgbaImage, settings: &OutputSettings, info: &CaptureInfo) -> RgbaImage {
-    finish(image, settings, info).0
+    finish(image, settings, info, &image_meta::Colour::Untagged).0
 }
 
-/// [`finish_pixels`] and the file's [`output_meta`] together: a failed sRGB
-/// conversion keeps the capture's own colours and its own profile.
 pub fn finish_with_meta(
     image: RgbaImage,
     settings: &OutputSettings,
     info: &CaptureInfo,
     bundle: Option<&Path>,
 ) -> (RgbaImage, ImageMeta) {
-    let (image, srgb_failed) = finish(image, settings, info);
-    let mut meta = output_meta(settings, info, bundle);
-    if srgb_failed {
-        meta.colour = pixel_meta(bundle, info).colour;
-    }
-    (image, meta)
+    let original = pixel_meta(bundle, info);
+    let (image, srgb_failed) = finish(image, settings, info, &original.colour);
+    (image, finished_meta(settings, info, original, srgb_failed))
 }
 
-fn finish(image: RgbaImage, settings: &OutputSettings, info: &CaptureInfo) -> (RgbaImage, bool) {
+fn finish(
+    image: RgbaImage,
+    settings: &OutputSettings,
+    info: &CaptureInfo,
+    colour: &image_meta::Colour,
+) -> (RgbaImage, bool) {
     let mut image = image;
     let mut srgb_failed = false;
     if settings.scale_retina_to_1x {
         image = encode::scale_to_1x(image, info.scale());
     }
-    if settings.convert_to_srgb && !info.srgb {
-        image = encode::try_convert_to_srgb(image, info.display_id.as_deref()).unwrap_or_else(
-            |image| {
+    if settings.convert_to_srgb && !info.srgb && !matches!(colour, image_meta::Colour::Srgb) {
+        let profile = match colour {
+            image_meta::Colour::Profile(bytes) => Some(bytes.as_ref()),
+            _ => None,
+        };
+        image = encode::convert_from_profile(image, info.display_id.as_deref(), profile)
+            .unwrap_or_else(|image| {
                 srgb_failed = true;
                 image
-            },
-        );
+            });
     }
     if settings.add_border {
         image = encode::add_border(&image);
@@ -557,16 +566,25 @@ pub fn pixel_meta(bundle: Option<&Path>, info: &CaptureInfo) -> ImageMeta {
 
 /// [`pixel_meta`] after [`finish_pixels`]: scale 1 once scaled to 1x, and sRGB
 /// when the sRGB option is on.
+#[cfg(test)]
 pub fn output_meta(
     settings: &OutputSettings,
     info: &CaptureInfo,
     bundle: Option<&Path>,
 ) -> ImageMeta {
-    let mut meta = pixel_meta(bundle, info);
+    finished_meta(settings, info, pixel_meta(bundle, info), false)
+}
+
+fn finished_meta(
+    settings: &OutputSettings,
+    info: &CaptureInfo,
+    mut meta: ImageMeta,
+    srgb_failed: bool,
+) -> ImageMeta {
     if settings.scale_retina_to_1x && info.scale() > 1.0 {
         meta.dpi = Some(meta.dpi.map_or(image_meta::POINT_DPI, |dpi| dpi / info.scale()));
     }
-    if settings.convert_to_srgb {
+    if settings.convert_to_srgb && !srgb_failed {
         meta.colour = image_meta::Colour::Srgb;
     }
     meta
@@ -671,6 +689,62 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+enum SaveImage {
+    Original(Vec<u8>),
+    Pixels(RgbaImage),
+}
+
+impl SaveImage {
+    fn encode(
+        self,
+        settings: &OutputSettings,
+        info: &CaptureInfo,
+        bundle: Option<&Path>,
+    ) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Original(bytes) => {
+                if !bundle.is_some_and(original::unedited) {
+                    return Err("The screenshot changed while saving".into());
+                }
+                Ok(bytes)
+            }
+            Self::Pixels(image) => {
+                let (image, meta) = finish_with_meta(image, settings, info, bundle);
+                encode_file(&image, settings, &meta)
+            }
+        }
+    }
+}
+
+fn prepare_save(
+    source: Source,
+    settings: &OutputSettings,
+    info: &CaptureInfo,
+    cx: &mut App,
+) -> Task<anyhow::Result<SaveImage>> {
+    match source {
+        Source::Rendered { image, .. } => Task::ready(Ok(SaveImage::Pixels(image))),
+        Source::Bundle(bundle) => {
+            let settings = settings.clone();
+            let info = info.clone();
+            gpui_tokio::Tokio::spawn_result(cx, async move {
+                let path = bundle.clone();
+                let original = tokio::task::spawn_blocking(move || {
+                    original::reusable(&path, &settings, &info)
+                })
+                .await?;
+                if let Some(bytes) = original {
+                    return Ok(SaveImage::Original(bytes));
+                }
+                bundle_pixels(bundle)
+                    .await
+                    .map(SaveImage::Pixels)
+                    .map_err(anyhow::Error::msg)
+            })
+        }
+    }
+}
+
 pub(crate) fn save_bundle_to_now(
     bundle: PathBuf,
     path: PathBuf,
@@ -679,14 +753,12 @@ pub(crate) fn save_bundle_to_now(
     let settings = OutputSettings::load();
     let info = CaptureInfo::load(&bundle);
     let source = bundle.clone();
-    let pixels: Task<anyhow::Result<RgbaImage>> = gpui_tokio::Tokio::spawn_result(cx, async move {
-        bundle_pixels(bundle).await.map_err(anyhow::Error::msg)
-    });
+    let pixels = prepare_save(Source::Bundle(bundle), &settings, &info, cx);
     cx.spawn(async move |cx| {
         let image = pixels.await.map_err(|error| format!("{error:#}"))?;
         let dest = cx
             .background_executor()
-            .spawn(async move { write_to(path, image, &settings, &info, Some(&source)) })
+            .spawn(async move { write_prepared(path, image, &settings, &info, Some(&source)) })
             .await?;
         tracing::info!(path = %dest.display(), "screenshot saved to a chosen path");
         Ok(dest)
@@ -734,9 +806,18 @@ pub fn write_to(
     info: &CaptureInfo,
     bundle: Option<&Path>,
 ) -> Result<PathBuf, String> {
+    write_prepared(path, SaveImage::Pixels(image), settings, info, bundle)
+}
+
+fn write_prepared(
+    path: PathBuf,
+    image: SaveImage,
+    settings: &OutputSettings,
+    info: &CaptureInfo,
+    bundle: Option<&Path>,
+) -> Result<PathBuf, String> {
     let path = with_extension(path, settings.file_format);
-    let (image, meta) = finish_with_meta(image, settings, info, bundle);
-    let bytes = encode_file(&image, settings, &meta)?;
+    let bytes = image.encode(settings, info, bundle)?;
     if let Some(bundle) = bundle {
         crate::library::check_screenshot_destination(bundle, &path)
             .map_err(|error| format!("Could not write {}: {error}", path.display()))?;
@@ -858,12 +939,7 @@ fn save(source: Source, cx: &mut App) -> Task<Result<Option<PathBuf>, String>> {
     let settings = OutputSettings::load();
     let info = source.bundle().map(CaptureInfo::load).unwrap_or_default();
     let bundle = source.bundle().map(Path::to_path_buf);
-    let pixels: Task<anyhow::Result<RgbaImage>> = match source {
-        Source::Bundle(bundle) => gpui_tokio::Tokio::spawn_result(cx, async move {
-            bundle_pixels(bundle).await.map_err(anyhow::Error::msg)
-        }),
-        Source::Rendered { image, .. } => Task::ready(Ok(image)),
-    };
+    let pixels = prepare_save(source, &settings, &info, cx);
     cx.spawn(async move |cx| {
         let image = pixels.await.map_err(|error| format!("{error:#}"))?;
         let dir = settings.export_dir();
@@ -881,9 +957,7 @@ fn save(source: Source, cx: &mut App) -> Task<Result<Option<PathBuf>, String>> {
         let dest = cx
             .background_executor()
             .spawn(async move {
-                let (image, meta) =
-                    finish_with_meta(image, &encode_settings, &info, bundle.as_deref());
-                let bytes = encode_file(&image, &encode_settings, &meta)?;
+                let bytes = image.encode(&encode_settings, &info, bundle.as_deref())?;
                 write_new_file(&dir, &name, &bytes)
             })
             .await?;
@@ -946,7 +1020,11 @@ pub fn write_new_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, S
 /// untouched canvas: the capture's own file is the image. A project that
 /// cannot be read is never taken for an untouched one.
 fn copies_as_captured(bundle: &Path) -> bool {
-    let project = match ProjectConfiguration::load(bundle) {
+    let loaded = ProjectConfiguration::load_read_only(bundle);
+    if crate::screenshot_canvas::stale_edit::project_lost(bundle, &loaded) {
+        return false;
+    }
+    let project = match loaded {
         Ok(project) => is_unstyled(&project),
         Err(error) => error.kind() == std::io::ErrorKind::NotFound,
     };
@@ -959,6 +1037,56 @@ fn copies_as_captured(bundle: &Path) -> bool {
 pub fn copy_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<(), String>> {
     let copied = try_copy_bundle(bundle, cx);
     cx.spawn(async move |_| copied.await.map(drop))
+}
+
+pub(crate) fn copy_after_capture(
+    bundle: PathBuf,
+    turn: crate::app_windows::CaptureTurn,
+    offer_retry: bool,
+    cx: &mut App,
+) -> Task<Result<(), String>> {
+    if !turn.is_current(cx) {
+        return Task::ready(Ok(()));
+    }
+    #[cfg(target_os = "linux")]
+    if offer_retry && cap_recording::screenshot::uses_wayland_portal() {
+        return copy_with_retry(bundle, cx, move |bundle, copy, cx| {
+            if turn.is_current(cx)
+                && clipboard::is_latest(copy)
+                && let Some(main) = cx
+                    .try_global::<crate::app_windows::AppWindows>()
+                    .map(|app| app.main)
+            {
+                main.update(cx, |view, _, cx| {
+                    view.offer_screenshot_copy(bundle, turn, copy, cx);
+                })
+                .ok();
+            }
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = offer_retry;
+    copy_bundle(bundle, cx)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn copy_with_retry(
+    bundle: PathBuf,
+    cx: &mut App,
+    failed: impl FnOnce(PathBuf, u64, &mut App) + 'static,
+) -> Task<Result<(), String>> {
+    let copy = clipboard::begin_copy();
+    let open = editor_open(&bundle, cx);
+    let copied = after_open_edits(open, bundle.clone(), cx, move |bundle, cx| {
+        copy_bundle_now(bundle, copy, cx)
+    });
+    cx.spawn(async move |cx| {
+        let result = copied.await;
+        if result.is_err() {
+            cx.update(|cx| failed(bundle, copy, cx));
+        }
+        result.map(drop)
+    })
 }
 
 pub(crate) fn try_copy_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<bool, String>> {
@@ -1240,12 +1368,25 @@ mod tests {
             let saved = save_bundle(bundle.clone(), cx);
             let saved_to = save_bundle_to(bundle.clone(), PathBuf::from("/nowhere/Busy.png"), cx);
             let copied = copy_bundle(bundle.clone(), cx);
+            let expected = bundle.clone();
+            let (retry, offered) = flume::bounded(1);
+            let retried = copy_with_retry(bundle.clone(), cx, move |path, copy, _| {
+                assert_eq!(path, expected);
+                retry.send(copy).unwrap();
+            });
+            let later = clipboard::begin_copy();
             let answers = answers.clone();
             cx.spawn(async move |_| {
                 let saved = saved.await.map(|_| ());
                 let saved_to = saved_to.await.map(|_| ());
                 let copied = copied.await;
-                answers.borrow_mut().extend([saved, saved_to, copied]);
+                let retried = retried.await;
+                let offered = offered.try_recv().unwrap();
+                assert!(offered < later);
+                assert!(!clipboard::is_latest(offered));
+                answers
+                    .borrow_mut()
+                    .extend([saved, saved_to, copied, retried]);
             })
             .detach();
         });
@@ -1253,8 +1394,8 @@ mod tests {
         TEST_EDITORS.with(|editors| editors.borrow_mut().remove(&bundle));
         assert_eq!(
             *answers.borrow(),
-            vec![Err("busy".to_string()); 3],
-            "save, save as and copy"
+            vec![Err("busy".to_string()); 4],
+            "save, save as, copy and retry"
         );
     }
 
@@ -1362,6 +1503,27 @@ mod tests {
         let turned = bundle_pixels(bundle).await.unwrap();
         assert_eq!(turned.dimensions(), (20, 40));
         assert_ne!(turned, edited);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn failed_conversion_preserves_the_original_pixels_and_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let pixels = RgbaImage::from_pixel(4, 5, image::Rgba([81, 91, 202, 187]));
+        let meta = ImageMeta {
+            dpi: Some(144.),
+            colour: image_meta::Colour::Profile(vec![0; 36].into()),
+        };
+        let png = encode::clipboard_png(&pixels, &meta).unwrap();
+        std::fs::write(dir.path().join("original.png"), png).unwrap();
+        let settings = OutputSettings {
+            convert_to_srgb: true,
+            ..Default::default()
+        };
+        let (finished, metadata) =
+            finish_with_meta(pixels.clone(), &settings, &info(), Some(dir.path()));
+        assert_eq!(finished, pixels);
+        assert_eq!(metadata.colour, meta.colour);
     }
 
     #[test]

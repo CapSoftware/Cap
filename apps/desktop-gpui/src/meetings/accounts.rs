@@ -1,6 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
-    fs,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::{Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
     path::{Path, PathBuf},
@@ -37,8 +36,8 @@ const ACCEPT_POLL: Duration = Duration::from_millis(40);
 const REQUEST_LIMIT: usize = 16 * 1024;
 const REQUEST_DEADLINE: Duration = Duration::from_secs(2);
 const RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
-const MAX_CALENDARS: usize = 12;
-const MAX_PAGES: usize = 8;
+const MAX_CALENDAR_PAGES: usize = 128;
+const MAX_EVENT_PAGES: usize = 8;
 const TOKEN_MARGIN: Duration = Duration::from_secs(90);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,7 +89,11 @@ pub fn client_id(provider: Provider) -> Option<String> {
 }
 
 pub fn configured(provider: Provider) -> bool {
-    client_id(provider).is_some()
+    sign_in_client(provider).is_some()
+}
+
+fn sign_in_client(provider: Provider) -> Option<OAuthClient> {
+    client(provider).filter(|client| provider != Provider::Google || client.client_secret.is_some())
 }
 
 fn client(provider: Provider) -> Option<OAuthClient> {
@@ -148,7 +151,7 @@ pub struct Pending {
 
 impl Pending {
     pub fn new(provider: Provider) -> Result<Self, ConnectError> {
-        let client = client(provider).ok_or(ConnectError::NotConfigured)?;
+        let client = sign_in_client(provider).ok_or(ConnectError::NotConfigured)?;
         let listener =
             TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| ConnectError::Rejected)?;
         listener
@@ -407,7 +410,12 @@ pub fn store_refresh_token(dir: &Path, id: &str, refresh_token: &str) -> std::io
             refresh_token: refresh_token.to_string(),
         },
     );
-    write_accounts(dir, &file)
+    write_accounts(dir, &file)?;
+    access_tokens()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(id);
+    Ok(())
 }
 
 pub fn forget(dir: &Path, id: &str) {
@@ -572,6 +580,9 @@ fn keep_refreshed(dir: &Path, id: &str, refresh: &str, tokens: &oauth::Tokens) -
     let Some(stored) = file.accounts.get_mut(id) else {
         return false;
     };
+    if stored.refresh_token != refresh {
+        return false;
+    }
     if let Some(rotated) = tokens.refresh_token.as_deref().filter(|t| *t != refresh) {
         stored.refresh_token = rotated.to_string();
         if let Err(error) = write_accounts(dir, &file) {
@@ -623,6 +634,15 @@ async fn get_json(
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CalendarSelection {
+    #[default]
+    Legacy,
+    Pending,
+    Selected(BTreeSet<String>),
+}
+
 pub struct AccountFetch {
     pub events: Vec<CalendarEvent>,
     pub calendars: Vec<(CalendarInfo, bool)>,
@@ -640,11 +660,27 @@ pub async fn fetch(
     id: &str,
     provider: Provider,
     email: &str,
+    selection: &CalendarSelection,
     window: std::ops::Range<DateTime<Utc>>,
 ) -> Result<AccountFetch, FetchError> {
     let client = client(provider).ok_or(FetchError::NotConfigured)?;
     let http = http_client().map_err(|_| FetchError::Offline)?;
     let token = access_token(&http, dir, id, &client).await?;
+    let http = &http;
+    let token = token.as_str();
+    fetch_with(provider, email, selection, window, |spec| async move {
+        get_json(http, &spec, token, id).await
+    })
+    .await
+}
+
+async fn fetch_with<F: Future<Output = Result<String, FetchError>>>(
+    provider: Provider,
+    email: &str,
+    selection: &CalendarSelection,
+    window: std::ops::Range<DateTime<Utc>>,
+    mut get: impl FnMut(HttpRequestSpec) -> F,
+) -> Result<AccountFetch, FetchError> {
     let mut self_emails: Vec<String> = Some(email.to_string())
         .filter(|email| !email.is_empty())
         .into_iter()
@@ -652,51 +688,66 @@ pub async fn fetch(
 
     let mut calendars = Vec::new();
     let mut next: Option<String> = None;
-    for _ in 0..MAX_PAGES {
+    let mut seen_pages = HashSet::new();
+    let mut seen_ids = HashSet::new();
+    loop {
         let spec = match provider {
             Provider::Google => google_calendar_list_request(next.as_deref()),
             Provider::Microsoft => graph_calendars_request(next.as_deref()).map_err(shape)?,
         };
-        let body = get_json(&http, &spec, &token, id)
-            .await
-            .map_err(|error| match error {
-                FetchError::Forbidden(_) => FetchError::SignInAgain,
-                error => error,
-            })?;
+        let body = get(spec).await.map_err(|error| match error {
+            FetchError::Forbidden(_) => FetchError::SignInAgain,
+            error => error,
+        })?;
         let page = match provider {
             Provider::Google => parse_google_calendar_list(&body),
             Provider::Microsoft => parse_graph_calendars(&body),
         }
         .map_err(shape)?;
-        calendars.extend(page.items);
+        calendars.extend(
+            page.items
+                .into_iter()
+                .filter(|cal| seen_ids.insert(cal.id.clone())),
+        );
         next = page.next;
-        if next.is_none() {
-            break;
+        match &next {
+            None => break,
+            Some(_) if seen_pages.len() + 1 >= MAX_CALENDAR_PAGES => {
+                return Err(FetchError::Server(
+                    "calendar list exceeded the page limit".into(),
+                ));
+            }
+            Some(page) if seen_pages.insert(page.clone()) => {}
+            Some(_) => return Err(FetchError::Server("calendar list repeated a page".into())),
         }
     }
 
     self_emails = self_addresses(self_emails, &calendars);
 
-    // Google marks the calendars ticked in its own sidebar; Outlook has no
-    // such flag, so every calendar of the account counts there.
     let mut chosen: Vec<(CalendarInfo, bool)> = calendars
         .into_iter()
         .map(|calendar| {
-            let wanted = match provider {
-                Provider::Google => calendar.selected || calendar.primary,
-                Provider::Microsoft => true,
+            let wanted = match selection {
+                CalendarSelection::Selected(ids) => ids.contains(&calendar.id),
+                CalendarSelection::Pending | CalendarSelection::Legacy => {
+                    calendar.primary || calendar.selected
+                }
             };
             (calendar, wanted)
         })
         .collect();
     chosen.sort_by_key(|(calendar, wanted)| (!wanted, !calendar.primary));
-    for (index, (_, wanted)) in chosen.iter_mut().enumerate() {
-        *wanted &= index < MAX_CALENDARS;
+    if selection == &CalendarSelection::Pending {
+        return Ok(AccountFetch {
+            events: Vec::new(),
+            calendars: chosen,
+            unread: Vec::new(),
+        });
     }
 
     let mut gathered = Gathered::default();
     for (calendar, _) in chosen.iter().filter(|(_, wanted)| *wanted) {
-        let read = calendar_events(&http, &token, id, provider, calendar, &window, &self_emails)
+        let read = calendar_events(&mut get, provider, calendar, &window, &self_emails)
             .await
             .map(|events| keep_for_account(calendar, &self_emails, events));
         gathered.add(&calendar.id, read)?;
@@ -769,10 +820,8 @@ impl Gathered {
     }
 }
 
-async fn calendar_events(
-    http: &reqwest::Client,
-    token: &str,
-    id: &str,
+async fn calendar_events<F: Future<Output = Result<String, FetchError>>>(
+    get: &mut impl FnMut(HttpRequestSpec) -> F,
     provider: Provider,
     calendar: &CalendarInfo,
     window: &std::ops::Range<DateTime<Utc>>,
@@ -780,7 +829,7 @@ async fn calendar_events(
 ) -> Result<Vec<CalendarEvent>, FetchError> {
     let mut events = Vec::new();
     let mut next: Option<String> = None;
-    for _ in 0..MAX_PAGES {
+    for _ in 0..MAX_EVENT_PAGES {
         let spec = match provider {
             Provider::Google => google_events_request(&calendar.id, window, next.as_deref()),
             Provider::Microsoft => {
@@ -788,7 +837,7 @@ async fn calendar_events(
                     .map_err(shape)?
             }
         };
-        let body = get_json(http, &spec, token, id).await?;
+        let body = get(spec).await?;
         let page = match provider {
             Provider::Google => parse_google_events_with(
                 &body,
@@ -836,7 +885,163 @@ fn keep_for_account(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::fs;
+
     use super::*;
+
+    #[tokio::test]
+    async fn new_connections_list_all_pages_and_only_request_events_after_confirmation() {
+        for provider in [Provider::Google, Provider::Microsoft] {
+            let now = Utc::now();
+            let window = now..now + chrono::Duration::days(1);
+            let mut page = 0;
+            let mut event_requests = Vec::new();
+            let pending = fetch_with(
+                provider,
+                "ada@example.com",
+                &CalendarSelection::Pending,
+                window.clone(),
+                |spec: HttpRequestSpec| {
+                    let prefix = match provider {
+                        Provider::Google => {
+                            "https://www.googleapis.com/calendar/v3/users/me/calendarList"
+                        }
+                        Provider::Microsoft => "https://graph.microsoft.com/v1.0/me/calendars",
+                    };
+                    assert_eq!(spec.url.split('?').next(), Some(prefix));
+                    if page > 0 {
+                        match provider {
+                            Provider::Google => assert!(
+                                spec.query
+                                    .contains(&("pageToken".to_string(), format!("token-{page}")))
+                            ),
+                            Provider::Microsoft => {
+                                assert_eq!(spec.url, format!("{prefix}?page={page}"))
+                            }
+                        }
+                    }
+                    let mut items = Vec::new();
+                    for index in [page * 2, page * 2 + 1] {
+                        items.push(serde_json::json!({
+                            "id": format!("cal-{index}"),
+                            "summary": format!("Calendar {index}"),
+                            "name": format!("Calendar {index}"),
+                            "accessRole": "reader",
+                            "owner": {"address": "team@example.com"},
+                            "hidden": true,
+                            "selected": false,
+                            "primary": index == 0,
+                            "isDefaultCalendar": index == 0,
+                        }));
+                    }
+                    page += 1;
+                    let response = match provider {
+                        Provider::Google => serde_json::json!({
+                            "items": items,
+                            "nextPageToken": (page < 9).then(|| format!("token-{page}")),
+                        }),
+                        Provider::Microsoft => serde_json::json!({
+                            "value": items,
+                            "@odata.nextLink": (page < 9).then(|| format!("{prefix}?page={page}")),
+                        }),
+                    };
+                    std::future::ready(Ok(response.to_string()))
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(page, 9);
+            assert_eq!(pending.calendars.len(), 18);
+            assert!(pending.events.is_empty());
+            assert!(pending.calendars[0].1);
+            assert_eq!(pending.calendars[17].0.name, "Calendar 17");
+            assert_eq!(pending.calendars[17].1, provider == Provider::Microsoft);
+
+            let selected: BTreeSet<_> = (3..18).map(|i| format!("cal-{i}")).collect();
+            for ids in [BTreeSet::new(), selected] {
+                event_requests.clear();
+                let fetched = fetch_with(
+                    provider,
+                    "ada@example.com",
+                    &CalendarSelection::Selected(ids.clone()),
+                    window.clone(),
+                    |spec: HttpRequestSpec| {
+                        if spec.url.ends_with("/calendarList")
+                            || spec.url.ends_with("/me/calendars")
+                        {
+                            let items = (0..18)
+                                .map(|i| serde_json::json!({"id": format!("cal-{i}")}))
+                                .collect::<Vec<_>>();
+                            return std::future::ready(Ok(match provider {
+                                Provider::Google => serde_json::json!({"items": items}),
+                                Provider::Microsoft => serde_json::json!({"value": items}),
+                            }
+                            .to_string()));
+                        }
+                        event_requests.push(spec.url);
+                        std::future::ready(Ok(r#"{"items":[],"value":[]}"#.to_string()))
+                    },
+                )
+                .await
+                .unwrap();
+                assert_eq!(event_requests.len(), ids.len());
+                assert_eq!(
+                    fetched.calendars.iter().filter(|(_, on)| *on).count(),
+                    ids.len()
+                );
+                for id in ids {
+                    let suffix = match provider {
+                        Provider::Google => format!("/{id}/events"),
+                        Provider::Microsoft => format!("/{id}/calendarView"),
+                    };
+                    assert!(event_requests.iter().any(|url| url.ends_with(&suffix)));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_calendar_list_with_endless_distinct_tokens_stops_without_publishing() {
+        let now = Utc::now();
+        let mut requests = 0;
+        let result = fetch_with(
+            Provider::Google,
+            "ada@example.com",
+            &CalendarSelection::Pending,
+            now..now + chrono::Duration::days(1),
+            |_| {
+                requests += 1;
+                assert!(requests <= MAX_CALENDAR_PAGES);
+                std::future::ready(Ok(format!(
+                    r#"{{"items":[],"nextPageToken":"page-{requests}"}}"#
+                )))
+            },
+        )
+        .await;
+        assert!(matches!(result, Err(FetchError::Server(_))));
+        assert_eq!(requests, MAX_CALENDAR_PAGES);
+    }
+
+    #[tokio::test]
+    async fn a_repeated_calendar_page_cannot_loop_or_publish_an_incomplete_list() {
+        let now = Utc::now();
+        let mut requests = 0;
+        let result = fetch_with(
+            Provider::Google,
+            "ada@example.com",
+            &CalendarSelection::Pending,
+            now..now + chrono::Duration::days(1),
+            |_| {
+                requests += 1;
+                assert!(requests <= 2);
+                std::future::ready(Ok(r#"{"items":[],"nextPageToken":"loop"}"#.to_string()))
+            },
+        )
+        .await;
+        assert!(matches!(result, Err(FetchError::Server(_))));
+        assert_eq!(requests, 2);
+    }
 
     #[test]
     fn an_outlook_account_whose_sign_in_name_is_not_its_mailbox_keeps_its_own_calendars() {
@@ -1129,6 +1334,29 @@ mod tests {
     }
 
     #[test]
+    fn reconnecting_evicts_old_access_and_rejects_an_in_flight_token_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = "reconnected-mid-refresh";
+        store_refresh_token(dir.path(), id, "old").unwrap();
+        assert!(keep_refreshed(
+            dir.path(),
+            id,
+            "old",
+            &refreshed("old-access", None)
+        ));
+        store_refresh_token(dir.path(), id, "new").unwrap();
+        assert!(!cached(id));
+        assert!(!keep_refreshed(
+            dir.path(),
+            id,
+            "old",
+            &refreshed("stale", Some("rotated"))
+        ));
+        assert!(!cached(id));
+        assert_eq!(refresh_token(dir.path(), id).as_deref(), Some("new"));
+    }
+
+    #[test]
     fn a_refresh_that_finishes_after_the_account_is_removed_saves_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let id = "removed-mid-refresh";
@@ -1221,7 +1449,7 @@ mod tests {
         let (port, _cancel, handle) = serve("expected-state");
         let response = get(port, "/?code=abc123&state=expected-state");
         assert!(response.starts_with("HTTP/1.1 200 OK"));
-        assert!(response.contains("Calendar connected"));
+        assert!(response.contains("Return to Cap"));
         assert!(!response.contains("abc123"));
         let (head, body) = response.split_once("\r\n\r\n").unwrap();
         assert!(head.contains("Content-Type: text/html; charset=utf-8"));
@@ -1359,11 +1587,13 @@ mod tests {
 
     #[test]
     fn an_unconfigured_provider_cannot_start() {
-        if !configured(Provider::Microsoft) {
-            assert!(matches!(
-                Pending::new(Provider::Microsoft),
-                Err(ConnectError::NotConfigured)
-            ));
+        for provider in [Provider::Google, Provider::Microsoft] {
+            if !configured(provider) {
+                assert!(matches!(
+                    Pending::new(provider),
+                    Err(ConnectError::NotConfigured)
+                ));
+            }
         }
     }
 }

@@ -389,13 +389,26 @@ fn a_still_under_a_live_picker_is_grabbed_only_where_something_reads_it() {
     // A freeze is always grabbed.
     assert!(opening_grab_needed(OpeningGrab::Freeze, false));
     assert!(opening_grab_needed(OpeningGrab::Freeze, true));
-    // With the glass (macOS, Windows) the still feeds it; without (Linux)
-    // only the magnifier reads it.
     assert!(opening_grab_needed(OpeningGrab::Backdrop, true));
     assert_eq!(
         opening_grab_needed(OpeningGrab::Backdrop, false),
         crate::overlay_backdrop::SUPPORTED
+            || stills_under_gnome_picker(|| scap_targets::Display::list().len())
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn gnome_picker_backdrop_follows_the_session_version_and_display_count() {
+    for version in ["46", "46.0", "46.2-1ubuntu0.24.04.16"] {
+        assert!(gnome_picker_needs_still(true, Some(version), || 1));
+    }
+    for version in [Some("50.1"), Some("460.0"), Some(""), None] {
+        assert!(!gnome_picker_needs_still(true, version, || 1));
+        assert!(gnome_picker_needs_still(true, version, || 2));
+    }
+    assert!(!gnome_picker_needs_still(false, Some("46.0"), || 1));
+    assert!(!gnome_picker_needs_still(false, None, || 2));
 }
 
 #[test]
@@ -852,7 +865,7 @@ fn a_few_points_of_jitter_is_a_click_and_more_is_a_drag() {
     assert_eq!(CLICK_SLOP, 4.);
     assert_eq!(
         tr::capture_overlay::picker::idle(),
-        "Drag for an area · click a window"
+        "Drag to select an area or click a window"
     );
 }
 

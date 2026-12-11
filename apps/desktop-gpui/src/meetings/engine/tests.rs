@@ -960,6 +960,25 @@ fn a_caption_whose_segment_has_no_words_goes_cloud() {
 }
 
 #[test]
+fn a_silent_local_pass_clears_the_caption_before_cloud_words_arrive() {
+    let ran = caption_then_silence(cloud_mode(), Some(Answer::Words(CLOUD)));
+    let id = utterance_id(Source::Mic, START);
+    let updates: Vec<_> = ran
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::Utterance { utterance, .. } if utterance.id == id => {
+                Some(Some(utterance.text.as_str()))
+            }
+            EngineEvent::Removed { ids, .. } if ids.contains(&id) => Some(None),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(updates, [Some("yeah"), None, Some("hello from the cloud")]);
+    assert_eq!(ran.saved(), vec![(id, "hello from the cloud".into())]);
+}
+
+#[test]
 fn a_caption_whose_segment_has_words_is_replaced_not_removed() {
     let ran = run_opts(Opts {
         mode: EngineMode::Local(local_model()),
@@ -1126,18 +1145,16 @@ const SAID: &[&str] = &["I", "think", "Kap", "is", "great,", "nice", "cap."];
 #[test]
 fn the_dictionary_spells_live_and_final_words_the_same() {
     let cap = cap_meetings::dictionary::builtins();
-    let ran = run_with(
-        &cap,
-        EngineMode::Local(local_model()),
-        false,
-        SAID,
-        None,
-        vec![job()],
-        vec![job()],
-    );
+    let ran = run_opts(Opts {
+        dictionary: cap.to_vec(),
+        mode: EngineMode::Local(local_model()),
+        local: SAID,
+        partials: vec![job()],
+        close_after_caption: Some((job(), false)),
+        ..Opts::default()
+    });
     let id = utterance_id(Source::Mic, START);
-    let mut texts: Vec<(String, bool)> = ran.lines().into_iter().map(|(_, t, f)| (t, f)).collect();
-    texts.sort_by_key(|(_, final_line)| *final_line);
+    let texts: Vec<(String, bool)> = ran.lines().into_iter().map(|(_, t, f)| (t, f)).collect();
     assert_eq!(
         texts,
         vec![
@@ -1525,6 +1542,119 @@ fn live_captions_never_keep_a_word_the_next_pass_heard_differently() {
     );
     assert_eq!(texts(&live.kept), ["so"]);
     assert_eq!(texts(&shown), ["so", "they", "plan"]);
+}
+
+#[test]
+fn live_captions_wait_for_a_pause_without_hiding_connected_speech() {
+    let mut live = LiveSegment::new(START);
+    let words = vec![
+        w("look", 1_000, 1_300),
+        w("at", 1_700, 1_900),
+        w("that", 1_920, 2_250),
+        w("one", 2_250, 2_650),
+    ];
+    live.heard(words.clone(), 1_000, 2_700);
+    let shown = live.heard(words, 1_000, 3_400);
+    assert_eq!(texts(&shown), ["look", "at", "that", "one"]);
+    assert_eq!(texts(&live.kept), ["look"]);
+    assert_eq!(live.from, timeline::ms_to_samples(500) as usize);
+    let shown = live.heard(
+        vec![
+            w("at", 1_700, 1_900),
+            w("the", 1_920, 2_200),
+            w("sun", 2_220, 2_650),
+        ],
+        1_000,
+        4_100,
+    );
+    assert_eq!(texts(&shown), ["look", "at", "the", "sun"]);
+    assert_eq!(texts(&live.kept), ["look", "at"]);
+}
+
+#[test]
+fn a_shorter_live_prefix_does_not_erase_words_or_count_as_agreement() {
+    let mut live = LiveSegment::new(START);
+    let first = vec![
+        w("see", 1_000, 1_400),
+        w("you", 1_500, 1_800),
+        w("soon", 1_900, 2_200),
+    ];
+    live.heard(first.clone(), 1_000, 2_250);
+    assert_eq!(live.heard(first[..1].to_vec(), 1_000, 3_250), first);
+    assert_eq!(live.heard(first[..1].to_vec(), 1_000, 4_250), first[..1]);
+    assert!(live.kept.is_empty());
+    let correction = vec![w("see", 1_000, 1_400), w("ya", 1_500, 1_800)];
+    assert_eq!(live.heard(correction.clone(), 1_000, 5_250), correction);
+    assert_eq!(texts(&live.kept), ["see"]);
+}
+
+#[test]
+fn a_shorter_live_pass_shows_a_corrected_number_immediately() {
+    let mut live = LiveSegment::new(START);
+    live.heard(
+        vec![w("35", 1_000, 1_400), w("hours", 1_500, 1_800)],
+        1_000,
+        2_000,
+    );
+    let correction = vec![w("3.5", 1_000, 1_400)];
+    assert_eq!(live.heard(correction.clone(), 1_000, 3_000), correction);
+}
+
+#[test]
+fn a_changed_decimal_needs_another_pass_before_it_can_be_kept() {
+    let mut live = LiveSegment::new(START);
+    for (pass, amount) in ["35", "3.5", "3.5"].into_iter().enumerate() {
+        let heard = vec![w(amount, 1_000, 1_400), w("hours", 1_700, 2_000)];
+        assert_eq!(
+            live.heard(heard.clone(), 1_000, 3_500 + pass as u64 * 1_000),
+            heard
+        );
+        if pass < 2 {
+            assert!(live.kept.is_empty());
+        }
+    }
+    assert_eq!(texts(&live.kept), ["3.5"]);
+}
+
+#[test]
+fn a_pair_of_empty_passes_clears_a_tentative_caption() {
+    let mut live = LiveSegment::new(START);
+    let word = vec![w("yeah", 1_000, 1_300)];
+    live.heard(word.clone(), 1_000, 1_500);
+    assert_eq!(live.heard(Vec::new(), 1_000, 2_500), word);
+    assert!(live.heard(Vec::new(), 1_000, 3_500).is_empty());
+}
+
+#[test]
+fn a_final_that_overtakes_a_partial_cannot_be_replaced_by_it() {
+    let ran = run_opts(Opts {
+        mode: EngineMode::Local(local_model()),
+        segments: vec![job()],
+        partials: vec![
+            job(),
+            SegmentJob {
+                start_sample: START + 48_000,
+                ..job()
+            },
+        ],
+        ..Opts::default()
+    });
+    assert_eq!(
+        ran.lines(),
+        vec![
+            (
+                utterance_id(Source::Mic, START),
+                "hello from here".into(),
+                true
+            ),
+            (
+                utterance_id(Source::Mic, START + 48_000),
+                "hello from here".into(),
+                false
+            )
+        ]
+    );
+    assert_eq!(ran.saved().len(), 1);
 }
 
 #[test]

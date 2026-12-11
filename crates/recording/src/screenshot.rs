@@ -8,6 +8,8 @@ use anyhow::Context;
 #[cfg(target_os = "linux")]
 use anyhow::Context;
 use anyhow::anyhow;
+#[cfg(target_os = "macos")]
+use cidre::{cg, sc};
 use image::{DynamicImage, RgbImage, RgbaImage};
 #[cfg(target_os = "macos")]
 use scap_ffmpeg::AsFFmpeg;
@@ -678,25 +680,22 @@ fn try_fast_capture(target: &ScreenCaptureTarget) -> Option<DynamicImage> {
 
     let width = cg_image.width();
     let height = cg_image.height();
-    let bytes_per_row = cg_image.bytes_per_row();
-
     tracing::info!(
         "Fast capture result: image dimensions = {}x{}",
         width,
         height,
     );
 
-    use core_foundation::data::CFData;
-    let cf_data: CFData = cg_image.data();
-    let data = cf_data.bytes();
-
-    let is_window = matches!(target, ScreenCaptureTarget::Window { .. });
-
-    let result = if is_window {
-        let rgba = rgba_from_raw(data, width, height, bytes_per_row, ChannelOrder::Bgra)?;
-        DynamicImage::ImageRgba8(rgba)
+    let result = if matches!(target, ScreenCaptureTarget::Window { .. }) {
+        DynamicImage::ImageRgba8(macos_window_rgba(&cg_image)?)
     } else {
-        let rgb = rgb_from_rgba(data, width, height, bytes_per_row, ChannelOrder::Bgra)?;
+        let rgb = rgb_from_rgba(
+            cg_image.data().bytes(),
+            width,
+            height,
+            cg_image.bytes_per_row(),
+            ChannelOrder::Bgra,
+        )?;
         DynamicImage::ImageRgb8(rgb)
     };
 
@@ -859,6 +858,8 @@ fn windows_capture_settings(target: &ScreenCaptureTarget) -> anyhow::Result<(Set
                 back: 1,
             });
             cropped = true;
+        } else {
+            return Err(anyhow!("Screenshot area outside the display"));
         }
     }
 
@@ -1085,10 +1086,23 @@ fn capture_screenshot_fallback(target: ScreenCaptureTarget) -> anyhow::Result<Rg
 }
 
 #[cfg(target_os = "windows")]
+impl ScreenshotOptions {
+    fn requires_isolated_window(self, target: &ScreenCaptureTarget) -> bool {
+        self.require_window_isolation && matches!(target, ScreenCaptureTarget::Window { .. })
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn gdi_or_error(
+    options: ScreenshotOptions,
     target: &ScreenCaptureTarget,
     base_error: anyhow::Error,
 ) -> anyhow::Result<RgbImage> {
+    if options.requires_isolated_window(target) {
+        return Err(
+            base_error.context("Windows Graphics Capture could not isolate the selected window")
+        );
+    }
     match capture_screenshot_fallback(target.clone()) {
         Ok(image) => Ok(image),
         Err(fallback_err) => Err(base_error
@@ -1161,8 +1175,53 @@ fn try_fast_capture(target: &ScreenCaptureTarget) -> Option<DynamicImage> {
     Some(image)
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct ScreenshotOptions {
+    #[cfg(windows)]
+    pub require_window_isolation: bool,
+}
+
+#[cfg(target_os = "macos")]
+fn screenshot_area(
+    bounds: scap_targets::bounds::LogicalBounds,
+    display: scap_targets::bounds::LogicalSize,
+) -> anyhow::Result<cg::Rect> {
+    let x = bounds.position().x();
+    let y = bounds.position().y();
+    let width = bounds.size().width();
+    let height = bounds.size().height();
+    anyhow::ensure!(
+        x >= 0.0
+            && y >= 0.0
+            && width > 0.0
+            && height > 0.0
+            && x + width <= display.width()
+            && y + height <= display.height(),
+        "Screenshot area outside the display"
+    );
+    Ok(cg::Rect::new(x, y, width, height))
+}
+
 #[cfg(target_os = "linux")]
+pub static CAPTURE_VISIBILITY: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+#[cfg(target_os = "linux")]
+fn screenshot_permit() -> anyhow::Result<tokio::sync::RwLockReadGuard<'static, ()>> {
+    CAPTURE_VISIBILITY
+        .try_read()
+        .map_err(|_| anyhow!("A private dialog is open"))
+}
+
 pub async fn capture_screenshot(target: ScreenCaptureTarget) -> anyhow::Result<DynamicImage> {
+    capture_screenshot_with_options(target, ScreenshotOptions::default()).await
+}
+
+#[cfg(target_os = "linux")]
+pub async fn capture_screenshot_with_options(
+    target: ScreenCaptureTarget,
+    _options: ScreenshotOptions,
+) -> anyhow::Result<DynamicImage> {
+    let _permit = screenshot_permit()?;
     if uses_wayland_portal() {
         let image = capture_screenshot_wayland(&target, false).await?;
         return Ok(finalize_screenshot(image, &target));
@@ -1223,6 +1282,7 @@ pub enum WaylandCursor {
 pub async fn capture_screenshot_with_cursor(
     target: ScreenCaptureTarget,
 ) -> anyhow::Result<(DynamicImage, WaylandCursor)> {
+    let _permit = screenshot_permit()?;
     if !uses_wayland_portal() || matches!(target, ScreenCaptureTarget::Window { .. }) {
         return Ok((capture_screenshot(target).await?, WaylandCursor::NoGrant));
     }
@@ -1285,6 +1345,7 @@ fn crop_cursor_frame(
 /// real capture.
 #[cfg(target_os = "linux")]
 pub async fn request_wayland_screenshot_permission() -> anyhow::Result<()> {
+    let _permit = screenshot_permit()?;
     let screenshot = ashpd::desktop::screenshot::Screenshot::request()
         .interactive(false)
         .send()
@@ -1413,6 +1474,7 @@ async fn capture_wayland_layout_display(
 #[cfg(target_os = "linux")]
 pub async fn capture_wayland_displays() -> anyhow::Result<Vec<(scap_targets::DisplayId, RgbImage)>>
 {
+    let _permit = screenshot_permit()?;
     cut_wayland_displays(take_wayland_desktop_screenshot(false)).await
 }
 
@@ -1421,6 +1483,7 @@ pub async fn capture_wayland_displays() -> anyhow::Result<Vec<(scap_targets::Dis
 /// screenshots too, as one there does.
 #[cfg(target_os = "linux")]
 pub async fn capture_kwin_displays() -> anyhow::Result<Vec<(scap_targets::DisplayId, RgbImage)>> {
+    let _permit = screenshot_permit()?;
     anyhow::ensure!(kwin_screenshots_wanted(), "KWin screenshots are not in use");
     cut_wayland_displays(async {
         let shot = tokio::time::timeout(KWIN_SCREENSHOT_TIMEOUT, kwin_workspace_screenshot(false))
@@ -2091,7 +2154,10 @@ fn checked_wayland_screenshot_crop(
 }
 
 #[cfg(not(target_os = "linux"))]
-pub async fn capture_screenshot(target: ScreenCaptureTarget) -> anyhow::Result<DynamicImage> {
+pub async fn capture_screenshot_with_options(
+    target: ScreenCaptureTarget,
+    _options: ScreenshotOptions,
+) -> anyhow::Result<DynamicImage> {
     #[cfg(target_os = "macos")]
     {
         if let Some(image) = try_fast_capture(&target) {
@@ -2102,8 +2168,9 @@ pub async fn capture_screenshot(target: ScreenCaptureTarget) -> anyhow::Result<D
 
     #[cfg(target_os = "windows")]
     {
-        if !windows_fast_path_available() {
+        if !windows_fast_path_available() && !_options.requires_isolated_window(&target) {
             let fallback_image = gdi_or_error(
+                _options,
                 &target,
                 anyhow!("Windows.Graphics.Capture not supported on this system"),
             )?;
@@ -2125,96 +2192,55 @@ pub async fn capture_screenshot(target: ScreenCaptureTarget) -> anyhow::Result<D
 
     #[cfg(target_os = "macos")]
     let capturer = {
-        use cidre::sc;
-
-        let content_filter = match target.clone() {
-            ScreenCaptureTarget::Display { id } => {
-                let display = scap_targets::Display::from_id(&id)
-                    .ok_or_else(|| anyhow!("Display not found"))?;
-
-                display
+        let content = tokio::time::timeout(Duration::from_secs(3), sc::ShareableContent::current())
+            .await
+            .context("Timed out reading shareable content")?
+            .map_err(|e| anyhow!("Failed to get shareable content: {e}"))?;
+        let (content_filter, area) = match &target {
+            ScreenCaptureTarget::Display { id } | ScreenCaptureTarget::Area { screen: id, .. } => {
+                let display =
+                    scap_targets::Display::from_id(id).context("Display no longer available")?;
+                let area = match &target {
+                    ScreenCaptureTarget::Area { bounds, .. } => Some(screenshot_area(
+                        *bounds,
+                        display.logical_size().context("Display size unavailable")?,
+                    )?),
+                    _ => None,
+                };
+                let filter = display
                     .raw_handle()
-                    .as_content_filter(
-                        sc::ShareableContent::current()
-                            .await
-                            .map_err(|e| anyhow!("Failed to get shareable content: {e}"))?,
-                    )
-                    .ok_or_else(|| anyhow!("Failed to get content filter"))?
+                    .as_content_filter(content)
+                    .context("Display no longer available")?;
+                (filter, area)
             }
             ScreenCaptureTarget::Window { id } => {
-                let window = scap_targets::Window::from_id(&id)
-                    .ok_or_else(|| anyhow!("Window not found"))?;
-
-                let sc_content = sc::ShareableContent::current()
-                    .await
-                    .map_err(|e| anyhow!("Failed to get shareable content: {e}"))?;
-                let sc_window = window
-                    .raw_handle()
-                    .as_sc(sc_content)
-                    .ok_or_else(|| anyhow!("Failed to get SCWindow"))?;
-
-                sc::ContentFilter::with_desktop_independent_window(sc_window.as_ref())
-            }
-            ScreenCaptureTarget::Area { screen, .. } => {
-                let display = scap_targets::Display::from_id(&screen)
-                    .ok_or_else(|| anyhow!("Display not found"))?;
-
-                display
-                    .raw_handle()
-                    .as_content_filter(
-                        sc::ShareableContent::current()
-                            .await
-                            .map_err(|e| anyhow!("Failed to get shareable content: {e}"))?,
-                    )
-                    .ok_or_else(|| anyhow!("Failed to get content filter"))?
+                let window = scap_targets::Window::from_id(id)
+                    .and_then(|window| window.raw_handle().as_sc(content))
+                    .context("Window no longer available")?;
+                (
+                    sc::ContentFilter::with_desktop_independent_window(&window),
+                    None,
+                )
             }
             ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly => {
                 return Err(anyhow!("Screenshots need a screen, window or area"));
             }
         };
-
-        let width = match target.clone() {
-            ScreenCaptureTarget::Display { id } => scap_targets::Display::from_id(&id)
-                .and_then(|d| d.physical_size())
-                .map(|s| s.width())
-                .unwrap_or(1920.0),
-            ScreenCaptureTarget::Window { id } => scap_targets::Window::from_id(&id)
-                .and_then(|w| w.physical_size())
-                .map(|s| s.width())
-                .unwrap_or(1920.0),
-            ScreenCaptureTarget::Area { screen, .. } => scap_targets::Display::from_id(&screen)
-                .and_then(|d| d.physical_size())
-                .map(|s| s.width())
-                .unwrap_or(1920.0),
-            ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly => {
-                return Err(anyhow!("Screenshots need a screen, window or area"));
-            }
-        } as usize;
-
-        let height = match target.clone() {
-            ScreenCaptureTarget::Display { id } => scap_targets::Display::from_id(&id)
-                .and_then(|d| d.physical_size())
-                .map(|s| s.height())
-                .unwrap_or(1080.0),
-            ScreenCaptureTarget::Window { id } => scap_targets::Window::from_id(&id)
-                .and_then(|w| w.physical_size())
-                .map(|s| s.height())
-                .unwrap_or(1080.0),
-            ScreenCaptureTarget::Area { screen, .. } => scap_targets::Display::from_id(&screen)
-                .and_then(|d| d.physical_size())
-                .map(|s| s.height())
-                .unwrap_or(1080.0),
-            ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly => {
-                return Err(anyhow!("Screenshots need a screen, window or area"));
-            }
-        } as usize;
-
-        let config = StreamCfgBuilder::default()
-            .with_fps(60.0) // High FPS to get the first frame quickly
+        let size = target
+            .physical_size()
+            .context("Screenshot size unavailable")?;
+        let width = size.width().round() as usize;
+        let height = size.height().round() as usize;
+        anyhow::ensure!(width > 0 && height > 0, "Empty screenshot");
+        let mut config = StreamCfgBuilder::default()
+            .with_fps(60.0)
             .with_width(width)
             .with_height(height)
             .with_shows_cursor(false)
             .build();
+        if let Some(area) = area {
+            config.set_src_rect(area);
+        }
 
         Capturer::builder(content_filter, config)
             .with_output_sample_buf_cb({
@@ -2281,7 +2307,7 @@ pub async fn capture_screenshot(target: ScreenCaptureTarget) -> anyhow::Result<D
         let item = match item {
             Ok(item) => item,
             Err(error) => {
-                let fallback_image = gdi_or_error(&target, error)?;
+                let fallback_image = gdi_or_error(_options, &target, error)?;
                 return crop_area_if_needed(fallback_image, &target, false)
                     .map(|image| finalize_screenshot(image, &target));
             }
@@ -2313,8 +2339,11 @@ pub async fn capture_screenshot(target: ScreenCaptureTarget) -> anyhow::Result<D
                 | e @ NewCapturerError::Direct3DDevice(_)
                 | e @ NewCapturerError::Context(_),
             ) => {
-                let fallback_image =
-                    gdi_or_error(&target, anyhow!("Failed to create capturer: {e:?}"))?;
+                let fallback_image = gdi_or_error(
+                    _options,
+                    &target,
+                    anyhow!("Failed to create capturer: {e:?}"),
+                )?;
                 return crop_area_if_needed(fallback_image, &target, false)
                     .map(|img| finalize_screenshot(img, &target));
             }
@@ -2330,7 +2359,11 @@ pub async fn capture_screenshot(target: ScreenCaptureTarget) -> anyhow::Result<D
 
     #[cfg(target_os = "windows")]
     if let Err(e) = capturer.start() {
-        let fallback_image = gdi_or_error(&target, anyhow!("Failed to start capturer: {e:?}"))?;
+        let fallback_image = gdi_or_error(
+            _options,
+            &target,
+            anyhow!("Failed to start capturer: {e:?}"),
+        )?;
         return crop_area_if_needed(fallback_image, &target, false)
             .map(|img| finalize_screenshot(img, &target));
     }
@@ -2356,22 +2389,16 @@ pub async fn capture_screenshot(target: ScreenCaptureTarget) -> anyhow::Result<D
     let image = match result {
         Ok(img) => img,
         Err(err) => {
-            let fallback_image = gdi_or_error(&target, err)?;
+            let fallback_image = gdi_or_error(_options, &target, err)?;
             return crop_area_if_needed(fallback_image, &target, false)
                 .map(|img| finalize_screenshot(img, &target));
         }
     };
 
-    #[cfg(not(target_os = "windows"))]
-    let image = result?;
-
+    #[cfg(target_os = "macos")]
+    let final_image = result?;
     #[cfg(target_os = "windows")]
-    let skip_crop = cropped_in_capture;
-
-    #[cfg(not(target_os = "windows"))]
-    let skip_crop = false;
-
-    let final_image = crop_area_if_needed(image, &target, skip_crop)?;
+    let final_image = crop_area_if_needed(image, &target, cropped_in_capture)?;
 
     Ok(finalize_screenshot(final_image, &target))
 }
@@ -2398,7 +2425,31 @@ fn area_pixel_edges(origin: (f64, f64), size: (f64, f64), scale: f64) -> (f64, f
     )
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(windows, test))]
+fn fallback_crop_scale(
+    physical: Option<scap_targets::bounds::PhysicalSize>,
+    logical: Option<scap_targets::bounds::LogicalSize>,
+    captured: (u32, u32),
+) -> anyhow::Result<f64> {
+    let physical = physical.ok_or_else(|| anyhow!("Physical display size unavailable"))?;
+    let logical = logical.ok_or_else(|| anyhow!("Logical display size unavailable"))?;
+    if captured.0 == 0
+        || captured.1 == 0
+        || physical.width() != f64::from(captured.0)
+        || physical.height() != f64::from(captured.1)
+        || !logical.width().is_finite()
+        || !logical.height().is_finite()
+        || logical.width() <= 0.0
+        || logical.height() <= 0.0
+    {
+        return Err(anyhow!(
+            "Display size changed or is invalid. Select the area again"
+        ));
+    }
+    Ok(physical.width() / logical.width())
+}
+
+#[cfg(target_os = "windows")]
 fn crop_area_if_needed(
     image: RgbImage,
     target: &ScreenCaptureTarget,
@@ -2409,29 +2460,14 @@ fn crop_area_if_needed(
             return Ok(image);
         }
 
-        #[cfg(target_os = "linux")]
-        let _ = screen;
+        let display =
+            scap_targets::Display::from_id(screen).ok_or_else(|| anyhow!("Display not found"))?;
+        let scale = fallback_crop_scale(
+            display.physical_size(),
+            display.logical_size(),
+            image.dimensions(),
+        )?;
 
-        #[cfg(target_os = "macos")]
-        let scale = {
-            let display = scap_targets::Display::from_id(screen)
-                .ok_or_else(|| anyhow!("Display not found"))?;
-            display.raw_handle().scale().unwrap_or(1.0)
-        };
-
-        #[cfg(target_os = "windows")]
-        let scale = {
-            let display = scap_targets::Display::from_id(screen)
-                .ok_or_else(|| anyhow!("Display not found"))?;
-            let physical_width = display.physical_size().map(|s| s.width()).unwrap_or(1.0);
-            let logical_width = display.logical_size().map(|s| s.width()).unwrap_or(1.0);
-            physical_width / logical_width
-        };
-
-        #[cfg(target_os = "linux")]
-        let scale = 1.0;
-
-        #[cfg(target_os = "windows")]
         let (x, y, width, height) = {
             let (left, top, right, bottom) = area_pixel_edges(
                 (bounds.position().x(), bounds.position().y()),
@@ -2447,14 +2483,6 @@ fn crop_area_if_needed(
             )
         };
 
-        #[cfg(not(target_os = "windows"))]
-        let (x, y, width, height) = (
-            (bounds.position().x() * scale) as u32,
-            (bounds.position().y() * scale) as u32,
-            (bounds.size().width() * scale) as u32,
-            (bounds.size().height() * scale) as u32,
-        );
-
         let img_width = image.width();
         let img_height = image.height();
 
@@ -2464,7 +2492,7 @@ fn crop_area_if_needed(
         let height = height.min(img_height - y);
 
         if width == 0 || height == 0 {
-            return Ok(image);
+            return Err(anyhow!("Screenshot area outside the captured image"));
         }
 
         let cropped = image::imageops::crop_imm(&image, x, y, width, height).to_image();
@@ -2840,6 +2868,7 @@ async fn capture_screenshot_x11(target: &ScreenCaptureTarget) -> anyhow::Result<
 
 #[cfg(target_os = "linux")]
 fn capture_screenshot_x11_blocking(target: &ScreenCaptureTarget) -> anyhow::Result<RgbImage> {
+    let _permit = screenshot_permit()?;
     let (display_name, x, y, width, height) = linux_capture_geometry(target)?;
     let config = X11InputConfig {
         display_name,
@@ -2978,6 +3007,35 @@ mod x11_screenshot_tests {
 mod wayland_screenshot_tests {
     use super::*;
     use scap_targets::bounds::{LogicalBounds, LogicalPosition, LogicalSize};
+
+    #[tokio::test]
+    async fn a_private_dialog_and_captures_exclude_each_other() {
+        let reading = screenshot_permit().unwrap();
+        assert!(CAPTURE_VISIBILITY.try_write().is_err());
+        drop(reading);
+        let private = CAPTURE_VISIBILITY.try_write().unwrap();
+        assert!(screenshot_permit().is_err());
+        assert_eq!(
+            capture_screenshot(ScreenCaptureTarget::AudioOnly)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "A private dialog is open"
+        );
+        assert_eq!(
+            capture_wayland_displays().await.unwrap_err().to_string(),
+            "A private dialog is open"
+        );
+        assert_eq!(
+            request_wayland_screenshot_permission()
+                .await
+                .unwrap_err()
+                .to_string(),
+            "A private dialog is open"
+        );
+        drop(private);
+        assert!(screenshot_permit().is_ok());
+    }
 
     #[test]
     fn show_cursor_is_offered_on_plasma_only() {
@@ -3442,6 +3500,46 @@ mod wayland_screenshot_tests {
 #[cfg(test)]
 mod screenshot_pixel_tests {
     use super::*;
+
+    #[test]
+    fn fallback_crop_requires_matching_display_dimensions() {
+        use scap_targets::bounds::{LogicalSize, PhysicalSize};
+
+        let physical = Some(PhysicalSize::new(1920.0, 1080.0));
+        let logical = Some(LogicalSize::new(1280.0, 720.0));
+        let size = (1920, 1080);
+        assert_eq!(fallback_crop_scale(physical, logical, size).unwrap(), 1.5);
+        assert!(fallback_crop_scale(physical, None, size).is_err());
+        assert!(fallback_crop_scale(None, logical, size).is_err());
+        assert!(fallback_crop_scale(physical, logical, (1280, 720)).is_err());
+        for width in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(
+                fallback_crop_scale(physical, Some(LogicalSize::new(width, 720.0)), size).is_err()
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn screenshot_area_rejects_empty_or_stale_selections() {
+        use scap_targets::bounds::{LogicalBounds, LogicalPosition, LogicalSize};
+        let display = LogicalSize::new(1920.0, 1080.0);
+        let area = |x, y, width, height| {
+            screenshot_area(
+                LogicalBounds::new(LogicalPosition::new(x, y), LogicalSize::new(width, height)),
+                display,
+            )
+        };
+
+        assert_eq!(
+            area(1800.0, 1000.0, 120.0, 80.0).unwrap(),
+            cg::Rect::new(1800.0, 1000.0, 120.0, 80.0)
+        );
+        assert!(area(0.0, 0.0, 0.0, 80.0).is_err());
+        assert!(area(1801.0, 1000.0, 120.0, 80.0).is_err());
+        assert!(area(0.0, -1.0, 120.0, 80.0).is_err());
+        assert!(area(0.0, f64::NAN, 120.0, 80.0).is_err());
+    }
 
     fn paint(len: usize, seed: u32) -> Vec<u8> {
         let mut state = seed;
@@ -4345,7 +4443,6 @@ pub async fn capture_window_screenshot(
 /// since it reads the window's own backing store.
 #[cfg(target_os = "macos")]
 fn capture_macos_window_with_shadow(id: &scap_targets::WindowId) -> Option<RgbaImage> {
-    use core_foundation::data::CFData;
     use core_graphics::display::CGRectNull;
     use core_graphics::window::{
         CGWindowID, create_image, kCGWindowImageDefault, kCGWindowListOptionIncludingWindow,
@@ -4359,17 +4456,51 @@ fn capture_macos_window_with_shadow(id: &scap_targets::WindowId) -> Option<RgbaI
         window_id,
         kCGWindowImageDefault,
     )?;
-    let data: CFData = image.data();
+    macos_window_rgba(&image)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_window_rgba(image: &core_graphics::image::CGImage) -> Option<RgbaImage> {
+    use core_graphics::base::{
+        kCGBitmapByteOrder32Big as BIG, kCGBitmapByteOrder32Little as LITTLE,
+        kCGBitmapByteOrderDefault as DEFAULT, kCGImageAlphaFirst as FIRST,
+        kCGImageAlphaLast as LAST, kCGImageAlphaNoneSkipFirst as SKIP_FIRST,
+        kCGImageAlphaNoneSkipLast as SKIP_LAST, kCGImageAlphaPremultipliedFirst as PREMULT_FIRST,
+        kCGImageAlphaPremultipliedLast as PREMULT_LAST,
+    };
+    use foreign_types_shared::ForeignType;
+
+    unsafe extern "C" {
+        fn CGImageGetBitmapInfo(image: core_graphics::sys::CGImageRef) -> u32;
+    }
+
+    if image.bits_per_component() != 8 || image.bits_per_pixel() != 32 {
+        return None;
+    }
+    const ALPHA_MASK: u32 = 0x1f;
+    let bitmap = unsafe { CGImageGetBitmapInfo(image.as_ptr()) };
+    let alpha = bitmap & ALPHA_MASK;
+    let order = match (bitmap & !ALPHA_MASK, alpha) {
+        (LITTLE, PREMULT_FIRST | FIRST | SKIP_FIRST) => ChannelOrder::Bgra,
+        (BIG | DEFAULT, PREMULT_LAST | LAST | SKIP_LAST) => ChannelOrder::Rgba,
+        _ => return None,
+    };
     let mut rgba = rgba_from_raw(
-        data.bytes(),
+        image.data().bytes(),
         image.width(),
         image.height(),
         image.bytes_per_row(),
-        ChannelOrder::Bgra,
+        order,
     )?;
-    // Window server images are premultiplied; everything downstream is
-    // straight alpha.
-    unpremultiply_rgba(&mut rgba);
+    match alpha {
+        PREMULT_FIRST | PREMULT_LAST => unpremultiply_rgba(&mut rgba),
+        SKIP_FIRST | SKIP_LAST => {
+            for pixel in rgba.pixels_mut() {
+                pixel[3] = 255;
+            }
+        }
+        _ => {}
+    }
     Some(rgba)
 }
 
@@ -4472,6 +4603,69 @@ pub fn capture_desktop_wallpaper(display: &scap_targets::DisplayId) -> Option<Rg
 #[cfg(test)]
 mod window_screenshot_tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    fn window_bitmap(bitmap_info: u32, pixels: [u8; 24]) -> core_graphics::image::CGImage {
+        use core_graphics::{
+            base::kCGRenderingIntentDefault, color_space::CGColorSpace,
+            data_provider::CGDataProvider, image::CGImage,
+        };
+
+        CGImage::new(
+            2,
+            2,
+            8,
+            32,
+            12,
+            &CGColorSpace::create_device_rgb(),
+            bitmap_info,
+            &CGDataProvider::from_buffer(Arc::new(pixels)),
+            false,
+            kCGRenderingIntentDefault,
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn window_bitmap_restores_translucent_edges_and_ignores_row_padding() {
+        use core_graphics::base::{kCGBitmapByteOrder32Little, kCGImageAlphaPremultipliedFirst};
+
+        let image = window_bitmap(
+            kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst,
+            [
+                0, 50, 100, 128, 9, 8, 7, 0, 1, 2, 3, 4, 30, 20, 10, 255, 64, 32, 16, 64, 5, 6, 7,
+                8,
+            ],
+        );
+        let rgba = macos_window_rgba(&image).unwrap();
+        assert_eq!(rgba.dimensions(), (2, 2));
+        assert_eq!(rgba.get_pixel(0, 0).0, [199, 100, 0, 128]);
+        assert_eq!(rgba.get_pixel(1, 0).0, [0, 0, 0, 0]);
+        assert_eq!(rgba.get_pixel(0, 1).0, [10, 20, 30, 255]);
+        assert_eq!(rgba.get_pixel(1, 1).0, [64, 128, 255, 64]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn window_bitmap_keeps_straight_alpha_and_makes_skipped_alpha_opaque() {
+        use core_graphics::base::{
+            kCGBitmapByteOrder32Little, kCGImageAlphaLast, kCGImageAlphaNoneSkipFirst,
+        };
+
+        let mut pixels = [0; 24];
+        pixels[..4].copy_from_slice(&[37, 68, 99, 128]);
+        let straight = window_bitmap(kCGImageAlphaLast, pixels);
+        let rgba = macos_window_rgba(&straight).unwrap();
+        assert_eq!(rgba.get_pixel(0, 0).0, [37, 68, 99, 128]);
+
+        let opaque = window_bitmap(
+            kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst,
+            pixels,
+        );
+        let rgba = macos_window_rgba(&opaque).unwrap();
+        assert_eq!(rgba.get_pixel(0, 0).0, [99, 68, 37, 255]);
+        assert_eq!(rgba.get_pixel(0, 1).0, [0, 0, 0, 255]);
+    }
 
     #[test]
     fn unpremultiply_restores_straight_alpha() {

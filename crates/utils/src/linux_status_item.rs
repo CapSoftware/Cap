@@ -132,7 +132,7 @@ pub enum StatusItemEvent {
     /// A menu row was clicked.
     Clicked { id: i32, host: String },
     /// Whether a host shows the item now.
-    HostChanged { host: TrayHost },
+    HostChanged { host: TrayHost, owners: Vec<String> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,7 +153,59 @@ pub enum Activation {
     ContextMenu,
 }
 
+fn host_service(name: &str) -> bool {
+    [
+        "org.kde.StatusNotifierHost-",
+        "org.freedesktop.StatusNotifierHost-",
+    ]
+    .iter()
+    .any(|prefix| {
+        name.strip_prefix(prefix)
+            .is_some_and(|suffix| !suffix.is_empty())
+    })
+}
+
+// GNOME hosts the item on the watcher connection. Plasma and Waybar may
+// own separate host names. Bind to the unique senders before publishing.
+pub(crate) async fn panel_owners(
+    connection: &Connection,
+    watcher: &str,
+) -> zbus::Result<Vec<String>> {
+    let bus = zbus::fdo::DBusProxy::new(connection).await?;
+    let mut owners = vec![watcher.to_owned()];
+    for name in bus
+        .list_names()
+        .await?
+        .into_iter()
+        .filter(|name| host_service(name.as_str()))
+    {
+        if let Ok(owner) = bus.get_name_owner(name.into()).await
+            && !owners.iter().any(|known| known == owner.as_str())
+        {
+            owners.push(owner.to_string());
+        }
+    }
+    Ok(owners)
+}
+
+pub async fn current_panel_owners() -> Vec<String> {
+    let snapshot = async {
+        let connection = Connection::session().await.ok()?;
+        let bus = zbus::fdo::DBusProxy::new(&connection).await.ok()?;
+        let name = zbus::names::BusName::try_from(WATCHER).ok()?;
+        let owner = bus.get_name_owner(name.clone()).await.ok()?;
+        let owners = panel_owners(&connection, owner.as_str()).await.ok()?;
+        (bus.get_name_owner(name).await.ok()? == owner).then_some(owners)
+    };
+    tokio::time::timeout(OPERATION_TIMEOUT, snapshot)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
 struct Shared {
+    hosts: Vec<String>,
     state: StatusItemState,
     revision: u32,
 }
@@ -639,7 +691,11 @@ impl StatusItem {
     /// `HostChanged`.
     pub async fn open(id: &str, state: StatusItemState) -> Result<Self, String> {
         let (sender, receiver) = flume::unbounded();
-        let shared = Arc::new(Mutex::new(Shared { state, revision: 1 }));
+        let shared = Arc::new(Mutex::new(Shared {
+            state,
+            revision: 1,
+            hosts: Vec::new(),
+        }));
         let item = Item {
             id: id.to_owned(),
             shared: shared.clone(),
@@ -657,13 +713,17 @@ impl StatusItem {
             .await
             .map_err(|_| "Connecting the tray to the session bus timed out".to_string())?
             .map_err(|error| format!("Could not connect the tray to the session bus: {error}"))?;
-        let watch = tokio::spawn(watch_hosts(connection.clone(), sender));
+        let watch = tokio::spawn(watch_hosts(connection.clone(), sender, shared.clone()));
         Ok(Self {
             connection,
             shared,
             events: receiver,
             watch: Some(watch),
         })
+    }
+
+    pub fn has_registered_host(&self, sender: &str) -> bool {
+        lock(&self.shared).hosts.iter().any(|host| host == sender)
     }
 
     pub fn events(&self) -> flume::Receiver<StatusItemEvent> {
@@ -893,22 +953,41 @@ async fn watcher_proxy(connection: &Connection) -> zbus::Result<Proxy<'static>> 
 }
 
 /// Registers with the current watcher and reports whether a host shows it.
-async fn register(connection: &Connection) -> zbus::Result<bool> {
+async fn register(connection: &Connection, shared: &SharedState) -> zbus::Result<bool> {
+    let bus = zbus::fdo::DBusProxy::new(connection).await?;
+    let name = zbus::names::BusName::try_from(WATCHER)?;
+    let owner = bus.get_name_owner(name.clone()).await?;
+    let hosts = panel_owners(connection, owner.as_str()).await?;
     let watcher = watcher_proxy(connection).await?;
     watcher
         .call::<_, _, ()>("RegisterStatusNotifierItem", &ITEM_PATH)
         .await?;
-    watcher
+    let shown = watcher
         .get_property::<bool>("IsStatusNotifierHostRegistered")
-        .await
+        .await?;
+    if bus.get_name_owner(name).await? != owner {
+        return Ok(false);
+    }
+    if shown {
+        lock(shared).hosts = hosts;
+    }
+    Ok(shown)
 }
 
 /// Follows the watcher for the item's life: registers when one appears
 /// (a panel or extension started after Cap, or restarted), and reports when
 /// a host starts showing the item or none can.
-async fn watch_hosts(connection: Connection, events: flume::Sender<StatusItemEvent>) {
+async fn watch_hosts(
+    connection: Connection,
+    events: flume::Sender<StatusItemEvent>,
+    shared: SharedState,
+) {
     let report = |host: TrayHost| {
-        let _ = events.send(StatusItemEvent::HostChanged { host });
+        if host != TrayHost::Shown {
+            lock(&shared).hosts.clear();
+        }
+        let owners = lock(&shared).hosts.clone();
+        let _ = events.send(StatusItemEvent::HostChanged { host, owners });
     };
     let dbus = match zbus::fdo::DBusProxy::new(&connection).await {
         Ok(dbus) => dbus,
@@ -918,10 +997,7 @@ async fn watch_hosts(connection: Connection, events: flume::Sender<StatusItemEve
             return;
         }
     };
-    let owners = match dbus
-        .receive_name_owner_changed_with_args(&[(0, WATCHER)])
-        .await
-    {
+    let owners = match dbus.receive_name_owner_changed().await {
         Ok(owners) => owners,
         Err(error) => {
             tracing::warn!("tray cannot follow the StatusNotifier watcher: {error}");
@@ -943,10 +1019,11 @@ async fn watch_hosts(connection: Connection, events: flume::Sender<StatusItemEve
     // watcher" only when the watcher's name has no owner. A registration
     // that times out is tried again: the watcher may well have taken it.
     let attempt = |connection: Connection| {
+        let shared = shared.clone();
         let dbus = dbus.clone();
         async move {
             for _ in 0..REGISTER_TRIES {
-                match tokio::time::timeout(REGISTER_TIMEOUT, register(&connection)).await {
+                match tokio::time::timeout(REGISTER_TIMEOUT, register(&connection, &shared)).await {
                     Ok(Ok(true)) => return TrayHost::Shown,
                     Ok(Ok(false)) => return TrayHost::NoHost,
                     Ok(Err(error)) => {
@@ -973,11 +1050,14 @@ async fn watch_hosts(connection: Connection, events: flume::Sender<StatusItemEve
         tokio::select! {
             changed = owners.next() => {
                 let Some(changed) = changed else { break };
-                let has_owner = changed
-                    .args()
-                    .map(|args| args.new_owner().is_some())
-                    .unwrap_or(false);
-                if !has_owner {
+                let Ok(args) = changed.args() else { continue };
+                if args.name().as_str() != WATCHER {
+                    if host_service(args.name().as_str()) {
+                        report(attempt(connection.clone()).await);
+                    }
+                    continue;
+                }
+                if args.new_owner().is_none() {
                     report(TrayHost::NoWatcher);
                     continue;
                 }
@@ -1032,6 +1112,7 @@ mod tests {
         (
             Menu {
                 shared: Arc::new(Mutex::new(Shared {
+                    hosts: Vec::new(),
                     state: state(rows),
                     revision: 7,
                 })),
@@ -1112,6 +1193,22 @@ mod tests {
             String::try_from(separator["type"].try_clone().unwrap()).unwrap(),
             "separator"
         );
+    }
+
+    #[test]
+    fn status_notifier_host_names_distinguish_panels_from_items() {
+        assert!(host_service("org.kde.StatusNotifierHost-42"));
+        assert!(host_service("org.kde.StatusNotifierHost-42-0"));
+        assert!(host_service("org.freedesktop.StatusNotifierHost-42"));
+        for name in [
+            ":1.42",
+            WATCHER,
+            "org.kde.StatusNotifierHost-",
+            "org.kde.StatusNotifierItem-42",
+            "other.org.kde.StatusNotifierHost-42",
+        ] {
+            assert!(!host_service(name));
+        }
     }
 
     #[test]

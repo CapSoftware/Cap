@@ -892,7 +892,8 @@ impl Overlay {
         if entry.state.is_busy() {
             return false;
         }
-        if !entry.path.exists() {
+        if (kind != ActionKind::Share || entry.kind != MediaKind::Recording) && !entry.path.exists()
+        {
             self.remove(id, cx);
             return false;
         }
@@ -1044,27 +1045,77 @@ impl Overlay {
         let Some(entry) = self.entry(id) else {
             return;
         };
+        if entry.kind == MediaKind::Screenshot {
+            self.share_new(id, cx);
+            return;
+        }
+        let bundle = entry.bundle();
+        if !self.begin(id, ActionKind::Share, Stage::Uploading(0.), cx) {
+            return;
+        }
+        let cancel = self.cancel_flag(id);
+        let claimed = crate::screenshot_output::clipboard::begin_copy();
+        let task = cx.spawn(async move |this, cx| {
+            let existing = cx
+                .background_executor()
+                .spawn(async move {
+                    if matches!(bundle.try_exists(), Ok(false)) {
+                        return None;
+                    }
+                    Some(saved_recording_link(&bundle))
+                })
+                .await;
+            this.update(cx, |overlay, cx| {
+                let Some(entry) = overlay.entry_mut(id) else {
+                    return;
+                };
+                if !Arc::ptr_eq(&entry.cancel, &cancel)
+                    || !matches!(entry.state, ActionState::Busy(ActionKind::Share, _))
+                {
+                    return;
+                }
+                entry.task = None;
+                if cancel.load(Ordering::Acquire)
+                    || !crate::screenshot_output::clipboard::is_latest(claimed)
+                {
+                    overlay.reset(id, cx);
+                    return;
+                }
+                let Some(existing) = existing else {
+                    overlay.remove(id, cx);
+                    return;
+                };
+                match existing {
+                    Ok(Some(link)) => {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
+                        crate::app_sounds::play_notification();
+                        overlay.set_state(id, ActionState::Done(ActionKind::Share), cx);
+                    }
+                    Ok(None) => {
+                        overlay.reset(id, cx);
+                        overlay.share_new(id, cx);
+                    }
+                    Err(error) => {
+                        let message = crate::instant_integrity::Loss::from_message(&error)
+                            .map(|loss| loss.local_warning())
+                            .unwrap_or_else(|| failure_message(ActionKind::Share, error));
+                        overlay.set_state(id, ActionState::Failed(ActionKind::Share, message), cx);
+                    }
+                }
+            })
+            .ok();
+        });
+        self.store_task(id, task);
+    }
+
+    fn share_new(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(entry) = self.entry(id) else {
+            return;
+        };
         let kind = entry.kind;
         let path = entry.path.clone();
         let bundle = entry.bundle();
         let duration = entry.details.and_then(|details| details.duration_secs);
-
-        // A screenshot's saved link is handed out only by the card's rule
-        // (when it shows the current edit), in the share below.
-        let existing = (kind != MediaKind::Screenshot)
-            .then(|| RecordingMeta::load_for_project(&bundle).ok())
-            .flatten()
-            .and_then(|meta| meta.sharing)
-            .map(|sharing| sharing.link);
-        if let Some(link) = existing {
-            if !self.begin(id, ActionKind::Share, Stage::Uploading(1.), cx) {
-                return;
-            }
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
-            crate::app_sounds::play_notification();
-            self.set_state(id, ActionState::Done(ActionKind::Share), cx);
-            return;
-        }
 
         let auth = crate::store::auth_snapshot();
         // A screenshot's saved link needs no sign-in or plan: the share below
@@ -1167,6 +1218,12 @@ impl Overlay {
         });
         self.store_task(id, task);
     }
+}
+
+pub(crate) fn saved_recording_link(bundle: &Path) -> Result<Option<String>, String> {
+    let meta = RecordingMeta::load_for_project(bundle).map_err(|error| error.to_string())?;
+    crate::upload::require_recording_uploadable(bundle, &meta)?;
+    Ok(meta.sharing.map(|sharing| sharing.link))
 }
 
 pub(crate) enum ShareOutcome {

@@ -83,31 +83,7 @@ fn reported_state(
 
 pub(super) fn ordered_out_windows_keep_raw_state() -> bool {
     static KEEP_RAW: OnceLock<bool> = OnceLock::new();
-    *KEEP_RAW.get_or_init(|| macos_major_version().is_some_and(|major| major >= 27))
-}
-
-fn macos_major_version() -> Option<u32> {
-    let mut buffer = [0u8; 32];
-    let mut len = buffer.len();
-    let result = unsafe {
-        libc::sysctlbyname(
-            c"kern.osproductversion".as_ptr(),
-            buffer.as_mut_ptr().cast(),
-            &mut len,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if result != 0 {
-        return None;
-    }
-    let version = std::str::from_utf8(buffer.get(..len)?).ok()?;
-    version
-        .trim_end_matches('\0')
-        .split('.')
-        .next()?
-        .parse()
-        .ok()
+    *KEEP_RAW.get_or_init(|| super::macos_major_version().is_some_and(|major| major >= 27))
 }
 
 unsafe fn is_visible(receiver: *mut AnyObject) -> bool {

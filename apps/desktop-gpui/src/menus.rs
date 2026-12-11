@@ -159,6 +159,45 @@ actions!(
     ]
 );
 
+pub mod timeline {
+    gpui::actions!(
+        cap_timeline,
+        [
+            SplitAtPlayhead,
+            TrimStartToPlayhead,
+            TrimEndToPlayhead,
+            MarkIn,
+            MarkOut,
+            ClearInAndOut,
+            DeleteRange,
+            SelectRangeTool,
+            ZoomIn,
+            ZoomOut,
+            ZoomToFit,
+        ]
+    );
+}
+
+pub const EDITOR_KEY_CONTEXT: &str = "CapEditor";
+
+/// Only modified shortcuts are bound here. A bare letter bound as a key
+/// binding is matched before a text field ever sees it, so I, O, Q and W stay
+/// in the editor's own key handler.
+pub(crate) fn timeline_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new(
+            "secondary-k",
+            timeline::SplitAtPlayhead,
+            Some(EDITOR_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            "secondary-b",
+            timeline::SplitAtPlayhead,
+            Some(EDITOR_KEY_CONTEXT),
+        ),
+    ]
+}
+
 /// Bind the keys, register the handlers, install the menu bar. Called once from
 /// `main`, after [`crate::app_windows::init`] -- every handler reaches into the
 /// window registry.
@@ -168,6 +207,7 @@ pub fn init(cx: &mut App) {
     // text field's own `TextInput`-scoped bindings (and, for the editor, its
     // `on_key_down` project-undo). A global binding here would shadow both.
     cx.bind_keys(bindings());
+    cx.bind_keys(timeline_bindings());
 
     cx.on_action(|_: &About, cx: &mut App| {
         cx.spawn(async move |_| platform::show_about_panel(APP_NAME, app_version()))
@@ -411,6 +451,28 @@ pub fn build_menus(update_status: &updates::UpdateStatus, settings_enabled: bool
             ],
         },
         Menu {
+            name: tr::menu::timeline::title().into(),
+            disabled: false,
+            items: vec![
+                MenuItem::action(tr::menu::timeline::split(), timeline::SplitAtPlayhead),
+                MenuItem::action(
+                    tr::menu::timeline::trim_start(),
+                    timeline::TrimStartToPlayhead,
+                ),
+                MenuItem::action(tr::menu::timeline::trim_end(), timeline::TrimEndToPlayhead),
+                MenuItem::separator(),
+                MenuItem::action(tr::menu::timeline::mark_in(), timeline::MarkIn),
+                MenuItem::action(tr::menu::timeline::mark_out(), timeline::MarkOut),
+                MenuItem::action(tr::menu::timeline::clear_range(), timeline::ClearInAndOut),
+                MenuItem::action(tr::menu::timeline::delete_range(), timeline::DeleteRange),
+                MenuItem::action(tr::menu::timeline::select_tool(), timeline::SelectRangeTool),
+                MenuItem::separator(),
+                MenuItem::action(tr::menu::timeline::zoom_in(), timeline::ZoomIn),
+                MenuItem::action(tr::menu::timeline::zoom_out(), timeline::ZoomOut),
+                MenuItem::action(tr::menu::timeline::zoom_to_fit(), timeline::ZoomToFit),
+            ],
+        },
+        Menu {
             name: tr::menu::view::title().into(),
             disabled: false,
             // muda's own string for this item is "Toggle Full Screen"; AppKit
@@ -625,7 +687,11 @@ fn request_x11_close(window: &gpui::Window) -> bool {
     };
     let send = || -> anyhow::Result<bool> {
         let (connection, _) = x11rb::connect(None)?;
-        if connection.get_window_attributes(id)?.reply()?.override_redirect {
+        if connection
+            .get_window_attributes(id)?
+            .reply()?
+            .override_redirect
+        {
             return Ok(false);
         }
         let atom = |name: &[u8]| -> anyhow::Result<u32> {
@@ -1626,6 +1692,24 @@ mod tests {
                         "Copy".into(),
                         "Paste".into(),
                         "Select All".into(),
+                    ]
+                ),
+                (
+                    "Timeline".into(),
+                    vec![
+                        "Split at Playhead".into(),
+                        "Trim Start to Playhead".into(),
+                        "Trim End to Playhead".into(),
+                        "-".into(),
+                        "Mark In".into(),
+                        "Mark Out".into(),
+                        "Clear In and Out".into(),
+                        "Delete Range".into(),
+                        "Select Range Tool".into(),
+                        "-".into(),
+                        "Zoom In".into(),
+                        "Zoom Out".into(),
+                        "Zoom to Fit".into(),
                     ]
                 ),
                 ("View".into(), vec!["Enter Full Screen".into()]),

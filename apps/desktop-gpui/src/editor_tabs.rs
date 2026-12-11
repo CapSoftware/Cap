@@ -2459,7 +2459,7 @@ impl EditorWindow {
         let muted = audio.mute;
         let has_microphone = summary.is_some_and(|summary| summary.has_microphone);
         let has_system_audio = summary.is_some_and(|summary| summary.has_system_audio);
-        let stereo_mic = summary.is_some_and(|summary| summary.mic_channels == Some(2));
+        let stereo_mic = summary.is_some_and(|summary| summary.has_stereo_mic);
         let stereo_label = STEREO_MODES
             .iter()
             .find(|(mode, _)| *mode == audio.mic_stereo_mode)

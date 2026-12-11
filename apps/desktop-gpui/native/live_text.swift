@@ -1,9 +1,5 @@
-// Live Text reads an image in the system's media analysis service, whose
-// models come compiled with macOS, so its first read in an app is as quick as
-// any other. Vision's own text recognition compiles its model for each app
-// on first use instead (about 25 s on an M4).
-
 import Foundation
+import ImageIO
 import VisionKit
 
 private final class Outcome: @unchecked Sendable {
@@ -31,37 +27,57 @@ public func capLiveTextAvailable() -> Bool {
     return false
 }
 
-/// The text Live Text reads in the image at `path`, as a C string the caller
-/// frees with `cap_live_text_free`, or null when Live Text is not available,
-/// fails, or takes longer than `timeout_ms`. `language` is a BCP 47 code, or
-/// null to let it detect the language. The analysis finishes on the main
-/// thread, so this must be called from another one.
 @_cdecl("cap_live_text_read")
 public func capLiveTextRead(
     _ path: UnsafePointer<CChar>,
     _ language: UnsafePointer<CChar>?,
     _ timeoutMs: UInt32
 ) -> UnsafeMutablePointer<CChar>? {
-    guard #available(macOS 13.0, *), ImageAnalyzer.isSupported else {
+    guard #available(macOS 13.0, *) else {
         return nil
     }
     let url = URL(fileURLWithPath: String(cString: path))
     let locales = language.map { [String(cString: $0)] } ?? []
+    let decoded: CGImage?
+    if Thread.isMainThread, url.pathExtension.lowercased() == "png",
+        let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+        let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+        let width = info[kCGImagePropertyPixelWidth] as? Int,
+        let height = info[kCGImagePropertyPixelHeight] as? Int,
+        width > 0, height > 0, width <= 16_000_000 / height
+    {
+        decoded = CGImageSourceCreateImageAtIndex(source, 0, nil)
+    } else {
+        decoded = nil
+    }
     let outcome = Outcome()
     let done = DispatchSemaphore(value: 0)
-    Task.detached {
+    let task = Task { @MainActor in
         defer { done.signal() }
         var configuration = ImageAnalyzer.Configuration([.text])
         configuration.locales = locales
-        do {
-            let analysis = try await ImageAnalyzer().analyze(
+        let analyzer = ImageAnalyzer()
+        let analysis: ImageAnalysis?
+        if let decoded {
+            analysis = try? await analyzer.analyze(
+                decoded, orientation: .up, configuration: configuration)
+        } else {
+            analysis = try? await analyzer.analyze(
                 imageAt: url, orientation: .up, configuration: configuration)
-            outcome.set(analysis.transcript)
-        } catch {
-            outcome.set(nil)
         }
+        outcome.set(analysis?.transcript)
     }
-    if done.wait(timeout: .now() + .milliseconds(Int(timeoutMs))) == .timedOut {
+    let deadline = DispatchTime.now() + .milliseconds(Int(timeoutMs))
+    if Thread.isMainThread {
+        while done.wait(timeout: .now()) == .timedOut {
+            if DispatchTime.now() >= deadline {
+                task.cancel()
+                return nil
+            }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+    } else if done.wait(timeout: deadline) == .timedOut {
+        task.cancel()
         return nil
     }
     guard let text = outcome.get() else {

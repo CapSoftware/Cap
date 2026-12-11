@@ -16,7 +16,7 @@ use crate::i18n::tr;
 use crate::screenshot_editor::ScreenshotEditorWindow;
 use crate::ui;
 
-const IMAGE_SIZE_POPOVER_WIDTH: f32 = 336.;
+const IMAGE_SIZE_POPOVER_WIDTH: f32 = 392.;
 const TOOLBAR_HEIGHT: f32 = 52.;
 /// Room kept around the image in Crop & Resize: a 600 x 300 shot in the
 /// reference's 990 x 399 crop canvas shows at 87 %.
@@ -873,21 +873,32 @@ impl ScreenshotEditorWindow {
             .child(field(SizeField::CropHeight))
             .child(super::anchored(
                 fill_cell,
-                super::pill(&theme, ui::EditorButton::plain(&theme, "screenshot-canvas-crop-fill")
-                    .left_icon(if fill_swatch.is_some() {
-                        "icons/circle.svg"
-                    } else {
-                        "icons/palette.svg"
-                    })
-                    .right_icon("icons/chevron-down.svg")
-                    .icon_size(px(12.))
-                    .width(px(40.))
-                    .height(px(26.))
-                    .when(!hide_tips, |button| button.tooltip(&theme, tr::screenshot_canvas::crop::fill()))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.toggle_canvas_menu(CanvasMenu::CropFill, CanvasAnchor::CropFill, window, cx);
-                    }))),
+                super::pill(
+                    &theme,
+                    ui::EditorButton::plain(&theme, "screenshot-canvas-crop-fill")
+                        .left_icon(if fill_swatch.is_some() {
+                            "icons/circle.svg"
+                        } else {
+                            "icons/palette.svg"
+                        })
+                        .right_icon("icons/chevron-down.svg")
+                        .icon_size(px(12.))
+                        .padding_x(px(5.))
+                        .width(px(40.))
+                        .height(px(26.))
+                        .when(!hide_tips, |button| {
+                            button.tooltip(&theme, tr::screenshot_canvas::crop::fill())
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.toggle_canvas_menu(
+                                CanvasMenu::CropFill,
+                                CanvasAnchor::CropFill,
+                                window,
+                                cx,
+                            );
+                        })),
+                ),
             ))
             .child(separator())
             .child(super::pill(
@@ -1188,20 +1199,7 @@ impl ScreenshotEditorWindow {
                 super::settings::update(move |settings| settings.snap_to_edges = snap, cx);
                 cx.notify();
             }))
-            .child(
-                div()
-                    .size(px(14.))
-                    .rounded(px(3.))
-                    .border_1()
-                    .border_color(if snap { theme.blue_9 } else { theme.gray_7 })
-                    .bg(if snap { Hsla::from(theme.blue_9) } else { gpui::transparent_black() })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(snap, |this| {
-                        this.child(gpui::svg().path("icons/check.svg").size(px(10.)).text_color(gpui::white()))
-                    }),
-            )
+            .child(super::checkbox(&theme, snap))
             .child(
                 div()
                     .text_size(px(13.))
@@ -1240,7 +1238,10 @@ impl ScreenshotEditorWindow {
             let (left, top) = anchor
                 .map(|b| {
                     let centre = f32::from(b.origin.x) + f32::from(b.size.width) / 2.;
-                    ((centre - IMAGE_SIZE_POPOVER_WIDTH / 2.).max(8.), f32::from(b.origin.y + b.size.height) + 6.)
+                    (
+                        (centre - IMAGE_SIZE_POPOVER_WIDTH / 2.).max(8.),
+                        f32::from(b.origin.y + b.size.height) + 6.,
+                    )
                 })
                 .unwrap_or((200., TOOLBAR_HEIGHT + 6.));
             let field = |kind: SizeField| -> AnyElement {
@@ -1281,8 +1282,9 @@ impl ScreenshotEditorWindow {
             let lock = ui::EditorButton::plain(&theme, "screenshot-canvas-image-size-lock")
                 .left_icon(if locked { "icons/lock.svg" } else { "icons/lock-open.svg" })
                 .icon_size(px(12.))
-                .width(px(20.))
-                .height(px(44.))
+                .width(px(24.))
+                .height(px(24.))
+                .padding_x(px(0.))
                 .tooltip(&theme, tr::screenshot_canvas::crop::keeps_ratio())
                 .on_click(cx.listener(|this, _, _window, cx| {
                     cx.stop_propagation();
@@ -1303,8 +1305,7 @@ impl ScreenshotEditorWindow {
                 .id("screenshot-canvas-image-size-flatten")
                 .flex()
                 .flex_row()
-                .flex_wrap()
-                .items_center()
+                .items_start()
                 .gap(px(6.))
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _window, cx| {
@@ -1314,29 +1315,15 @@ impl ScreenshotEditorWindow {
                     }
                     cx.notify();
                 }))
+                .child(div().pt(px(2.)).child(super::checkbox(&theme, flatten)))
                 .child(
                     div()
-                        .size(px(14.))
-                        .flex_shrink_0()
-                        .rounded(px(3.))
-                        .border_1()
-                        .border_color(if flatten { theme.blue_9 } else { theme.gray_7 })
-                        .when(flatten, |this| {
-                            this.bg(theme.blue_9)
-                                .child(gpui::svg().path("icons/check.svg").size(px(10.)).text_color(gpui::white()))
-                        }),
-                )
-                .child(
-                    div()
+                        .flex_1()
+                        .min_w_0()
                         .text_size(px(13.))
+                        .line_height(px(18.))
                         .text_color(theme.gray_12)
                         .child(tr::screenshot_canvas::crop::flatten()),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(theme.gray_9)
-                        .child(tr::screenshot_canvas::crop::flatten_hint()),
                 );
             overlays.push(
                 div()
@@ -1357,11 +1344,11 @@ impl ScreenshotEditorWindow {
                             })),
                     )
                     .child(
-                        div()
+                        gpui::anchored()
+                            .position(gpui::point(px(left), px(top)))
+                            .snap_to_window_with_margin(px(8.))
+                            .child(div()
                             .occlude()
-                            .absolute()
-                            .left(px(left))
-                            .top(px(top))
                             .w(px(IMAGE_SIZE_POPOVER_WIDTH))
                             .flex()
                             .flex_col()
@@ -1442,7 +1429,7 @@ impl ScreenshotEditorWindow {
                                                 cx.notify();
                                             })),
                                     ),
-                            ),
+                            )),
                     )
                     .into_any_element(),
             );

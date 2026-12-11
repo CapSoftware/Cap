@@ -19,6 +19,8 @@ mod layout;
 mod link_options;
 mod native;
 pub(crate) use native::choose_save_path_in;
+mod preparing;
+pub(crate) use preparing::{Arrival, PendingCapture};
 mod preview;
 pub mod settings;
 mod tips;
@@ -141,6 +143,7 @@ pub(crate) struct Card {
     /// with "Show card" turned off; it goes away when that finishes.
     pub visible: bool,
     pub sharp: Option<PathBuf>,
+    initial: Option<Entity<std::sync::Arc<gpui::RenderImage>>>,
     /// The frosted copy the folded tab shows for the newest card.
     pub blurred: Option<PathBuf>,
     /// The capture's saved link shows an earlier version (see
@@ -262,6 +265,8 @@ fn cache_root() -> PathBuf {
 #[derive(Default)]
 pub(crate) struct Stack {
     pub cards: Vec<Card>,
+    preparing: Vec<preparing::Preparing>,
+    saving_captures: usize,
     next_id: u64,
     pub prefs: CardPrefs,
     window: Option<WindowHandle<CardView>>,
@@ -467,8 +472,9 @@ fn existing_model(cx: &App) -> Option<Entity<Stack>> {
 /// A screenshot was written. Shows its card and runs the after-capture save
 /// and upload the settings ask for. Copy and the editor are handled by the
 /// caller, which already owns those.
-pub fn captured(png: &Path, settings: &Settings, cx: &mut App) {
-    let after = settings.after;
+pub(crate) fn captured(png: &Path, settings: &Settings, arrival: Arrival, cx: &mut App) {
+    let mut after = settings.after;
+    after.show_card &= !arrival.dismissed;
     if after.pin && settings::pin_available() {
         crate::pinned_screenshots::pin_screenshot(png.to_path_buf(), cx);
     }
@@ -483,6 +489,11 @@ pub fn captured(png: &Path, settings: &Settings, cx: &mut App) {
         }
         let id = if after.show_card {
             let id = stack.bring_back(png.to_path_buf(), cx);
+            if let Some(card) = stack.card_mut(id)
+                && card.edited.is_none()
+            {
+                card.initial = arrival.image;
+            }
             stack.offer_capture_tip(cx);
             id
         } else {
@@ -1683,7 +1694,7 @@ pub fn toggle_overlays(cx: &mut App) {
     model.update(cx, |stack, cx| {
         if stack.folded || stack.fold_anim.is_some_and(|(_, hiding)| hiding) {
             stack.set_folded(false, cx);
-        } else if stack.visible_cards().next().is_some() {
+        } else if stack.row_count() > 0 {
             stack.set_folded(true, cx);
         }
     });
@@ -1720,6 +1731,9 @@ pub fn close_all(cx: &mut App) {
         return;
     };
     model.update(cx, |stack, cx| {
+        while let Some(row) = stack.preparing.last() {
+            stack.dismiss_preparing(row.id, cx);
+        }
         let ids: Vec<u64> = stack.visible_cards().map(|card| card.id).collect();
         for id in ids {
             stack.close(id, cx);
@@ -2226,11 +2240,12 @@ pub fn empty_for_screenshot(cx: &mut App) -> Vec<tokio::sync::oneshot::Receiver<
 /// A save or upload is still running.
 pub fn work_in_flight(cx: &App) -> bool {
     existing_model(cx).is_some_and(|model| {
-        model
-            .read(cx)
-            .cards
-            .iter()
-            .any(|card| card.state.is_busy() || !card.saving.is_empty())
+        let stack = model.read(cx);
+        stack.saving_captures > 0
+            || stack
+                .cards
+                .iter()
+                .any(|card| card.state.is_busy() || !card.saving.is_empty())
     }) || LINK_UPDATES.load(std::sync::atomic::Ordering::SeqCst) > 0
 }
 
@@ -2376,6 +2391,9 @@ fn sync_note(model: &Entity<Stack>, cx: &mut App) {
     let (wanted, shown, excluded) = {
         let stack = model.read(cx);
         let place = stack.note.and_then(|tip| {
+            if !stack.preparing.is_empty() {
+                return None;
+            }
             let top = stack.visible_cards().next()?.id;
             if stack.folded || stack.hidden() || stack.window.is_none() {
                 return None;
@@ -2496,7 +2514,7 @@ fn sync_stack_window(model: &Entity<Stack>, cx: &mut App) {
         stack.preview.filter(|(id, _)| {
             stack.window.is_none()
                 || stack.folded
-                || !stack.visible_cards().any(|card| card.id == *id)
+                || !stack.displayed_cards().any(|card| card.id == *id)
         })
     };
     if let Some((_, handle)) = stale_preview {
@@ -2521,7 +2539,7 @@ fn sync_stack_window(model: &Entity<Stack>, cx: &mut App) {
             // A closed card whose save is still running stays in the stack,
             // unseen: the stack is gone once none is left to see.
             #[cfg(target_os = "linux")]
-            if model.read(cx).visible_cards().next().is_none() {
+            if model.read(cx).row_count() == 0 {
                 crate::app_windows::cards_gone(cx);
             }
         }
@@ -2949,7 +2967,7 @@ impl Stack {
     }
 
     fn wanted_shape(&self, cx: &App) -> Option<Shape> {
-        let cards = self.visible_cards().count();
+        let cards = self.row_count();
         if cards == 0 || self.hidden() {
             return None;
         }
@@ -3264,12 +3282,16 @@ impl Stack {
     /// it lands, the stack limit applies, and a folded stack slides back up
     /// with it (or does so as soon as a fold under way finishes).
     fn bring_back(&mut self, png: PathBuf, cx: &mut Context<Self>) -> u64 {
+        self.unfold_for_capture(cx);
+        self.add(png, true, cx)
+    }
+
+    fn unfold_for_capture(&mut self, cx: &mut Context<Self>) {
         if self.folded {
             self.set_folded(false, cx);
         } else if self.fold_anim.is_some_and(|(_, hiding)| hiding) {
             self.unfold_when_folded = true;
         }
-        self.add(png, true, cx)
     }
 
     fn add(&mut self, png: PathBuf, visible: bool, cx: &mut Context<Self>) -> u64 {
@@ -3345,6 +3367,7 @@ impl Stack {
                 stem,
                 visible,
                 sharp: None,
+                initial: None,
                 blurred: None,
                 link_earlier: false,
                 link_epoch: 0,
@@ -3622,7 +3645,7 @@ impl Stack {
         if self.hovered == Some(id) {
             self.release_keys(cx);
         }
-        if self.visible_cards().next().is_none() {
+        if self.row_count() == 0 {
             self.folded = false;
             self.fold_anim = None;
         }
@@ -3763,7 +3786,7 @@ impl Stack {
         };
         // Counted from the window's top, which no extension moves; the first
         // card is the bottom one.
-        let above = self.visible_cards().count().saturating_sub(1) as f32;
+        let above = self.row_count().saturating_sub(1) as f32;
         let first_top =
             placed.bounds.origin.y + gpui::px(layout::PADDING + above * (height + layout::GAP));
         layout::fold_distance(placed.work_area, first_top)
@@ -4455,7 +4478,8 @@ impl Stack {
         window: gpui::Bounds<gpui::Pixels>,
     ) -> Option<gpui::Bounds<gpui::Pixels>> {
         use gpui::{point, px, size};
-        let index = self.visible_cards().position(|card| card.id == id)? as f32;
+        let index =
+            (self.preparing.len() + self.displayed_cards().position(|card| card.id == id)?) as f32;
         let (width, height) = (self.prefs.card_width(), self.prefs.card_height());
         // From the window's top, which a fold's extra room below never moves.
         let top = window.origin.y + px(layout::PADDING + index * (height + layout::GAP));

@@ -54,6 +54,7 @@ use crate::{
 mod window_shot_picker;
 
 mod all_in_one_hud;
+mod display_icon;
 
 #[cfg(target_os = "linux")]
 pub mod recording_outline;
@@ -68,6 +69,7 @@ const ALL_IN_ONE_DIM: f32 = 0.506;
 /// through `CGWindowListCopyWindowInfo` and the result only drives a
 /// highlight rectangle.
 const POLL_INTERVAL: Duration = Duration::from_millis(80);
+const WINDOW_ICON_RETRY: Duration = Duration::from_secs(1);
 
 /// `MIN_SIZE` in the TSX -- the smallest area selection that can be recorded.
 const AREA_MIN_SIZE: f32 = 150.;
@@ -160,18 +162,24 @@ const AREA_HANDLE_GRAB: f32 = 18.;
 /// crop; gpui has no layout read-back, so the two numbers are constants.
 const CLUSTER_WIDTH: f32 = 416.;
 const CLUSTER_HEIGHT: f32 = 88.;
+const AREA_TOOLBAR_TOP: f32 = 48.;
+const AREA_TOOLBAR_PADDING: f32 = 5.;
+const AREA_TOOLBAR_BUTTON: f32 = 36.;
+const AREA_TOOLBAR_INSET: f32 = AREA_TOOLBAR_PADDING + 1.;
+const AREA_TOOLBAR_BOTTOM: f32 = AREA_TOOLBAR_TOP + AREA_TOOLBAR_BUTTON + 2. * AREA_TOOLBAR_INSET;
 /// The system audio row under the camera and microphone (`gap-2` + `h-10.5`).
 const SYSTEM_AUDIO_ROW_HEIGHT: f32 = 50.;
 
-const DISPLAY_SCRIM: f32 = 0.6;
+const DISPLAY_SCRIM: f32 = 0.66;
 const WINDOW_SCRIM: f32 = 0.7;
 const CAMERA_SCRIM: f32 = 0.7;
 const AUDIO_SCRIM: f32 = 0.62;
 const AREA_SCRIM: f32 = 0.45;
-const HIGHLIGHT_WASH: f32 = 0.28;
+const AREA_HINT_SCRIM: f32 = 0.65;
+const HIGHLIGHT_WASH: f32 = 0.12;
 const PLATE_FILL: f32 = 0.56;
 const PLATE_TITLE_INK: f32 = 0.98;
-const PLATE_BODY_INK: f32 = 0.86;
+const PLATE_BODY_INK: f32 = 0.9;
 const CAMERA_EMPTY_INK: f32 = 0.88;
 
 fn label_plate(radius: f32) -> gpui::Div {
@@ -234,11 +242,19 @@ fn plate_ink(alpha: f32) -> Hsla {
     gpui::hsla(0., 0., 1., alpha)
 }
 
+fn display_details(width: u32, height: u32, hz: f64) -> String {
+    let size = format!("{width} × {height}");
+    if hz.is_finite() && hz >= 1. {
+        format!("{size}  ·  {hz:.0} Hz")
+    } else {
+        size
+    }
+}
+
 fn plate_heading(title: impl IntoElement) -> gpui::Div {
-    label_plate(16.)
+    div()
         .max_w(px(CLUSTER_WIDTH))
-        .px(px(20.))
-        .py(px(12.))
+        .px(px(12.))
         .flex()
         .flex_col()
         .items_center()
@@ -246,9 +262,12 @@ fn plate_heading(title: impl IntoElement) -> gpui::Div {
         .text_center()
         .child(
             div()
+                .max_w(px(CLUSTER_WIDTH - 24.))
                 .text_size(px(20.))
+                .line_height(px(26.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(plate_ink(PLATE_TITLE_INK))
+                .truncate()
                 .child(title),
         )
 }
@@ -256,14 +275,18 @@ fn plate_heading(title: impl IntoElement) -> gpui::Div {
 fn area_controls_position(crop: AreaRect, available: AreaRect, cluster_height: f32) -> (f32, f32) {
     let left = available.x + 16.;
     let right = (available.right() - CLUSTER_WIDTH - 16.).max(left);
-    let top = available.y + 40.;
-    let bottom = (available.bottom() - cluster_height - 16.).max(top);
+    let bottom = (available.bottom() - cluster_height - 16.).max(available.y);
+    let top = (available.y + 40.)
+        .max(AREA_TOOLBAR_BOTTOM + 12.)
+        .min(bottom);
     let below = crop.bottom() + 16.;
     let above = crop.y - cluster_height - 16.;
     let y = if below <= bottom {
         below
     } else if above >= top {
         above
+    } else if crop.y < AREA_TOOLBAR_BOTTOM {
+        crop.bottom().min(available.bottom()) - cluster_height - 72.
     } else {
         crop.y + 40.
     };
@@ -546,6 +569,26 @@ impl HoveredWindow {
     }
 }
 
+fn probe_pinned_window(
+    id: &WindowId,
+    hovered: Option<&HoveredWindow>,
+    lookup: impl FnOnce(&WindowId) -> Option<HoveredWindow>,
+) -> Option<HoveredWindow> {
+    // macOS probes the cursor from the same on-screen list as Window::from_id.
+    // Other platforms can have different filtering rules for a cursor hit.
+    if cfg!(target_os = "macos")
+        && let Some(window) = hovered
+        && &window.id == id
+    {
+        return Some(window.clone());
+    }
+    lookup(id)
+}
+
+fn icon_lookup_due(id: &WindowId, retry: Option<&(WindowId, Instant)>, now: Instant) -> bool {
+    retry.is_none_or(|(failed, deadline)| id != failed || now >= *deadline)
+}
+
 /// App-scoped target-select state: which mode is armed, what the cursor is
 /// over, and which window a click has locked onto.
 pub struct TargetSelect {
@@ -766,6 +809,7 @@ impl TargetSelect {
 
     fn start_polling(&mut self, cx: &mut Context<Self>) {
         self._poll = Some(cx.spawn(async move |this, cx| {
+            let mut icon_retry = None;
             loop {
                 // Only the window variant needs the (much more expensive)
                 // window probe; the others just want to know which display the
@@ -790,13 +834,11 @@ impl TargetSelect {
                             .flatten()
                             .as_ref()
                             .and_then(HoveredWindow::from_window);
-                        // The pinned window is re-read too: it may have been
-                        // moved or resized, by the picker or by its app.
-                        let pinned = pinned
-                            .filter(|_| want_window)
-                            .and_then(|id| scap_targets::Window::from_id(&id))
-                            .as_ref()
-                            .and_then(HoveredWindow::from_window);
+                        let pinned = pinned.filter(|_| want_window).and_then(|id| {
+                            probe_pinned_window(&id, window.as_ref(), |id| {
+                                HoveredWindow::from_window(&scap_targets::Window::from_id(id)?)
+                            })
+                        });
                         (display, window, pinned)
                     })
                     .await;
@@ -839,7 +881,11 @@ impl TargetSelect {
 
                         (
                             this.active_window()
-                                .filter(|_| this.mode == Some(TargetType::Window))
+                                .filter(|_| {
+                                    !cfg!(target_os = "linux")
+                                        && this.mode == Some(TargetType::Window)
+                                        && this.recording_mode != Mode::Screenshot
+                                })
                                 .map(|window| window.id.clone())
                                 .filter(|id| !this.icons.contains_key(&id.to_string())),
                             this.active_window().cloned(),
@@ -850,9 +896,12 @@ impl TargetSelect {
                 else {
                     return;
                 };
-                let fetched_icon = icon_wanted.is_some();
-                if let Some(id) = icon_wanted {
-                    Self::fetch_icon(id, &this, cx).await;
+                let mut fetched_icon = false;
+                if let Some(id) = icon_wanted
+                    && icon_lookup_due(&id, icon_retry.as_ref(), Instant::now())
+                {
+                    fetched_icon = Self::fetch_icon(&id, &this, cx).await;
+                    icon_retry = (!fetched_icon).then(|| (id, Instant::now() + WINDOW_ICON_RETRY));
                 }
 
                 // The overlay's camera-parking effect runs off the same signal
@@ -878,7 +927,11 @@ impl TargetSelect {
     /// The hovered window's app icon, the way `get_window_icon` fetches it:
     /// `Window::app_icon()` PNG bytes, decoded by gpui's image path (`img`,
     /// not `svg` -- an app icon is full colour).
-    async fn fetch_icon(id: WindowId, this: &gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp) {
+    async fn fetch_icon(
+        id: &WindowId,
+        this: &gpui::WeakEntity<Self>,
+        cx: &mut gpui::AsyncApp,
+    ) -> bool {
         let key = id.to_string();
         let lookup = id.clone();
         let bytes = cx
@@ -887,13 +940,13 @@ impl TargetSelect {
                 scap_targets::Window::from_id(&lookup).and_then(|window| window.app_icon())
             })
             .await;
-        let Some(bytes) = bytes else { return };
+        let Some(bytes) = bytes else { return false };
         let image = Arc::new(gpui::Image::from_bytes(ImageFormat::Png, bytes));
         this.update(cx, |this, cx| {
             this.icons.insert(key, image);
             cx.notify();
         })
-        .ok();
+        .is_ok()
     }
 }
 
@@ -1295,24 +1348,27 @@ const QUICK_AREA_RATIOS: [Option<(u32, u32)>; 5] = [
     Some((9, 16)),
 ];
 
-fn more_area_ratios() -> Vec<(u32, u32)> {
+fn area_ratio_label(ratio: Option<(u32, u32)>) -> String {
+    match ratio {
+        Some((width, height)) => format!("{width}:{height}"),
+        None => tr::overlay::area::free_ratio().to_string(),
+    }
+}
+
+fn area_menu_ratios(compact: bool) -> Vec<Option<(u32, u32)>> {
     AREA_RATIOS
         .iter()
-        .flatten()
         .copied()
-        .filter(|ratio| !QUICK_AREA_RATIOS.contains(&Some(*ratio)))
+        .filter(|ratio| compact || !QUICK_AREA_RATIOS.contains(ratio))
         .collect()
 }
 
-/// Whether the picker captures the desktop under its glass in `mode`.
-/// Windows composites the display and window pickers' target fill opaque,
-/// so a capture under their panes showed through it as hard-edged blocks;
-/// there the panes sit on the fallback fill, as they do where no capture
-/// is possible.
+// A desktop still behind the display and window controls can reveal the
+// previous picker as a hard-edged rectangle through the dimmed target.
 pub(crate) fn backdrop_suits(mode: Option<TargetType>) -> bool {
     match mode {
         None => false,
-        Some(TargetType::Display | TargetType::Window) => !cfg!(windows),
+        Some(TargetType::Display | TargetType::Window) => !cfg!(any(windows, target_os = "macos")),
         Some(TargetType::Area | TargetType::CameraOnly | TargetType::AudioOnly) => true,
     }
 }
@@ -1702,6 +1758,7 @@ pub struct OverlayWindow {
     display_id: DisplayId,
     area_screen: AreaScreen,
     display_name: String,
+    display_icon: display_icon::DisplayIcon,
     /// Logical size, which is this window's size and the space every
     /// coordinate here lives in.
     display_size: (f32, f32),
@@ -1926,6 +1983,10 @@ impl OverlayWindow {
             })
             .unwrap_or((1920., 1080.));
 
+        let display_icon = display_icon::DisplayIcon::new(*display);
+        if select.read(cx).mode == Some(TargetType::Display) {
+            display_icon.prepare(logical, cx);
+        }
         let available = app_windows::display_work_area(Some(display), cx);
         let local = |available: Option<gpui::Bounds<gpui::Pixels>>| {
             display
@@ -1973,6 +2034,7 @@ impl OverlayWindow {
             theme,
             select,
             display_id: display.id(),
+            display_icon,
             area_screen,
             display_name: display
                 .name()
@@ -3173,14 +3235,11 @@ impl OverlayWindow {
         cx.notify();
     }
 
-    /// The dimmed display, rimmed in blue while it is the one under the
-    /// pointer, with its monitor art and its name and resolution on a plate.
     fn render_display_variant(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let over = self.is_active_display(window, cx);
-        let resolution = self.physical_size.map(|(width, height)| {
-            // `${size().width}x${size().height} · ${display.refresh_rate}FPS`
-            format!("{width}x{height} · {}FPS", self.refresh_rate)
-        });
+        let resolution = self
+            .physical_size
+            .map(|(width, height)| display_details(width, height, self.refresh_rate));
 
         div()
             .size_full()
@@ -3211,22 +3270,15 @@ impl OverlayWindow {
                     .flex()
                     .flex_col()
                     .items_center()
-                    // `IconCapMonitor class="size-20 mb-3"`: the art is a
-                    // full-colour gradient, so it goes through `img()` (an
-                    // `svg()` would flatten it to a silhouette), and its
-                    // 125x84 viewBox keeps its aspect inside the 80px box.
-                    .child(
-                        img("icons/monitor.svg")
-                            .w(px(80.))
-                            .h(px(80. * 84. / 125.))
-                            .mb(px(12.)),
-                    )
+                    .child(self.display_icon.image(self.display_size).mb(px(12.)))
                     .child(
                         plate_heading(SharedString::from(self.display_name.clone()))
-                            .mb(px(8.))
+                            .mb(px(14.))
                             .children(resolution.map(|resolution| {
                                 div()
                                     .text_size(px(13.))
+                                    .line_height(px(18.))
+                                    .font_weight(FontWeight::NORMAL)
                                     .text_color(plate_ink(PLATE_BODY_INK))
                                     .child(resolution)
                             })),
@@ -3375,7 +3427,7 @@ impl OverlayWindow {
         }
     }
 
-    fn render_screenshot_window_variant(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn load_screenshot_windows(&mut self, cx: &mut Context<Self>) {
         // Listed as the picker was asked for, when that has landed.
         if !self.window_stack_loaded
             && let Some(stack) =
@@ -3404,6 +3456,10 @@ impl OverlayWindow {
             })
             .detach();
         }
+    }
+
+    fn render_screenshot_window_variant(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.load_screenshot_windows(cx);
         crate::capture_overlay::cursors::set(crate::capture_overlay::cursors::PickerCursor::Camera);
         // macOS lists the windows once; elsewhere the hover comes from the
         // picker's poll and the stack stays empty.
@@ -4552,6 +4608,25 @@ impl OverlayWindow {
         let valid = crop.is_some_and(|crop| crop.is_valid_for(min));
         let interactive = !self.recording_area;
         let editable = interactive && !self.area_locked;
+        let scrolling = crate::scrolling_capture::picker_armed();
+        let picking_window =
+            scrolling && editable && crop.is_none() && !interacting && pointer_here;
+        if picking_window && cfg!(target_os = "macos") {
+            self.load_screenshot_windows(cx);
+            self.update_window_hover();
+        }
+        let window_preview = self
+            .window_hover
+            .as_ref()
+            .filter(|_| picking_window)
+            .and_then(|hovered| {
+                scrolling_window_crop(
+                    hovered,
+                    &self.display_id,
+                    self.display_size,
+                    self.capture_scale,
+                )
+            });
         if interactive && !self.area_windows_requested {
             self.load_area_windows(cx);
         }
@@ -4565,8 +4640,8 @@ impl OverlayWindow {
             .relative()
             .when(interactive, |this| {
                 this.when(editable, |this| {
-                    this.cursor(if crate::scrolling_capture::picker_armed() {
-                        gpui::CursorStyle::Arrow
+                    this.cursor(if window_preview.is_some() {
+                        gpui::CursorStyle::PointingHand
                     } else {
                         gpui::CursorStyle::Crosshair
                     })
@@ -4669,9 +4744,9 @@ impl OverlayWindow {
         // full-screen rectangle while nothing is drawn). The screenshot
         // picker leaves the screen undimmed; scrolling capture has its own
         // wash.
-        let shot = self.screenshot_aids(cx) && !crate::scrolling_capture::picker_armed();
+        let shot = self.screenshot_aids(cx) && !scrolling;
         let drawing_shot = shot && matches!(self.drag, Some(AreaDrag::Draw { .. }));
-        let dim: Hsla = if crate::scrolling_capture::picker_armed() {
+        let dim: Hsla = if scrolling {
             let fade = crate::scrolling_capture::picker_dim_progress();
             if fade.is_some() {
                 window.request_animation_frame();
@@ -4683,10 +4758,12 @@ impl OverlayWindow {
             gpui::hsla(0., 0., 0., ALL_IN_ONE_DIM)
         } else if shot {
             gpui::transparent_black()
+        } else if crop.is_none() && !interacting && !self.recording_area {
+            gpui::hsla(0., 0., 0., AREA_HINT_SCRIM)
         } else {
             gpui::hsla(0., 0., 0., AREA_SCRIM)
         };
-        root = match shown {
+        root = match shown.or(window_preview) {
             None => root.child(div().absolute().inset_0().bg(dim)),
             Some(crop) => root
                 .child(
@@ -4727,6 +4804,20 @@ impl OverlayWindow {
                 ),
         };
 
+        if let Some(bounds) = window_preview {
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(px(bounds.x))
+                    .top(px(bounds.y))
+                    .w(px(bounds.width))
+                    .h(px(bounds.height))
+                    .rounded(px(crate::focus_border::WINDOW_RADIUS))
+                    .bg(Theme::with_alpha(rgb(Theme::TARGET_HIGHLIGHT), 0.08))
+                    .border_2()
+                    .border_color(Theme::with_alpha(rgb(Theme::TARGET_HIGHLIGHT), 0.9)),
+            );
+        }
         if let Some(shown) = shown {
             // Drawing under the All-In-One HUD shows a bare cut-out: no
             // handles, size label or grid.
@@ -4765,7 +4856,6 @@ impl OverlayWindow {
         if self.recording_area {
             return root;
         }
-        let scrolling = crate::scrolling_capture::picker_armed();
         // A display kept up for its selection leaves the cursor to the
         // display the pointer is on.
         if self.picks_with_crosshair(cx) && !scrolling && pointer_here {
@@ -4782,6 +4872,7 @@ impl OverlayWindow {
                         self.display_size,
                         usable.y + usable.height,
                         crate::capture_overlay::PickerMode::current(cx),
+                        self.theme.is_dark(),
                     ));
                 }
             }
@@ -4790,21 +4881,30 @@ impl OverlayWindow {
             root = root.child(self.render_selection_hint(hint_started, window, cx));
         }
         if scrolling {
-            if let Some(shown) = shown.filter(|_| !interacting) {
+            if let Some(selection) = crop.filter(|_| !interacting) {
                 root = root.child(crate::scrolling_capture::picker_controls(
-                    (shown.x, shown.y, shown.width, shown.height),
-                    self.display_size,
+                    selection,
+                    self.controls_work_area.clamped(self.display_size),
+                    cx,
                     cx.listener(|this, _, window, cx| this.start_recording(window, cx)),
                 ));
-            } else if let Some(text) =
-                crate::scrolling_capture::picker_hint_text(crop.is_some(), interacting)
-                && self.is_active_display(window, cx)
+            } else if pointer_here
+                && let Some(text) = crate::scrolling_capture::picker_hint_text(
+                    crop.is_some(),
+                    interacting,
+                    !self.window_stack_loaded
+                        || self
+                            .window_stack
+                            .as_ref()
+                            .is_some_and(|stack| !stack.is_empty()),
+                )
             {
                 let usable = self.controls_work_area;
                 root = root.child(crate::scrolling_capture::picker_hint(
                     self.display_size,
                     usable.y + usable.height,
                     text,
+                    self.theme.is_dark(),
                 ));
             }
             // No area toolbar while scrolling, dragging or not.
@@ -5145,9 +5245,8 @@ impl OverlayWindow {
                             ),
                     )
                     .child(
-                        label_plate(16.)
-                            .px(px(20.))
-                            .py(px(14.))
+                        div()
+                            .max_w(px((self.display_size.0 - 48.).max(0.)))
                             .flex()
                             .flex_col()
                             .items_center()
@@ -5171,38 +5270,46 @@ impl OverlayWindow {
             )
     }
 
-    /// The floating readout: `top-12 left-1/2 -translate-x-1/2` over the
-    /// liquid-glass surface, `min-w-28 px-2 text-base tabular-nums`, and the
-    /// aspect-ratio control beside it. The reset, fill and lock controls that
-    /// share this bar in the TSX are deferred (README).
+    fn compact_area_toolbar(&self, cx: &App) -> bool {
+        (self.screenshot_aids(cx) && self.crop.is_none()) || self.display_size.0 < 640.
+    }
+
     fn render_area_toolbar(
         &self,
         crop: Option<AreaRect>,
         valid: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        const WIDTH: f32 = 600.;
-        // As wide as the display, so a longer label never squeezes the bar.
-        let width = WIDTH.max(self.display_size.0);
         let theme = self.theme;
+        let compact = self.compact_area_toolbar(cx);
+        let selected = crop.is_some();
         let locked = self.area_locked;
         let mode = self
             .screenshot_aids(cx)
             .then(|| crate::capture_overlay::PickerMode::current(cx));
         let label = match crop.filter(|_| valid) {
             Some(crop) => format!("{} × {}", crop.width.round(), crop.height.round()),
-            // The screenshot picker takes a clicked window too.
+            None if self.area_ratio.is_some() && mode.is_some() => {
+                tr::overlay::area::hint().to_string()
+            }
             None => mode.map_or_else(
                 || tr::overlay::area::draw().to_string(),
                 crate::capture_overlay::PickerMode::help,
             ),
         };
         let badge = mode.and_then(crate::capture_overlay::PickerMode::badge);
-        let divider = || div().h(px(24.)).w(px(1.)).flex_shrink_0().bg(theme.gray_5);
+        let divider = || {
+            div()
+                .h(px(18.))
+                .w(px(1.))
+                .mx(px(3.))
+                .flex_shrink_0()
+                .bg(Theme::with_alpha(theme.gray_12, 0.13))
+        };
         let icon_button = |id: &'static str, icon: &'static str| {
             div()
                 .id(id)
-                .size(px(36.))
+                .size(px(AREA_TOOLBAR_BUTTON))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -5211,6 +5318,7 @@ impl OverlayWindow {
                 .cursor_pointer()
                 .group(id)
                 .hover(move |style| style.bg(Theme::with_alpha(theme.gray_12, 0.08)))
+                .active(move |style| style.bg(Theme::with_alpha(theme.gray_12, 0.14)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 // An svg takes its own text colour, not its parent's.
                 .child(
@@ -5229,6 +5337,9 @@ impl OverlayWindow {
             let ratio = *ratio;
             div()
                 .id(("area-ratio", index))
+                .role(gpui::Role::Button)
+                .aria_label(area_ratio_label(ratio))
+                .aria_selected(selected)
                 .h(px(32.))
                 .px(px(8.))
                 .flex()
@@ -5247,81 +5358,98 @@ impl OverlayWindow {
                 })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| this.set_area_ratio(ratio, cx)))
-                .child(match ratio {
-                    Some((width, height)) => format!("{width}:{height}"),
-                    None => tr::overlay::area::free_ratio().to_string(),
-                })
+                .child(area_ratio_label(ratio))
         });
 
         div()
             .absolute()
             // `top-12` on macOS, centred by hand: gpui has no translate.
-            .top(px(48.))
-            .left(px((self.display_size.0 - width) / 2.))
-            .w(px(width))
+            .top(px(AREA_TOOLBAR_TOP))
+            .left_0()
+            .w(px(self.display_size.0))
             .flex()
             .justify_center()
             .child(
-                self.glass_surface()
+                crate::capture_overlay::picker_surface(theme.is_dark())
                     .occlude()
-                    .h(px(48.))
-                    .max_w(px((self.display_size.0 - 32.).max(0.)))
+                    .max_w(px((self.display_size.0 - 24.).max(0.)))
+                    .min_h(px(44.))
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .p(px(6.))
+                    .gap(px(3.))
+                    .p(px(AREA_TOOLBAR_PADDING))
                     .text_color(theme.gray_12)
-                    .children(badge.map(|(icon, text)| {
-                        div()
-                            .h(px(32.))
-                            .px(px(8.))
-                            .flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .gap(px(6.))
-                            .rounded(px(8.))
-                            .bg(Theme::with_alpha(theme.gray_12, 0.12))
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .whitespace_nowrap()
-                            .child(svg().path(icon).size(px(14.)).text_color(theme.gray_12))
-                            .child(text)
-                    }))
-                    .child(
-                        div()
-                            .min_w(px(112.))
-                            .px(px(8.))
-                            .text_size(px(16.))
-                            // `text-base font-normal`
-                            // (`target-select-overlay.tsx:1330`): an explicit
-                            // `font-normal` that opts *out* of the `body`
-                            // Medium default, so it must be stated here now
-                            // that the window root carries Medium.
-                            .font_weight(FontWeight::NORMAL)
-                            .truncate()
-                            .child(label),
-                    )
-                    .child(divider())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(2.))
-                            .p(px(2.))
-                            .rounded(px(12.))
-                            .bg(Theme::with_alpha(theme.gray_12, 0.06))
-                            .children(chips),
-                    )
+                    .when(!compact || mode.is_some() || selected, |bar| {
+                        bar.child(
+                            div()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .px(px(10.))
+                                .when(mode.is_some(), |label| {
+                                    label.child(
+                                        svg()
+                                            .path(badge.map_or("icons/area.svg", |(icon, _)| icon))
+                                            .size(px(16.))
+                                            .flex_shrink_0()
+                                            .text_color(theme.gray_12),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_size(px(13.))
+                                        .line_height(px(18.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .when(selected, |label| label.truncate())
+                                        .child(label),
+                                ),
+                        )
+                        .child(divider())
+                    })
+                    .when(!compact, |bar| {
+                        bar.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(2.))
+                                .p(px(2.))
+                                .rounded(px(11.))
+                                .bg(Theme::with_alpha(theme.gray_12, 0.055))
+                                .children(chips),
+                        )
+                    })
                     .child(
                         self.hinted(
-                            icon_button("area-ratio-more", "icons/ratio.svg")
-                                .when(in_more, |button| {
-                                    button.bg(Theme::with_alpha(theme.gray_12, 0.12))
-                                })
-                                .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                            crate::ui::Menu::trigger(
+                                icon_button("area-ratio-more", "icons/ratio.svg")
+                                    .role(gpui::Role::Button)
+                                    .aria_label(tr::overlay::area::more_ratios_title())
+                                    .when(compact, |button| {
+                                        button
+                                            .w_auto()
+                                            .px(px(9.))
+                                            .gap(px(6.))
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .whitespace_nowrap()
+                                            .child(area_ratio_label(self.area_ratio))
+                                            .child(
+                                                svg()
+                                                    .path("icons/chevron-down.svg")
+                                                    .size(px(12.))
+                                                    .text_color(theme.gray_11),
+                                            )
+                                    })
+                                    .when(in_more || self.aspect_menu.is_some(), |button| {
+                                        button.bg(Theme::with_alpha(theme.gray_12, 0.12))
+                                    }),
+                                cx.listener(|this, bounds, _, cx| {
                                     cx.stop_propagation();
-                                    this.open_aspect_menu(event.position(), cx);
-                                })),
+                                    this.open_aspect_menu(*bounds, cx);
+                                }),
+                            ),
                             "area-ratio-more",
                             Hint::new(tr::overlay::area::more_ratios_title())
                                 .body(tr::overlay::area::more_ratios_body()),
@@ -5329,19 +5457,25 @@ impl OverlayWindow {
                         ),
                     )
                     .child(divider())
+                    .when(selected, |bar| {
+                        bar.child(
+                            self.hinted(
+                                icon_button("area-reset", "icons/rotate-ccw.svg")
+                                    .role(gpui::Role::Button)
+                                    .aria_label(tr::overlay::area::reset_title())
+                                    .on_click(cx.listener(|this, _, _, cx| this.reset_area(cx))),
+                                "area-reset",
+                                Hint::new(tr::overlay::area::reset_title())
+                                    .body(tr::overlay::area::reset_body()),
+                                cx,
+                            ),
+                        )
+                    })
                     .child(
                         self.hinted(
-                            icon_button("area-reset", "icons/rotate-ccw.svg")
-                                .on_click(cx.listener(|this, _, _, cx| this.reset_area(cx))),
-                            "area-reset",
-                            Hint::new(tr::overlay::area::reset_title())
-                                .body(tr::overlay::area::reset_body()),
-                            cx,
-                        ),
-                    )
-                    .child(
-                        self.hinted(
-                            icon_button("area-fill", "icons/maximize.svg")
+                            icon_button("area-fill", "icons/enlarge.svg")
+                                .role(gpui::Role::Button)
+                                .aria_label(tr::overlay::area::fill_title())
                                 .on_click(cx.listener(|this, _, _, cx| this.fill_area(cx))),
                             "area-fill",
                             Hint::new(tr::overlay::area::fill_title())
@@ -5349,36 +5483,43 @@ impl OverlayWindow {
                             cx,
                         ),
                     )
-                    .child(divider())
-                    .child(
-                        self.hinted(
-                            icon_button(
+                    .when(selected, |bar| {
+                        bar.child(divider()).child(
+                            self.hinted(
+                                icon_button(
+                                    "area-lock",
+                                    if locked {
+                                        "icons/lock.svg"
+                                    } else {
+                                        "icons/lock-open.svg"
+                                    },
+                                )
+                                .role(gpui::Role::Button)
+                                .aria_label(if locked {
+                                    tr::overlay::area::unlock_title()
+                                } else {
+                                    tr::overlay::area::lock_title()
+                                })
+                                .when(locked, |button| {
+                                    button.bg(Theme::with_alpha(theme.gray_12, 0.12))
+                                })
+                                .when(!locked && !valid, |button| button.opacity(0.4))
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_area_lock(cx))),
                                 "area-lock",
                                 if locked {
-                                    "icons/lock.svg"
+                                    Hint::new(tr::overlay::area::unlock_title())
+                                        .body(tr::overlay::area::unlock_body())
+                                } else if valid {
+                                    Hint::new(tr::overlay::area::lock_title())
+                                        .body(tr::overlay::area::lock_body())
                                 } else {
-                                    "icons/lock-open.svg"
+                                    Hint::new(tr::overlay::area::lock_title())
+                                        .body(tr::overlay::area::lock_needs_area())
                                 },
-                            )
-                            .when(locked, |button| {
-                                button.bg(Theme::with_alpha(theme.gray_12, 0.12))
-                            })
-                            .when(!locked && !valid, |button| button.opacity(0.4))
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_area_lock(cx))),
-                            "area-lock",
-                            if locked {
-                                Hint::new(tr::overlay::area::unlock_title())
-                                    .body(tr::overlay::area::unlock_body())
-                            } else if valid {
-                                Hint::new(tr::overlay::area::lock_title())
-                                    .body(tr::overlay::area::lock_body())
-                            } else {
-                                Hint::new(tr::overlay::area::lock_title())
-                                    .body(tr::overlay::area::lock_needs_area())
-                            },
-                            cx,
-                        ),
-                    ),
+                                cx,
+                            ),
+                        )
+                    }),
             )
     }
 
@@ -5722,26 +5863,27 @@ impl OverlayWindow {
         true
     }
 
-    fn open_aspect_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+    fn open_aspect_menu(&mut self, button: gpui::Bounds<Pixels>, cx: &mut Context<Self>) {
+        self.hints.dismiss();
         self.area_snap_to_ratio = stored_area_snap_to_ratio();
-        let items = self.aspect_menu_items();
+        let items = self.aspect_menu_items(cx);
         self.mode_menu = None;
         self.countdown_menu = None;
         self.recording_options = None;
         self.device_menu = None;
         self.window_menu = None;
-        self.aspect_menu = Some(crate::ui::MenuState::new(position, &items));
+        self.aspect_menu = Some(crate::ui::MenuState::anchored(
+            button.dilate(px(AREA_TOOLBAR_INSET)),
+            &items,
+        ));
         cx.notify();
     }
 
-    fn aspect_menu_items(&self) -> Vec<crate::ui::MenuItem> {
-        let mut items = more_area_ratios()
+    fn aspect_menu_items(&self, cx: &App) -> Vec<crate::ui::MenuItem> {
+        let mut items = area_menu_ratios(self.compact_area_toolbar(cx))
             .into_iter()
             .map(|ratio| {
-                crate::ui::MenuItem::new(
-                    format!("{}:{}", ratio.0, ratio.1),
-                    self.area_ratio == Some(ratio),
-                )
+                crate::ui::MenuItem::new(area_ratio_label(ratio), self.area_ratio == ratio)
             })
             .collect::<Vec<_>>();
         items.push(crate::ui::MenuItem::new(
@@ -5757,7 +5899,7 @@ impl OverlayWindow {
             crate::ui::Menu::plain(
                 &self.theme,
                 "overlay-aspect-menu",
-                self.aspect_menu_items(),
+                self.aspect_menu_items(cx),
                 state,
             )
             .on_select(cx.listener(|this, index: &usize, _, cx| {
@@ -5773,9 +5915,9 @@ impl OverlayWindow {
 
     fn choose_aspect(&mut self, index: usize, cx: &mut Context<Self>) {
         self.aspect_menu = None;
-        let ratios = more_area_ratios();
+        let ratios = area_menu_ratios(self.compact_area_toolbar(cx));
         if let Some(ratio) = ratios.get(index) {
-            self.set_area_ratio(Some(*ratio), cx);
+            self.set_area_ratio(*ratio, cx);
         } else if index == ratios.len() {
             self.set_area_snap_to_ratio(!self.area_snap_to_ratio, cx);
         } else {
@@ -5988,7 +6130,14 @@ impl OverlayWindow {
                         .when(cog, |row| {
                             row.child(
                                 self.hinted(
-                                    self.glass_button(36.).id("overlay-countdown"),
+                                    self.glass_button(36.)
+                                        .id("overlay-countdown")
+                                        .role(gpui::Role::Button)
+                                        .aria_label(if mode == Mode::Screenshot {
+                                            tr::capture_overlay::timer::hint_title()
+                                        } else {
+                                            tr::recording_options::more()
+                                        }),
                                     "overlay-countdown",
                                     if mode == Mode::Screenshot {
                                         Hint::new(tr::capture_overlay::timer::hint_title())
@@ -6096,40 +6245,32 @@ impl OverlayWindow {
     fn render_close_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
 
-        // Red-tinted glass, so cancelling reads apart from the controls.
-        let tint = gpui::Rgba {
-            a: 0.55,
-            ..theme.red_9
-        };
-        crate::ui::glass::pane_over_tinted(
-            crate::ui::glass::GlassKind::Clear,
-            theme.is_dark(),
-            18.,
-            &self.backdrop,
-            tint,
-        )
-        .size(px(36.))
-        .flex_shrink_0()
-        .flex()
-        .justify_center()
-        .items_center()
-        .id("overlay-close")
-        .hover(|style| style.opacity(0.8))
-        .child(
-            svg()
-                .path("icons/x.svg")
-                .size(px(12.))
-                .text_color(gpui::white()),
-        )
-        .on_click(cx.listener(|this, _, _window, cx| {
-            cx.stop_propagation();
-            this.dismiss(cx);
-        }))
+        div()
+            .rounded_full()
+            .bg(Theme::with_alpha(theme.gray_12, 0.085))
+            .size(px(36.))
+            .flex_shrink_0()
+            .flex()
+            .justify_center()
+            .items_center()
+            .id("overlay-close")
+            .role(gpui::Role::Button)
+            .aria_label(tr::common::cancel())
+            .cursor_pointer()
+            .hover(move |style| style.bg(Theme::with_alpha(theme.gray_12, 0.15)))
+            .active(move |style| style.bg(Theme::with_alpha(theme.gray_12, 0.21)))
+            .child(
+                svg()
+                    .path("icons/x.svg")
+                    .size(px(14.))
+                    .text_color(theme.gray_12),
+            )
+            .on_click(cx.listener(|this, _, _window, cx| {
+                cx.stop_propagation();
+                this.dismiss(cx);
+            }))
     }
 
-    /// The start affordance: `h-11 rounded-full bg-linear-to-r from-blue-10 to
-    /// blue-11` (`blue-9`/`blue-10` in the dark theme), mode icon, two-line
-    /// label, and the mode caret on a divided trailing block.
     fn render_start_button(
         &self,
         target: Option<ScreenCaptureTarget>,
@@ -6148,17 +6289,16 @@ impl OverlayWindow {
             _ if needs_sign_in => tr::overlay::start::sign_in(),
             _ => tr::overlay::start::start_recording(),
         };
-        let icon = match mode {
-            Mode::Instant if needs_sign_in => "icons/user-round.svg",
-            Mode::Instant => "icons/instant.svg",
-            Mode::Studio => "icons/film-cut.svg",
-            Mode::Screenshot => "icons/camera.svg",
+        let icon = if needs_sign_in {
+            "icons/user-round.svg"
+        } else {
+            mode.icon()
         };
         let mode_label = match mode {
-            Mode::Instant if needs_sign_in => tr::overlay::start::instant_sign_in(),
-            Mode::Instant => tr::overlay::start::instant(),
-            Mode::Studio => tr::overlay::start::studio(),
-            Mode::Screenshot => tr::main::mode::header::screenshot(),
+            Mode::Instant if needs_sign_in => Some(tr::overlay::start::instant_sign_in()),
+            Mode::Instant => Some(tr::overlay::start::instant()),
+            Mode::Studio => Some(tr::overlay::start::studio()),
+            Mode::Screenshot => None,
         };
         div()
             .id("overlay-start")
@@ -6178,7 +6318,15 @@ impl OverlayWindow {
             .child(
                 div()
                     .id("overlay-start-action")
+                    .role(gpui::Role::Button)
+                    .aria_label(label)
+                    .when_some(mode_label, |action, description| {
+                        action.aria_description(description)
+                    })
                     .flex()
+                    .when(mode == Mode::Screenshot, |action| {
+                        action.justify_center().pr(px(8.))
+                    })
                     .flex_1()
                     .items_center()
                     .py(px(4.))
@@ -6194,7 +6342,12 @@ impl OverlayWindow {
                     // `opacity-60 cursor-not-allowed hover:bg-transparent`.
                     .when(disabled, |this| this.opacity(0.6))
                     .when(!disabled, |this| {
-                        this.hover(|style| style.bg(crate::ui::start_pill::hover()))
+                        this.cursor_pointer()
+                            .hover(|style| style.bg(crate::ui::start_pill::hover()))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.start_recording(window, cx);
+                            }))
                     })
                     .child(
                         svg()
@@ -6212,43 +6365,32 @@ impl OverlayWindow {
                             .min_w_0()
                             .child(
                                 div()
-                                    // `text-[0.95rem] font-medium`.
-                                    .text_size(px(15.2))
+                                    .text_size(px(15.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .truncate()
                                     .child(label),
                             )
-                            .child(
-                                div()
-                                    .mt(px(-2.))
-                                    .text_size(px(11.))
-                                    .whitespace_nowrap()
-                                    .truncate()
-                                    // `text-[11px] ... text-white/90
-                                    //  font-light` (`t-s-overlay.tsx:2200`).
-                                    // `font-light` is 300 and no 300 face is
-                                    // loaded (`ui-solid/vite.js:31-33` ships
-                                    // 400/500/700), so CSS font-matching
-                                    // resolves it to 400 -- Regular, not Light
-                                    // -- and it must opt out of the `body`
-                                    // Medium default explicitly.
-                                    .font_weight(FontWeight::NORMAL)
-                                    .text_color(gpui::hsla(0., 0., 1., 0.9))
-                                    .child(mode_label),
-                            ),
+                            .when_some(mode_label, |text, description| {
+                                text.child(
+                                    div()
+                                        .mt(px(-2.))
+                                        .text_size(px(11.))
+                                        .whitespace_nowrap()
+                                        .truncate()
+                                        .font_weight(FontWeight::NORMAL)
+                                        .text_color(gpui::white())
+                                        .child(description),
+                                )
+                            }),
                     ),
             )
             .when(!fixed_mode, |this| {
                 this.child(
-                    // `pl-2.5 pr-3 py-1.5 border-l border-white/20 bg-white/5`,
-                    // `onMouseDown/onClick={showMenu(menuModes(), e)}`: the caret
-                    // pops the mode menu at the press location and must never arm
-                    // the pill's start click -- gpui arms clicks on mouse-down per
-                    // hitbox, so the stop has to happen here, not on a click
-                    // handler. Active even while start is disabled, same as the
-                    // source (the disabled styling only wraps the leading half).
                     self.hinted(
-                        div().id("overlay-mode-picker"),
+                        div()
+                            .id("overlay-mode-picker")
+                            .role(gpui::Role::Button)
+                            .aria_label(tr::overlay::mode_title()),
                         "overlay-mode-picker",
                         Hint::new(tr::overlay::mode_title()).body(tr::overlay::mode_body()),
                         cx,
@@ -6289,6 +6431,8 @@ impl OverlayWindow {
                     .border_l_1()
                     .border_color(crate::ui::start_pill::divider())
                     .bg(crate::ui::start_pill::caret_fill())
+                    .cursor_pointer()
+                    .hover(|style| style.bg(crate::ui::start_pill::hover()))
                     .child(
                         svg()
                             .path(crate::ui::start_pill::CARET_ICON)
@@ -6297,12 +6441,6 @@ impl OverlayWindow {
                             .text_color(gpui::white()),
                     ),
                 )
-            })
-            .when(!disabled, |this| {
-                this.on_click(cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.start_recording(window, cx);
-                }))
             })
     }
 }
@@ -6747,6 +6885,10 @@ impl OverlayWindow {
         {
             let scrolling = crate::scrolling_capture::picker_armed();
             let is_click = crate::capture_overlay::is_click(anchor, released);
+            #[cfg(target_os = "macos")]
+            if scrolling {
+                crate::scrolling_capture::clear_window_pick();
+            }
             let picked = if is_click && (scrolling || self.area_ratio.is_none()) {
                 self.window_under(released, cx)
             } else {
@@ -6777,6 +6919,14 @@ impl OverlayWindow {
                     return;
                 }
                 ScreenshotDrawRelease::SelectArea(bounds) => {
+                    #[cfg(target_os = "macos")]
+                    if scrolling && let Some(window) = &picked {
+                        crate::scrolling_capture::pick_window(
+                            &self.display_id,
+                            released,
+                            &window.id,
+                        );
+                    }
                     self.area_snapped = None;
                     self.axis_lock = None;
                     self.crop = Some(AreaRect {
@@ -6861,6 +7011,13 @@ impl OverlayWindow {
         cx: &App,
     ) -> Option<crate::target_overlay::HoveredWindow> {
         if cfg!(target_os = "macos") {
+            if crate::scrolling_capture::picker_armed()
+                && self.window_stack_loaded
+                && let Some(stack) = self.window_stack.as_deref()
+            {
+                return crate::capture_overlay::window_at(stack, point, self.capture_scale)
+                    .cloned();
+            }
             let stack = crate::capture_overlay::prefetched_window_stack(&self.display_id, cx)
                 .unwrap_or_else(|| crate::capture_overlay::window_stack(&self.display_id));
             return crate::capture_overlay::window_at(&stack, point, self.capture_scale).cloned();
@@ -6921,8 +7078,7 @@ impl OverlayWindow {
     }
 
     /// The crosshair while picking, unless the pointer is on a selection
-    /// it can move or resize, where Cap's own cursors stay. The scrolling
-    /// picker keeps the arrow.
+    /// it can move or resize, where Cap's own cursors stay.
     fn show_picker_cursor(&self, cx: &App) {
         let on_selection = self.area_hover.is_some()
             || matches!(
@@ -6956,8 +7112,9 @@ impl OverlayWindow {
     /// See `capture_overlay::stills_under_gnome_picker`.
     fn still_under_gnome_picker(&self, cx: &App) -> Option<Arc<gpui::RenderImage>> {
         if self.select.read(cx).recording_mode != Mode::Screenshot
-            || cx.global::<app_windows::AppWindows>().overlays.len() < 2
-            || !crate::capture_overlay::stills_under_gnome_picker()
+            || !crate::capture_overlay::stills_under_gnome_picker(|| {
+                cx.global::<app_windows::AppWindows>().overlays.len()
+            })
         {
             return None;
         }
@@ -6985,8 +7142,15 @@ impl OverlayWindow {
         let follows_pointer = self.capture_settings.show_coordinates
             || self.capture_settings.crosshair != crate::capture_overlay::CrosshairMode::Disabled
             || self.capture_settings.magnifier_enabled();
-        if changed && follows_pointer && self.drag.is_none() && self.screenshot_aids(cx) {
-            repaint(window, cx);
+        if changed && self.drag.is_none() && self.screenshot_aids(cx) {
+            let redraw = if crate::scrolling_capture::picker_armed() {
+                self.crop.is_none() && self.update_window_hover()
+            } else {
+                follows_pointer
+            };
+            if redraw {
+                repaint(window, cx);
+            }
         }
     }
 
@@ -7258,6 +7422,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pinned_probe_uses_only_a_current_matching_hover() {
+        let hovered = HoveredWindow {
+            id: "42".parse().unwrap(),
+            app_name: "Browser".into(),
+            display_id: "1".parse().unwrap(),
+            bounds: rect(100., 20., 600., 300.),
+        };
+        let other = "43".parse().unwrap();
+        let probe = probe_pinned_window(&hovered.id, Some(&hovered), |_| None);
+        assert_eq!(
+            probe.as_ref(),
+            cfg!(target_os = "macos").then_some(&hovered)
+        );
+
+        let moved = HoveredWindow {
+            id: other,
+            bounds: rect(200., 30., 800., 600.),
+            ..hovered.clone()
+        };
+        for hit in [Some(&hovered), None] {
+            let probe = probe_pinned_window(&moved.id, hit, |id| {
+                assert_eq!(id, &moved.id);
+                Some(moved.clone())
+            });
+            assert_eq!(probe.as_ref(), Some(&moved));
+            assert_eq!(probe_pinned_window(&moved.id, hit, |_| None), None);
+        }
+    }
+
+    #[test]
+    fn failed_window_icon_only_delays_the_same_id_until_retry() {
+        let id: WindowId = "42".parse().unwrap();
+        let other = "43".parse().unwrap();
+        let now = Instant::now();
+        let retry = (id.clone(), now + WINDOW_ICON_RETRY);
+        assert!(icon_lookup_due(&id, None, now));
+        assert!(!icon_lookup_due(&id, Some(&retry), now + POLL_INTERVAL));
+        assert!(icon_lookup_due(&other, Some(&retry), now));
+        assert!(icon_lookup_due(&id, Some(&retry), retry.1));
+    }
+
+    #[test]
     #[cfg(target_os = "linux")]
     fn focus_is_offered_on_x11() {
         assert!(FOCUS_SUPPORTED);
@@ -7302,11 +7508,35 @@ mod tests {
         gpui::hsla(0., 0., 0., alpha)
     }
 
-    /// Every heading and helper line on the dimmed screen sits on the same
-    /// dark plate in both themes, and clears WCAG AA over every scrim, with
-    /// and without the highlight wash, on any wallpaper.
     #[test]
-    fn plate_copy_clears_wcag_aa_on_every_variant() {
+    fn display_details_distinguish_refresh_rate_from_capture_fps() {
+        assert_eq!(
+            display_details(3024, 1964, 119.88),
+            "3024 × 1964  ·  120 Hz"
+        );
+        assert_eq!(display_details(1920, 1080, f64::NAN), "1920 × 1080");
+        assert_eq!(display_details(1920, 1080, 0.), "1920 × 1080");
+    }
+
+    #[test]
+    fn picker_and_start_labels_stay_legible_over_bright_and_dark_desktops() {
+        for theme in [Theme::light(), Theme::dark()] {
+            let fill = crate::capture_overlay::picker_fill(theme.is_dark());
+            for wallpaper in wallpapers() {
+                let surface = flatten(fill.into(), wallpaper);
+                assert!(contrast(theme.gray_12, surface) >= 7.);
+                assert!(contrast(theme.gray_11, surface) >= 4.5);
+            }
+            for accent in [theme.editor.accent_fill, theme.editor.accent_fill_2] {
+                assert!(contrast(rgb(0xffffff), accent) >= 4.5);
+                let hovered = flatten(crate::ui::start_pill::hover(), accent);
+                assert!(contrast(rgb(0xffffff), hovered) >= 4.5);
+            }
+        }
+    }
+
+    #[test]
+    fn overlay_copy_clears_wcag_aa_on_every_scrim() {
         let wash = Theme::with_alpha(rgb(Theme::TARGET_HIGHLIGHT), HIGHLIGHT_WASH);
         for wallpaper in wallpapers() {
             for (variant, scrim_alpha, washed) in [
@@ -7314,15 +7544,14 @@ mod tests {
                 ("display over", DISPLAY_SCRIM, true),
                 ("window", WINDOW_SCRIM, true),
                 ("camera only", CAMERA_SCRIM, false),
-                ("area hint", AREA_SCRIM, false),
+                ("area hint", AREA_HINT_SCRIM, false),
             ] {
                 let mut under = flatten(scrim(scrim_alpha), wallpaper);
                 if washed {
                     under = flatten(wash, under);
                 }
-                let plate = flatten(scrim(PLATE_FILL), under);
                 for (role, ink) in [("title", PLATE_TITLE_INK), ("body", PLATE_BODY_INK)] {
-                    let ratio = ink_contrast(plate_ink(ink), plate);
+                    let ratio = ink_contrast(plate_ink(ink), under);
                     assert!(
                         ratio >= 4.5,
                         "{variant} {role} at {ratio:.2} over {wallpaper:?}"
@@ -7416,12 +7645,18 @@ mod tests {
     }
 
     #[test]
-    fn windows_display_and_window_pickers_take_no_backdrop() {
+    fn picker_backdrops_respect_target_compositing() {
         assert!(!backdrop_suits(None));
         assert!(backdrop_suits(Some(TargetType::Area)));
         assert!(backdrop_suits(Some(TargetType::CameraOnly)));
-        assert_eq!(backdrop_suits(Some(TargetType::Display)), !cfg!(windows));
-        assert_eq!(backdrop_suits(Some(TargetType::Window)), !cfg!(windows));
+        assert_eq!(
+            backdrop_suits(Some(TargetType::Display)),
+            !cfg!(any(windows, target_os = "macos"))
+        );
+        assert_eq!(
+            backdrop_suits(Some(TargetType::Window)),
+            !cfg!(any(windows, target_os = "macos"))
+        );
     }
 
     fn ratio_of(area: AreaRect) -> f32 {
@@ -7513,10 +7748,9 @@ mod tests {
 
     #[test]
     fn quick_and_more_ratios_cover_every_ratio_once() {
-        let more = more_area_ratios();
-        assert_eq!(more, vec![(16, 10), (21, 9), (3, 2), (2, 1)]);
-        let mut all: Vec<Option<(u32, u32)>> = QUICK_AREA_RATIOS.to_vec();
-        all.extend(more.into_iter().map(Some));
+        assert_eq!(area_menu_ratios(true), AREA_RATIOS);
+        let mut all = QUICK_AREA_RATIOS.to_vec();
+        all.extend(area_menu_ratios(false));
         all.sort();
         let mut expected = AREA_RATIOS.to_vec();
         expected.sort();
@@ -7618,6 +7852,40 @@ mod tests {
         assert!(x >= available.x && x + CLUSTER_WIDTH <= available.right());
         assert!(y >= available.y && y + height <= available.bottom());
         assert!(y < 577.);
+    }
+
+    #[test]
+    fn filled_selections_keep_the_primary_action_clear_of_the_toolbar() {
+        for display in [(5120., 1440.), (1512., 982.), (800., 480.)] {
+            let available = rect(0., 40., display.0, display.1 - 64.);
+            for ratio in [None, Some(16. / 9.), Some(9. / 16.)] {
+                let crop = area_fill(display, ratio);
+                for height in [
+                    CLUSTER_HEIGHT,
+                    CLUSTER_HEIGHT + 78. + SYSTEM_AUDIO_ROW_HEIGHT,
+                ] {
+                    let (_, y) = area_controls_position(crop, available, height);
+                    assert!(y >= AREA_TOOLBAR_BOTTOM + 12.);
+                    assert!(y + height <= available.bottom());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn full_height_selections_leave_space_for_the_ratio_menu_and_key_hint() {
+        for display in [(5120., 1440.), (1512., 982.), (1280., 720.), (1024., 600.)] {
+            let available = rect(0., 24., display.0, display.1 - 48.);
+            let crop = area_fill(display, Some(16. / 9.));
+            for height in [
+                CLUSTER_HEIGHT,
+                CLUSTER_HEIGHT + 78. + SYSTEM_AUDIO_ROW_HEIGHT,
+            ] {
+                let (_, y) = area_controls_position(crop, available, height);
+                assert!(y >= AREA_TOOLBAR_BOTTOM + 140.);
+                assert!(y + height <= available.bottom() - 56.);
+            }
+        }
     }
 
     #[test]
@@ -8385,6 +8653,51 @@ mod snap_to_ratio_tests {
         assert!(status.success());
         assert_eq!(legacy_area_selection_in(&root), Ok(Some(legacy_060())));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn scrolling_window_preview_and_click_agree_on_scaled_overlapping_windows() {
+        let display = "1".parse::<DisplayId>().unwrap();
+        let front = HoveredWindow {
+            id: "42".parse::<WindowId>().unwrap(),
+            app_name: "Front".into(),
+            display_id: display.clone(),
+            bounds: AreaRect {
+                x: -80.,
+                y: 100.,
+                width: 880.,
+                height: 800.,
+            },
+        };
+        let mut back = front.clone();
+        back.id = "43".parse::<WindowId>().unwrap();
+        back.bounds.x = 0.;
+        back.bounds.width = 1200.;
+        let stack = [front, back];
+        let at = |point| crate::capture_overlay::window_at(&stack, point, 2.);
+        for (point, index) in [((399., 100.), 0), ((400., 100.), 1)] {
+            let picked = at(point).unwrap();
+            assert_eq!(picked.id, stack[index].id);
+            let preview = scrolling_window_crop(picked, &display, (700., 400.), 2.).unwrap();
+            assert_eq!(preview.x, 0.);
+            assert_eq!(preview.width, [400., 600.][index]);
+            assert_eq!(preview.height, 350.);
+            assert_eq!(
+                screenshot_draw_release(ScreenshotDrawContext {
+                    scrolling: true,
+                    is_click: true,
+                    has_area_ratio: false,
+                    picked: Some(picked),
+                    display_id: &display,
+                    display_size: (700., 400.),
+                    capture_scale: 2.,
+                    drew_enough: false,
+                    crop: None,
+                }),
+                ScreenshotDrawRelease::SelectArea(preview)
+            );
+        }
+        assert!(at((650., 100.)).is_none());
     }
 
     #[test]

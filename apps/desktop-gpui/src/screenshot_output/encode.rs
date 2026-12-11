@@ -45,7 +45,7 @@ pub fn add_border(image: &RgbaImage) -> RgbaImage {
 }
 
 pub fn is_opaque(image: &RgbaImage) -> bool {
-    image.pixels().all(|pixel| pixel.0[3] == 255)
+    cap_gpui_kernels::screenshot::is_opaque(image.as_raw())
 }
 
 /// Whether `png` is an 8-bit RGB PNG (IHDR bit depth 8, colour type 2): the
@@ -63,15 +63,16 @@ pub fn is_rgb8_png(png: &[u8]) -> bool {
 /// The clipboard's image flavour: RGB when every pixel is opaque (the same
 /// picture in three quarters of the bytes), RGBA otherwise.
 pub fn clipboard_png(image: &RgbaImage, meta: &ImageMeta) -> Result<Vec<u8>, String> {
-    let (width, height) = image.dimensions();
-    if is_opaque(image) {
-        let rgb = cap_gpui_kernels::codec::rgba_to_rgb(image.as_raw());
-        cap_gpui_kernels::png::encode(&rgb, width, height, image::ExtendedColorType::Rgb8)
-    } else {
-        cap_gpui_kernels::codec::encode_png_rgba(image.as_raw(), width, height)
-    }
-    .map(|png| image_meta::tag_png(png, meta))
-    .map_err(|error| error.to_string())
+    let mut bytes = Vec::new();
+    cap_gpui_kernels::png::write_capture(
+        &mut bytes,
+        image.as_raw(),
+        image.width(),
+        image.height(),
+        image::ExtendedColorType::Rgba8,
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(image_meta::tag_png(bytes, meta))
 }
 
 pub fn encode(
@@ -82,39 +83,7 @@ pub fn encode(
 ) -> Result<Vec<u8>, String> {
     let (width, height) = image.dimensions();
     match format {
-        FileFormat::Png => {
-            let png = if is_opaque(image) {
-                let rgb = cap_gpui_kernels::codec::rgba_to_rgb(image.as_raw());
-                if compression_for(width, height) == image::codecs::png::CompressionType::Fast {
-                    let mut bytes = Vec::new();
-                    image::ImageEncoder::write_image(
-                        image::codecs::png::PngEncoder::new_with_quality(
-                            &mut bytes,
-                            image::codecs::png::CompressionType::Fast,
-                            image::codecs::png::FilterType::Adaptive,
-                        ),
-                        &rgb,
-                        width,
-                        height,
-                        image::ExtendedColorType::Rgb8,
-                    )
-                    .map_err(|error| error.to_string())?;
-                    bytes
-                } else {
-                    cap_gpui_kernels::png::encode(
-                        &rgb,
-                        width,
-                        height,
-                        image::ExtendedColorType::Rgb8,
-                    )
-                    .map_err(|error| error.to_string())?
-                }
-            } else {
-                cap_gpui_kernels::codec::encode_png_rgba(image.as_raw(), width, height)
-                    .map_err(|error| error.to_string())?
-            };
-            Ok(image_meta::tag_png(png, meta))
-        }
+        FileFormat::Png => clipboard_png(image, meta),
         FileFormat::Jpeg => {
             let rgb = cap_gpui_kernels::codec::flatten_rgba_to_rgb_over_white(image.as_raw());
             cap_gpui_kernels::codec::encode_jpeg_rgb(&rgb, width, height, jpeg_quality)
@@ -148,15 +117,6 @@ pub fn encode(
     }
 }
 
-fn compression_for(width: u32, height: u32) -> image::codecs::png::CompressionType {
-    // The capture's own rule: past 8MP, speed over size.
-    if u64::from(width) * u64::from(height) > 8_000_000 {
-        image::codecs::png::CompressionType::Fast
-    } else {
-        image::codecs::png::CompressionType::Default
-    }
-}
-
 pub fn srgb_conversion_available() -> bool {
     cfg!(any(target_os = "macos", target_os = "linux"))
 }
@@ -181,19 +141,29 @@ pub fn display_profile(display_id: Option<&str>) -> Option<Arc<[u8]>> {
 /// macOS and on an X11 desktop that publishes the display's profile. Pixels
 /// with no such profile are sRGB already and stay as they are; a failed
 /// conversion keeps the pixels as they were.
+#[cfg(test)]
 pub fn convert_to_srgb(image: RgbaImage, display_id: Option<&str>) -> RgbaImage {
     try_convert_to_srgb(image, display_id).unwrap_or_else(|image| image)
 }
 
 /// [`convert_to_srgb`], with the pixels back unchanged as the error when the
 /// conversion fails, so the file is not tagged sRGB.
+#[cfg(test)]
 pub fn try_convert_to_srgb(
     image: RgbaImage,
     display_id: Option<&str>,
 ) -> Result<RgbaImage, RgbaImage> {
+    convert_from_profile(image, display_id, None)
+}
+
+pub(super) fn convert_from_profile(
+    image: RgbaImage,
+    display_id: Option<&str>,
+    profile: Option<&[u8]>,
+) -> Result<RgbaImage, RgbaImage> {
     #[cfg(target_os = "macos")]
     {
-        match mac::convert_to_srgb(&image, display_id.and_then(|id| id.parse().ok())) {
+        match mac::convert_to_srgb(&image, display_id.and_then(|id| id.parse().ok()), profile) {
             Some(converted) => Ok(converted),
             None => {
                 tracing::warn!("sRGB conversion failed; saving the capture's own colours");
@@ -203,6 +173,9 @@ pub fn try_convert_to_srgb(
     }
     #[cfg(target_os = "linux")]
     {
+        if let Some(profile) = profile {
+            return linux::convert_to_srgb(image, profile);
+        }
         let Some(profile) = linux::display_profile(display_id) else {
             return Ok(image);
         };
@@ -212,7 +185,7 @@ pub fn try_convert_to_srgb(
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        let _ = display_id;
+        let _ = (display_id, profile);
         Ok(image)
     }
 }
@@ -357,6 +330,7 @@ mod mac {
         fn CGMainDisplayID() -> u32;
         fn CGDisplayCopyColorSpace(display: u32) -> CFTypeRef;
         fn CGColorSpaceCopyICCData(space: CFTypeRef) -> CFTypeRef;
+        fn CGColorSpaceCreateWithICCData(data: CFTypeRef) -> CFTypeRef;
         fn CGColorSpaceCreateWithName(name: CFTypeRef) -> CFTypeRef;
         static kCGColorSpaceSRGB: CFTypeRef;
         fn CGDataProviderCreateWithData(
@@ -393,6 +367,7 @@ mod mac {
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
         fn CFRelease(cf: CFTypeRef);
+        fn CFDataCreate(allocator: CFTypeRef, data: *const u8, length: isize) -> CFTypeRef;
         fn CFDataGetLength(data: CFTypeRef) -> isize;
         fn CFDataGetBytePtr(data: CFTypeRef) -> *const u8;
     }
@@ -401,7 +376,7 @@ mod mac {
 
     impl Owned {
         fn new(value: CFTypeRef) -> Option<Self> {
-            (!value.is_null()).then_some(Self(value))
+            (!value.is_null()).then(|| Self(value))
         }
     }
 
@@ -451,12 +426,25 @@ mod mac {
         }
     }
 
-    pub fn convert_to_srgb(image: &RgbaImage, display: Option<u32>) -> Option<RgbaImage> {
+    pub fn convert_to_srgb(
+        image: &RgbaImage,
+        display: Option<u32>,
+        profile: Option<&[u8]>,
+    ) -> Option<RgbaImage> {
         let (width, height) = image.dimensions();
         let opaque = super::is_opaque(image);
         unsafe {
-            let display = display.unwrap_or_else(|| CGMainDisplayID());
-            let source_space = Owned::new(CGDisplayCopyColorSpace(display))?;
+            let source_space = if let Some(bytes) = profile {
+                let data = Owned::new(CFDataCreate(
+                    std::ptr::null(),
+                    bytes.as_ptr(),
+                    bytes.len().try_into().ok()?,
+                ))?;
+                Owned::new(CGColorSpaceCreateWithICCData(data.0))?
+            } else {
+                let display = display.unwrap_or_else(|| CGMainDisplayID());
+                Owned::new(CGDisplayCopyColorSpace(display))?
+            };
             let srgb = Owned::new(CGColorSpaceCreateWithName(kCGColorSpaceSRGB))?;
             let source = cg_image(image, source_space.0)?;
 

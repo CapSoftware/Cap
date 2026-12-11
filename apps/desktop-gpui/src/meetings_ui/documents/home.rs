@@ -888,15 +888,33 @@ impl Home {
                             .flex_col()
                             .gap(px(14.))
                             .children(now_card)
-                            .child(style::heading(
-                                &palette,
-                                if calendars {
-                                    tr::documents::sidebar::coming_up()
-                                } else {
-                                    tr::documents::home::notes()
-                                },
-                                self.shown_at,
-                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_start()
+                                    .justify_between()
+                                    .gap(px(12.))
+                                    .child(style::heading(
+                                        &palette,
+                                        if calendars {
+                                            tr::documents::sidebar::coming_up()
+                                        } else {
+                                            tr::documents::home::notes()
+                                        },
+                                        self.shown_at,
+                                    ))
+                                    .when(self.calendar == Calendar::NotConnected, |el| {
+                                        let label = tr::settings::meetings::calendars::add();
+                                        el.child(
+                                            style::quiet_pill(&palette, "home-add-calendar")
+                                                .aria_label(label)
+                                                .mt(px(2.))
+                                                .child(svg().path("icons/calendar.svg").size(px(14.)).text_color(palette.muted))
+                                                .child(label)
+                                                .on_click(|_, _, cx| cx.defer(crate::meetings_ui::settings::open_calendars)),
+                                        )
+                                    }),
+                            )
                             .when(calendars, |el| el.child(self.render_coming_up(entity))),
                     )
                     .into_any_element();
@@ -1059,7 +1077,7 @@ impl Home {
                             style::quiet_pill(&palette, "coming-up-settings")
                                 .child(label)
                                 .on_click(move |_, _, cx| {
-                                    if setup {
+                                    if setup && !crate::meetings_ui::live::can_record(cx) {
                                         cx.defer(crate::meetings_ui::setup::open);
                                     } else {
                                         cx.defer(crate::meetings_ui::settings::open);

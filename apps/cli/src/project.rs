@@ -13,20 +13,36 @@ use crate::{OutputFormat, write_json};
 #[serde(rename_all = "camelCase")]
 pub struct ProjectInspection {
     pub project_path: PathBuf,
+    pub revision: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<SourceInfo>,
     pub output_path: PathBuf,
     /// camelCase convenience fields so agents never reach into the snake_case `meta` passthrough.
     pub name: String,
     pub recording_type: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_seconds: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     pub meta: RecordingMeta,
     pub config: cap_project::ProjectConfiguration,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceInfo {
+    recording_segment: usize,
+    duration_seconds: f64,
+    display_duration_seconds: f64,
+    width: u32,
+    height: u32,
+    fps: u32,
 }
 
 pub fn config_get(project_path: PathBuf) -> Result<(), String> {
     RecordingMeta::load_for_project(&project_path)
         .map_err(|e| format!("Failed to load recording meta: {e}"))?;
-    let config = match cap_project::ProjectConfiguration::load(&project_path) {
+    let config = match cap_project::ProjectConfiguration::load_read_only(&project_path) {
         Ok(config) => config,
         // Instant and un-edited studio recordings have no project-config.json; return the
         // effective default the editor/exporter would use rather than erroring.
@@ -70,6 +86,7 @@ pub fn config_set(
     let meta = RecordingMeta::load_for_project(&project_path)
         .map_err(|e| format!("Failed to load recording meta: {e}"))?;
     let _ownership = lock_failed_studio(&meta)?;
+    let _lock = crate::edit::lock(&project_path)?;
     // write() validates internally before its atomic temp-file-then-rename.
     config
         .write(&project_path)
@@ -81,16 +98,51 @@ pub fn config_set(
 }
 
 pub fn inspect(project_path: PathBuf, format: OutputFormat) -> Result<(), String> {
+    let revision = crate::edit::revision(&project_path)?;
     let meta = RecordingMeta::load_for_project(&project_path)
         .map_err(|e| format!("Failed to load recording meta: {e}"))?;
     let output_path = meta.output_path();
-    let config = meta.project_config();
-    let duration_seconds = project_duration_seconds(&project_path, &meta);
+    let mut config = meta
+        .try_project_config_read_only()
+        .map_err(|e| format!("Failed to load project config: {e}"))?;
+    let mut sources = Vec::new();
+    let duration_seconds = meta.studio_meta().and_then(|studio| {
+        let recordings = ProjectRecordingsMeta::new(&project_path, studio).ok()?;
+        crate::edit::prepare_timeline(&mut config, &meta, studio, &recordings);
+        sources = recordings
+            .segments
+            .iter()
+            .enumerate()
+            .map(|(recording_segment, s)| SourceInfo {
+                recording_segment,
+                duration_seconds: s.duration(),
+                display_duration_seconds: s.display.duration,
+                width: s.display.width,
+                height: s.display.height,
+                fps: s.display.fps,
+            })
+            .collect();
+        Some(cap_rendering::get_duration(
+            &recordings,
+            &meta,
+            studio,
+            &config,
+        ))
+    });
+    if crate::edit::revision(&project_path)? != revision {
+        return Err("Project changed during inspection. Run project inspect again".into());
+    }
 
+    let mut meta = meta;
+    let warning = crate::instant_integrity::redact_for_display(&project_path, &mut meta);
     match format {
         OutputFormat::Text => {
             println!("project: {}", project_path.display());
+            if let Some(warning) = warning {
+                println!("warning: {warning}");
+            }
             println!("name: {}", meta.pretty_name);
+            println!("revision: {revision}");
             println!("type: {}", recording_type(&meta));
             println!("output: {}", output_path.display());
             if let Some(duration) = duration_seconds {
@@ -100,10 +152,13 @@ pub fn inspect(project_path: PathBuf, format: OutputFormat) -> Result<(), String
         }
         OutputFormat::Json => write_json(&ProjectInspection {
             project_path,
+            revision,
+            sources,
             output_path,
             name: meta.pretty_name.clone(),
             recording_type: recording_type(&meta),
             duration_seconds,
+            warning,
             meta,
             config,
         }),
@@ -150,11 +205,13 @@ fn project_duration_seconds(project_path: &Path, meta: &RecordingMeta) -> Option
 
     let recordings = ProjectRecordingsMeta::new(&project_path.to_path_buf(), studio).ok()?;
 
+    let mut config = meta.try_project_config_read_only().ok()?;
+    crate::edit::prepare_timeline(&mut config, meta, studio, &recordings);
     Some(cap_rendering::get_duration(
         &recordings,
         meta,
         studio,
-        &meta.project_config(),
+        &config,
     ))
 }
 
@@ -280,7 +337,13 @@ fn build_report(project_path: &Path, meta: &RecordingMeta) -> ValidationReport {
         }
         RecordingMetaInner::Instant(instant) => {
             checks.push(required_check("output", meta.output_path()));
-            instant_problems(instant)
+            let mut problems = instant_problems(instant);
+            if problems.is_empty()
+                && let Err(error) = crate::instant_integrity::require_complete(project_path)
+            {
+                problems.push(error);
+            }
+            problems
         }
     };
 

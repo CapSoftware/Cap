@@ -311,6 +311,7 @@ async fn estimate(
             })
             .collect(),
         output_path: temp.path().join("sample.mp4"),
+        reserved_encoder_path: None,
         streaming_audio: None,
         streaming_output: None,
         audio_cancellation: None,

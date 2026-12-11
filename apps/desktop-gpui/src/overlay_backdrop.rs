@@ -597,6 +597,22 @@ pub fn grab_without_controls(
     mac::on_screen_bgra(display, rect, |_, number| number as u32 != controls)
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn grab_without_picker(
+    display: &DisplayId,
+    rect: (f64, f64, f64, f64),
+    picker: &[u32],
+) -> Option<image::RgbaImage> {
+    if picker.is_empty() {
+        return None;
+    }
+    let controls = controls_window();
+    mac::on_screen_bgra(display, Some(rect), |_, number| {
+        let id = number as u32;
+        !picker.contains(&id) && controls != Some(id)
+    })
+}
+
 /// Whether a capture of `size` pixels can stand in for an overlay drawn at
 /// `logical` points: the same shape, within a pixel's rounding.
 pub fn fits(size: (u32, u32), logical: (f32, f32)) -> bool {

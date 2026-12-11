@@ -287,7 +287,7 @@ pub fn capture_added(cx: &mut App) {
         .ok();
 }
 
-pub fn recognize(image: &RgbaImage) -> Result<Option<Clip>, String> {
+pub fn recognize(image: &RgbaImage) -> Result<Option<crate::text_capture::FileClip>, String> {
     let dir = tempfile::Builder::new()
         .prefix("cap-frame-text")
         .tempdir()
@@ -295,7 +295,7 @@ pub fn recognize(image: &RgbaImage) -> Result<Option<Clip>, String> {
     let path = dir.path().join("frame.png");
     std::fs::write(&path, encode_png(image)?)
         .map_err(|error| format!("Could not write the frame: {error}"))?;
-    crate::text_capture::clip_from_file(&path)
+    crate::text_capture::clip_from_frame(&path)
 }
 
 pub fn text_result(clip: &Clip) -> String {

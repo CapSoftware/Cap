@@ -17,8 +17,7 @@
 //! * **The clip track is not one of them.** Its handles trim in the *recording*
 //!   domain scaled by `timescale`, with no promotion threshold and a floor that
 //!   grows with the neighbouring transitions (`TL/ClipTrack.tsx:1134-1230,
-//!   1283-1372`), and its body drag is a crossfade-duration drag rather than a
-//!   move.
+//!   1283-1372`).
 //! * **History is snapshots, not diffs.** `createStoreHistory`
 //!   (`ED/context.ts:1913-1961`) hands `createUndoHistory` a memo that
 //!   `structuredClone`s the whole project store, so an entry is a whole
@@ -368,6 +367,12 @@ fn serializes_equal(before: &ProjectConfiguration, after: &ProjectConfiguration)
 /// (`TL/Track.tsx:236-258`).
 pub const HANDLE_HIT_PX: f64 = 10.;
 
+pub(crate) fn clip_handle_reach(width: f64) -> f64 {
+    (width * 0.25)
+        .max((width - 8.) / 2.)
+        .clamp(0., HANDLE_HIT_PX)
+}
+
 /// What the pointer landed on in a track row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
@@ -415,8 +420,14 @@ pub fn hit_test(
         }
         let from_start = x - left;
         let from_end = right - x;
-        let start_hit = from_start <= HANDLE_HIT_PX;
-        let end_hit = from_end <= HANDLE_HIT_PX;
+        let clip = matches!(segment.detail, editor_timeline::SegmentDetail::Clip { .. });
+        let reach = if clip {
+            clip_handle_reach(right - left)
+        } else {
+            HANDLE_HIT_PX
+        };
+        let start_hit = from_start <= reach;
+        let end_hit = from_end <= reach;
         if start_hit && (!end_hit || from_start <= from_end) {
             return Hit::Handle { index, start: true };
         }
@@ -425,6 +436,9 @@ pub fn hit_test(
                 index,
                 start: false,
             };
+        }
+        if clip {
+            return Hit::Body { index };
         }
         break;
     }
@@ -1883,6 +1897,155 @@ pub fn cut_clip_range(
     RangeCut::Applied
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputRangeCut {
+    Applied(usize),
+    Empty,
+    Refused(RangeCut),
+}
+
+pub fn cut_output_range(
+    timeline: &mut TimelineConfiguration,
+    start: f64,
+    end: f64,
+) -> OutputRangeCut {
+    if !(start.is_finite() && end.is_finite()) {
+        return OutputRangeCut::Empty;
+    }
+    let (start, end) = (start.min(end).max(0.0), start.max(end).max(0.0));
+    let holds = timeline.hold_windows();
+    let effective_start = start - held_time_before(&holds, start);
+    let effective_end = end - held_time_before(&holds, end);
+    if effective_end - effective_start < 1e-4 {
+        return OutputRangeCut::Empty;
+    }
+    let total = clip_timeline_duration(timeline);
+    if effective_start <= MIN_CLIP_PIECE && effective_end >= total - MIN_CLIP_PIECE {
+        return OutputRangeCut::Refused(RangeCut::LastClip);
+    }
+
+    // Last clip first, so the offsets of the clips still to come never move.
+    let mut draft = timeline.clone();
+    let offsets = editor_timeline::clip_timeline_offsets(&draft);
+    let mut applied = 0;
+    for index in (0..draft.segments.len()).rev() {
+        let offset = offsets.get(index).copied().unwrap_or(0.0);
+        let duration = draft.segments[index].duration();
+        let lo = effective_start.max(offset);
+        let hi = effective_end.min(offset + duration);
+        if hi - lo < 1e-6 {
+            continue;
+        }
+        match cut_clip_range(&mut draft, index, lo - offset, hi - offset) {
+            RangeCut::Applied => applied += 1,
+            RangeCut::Empty => {}
+            refused => return OutputRangeCut::Refused(refused),
+        }
+    }
+    if applied == 0 {
+        return OutputRangeCut::Empty;
+    }
+    *timeline = draft;
+    OutputRangeCut::Applied(applied)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrimSide {
+    Start,
+    End,
+}
+
+impl TrimSide {
+    pub fn can_trim(self, kind: TrackKind, start: f64, end: f64, at: f64) -> bool {
+        let kept = match self {
+            Self::Start => end - at,
+            Self::End => at - start,
+        };
+        start < at && at < end && kept >= min_split_duration(kind)
+    }
+}
+
+pub fn trim_camera3d_to_playhead(
+    timeline: &mut TimelineConfiguration,
+    index: usize,
+    playhead: f64,
+    side: TrimSide,
+) -> bool {
+    let Some(segment) = timeline.camera3d_segments.get_mut(index) else {
+        return false;
+    };
+    if !side.can_trim(TrackKind::ThreeD, segment.start, segment.end, playhead) {
+        return false;
+    }
+    let old_start = segment.start;
+    let (cut_start, cut_end) = match side {
+        TrimSide::Start => {
+            segment.start = playhead;
+            (old_start, playhead)
+        }
+        TrimSide::End => {
+            let old_end = segment.end;
+            segment.end = playhead;
+            (playhead, old_end)
+        }
+    };
+    let ripple = Camera3DRipple {
+        old_start,
+        new_start: segment.start,
+        cut_start,
+        cut_end,
+        shift: 0.,
+        retains_left: side == TrimSide::End,
+        retains_right: side == TrimSide::Start,
+    };
+    for track in segment.tracks.all_tracks_mut() {
+        ripple_camera3d_keyframes(track, ripple);
+    }
+    segment.properties = crate::editor_panels::start_pose(segment);
+    true
+}
+
+/// Needs a frame of room on both sides: a playhead parked at the very end of
+/// the timeline otherwise "trims" a sliver of a few milliseconds.
+pub fn clip_at_output(timeline: &TimelineConfiguration, output_time: f64) -> Option<(usize, f64)> {
+    let holds = timeline.hold_windows();
+    let time = output_time - held_time_before(&holds, output_time);
+    let offsets = editor_timeline::clip_timeline_offsets(timeline);
+    timeline
+        .segments
+        .iter()
+        .enumerate()
+        .find_map(|(index, segment)| {
+            let offset = offsets.get(index).copied().unwrap_or(0.0);
+            let local = time - offset;
+            (local >= MIN_CLIP_PIECE && local <= segment.duration() - MIN_CLIP_PIECE)
+                .then_some((index, local))
+        })
+}
+
+pub fn trim_clip_to_playhead(
+    timeline: &mut TimelineConfiguration,
+    output_time: f64,
+    side: TrimSide,
+) -> (RangeCut, Option<f64>) {
+    let Some((index, local)) = clip_at_output(timeline, output_time) else {
+        return (RangeCut::Empty, None);
+    };
+    let duration = timeline.segments[index].duration();
+    let offset = editor_timeline::clip_timeline_offsets(timeline)
+        .get(index)
+        .copied()
+        .unwrap_or(0.0);
+    let holds = timeline.hold_windows();
+    let landing = effective_to_output(&holds, offset);
+    let outcome = match side {
+        TrimSide::Start => cut_clip_range(timeline, index, 0.0, local),
+        TrimSide::End => cut_clip_range(timeline, index, local, duration),
+    };
+    let playhead = (outcome == RangeCut::Applied && side == TrimSide::Start).then_some(landing);
+    (outcome, playhead)
+}
+
 pub fn ripple_insert_output_tracks(
     timeline: &mut TimelineConfiguration,
     boundary: f64,
@@ -2016,6 +2179,7 @@ pub fn insert_zoom_segment(
             out_speed: 1.0,
             instant_in: false,
             instant_out: false,
+            separate_transition_speeds: false,
             edge_snap_ratio: 0.25,
         },
     );
@@ -2023,6 +2187,17 @@ pub fn insert_zoom_segment(
 }
 
 pub const MIN_AUDIO_SEGMENT_DURATION: f64 = 0.5;
+
+pub fn free_lane<T: TrackSegmentOps>(segments: &[T], start: f64, end: f64) -> u32 {
+    let used = used_lane_count(segments);
+    (0..used)
+        .find(|lane| {
+            !segments.iter().any(|segment| {
+                segment.lane() == *lane && segment.start() < end && start < segment.end()
+            })
+        })
+        .unwrap_or(used)
+}
 
 pub fn used_lane_count<T: TrackSegmentOps>(segments: &[T]) -> u32 {
     segments
@@ -2038,11 +2213,11 @@ pub fn place_segment_at_time<T: TrackSegmentOps>(
     length: f64,
     total: f64,
 ) -> Option<(f64, f64)> {
-    if length <= 0.0 || total <= 0.0 {
+    if !time.is_finite() || !length.is_finite() || length <= 0.0 {
         return None;
     }
     let mut gap_start: f64 = 0.0;
-    let mut gap_end = total;
+    let mut gap_end = f64::INFINITY;
     for segment in segments {
         if segment.start() <= time && time < segment.end() {
             return None;
@@ -2056,7 +2231,12 @@ pub fn place_segment_at_time<T: TrackSegmentOps>(
     if gap_end - gap_start < length {
         return None;
     }
-    let start = (time - length / 2.0).clamp(gap_start, gap_end - length);
+    let desired = if time >= total {
+        time
+    } else {
+        time - length / 2.0
+    };
+    let start = desired.clamp(gap_start, (gap_end - length).max(gap_start));
     Some((start, start + length))
 }
 
@@ -2108,7 +2288,7 @@ pub fn default_mask_segment(start: f64, end: f64, track: u32) -> MaskSegment {
         size: XY::new(0.35, 0.35),
         feather: 0.1,
         opacity: 1.0,
-        pixelation: contract.solid_encoding_offset + contract.default_amount,
+        pixelation: contract.default_amount,
         darkness: 0.5,
         fade_duration: 0.0,
         keyframes: Default::default(),
@@ -2647,7 +2827,12 @@ pub fn generate_zoom_segments_for_timeline(
     if auto_zoom_version >= cap_project::auto_zoom::AUTO_ZOOM_VERSION {
         mapped.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
     }
-    auto_zoom_segments(auto_zoom_version, mapped, timeline.duration(), zoom_amount)
+    auto_zoom_segments(
+        auto_zoom_version,
+        mapped,
+        timeline.video_duration(),
+        zoom_amount,
+    )
 }
 
 /// `splitClipSegment(time, index)` (`ED/context.ts:512-580`).
@@ -3081,10 +3266,6 @@ pub fn set_clip_segment_timescale(
         segment.start += shift(segment.start);
         segment.end += shift(segment.end);
     }
-    for segment in &mut timeline.audio_segments {
-        segment.start += shift(segment.start);
-        segment.end += shift(segment.end);
-    }
     for segment in &mut timeline.caption_segments {
         segment.start += shift(segment.start);
         segment.end += shift(segment.end);
@@ -3346,6 +3527,111 @@ mod tests {
             TrackKind::Mask => model.mask.clone(),
             _ => Vec::new(),
         }
+    }
+
+    // -- Range cuts and trim to playhead ------------------------------------
+
+    fn two_clips() -> TimelineConfiguration {
+        config(serde_json::json!({
+            "timeline": {
+                "segments": [
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 },
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 10.0, "end": 20.0 }
+                ],
+                "zoomSegments": [
+                    { "start": 15.0, "end": 18.0, "amount": 1.5, "mode": "auto" }
+                ]
+            }
+        }))
+        .timeline
+        .expect("timeline")
+    }
+
+    fn clip_edges(timeline: &TimelineConfiguration) -> Vec<(f64, f64)> {
+        timeline
+            .segments
+            .iter()
+            .map(|segment| (segment.start, segment.end))
+            .collect()
+    }
+
+    #[test]
+    fn a_range_across_two_clips_cuts_both_and_closes_the_gap() {
+        let mut timeline = two_clips();
+        assert_eq!(
+            cut_output_range(&mut timeline, 5.0, 15.0),
+            OutputRangeCut::Applied(2)
+        );
+        assert_eq!(clip_edges(&timeline), vec![(0.0, 5.0), (15.0, 20.0)]);
+        assert!((clip_timeline_duration(&timeline) - 10.0).abs() < 1e-9);
+        let zoom = &timeline.zoom_segments[0];
+        assert!((zoom.start - 5.0).abs() < 1e-9, "{}", zoom.start);
+        assert!((zoom.end - 8.0).abs() < 1e-9, "{}", zoom.end);
+    }
+
+    #[test]
+    fn a_range_given_backwards_cuts_the_same() {
+        let mut forwards = two_clips();
+        let mut backwards = two_clips();
+        cut_output_range(&mut forwards, 5.0, 15.0);
+        cut_output_range(&mut backwards, 15.0, 5.0);
+        assert_eq!(clip_edges(&forwards), clip_edges(&backwards));
+    }
+
+    #[test]
+    fn a_range_over_everything_or_nothing_changes_nothing() {
+        let mut timeline = two_clips();
+        assert_eq!(
+            cut_output_range(&mut timeline, 0.0, 20.0),
+            OutputRangeCut::Refused(RangeCut::LastClip)
+        );
+        assert_eq!(
+            cut_output_range(&mut timeline, 25.0, 30.0),
+            OutputRangeCut::Empty
+        );
+        assert_eq!(
+            cut_output_range(&mut timeline, 3.0, 3.0),
+            OutputRangeCut::Empty
+        );
+        assert_eq!(clip_edges(&timeline), clip_edges(&two_clips()));
+    }
+
+    #[test]
+    fn a_range_over_one_whole_clip_removes_it() {
+        let mut timeline = two_clips();
+        assert_eq!(
+            cut_output_range(&mut timeline, 10.0, 20.0),
+            OutputRangeCut::Applied(1)
+        );
+        assert_eq!(clip_edges(&timeline), vec![(0.0, 10.0)]);
+    }
+
+    #[test]
+    fn trim_start_to_playhead_removes_the_head_and_lands_on_the_cut() {
+        let mut timeline = two_clips();
+        let (outcome, playhead) = trim_clip_to_playhead(&mut timeline, 13.0, TrimSide::Start);
+        assert_eq!(outcome, RangeCut::Applied);
+        assert_eq!(playhead, Some(10.0));
+        assert_eq!(clip_edges(&timeline), vec![(0.0, 10.0), (13.0, 20.0)]);
+    }
+
+    #[test]
+    fn trim_end_to_playhead_removes_the_tail_and_keeps_the_playhead() {
+        let mut timeline = two_clips();
+        let (outcome, playhead) = trim_clip_to_playhead(&mut timeline, 4.0, TrimSide::End);
+        assert_eq!(outcome, RangeCut::Applied);
+        assert_eq!(playhead, None);
+        assert_eq!(clip_edges(&timeline), vec![(0.0, 4.0), (10.0, 20.0)]);
+    }
+
+    #[test]
+    fn trim_to_playhead_on_a_clip_edge_does_nothing() {
+        let mut timeline = two_clips();
+        for time in [0.0, 10.0, 20.0, 25.0, 19.998, 10.001] {
+            let (outcome, _) = trim_clip_to_playhead(&mut timeline, time, TrimSide::Start);
+            assert_eq!(outcome, RangeCut::Empty, "{time}");
+        }
+        assert_eq!(clip_edges(&timeline), clip_edges(&two_clips()));
     }
 
     // -- Selection ----------------------------------------------------------
@@ -5651,7 +5937,19 @@ mod tests {
         assert!((placed.0 - 5.0).abs() < 1e-9);
         assert!((placed.1 - 7.0).abs() < 1e-9);
         assert!(place_segment_at_time(&existing, 3.0, 1.0, 10.0).is_none());
-        assert!(place_segment_at_time(&existing, 6.0, 8.0, 10.0).is_none());
+        assert_eq!(
+            place_segment_at_time(&existing, 6.0, 8.0, 10.0),
+            Some((4., 12.))
+        );
+        assert_eq!(
+            place_segment_at_time(&existing, 10.0, 3.0, 10.0),
+            Some((10., 13.))
+        );
+        assert_eq!(
+            place_segment_at_time(&existing, 12.0, 3.0, 10.0),
+            Some((12., 15.))
+        );
+        assert!(place_segment_at_time(&existing, 1.0, 3.0, 10.0).is_none());
     }
 
     #[test]
@@ -5695,6 +5993,39 @@ mod tests {
         assert_eq!(keyboard.keys[0].time_offset, 500.0);
         assert_eq!(keyboard.keys[1].time_offset, 2500.0);
         assert!(!set_clip_segment_timescale(timeline, 0, 2.0));
+    }
+
+    #[test]
+    fn clip_speed_changes_keep_imported_audio_at_its_original_rate_after_reopen() {
+        let mut project = config(serde_json::json!({
+            "timeline": {
+                "segments": [{"recordingSegment": 0, "timescale": 1., "start": 0., "end": 8.}],
+                "zoomSegments": [{"start": 2., "end": 4., "amount": 1.5, "mode": "auto"}],
+                "audioSegments": [
+                    {"start": 2., "end": 10., "path": "assets/audio/take.wav",
+                     "trimStart": 1.25, "duration": 9.25, "fadeOut": 0.25},
+                    {"start": 10., "end": 11., "path": "assets/audio/outro.wav", "duration": 1.}
+                ]
+            }
+        }));
+        let audio =
+            serde_json::to_value(&project.timeline.as_ref().unwrap().audio_segments).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        for (speed, video_end, project_end) in [(0.5, 16., 16.), (2., 4., 11.), (1., 8., 11.)] {
+            let timeline = project.timeline.as_mut().unwrap();
+            assert!(set_clip_segment_timescale(timeline, 0, speed));
+            project.write(dir.path()).unwrap();
+            project = ProjectConfiguration::load(dir.path()).unwrap();
+            let timeline = project.timeline.as_ref().unwrap();
+            assert_eq!(timeline.video_duration(), video_end);
+            assert_eq!(timeline.duration(), project_end);
+            assert_eq!(timeline.get_segment_time(1.).unwrap().0, speed);
+            assert_eq!(timeline.zoom_segments[0].start, 2. / speed);
+            assert_eq!(
+                serde_json::to_value(&timeline.audio_segments).unwrap(),
+                audio
+            );
+        }
     }
 
     #[test]
@@ -5995,6 +6326,7 @@ mod tests {
             out_speed: 1.0,
             instant_in: false,
             instant_out: false,
+            separate_transition_speeds: false,
             edge_snap_ratio: 0.0,
         }];
         timeline.camera3d_segments = serde_json::from_value(serde_json::json!([

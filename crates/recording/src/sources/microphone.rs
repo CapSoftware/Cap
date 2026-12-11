@@ -1351,7 +1351,14 @@ impl AudioSource for Microphone {
                 finish_recording_subscription(&scope, &feed, subscription).await
             }
             #[cfg(target_os = "linux")]
-            await_capture_stop(capture_task).await;
+            {
+                await_capture_stop(capture_task).await;
+                self._binding
+                    .lock()
+                    .unwrap()
+                    .lock
+                    .retire_system_audio_route();
+            }
             #[cfg(not(windows))]
             {
                 Ok(())

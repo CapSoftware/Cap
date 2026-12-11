@@ -601,12 +601,18 @@ pub struct PreparedMask {
     pub output_size: XY<u32>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum FrameFetch {
     Playback,
     PlaybackInitial,
     Still,
-    Export { initial: bool },
+    Offline(OfflineFetch),
+}
+
+#[derive(Clone, Copy)]
+enum OfflineFetch {
+    Export { initial: bool, end: f64 },
+    ExactPreview { initial: bool, end: f64 },
 }
 
 impl FrameFetch {
@@ -614,11 +620,21 @@ impl FrameFetch {
         self,
         decoder: &AsyncVideoDecoderHandle,
         time: f32,
+        track_offset: f32,
     ) -> Result<Option<DecodedFrame>, decoder::ExportDecodeError> {
         match self {
             Self::Playback => Ok(decoder.get_frame(time).await),
             Self::PlaybackInitial | Self::Still => Ok(decoder.get_frame_initial(time).await),
-            Self::Export { initial } => decoder.get_frame_for_export(time, initial).await,
+            Self::Offline(OfflineFetch::Export { initial, end }) => {
+                decoder
+                    .get_frame_for_clip(time, initial, end + f64::from(track_offset))
+                    .await
+            }
+            Self::Offline(OfflineFetch::ExactPreview { initial, end }) => {
+                decoder
+                    .get_frame_for_exact_preview(time, initial, end + f64::from(track_offset))
+                    .await
+            }
         }
     }
 }
@@ -817,7 +833,7 @@ impl RecordingSegmentDecoders {
 
         Ok(Self {
             screen,
-            display_placeholder: meta.is_blank() && segment_i == 0,
+            display_placeholder: meta.segment_hides_display(segment_i),
             camera,
             source_video: SourceVideo::find(&screen_source, force_ffmpeg),
             segment_offset: latest_start_time.unwrap_or(0.0),
@@ -948,32 +964,41 @@ impl RecordingSegmentDecoders {
         self.source_video.is_some()
     }
 
-    /// Offline export variant: screen and camera requests wait past their
-    /// playback deadlines for the same frame (see `EXPORT_STALL_LIMIT`).
-    async fn get_frames_for_export(
+    async fn get_offline_frames(
         &self,
         segment_time: f32,
         needs_camera: bool,
         needs_display: bool,
         offsets: ClipOffsets,
-        initial: bool,
+        fetch: OfflineFetch,
     ) -> Result<Option<DecodedSegmentFrames>, decoder::ExportDecodeError> {
-        self.fetch_frames(
-            segment_time,
-            needs_camera,
-            needs_display,
-            offsets,
-            FrameFetch::Export { initial },
-        )
-        .await
+        let exact = matches!(fetch, OfflineFetch::ExactPreview { .. });
+        let frames = self
+            .fetch_frames(
+                segment_time,
+                needs_camera,
+                needs_display && !(exact && self.display_placeholder),
+                offsets,
+                FrameFetch::Offline(fetch),
+            )
+            .await?;
+        if exact
+            && needs_camera
+            && frames
+                .as_ref()
+                .is_some_and(|frames| frames.segment_has_camera && frames.camera_frame.is_none())
+        {
+            return Ok(None);
+        }
+        Ok(frames)
     }
 
-    /// The raw frames the rendered export would composite for `segment_time`,
+    /// The raw frames the rendered export would composite at the start of the remaining clip,
     /// with the same offline waits, retries and initial-frame recovery.
     #[allow(clippy::too_many_arguments)]
     pub async fn decode_for_export(
         &self,
-        segment_time: f64,
+        remaining: std::ops::Range<f64>,
         needs_camera: bool,
         needs_display: bool,
         offsets: ClipOffsets,
@@ -983,12 +1008,15 @@ impl RecordingSegmentDecoders {
     ) -> Result<Option<DecodedSegmentFrames>, RenderingError> {
         decode_segment_frames_with_retry(
             self,
-            segment_time,
+            remaining.start,
             needs_camera,
             needs_display,
             offsets,
             frame_number,
-            is_initial_frame,
+            OfflineFetch::Export {
+                initial: is_initial_frame,
+                end: remaining.end,
+            },
             fps,
         )
         .await
@@ -1006,7 +1034,12 @@ impl RecordingSegmentDecoders {
             segment_timing::segment_frame_times(segment_time, self.segment_offset, offsets);
         let (screen_width, screen_height) = self.screen_video_dimensions();
         let screen_size = XY::new(screen_width, screen_height);
-        let camera = needs_camera.then_some(self.camera.as_ref()).flatten();
+        let camera = self
+            .camera
+            .as_ref()
+            .filter(|decoder| decoder.get_time(camera_request_time) >= 0.0);
+        let segment_has_camera = camera.is_some();
+        let camera = camera.filter(|_| needs_camera);
 
         if needs_display {
             let screen_decoder = match (&self.source_video, fetch) {
@@ -1014,8 +1047,12 @@ impl RecordingSegmentDecoders {
                 _ => &self.screen,
             };
             let (screen, camera) = tokio::join!(
-                fetch.frame(screen_decoder, segment_time),
-                OptionFuture::from(camera.map(|d| fetch.frame(d, camera_request_time)))
+                fetch.frame(screen_decoder, segment_time, 0.0),
+                OptionFuture::from(camera.map(|d| fetch.frame(
+                    d,
+                    camera_request_time,
+                    offsets.camera
+                )))
             );
 
             let camera_frame = camera.transpose()?.flatten();
@@ -1036,15 +1073,16 @@ impl RecordingSegmentDecoders {
                 camera_frame,
                 segment_time,
                 recording_time,
-                segment_has_camera: self.camera.is_some(),
+                segment_has_camera,
                 display_placeholder: self.display_placeholder,
             }))
         } else {
-            let camera_frame =
-                OptionFuture::from(camera.map(|d| fetch.frame(d, camera_request_time)))
-                    .await
-                    .transpose()?
-                    .flatten();
+            let camera_frame = OptionFuture::from(
+                camera.map(|d| fetch.frame(d, camera_request_time, offsets.camera)),
+            )
+            .await
+            .transpose()?
+            .flatten();
 
             tracing::debug!(
                 segment_time,
@@ -1057,7 +1095,7 @@ impl RecordingSegmentDecoders {
                 camera_frame,
                 segment_time,
                 recording_time,
-                segment_has_camera: self.camera.is_some(),
+                segment_has_camera,
                 display_placeholder: self.display_placeholder,
             }))
         }
@@ -1180,6 +1218,36 @@ pub struct RenderSegment {
     pub keyboard: Arc<cap_project::KeyboardEvents>,
     pub decoders: RecordingSegmentDecoders,
     pub render_display: bool,
+}
+
+pub fn timeline_tail_clip(project: &ProjectConfiguration, time: f64) -> Option<usize> {
+    let timeline = project.timeline.as_ref()?;
+    (time >= timeline.video_duration() && time < timeline.duration()).then(|| {
+        timeline
+            .segments
+            .last()
+            .map_or(0, |segment| segment.recording_clip as usize)
+    })
+}
+
+pub fn timeline_frame_source(
+    project: &ProjectConfiguration,
+    time: f64,
+) -> Option<(Option<f64>, usize)> {
+    timeline_frame_range(project, time).map(|(range, clip)| (range.map(|range| range.start), clip))
+}
+
+fn timeline_frame_range(
+    project: &ProjectConfiguration,
+    time: f64,
+) -> Option<(Option<std::ops::Range<f64>>, usize)> {
+    if let Some((source_time, segment)) = project.get_segment_time(time) {
+        return Some((
+            Some(source_time..segment.end),
+            segment.recording_clip as usize,
+        ));
+    }
+    timeline_tail_clip(project, time).map(|clip| (None, clip))
 }
 
 fn validate_timeline(
@@ -1309,6 +1377,47 @@ fn export_segments_may_need_layer_filters(
     )
 }
 
+pub enum FrameSelection {
+    Export(Option<FrameWindows>),
+    Exact(FrameWindows),
+}
+
+impl From<Option<FrameWindows>> for FrameSelection {
+    fn from(windows: Option<FrameWindows>) -> Self {
+        Self::Export(windows)
+    }
+}
+
+impl FrameSelection {
+    fn fetch(&self, initial: bool, end: f64) -> OfflineFetch {
+        match self {
+            Self::Export(_) => OfflineFetch::Export { initial, end },
+            Self::Exact(_) => OfflineFetch::ExactPreview { initial, end },
+        }
+    }
+
+    fn windows(&self, total_frames: u32) -> FrameWindows {
+        match self {
+            Self::Export(None) => FrameWindows::all(total_frames),
+            Self::Export(Some(windows)) | Self::Exact(windows) => {
+                windows.clone().clamped_to(total_frames)
+            }
+        }
+    }
+
+    fn check_decode(
+        &self,
+        frame_number: u32,
+        decoded: bool,
+        transition_ready: bool,
+    ) -> Result<(), RenderingError> {
+        if matches!(self, Self::Exact(_)) && !(decoded && transition_ready) {
+            return Err(RenderingError::FrameUndecodable { frame_number });
+        }
+        Ok(())
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn render_video_to_channel(
     constants: &RenderVideoConstants,
@@ -1320,7 +1429,7 @@ pub async fn render_video_to_channel(
     fps: u32,
     resolution_base: XY<u32>,
     recordings: &ProjectRecordingsMeta,
-    frame_windows: Option<FrameWindows>,
+    selection: impl Into<FrameSelection>,
     owned_frames: bool,
 ) -> Result<(), RenderingError> {
     ffmpeg::init().unwrap();
@@ -1332,9 +1441,8 @@ pub async fn render_video_to_channel(
     let duration = get_duration(recordings, recording_meta, meta, project);
 
     let total_frames = (fps as f64 * duration).ceil() as u32;
-    let frame_windows = frame_windows
-        .unwrap_or_else(|| FrameWindows::all(total_frames))
-        .clamped_to(total_frames);
+    let selection = selection.into();
+    let frame_windows = selection.windows(total_frames);
 
     let cursor_smoothing =
         (!project.cursor.raw).then_some(spring_mass_damper::SpringMassDamperSimulationConfig {
@@ -1457,22 +1565,27 @@ pub async fn render_video_to_channel(
             }
         });
 
-        let Some((segment_time, segment)) = project.get_segment_time(frame_time) else {
+        let Some((source_range, segment_clip_index)) = timeline_frame_range(project, frame_time)
+        else {
             break;
         };
 
         let clip_config = project
             .clips
             .iter()
-            .find(|v| v.index == segment.recording_clip);
+            .find(|v| v.index as usize == segment_clip_index);
 
         next_frame = frame_windows.next_after(current_frame_number);
         last_frame_number = current_frame_number;
         frames_rendered += 1;
 
-        let render_segment = &render_segments[segment.recording_clip as usize];
+        let render_segment = render_segments.get(segment_clip_index).ok_or(
+            RenderingError::MissingRecordingSegment {
+                segment: segment_clip_index as u32,
+                available: render_segments.len(),
+            },
+        )?;
         let is_initial_frame = current_frame_number == 0 || last_successful_frame.is_none();
-        let segment_clip_index = segment.recording_clip as usize;
 
         let zoom_until = (current_frame_number as f32 + 1.0) / fps as f32;
         zoom_timelines[segment_clip_index].ensure_precomputed_until(zoom_until);
@@ -1481,18 +1594,23 @@ pub async fn render_video_to_channel(
         }
 
         let incoming_decode = async {
+            let Some(segment) = source_range.as_ref() else {
+                return Ok(Some(DecodedSegmentFrames::timeline_tail(
+                    constants.options.screen_size,
+                )));
+            };
             if let Some((pf_num, _pf_time, pf_clip, pf_result)) = prefetched_decode.take() {
                 if pf_num == current_frame_number && pf_clip == segment_clip_index {
                     pf_result
                 } else {
                     decode_segment_frames_with_retry(
                         &render_segment.decoders,
-                        segment_time,
+                        segment.start,
                         needs_camera && render_segment.render_display,
                         render_segment.render_display,
                         clip_config.map(|v| v.offsets).unwrap_or_default(),
                         current_frame_number,
-                        is_initial_frame,
+                        selection.fetch(is_initial_frame, segment.end),
                         fps,
                     )
                     .await
@@ -1500,12 +1618,12 @@ pub async fn render_video_to_channel(
             } else {
                 decode_segment_frames_with_retry(
                     &render_segment.decoders,
-                    segment_time,
+                    segment.start,
                     needs_camera && render_segment.render_display,
                     render_segment.render_display,
                     clip_config.map(|v| v.offsets).unwrap_or_default(),
                     current_frame_number,
-                    is_initial_frame,
+                    selection.fetch(is_initial_frame, segment.end),
                     fps,
                 )
                 .await
@@ -1521,7 +1639,7 @@ pub async fn render_video_to_channel(
                     segment_clip_index,
                     needs_camera,
                     current_frame_number,
-                    is_initial_frame,
+                    selection.fetch(is_initial_frame, outgoing.segment.end),
                     fps,
                 )
             );
@@ -1530,6 +1648,11 @@ pub async fn render_video_to_channel(
             (incoming_decode.await, None)
         };
         let segment_frames = segment_frames?;
+        selection.check_decode(
+            current_frame_number,
+            segment_frames.is_some(),
+            transition_mapping.is_none() || outgoing_frames.is_some(),
+        )?;
 
         if let Some(segment_frames) = segment_frames {
             consecutive_failures = 0;
@@ -1574,7 +1697,7 @@ pub async fn render_video_to_channel(
                         next_render_segment.render_display,
                         next_clip_config.map(|v| v.offsets).unwrap_or_default(),
                         next_frame_number,
-                        next_is_initial,
+                        selection.fetch(next_is_initial, next_segment.end),
                         fps,
                     ))
                 } else {
@@ -1665,6 +1788,11 @@ pub async fn render_video_to_channel(
                     last_successful_frame = Some(frame.clone());
                     sender.send((frame, current_frame_number)).await?;
                 }
+                Ok(Some(frame)) if matches!(selection, FrameSelection::Exact(_)) => {
+                    return Err(RenderingError::ExportFrameLost {
+                        frame_number: frame.frame_number,
+                    });
+                }
                 Ok(Some(frame)) => {
                     in_flight.rendered(current_frame_number, Some(frame.frame_number))?;
                     tracing::warn!(
@@ -1677,6 +1805,7 @@ pub async fn render_video_to_channel(
                     }
                 }
                 Ok(None) => in_flight.rendered(current_frame_number, None)?,
+                Err(e) if matches!(selection, FrameSelection::Exact(_)) => return Err(e),
                 Err(e @ RenderingError::ReadbackAllocationFailed { .. }) => return Err(e),
                 Err(e) => {
                     tracing::error!(
@@ -1734,7 +1863,7 @@ pub async fn render_video_to_channel(
             if last_successful_frame.is_some() {
                 tracing::warn!(
                     frame_number = current_frame_number,
-                    segment_time = segment_time,
+                    segment_time = source_range.as_ref().map(|range| range.start),
                     consecutive_failures = consecutive_failures,
                     max_retries = if is_initial_frame {
                         DECODE_MAX_RETRIES_INITIAL
@@ -1758,7 +1887,7 @@ pub async fn render_video_to_channel(
             } else {
                 tracing::error!(
                     frame_number = current_frame_number,
-                    segment_time = segment_time,
+                    segment_time = source_range.as_ref().map(|range| range.start),
                     max_retries = if is_initial_frame {
                         DECODE_MAX_RETRIES_INITIAL
                     } else {
@@ -2065,22 +2194,27 @@ pub async fn render_video_to_channel_nv12(
             }
         });
 
-        let Some((segment_time, segment)) = project.get_segment_time(frame_time) else {
+        let Some((source_range, segment_clip_index)) = timeline_frame_range(project, frame_time)
+        else {
             break;
         };
 
         let clip_config = project
             .clips
             .iter()
-            .find(|v| v.index == segment.recording_clip);
+            .find(|v| v.index as usize == segment_clip_index);
 
         next_frame = frame_windows.next_after(current_frame_number);
         last_frame_number = current_frame_number;
         frames_rendered += 1;
 
-        let render_segment = &render_segments[segment.recording_clip as usize];
+        let render_segment = render_segments.get(segment_clip_index).ok_or(
+            RenderingError::MissingRecordingSegment {
+                segment: segment_clip_index as u32,
+                available: render_segments.len(),
+            },
+        )?;
         let is_initial_frame = current_frame_number == 0 || last_successful_frame.is_none();
-        let segment_clip_index = segment.recording_clip as usize;
 
         let zoom_pre_start = Instant::now();
         let zoom_until = (current_frame_number as f32 + 1.0) / fps as f32;
@@ -2092,18 +2226,26 @@ pub async fn render_video_to_channel_nv12(
 
         let decode_wall_start = Instant::now();
         let incoming_decode = async {
+            let Some(segment) = source_range.as_ref() else {
+                return Ok(Some(DecodedSegmentFrames::timeline_tail(
+                    constants.options.screen_size,
+                )));
+            };
             if let Some((pf_num, _pf_time, pf_clip, pf_result)) = prefetched_decode.take() {
                 if pf_num == current_frame_number && pf_clip == segment_clip_index {
                     pf_result
                 } else {
                     decode_segment_frames_with_retry(
                         &render_segment.decoders,
-                        segment_time,
+                        segment.start,
                         needs_camera && render_segment.render_display,
                         render_segment.render_display,
                         clip_config.map(|v| v.offsets).unwrap_or_default(),
                         current_frame_number,
-                        is_initial_frame,
+                        OfflineFetch::Export {
+                            initial: is_initial_frame,
+                            end: segment.end,
+                        },
                         fps,
                     )
                     .await
@@ -2111,12 +2253,15 @@ pub async fn render_video_to_channel_nv12(
             } else {
                 decode_segment_frames_with_retry(
                     &render_segment.decoders,
-                    segment_time,
+                    segment.start,
                     needs_camera && render_segment.render_display,
                     render_segment.render_display,
                     clip_config.map(|v| v.offsets).unwrap_or_default(),
                     current_frame_number,
-                    is_initial_frame,
+                    OfflineFetch::Export {
+                        initial: is_initial_frame,
+                        end: segment.end,
+                    },
                     fps,
                 )
                 .await
@@ -2132,7 +2277,10 @@ pub async fn render_video_to_channel_nv12(
                     segment_clip_index,
                     needs_camera,
                     current_frame_number,
-                    is_initial_frame,
+                    OfflineFetch::Export {
+                        initial: is_initial_frame,
+                        end: outgoing.segment.end,
+                    },
                     fps,
                 )
             );
@@ -2187,7 +2335,10 @@ pub async fn render_video_to_channel_nv12(
                         next_render_segment.render_display,
                         next_clip_config.map(|v| v.offsets).unwrap_or_default(),
                         next_frame_number,
-                        next_is_initial,
+                        OfflineFetch::Export {
+                            initial: next_is_initial,
+                            end: next_segment.end,
+                        },
                         fps,
                     ))
                 } else {
@@ -2505,7 +2656,7 @@ pub async fn render_video_to_channel_nv12(
             if last_successful_frame.is_some() {
                 tracing::warn!(
                     frame_number = current_frame_number,
-                    segment_time = segment_time,
+                    segment_time = source_range.as_ref().map(|range| range.start),
                     consecutive_failures = consecutive_failures,
                     max_retries = if is_initial_frame {
                         DECODE_MAX_RETRIES_INITIAL
@@ -2539,7 +2690,7 @@ pub async fn render_video_to_channel_nv12(
             } else {
                 tracing::error!(
                     frame_number = current_frame_number,
-                    segment_time = segment_time,
+                    segment_time = source_range.as_ref().map(|range| range.start),
                     max_retries = if is_initial_frame {
                         DECODE_MAX_RETRIES_INITIAL
                     } else {
@@ -2687,7 +2838,7 @@ async fn decode_transition_outgoing_frames(
     incoming_clip_index: usize,
     needs_camera: bool,
     current_frame_number: u32,
-    is_initial_frame: bool,
+    fetch: OfflineFetch,
     fps: u32,
 ) -> Result<Option<DecodedSegmentFrames>, RenderingError> {
     let clip_index = source.segment.recording_clip as usize;
@@ -2708,7 +2859,7 @@ async fn decode_transition_outgoing_frames(
         render_segment.render_display,
         clip_config.map(|clip| clip.offsets).unwrap_or_default(),
         current_frame_number,
-        is_initial_frame,
+        fetch,
         fps,
     )
     .await
@@ -2853,53 +3004,6 @@ fn initial_decode_recovery_times(segment_time: f32, fps: u32) -> Vec<f32> {
         .collect()
 }
 
-async fn recover_initial_frames_with_backtrack(
-    decoders: &RecordingSegmentDecoders,
-    segment_time: f64,
-    needs_camera: bool,
-    needs_display: bool,
-    offsets: cap_project::ClipOffsets,
-    current_frame_number: u32,
-    fps: u32,
-) -> Result<Option<DecodedSegmentFrames>, RenderingError> {
-    let stalled = |error: decoder::ExportDecodeError| {
-        RenderingError::export_decode(current_frame_number, error)
-    };
-    for recovery_time in initial_decode_recovery_times(segment_time as f32, fps) {
-        let Some(_) = decoders
-            .get_frames_for_export(recovery_time, needs_camera, needs_display, offsets, false)
-            .await
-            .map_err(stalled)?
-        else {
-            continue;
-        };
-
-        tracing::warn!(
-            frame_number = current_frame_number,
-            segment_time = segment_time,
-            recovery_time = recovery_time,
-            backtrack_ms = ((segment_time as f32 - recovery_time) * 1000.0).round(),
-            "Recovered initial frame by backtracking decode"
-        );
-
-        if let Some(recovered) = decoders
-            .get_frames_for_export(
-                segment_time as f32,
-                needs_camera,
-                needs_display,
-                offsets,
-                false,
-            )
-            .await
-            .map_err(stalled)?
-        {
-            return Ok(Some(recovered));
-        }
-    }
-
-    Ok(None)
-}
-
 /// Offline export decode. A decode that is merely slow is waited for (see
 /// `EXPORT_STALL_LIMIT`); retries and `Ok(None)` are only for requests the
 /// decoder answered without a frame.
@@ -2911,9 +3015,17 @@ async fn decode_segment_frames_with_retry(
     needs_display: bool,
     offsets: cap_project::ClipOffsets,
     current_frame_number: u32,
-    is_initial_frame: bool,
+    fetch: OfflineFetch,
     fps: u32,
 ) -> Result<Option<DecodedSegmentFrames>, RenderingError> {
+    let is_initial_frame = match fetch {
+        OfflineFetch::Export { initial, .. } | OfflineFetch::ExactPreview { initial, .. } => {
+            initial
+        }
+    };
+    let request =
+        |time, kind| decoders.get_offline_frames(time, needs_camera, needs_display, offsets, kind);
+    let failed = |error| RenderingError::export_decode(current_frame_number, error);
     let mut result = None;
     let mut retry_count = 0u32;
     let max_retries = if is_initial_frame {
@@ -2932,16 +3044,7 @@ async fn decode_segment_frames_with_retry(
             tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
         }
 
-        result = decoders
-            .get_frames_for_export(
-                segment_time as f32,
-                needs_camera,
-                needs_display,
-                offsets,
-                is_initial_frame,
-            )
-            .await
-            .map_err(|error| RenderingError::export_decode(current_frame_number, error))?;
+        result = request(segment_time as f32, fetch).await.map_err(failed)?;
 
         if result.is_none() {
             retry_count += 1;
@@ -2958,16 +3061,38 @@ async fn decode_segment_frames_with_retry(
     }
 
     if result.is_none() && is_initial_frame {
-        return recover_initial_frames_with_backtrack(
-            decoders,
-            segment_time,
-            needs_camera,
-            needs_display,
-            offsets,
-            current_frame_number,
-            fps,
-        )
-        .await;
+        let recovery = match fetch {
+            OfflineFetch::Export { end, .. } => OfflineFetch::Export {
+                initial: false,
+                end,
+            },
+            OfflineFetch::ExactPreview { end, .. } => OfflineFetch::ExactPreview {
+                initial: false,
+                end,
+            },
+        };
+        for recovery_time in initial_decode_recovery_times(segment_time as f32, fps) {
+            if request(recovery_time, recovery)
+                .await
+                .map_err(failed)?
+                .is_none()
+            {
+                continue;
+            }
+            if let Some(frame) = request(segment_time as f32, recovery)
+                .await
+                .map_err(failed)?
+            {
+                tracing::warn!(
+                    frame_number = current_frame_number,
+                    segment_time,
+                    recovery_time,
+                    backtrack_ms = ((segment_time as f32 - recovery_time) * 1000.0).round(),
+                    "Recovered initial frame by backtracking decode"
+                );
+                return Ok(Some(frame));
+            }
+        }
     }
 
     Ok(result)
@@ -3618,6 +3743,8 @@ pub struct ClickRipple {
 
 #[derive(Clone, Debug)]
 pub struct ProjectUniforms {
+    pub timeline_tail: bool,
+    black_background: bool,
     pub output_size: (u32, u32),
     pub cursor_size: f32,
     pub cursor_x_axis_tilt_radians: f32,
@@ -3679,6 +3806,16 @@ pub struct ProjectUniforms {
     /// enhances.
     pub screen_enhance: ScreenEnhanceFrame,
     pub quality: RenderQuality,
+}
+
+fn cursor_freeze_time(project: &ProjectConfiguration, duration: f64) -> Option<f32> {
+    let seconds = project.cursor.stop_movement_in_last_seconds?;
+    let video_end = project
+        .timeline
+        .as_ref()
+        .filter(|timeline| !timeline.segments.is_empty())
+        .map_or(duration, |timeline| timeline.video_duration());
+    Some((video_end - f64::from(seconds)).max(0.0) as f32)
 }
 
 fn cursor_time_for_interpolation(time: f32, stop_time: Option<f32>) -> f32 {
@@ -4209,6 +4346,7 @@ impl MotionBlurDescriptor {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrameLayout {
     pub display: [f32; 4],
+    pub display_content: [f32; 4],
     pub camera: Option<[f32; 4]>,
     pub output_size: [u32; 2],
     /// Only the caption layer measures its box, so this is filled in after
@@ -4252,6 +4390,7 @@ impl ProjectUniforms {
     pub fn frame_layout(&self) -> FrameLayout {
         FrameLayout {
             display: self.display_outer_bounds,
+            display_content: self.display.target_bounds,
             camera: self.camera.as_ref().map(|c| c.target_bounds),
             output_size: [self.output_size.0, self.output_size.1],
             caption: None,
@@ -4735,7 +4874,7 @@ impl ProjectUniforms {
     }
 
     fn camera_background_effect_mode(&self) -> Option<cap_camera_effects::BlurMode> {
-        if self.camera_is_picture {
+        if self.timeline_tail || self.camera_is_picture {
             return None;
         }
         blur_mode_from_config(&self.project.camera.background_blur).filter(|mode| {
@@ -5059,9 +5198,27 @@ impl ProjectUniforms {
     ) -> Self {
         let project = shared_project.as_ref();
         let options = &constants.options;
-        let camera_picture = constants.camera_picture(project);
+        let timeline_time = f64::from(frame_number) / f64::from(fps.max(1));
+        let timeline_tail = segment_frames.display_placeholder
+            && segment_frames.screen_frame.is_none()
+            && project
+                .timeline
+                .as_ref()
+                .is_some_and(|timeline| timeline_time >= timeline.video_duration());
+        let black_background = timeline_tail
+            && !project.timeline.as_ref().is_some_and(|timeline| {
+                timeline.style_segments.iter().any(|style| {
+                    style.overrides.background.is_some() && style.is_active_at(timeline_time)
+                })
+            });
+        let camera_picture = if timeline_tail {
+            None
+        } else {
+            constants.camera_picture(project)
+        };
         let camera_size = match &camera_picture {
             Some(picture) => Some(XY::new(picture.width(), picture.height())),
+            None if timeline_tail => None,
             None => options.camera_size.map(|size| {
                 segment_frames
                     .camera_frame
@@ -5077,9 +5234,12 @@ impl ProjectUniforms {
                 XY::new(frame.width(), frame.height())
             });
         let fps_f32 = fps.max(1) as f32;
-        let timeline_time = f64::from(frame_number) / f64::from(fps.max(1));
         let frame_time = timeline_time as f32;
-        let cursor_clip_visibility = project.cursor_visibility_at(timeline_time) as f32;
+        let cursor_clip_visibility = if timeline_tail {
+            0.0
+        } else {
+            project.cursor_visibility_at(timeline_time) as f32
+        };
         let camera_only_padding = project.camera_only_padding_at(timeline_time);
         let styled_project = constants
             .project_styles
@@ -5112,10 +5272,7 @@ impl ProjectUniforms {
             false,
         );
 
-        let cursor_stop_time = project
-            .cursor
-            .stop_movement_in_last_seconds
-            .map(|seconds| (total_duration - seconds as f64).max(0.0) as f32);
+        let cursor_stop_time = cursor_freeze_time(project, total_duration);
 
         let cursor_time_for_interp =
             cursor_time_for_interpolation(current_recording_time, cursor_stop_time);
@@ -5131,7 +5288,14 @@ impl ProjectUniforms {
         let crop = Self::get_crop(options, project);
 
         let interpolated_cursor = cursor_interp_fn(cursor_time_for_interp);
-        let prev_interpolated_cursor = cursor_interp_fn(prev_cursor_time_for_interp);
+        let cursor_history = |time| {
+            if cursor_event_order.continuous_between(cursor_events, time, cursor_time_for_interp) {
+                cursor_interp_fn(time)
+            } else {
+                None
+            }
+        };
+        let prev_interpolated_cursor = cursor_history(prev_cursor_time_for_interp);
         let click_ripples = collect_click_ripples(
             project,
             cursor_events,
@@ -5141,7 +5305,7 @@ impl ProjectUniforms {
             cursor_event_order.clicks,
         );
         let lookback_t = (cursor_time_for_interp - 0.4).max(0.0);
-        let past_cursor_for_tilt = cursor_interp_fn(lookback_t);
+        let past_cursor_for_tilt = cursor_history(lookback_t);
 
         let cursor_x_axis_tilt_radians =
             if let (Some(cur), Some(past)) = (&interpolated_cursor, past_cursor_for_tilt) {
@@ -5185,11 +5349,7 @@ impl ProjectUniforms {
             scene_segments,
         ));
         let audio_only = constants.is_audio_only();
-        // Audio-only projects and a blank project's starting clip carry a
-        // placeholder display track that is never drawn: only what is laid
-        // over the background shows. Clips imported into a blank project
-        // show as usual.
-        if constants.meta.is_audio_only() || segment_frames.display_placeholder {
+        if audio_only || segment_frames.display_placeholder {
             scene.screen_opacity = 0.0;
             prev_scene.screen_opacity = 0.0;
         }
@@ -6205,7 +6365,7 @@ impl ProjectUniforms {
             .unwrap_or_default();
 
         let audio_visualizer = match (audio_only, project.audio_visuals.as_ref()) {
-            (true, Some(visuals)) if visuals.enabled => {
+            (true, Some(visuals)) if visuals.enabled && !timeline_tail => {
                 let levels = constants.audio_levels().unwrap_or_default();
                 let clip = project
                     .get_segment_time(timeline_time)
@@ -6222,6 +6382,8 @@ impl ProjectUniforms {
         };
 
         Self {
+            timeline_tail,
+            black_background,
             output_size,
             cursor_size: project.cursor.size as f32,
             cursor_x_axis_tilt_radians,
@@ -7422,8 +7584,21 @@ pub struct DecodedSegmentFrames {
     pub segment_time: f32,
     pub recording_time: f32,
     pub segment_has_camera: bool,
-    /// The screen is a blank project's stand-in and is not drawn.
     pub display_placeholder: bool,
+}
+
+impl DecodedSegmentFrames {
+    pub fn timeline_tail(screen_size: XY<u32>) -> Self {
+        Self {
+            screen_size,
+            screen_frame: None,
+            camera_frame: None,
+            segment_time: 0.0,
+            recording_time: 0.0,
+            segment_has_camera: false,
+            display_placeholder: true,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -7459,6 +7634,35 @@ pub struct FrameRenderStageTimings {
 mod style_image_tests {
     use super::*;
     use cap_project::{BackgroundSource, ImageSegment, StyleOverrides, StyleSegment};
+
+    #[test]
+    fn timeline_tail_starts_after_holds_and_stops_at_the_last_overlay() {
+        let mut project = ProjectConfiguration {
+            timeline: Some(serde_json::from_value(serde_json::json!({
+                "segments": [{ "recordingSegment": 2, "start": 1.0, "end": 5.0, "timescale": 2.0 }],
+                "zoomSegments": [],
+                "textSegments": [{ "start": 2.0, "end": 3.0, "layout": "fullscreen" }],
+                "imageSegments": [{ "start": 4.0, "end": 5.0 }]
+            })).expect("timeline")),
+            ..Default::default()
+        };
+        assert_eq!(timeline_frame_source(&project, 1.0), Some((Some(3.0), 2)));
+        assert_eq!(
+            timeline_frame_range(&project, 1.0),
+            Some((Some(3.0..5.0), 2))
+        );
+        assert_eq!(timeline_frame_range(&project, 3.0), Some((None, 2)));
+        assert!(matches!(
+            timeline_frame_source(&project, 2.5),
+            Some((Some(_), 2))
+        ));
+        assert_eq!(timeline_frame_source(&project, 3.0), Some((None, 2)));
+        assert_eq!(timeline_frame_source(&project, 4.5), Some((None, 2)));
+        assert_eq!(timeline_frame_source(&project, 5.0), None);
+        assert_eq!(timeline_frame_source(&project, f64::NAN), None);
+        project.cursor.stop_movement_in_last_seconds = Some(0.5);
+        assert_eq!(cursor_freeze_time(&project, 5.0), Some(2.5));
+    }
 
     #[tokio::test]
     async fn camera_only_ignores_cutout_and_preserves_background_blur() {
@@ -7817,6 +8021,69 @@ mod style_image_tests {
             };
             assert_eq!(export.data, preview.data);
         }
+        let tail = DecodedSegmentFrames::timeline_tail(constants.options.screen_size);
+        for (frame_number, styled) in [(41, false), (60, true), (41, false)] {
+            let uniforms = ProjectUniforms::new(
+                &constants,
+                &shared_project,
+                frame_number,
+                60,
+                XY::new(160, 90),
+                &cursor,
+                &tail,
+                3.0,
+                &zoom,
+            );
+            assert!(uniforms.timeline_tail);
+            assert_eq!(uniforms.cursor_clip_visibility, 0.0);
+            assert!(uniforms.camera.is_none() && uniforms.camera_only.is_none());
+            let preview = renderer
+                .render_immediate(tail.clone(), uniforms.clone(), &cursor, true, &mut layers)
+                .await
+                .expect("tail preview");
+            let cursor_only = renderer
+                .render_immediate(tail.clone(), uniforms.clone(), &cursor, false, &mut layers)
+                .await
+                .expect("cursor-only tail");
+            for row in cursor_only
+                .data
+                .chunks_exact(cursor_only.padded_bytes_per_row as usize)
+            {
+                assert!(
+                    row[..cursor_only.width as usize * 4]
+                        .iter()
+                        .all(|byte| *byte == 0)
+                );
+            }
+            let export = renderer
+                .render_immediate(
+                    tail.clone(),
+                    uniforms.with_quality(RenderQuality::Export),
+                    &cursor,
+                    true,
+                    &mut layers,
+                )
+                .await
+                .expect("tail export");
+            assert_eq!(preview.data, export.data);
+            let row = &preview.data[45 * preview.padded_bytes_per_row as usize..];
+            assert_eq!(
+                &row[40 * 4..41 * 4],
+                if styled {
+                    &[0, 255, 0, 255]
+                } else {
+                    &[0, 0, 0, 255]
+                }
+            );
+            assert_eq!(
+                &row[80 * 4..81 * 4],
+                if styled {
+                    &[255, 0, 0, 255]
+                } else {
+                    &[0, 0, 0, 255]
+                }
+            );
+        }
         assert_eq!(project.background.padding, 0.0);
         assert!(project.background.crop.is_none());
         let timeline = project.timeline.as_mut().expect("timeline");
@@ -7937,6 +8204,102 @@ mod next_index_tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn delayed_camera_is_absent_before_its_first_sample_and_after_a_cut_back() {
+        let mut decoders = decoder(&[]);
+        decoders.camera = Some(decoder(&[]).screen);
+        let offsets = ClipOffsets {
+            camera: -0.5,
+            ..Default::default()
+        };
+        for (time, end, active) in [
+            (0.0, 0.25, false),
+            (0.5, 1.0, true),
+            (0.75, 2.0, true),
+            (0.0, 1.0, false),
+        ] {
+            for fetch in [
+                FrameFetch::Playback,
+                FrameFetch::Still,
+                FrameFetch::Offline(OfflineFetch::Export { initial: true, end }),
+                FrameFetch::Offline(OfflineFetch::ExactPreview { initial: true, end }),
+            ] {
+                let frames = decoders
+                    .fetch_frames(time, true, true, offsets, fetch)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(frames.screen_frame.is_some());
+                assert_eq!(frames.segment_has_camera, active);
+                assert_eq!(frames.camera_frame.is_some(), active);
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn exact_frames_retry_unmarked_drops_and_only_return_the_requested_sample() {
+        for camera in [false, true] {
+            for misses in [1, DECODE_MAX_RETRIES_INITIAL] {
+                let (sender, receiver) = std::sync::mpsc::channel::<decoder::VideoDecoderMessage>();
+                let reader = AsyncVideoDecoderHandle::for_test(sender, 16, 16).with_test_fps(FPS);
+                let mut decoders = decoder(&[]);
+                if camera {
+                    decoders.camera = Some(reader);
+                } else {
+                    decoders.screen = reader;
+                }
+                let worker = tokio::spawn(async move {
+                    let mut requests = Vec::new();
+                    loop {
+                        match receiver.try_recv() {
+                            Ok(decoder::VideoDecoderMessage::GetFrame(time, _, reply)) => {
+                                let index = decoder::request_frame(time, FPS);
+                                requests.push(index);
+                                if requests.len() > misses as usize {
+                                    let _ = reply.send(
+                                        DecodedFrame::new(vec![index as u8; 16 * 16 * 4], 16, 16)
+                                            .with_presentation_secs(f64::from(time)),
+                                    );
+                                }
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                tokio::time::sleep(Duration::from_millis(10)).await;
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => return requests,
+                        }
+                    }
+                });
+                let frames = decode_segment_frames_with_retry(
+                    &decoders,
+                    0.5,
+                    camera,
+                    true,
+                    ClipOffsets::default(),
+                    30,
+                    OfflineFetch::ExactPreview {
+                        initial: true,
+                        end: 1.0,
+                    },
+                    FPS,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                drop(decoders);
+                let requests = worker.await.unwrap();
+                if misses == 1 {
+                    assert_eq!(requests, [30, 30]);
+                } else {
+                    assert_eq!(requests, [30, 30, 30, 30, 30, 29, 30]);
+                }
+                assert_eq!(shown(&frames), 30);
+                if camera {
+                    assert_eq!(frames.camera_frame.unwrap().data()[0], 30);
+                }
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn an_undecodable_frame_fails_the_export() {
         let (sender, receiver) = std::sync::mpsc::channel::<decoder::VideoDecoderMessage>();
         tokio::spawn(async move {
@@ -7970,7 +8333,10 @@ mod next_index_tests {
             true,
             Default::default(),
             10,
-            false,
+            OfflineFetch::Export {
+                initial: false,
+                end: f64::INFINITY,
+            },
             FPS,
         )
         .await;
@@ -7996,7 +8362,16 @@ mod next_index_tests {
         let decoders = decoder(&[]);
         let offsets = cap_project::ClipOffsets::default();
         let frames = decoders
-            .get_frames_for_export(OFF_GRID, false, true, offsets, false)
+            .get_offline_frames(
+                OFF_GRID,
+                false,
+                true,
+                offsets,
+                OfflineFetch::Export {
+                    initial: false,
+                    end: f64::INFINITY,
+                },
+            )
             .await
             .unwrap()
             .unwrap();
@@ -8006,7 +8381,16 @@ mod next_index_tests {
             "sample 11 is captured at 10.75, before 10.98"
         );
         let frames = decoders
-            .get_frames_for_export(10.0 / FPS as f32, false, true, offsets, false)
+            .get_offline_frames(
+                10.0 / FPS as f32,
+                false,
+                true,
+                offsets,
+                OfflineFetch::Export {
+                    initial: false,
+                    end: f64::INFINITY,
+                },
+            )
             .await
             .unwrap()
             .unwrap();
@@ -8017,7 +8401,16 @@ mod next_index_tests {
     async fn a_sample_captured_after_the_request_is_not_shown() {
         let decoders = decoder(&[]);
         let frames = decoders
-            .get_frames_for_export(10.6 / FPS as f32, false, true, Default::default(), false)
+            .get_offline_frames(
+                10.6 / FPS as f32,
+                false,
+                true,
+                Default::default(),
+                OfflineFetch::Export {
+                    initial: false,
+                    end: f64::INFINITY,
+                },
+            )
             .await
             .unwrap()
             .unwrap();
@@ -8039,7 +8432,10 @@ mod next_index_tests {
                 true,
                 Default::default(),
                 10,
-                false,
+                OfflineFetch::Export {
+                    initial: false,
+                    end: f64::INFINITY,
+                },
                 FPS,
             )
             .await;
@@ -8145,22 +8541,27 @@ mod export_order_tests {
     /// Answers every request with that source frame. Requests for
     /// `slow_frame` are answered only after `delay`, like a decoder on a
     /// starved machine.
-    fn scripted_decoder(slow_frame: Option<(u32, Duration)>) -> AsyncVideoDecoderHandle {
+    fn scripted_decoder(
+        slow_frame: Option<(u32, Duration)>,
+        missing: Option<u32>,
+    ) -> AsyncVideoDecoderHandle {
         let (sender, receiver) = std::sync::mpsc::channel::<decoder::VideoDecoderMessage>();
         std::thread::spawn(move || {
             while let Ok(decoder::VideoDecoderMessage::GetFrame(time, _, reply)) = receiver.recv() {
                 let frame = (time * FPS as f32).round() as u32;
+                if missing == Some(frame) {
+                    continue;
+                }
                 if let Some((slow, delay)) = slow_frame
                     && slow == frame
                 {
                     std::thread::sleep(delay);
                 }
                 let level = (frame * 5 % 256) as u8;
-                let _ = reply.send(DecodedFrame::new(
-                    vec![level; (SIZE * SIZE * 4) as usize],
-                    SIZE,
-                    SIZE,
-                ));
+                let _ = reply.send(
+                    DecodedFrame::new(vec![level; (SIZE * SIZE * 4) as usize], SIZE, SIZE)
+                        .with_presentation_secs(f64::from(time)),
+                );
             }
         });
         AsyncVideoDecoderHandle::for_test(sender, SIZE, SIZE)
@@ -8171,15 +8572,17 @@ mod export_order_tests {
         constants: &RenderVideoConstants,
         screen: AsyncVideoDecoderHandle,
         rgba: bool,
+        selection: FrameSelection,
+        video_frames: u32,
     ) -> (Result<(), RenderingError>, Vec<u32>) {
-        let project = ProjectConfiguration {
+        let mut project = ProjectConfiguration {
             timeline: Some(
                 serde_json::from_value(serde_json::json!({
                     "segments": [{
                         "recordingSegment": 0,
                         "timescale": 1.0,
                         "start": 0.0,
-                        "end": FRAMES as f64 / FPS as f64
+                        "end": video_frames as f64 / FPS as f64
                     }],
                     "zoomSegments": []
                 }))
@@ -8187,6 +8590,18 @@ mod export_order_tests {
             ),
             ..Default::default()
         };
+        if video_frames < FRAMES {
+            project
+                .timeline
+                .as_mut()
+                .expect("timeline")
+                .style_segments
+                .push(cap_project::StyleSegment {
+                    start: f64::from(video_frames) / f64::from(FPS),
+                    end: f64::from(FRAMES) / f64::from(FPS),
+                    ..Default::default()
+                });
+        }
         let segments = vec![RenderSegment {
             cursor: Arc::new(CursorEvents {
                 clicks: vec![],
@@ -8217,7 +8632,7 @@ mod export_order_tests {
                 FPS,
                 XY::new(SIZE, SIZE),
                 &recordings,
-                None,
+                selection,
                 false,
             );
             let collect = async {
@@ -8262,15 +8677,23 @@ mod export_order_tests {
         slow_decode: Option<(u32, Duration)>,
         slow_readback: Option<(u32, Duration)>,
     ) -> Option<(Result<(), RenderingError>, Vec<u32>)> {
-        run_export_with_allocation_failure(software_path, slow_decode, slow_readback, None, false)
+        run_export_case(
+            software_path,
+            slow_decode,
+            slow_readback,
+            None,
+            false,
+            FRAMES,
+        )
     }
 
-    fn run_export_with_allocation_failure(
+    fn run_export_case(
         software_path: bool,
         slow_decode: Option<(u32, Duration)>,
         slow_readback: Option<(u32, Duration)>,
         allocation_failure: Option<u32>,
         rgba: bool,
+        video_frames: u32,
     ) -> Option<(Result<(), RenderingError>, Vec<u32>)> {
         let _one_export_at_a_time = EXPORTS
             .lock()
@@ -8295,7 +8718,16 @@ mod export_order_tests {
                             constants.is_software_adapter = true;
                             frame_pipeline::readback_allocation_failure::inject(frame_number);
                         }
-                        Some(export(&constants, scripted_decoder(slow_decode), rgba).await)
+                        Some(
+                            export(
+                                &constants,
+                                scripted_decoder(slow_decode, None),
+                                rgba,
+                                FrameSelection::Export(None),
+                                video_frames,
+                            )
+                            .await,
+                        )
                     })
             })
             .expect("export thread")
@@ -8309,11 +8741,91 @@ mod export_order_tests {
     }
 
     #[test]
+    fn exact_frames_cannot_hold_a_previous_sample_or_drop_a_transition() {
+        let windows = FrameWindows::new(vec![0..1, 600..601]);
+        let export = FrameSelection::Export(Some(windows.clone()));
+        let preview = FrameSelection::Exact(windows);
+        assert_eq!(preview.windows(601), export.windows(601));
+        preview.check_decode(0, true, true).unwrap();
+        for (incoming, outgoing) in [(false, true), (true, false), (false, false)] {
+            export.check_decode(600, incoming, outgoing).unwrap();
+            assert!(matches!(
+                preview.check_decode(600, incoming, outgoing),
+                Err(RenderingError::FrameUndecodable { frame_number: 600 })
+            ));
+        }
+    }
+
+    #[test]
+    fn exact_frames_reject_a_missing_later_sample_in_the_render_loop() {
+        let _guard = EXPORTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        let Some(constants) = constants(false).await else {
+                            eprintln!("No graphics adapter available for the sparse frame test");
+                            return;
+                        };
+                        let windows = FrameWindows::new(vec![0..3, 10..11]);
+                        let (result, order) = export(
+                            &constants,
+                            scripted_decoder(None, Some(10)),
+                            true,
+                            FrameSelection::Export(Some(windows.clone())),
+                            FRAMES,
+                        )
+                        .await;
+                        result.unwrap();
+                        assert_eq!(order, [0, 1, 2, 10]);
+                        let (result, order) = export(
+                            &constants,
+                            scripted_decoder(None, Some(10)),
+                            true,
+                            FrameSelection::Exact(windows),
+                            FRAMES,
+                        )
+                        .await;
+                        assert!(
+                            matches!(
+                                result,
+                                Err(RenderingError::FrameUndecodable { frame_number: 10 })
+                            ),
+                            "{result:?}"
+                        );
+                        assert!(!order.contains(&10));
+                        assert_eq!(order.first(), Some(&0));
+                    });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn rgba_and_nv12_export_every_frame_after_the_video_ends() {
+        for rgba in [true, false] {
+            let Some((result, order)) = run_export_case(false, None, None, None, rgba, FRAMES / 2)
+            else {
+                return;
+            };
+            result.expect("tail renders without a source frame");
+            assert_eq!(order, (0..FRAMES).collect::<Vec<_>>(), "rgba={rgba}");
+        }
+    }
+
+    #[test]
     fn readback_allocation_failure_stops_export_without_retry_or_substitution() {
         for rgba in [true, false] {
             for failed_frame in [0, 5, FRAMES - 1] {
                 let Some((result, order)) =
-                    run_export_with_allocation_failure(false, None, None, Some(failed_frame), rgba)
+                    run_export_case(false, None, None, Some(failed_frame), rgba, FRAMES)
                 else {
                     return;
                 };
@@ -10151,13 +10663,16 @@ impl RendererLayers {
     ) -> Result<(), RenderingError> {
         self.ensure_overlay_layers(constants, uniforms)?;
         self.camera_blur_unavailable = false;
-        let background = self.background.background_for(
-            &uniforms.project.background.source,
-            constants.options.preserve_screen_alpha,
-        );
-        self.background
-            .prepare(constants, uniforms, background)
-            .await?;
+        let render_display = render_display && !uniforms.timeline_tail;
+        if !uniforms.black_background {
+            let background = self.background.background_for(
+                &uniforms.project.background.source,
+                constants.options.preserve_screen_alpha,
+            );
+            self.background
+                .prepare(constants, uniforms, background)
+                .await?;
+        }
 
         self.background_blur.prepare(&constants.queue, uniforms);
 
@@ -10183,7 +10698,11 @@ impl RendererLayers {
 
         self.prepare_cursor(segment_frames, cursor, uniforms, constants);
 
-        let camera_picture = constants.camera_picture(&uniforms.project);
+        let camera_picture = if uniforms.camera_is_picture {
+            constants.camera_picture(&uniforms.project)
+        } else {
+            None
+        };
         self.follow_camera_picture(camera_picture.as_ref());
         let has_camera = segment_frames.segment_has_camera || camera_picture.is_some();
         let camera_frame_data = if let Some(picture) = &camera_picture {
@@ -10353,13 +10872,16 @@ impl RendererLayers {
         let mut timings = FrameRenderStageTimings::default();
 
         let start = Instant::now();
-        let background = self.background.background_for(
-            &uniforms.project.background.source,
-            constants.options.preserve_screen_alpha,
-        );
-        self.background
-            .prepare(constants, uniforms, background)
-            .await?;
+        let render_display = render_display && !uniforms.timeline_tail;
+        if !uniforms.black_background {
+            let background = self.background.background_for(
+                &uniforms.project.background.source,
+                constants.options.preserve_screen_alpha,
+            );
+            self.background
+                .prepare(constants, uniforms, background)
+                .await?;
+        }
         timings.background_prepare_duration = start.elapsed();
 
         let start = Instant::now();
@@ -10382,7 +10904,9 @@ impl RendererLayers {
                 uniforms.display,
                 encoder,
             );
-            if !display_ready {
+            let hidden_placeholder =
+                segment_frames.display_placeholder && segment_frames.screen_frame.is_none();
+            if !display_ready && !hidden_placeholder {
                 return Err(RenderingError::DisplayFrameUploadFailed {
                     frame_number: uniforms.frame_number,
                     recording_time: segment_frames.recording_time,
@@ -10396,7 +10920,11 @@ impl RendererLayers {
         self.prepare_cursor(segment_frames, cursor, uniforms, constants);
         timings.cursor_prepare_duration = start.elapsed();
 
-        let camera_picture = constants.camera_picture(&uniforms.project);
+        let camera_picture = if uniforms.camera_is_picture {
+            constants.camera_picture(&uniforms.project)
+        } else {
+            None
+        };
         self.follow_camera_picture(camera_picture.as_ref());
         let has_camera = segment_frames.segment_has_camera || camera_picture.is_some();
         let camera_frame_data = if let Some(picture) = &camera_picture {
@@ -10524,7 +11052,10 @@ impl RendererLayers {
             session,
             uniforms,
             render_display,
-            LayerParts::ALL,
+            LayerParts {
+                content: !uniforms.timeline_tail,
+                ..LayerParts::ALL
+            },
         )
     }
 
@@ -10609,7 +11140,7 @@ impl RendererLayers {
             self.camera.copy_to_texture(encoder);
             self.camera_only.copy_to_texture(encoder);
         }
-        if parts.background {
+        if parts.background && !uniforms.black_background {
             self.background.render_surface(encoder);
         }
 
@@ -10619,7 +11150,19 @@ impl RendererLayers {
             #[cfg(test)]
             split: self.split_layer_passes,
         };
-        if parts.background {
+        if uniforms.timeline_tail && !render_display {
+            passes.pass(
+                session.current_texture_view(),
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            );
+            return Ok(());
+        }
+        if parts.background && uniforms.black_background {
+            passes.pass(
+                session.current_texture_view(),
+                wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+            );
+        } else if parts.background {
             self.render_background(device, &mut passes, session, uniforms);
         } else if parts.content {
             passes.pass(
@@ -11666,6 +12209,7 @@ mod project_uniforms_tests {
             out_speed: 1.0,
             instant_in: false,
             instant_out: false,
+            separate_transition_speeds: false,
             edge_snap_ratio: 0.25,
         };
         let full = XY::new(936, 702);
@@ -12346,7 +12890,8 @@ mod project_uniforms_tests {
                 order,
                 CursorEventOrder {
                     moves: true,
-                    clicks: true
+                    clicks: true,
+                    visibility_breaks: false,
                 }
             );
             let zoom =
@@ -12486,7 +13031,8 @@ mod project_uniforms_tests {
             cursor.event_order(),
             CursorEventOrder {
                 moves: true,
-                clicks: true
+                clicks: true,
+                visibility_breaks: false,
             }
         );
         let zoom = ZoomTransformTimeline::from_project(&project, &events, 4.0, size);
@@ -12545,6 +13091,88 @@ mod project_uniforms_tests {
             distinct_frames.insert(ordered.data);
         }
         assert!(distinct_frames.len() > 8);
+    }
+
+    #[tokio::test]
+    async fn cursor_visibility_break_leaves_no_pixels_after_a_right_edge_exit() {
+        let directory = tempfile::tempdir().unwrap();
+        image::RgbaImage::from_pixel(52, 52, image::Rgba([255, 30, 30, 255]))
+            .save(directory.path().join("pointer.png"))
+            .unwrap();
+        let mut recording: RecordingMeta = serde_json::from_value(serde_json::json!({
+            "pretty_name": "cursor-exit",
+            "segments": [{ "display": { "path": "display.mp4", "fps": 60 } }],
+            "cursors": {
+                "primary": { "imagePath": "pointer.png", "hotspot": { "x": 0.5, "y": 0.5 } }
+            }
+        }))
+        .unwrap();
+        recording.project_path = directory.path().to_path_buf();
+        let size = XY::new(640, 360);
+        let meta = recording.studio_meta().unwrap().clone();
+        let constants = RenderVideoConstants::new_with_options(
+            RenderOptions {
+                screen_size: size,
+                camera_size: None,
+                preserve_screen_alpha: false,
+            },
+            recording,
+            meta,
+        )
+        .await
+        .unwrap();
+        let events = CursorEvents {
+            moves: vec![
+                cursor_move(0.0, 0.999, 0.8),
+                cursor_move(995.0, 0.999, 0.8),
+                cursor_move(1000.0, -1.0, -1.0),
+            ],
+            clicks: vec![],
+        };
+        let mut project = ProjectConfiguration::default();
+        project.background.padding = 0.0;
+        project.cursor.use_svg = false;
+        let cursor = PrecomputedCursorTimeline::from_project(&events, &[], &project);
+        let zoom = ZoomTransformTimeline::from_project(&project, &events, 2.0, size);
+        let project = Arc::new(project);
+        let source = DecodedFrame::new([160, 160, 160, 255].repeat(640 * 360), size.x, size.y);
+        let mut renderer = FrameRenderer::new(&constants);
+        let mut layers = RendererLayers::new(&constants.device, &constants.queue);
+        let mut render = async |frame_number: u32, hide: bool| {
+            let time = frame_number as f32 / 60.0;
+            let frames = DecodedSegmentFrames {
+                screen_size: size,
+                screen_frame: Some(source.clone()),
+                camera_frame: None,
+                segment_time: time,
+                recording_time: time,
+                segment_has_camera: false,
+                display_placeholder: false,
+            };
+            let mut uniforms = ProjectUniforms::new_with_precomputed_cursor(
+                &constants,
+                &project,
+                frame_number,
+                60,
+                size,
+                &events,
+                &frames,
+                2.0,
+                &zoom,
+                &cursor,
+            );
+            Arc::make_mut(&mut uniforms.project).cursor.hide = hide;
+            renderer
+                .render_immediate(frames, uniforms, &events, true, &mut layers)
+                .await
+                .unwrap()
+                .data
+        };
+        for frame in [0, 57, 59, 60, 61, 63, 66, 69] {
+            let with_cursor = render(frame, false).await;
+            let without_cursor = render(frame, true).await;
+            assert_eq!(with_cursor != without_cursor, frame < 60, "frame {frame}");
+        }
     }
 
     #[tokio::test]
@@ -13878,7 +14506,16 @@ mod source_video_tests {
             200
         );
         let exported = segment
-            .get_frames_for_export(0.5, false, true, offsets, true)
+            .get_offline_frames(
+                0.5,
+                false,
+                true,
+                offsets,
+                OfflineFetch::Export {
+                    initial: true,
+                    end: f64::INFINITY,
+                },
+            )
             .await
             .unwrap();
         assert_eq!(level(exported), 10);
@@ -13894,7 +14531,16 @@ mod source_video_tests {
             10
         );
         let exported = segment
-            .get_frames_for_export(0.5, false, true, offsets, true)
+            .get_offline_frames(
+                0.5,
+                false,
+                true,
+                offsets,
+                OfflineFetch::Export {
+                    initial: true,
+                    end: f64::INFINITY,
+                },
+            )
             .await
             .unwrap();
         assert_eq!(level(exported), 10);

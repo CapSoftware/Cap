@@ -7,7 +7,8 @@
 # results to $HARNESS_OUT/result.txt.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-export XDG_RUNTIME_DIR=/run/user/$(id -u)
+XDG_RUNTIME_DIR=/run/user/$(id -u)
+export XDG_RUNTIME_DIR
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 eval "$(systemctl --user show-environment | grep -E "^(WAYLAND_DISPLAY|XDG_SESSION_TYPE|XDG_CURRENT_DESKTOP|XDG_SESSION_DESKTOP|HYPRLAND_INSTANCE_SIGNATURE)=" | sed 's/^/export /')"
 out=${HARNESS_OUT:-/out}
@@ -33,6 +34,10 @@ cat >"$out/profile/store" <<'JSON'
 JSON
 
 coproc HOST { python3 -u "$here/sni-menu.py" 2>&1; }
+if ! read -r -t 10 host_ready <&"${HOST[0]}" || [[ $host_ready != ready ]]; then
+  echo "The test tray host did not register" >&2
+  exit 1
+fi
 host() {
   echo "$1" >&"${HOST[1]}"
   local line=""

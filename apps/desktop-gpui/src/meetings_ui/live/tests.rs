@@ -81,6 +81,79 @@ fn scheduled(event: &CalendarEvent) -> Prompt {
 }
 
 #[test]
+fn a_requested_calendar_meeting_never_falls_back_to_a_different_event() {
+    use crate::meetings::{MeetingError, StartSource, calendar::event_key};
+
+    let meeting = event("standup", -30, 30, false);
+    let grace = cap_meetings::session::SessionConfig::default().near_event_end_ms;
+    let latest = meeting.end + Duration::milliseconds(grace as i64);
+    let key = event_key(&meeting);
+    let mut cancelled = meeting.clone();
+    cancelled.status = cap_calendar::EventStatus::Cancelled;
+    for source in [
+        StartSource::Event(key.clone()),
+        StartSource::Into {
+            doc_id: "my-note".into(),
+            event_id: Some(key.clone()),
+            new_plain_note: false,
+        },
+    ] {
+        let check = |target, now| {
+            super::check_requested_event(
+                &source,
+                &[],
+                |id| {
+                    assert_eq!(id, key);
+                    target
+                },
+                now,
+                grace,
+            )
+        };
+        assert_eq!(check(None, meeting.start), Err(MeetingError::NotFound));
+        assert_eq!(
+            check(Some(&cancelled), meeting.start),
+            Err(MeetingError::NotFound)
+        );
+        assert_eq!(check(Some(&meeting), meeting.start), Ok(()));
+        assert_eq!(check(Some(&meeting), latest), Ok(()));
+        assert_eq!(
+            check(Some(&meeting), latest + Duration::milliseconds(1)),
+            Err(MeetingError::NotFound)
+        );
+    }
+    for source in [
+        StartSource::Manual,
+        StartSource::Resume("my-note".into()),
+        StartSource::Into {
+            doc_id: "my-note".into(),
+            event_id: None,
+            new_plain_note: false,
+        },
+    ] {
+        assert_eq!(
+            super::check_requested_event(&source, &[], |_| None, latest, grace),
+            Ok(())
+        );
+    }
+}
+
+#[test]
+fn expired_or_dismissed_prompts_do_not_start_a_note_after_setup() {
+    use crate::meetings::{MeetingError, StartSource};
+
+    let meeting = event("standup", -5, 5, false);
+    let prompt = scheduled(&meeting);
+    let source = StartSource::Prompt(prompt.id);
+    let check = |prompts: &[Prompt], now| {
+        super::check_requested_event(&source, prompts, |_| Some(&meeting), now, 300_000)
+    };
+    assert_eq!(check(&[], meeting.start), Err(MeetingError::PromptGone));
+    assert_eq!(check(std::slice::from_ref(&prompt), meeting.start), Ok(()));
+    assert_eq!(check(&[prompt], meeting.end), Err(MeetingError::PromptGone));
+}
+
+#[test]
 fn elapsed_and_short_titles_read_naturally() {
     assert_eq!(model::elapsed(0), "0:00");
     assert_eq!(model::elapsed(754), "12:34");
