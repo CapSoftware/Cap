@@ -74,7 +74,7 @@ const faqs = [
 	{
 		question: "Will my video quality change when I adjust the speed?",
 		answer:
-			"No. The tool preserves your original resolution and bitrate — only the playback speed changes. There is no re-encoding that degrades visual quality. Audio pitch is also automatically corrected to stay natural at the new speed.",
+			"The tool keeps your original resolution and re-encodes the video in your browser at about 5 Mbps, so most recordings look the same and only the playback speed changes. Very high-bitrate footage can lose some fine detail. Audio pitch is also automatically corrected to stay natural at the new speed.",
 	},
 	{
 		question: "Is there a file size limit?",
@@ -160,7 +160,7 @@ export default function SpeedControllerPage() {
 			"Speed up or slow down any video directly in your browser — free, private, and no installation required",
 		featuresTitle: "Why Use This Online Video Speed Controller",
 		featuresDescription:
-			"A fast, free, and private way to adjust video speed — entirely in your browser with no uploads and no quality loss.",
+			"A fast, free, and private way to adjust video speed — entirely in your browser with no uploads, at your original resolution.",
 		features: [
 			{
 				title: "100% Browser-Based",
@@ -173,9 +173,9 @@ export default function SpeedControllerPage() {
 					"Dial in super-slow 0.25× for step-by-step tutorials, or crank up to 3× for quick demos. Audio pitch is automatically corrected to stay natural at any speed.",
 			},
 			{
-				title: "No Quality Loss",
+				title: "Original Resolution, High Quality",
 				description:
-					"The tool preserves your original resolution and bitrate. Only the playback speed changes — there is no re-encoding that degrades visual quality.",
+					"The tool keeps your original resolution and exports at about 5 Mbps. Only the playback speed changes, and most videos look the same at the new speed.",
 			},
 			{
 				title: "Complete Privacy",
