@@ -6842,7 +6842,7 @@ impl EditorWindow {
         match kind {
             TrackKind::Image => self.import_image_for_lane(lane, time, window, cx),
             TrackKind::Style => self.add_style_at(lane, time, window, cx),
-            TrackKind::Audio => self.open_audio_picker(lane, time, cx),
+            TrackKind::Audio => self.open_audio_picker(lane, time, window, cx),
             TrackKind::Caption => {
                 let length = (1.0_f64).max(secs_per_pixel * 80.);
                 if self.add_caption_at(time, length, true, window, cx) {
@@ -7765,7 +7765,22 @@ impl EditorWindow {
         true
     }
 
-    pub(crate) fn open_audio_picker(&mut self, lane: u32, at: f64, cx: &mut Context<Self>) {
+    fn reveal_style_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if overlay_side_panel(window.viewport_size().width.into()) {
+            self.panel_overlay_open = true;
+            cx.notify();
+        }
+        self.switch_panel_tab(crate::editor_side_panel::PanelTab::Style, window, cx);
+    }
+
+    fn open_audio_picker(
+        &mut self,
+        lane: u32,
+        at: f64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_panel_tab(crate::editor_side_panel::PanelTab::Style, window, cx);
         self.audio_picker_generation = self.audio_picker_generation.wrapping_add(1);
         self.audio_picker = Some(crate::editor_audio::AudioPicker::Add { lane });
         self.audio_picker_request = AudioImportRequest::new(
@@ -8244,6 +8259,9 @@ impl EditorWindow {
             return;
         }
         self.set_selection(Some(Selection::single(kind, index)), cx);
+        if kind == TrackKind::Text {
+            self.reveal_style_panel(window, cx);
+        }
         let target = match reveal {
             Some((animation_in, animation_out)) => {
                 crate::editor_shapes::reveal_time(time, start, end, animation_in, animation_out)
@@ -8311,6 +8329,7 @@ impl EditorWindow {
         });
         if let Some(index) = index {
             self.set_selection(Some(Selection::single(TrackKind::Caption, index)), cx);
+            self.reveal_style_panel(window, cx);
         }
         self.note_edit("add-caption", Some(TrackKind::Caption));
         true
@@ -10600,7 +10619,7 @@ impl EditorWindow {
                     .unwrap_or(lane_count);
                 self.tracks.audio = lane_count.max(lane + 1);
                 self.rebuild_timeline();
-                self.open_audio_picker(lane, self.playhead, cx);
+                self.open_audio_picker(lane, self.playhead, window, cx);
             }
             TrackKind::Text | TrackKind::Mask => {
                 self.add_overlay_segment(kind, window, cx);
@@ -10793,6 +10812,9 @@ impl EditorWindow {
             _ => 0,
         };
         self.set_selection(Some(Selection::single(kind, index)), cx);
+        if kind == TrackKind::Text {
+            self.reveal_style_panel(window, cx);
+        }
         let target = match reveal {
             Some((animation_in, animation_out)) => {
                 crate::editor_shapes::reveal_time(time, start, end, animation_in, animation_out)
@@ -11603,6 +11625,7 @@ impl EditorWindow {
 
     fn open_clip_voice_eq(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.clip_speed = None;
+        self.reveal_style_panel(window, cx);
         if self.sidebar.tab != crate::editor_sidebar::SidebarTab::Audio
             && let Some(position) = crate::editor_sidebar::SidebarTab::ALL
                 .iter()
@@ -16549,6 +16572,28 @@ mod tests {
             assert_eq!(jump.get(), None);
             editor.read_with(cx, |editor, _| {
                 assert!(!Rc::ptr_eq(&jump, &editor.sidebar.caption_style_top));
+            });
+        }
+
+        #[gpui::test]
+        fn responsive_editor_reveals_explicit_tools_in_a_tiled_window(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let (editor, cx) = fixture(cx);
+            cx.simulate_resize(gpui::size(px(512.), px(584.)));
+            switch(&editor, PanelTab::Clips, cx);
+            editor.update_in(cx, |editor, window, cx| {
+                editor.open_clip_voice_eq(0, window, cx);
+                assert!(editor.panel_overlay_open);
+                assert_eq!(editor.panel_tab(), PanelTab::Style);
+                assert_eq!(editor.sidebar.tab, crate::editor_sidebar::SidebarTab::Audio);
+                editor.panel_overlay_open = false;
+            });
+            switch(&editor, PanelTab::Clips, cx);
+            editor.update_in(cx, |editor, window, cx| {
+                editor.open_audio_picker(0, 0., window, cx);
+                assert_eq!(editor.panel_tab(), PanelTab::Style);
+                assert!(editor.audio_picker.is_some());
             });
         }
 
