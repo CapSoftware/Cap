@@ -72,6 +72,7 @@ fn path_move_taps(
     crop_bounds_uv: vec4<f32>,
     shrink: ShrinkRing,
     p: vec2<f32>,
+    partners: QuadPartners,
 ) -> vec4<f32> {
     return vec4<f32>(0.0);
 }
@@ -82,6 +83,7 @@ fn path_zoom_taps(
     crop_bounds_uv: vec4<f32>,
     shrink: ShrinkRing,
     dither: f32,
+    partners: QuadPartners,
 ) -> vec4<f32> {
     return vec4<f32>(0.0);
 }
