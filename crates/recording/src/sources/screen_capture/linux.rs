@@ -895,8 +895,8 @@ async fn open_wayland_portal(
     let cursor_mode = portal_cursor_mode(&proxy, show_cursor, cursor_track).await;
     let capture = portal_grants::open(&proxy, source, cursor_mode, display, gate).await?;
     if wait_for_share_transition(source, std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref()) {
-        // The portal can return while its chooser is still animating away, including on Resume.
-        tokio::time::sleep(portal_grants::DIALOG_GONE).await;
+        // Hyprland can still be expanding the adjacent tile 630 ms after its chooser closes.
+        tokio::time::sleep(Duration::from_millis(800)).await;
     }
     Ok(capture)
 }
