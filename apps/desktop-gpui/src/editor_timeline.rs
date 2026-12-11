@@ -87,6 +87,7 @@ pub const TIMELINE_SLOT_PADDING: f32 = 8.;
 pub const SCROLL_BODY_PADDING_RIGHT: f32 = 4.;
 
 pub const TRACK_HEIGHT: f32 = 48.;
+pub(crate) const CLIP_GRAB_STRIP_HEIGHT: f32 = 16.;
 pub const TRACK_ROW_GAP: f32 = 8.;
 /// The radius of the band a row draws across its gutter and lane.
 pub const TRACK_BAND_RADIUS: f32 = 8.;
@@ -144,7 +145,9 @@ const SEGMENT_RENDER_PADDING: f64 = 2.;
 /// `MAX_TIMELINE_MARKINGS` (`TL/context.ts:11`).
 const MAX_TIMELINE_MARKINGS: f64 = 20.;
 /// `TIMELINE_MARKING_RESOLUTIONS` (`TL/context.ts:12`).
-const TIMELINE_MARKING_RESOLUTIONS: [f64; 6] = [0.5, 1.0, 2.5, 5.0, 10.0, 30.0];
+const TIMELINE_MARKING_RESOLUTIONS: [f64; 13] = [
+    0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0,
+];
 
 /// `SEGMENT_LABEL_FULL_PX` / `SEGMENT_LABEL_COMPACT_PX` (`TL/Track.tsx:140-141`),
 /// and the glyph tier's own floor (`TL/Track.tsx:214`).
@@ -172,7 +175,6 @@ pub fn new_segment_min_duration(secs_per_pixel: f64) -> f64 {
 const MINIMAP_MIN_CHIP_WIDTH: f32 = 20.;
 pub const MINIMAP_HEIGHT: f32 = 10.;
 pub const MINIMAP_BAR_HEIGHT: f32 = 4.;
-pub const MINIMAP_MAX_WIDTH: f32 = 78.;
 
 /// The edge fade (`TL/index.tsx:1103-1106`).
 
@@ -317,9 +319,8 @@ pub(crate) fn tabular_numerals() -> gpui::FontFeatures {
 
 /// `MAX_ZOOM_IN = 3` seconds visible (`ED/context.ts:184`).
 pub const MAX_ZOOM_IN: f64 = 3.;
-/// `zoomOutLimit() = Math.min(totalDuration(), 60 * 10)` (`ED/context.ts:1387`).
 pub fn zoom_out_limit(total_duration: f64) -> f64 {
-    total_duration.min(600.)
+    total_duration
 }
 
 /// The timeline's viewport: how many seconds are visible, and which second is
@@ -401,24 +402,39 @@ impl Transform {
         self.set_position(new_position, total_duration);
     }
 
-    /// The transport slider's value: `min(max(1 - zoom / zoomOutLimit, 0), 1)`
-    /// (`Player.tsx:450-457`). Fully left is fully zoomed out.
+    /// Logarithmic: on a long recording a linear slider puts every useful
+    /// zoom level in its last few pixels.
     pub fn slider_fraction(&self, total_duration: f64) -> f32 {
         let limit = zoom_out_limit(total_duration);
-        if limit <= 0. {
+        if limit <= MAX_ZOOM_IN || self.zoom <= 0. {
             return 0.;
         }
-        ((1. - self.zoom / limit).clamp(0., 1.)) as f32
+        ((limit / self.zoom).ln() / (limit / MAX_ZOOM_IN).ln()).clamp(0., 1.) as f32
     }
 
-    /// The inverse: `updateZoom((1 - v) * zoomOutLimit(), playbackTime)`
-    /// (`Player.tsx:458-463`).
     pub fn apply_slider(&mut self, fraction: f32, origin: f64, total_duration: f64) {
-        self.update_zoom(
-            (1. - fraction as f64) * zoom_out_limit(total_duration),
-            origin,
-            total_duration,
-        );
+        let limit = zoom_out_limit(total_duration);
+        let zoom = if limit <= MAX_ZOOM_IN {
+            limit
+        } else {
+            limit * (MAX_ZOOM_IN / limit).powf(f64::from(fraction.clamp(0., 1.)))
+        };
+        self.update_zoom(zoom, origin, total_duration);
+    }
+
+    pub fn fit_all(total_duration: f64) -> Self {
+        let mut transform = Self::initial(total_duration);
+        transform.set_position(0., total_duration);
+        transform
+    }
+
+    pub fn fit_range(start: f64, end: f64, total_duration: f64) -> Self {
+        let (start, end) = (start.min(end), start.max(end));
+        let span = (end - start).max(MAX_ZOOM_IN);
+        let mut transform = Self::initial(total_duration);
+        transform.update_zoom(span * 1.1, start, total_duration);
+        transform.set_position(start - span * 0.05, total_duration);
+        transform
     }
 
     /// The on-mount clamp: a project whose whole duration fits in fewer than
@@ -524,16 +540,13 @@ pub fn preview_time_from_x(x: f32, viewport_width: f32, transform: Transform) ->
     })
 }
 
-/// `markingResolution` (`TL/context.ts:50-55`): the first of
-/// `[0.5, 1, 2.5, 5, 10, 30]` whose `zoom / r <= MAX_TIMELINE_MARKINGS (20)`,
-/// else 30.
 pub fn marking_resolution(zoom: f64) -> f64 {
     for candidate in TIMELINE_MARKING_RESOLUTIONS {
         if zoom / candidate <= MAX_TIMELINE_MARKINGS {
             return candidate;
         }
     }
-    30.0
+    TIMELINE_MARKING_RESOLUTIONS[TIMELINE_MARKING_RESOLUTIONS.len() - 1]
 }
 
 /// `formatTime` (`routes/editor/utils.ts:1-13`) -- `M:SS`, which is both the
@@ -1051,6 +1064,13 @@ pub enum TrackKind {
 }
 
 impl TrackKind {
+    pub fn can_extend_timeline(self) -> bool {
+        matches!(
+            self,
+            Self::Style | Self::Image | Self::Audio | Self::Text | Self::Shape | Self::Mask
+        )
+    }
+
     /// `trackDefinitions` (`TL/index.tsx:89-144`) and `trackIcons` (`:70-80`).
     pub fn label(self) -> &'static str {
         match self {
@@ -2093,6 +2113,7 @@ impl Default for TimelineView {
 pub struct SegmentUi<'a> {
     /// `editorState.timeline.selection`.
     pub selection: Option<&'a Selection>,
+    pub group: &'a [Selection],
     /// `editorState.timeline.interactMode === "split"`, which swaps the cursor
     /// and turns a segment press into a cut.
     pub split_mode: bool,
@@ -2109,6 +2130,7 @@ pub struct SegmentUi<'a> {
     /// `editorState.timeline.audioPicker` -- the empty audio lane whose
     /// library panel is open (`TL/AudioTrack.tsx:405`).
     pub audio_picker_lane: Option<u32>,
+    pub voiceover: Option<(f64, f64, u32, f32)>,
     /// `isHoveringGenerateZoomButton` (`TL/ZoomTrack.tsx:308-309, 784`).
     pub hovering_generate_zoom: bool,
     pub scene_preview_time: Option<f64>,
@@ -2127,6 +2149,10 @@ impl SegmentUi<'_> {
     fn is_selected(&self, kind: TrackKind, index: usize) -> bool {
         self.selection
             .is_some_and(|selection| selection.contains(kind, index))
+            || self
+                .group
+                .iter()
+                .any(|selection| selection.contains(kind, index))
     }
 
     fn is_hovered(&self, kind: TrackKind, lane: u32, index: usize) -> bool {
@@ -2134,16 +2160,18 @@ impl SegmentUi<'_> {
     }
 
     fn row_selected(&self, model: &TimelineModel, row: TrackRow) -> bool {
-        self.selection.is_some_and(|selection| {
-            selection.track == row.kind
-                && model
-                    .segments_for(row)
-                    .iter()
-                    .enumerate()
-                    .any(|(index, segment)| {
-                        segment.lane == row.lane && selection.indices.contains(&index)
+        self.selection
+            .into_iter()
+            .chain(self.group)
+            .any(|selection| {
+                selection.track == row.kind
+                    && selection.indices.iter().any(|&index| {
+                        model
+                            .segments_for(row)
+                            .get(index)
+                            .is_some_and(|segment| segment.lane == row.lane)
                     })
-        })
+            })
     }
 }
 
@@ -2292,13 +2320,8 @@ pub fn render_ruler(theme: &Theme, view: TimelineView, viewport_width: f32) -> A
         .into_any_element()
 }
 
-/// The minimap's strip: pinned to the card's inner right edge, at most
-/// [`MINIMAP_MAX_WIDTH`] wide. Returns its window x and its width, which the
-/// drag maths and the drawn bar have to agree on.
 pub fn minimap_bounds(viewport_width: f32) -> (f32, f32) {
-    let strip = ruler_width(viewport_width);
-    let width = MINIMAP_MAX_WIDTH.min(strip);
-    (content_left() + strip - width, width)
+    (content_left(), ruler_width(viewport_width))
 }
 
 pub fn minimap_chip(transform: Transform, total_duration: f64, bar_width: f32) -> (f32, f32) {
@@ -2401,8 +2424,9 @@ pub fn render_minimap(
     model: &TimelineModel,
     view: TimelineView,
     bar_width: f32,
+    duration: f64,
 ) -> AnyElement {
-    let total = model.total_duration.max(0.001);
+    let total = duration.max(0.001);
     let bar_width = bar_width.max(1.);
     let zoomed_in = total - view.transform.zoom > 0.01;
     let (chip_left, chip_width) = minimap_chip(view.transform, total, bar_width);
@@ -2536,7 +2560,7 @@ pub fn render_segment_glows(
     ui: SegmentUi<'_>,
     scroll_y: f32,
 ) -> Vec<AnyElement> {
-    if ui.selection.is_none() && ui.hovered.is_none() {
+    if ui.selection.is_none() && ui.group.is_empty() && ui.hovered.is_none() {
         return Vec::new();
     }
     let width = content_width(viewport_width);
@@ -2557,16 +2581,16 @@ pub fn render_segment_glows(
             .enumerate()
             .filter(|(_, segment)| segment.lane == row.lane)
         {
-            let selected = ui.is_selected(row.kind, index);
-            if !selected && !ui.is_hovered(row.kind, row.lane, index) {
-                continue;
-            }
             let end = visible_ends
                 .get(index)
                 .copied()
                 .flatten()
                 .unwrap_or(segment.end);
             if !view.transform.segment_visible(segment.start, end) {
+                continue;
+            }
+            let selected = ui.is_selected(row.kind, index);
+            if !selected && !ui.is_hovered(row.kind, row.lane, index) {
                 continue;
             }
             let left =
@@ -2626,7 +2650,11 @@ fn render_track_content(
 
     let mut content = div().relative().size_full();
 
-    if !segments.iter().any(|segment| segment.lane == row.lane)
+    let recording = ui
+        .voiceover
+        .filter(|(_, _, lane, _)| row.kind == TrackKind::Audio && *lane == row.lane);
+    if recording.is_none()
+        && !segments.iter().any(|segment| segment.lane == row.lane)
         && let Some(empty) = render_empty_track(
             theme,
             row.kind,
@@ -2658,7 +2686,8 @@ fn render_track_content(
         }
         // Key presses linger after the key goes up, so one often runs past
         // the next press; the overlay then shows the newer one. Each is drawn
-        // only until the next begins, so the row reads like the video.
+        // only as far as `keyboard_visible_ends` puts it, so the row reads
+        // like the video.
         let clipped = visible_ends
             .get(index)
             .copied()
@@ -2683,6 +2712,57 @@ fn render_track_content(
             ui.marker_mode,
             ui.camera3d_editing_end,
         ));
+    }
+
+    if let Some((start, end, _, level)) = recording {
+        let left = ((start - view.transform.position) / secs_per_pixel).max(0.) as f32;
+        let right = ((end - view.transform.position) / secs_per_pixel) as f32;
+        let red = Hsla::from(theme.red_9);
+        content = content.child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(left))
+                .w(px((right - left).max(3.)))
+                .rounded(px(SEGMENT_RADIUS))
+                .border_1()
+                .border_color(red)
+                .bg(red.opacity(0.18))
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .when(right - left >= 28., |this| {
+                    this.child(
+                        div()
+                            .ml(px(8.))
+                            .size(px(8.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(red),
+                    )
+                })
+                .when(right - left >= 110., |this| {
+                    this.child(
+                        div()
+                            .ml(px(6.))
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(Hsla::from(theme.editor.text_1))
+                            .truncate()
+                            .child(tr::editor::voiceover::title()),
+                    )
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .w(px(4.))
+                        .rounded_full()
+                        .h(px((height - 4.) * level.clamp(0.1, 1.)))
+                        .bg(red),
+                ),
+        );
     }
 
     // The zoom track's create-by-click ghost (`TL/ZoomTrack.tsx:104-166,
@@ -2868,9 +2948,10 @@ pub fn new_gap_segment(
     Some((start, start + min_duration))
 }
 
-/// A track's segments as the row draws them: key presses end where the next
-/// begins; every other track as stored. Hit-testing uses this so a handle is
-/// where it is drawn. Indices are unchanged.
+/// A track's segments as the row draws them: key presses end where
+/// [`keyboard_visible_ends`] puts them; every other track as stored.
+/// Hit-testing uses this so a handle is where it is drawn. Indices are
+/// unchanged.
 pub fn drawn_segments(
     kind: TrackKind,
     segments: &[Segment],
@@ -2893,8 +2974,10 @@ pub fn drawn_segments(
 }
 
 /// Where each key press stops being the one on screen: just before the next
-/// press to start, when that comes before its own end. Never shorter than a
-/// few pixels, so a burst of presses stays clickable. One sort, so hovering
+/// press to start before its own end and outlast it. A later press that ends
+/// first hands the screen back, so it ends nothing unless this box would be
+/// painted over it. Never shorter than a few pixels, so a burst of presses
+/// stays clickable, and never past the press's own end. One sort, so hovering
 /// a long track stays cheap.
 pub fn keyboard_visible_ends(segments: &[Segment], secs_per_pixel: f64) -> Vec<Option<f64>> {
     let mut order: Vec<usize> = (0..segments.len()).collect();
@@ -2907,12 +2990,20 @@ pub fn keyboard_visible_ends(segments: &[Segment], secs_per_pixel: f64) -> Vec<O
         while next < order.len() && segments[order[next]].start <= segment.start {
             next += 1;
         }
-        if let Some(&following) = order.get(next) {
-            let start = segments[following].start;
-            if start < segment.end {
-                ends[index] =
-                    Some((start - 2.0 * secs_per_pixel).max(segment.start + 6.0 * secs_per_pixel));
-            }
+        // A later press that ends first is painted over this one only when
+        // it also comes later in the track's order; a drag can leave it
+        // earlier, and then this box has to make way for it.
+        let ending = order[next..]
+            .iter()
+            .map(|&later| (later, &segments[later]))
+            .take_while(|(_, later)| later.start < segment.end)
+            .find(|(later_index, later)| later.end >= segment.end || *later_index < index);
+        if let Some((_, later)) = ending {
+            ends[index] = Some(
+                (later.start - 2.0 * secs_per_pixel)
+                    .max(segment.start + 6.0 * secs_per_pixel)
+                    .min(segment.end),
+            );
         }
     }
     ends
@@ -3173,7 +3264,7 @@ fn render_transition_in(theme: &Theme, overlap_width: f32, clip_width: f32) -> A
     );
     div()
         .absolute()
-        .top_0()
+        .top(px(CLIP_GRAB_STRIP_HEIGHT))
         .bottom_0()
         .left_0()
         .w(px(band_width))
@@ -3409,6 +3500,10 @@ fn render_segment(
         // `interactMode === "split" && "timeline-scissors-cursor"`
         // (`TL/Track.tsx:107-108`). That cursor is an inline SVG data-URI;
         // this rev has the standard set only, so a crosshair stands in.
+        .when(
+            !placing && kind == TrackKind::Clip && model.clips.len() > 1,
+            |this| this.cursor(gpui::CursorStyle::OpenHand),
+        )
         .when(placing, |this| this.cursor(gpui::CursorStyle::Crosshair))
         .child(fill)
         .child(
@@ -3431,27 +3526,48 @@ fn render_segment(
                 }),
         )
         .when(!placing, |this| {
-            this.child(render_handle(theme, color, true, handle_opacity))
-                .child(render_handle(theme, color, false, handle_opacity))
+            let clip_width = (kind == TrackKind::Clip).then_some(width);
+            this.child(render_handle(
+                theme,
+                color,
+                true,
+                handle_opacity,
+                clip_width,
+            ))
+            .child(render_handle(
+                theme,
+                color,
+                false,
+                handle_opacity,
+                clip_width,
+            ))
         })
         .into_any_element()
 }
 
-fn render_handle(theme: &Theme, color: Hsla, start: bool, opacity: f32) -> impl IntoElement {
+fn render_handle(
+    theme: &Theme,
+    color: Hsla,
+    start: bool,
+    opacity: f32,
+    clip_width: Option<f32>,
+) -> impl IntoElement {
+    let reach = clip_width.map_or(10., |width| {
+        crate::editor_edits::clip_handle_reach(f64::from(width)) as f32
+    });
+    let overhang = if clip_width.is_some() { 0. } else { reach };
+    let inset = overhang + (reach - 3.).clamp(0., 5.);
     div()
         .absolute()
         .top_0()
         .bottom_0()
-        // `cursor-col-resize`.
         .cursor(gpui::CursorStyle::ResizeLeftRight)
-        // `w-5` with `-translate-x-1/2` / `translate-x-1/2`: the 20px box
-        // straddles the edge, 10px each side.
-        .w(px(20.))
+        .w(px(reach + overhang))
         .map(|this| {
             if start {
-                this.left(px(-10.))
+                this.left(px(-overhang))
             } else {
-                this.right(px(-10.))
+                this.right(px(-overhang))
             }
         })
         .flex()
@@ -3460,15 +3576,15 @@ fn render_handle(theme: &Theme, color: Hsla, start: bool, opacity: f32) -> impl 
         .child(
             div()
                 .absolute()
-                .w(px(3.))
+                .w(px(reach.min(3.)))
                 .h(px(16.))
                 .rounded(px(2.))
                 .bg(seg_handle(theme, color))
                 .map(|this| {
                     if start {
-                        this.left(px(15.))
+                        this.left(px(inset))
                     } else {
-                        this.right(px(15.))
+                        this.right(px(inset))
                     }
                 }),
         )
@@ -4882,12 +4998,12 @@ mod tests {
     #[test]
     fn clip_markings_stop_at_the_clip_edge() {
         // A 30s clip 10 minutes into a fully zoomed-out 30-minute timeline:
-        // the 30s grid spans the viewport, only the clip's own hairlines draw.
+        // only the line on the clip's own first frame draws inside it.
         let secs_per_pixel = 1800. / 1400.;
         let width = (30. / secs_per_pixel) as f32;
         let xs = clip_marking_xs(600., 600., &[], 0., 1800., secs_per_pixel, width);
         assert!(xs.iter().all(|x| (0. ..=width).contains(x)));
-        assert_eq!(xs.len(), 2);
+        assert_eq!(xs.len(), 1);
 
         // With a hold the grid is still mapped through it, and still clipped.
         let holds = [(605., 610.)];
@@ -4911,11 +5027,34 @@ mod tests {
         assert_eq!(marking_resolution(100.5), 10.0);
         assert_eq!(marking_resolution(200.0), 10.0);
         assert_eq!(marking_resolution(200.5), 30.0);
-        // Past the ladder's end it stays at 30 rather than growing.
-        assert_eq!(marking_resolution(5000.0), 30.0);
+        assert_eq!(marking_resolution(600.5), 60.0);
+        assert_eq!(marking_resolution(2_400.0), 120.0);
+        assert_eq!(marking_resolution(5_000.0), 300.0);
+        assert_eq!(marking_resolution(7_200.0), 600.0);
+        assert_eq!(marking_resolution(500_000.0), 3_600.0);
         // Degenerate zooms must not panic or pick something absurd.
         assert_eq!(marking_resolution(0.0), 0.5);
-        assert_eq!(marking_resolution(f64::INFINITY), 30.0);
+        assert_eq!(marking_resolution(f64::INFINITY), 3_600.0);
+    }
+
+    #[test]
+    fn a_long_recording_fits_with_a_readable_ruler() {
+        let total = 2_400.0;
+        let transform = Transform::fit_all(total);
+        assert_eq!(transform.zoom, total);
+        assert_eq!(transform.position, 0.0);
+        let resolution = marking_resolution(transform.zoom);
+        assert!(transform.zoom / resolution <= MAX_TIMELINE_MARKINGS);
+    }
+
+    #[test]
+    fn fitting_a_range_puts_it_in_view_with_room_either_side() {
+        let total = 2_400.0;
+        let transform = Transform::fit_range(600.0, 900.0, total);
+        assert!((transform.zoom - 330.0).abs() < 1e-9, "{transform:?}");
+        assert!((transform.position - 585.0).abs() < 1e-9, "{transform:?}");
+        assert_eq!(Transform::fit_range(900.0, 600.0, total), transform);
+        assert!(Transform::fit_range(10.0, 10.1, total).zoom >= MAX_ZOOM_IN);
     }
 
     /// The ruler's tick grid is absolute, not viewport-relative: panning by a
@@ -4939,8 +5078,7 @@ mod tests {
     fn initial_zoom_is_the_zoom_out_limit() {
         assert_eq!(Transform::initial(15.9).zoom, 15.9);
         assert_eq!(Transform::initial(0.0).position, 0.0);
-        // `Math.min(totalDuration(), 60 * 10)`.
-        assert_eq!(Transform::initial(3_600.0).zoom, 600.0);
+        assert_eq!(Transform::initial(3_600.0).zoom, 3_600.0);
     }
 
     #[test]
@@ -5043,31 +5181,36 @@ mod tests {
         assert_eq!(wide.position, 4.);
     }
 
-    /// A project longer than the 600s zoom-out limit can still be panned to
-    /// its end: the clamp uses `max(zoomOutLimit, totalDuration)`.
     #[test]
-    fn a_long_project_can_pan_past_the_zoom_out_limit() {
+    fn a_long_project_zooms_out_whole_and_pans_to_its_end() {
         let total = 1_800.0;
         let mut transform = Transform::initial(total);
-        assert_eq!(transform.zoom, 600.);
+        assert_eq!(transform.zoom, total);
+        transform.update_zoom(600., 0., total);
         transform.set_position(10_000., total);
         assert_eq!(transform.position, 1_800. + 4. - 600.);
     }
 
     #[test]
-    fn the_slider_maps_zoom_to_its_inverse_fraction() {
+    fn the_slider_is_logarithmic_between_the_whole_recording_and_the_floor() {
         let total = 60.0;
         let out = Transform::initial(total);
         assert_eq!(out.slider_fraction(total), 0.0, "fully out is fully left");
         let mut halfway = out;
         halfway.apply_slider(0.5, 0., total);
-        assert_eq!(halfway.zoom, 30.);
+        assert!((halfway.zoom - (60.0f64 * 3.0).sqrt()).abs() < 1e-9);
         assert!((halfway.slider_fraction(total) - 0.5).abs() < 1e-6);
-        // The top of the slider asks for zoom 0, which the clamp lifts to
-        // MAX_ZOOM_IN -- so the readout does not reach 1.
         let mut all_the_way = out;
         all_the_way.apply_slider(1.0, 0., total);
-        assert_eq!(all_the_way.zoom, MAX_ZOOM_IN);
+        assert!((all_the_way.zoom - MAX_ZOOM_IN).abs() < 1e-9);
+        assert!((all_the_way.slider_fraction(total) - 1.0).abs() < 1e-6);
+
+        let long = 2_400.0;
+        let mut middle = Transform::initial(long);
+        middle.apply_slider(0.5, 0., long);
+        assert!((middle.zoom - (2_400.0f64 * 3.0).sqrt()).abs() < 1e-6);
+
+        assert_eq!(Transform::initial(2.0).slider_fraction(2.0), 0.0);
     }
 
     /// `Mod+=` is `zoom / 1.1` and `Mod+-` is `zoom * 1.1`, both anchored on
@@ -5100,22 +5243,16 @@ mod tests {
     }
 
     #[test]
-    fn the_on_mount_fit_leaves_a_short_project_alone() {
-        // 1111px of content and 15.9s: 15.9 < 1111/80 = 13.9? No -- 15.9 is
-        // larger, so it zooms in to 13.89.
-        let total = 15.9;
-        let mut transform = Transform::initial(total);
-        transform.fit_on_mount(1111., total);
-        assert!(
-            (transform.zoom - 1111. / 80.).abs() < 1e-9,
-            "{}",
-            transform.zoom
-        );
-        // A project that already fits is untouched.
-        let mut wide = Transform::initial(5.0);
-        let before = wide.zoom;
-        wide.fit_on_mount(1111., 5.0);
-        assert_eq!(wide.zoom, before);
+    fn opening_zoom_keeps_the_editing_scale_and_fit_shows_the_whole_recording() {
+        for total in [0.5_f64, 5.0, 15.9, 2_520.0, 8_637.0] {
+            let mut transform = Transform::initial(total);
+            transform.fit_on_mount(1111., total);
+            assert_eq!(transform.zoom, total.min(1111. / 80.), "duration {total}");
+            assert_eq!(transform.position, 0., "duration {total}");
+            let fitted = Transform::fit_all(total);
+            assert_eq!(fitted.zoom, total);
+            assert_eq!(fitted.position, 0.);
+        }
     }
 
     #[test]
@@ -5236,10 +5373,10 @@ mod tests {
         assert!((middle.unwrap() - 30.).abs() < 1e-6);
     }
 
-    /// A key press that runs past the next one is drawn, and hit, only up
-    /// to it; the last press keeps its full length.
+    /// A key press that runs past a later one that outlasts it is drawn,
+    /// and hit, only up to it; the last press keeps its full length.
     #[test]
-    fn key_presses_end_where_the_next_one_begins() {
+    fn key_presses_end_where_one_that_outlasts_them_begins() {
         let press = |start: f64, end: f64| Segment {
             start,
             end,
@@ -5261,6 +5398,75 @@ mod tests {
             drawn_segments(TrackKind::Zoom, &segments, 0.01),
             std::borrow::Cow::Borrowed(_)
         ));
+    }
+
+    /// A press that starts later and ends first hands the screen back, so it
+    /// does not end the longer one; a press that outlasts it does.
+    #[test]
+    fn a_key_press_is_ended_only_by_one_that_outlasts_it() {
+        let press = |start: f64, end: f64| Segment {
+            start,
+            end,
+            lane: 0,
+            detail: SegmentDetail::Keyboard {
+                text: SharedString::new_static("a"),
+                typed: true,
+                keys: Arc::from(Vec::new()),
+            },
+        };
+        let inside = [press(0., 5.), press(1., 2.)];
+        let drawn = drawn_segments(TrackKind::Keyboard, &inside, 0.01);
+        assert_eq!(drawn[0].end, 5.);
+        assert_eq!(drawn[1].end, 2.);
+
+        let then_outlasted = [press(0., 5.), press(1., 2.), press(3., 6.)];
+        let drawn = drawn_segments(TrackKind::Keyboard, &then_outlasted, 0.01);
+        assert!((drawn[0].end - 2.98).abs() < 1e-9);
+        assert_eq!(drawn[1].end, 2.);
+        assert_eq!(drawn[2].end, 6.);
+    }
+
+    /// A press dragged inside a longer one sits earlier in the track's order
+    /// than the press around it, which is painted over it: the longer one
+    /// still stops where it starts, so it stays in view and in reach.
+    #[test]
+    fn a_key_press_dragged_inside_a_longer_one_still_ends_it() {
+        let press = |start: f64, end: f64| Segment {
+            start,
+            end,
+            lane: 0,
+            detail: SegmentDetail::Keyboard {
+                text: SharedString::new_static("a"),
+                typed: true,
+                keys: Arc::from(Vec::new()),
+            },
+        };
+        let dragged_inside = [press(1.5, 2.), press(1., 3.)];
+        let drawn = drawn_segments(TrackKind::Keyboard, &dragged_inside, 0.01);
+        assert_eq!(drawn[0].end, 2.);
+        assert!((drawn[1].end - 1.48).abs() < 1e-9);
+    }
+
+    /// The few pixels a cut-short press keeps never reach past its own end,
+    /// which is where a trim of it starts from.
+    #[test]
+    fn a_short_key_press_is_never_drawn_past_its_own_end() {
+        let press = |start: f64, end: f64| Segment {
+            start,
+            end,
+            lane: 0,
+            detail: SegmentDetail::Keyboard {
+                text: SharedString::new_static("a"),
+                typed: true,
+                keys: Arc::from(Vec::new()),
+            },
+        };
+        let segments = [press(0., 0.2), press(0.16, 0.32)];
+        let drawn = drawn_segments(TrackKind::Keyboard, &segments, 0.1);
+        assert_eq!(drawn[0].end, 0.2);
+        assert_eq!(drawn[1].end, 0.32);
+        let drawn = drawn_segments(TrackKind::Keyboard, &segments, 0.01);
+        assert!((drawn[0].end - 0.14).abs() < 1e-9);
     }
 
     // -- Labels -------------------------------------------------------------

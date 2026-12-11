@@ -22,7 +22,9 @@ Each run (`run-desktop.sh <desktop> <package> <out-dir> [KEY=VALUE...]`):
    start a Display recording from the overlay, approve the shortcut
    (`atspi-press.py`, the dialog's Add button) or click the tray item from a
    long-lived host connection (`sni-click.py`), approve the screen share, record
-   for a few seconds, stop with the same control. On GNOME, `LAUNCH=terminal
+   for a few seconds, stop with the same control. The tray helpers prefer
+   `cap-recording-stop`, then Cap's own item `cap`, then any other live item.
+   They skip items that have left the bus. On GNOME, `LAUNCH=terminal
    TRAY_CLICK=pointer GNOME_UNSAFE=1` takes the tray fallback by clicking the
    icon in the top bar and the entry of the menu it opens (`panel-locate.py`,
    `mutter-pointer.py`);
@@ -81,6 +83,13 @@ with its `so.cap.Cap.desktop` entry removed and once with it in place, and
 counts the launches that registered the app id with the portals.
 `AREA=x,y,width,height` makes the start-stop scenario record that area of the
 display and check the video is its size.
+`SCENARIO=tray-menu` checks Cap's own tray item: it must be registered, and
+each menu row (open the main window, Settings, Library, Streaming mode, a mode,
+Record > Display, Quit) must run in Cap. On GNOME with `GNOME_UNSAFE=1` the
+pointer clicks the icon and the row in the menu AppIndicator draws; rows in
+submenus, and every row elsewhere, are sent from a host connection
+(`sni-menu.py`). `sni-click.py` and the start-stop scenario's tray count skip
+Cap's own item, which is always there, and click the recording Stop control.
 `SCENARIO=export` records a clip, opens it in the editor and exports it to an
 MP4 and to a GIF (`CAP_GPUI_AUTO_EXPORT`), checking the length each file
 declares.
@@ -101,8 +110,11 @@ real login activates.
   ffmpeg feeds a 1280x720 test pattern, as YUYV, NV12 or MJPEG
   (`CAMERA_FORMAT`; CI runs all three). Cap waits for the Stop shortcut to start
   and to stop, pressed with real X input (xdotool), well before its 60 s
-  automatic stop. It checks the camera track is 1280x720 and as long as the
-  display track, about five seconds, and fails if any result is missing. It
+  automatic stop. Before it records, it drags the camera preview with the
+  pointer and checks the preview moved with it: on X11 the preview is an
+  override-redirect window, which no window manager moves. It checks the
+  camera track is 1280x720 and as long as the display track, about five
+  seconds, and fails if any result is missing. It
   needs root for modprobe, and runs in the Hyprland job, whose hosted runner
   can build the module.
 - `x11-capture.sh <cap-gpui> <ffmpeg lib dir> <out-dir>` records the display,

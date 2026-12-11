@@ -45,7 +45,7 @@ pub struct FinishResult {
 impl MP4File {
     pub fn init(
         tag: &'static str,
-        mut output: PathBuf,
+        output: PathBuf,
         faststart: bool,
         video: impl FnOnce(&mut format::context::Output) -> Result<H264Encoder, H264EncoderError>,
         audio: impl FnOnce(
@@ -53,13 +53,30 @@ impl MP4File {
         )
             -> Option<Result<Box<dyn AudioEncoder + Send>, Box<dyn std::error::Error>>>,
     ) -> Result<Self, InitError> {
-        output.set_extension("mp4");
+        Self::init_with_reserved_path(tag, output, None, faststart, video, audio)
+    }
 
-        if let Some(parent) = output.parent() {
-            let _ = std::fs::create_dir_all(parent);
+    pub fn init_with_reserved_path(
+        tag: &'static str,
+        mut output: PathBuf,
+        reserved_path: Option<&std::path::Path>,
+        faststart: bool,
+        video: impl FnOnce(&mut format::context::Output) -> Result<H264Encoder, H264EncoderError>,
+        audio: impl FnOnce(
+            &mut format::context::Output,
+        )
+            -> Option<Result<Box<dyn AudioEncoder + Send>, Box<dyn std::error::Error>>>,
+    ) -> Result<Self, InitError> {
+        let mut output = if let Some(path) = reserved_path {
+            format::output_as(path, "mp4")
+        } else {
+            output.set_extension("mp4");
+            if let Some(parent) = output.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            format::output(&output)
         }
-
-        let mut output = format::output(&output).map_err(InitError::Ffmpeg)?;
+        .map_err(InitError::Ffmpeg)?;
 
         trace!("Preparing encoders for mp4 file");
 

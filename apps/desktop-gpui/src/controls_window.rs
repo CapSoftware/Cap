@@ -33,6 +33,9 @@ pub struct ControlsWindow {
     has_microphone: bool,
     #[cfg(target_os = "linux")]
     confirmation_pending: bool,
+    /// Linux: off screen while a screenshot grabs ([`hide_for_capture`]).
+    #[cfg(target_os = "linux")]
+    hidden_for_capture: bool,
     /// Repaints the timer. An inactive window is repainted lazily by the
     /// platform, so the tick both notifies and asks for a frame explicitly.
     _tick: gpui::Task<()>,
@@ -84,12 +87,11 @@ fn settings_panel_height(microphone_rows: usize, camera_rows: usize, cap: f32) -
 /// so there the bar moves down as the panel opens. Growth stays within the
 /// room measured below the window when the panel opened, and the panel
 /// scrolls instead of pushing Stop off screen.
-fn settings_panel_cap(issue: bool, room_below: f32) -> f32 {
+fn settings_panel_cap(issue: bool, draw_tools: bool, room_below: f32) -> f32 {
     if cfg!(target_os = "linux") {
         let window =
             crate::app_windows::CONTROLS_HEIGHT + room_below.max(0.) - SETTINGS_LINUX_SCREEN_MARGIN;
-        // Linux has no drawing tools.
-        (window - controls_height(issue, false, None) - SETTINGS_PANEL_GAP)
+        (window - controls_height(issue, draw_tools, None) - SETTINGS_PANEL_GAP)
             .clamp(2. * SETTINGS_ROW_HEIGHT, SETTINGS_PANEL_MAX_HEIGHT)
     } else {
         SETTINGS_PANEL_MAX_HEIGHT
@@ -118,6 +120,15 @@ fn controls_height(issue: bool, draw_tools: bool, settings_panel: Option<f32>) -
         height += panel + SETTINGS_PANEL_GAP;
     }
     height
+}
+
+/// The most the bar's window grows past its opening height on Linux: the
+/// issue card, the drawing tools and the tallest settings panel.
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_settings_growth() -> f32 {
+    (controls_height(true, true, Some(SETTINGS_PANEL_MAX_HEIGHT))
+        - crate::app_windows::CONTROLS_HEIGHT)
+        .max(0.)
 }
 
 #[derive(Clone, Copy)]
@@ -186,6 +197,8 @@ impl ControlsWindow {
             has_microphone,
             #[cfg(target_os = "linux")]
             confirmation_pending: false,
+            #[cfg(target_os = "linux")]
+            hidden_for_capture: false,
             _tick: gpui::Task::ready(()),
             ticking_live: false,
             level_bar,
@@ -232,7 +245,7 @@ impl ControlsWindow {
             settings_panel_height(
                 microphones,
                 cameras,
-                settings_panel_cap(issue, self.room_below),
+                settings_panel_cap(issue, self.draw_mode.read(cx).drawing, self.room_below),
             )
         });
         let draw_tools = self.draw_mode.read(cx).drawing;
@@ -499,13 +512,15 @@ impl ControlsWindow {
     /// its tooltip where the recording cannot carry the strokes.
     fn render_draw(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = self.theme;
-        let availability = live_draw::availability(self.session.read(cx));
+        let availability = live_draw::availability(self.session.read(cx), cx);
         let available = availability.is_ok();
         let drawing = self.draw_mode.read(cx).drawing;
         let (label, keys) = if drawing {
             (tr::controls::draw::stop(), vec!["Esc".to_string()])
         } else if availability == Err(live_draw::Unavailable::WindowRecording) {
             (tr::controls::draw::window_unavailable(), Vec::new())
+        } else if availability == Err(live_draw::Unavailable::Desktop) {
+            (tr::controls::draw::desktop_unavailable(), Vec::new())
         } else {
             (
                 tr::controls::draw::start(),
@@ -1092,6 +1107,7 @@ impl ControlsWindow {
             .w_full()
             .max_h(px(settings_panel_cap(
                 self.issue(cx).is_some(),
+                self.draw_mode.read(cx).drawing,
                 self.room_below,
             )))
             .mb(px(8.))
@@ -1374,7 +1390,11 @@ impl ControlsWindow {
                     .border_color(theme.gray_5)
                     .p(px(4.))
                     .hover(|style| style.bg(Theme::with_alpha(theme.gray_12, 0.04)))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    .on_mouse_down(MouseButton::Left, |_, window, _cx| {
+                        #[cfg(target_os = "linux")]
+                        if crate::app_windows::controls_drag_locked(_cx) {
+                            return;
+                        }
                         window.start_window_move();
                     })
                     .child(
@@ -1388,7 +1408,11 @@ impl ControlsWindow {
 }
 
 impl Render for ControlsWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        #[cfg(target_os = "linux")]
+        if self.hidden_for_capture {
+            return div().size_full().into_any_element();
+        }
         self.theme.refresh(window, cx, false);
         let issue = self.issue(cx);
 
@@ -1435,6 +1459,257 @@ impl Render for ControlsWindow {
                 this.child(self.render_draw_tools(cx))
             })
             .child(self.render_bar(cx))
+            .into_any_element()
+    }
+}
+
+/// Screenshots leave the recording bar out on every system. macOS and Windows
+/// leave it out of their grabs while it stays on screen; Linux grabs what is on
+/// screen, so there the bar steps off screen for a grab (unmapped on X11, an
+/// empty frame on Wayland) and comes back once the grab has its pixels.
+///
+/// One capture's hold on the bar, from [`hide_for_capture`] to
+/// [`show_after_capture`]. A hold that outlives its time limit has let go
+/// already, and ending it then does nothing.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CaptureHold {
+    #[cfg(target_os = "linux")]
+    id: Option<u64>,
+    /// The bar was on screen: the caller's cue to let a frame land before
+    /// grabbing.
+    pub was_up: bool,
+}
+
+pub fn hide_for_capture(cx: &mut gpui::App) -> CaptureHold {
+    #[cfg(target_os = "linux")]
+    {
+        let (id, was_up) = capture_hold::begin(false, cx);
+        CaptureHold {
+            id: Some(id),
+            was_up,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cx;
+        CaptureHold::default()
+    }
+}
+
+/// [`hide_for_capture`] for a picker's freeze grab, held until the picker is
+/// up ([`release_picker_hold`]). Returns whether the bar was on screen.
+pub fn hide_for_picker(cx: &mut gpui::App) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        capture_hold::begin(true, cx).1
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cx;
+        false
+    }
+}
+
+/// The picker is up, or could not open: its freeze grab is done.
+pub fn release_picker_hold(cx: &mut gpui::App) {
+    #[cfg(target_os = "linux")]
+    capture_hold::end_picker(cx);
+    #[cfg(not(target_os = "linux"))]
+    let _ = cx;
+}
+
+/// The grab `hold` made room for has its pixels.
+pub fn show_after_capture(hold: CaptureHold, cx: &mut gpui::App) {
+    #[cfg(target_os = "linux")]
+    if let Some(id) = hold.id {
+        capture_hold::end(id, cx);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (hold, cx);
+}
+
+/// A scrolling capture takes its frames from the screen for as long as its
+/// worker runs, so the bar stays away from its start (`true`) until its last
+/// frame (`false`). Each session's start and end pair up: one whose worker
+/// finishes late leaves a newer session's hold in place.
+pub fn hold_for_scrolling(held: bool, cx: &mut gpui::App) {
+    #[cfg(target_os = "linux")]
+    capture_hold::scrolling(held, cx);
+    #[cfg(not(target_os = "linux"))]
+    let _ = (held, cx);
+}
+
+#[cfg(target_os = "linux")]
+mod capture_hold {
+    use std::time::Duration;
+
+    use gpui::App;
+
+    /// The longest one grab keeps the bar away: the capture ends its hold
+    /// itself; this is only for one that never reports back.
+    const LONGEST: Duration = Duration::from_secs(5);
+
+    #[derive(Default)]
+    struct Holds {
+        holds: Vec<u64>,
+        next: u64,
+        /// The hold a picker's freeze grab took.
+        picker: Option<u64>,
+        /// Scrolling captures whose worker is still taking frames.
+        scrolling: u32,
+    }
+
+    impl gpui::Global for Holds {}
+
+    impl Holds {
+        fn active(&self) -> bool {
+            !self.holds.is_empty() || self.scrolling > 0
+        }
+
+        fn scrolling(&mut self, held: bool) {
+            self.scrolling = if held {
+                self.scrolling + 1
+            } else {
+                self.scrolling.saturating_sub(1)
+            };
+        }
+
+        fn take(&mut self, picker: bool) -> u64 {
+            self.next += 1;
+            self.holds.push(self.next);
+            if picker {
+                self.picker = Some(self.next);
+            }
+            self.next
+        }
+
+        /// Ends `hold`. False when it had ended already.
+        fn end(&mut self, hold: u64) -> bool {
+            let before = self.holds.len();
+            self.holds.retain(|held| *held != hold);
+            if self.picker == Some(hold) {
+                self.picker = None;
+            }
+            self.holds.len() != before
+        }
+    }
+
+    pub(super) fn begin(picker: bool, cx: &mut App) -> (u64, bool) {
+        let hold = cx.default_global::<Holds>().take(picker);
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(LONGEST).await;
+            let _ = cx.update(|cx| end(hold, cx));
+        })
+        .detach();
+        (hold, sync(cx))
+    }
+
+    pub(super) fn end_picker(cx: &mut App) {
+        if let Some(hold) = cx.try_global::<Holds>().and_then(|holds| holds.picker) {
+            end(hold, cx);
+        }
+    }
+
+    pub(super) fn end(hold: u64, cx: &mut App) {
+        if cx.has_global::<Holds>() && cx.global_mut::<Holds>().end(hold) {
+            sync(cx);
+        }
+    }
+
+    pub(super) fn scrolling(held: bool, cx: &mut App) {
+        cx.default_global::<Holds>().scrolling(held);
+        sync(cx);
+    }
+
+    /// Takes the bar off screen while any hold is on, and back once none is.
+    /// Returns whether this call took it off screen.
+    fn sync(cx: &mut App) -> bool {
+        let hidden = cx.try_global::<Holds>().is_some_and(Holds::active);
+        let Some(handle) = cx
+            .try_global::<crate::app_windows::AppWindows>()
+            .and_then(|windows| windows.controls)
+        else {
+            return false;
+        };
+        handle
+            .update(cx, |view, window, cx| {
+                if view.hidden_for_capture == hidden {
+                    return false;
+                }
+                view.hidden_for_capture = hidden;
+                if crate::platform::x11_window_id(window).is_some() {
+                    if let Err(error) = crate::platform::set_x11_window_visible(window, !hidden) {
+                        tracing::debug!(%error, "recording bar could not leave the screen");
+                    }
+                } else {
+                    // Wayland: the empty frame still takes the pointer, which
+                    // would keep a scrolling capture's wheel from the app below.
+                    crate::linux_input::set_click_through(window, hidden);
+                }
+                tracing::info!(hidden, "recording bar for a screenshot");
+                cx.notify();
+                hidden
+            })
+            .unwrap_or(false)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::Holds;
+
+        #[test]
+        fn the_bar_comes_back_once_every_grab_has_its_pixels() {
+            let mut holds = Holds::default();
+            let picker = holds.take(true);
+            let shot = holds.take(false);
+            assert!(holds.active());
+            assert!(holds.end(picker));
+            assert_eq!(holds.picker, None);
+            assert!(holds.active(), "the screenshot still holds the bar");
+            assert!(holds.end(shot));
+            assert!(!holds.active());
+            assert!(!holds.end(shot), "a hold ends once");
+        }
+
+        #[test]
+        fn a_late_end_leaves_a_newer_capture_holding_the_bar() {
+            let mut holds = Holds::default();
+            let first = holds.take(false);
+            // The first capture's time limit lets go of it.
+            assert!(holds.end(first));
+            let second = holds.take(false);
+            // The first capture reports back late: nothing of the second's goes.
+            assert!(!holds.end(first));
+            assert!(holds.active());
+            assert!(holds.end(second));
+            assert!(!holds.active());
+        }
+
+        #[test]
+        fn a_scrolling_capture_holds_the_bar_until_it_ends() {
+            let mut holds = Holds::default();
+            holds.scrolling(true);
+            let shot = holds.take(false);
+            holds.end(shot);
+            assert!(holds.active());
+            holds.scrolling(false);
+            assert!(!holds.active());
+        }
+
+        #[test]
+        fn an_old_scrolling_worker_ending_late_leaves_the_new_session_holding() {
+            let mut holds = Holds::default();
+            holds.scrolling(true);
+            // Done: the panels close; a new session starts before the old
+            // worker has its last frame.
+            holds.scrolling(true);
+            holds.scrolling(false);
+            assert!(holds.active(), "the new session still holds the bar");
+            holds.scrolling(false);
+            assert!(!holds.active());
+            holds.scrolling(false);
+            assert!(!holds.active(), "an extra end does not wrap around");
+        }
     }
 }
 
@@ -1544,15 +1819,18 @@ mod repaint_tests {
     #[test]
     fn the_linux_bar_never_grows_past_the_room_below_it() {
         for issue in [false, true] {
-            for room in [48., 120., 400.] {
-                let panel = settings_panel_height(40, 40, settings_panel_cap(issue, room));
-                let grown = controls_height(issue, false, Some(panel))
-                    .max(crate::app_windows::CONTROLS_HEIGHT)
-                    - crate::app_windows::CONTROLS_HEIGHT;
-                assert!(
-                    grown <= room || panel <= 2. * SETTINGS_ROW_HEIGHT,
-                    "issue {issue}, room {room}: grew {grown}"
-                );
+            for draw_tools in [false, true] {
+                for room in [48., 120., 400.] {
+                    let cap = settings_panel_cap(issue, draw_tools, room);
+                    let panel = settings_panel_height(40, 40, cap);
+                    let grown = controls_height(issue, draw_tools, Some(panel))
+                        .max(crate::app_windows::CONTROLS_HEIGHT)
+                        - crate::app_windows::CONTROLS_HEIGHT;
+                    assert!(
+                        grown <= room || panel <= 2. * SETTINGS_ROW_HEIGHT,
+                        "issue {issue}, drawing {draw_tools}, room {room}: grew {grown}"
+                    );
+                }
             }
         }
     }

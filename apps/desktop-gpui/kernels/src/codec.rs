@@ -66,16 +66,32 @@ pub fn write_png_file(
     compression: image::codecs::png::CompressionType,
     filter: image::codecs::png::FilterType,
 ) -> image::ImageResult<()> {
+    write_png(
+        std::io::BufWriter::new(file),
+        data,
+        width,
+        height,
+        color,
+        compression,
+        filter,
+    )
+}
+
+pub fn write_png<W: std::io::Write>(
+    out: W,
+    data: &[u8],
+    width: u32,
+    height: u32,
+    color: image::ExtendedColorType,
+    compression: image::codecs::png::CompressionType,
+    filter: image::codecs::png::FilterType,
+) -> image::ImageResult<()> {
     if compression == image::codecs::png::CompressionType::Default
         && filter == image::codecs::png::FilterType::Adaptive
     {
-        return crate::png::write(std::io::BufWriter::new(file), data, width, height, color);
+        return crate::png::write(out, data, width, height, color);
     }
-    let encoder = image::codecs::png::PngEncoder::new_with_quality(
-        std::io::BufWriter::new(file),
-        compression,
-        filter,
-    );
+    let encoder = image::codecs::png::PngEncoder::new_with_quality(out, compression, filter);
     encoder.write_image(data, width, height, color)
 }
 

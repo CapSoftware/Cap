@@ -15,7 +15,13 @@ use std::{
 use serde_json::Value;
 
 fn cap() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_cap"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cap"));
+    command
+        .env_remove("CAP_AGENT_TOKEN")
+        .env_remove("CAP_API_KEY")
+        .env("CAP_DISABLE_STORED_AUTH", "1")
+        .env("CAP_SERVER_URL", "http://127.0.0.1:9");
+    command
 }
 
 fn run(args: &[&str]) -> Output {
@@ -285,6 +291,7 @@ fn doctor_json_is_parseable() {
     let output = run(&["doctor", "--format", "json"]);
     // doctor may report failing checks; it should still emit valid JSON and exit 0.
     let json = parse_json(&output);
+    assert_eq!(json["schemaVersion"], 3);
     assert_eq!(json["version"]["name"], "cap");
     assert!(json["checks"].is_array());
     assert!(json["ok"].is_boolean());
@@ -865,6 +872,219 @@ fn recordings_list_follows_desktop_storage_unless_dir_is_explicit() {
     );
 }
 
+#[cfg(unix)]
+fn isolated_cap(home: &Path) -> Command {
+    let mut command = cap();
+    command
+        .env("HOME", home)
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("CODEX_HOME", home.join("external-codex"))
+        .env("CAP_GPUI_APP_DATA_DIR", home.join("isolated"))
+        .env_remove("CAP_GPUI_RECORDINGS_DIR")
+        .env_remove("CAP_GPUI_TAURI_STORE")
+        .env_remove("CAP_DISABLE_STORED_AUTH");
+    command
+}
+
+#[cfg(unix)]
+#[test]
+fn isolated_profile_limits_cli_and_studio_discovery_but_keeps_explicit_directories() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let profile = home.join("isolated");
+    let project = profile.join("recordings/local.cap");
+    let external = home.join("external");
+    let redirected = home.join("redirected");
+    for path in [
+        &project,
+        &external.join("explicit.cap"),
+        &redirected.join("redirected.cap"),
+        &home.join("data/so.cap.desktop/recordings/installed.cap"),
+        &home.join("Library/Application Support/so.cap.desktop/recordings/installed.cap"),
+    ] {
+        write_single_segment_meta(path);
+    }
+    std::fs::write(
+        profile.join("store"),
+        serde_json::json!({"general_settings": {
+            "recordingsPath": external, "previousRecordingsPaths": [redirected]
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let list = |command: &mut Command| {
+        let output = command
+            .args(["recordings", "list", "--json"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", stderr(&output));
+        parse_json(&output)
+    };
+    let rows = list(&mut isolated_cap(home));
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["path"], project.to_str().unwrap());
+    let rows = list(isolated_cap(home).env("CAP_GPUI_RECORDINGS_DIR", &redirected));
+    assert_eq!(
+        rows[0]["path"],
+        redirected.join("redirected.cap").to_str().unwrap()
+    );
+    let rows = list(isolated_cap(home).env("CAP_GPUI_APP_DATA_DIR", home.join("missing")));
+    assert_eq!(rows, serde_json::json!([]));
+
+    let (mut session, _) =
+        McpSession::start_command(isolated_cap(home).args(["mcp", "serve", "--studio=edit"]));
+    for (args, expected) in [
+        (serde_json::json!({}), project),
+        (
+            serde_json::json!({"directory": external}),
+            external.join("explicit.cap"),
+        ),
+    ] {
+        let (result, _) = session.call("studio_projects", args);
+        assert_eq!(result["structuredContent"]["total"], 1);
+        assert_eq!(
+            result["structuredContent"]["projects"][0]["path"],
+            expected.to_str().unwrap()
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn isolated_profile_lists_absolute_studio_paths_for_relative_overrides() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let project = home.join("isolated/recordings/demo.cap");
+    write_single_segment_meta(&project);
+    for (key, directory) in [
+        ("CAP_GPUI_APP_DATA_DIR", "isolated"),
+        ("CAP_GPUI_RECORDINGS_DIR", "isolated/recordings"),
+    ] {
+        let (mut session, _) = McpSession::start_command(
+            isolated_cap(home)
+                .current_dir(home)
+                .env(key, directory)
+                .args(["mcp", "serve", "--studio=edit"]),
+        );
+        let (result, _) = session.call("studio_projects", serde_json::json!({}));
+        let path = Path::new(
+            result["structuredContent"]["projects"][0]["path"]
+                .as_str()
+                .unwrap(),
+        );
+        assert!(path.is_absolute());
+        assert_eq!(
+            path.canonicalize().unwrap(),
+            project.canonicalize().unwrap()
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn isolated_profile_ignores_saved_auth_and_accepts_explicit_keys() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    for dir in [
+        "data/so.cap.desktop",
+        "Library/Application Support/so.cap.desktop",
+        "isolated",
+    ] {
+        std::fs::create_dir_all(home.join(dir)).unwrap();
+        std::fs::write(
+            home.join(dir).join("store"),
+            serde_json::json!({
+                "auth": {"secret": {"api_key": "fake-saved-key"}},
+                "general_settings": {"serverUrl": "https://saved.invalid"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    let login = isolated_cap(home)
+        .args(["auth", "login", "--no-open", "--timeout", "1", "--json"])
+        .output()
+        .unwrap();
+    assert!(!login.status.success());
+    assert!(
+        parse_json(&login)["error"]
+            .as_str()
+            .unwrap()
+            .contains("CAP_GPUI_APP_DATA_DIR")
+    );
+    let mut command = isolated_cap(home);
+    command
+        .env_remove("CAP_SERVER_URL")
+        .args(["auth", "status", "--json"]);
+    let status = parse_json(&command.output().unwrap());
+    assert_eq!(status["credentialPresent"], false);
+    assert_eq!(status["server"], "https://cap.so");
+    let status = parse_json(
+        &command
+            .env("CAP_API_KEY", "explicit-fake-key")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(status["source"], "env");
+    assert_eq!(status["server"], "https://cap.so");
+}
+
+#[cfg(unix)]
+#[test]
+fn isolated_profile_keeps_sessions_and_automations_local_and_skips_agent_setup() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    for (root, id) in [(".cap", "other"), ("isolated", "local")] {
+        let sessions = home.join(root).join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(
+            sessions.join(format!("{id}.json")),
+            serde_json::json!({
+                "recordingId": id, "pid": 1, "path": home.join(id), "status": "stopped"
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        home.join("isolated/store"),
+        r#"{"automations":{"version":42,"rules":[]}}"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        parse_json(
+            &isolated_cap(home)
+                .args(args)
+                .arg("--json")
+                .output()
+                .unwrap(),
+        )
+    };
+    let sessions = run(&["record", "status"]);
+    assert_eq!(sessions.as_array().unwrap().len(), 1);
+    assert_eq!(sessions[0]["recordingId"], "local");
+    assert_eq!(run(&["automations", "list"])["version"], 42);
+    for component in ["skill", "mcp"] {
+        let result = run(&[
+            "agents",
+            "install",
+            "--target",
+            "codex",
+            "--component",
+            component,
+            "--dry-run",
+        ]);
+        assert!(
+            result["error"]
+                .as_str()
+                .unwrap()
+                .contains("CAP_GPUI_APP_DATA_DIR")
+        );
+    }
+    assert!(!home.join("external-codex").exists());
+}
+
 #[test]
 fn project_config_set_then_get_roundtrips() {
     let dir = tempfile::tempdir().unwrap();
@@ -940,6 +1160,23 @@ fn project_config_commands_reject_directories_without_recordings() {
 }
 
 #[test]
+fn inconclusive_playback_prints_one_json_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = cap()
+        .args(["selftest", "playback", "--project"])
+        .arg(dir.path().join("missing.cap"))
+        .args(["--skip-export", "--json"])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let report = parse_json(&output);
+    assert_eq!(report["verdict"], "inconclusive");
+    assert!(report["summary"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(stderr(&output).contains("sync check inconclusive"));
+}
+
+#[test]
 fn export_missing_project_emits_json_error_event() {
     let output = run(&["export", "/this/path/does/not/exist.cap", "--progress-json"]);
     assert!(!output.status.success());
@@ -1008,6 +1245,18 @@ fn guide_json_is_parseable_and_self_describing() {
     assert!(json["env"].is_array());
     assert!(json["outputConvention"].is_object());
     let commands = serde_json::to_string(&json["commands"]).unwrap();
+    for name in [
+        "project edit",
+        "project undo",
+        "project frame",
+        "project effects",
+        "project asset",
+        "project activity",
+        "--studio",
+        "--window-only",
+    ] {
+        assert!(commands.contains(name), "{name}");
+    }
     assert!(commands.contains("caps unlock"));
     assert!(commands.contains("caps comments|reactions|update|sharing"));
     assert!(commands.contains("caps import loom"));
@@ -1174,23 +1423,31 @@ fn sharing_requires_one_visibility_flag() {
 
 #[test]
 fn agent_installer_dry_run_is_machine_readable() {
-    let output = run(&[
-        "agents",
-        "install",
-        "--target",
-        "codex",
-        "--component",
-        "all",
-        "--dry-run",
-        "--yes",
-        "--format",
-        "json",
-    ]);
+    let home = tempfile::tempdir().unwrap();
+    let codex_home = home.path().join(".codex");
+    let output = cap()
+        .args([
+            "agents",
+            "install",
+            "--target",
+            "codex",
+            "--component",
+            "all",
+            "--dry-run",
+            "--yes",
+            "--format",
+            "json",
+        ])
+        .env("HOME", home.path())
+        .env("CODEX_HOME", &codex_home)
+        .output()
+        .unwrap();
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let json = parse_json(&output);
     assert_eq!(json["target"], "codex");
     assert_eq!(json["dryRun"], true);
     assert_eq!(json["applied"], false);
+    assert!(!codex_home.exists());
     let changes = json["changes"].as_array().expect("changes array");
     let count = |component: &str| {
         changes
@@ -1314,6 +1571,11 @@ fn mcp_stdout_is_protocol_only_and_exposes_expected_tools() {
             .find(|tool| tool["name"] == name)
             .unwrap_or_else(|| panic!("missing MCP tool {name}"))
     };
+    assert!(
+        tool_list
+            .iter()
+            .all(|tool| !tool["name"].as_str().unwrap().starts_with("studio_"))
+    );
     assert_eq!(tool("caps_list")["annotations"]["idempotentHint"], true);
     assert_eq!(
         tool("caps_import_loom")["annotations"]["idempotentHint"],
@@ -1381,6 +1643,637 @@ fn mcp_stdout_is_protocol_only_and_exposes_expected_tools() {
     assert!(!serialized.contains("access_key_id"));
     assert!(!serialized.contains("secret_access_key"));
     assert!(!serialized.contains("image_data"));
+}
+
+#[test]
+fn cloud_only_mcp_defers_authentication_until_a_cloud_request() {
+    let (mut session, initialized) = McpSession::start_profile("invalid", None);
+    assert_eq!(initialized["result"]["serverInfo"]["name"], "cap");
+    for method in ["tools/list", "resources/list", "resources/templates/list"] {
+        let (reply, _) = session.request(method, serde_json::json!({}));
+        assert!(reply["result"].is_object(), "{method}: {reply}");
+    }
+    let (failed, _) = session.call("caps_list", serde_json::json!({}));
+    assert_eq!(failed["isError"], true);
+    assert_eq!(mcp_payload(&failed)["code"], "AUTH_REQUIRED");
+    let (reply, _) = session.request("tools/list", serde_json::json!({}));
+    assert!(reply["result"]["tools"].is_array());
+}
+
+#[test]
+fn mcp_studio_profiles_limit_listed_and_callable_tools() {
+    use std::collections::BTreeSet;
+
+    let capture = BTreeSet::from([
+        "studio_doctor",
+        "studio_validate",
+        "studio_targets",
+        "studio_screenshot",
+        "studio_record_start",
+        "studio_record_status",
+        "studio_record_stop",
+    ]);
+    let edit = BTreeSet::from([
+        "studio_doctor",
+        "studio_validate",
+        "studio_projects",
+        "studio_inspect",
+        "studio_activity",
+        "studio_asset",
+        "studio_effects",
+        "studio_edit",
+        "studio_undo",
+        "studio_frame",
+        "studio_export",
+        "studio_export_status",
+    ]);
+    let mut all = &capture | &edit;
+    all.insert("studio_upload");
+    let none = BTreeSet::new();
+    let mut cloud = BTreeSet::new();
+    for (flag, expected, instruction) in [
+        (None, &none, "Local Studio tools are off"),
+        (Some("--studio=capture"), &capture, "Studio capture access"),
+        (Some("--studio=edit"), &edit, "Studio editing access"),
+        (Some("--studio"), &all, "Full Studio access"),
+        (Some("--studio=all"), &all, "Full Studio access"),
+    ] {
+        let (mut session, init) = McpSession::start_profile("http://127.0.0.1:9", flag);
+        let instructions = init["result"]["instructions"].as_str().unwrap();
+        assert!(
+            instructions.contains(instruction),
+            "{flag:?}: {instructions}"
+        );
+        let (response, _) = session.request("tools/list", serde_json::json!({}));
+        let names = response["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap());
+        let studio: BTreeSet<_> = names
+            .clone()
+            .filter(|name| name.starts_with("studio_"))
+            .collect();
+        assert_eq!(&studio, expected, "{flag:?}");
+        let other: BTreeSet<_> = names
+            .filter(|name| !name.starts_with("studio_"))
+            .map(str::to_owned)
+            .collect();
+        if flag.is_none() {
+            assert!(other.contains("caps_list"));
+            assert!(other.contains("developer_video_upload"));
+            cloud = other;
+        } else {
+            assert_eq!(other, cloud, "{flag:?}");
+        }
+        for name in all.difference(expected) {
+            let (reply, _) = session.request(
+                "tools/call",
+                serde_json::json!({"name":name,"arguments":{"probe":true}}),
+            );
+            assert_eq!(reply["error"]["code"], -32602, "{flag:?} {name}: {reply}");
+            assert_eq!(
+                reply["error"]["message"], "tool not found",
+                "{flag:?} {name}: {reply}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mcp_rejects_ambiguous_or_unknown_studio_profiles() {
+    for args in [
+        &["--studio", "capture"][..],
+        &["--studio="],
+        &["--studio=unknown"],
+        &["--studio=capture", "--studio=edit"],
+    ] {
+        let output = cap().args(["mcp", "serve"]).args(args).output().unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn trusted_mcp_edits_locally_without_cloud_auth_or_automations() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project with spaces.cap");
+    write_single_segment_meta(&project);
+    let display = project.join("content/display.mp4");
+    write_test_media(&display);
+    let original = std::fs::read(&display).unwrap();
+    let mut child = cap()
+        .args(["mcp", "serve", "--studio"])
+        .env("CAP_AGENT_TOKEN", "synthetic")
+        .env("CAP_SERVER_URL", "invalid")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (lines, responses) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            if lines.send(line.unwrap()).is_err() {
+                return;
+            }
+        }
+    });
+    let response = || {
+        let line = responses.recv_timeout(Duration::from_secs(15)).unwrap();
+        let value: Value = serde_json::from_str(&line).unwrap();
+        assert!(value["error"].is_null(), "{value}");
+        value["result"].clone()
+    };
+    writeln!(stdin, "{}", serde_json::json!({
+        "jsonrpc":"2.0", "id":1, "method":"initialize",
+        "params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"cap-local-test","version":"1"}}
+    })).unwrap();
+    assert_eq!(response()["serverInfo"]["name"], "cap");
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})
+    )
+    .unwrap();
+    let tools = response();
+    let list = tools["tools"].as_array().unwrap();
+    for name in [
+        "studio_doctor",
+        "studio_targets",
+        "studio_screenshot",
+        "studio_record_start",
+        "studio_record_status",
+        "studio_record_stop",
+        "studio_projects",
+        "studio_validate",
+        "studio_inspect",
+        "studio_activity",
+        "studio_effects",
+        "studio_edit",
+        "studio_undo",
+        "studio_asset",
+        "studio_export",
+        "studio_export_status",
+        "studio_frame",
+    ] {
+        let tool = list
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("Missing {name}"));
+        assert_eq!(tool["annotations"]["openWorldHint"], false);
+        assert_eq!(tool["inputSchema"]["type"], "object");
+    }
+    let mut id = 2;
+    let mut call = |name: &str, arguments: Value, expect_error: bool| {
+        id += 1;
+        writeln!(stdin, "{}", serde_json::json!({
+            "jsonrpc":"2.0","method":"tools/call","id":id,"params":{"name":name,"arguments":arguments}
+        })).unwrap();
+        let result = response();
+        assert_eq!(
+            result["isError"].as_bool().unwrap_or(false),
+            expect_error,
+            "{name}: {result}"
+        );
+        result["structuredContent"].clone()
+    };
+    let target = serde_json::json!({"project": project});
+    let projects = call(
+        "studio_projects",
+        serde_json::json!({"directory": root.path()}),
+        false,
+    );
+    assert_eq!(projects["projects"][0]["path"], target["project"]);
+    assert_eq!(
+        call("studio_validate", target.clone(), false)["valid"],
+        true
+    );
+    let old = call("studio_inspect", target.clone(), false);
+    assert_eq!(old["sources"][0]["width"], 32);
+    assert_eq!(
+        call("studio_activity", target.clone(), false)["clicks"],
+        serde_json::json!([])
+    );
+    let example = call(
+        "studio_effects",
+        serde_json::json!({"track":"zoomSegments"}),
+        false,
+    );
+    let mut request = serde_json::json!({
+        "project":project, "if_revision":old["revision"], "dry_run":true, "changes":example["entries"][0]["example"]
+    });
+    request["changes"]["append"]["zoomSegments"][0]["end"] = serde_json::json!(0.5);
+    let preview = call("studio_edit", request.clone(), false);
+    assert!(!project.join("project-config.json").exists());
+    request["dry_run"] = Value::Bool(false);
+    let actual = call("studio_edit", request.clone(), false);
+    assert_eq!(actual["revision"], preview["proposedRevision"]);
+    assert_ne!(actual["revision"], old["revision"]);
+    call("studio_edit", request, true);
+    let after = call("studio_inspect", target.clone(), false);
+    assert_eq!(after["config"]["timeline"]["zoomSegments"][0]["end"], 0.5);
+    let undo = call(
+        "studio_undo",
+        serde_json::json!({"project":project,"if_revision":actual["revision"]}),
+        false,
+    );
+    assert_eq!(undo["revision"], old["revision"]);
+    assert!(!project.join("project-config.json").exists());
+    call(
+        "studio_export",
+        serde_json::json!({"project":project,"output":display}),
+        true,
+    );
+    assert_eq!(std::fs::read(&display).unwrap(), original);
+    call(
+        "studio_frame",
+        serde_json::json!({"project":project,"time":0.2,"frame":6}),
+        true,
+    );
+    call(
+        "studio_export_status",
+        serde_json::json!({"export_id":"unknown"}),
+        true,
+    );
+    let refusal = call(
+        "studio_upload",
+        serde_json::json!({"file":display,"confirmed":false}),
+        true,
+    );
+    assert_eq!(refusal["code"], "APPROVAL_REQUIRED");
+    let unfinished = root.path().join("active.cap");
+    std::fs::create_dir(&unfinished).unwrap();
+    let metadata = unfinished.join("recording-meta.json");
+    let in_progress = serde_json::json!({
+        "pretty_name":"Active",
+        "segments":[],
+        "status":{"status":"InProgress"}
+    })
+    .to_string();
+    std::fs::write(&metadata, &in_progress).unwrap();
+    let destination = root.path().join("active.mp4");
+    let rejected = call(
+        "studio_export",
+        serde_json::json!({"project":unfinished,"output":destination}),
+        true,
+    );
+    assert!(
+        rejected["error"]
+            .as_str()
+            .unwrap()
+            .contains("Finish or recover")
+    );
+    assert!(!destination.exists());
+    assert_eq!(std::fs::read_to_string(metadata).unwrap(), in_progress);
+    assert_eq!(std::fs::read_dir(unfinished).unwrap().count(), 1);
+    call(
+        "studio_record_start",
+        serde_json::json!({"project":project,"window":"1","screen":"2"}),
+        true,
+    );
+    call(
+        "studio_record_stop",
+        serde_json::json!({"recording_id":"../escape"}),
+        true,
+    );
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+    reader.join().unwrap();
+}
+
+#[test]
+fn project_edit_cli_handles_stdin_and_rejects_silent_typos() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("synthetic.cap");
+    write_single_segment_meta(&project);
+    write_test_media(&project.join("content/display.mp4"));
+    let mut child = cap()
+        .args(["project", "edit"])
+        .arg(&project)
+        .args(["--stdin", "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"set":{"background":{"padding":8}}}"#)
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", stdout(&output));
+    let saved = parse_json(&output);
+    let path = project.to_str().unwrap();
+    let typo = run(&[
+        "project",
+        "edit",
+        path,
+        "--changes-json",
+        r#"{"set":{"background":{"paddding":2}}}"#,
+        "--json",
+    ]);
+    assert!(!typo.status.success());
+    assert!(
+        parse_json(&typo)["error"]
+            .as_str()
+            .unwrap()
+            .contains("paddding")
+    );
+    let inspected = parse_json(&run(&["project", "inspect", path, "--json"]));
+    assert_eq!(inspected["revision"], saved["revision"]);
+    assert_eq!(
+        inspected["config"]["background"]["padding"].as_f64(),
+        Some(8.0)
+    );
+    let undo = run(&[
+        "project",
+        "undo",
+        path,
+        "--if-revision",
+        saved["revision"].as_str().unwrap(),
+        "--json",
+    ]);
+    assert!(undo.status.success());
+    assert!(!project.join("project-config.json").exists());
+}
+
+fn edit_and_reopen(project: &Path, changes: Value, changed: bool) -> Value {
+    let path = project.to_str().unwrap();
+    let saved = run(&[
+        "project",
+        "edit",
+        path,
+        "--changes-json",
+        &changes.to_string(),
+        "--json",
+    ]);
+    assert!(saved.status.success(), "{}", stderr(&saved));
+    let saved = parse_json(&saved);
+    assert_eq!(saved["changed"], changed, "{changes}");
+    assert_eq!(saved["revision"] != saved["previousRevision"], changed);
+    let inspected = run(&["project", "inspect", path, "--json"]);
+    assert!(inspected.status.success(), "{}", stderr(&inspected));
+    let mut inspected = parse_json(&inspected);
+    assert_eq!(inspected["revision"], saved["revision"]);
+    inspected["config"].take()
+}
+
+fn check_caption_edits(mut observe: impl FnMut(&Path, &str)) {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("captions.cap");
+    write_single_segment_meta(&project);
+    write_sized_test_media(&project.join("content/display.mp4"), 640, 360, 30);
+    let edit = |changes| edit_and_reopen(&project, changes, true);
+
+    edit(json!({"set":{"background":{"padding":7.25}}}));
+    observe(&project, "empty");
+    let original = edit(json!({"set":{"captions":{
+        "settings":{"enabled":true,"fadeDuration":0,"lingerDuration":0,"activeWordHighlight":false},
+        "segments":[{"id":"test","text":"PRIVATE","start":0.125,"end":0.875,
+            "words":[{"text":"PRIVATE","start":0.125,"end":0.875}]}]
+    }}}));
+    let legacy = serde_json::to_vec(&original["captions"]).unwrap();
+    let sidecar = project.join("captions.json");
+    std::fs::write(&sidecar, &legacy).unwrap();
+    observe(&project, "private");
+
+    let redacted =
+        edit(json!({"update":{"captionSegments":[{"index":0,"set":{"text":"REDACTED"}}]}}));
+    assert_eq!(redacted["captions"]["segments"][0]["text"], "REDACTED");
+    assert_eq!(
+        redacted["timeline"]["captionSegments"][0]["text"],
+        "REDACTED"
+    );
+    assert!(!redacted.to_string().contains("PRIVATE"));
+    observe(&project, "redacted");
+
+    edit(json!({"set":{"captions":original["captions"]}}));
+    let retimed = edit(json!({"update":{"captionSegments":[{"index":0,"set":{"start":0.75}}]}}));
+    assert_eq!(retimed["captions"]["segments"][0]["start"], 0.75);
+    assert_eq!(retimed["timeline"]["captionSegments"][0]["start"], 0.75);
+    observe(&project, "retimed");
+
+    let cleared = edit(json!({"set":{"captions":null}}));
+    assert_eq!(cleared["captions"]["settings"]["enabled"], false);
+    assert_eq!(cleared["captions"]["segments"], json!([]));
+    assert_eq!(cleared["timeline"]["captionSegments"], json!([]));
+    assert_eq!(std::fs::read(sidecar).unwrap(), legacy);
+    observe(&project, "cleared");
+}
+
+#[test]
+fn caption_edits_survive_reopen_with_a_legacy_sidecar() {
+    check_caption_edits(|_, _| {});
+}
+
+fn caption_frame(project: &Path, time: &str, expected_source_time: f64) -> Vec<u8> {
+    let output = tempfile::tempdir().unwrap();
+    let path = output.path().join("frame.png");
+    let result = cap()
+        .args(["project", "frame"])
+        .arg(project)
+        .args([
+            "--time",
+            time,
+            "--resolution",
+            "640x360",
+            "--force-ffmpeg-decoder",
+            "--json",
+            "--output",
+        ])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{time}: {}", stderr(&result));
+    assert_eq!(parse_json(&result)["sourceTime"], expected_source_time);
+    std::fs::read(path).unwrap()
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn caption_frames_follow_text_timing_and_clear_edits() {
+    let mut frames = std::collections::HashMap::new();
+    check_caption_edits(|project, label| {
+        frames.insert(label.to_owned(), caption_frame(project, "0.5", 0.5));
+    });
+    assert!(frames["private"] != frames["empty"]);
+    assert!(frames["redacted"] != frames["private"]);
+    assert!(frames["redacted"] != frames["empty"]);
+    assert!(frames["retimed"] == frames["empty"]);
+    assert!(frames["cleared"] == frames["empty"]);
+}
+
+fn check_caption_cuts(mut observe: impl FnMut(&Path, &str, &str)) {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("cut.cap");
+    write_single_segment_meta(&project);
+    write_sized_test_media(&project.join("content/display.mp4"), 640, 360, 60);
+    let original = edit_and_reopen(
+        &project,
+        json!({"set":{"captions":{
+            "settings":{"enabled":true,"fadeDuration":0,"lingerDuration":0,"activeWordHighlight":false},
+            "segments":[{"id":"spoken","text":"SECRET visible","start":0.125,"end":1.875,
+                "words":[
+                    {"text":"SECRET","start":0.125,"end":0.875},
+                    {"text":"visible","start":1.125,"end":1.875}
+                ]}]
+        }}}),
+        true,
+    );
+    assert_eq!(
+        original["timeline"]["captionSegments"][0]["text"],
+        "SECRET visible"
+    );
+    observe(&project, "full", "1.5");
+
+    for (label, time, index) in [("trim", "0.5", 0_usize), ("repeat", "2.5", 1)] {
+        let changes = if index == 0 {
+            json!({"update":{"segments":[{"index":0,"set":{"start":1}}]}})
+        } else {
+            json!({"set":{
+                "captions":original["captions"],
+                "timeline":{"segments":[
+                    {"start":0,"end":2,"timescale":1},
+                    {"start":1,"end":2,"timescale":1}
+                ]}
+            }})
+        };
+        let trimmed = edit_and_reopen(&project, changes, true);
+        assert_eq!(
+            trimmed["timeline"]["captionSegments"][index]["text"],
+            "visible"
+        );
+        assert_eq!(
+            trimmed["captions"]["segments"],
+            original["captions"]["segments"]
+        );
+        observe(&project, label, time);
+
+        if index == 0 {
+            let original_file = project.join("project-config.json");
+            for speed in [1.0, 0.5] {
+                if speed != 1.0 {
+                    edit_and_reopen(
+                        &project,
+                        json!({"update":{"segments":[
+                            {"index":0,"set":{"timescale":speed}}
+                        ]}}),
+                        true,
+                    );
+                }
+                let bytes = std::fs::read(&original_file).unwrap();
+                let output = run(&[
+                    "project",
+                    "edit",
+                    project.to_str().unwrap(),
+                    "--changes-json",
+                    r#"{"set":{"captions":{"sourceTimed":false}}}"#,
+                    "--json",
+                ]);
+                assert!(!output.status.success());
+                assert!(
+                    parse_json(&output)["error"]
+                        .as_str()
+                        .unwrap()
+                        .contains("sourceTimed")
+                );
+                assert_eq!(std::fs::read(&original_file).unwrap(), bytes);
+            }
+            let reordered = edit_and_reopen(
+                &project,
+                json!({
+                    "update":{"segments":[{"index":0,"set":{"timescale":1}}]},
+                    "set":{"captions":{"segments":[
+                        {"id":"pre","text":"other","start":0,"end":0.1},
+                        {"id":"spoken2","text":"SECRET visible","start":0.125,"end":1.875}
+                    ]}}
+                }),
+                true,
+            );
+            assert_eq!(
+                reordered["captions"]["segments"][1]["words"],
+                original["captions"]["segments"][0]["words"]
+            );
+            assert_eq!(
+                reordered["timeline"]["captionSegments"][0]["text"],
+                "visible"
+            );
+            observe(&project, "trim-reordered", time);
+            let restored = edit_and_reopen(
+                &project,
+                json!({"set":{"captions":original["captions"]}}),
+                true,
+            );
+            assert_eq!(restored, trimmed);
+        }
+
+        let update_end =
+            |end: f64| json!({"update":{"captionSegments":[{"index":0,"set":{"end":end}}]}});
+        let unchanged = edit_and_reopen(&project, update_end(1.875), false);
+        assert_eq!(unchanged, trimmed);
+        observe(&project, &format!("{label}-unchanged"), time);
+
+        let retimed = edit_and_reopen(&project, update_end(1.75), true);
+        let words = &retimed["captions"]["segments"][0]["words"];
+        assert_eq!(words[0], original["captions"]["segments"][0]["words"][0]);
+        assert_eq!(words[1]["end"], 1.75);
+        let projected = &retimed["timeline"]["captionSegments"];
+        assert_eq!(projected[index]["text"], "visible");
+        assert_eq!(
+            projected[index]["end"],
+            if index == 0 { 0.75 } else { 2.75 }
+        );
+        if index == 1 {
+            assert_eq!(projected[0]["text"], "SECRET visible");
+        }
+        observe(&project, &format!("{label}-retimed"), time);
+    }
+}
+
+#[test]
+fn caption_cut_edits_preserve_only_visible_words_after_reopen() {
+    check_caption_cuts(|_, _, _| {});
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn caption_cut_frames_never_restore_trimmed_words() {
+    let mut frames = std::collections::HashMap::new();
+    check_caption_cuts(|project, label, time| {
+        frames.insert(label.to_owned(), caption_frame(project, time, 1.5));
+    });
+    assert!(frames["full"] != frames["trim"]);
+    for label in [
+        "trim-reordered",
+        "trim-unchanged",
+        "trim-retimed",
+        "repeat",
+        "repeat-unchanged",
+        "repeat-retimed",
+    ] {
+        assert!(
+            frames[label] == frames["trim"],
+            "{label} changed the visible caption"
+        );
+    }
 }
 
 #[test]
@@ -1555,8 +2448,50 @@ fn doctor_check_ids_are_the_pinned_vocabulary() {
         ]
     );
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        ids,
+        [
+            "ffmpeg",
+            "screenRecordingPermission",
+            "screenCastPortal",
+            "screenshotPortal",
+            "globalShortcutsPortal",
+            "remoteDesktopPortal",
+            "cliInstall"
+        ]
+    );
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     assert_eq!(ids, ["ffmpeg", "screenRecordingPermission", "cliInstall"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn doctor_reports_each_linux_portal() {
+    let output = run(&["doctor", "--json"]);
+    let json = parse_json(&output);
+    assert_eq!(json["schemaVersion"], 3);
+    let portals = &json["portals"];
+    assert!(
+        ["wayland", "x11", "unknown"].contains(&portals["session"].as_str().unwrap()),
+        "{portals}"
+    );
+    let names: Vec<&str> = portals["portals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "ScreenCast",
+            "Screenshot",
+            "GlobalShortcuts",
+            "RemoteDesktop"
+        ]
+    );
 }
 
 #[test]
@@ -1581,14 +2516,15 @@ fn upload_missing_file_emits_json_error() {
 }
 
 #[test]
-fn auth_status_json_reports_source() {
+fn auth_status_without_stored_auth_ignores_keychain_and_desktop_logins() {
     let output = run(&["auth", "status", "--json"]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let json = parse_json(&output);
-    assert!(json["authenticated"].is_boolean());
-    // source is one of env|desktop|none; server is always reported.
-    assert!(json["source"].is_string());
-    assert!(json["server"].is_string());
+    assert_eq!(json["authenticated"], false);
+    assert_eq!(json["credentialPresent"], false);
+    assert_eq!(json["source"], "none");
+    assert_eq!(json["verificationStatus"], "missing");
+    assert_eq!(json["server"], "http://127.0.0.1:9");
 }
 
 #[test]
@@ -1668,6 +2604,10 @@ fn auth_login_defaults_to_the_creator_profile() {
 }
 
 fn write_test_media(path: &Path) {
+    write_sized_test_media(path, 32, 32, 30);
+}
+
+fn write_sized_test_media(path: &Path, width: u32, height: u32, frames: i64) {
     use ffmpeg::format::Pixel;
     ffmpeg::init().unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1677,8 +2617,8 @@ fn write_test_media(path: &Path) {
         .encoder()
         .video()
         .unwrap();
-    encoder.set_width(32);
-    encoder.set_height(32);
+    encoder.set_width(width);
+    encoder.set_height(height);
     encoder.set_format(Pixel::YUV420P);
     encoder.set_time_base((1, 30));
     encoder.set_frame_rate(Some((30, 1)));
@@ -1693,6 +2633,7 @@ fn write_test_media(path: &Path) {
             match encoder.receive_packet(&mut packet) {
                 Ok(()) => {
                     packet.set_stream(0);
+                    packet.set_duration(1);
                     packet.rescale_ts((1, 30), output_time_base);
                     packet.write_interleaved(&mut output).unwrap();
                 }
@@ -1705,8 +2646,8 @@ fn write_test_media(path: &Path) {
                 Err(error) => panic!("test media encoding failed: {error}"),
             }
         };
-        for index in 0..30 {
-            let mut frame = ffmpeg::frame::Video::new(Pixel::YUV420P, 32, 32);
+        for index in 0..frames {
+            let mut frame = ffmpeg::frame::Video::new(Pixel::YUV420P, width, height);
             frame.data_mut(0).fill(32 + index as u8);
             frame.data_mut(1).fill(128);
             frame.data_mut(2).fill(128);
@@ -2838,10 +3779,21 @@ struct McpSession {
 
 impl McpSession {
     fn start(server_url: &str) -> Self {
-        let mut child = cap()
-            .args(["mcp", "serve"])
-            .env("CAP_AGENT_TOKEN", "cap_cli_synthetic_test_token")
-            .env("CAP_SERVER_URL", server_url)
+        Self::start_profile(server_url, None).0
+    }
+
+    fn start_profile(server_url: &str, flag: Option<&str>) -> (Self, Value) {
+        Self::start_command(
+            cap()
+                .args(["mcp", "serve"])
+                .args(flag)
+                .env("CAP_AGENT_TOKEN", "cap_cli_synthetic_test_token")
+                .env("CAP_SERVER_URL", server_url),
+        )
+    }
+
+    fn start_command(command: &mut Command) -> (Self, Value) {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -2863,7 +3815,7 @@ impl McpSession {
             lines,
             next_id: 1,
         };
-        session.request(
+        let (initialized, _) = session.request(
             "initialize",
             serde_json::json!({
                 "protocolVersion": "2025-03-26",
@@ -2881,7 +3833,7 @@ impl McpSession {
             })
         )
         .unwrap();
-        session
+        (session, initialized)
     }
 
     fn send(&mut self, method: &str, params: Value) -> u64 {
@@ -3378,6 +4330,7 @@ fn scratch_cap(home: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
         .env("XDG_DATA_HOME", home.join("data"))
         .env("XDG_RUNTIME_DIR", home.join("runtime"))
         .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .env_remove("CAP_DISABLE_STORED_AUTH")
         .stdin(Stdio::null());
     for name in ["CAP_API_KEY", "CAP_AGENT_TOKEN", "CAP_SERVER_URL"] {
         command.env_remove(name);

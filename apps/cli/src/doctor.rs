@@ -6,8 +6,10 @@ use std::time::Duration;
 use crate::{OutputFormat, write_json};
 
 /// Version of the machine-readable JSON contracts the CLI emits. Bump on breaking changes so an
-/// agent can detect drift via `cap version`/`cap doctor`.
-pub const SCHEMA_VERSION: u32 = 2;
+/// agent can detect drift via `cap version`/`cap doctor`. Version 3 adds the Linux desktop portal
+/// checks (`screenCastPortal`, `screenshotPortal`, `globalShortcutsPortal`, `remoteDesktopPortal`)
+/// and the Linux-only `portals` field to `cap doctor`.
+pub const SCHEMA_VERSION: u32 = 3;
 
 #[cfg(windows)]
 const BINARY_SUFFIX: &str = ".exe";
@@ -216,6 +218,14 @@ pub enum CheckId {
     ScreenRecordingPermission,
     #[cfg(target_os = "macos")]
     ScreenCaptureKit,
+    #[cfg(target_os = "linux")]
+    ScreenCastPortal,
+    #[cfg(target_os = "linux")]
+    ScreenshotPortal,
+    #[cfg(target_os = "linux")]
+    GlobalShortcutsPortal,
+    #[cfg(target_os = "linux")]
+    RemoteDesktopPortal,
     CliInstall,
 }
 
@@ -226,6 +236,14 @@ impl CheckId {
             Self::ScreenRecordingPermission => "screenRecordingPermission",
             #[cfg(target_os = "macos")]
             Self::ScreenCaptureKit => "screenCaptureKit",
+            #[cfg(target_os = "linux")]
+            Self::ScreenCastPortal => "screenCastPortal",
+            #[cfg(target_os = "linux")]
+            Self::ScreenshotPortal => "screenshotPortal",
+            #[cfg(target_os = "linux")]
+            Self::GlobalShortcutsPortal => "globalShortcutsPortal",
+            #[cfg(target_os = "linux")]
+            Self::RemoteDesktopPortal => "remoteDesktopPortal",
             Self::CliInstall => "cliInstall",
         }
     }
@@ -290,7 +308,184 @@ fn permissions() -> Permissions {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+fn linux_permissions(
+    session: cap_utils::linux_portals::SessionType,
+    has_display: bool,
+) -> (Permissions, Check) {
+    use cap_utils::linux_portals::SessionType;
+
+    let reason = match (session, has_display) {
+        (SessionType::Unknown, _) => {
+            "No desktop session detected. Run Cap in an X11 or Wayland session"
+        }
+        (SessionType::X11, false) => {
+            "No X11 display is accessible. Check DISPLAY and X11 authorization"
+        }
+        (SessionType::Wayland, false) => {
+            "No Wayland display is accessible. Check WAYLAND_DISPLAY and XDG_RUNTIME_DIR"
+        }
+        (SessionType::Wayland, true) => {
+            "On Wayland the desktop asks for screen access in its own share dialog when a \
+             recording starts, so Cap cannot read the answer ahead of time"
+        }
+        (SessionType::X11, true) => "X11 does not gate screen capture behind a permission",
+    };
+    let permissions = Permissions {
+        screen_recording: PermissionStatus::Unknown,
+        camera: PermissionStatus::Unknown,
+        microphone: PermissionStatus::Unknown,
+        reason: Some(reason.to_string()),
+    };
+    let mut check = permission_check(&permissions);
+    if session == SessionType::Unknown || !has_display {
+        check.status = CheckStatus::Fail;
+    }
+    (permissions, check)
+}
+
+#[cfg(target_os = "linux")]
+async fn linux_display_available() -> bool {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    // A stale X11 server can accept the socket and never finish the handshake.
+    std::thread::spawn(move || {
+        let displays = scap_targets::DisplayImpl::list_for_session();
+        let _ = tx.send(displays.is_some_and(|displays| !displays.is_empty()));
+    });
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(3), rx).await,
+        Ok(Ok(true))
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortalInfo {
+    pub name: &'static str,
+    pub interface: &'static str,
+    pub version: Option<u32>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinuxPortals {
+    pub session: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub portals: Vec<PortalInfo>,
+}
+
+#[cfg(target_os = "linux")]
+type PortalVersions = Result<Vec<(cap_utils::linux_portals::Portal, Option<u32>)>, String>;
+
+#[cfg(target_os = "linux")]
+async fn read_portal_versions() -> PortalVersions {
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        cap_utils::linux_portals::portal_versions(),
+    )
+    .await
+    {
+        Ok(versions) => versions,
+        Err(_) => Err("The portal service did not answer within 5 seconds".to_string()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_portals(
+    session: cap_utils::linux_portals::SessionType,
+    versions: &PortalVersions,
+) -> LinuxPortals {
+    use cap_utils::linux_portals::Portal;
+
+    LinuxPortals {
+        session: session.label(),
+        error: versions.as_ref().err().cloned(),
+        portals: Portal::ALL
+            .into_iter()
+            .map(|portal| PortalInfo {
+                name: portal.name(),
+                interface: portal.interface(),
+                version: portal_version(portal, versions),
+            })
+            .collect(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn portal_version(
+    portal: cap_utils::linux_portals::Portal,
+    versions: &PortalVersions,
+) -> Option<u32> {
+    versions
+        .as_ref()
+        .ok()?
+        .iter()
+        .find(|(found, _)| *found == portal)
+        .and_then(|(_, version)| *version)
+}
+
+#[cfg(target_os = "linux")]
+fn portal_check(
+    portal: cap_utils::linux_portals::Portal,
+    session: cap_utils::linux_portals::SessionType,
+    versions: &PortalVersions,
+) -> Check {
+    use cap_utils::linux_portals::{Portal, SessionType};
+
+    let id = match portal {
+        Portal::ScreenCast => CheckId::ScreenCastPortal,
+        Portal::Screenshot => CheckId::ScreenshotPortal,
+        Portal::GlobalShortcuts => CheckId::GlobalShortcutsPortal,
+        Portal::RemoteDesktop => CheckId::RemoteDesktopPortal,
+    };
+    let name = portal.name();
+
+    if let Some(version) = portal_version(portal, versions) {
+        return Check {
+            id,
+            status: CheckStatus::Ok,
+            message: format!("{name} portal version {version}"),
+        };
+    }
+
+    let missing = match versions {
+        Ok(_) => format!("This desktop has no {name} portal"),
+        Err(error) => format!("{error}, so the {name} portal could not be read"),
+    };
+
+    let (status, cost) = match (session, portal) {
+        (SessionType::X11, _) => (CheckStatus::Ok, "Cap does not need it on X11"),
+        (SessionType::Unknown, _) => (
+            CheckStatus::Unknown,
+            "No desktop session was found, so whether Cap needs it is unknown",
+        ),
+        (SessionType::Wayland, Portal::ScreenCast) => (
+            CheckStatus::Fail,
+            "Screen recording cannot start. Install the xdg-desktop-portal backend for this desktop",
+        ),
+        (SessionType::Wayland, Portal::Screenshot) => {
+            (CheckStatus::Warn, "Screenshots may fail on this desktop")
+        }
+        (SessionType::Wayland, Portal::GlobalShortcuts) => (
+            CheckStatus::Warn,
+            "Cap's shortcuts do not work while other apps have focus",
+        ),
+        (SessionType::Wayland, Portal::RemoteDesktop) => {
+            (CheckStatus::Ok, "Cap does not need it today")
+        }
+    };
+
+    Check {
+        id,
+        status,
+        message: format!("{missing}. {cost}"),
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn permissions() -> Permissions {
     Permissions {
         screen_recording: PermissionStatus::Unknown,
@@ -477,6 +672,16 @@ fn capture_ready(permissions: &Permissions, checks: &[Check]) -> bool {
         return false;
     }
 
+    #[cfg(target_os = "linux")]
+    if checks.iter().any(|check| {
+        matches!(
+            check.id,
+            CheckId::ScreenRecordingPermission | CheckId::ScreenCastPortal
+        ) && check.status == CheckStatus::Fail
+    }) {
+        return false;
+    }
+
     true
 }
 
@@ -493,6 +698,8 @@ pub struct Doctor {
     pub schema_version: u32,
     pub version: VersionInfo,
     pub permissions: Permissions,
+    #[cfg(target_os = "linux")]
+    pub portals: LinuxPortals,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub install: Option<cap_cli_install::CliInstallStatus>,
     pub checks: Vec<Check>,
@@ -540,13 +747,30 @@ fn distribution_label(distribution: Distribution) -> &'static str {
 
 pub async fn run_doctor(format: OutputFormat) -> Result<(), String> {
     let version = VersionInfo::collect();
+    #[cfg(target_os = "linux")]
+    let session = cap_utils::linux_portals::SessionType::current();
+    #[cfg(target_os = "linux")]
+    let (has_display, portal_versions) =
+        tokio::join!(linux_display_available(), read_portal_versions());
+    #[cfg(target_os = "linux")]
+    let (permissions, screen_check) = linux_permissions(session, has_display);
+    #[cfg(not(target_os = "linux"))]
     let permissions = permissions();
+    #[cfg(not(target_os = "linux"))]
+    let screen_check = permission_check(&permissions);
     let install = cap_cli_install::status();
 
-    let mut checks = vec![ffmpeg_check(), permission_check(&permissions)];
+    let mut checks = vec![ffmpeg_check(), screen_check];
 
     #[cfg(target_os = "macos")]
     checks.push(screen_capture_kit_check(&permissions).await);
+
+    #[cfg(target_os = "linux")]
+    checks.extend(
+        cap_utils::linux_portals::Portal::ALL
+            .into_iter()
+            .map(|portal| portal_check(portal, session, &portal_versions)),
+    );
 
     checks.push(install_check(&install));
 
@@ -561,6 +785,8 @@ pub async fn run_doctor(format: OutputFormat) -> Result<(), String> {
         schema_version: SCHEMA_VERSION,
         version,
         permissions,
+        #[cfg(target_os = "linux")]
+        portals: linux_portals(session, &portal_versions),
         install: install.ok(),
         checks,
         automations: AutomationsInfo {
@@ -582,6 +808,8 @@ pub async fn run_doctor(format: OutputFormat) -> Result<(), String> {
             if let Some(path) = &doctor.version.executable_path {
                 println!("  executable: {path}");
             }
+            #[cfg(target_os = "linux")]
+            println!("  session: {}", doctor.portals.session);
             println!("  capture ready: {}", doctor.capture_ready);
             println!(
                 "  automations: {} rule(s), {} enabled",
@@ -619,5 +847,127 @@ fn status_glyph(status: CheckStatus) -> &'static str {
         CheckStatus::Warn => "warn",
         CheckStatus::Fail => "fail",
         CheckStatus::Unknown => "????",
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::*;
+    use cap_utils::linux_portals::{Portal, SessionType};
+
+    fn all_but(missing: Portal) -> PortalVersions {
+        Ok(Portal::ALL
+            .into_iter()
+            .map(|portal| (portal, (portal != missing).then_some(5)))
+            .collect())
+    }
+
+    fn status(portal: Portal, session: SessionType, versions: &PortalVersions) -> CheckStatus {
+        portal_check(portal, session, versions).status
+    }
+
+    #[test]
+    fn an_inaccessible_display_blocks_capture_even_when_the_portal_is_present() {
+        for session in [SessionType::Unknown, SessionType::X11, SessionType::Wayland] {
+            let (permissions, check) = linux_permissions(session, false);
+            let portal = portal_check(Portal::ScreenCast, session, &all_but(Portal::Screenshot));
+            assert!(check.status == CheckStatus::Fail, "{session:?}");
+            assert!(
+                !capture_ready(&permissions, &[check, portal]),
+                "{session:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_permission_or_portal_status_does_not_block_a_live_display() {
+        for session in [SessionType::X11, SessionType::Wayland] {
+            let (permissions, check) = linux_permissions(session, true);
+            let portal = Check {
+                id: CheckId::ScreenCastPortal,
+                status: CheckStatus::Unknown,
+                message: String::new(),
+            };
+            assert!(check.status == CheckStatus::Unknown, "{session:?}");
+            assert!(capture_ready(&permissions, &[check, portal]), "{session:?}");
+        }
+    }
+
+    #[test]
+    fn a_present_portal_reports_its_version() {
+        let check = portal_check(
+            Portal::ScreenCast,
+            SessionType::Wayland,
+            &all_but(Portal::RemoteDesktop),
+        );
+        assert!(check.status == CheckStatus::Ok);
+        assert_eq!(check.message, "ScreenCast portal version 5");
+    }
+
+    #[test]
+    fn wayland_without_screencast_fails_and_is_not_capture_ready() {
+        let session = SessionType::Wayland;
+        let versions = all_but(Portal::ScreenCast);
+        assert!(status(Portal::ScreenCast, session, &versions) == CheckStatus::Fail);
+
+        let checks: Vec<Check> = Portal::ALL
+            .into_iter()
+            .map(|portal| portal_check(portal, session, &versions))
+            .collect();
+        assert!(!capture_ready(&linux_permissions(session, true).0, &checks));
+    }
+
+    #[test]
+    fn wayland_without_optional_portals_warns_but_stays_capture_ready() {
+        let session = SessionType::Wayland;
+        for (portal, expected) in [
+            (Portal::Screenshot, CheckStatus::Warn),
+            (Portal::GlobalShortcuts, CheckStatus::Warn),
+            (Portal::RemoteDesktop, CheckStatus::Ok),
+        ] {
+            let versions = all_but(portal);
+            assert!(status(portal, session, &versions) == expected, "{portal:?}");
+            let checks: Vec<Check> = Portal::ALL
+                .into_iter()
+                .map(|portal| portal_check(portal, session, &versions))
+                .collect();
+            assert!(
+                capture_ready(&linux_permissions(session, true).0, &checks),
+                "{portal:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn x11_needs_no_portal() {
+        let versions: PortalVersions = Err("xdg-desktop-portal is not running".to_string());
+        for portal in Portal::ALL {
+            let check = portal_check(portal, SessionType::X11, &versions);
+            assert!(check.status == CheckStatus::Ok, "{portal:?}");
+            assert!(check.message.ends_with("Cap does not need it on X11"));
+        }
+    }
+
+    #[test]
+    fn an_unreachable_portal_service_fails_screencast_on_wayland() {
+        let versions: PortalVersions = Err("xdg-desktop-portal is not running".to_string());
+        let check = portal_check(Portal::ScreenCast, SessionType::Wayland, &versions);
+        assert!(check.status == CheckStatus::Fail);
+        assert!(
+            check
+                .message
+                .starts_with("xdg-desktop-portal is not running")
+        );
+        let portals = linux_portals(SessionType::Wayland, &versions);
+        assert!(
+            portals
+                .portals
+                .iter()
+                .all(|portal| portal.version.is_none())
+        );
+        assert_eq!(
+            portals.error.as_deref(),
+            Some("xdg-desktop-portal is not running")
+        );
     }
 }

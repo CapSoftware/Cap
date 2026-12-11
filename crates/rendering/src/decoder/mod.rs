@@ -139,6 +139,15 @@ pub enum PixelFormat {
     Yuv420p,
 }
 
+#[derive(Clone, Copy)]
+struct SamplePresentation {
+    secs: f64,
+    duration_secs: f64,
+    verified_clip: bool,
+    verified_start: bool,
+    damaged: bool,
+}
+
 #[derive(Clone)]
 pub struct DecodedFrame {
     data: Arc<Vec<u8>>,
@@ -158,7 +167,7 @@ pub struct DecodedFrame {
     d3d11_texture_backing: Option<Arc<SendableD3D11Texture>>,
     #[cfg(target_os = "linux")]
     cuda_nv12: Option<Arc<crate::linux_gpu::CudaNv12Frame>>,
-    presentation_secs: Option<f64>,
+    presentation: Option<SamplePresentation>,
 }
 
 #[cfg(target_os = "macos")]
@@ -303,7 +312,7 @@ impl DecodedFrame {
             d3d11_texture_backing: None,
             #[cfg(target_os = "linux")]
             cuda_nv12: None,
-            presentation_secs: None,
+            presentation: None,
         }
     }
 
@@ -323,7 +332,7 @@ impl DecodedFrame {
             d3d11_texture_backing: None,
             #[cfg(target_os = "linux")]
             cuda_nv12: None,
-            presentation_secs: None,
+            presentation: None,
         }
     }
 
@@ -345,7 +354,7 @@ impl DecodedFrame {
             uv_stride: frame.uv_pitch as u32,
             ffmpeg_backing: None,
             cuda_nv12: Some(frame),
-            presentation_secs: None,
+            presentation: None,
         }
     }
 
@@ -370,7 +379,7 @@ impl DecodedFrame {
             d3d11_texture_backing: None,
             #[cfg(target_os = "linux")]
             cuda_nv12: None,
-            presentation_secs: None,
+            presentation: None,
         }
     }
 
@@ -396,7 +405,7 @@ impl DecodedFrame {
             d3d11_texture_backing: None,
             #[cfg(target_os = "linux")]
             cuda_nv12: None,
-            presentation_secs: None,
+            presentation: None,
         }
     }
 
@@ -423,7 +432,7 @@ impl DecodedFrame {
             d3d11_texture_backing: None,
             #[cfg(target_os = "linux")]
             cuda_nv12: None,
-            presentation_secs: None,
+            presentation: None,
         }
     }
 
@@ -473,7 +482,7 @@ impl DecodedFrame {
             uv_stride,
             ffmpeg_backing: None,
             image_buf_backing: Some(Arc::new(SendableImageBuf::new(image_buf, imports))),
-            presentation_secs: None,
+            presentation: None,
         }
     }
 
@@ -499,7 +508,7 @@ impl DecodedFrame {
             d3d11_texture_backing: None,
             #[cfg(target_os = "linux")]
             cuda_nv12: None,
-            presentation_secs: None,
+            presentation: None,
         }
     }
 
@@ -525,7 +534,7 @@ impl DecodedFrame {
             d3d11_texture_backing: None,
             #[cfg(target_os = "linux")]
             cuda_nv12: None,
-            presentation_secs: None,
+            presentation: None,
         }
     }
 
@@ -543,7 +552,7 @@ impl DecodedFrame {
             #[cfg(target_os = "macos")]
             image_buf_backing: None,
             d3d11_texture_backing: Some(Arc::new(SendableD3D11Texture::new(texture))),
-            presentation_secs: None,
+            presentation: None,
         }
     }
 
@@ -569,7 +578,7 @@ impl DecodedFrame {
                 texture,
                 shared_handle,
             ))),
-            presentation_secs: None,
+            presentation: None,
         }
     }
 
@@ -655,11 +664,35 @@ impl DecodedFrame {
     /// When the sample this frame was decoded from is presented, in seconds
     /// on the decoder's timeline (the one [`request_frame`] times use).
     pub fn presentation_secs(&self) -> Option<f64> {
-        self.presentation_secs
+        self.presentation.map(|sample| sample.secs)
     }
 
     pub(crate) fn with_presentation_secs(mut self, secs: f64) -> Self {
-        self.presentation_secs = Some(secs);
+        self.presentation = Some(SamplePresentation {
+            secs,
+            duration_secs: 0.0,
+            verified_clip: false,
+            verified_start: false,
+            damaged: false,
+        });
+        self
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows", test))]
+    pub(crate) fn with_sample_duration(mut self, duration_secs: f64) -> Self {
+        if duration_secs.is_finite()
+            && duration_secs > 0.0
+            && let Some(sample) = &mut self.presentation
+        {
+            sample.duration_secs = duration_secs;
+        }
+        self
+    }
+
+    fn with_verified_start(mut self) -> Self {
+        if let Some(sample) = &mut self.presentation {
+            sample.verified_start = true;
+        }
         self
     }
 
@@ -831,15 +864,19 @@ impl FrameRequest {
 /// keyframe before the request; when that fails too it marks the request
 /// failed and drops the reply.
 #[derive(Clone, Default)]
-pub struct ExactFrame(Arc<std::sync::atomic::AtomicBool>);
+pub struct ExactFrame {
+    failed: Arc<std::sync::atomic::AtomicBool>,
+    clip_end: Option<f64>,
+}
 
 impl ExactFrame {
     pub(crate) fn fail(&self) {
-        self.0.store(true, std::sync::atomic::Ordering::Release);
+        self.failed
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     fn failed(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::Acquire)
+        self.failed.load(std::sync::atomic::Ordering::Acquire)
     }
 }
 
@@ -911,6 +948,31 @@ pub fn presented_by(secs: f64, time: f32, fps: u32) -> bool {
     secs <= f64::from(time) + request_slack_frames(time, fps) / f64::from(fps)
 }
 
+fn matches_presentation_time(secs: f64, time: f32, fps: u32) -> bool {
+    fps != 0 && (secs - f64::from(time)).abs() <= request_slack_frames(time, fps) / f64::from(fps)
+}
+
+fn in_requested_cell(secs: f64, time: f32, fps: u32) -> bool {
+    fps != 0 && (secs * f64::from(fps)).round() as u32 == request_frame(time, fps)
+}
+
+impl SamplePresentation {
+    fn covers_clip_time(self, time: f32, fps: u32, end: f64) -> bool {
+        if self.damaged || !self.secs.is_finite() || self.secs >= end {
+            return false;
+        }
+        if matches_presentation_time(self.secs, time, fps) {
+            return true;
+        }
+        let next = self.secs + self.duration_secs;
+        presented_by(self.secs, time, fps)
+            && !presented_by(next, time, fps)
+            && (in_requested_cell(self.secs, time, fps)
+                || next >= end
+                || !in_requested_cell(next, time, fps))
+    }
+}
+
 fn answered_frame(frame: &DecodedFrame) -> Option<&DecodedFrame> {
     Some(frame)
 }
@@ -961,6 +1023,15 @@ where
     // AVAssetReader decoder in one batch or two depending on timing, and the
     // two take different reader paths.
     let frame = fetch(time).await;
+    if frame
+        .as_ref()
+        .ok()
+        .and_then(frame_of)
+        .and_then(|frame| frame.presentation)
+        .is_some_and(|sample| sample.verified_clip)
+    {
+        return frame;
+    }
     // A hold of two cells or more (past the stream's end, or a long gap) has
     // nothing filed under the next index, and the AVAssetReader decoder
     // counts each empty read past the end towards recreating its reader.
@@ -1034,7 +1105,7 @@ pub(super) fn record_pts_hole(
 /// export output must not depend on how loaded the machine is.
 pub(crate) const EXPORT_STALL_LIMIT: Duration = Duration::from_secs(120);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum FrameDeadline {
     /// Playback: a missed deadline returns no frame so the caller can move on.
     Drop,
@@ -1044,6 +1115,9 @@ enum FrameDeadline {
     Initial,
     /// Offline export: a missed deadline keeps waiting for the same reply.
     Wait,
+    Clip {
+        end: f64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1054,8 +1128,15 @@ pub(crate) enum ExportDecodeError {
     Failed,
 }
 
+struct PreviewVerifier {
+    name: &'static str,
+    path: PathBuf,
+    decoder: tokio::sync::OnceCell<Result<AsyncVideoDecoderHandle, String>>,
+}
+
 #[derive(Clone)]
 pub struct AsyncVideoDecoderHandle {
+    preview_verifier: Option<Arc<PreviewVerifier>>,
     sender: mpsc::Sender<VideoDecoderMessage>,
     offset: f64,
     status: DecoderStatus,
@@ -1175,10 +1256,11 @@ impl AsyncVideoDecoderHandle {
     /// request keeps waiting, so a slow machine gets the same frame later
     /// instead of none. `Err` after `EXPORT_STALL_LIMIT`, or when the frame
     /// cannot be decoded (see [`ExactFrame`]).
-    pub(crate) async fn get_frame_for_export(
+    async fn get_frame_for_export(
         &self,
         time: f32,
         initial: bool,
+        clip_end: Option<f64>,
     ) -> Result<Option<DecodedFrame>, ExportDecodeError> {
         let (timeout_ms, max_fallback_distance) = if initial {
             (
@@ -1189,8 +1271,100 @@ impl AsyncVideoDecoderHandle {
         } else {
             (self.normal_timeout_ms(), self.max_fallback_distance)
         };
-        self.get_frame_with_timeout(time, timeout_ms, max_fallback_distance, FrameDeadline::Wait)
+        let deadline = clip_end.map_or(FrameDeadline::Wait, |end| FrameDeadline::Clip { end });
+        self.get_frame_with_timeout(time, timeout_ms, max_fallback_distance, deadline)
             .await
+    }
+
+    pub(crate) async fn get_frame_for_clip(
+        &self,
+        time: f32,
+        initial: bool,
+        end: f64,
+    ) -> Result<Option<DecodedFrame>, ExportDecodeError> {
+        let decoder_time = self.get_time(time);
+        let clip_end = end + self.offset;
+        let mut answer = self
+            .get_frame_for_export(time, initial, Some(clip_end))
+            .await?;
+        if let Some(verifier) = self.native_preview_verifier()
+            && !answer
+                .as_ref()
+                .and_then(|frame| frame.presentation)
+                .is_some_and(|sample| {
+                    sample.verified_clip
+                        || sample.covers_clip_time(decoder_time, self.fps, clip_end)
+                })
+        {
+            let decoder = verifier
+                .decoder
+                .get_or_init(|| async {
+                    spawn_ffmpeg_decoder(
+                        verifier.name,
+                        verifier.path.clone(),
+                        self.fps,
+                        self.offset,
+                        Duration::from_secs(30),
+                        false,
+                    )
+                    .await
+                })
+                .await
+                .as_ref()
+                .map_err(|error| {
+                    tracing::warn!(%error, "Could not verify the video sample for a clip");
+                    ExportDecodeError::Failed
+                })?;
+            answer = decoder
+                .get_frame_for_export(time, initial, Some(clip_end))
+                .await?;
+        }
+        if answer
+            .as_ref()
+            .and_then(DecodedFrame::presentation_secs)
+            .is_some_and(|pts| pts >= clip_end)
+        {
+            return Err(ExportDecodeError::Failed);
+        }
+        Ok(answer)
+    }
+
+    pub(crate) async fn get_frame_for_exact_preview(
+        &self,
+        time: f32,
+        initial: bool,
+        end: f64,
+    ) -> Result<Option<DecodedFrame>, ExportDecodeError> {
+        let Some(frame) = self.get_frame_for_clip(time, initial, end).await? else {
+            return Ok(None);
+        };
+        let decoder_time = self.get_time(time);
+        if !frame.presentation.is_some_and(|sample| {
+            !sample.damaged
+                && sample.secs.is_finite()
+                && (sample.verified_start
+                    || (sample.verified_clip
+                        && in_requested_cell(sample.secs, decoder_time, self.fps))
+                    || self.fps == 0
+                    || presented_by(sample.secs, decoder_time, self.fps))
+        }) {
+            tracing::warn!(decoder_time, presentation_secs = ?frame.presentation_secs(),
+                "Exact preview received a substitute for a missing source frame");
+            return Err(ExportDecodeError::Failed);
+        }
+        Ok(Some(frame))
+    }
+
+    fn native_preview_verifier(&self) -> Option<&PreviewVerifier> {
+        #[cfg(target_os = "macos")]
+        if self
+            .fallback
+            .as_ref()
+            .is_some_and(|fallback| fallback.decoder.get().is_some())
+        {
+            return None;
+        }
+        self.preview_verifier.as_deref()
     }
 
     /// The newest sample on screen at `time` (see [`read_presented_frame`]).
@@ -1224,7 +1398,7 @@ impl AsyncVideoDecoderHandle {
         max_fallback_distance: u32,
         deadline: FrameDeadline,
     ) -> Result<Option<DecodedFrame>, ExportDecodeError> {
-        if deadline == FrameDeadline::Wait {
+        if matches!(deadline, FrameDeadline::Wait | FrameDeadline::Clip { .. }) {
             return self
                 .fetch_frame_with_timeout(time, timeout_ms, max_fallback_distance, deadline)
                 .await;
@@ -1347,7 +1521,14 @@ impl AsyncVideoDecoderHandle {
     ) -> Result<FrameReply, ExportDecodeError> {
         let (tx, mut rx) = tokio::sync::oneshot::channel();
         let adjusted_time = self.get_time(time);
-        let exact = (deadline == FrameDeadline::Wait).then(ExactFrame::default);
+        let exact = match deadline {
+            FrameDeadline::Wait => Some(ExactFrame::default()),
+            FrameDeadline::Clip { end } => Some(ExactFrame {
+                clip_end: Some(end),
+                ..Default::default()
+            }),
+            _ => None,
+        };
 
         if self
             .sender
@@ -1365,6 +1546,9 @@ impl AsyncVideoDecoderHandle {
                 time = adjusted_time,
                 "decoder thread is gone; frame request dropped"
             );
+            if matches!(deadline, FrameDeadline::Clip { .. }) && self.preview_verifier.is_none() {
+                return Err(ExportDecodeError::Failed);
+            }
             return Ok(FrameReply::NoFrame);
         }
 
@@ -1377,7 +1561,7 @@ impl AsyncVideoDecoderHandle {
                     return Err(ExportDecodeError::Failed);
                 }
                 Ok(Err(_)) => return Ok(FrameReply::NoFrame),
-                Err(_) if deadline == FrameDeadline::Wait => {
+                Err(_) if exact.is_some() => {
                     let waited = started.elapsed();
                     if waited >= EXPORT_STALL_LIMIT {
                         tracing::error!(
@@ -1426,6 +1610,7 @@ impl AsyncVideoDecoderHandle {
         video_height: u32,
     ) -> Self {
         Self {
+            preview_verifier: None,
             sender,
             offset: 0.0,
             status: DecoderStatus {
@@ -1681,6 +1866,10 @@ pub struct ManagedVideoDecoder {
 }
 
 impl ManagedVideoDecoder {
+    pub(super) fn get_time(&self, time: f32) -> f32 {
+        time + self.offset as f32
+    }
+
     pub fn with_max_fallback_distance(mut self, max_fallback_distance: u32) -> Self {
         self.max_fallback_distance = max_fallback_distance.min(DEFAULT_MAX_FALLBACK_DISTANCE);
         if let Some(decoder) = self.decoder.as_mut() {
@@ -1735,6 +1924,7 @@ impl ManagedVideoDecoder {
             fallback_reason: None,
         };
         self.decoder = Some(AsyncVideoDecoderHandle {
+            preview_verifier: None,
             sender: self.worker.wake.clone(),
             offset: self.offset,
             status: status.clone(),
@@ -1954,7 +2144,6 @@ pub fn spawn_managed_decoder<'a>(
     })
 }
 
-#[cfg(target_os = "macos")]
 async fn spawn_ffmpeg_decoder(
     name: &'static str,
     path: PathBuf,
@@ -1983,6 +2172,7 @@ async fn spawn_ffmpeg_decoder(
                 fallback_reason: None,
             };
             Ok(AsyncVideoDecoderHandle {
+                preview_verifier: None,
                 sender: tx,
                 offset,
                 status,
@@ -2053,6 +2243,11 @@ pub async fn spawn_decoder(
                         fallback_reason: None,
                     };
                     Ok(AsyncVideoDecoderHandle {
+                        preview_verifier: Some(Arc::new(PreviewVerifier {
+                            name,
+                            path: path.clone(),
+                            decoder: tokio::sync::OnceCell::new(),
+                        })),
                         sender: tx,
                         offset,
                         status,
@@ -2107,6 +2302,7 @@ pub async fn spawn_decoder(
                             fallback_reason: Some(avasset_error),
                         };
                         Ok(AsyncVideoDecoderHandle {
+                            preview_verifier: None,
                             sender: tx,
                             offset,
                             status,
@@ -2155,6 +2351,7 @@ pub async fn spawn_decoder(
                         fallback_reason: None,
                     };
                     Ok(AsyncVideoDecoderHandle {
+                        preview_verifier: None,
                         sender: tx,
                         offset,
                         status,
@@ -2194,6 +2391,11 @@ pub async fn spawn_decoder(
                             fallback_reason: None,
                         };
                         Ok(AsyncVideoDecoderHandle {
+                            preview_verifier: Some(Arc::new(PreviewVerifier {
+                                name,
+                                path: path.clone(),
+                                decoder: tokio::sync::OnceCell::new(),
+                            })),
                             sender: tx,
                             offset,
                             status,
@@ -2252,6 +2454,7 @@ pub async fn spawn_decoder(
                             fallback_reason: Some(mf_error),
                         };
                         Ok(AsyncVideoDecoderHandle {
+                            preview_verifier: None,
                             sender: tx,
                             offset,
                             status,
@@ -2299,6 +2502,7 @@ pub async fn spawn_decoder(
                     fallback_reason: None,
                 };
                 Ok(AsyncVideoDecoderHandle {
+                    preview_verifier: None,
                     sender: tx,
                     offset,
                     status,
@@ -3183,6 +3387,7 @@ mod managed_worker_tests {
         encode_gapped_segments(directory.path());
         let (sender, receiver) = mpsc::channel();
         let decoder = AsyncVideoDecoderHandle {
+            preview_verifier: None,
             sender,
             offset: 0.25,
             status: DecoderStatus {
@@ -3270,6 +3475,7 @@ mod managed_worker_tests {
             .unwrap();
         (
             AsyncVideoDecoderHandle {
+                preview_verifier: None,
                 sender,
                 offset,
                 status: DecoderStatus {
@@ -3788,6 +3994,332 @@ mod managed_worker_tests {
         cap_video_decode::scripted::frame_id(&data[..data.len().min(16)])
     }
 
+    #[tokio::test]
+    async fn exact_preview_rejects_a_damaged_opening_gop_and_synthetic_black() {
+        for has_second_gop in [true, false] {
+            let mut script = keyframe_every_61();
+            script.time_base = (1, 60);
+            script
+                .frames
+                .truncate(if has_second_gop { 120 } else { 60 });
+            for frame in &mut script.frames {
+                frame.keyframe = frame.pts % 60 == 0;
+            }
+            let registration = cap_video_decode::scripted::register(script);
+            registration.fail_ffmpeg_decode_from(0);
+            let (decoder, join) =
+                ordinary_worker_with_fps(registration.path().to_owned(), 0.0, false, 60).await;
+            for frame in [0, 1, 30, 44] {
+                assert!(
+                    matches!(
+                        decoder
+                            .get_frame_for_exact_preview(frame as f32 / 60.0, true, f64::INFINITY)
+                            .await,
+                        Err(ExportDecodeError::Failed)
+                    ),
+                    "frame {frame}, second GOP: {has_second_gop}"
+                );
+            }
+            if has_second_gop {
+                let blue = decoder
+                    .get_frame_for_exact_preview(1.0, true, f64::INFINITY)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(scripted_sample(&blue), Some(60));
+            }
+            drop(decoder);
+            join.join().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn exact_preview_preserves_verified_preroll_vfr_holds_and_track_offsets() {
+        let mut script = keyframe_every_61();
+        script
+            .frames
+            .retain(|frame| matches!(frame.pts, 15 | 75 | 120));
+        for frame in &mut script.frames {
+            frame.keyframe = true;
+        }
+        let registration = cap_video_decode::scripted::register(script);
+        let (decoder, join) = ordinary_worker(registration.path().to_owned(), 0.25, false).await;
+        for (time, expected) in [(0.0, 0), (1.0, 0), (2.25, 1), (3.0, 1), (3.75, 2), (4.5, 2)] {
+            let frame = decoder
+                .get_frame_for_exact_preview(time, true, f64::INFINITY)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(scripted_sample(&frame), Some(expected), "time {time}");
+        }
+        drop(decoder);
+        join.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn exact_preview_only_holds_a_late_opening_picture_when_it_is_the_first_packet() {
+        for damaged in [false, true] {
+            let mut script = keyframe_every_61();
+            for frame in &mut script.frames {
+                frame.pts += 1;
+            }
+            let registration = cap_video_decode::scripted::register_with_stream_start(script, 0);
+            if damaged {
+                registration.fail_ffmpeg_decode_from(0);
+            }
+            let (decoder, join) = ordinary_worker(registration.path().to_owned(), 0.0, false).await;
+            for time in [0.0, 4.0, 0.0] {
+                let frame = decoder.get_frame_for_exact_preview(time, true, 5.0).await;
+                let export = decoder.get_frame_for_clip(time, true, 5.0).await;
+                for result in [frame, export] {
+                    if damaged && time == 0.0 {
+                        assert!(matches!(result, Err(ExportDecodeError::Failed)));
+                    } else {
+                        let expected = if time == 0.0 { 0 } else { 119 };
+                        assert_eq!(scripted_sample(&result.unwrap().unwrap()), Some(expected));
+                    }
+                }
+            }
+            assert!(
+                decoder
+                    .get_frame_for_exact_preview(0.0, true, 0.02)
+                    .await
+                    .is_err()
+            );
+            drop(decoder);
+            join.join().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn exact_preview_rejects_a_disconnected_video_track() {
+        let (sender, receiver) = mpsc::channel();
+        drop(receiver);
+        let decoder = AsyncVideoDecoderHandle::for_test(sender, 16, 16).with_test_fps(30);
+        assert!(matches!(
+            decoder.get_frame_for_exact_preview(0.0, true, 1.0).await,
+            Err(ExportDecodeError::Failed)
+        ));
+    }
+
+    #[tokio::test]
+    async fn preview_and_export_verify_a_disconnected_native_track_in_software() {
+        let registration = cap_video_decode::scripted::register(keyframe_every_61());
+        let (sender, receiver) = mpsc::channel();
+        drop(receiver);
+        let mut decoder = AsyncVideoDecoderHandle::for_test(sender, 16, 16).with_test_fps(30);
+        decoder.offset = 0.5;
+        decoder.preview_verifier = Some(Arc::new(PreviewVerifier {
+            name: "camera",
+            path: registration.path().to_owned(),
+            decoder: tokio::sync::OnceCell::new(),
+        }));
+        let preview = decoder
+            .get_frame_for_exact_preview(0.0, true, 1.0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(scripted_sample(&preview), Some(15));
+        let export = decoder
+            .get_frame_for_clip(0.5, false, 1.0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(scripted_sample(&export), Some(30));
+    }
+
+    #[tokio::test]
+    async fn exact_preview_honors_the_exclusive_cut_inside_a_rounded_frame_cell() {
+        let script = cap_video_decode::scripted::Script {
+            time_base: (1, 1000),
+            frames: [0, 483, 506, 523]
+                .into_iter()
+                .map(|pts| cap_video_decode::scripted::ScriptFrame {
+                    pts,
+                    keyframe: true,
+                })
+                .collect(),
+            last_duration: 17,
+        };
+        let registration = cap_video_decode::scripted::register(script);
+        let (decoder, join) =
+            ordinary_worker_with_fps(registration.path().to_owned(), 0.25, false, 60).await;
+        for end in [0.25, 0.251, 0.256] {
+            let frame = decoder
+                .get_frame_for_exact_preview(0.25, true, end)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(scripted_sample(&frame), Some(1));
+            let exported = decoder
+                .get_frame_for_clip(0.25, false, end)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(scripted_sample(&exported), Some(1));
+        }
+        let kept = decoder
+            .get_frame_for_exact_preview(0.25, true, 0.265)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(scripted_sample(&kept), Some(2));
+        let frame = decoder
+            .get_frame_for_exact_preview(0.26, true, 0.3)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(scripted_sample(&frame), Some(2));
+        drop(decoder);
+        join.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn exact_preview_and_export_keep_both_samples_in_a_repeated_vfr_cut() {
+        let script = cap_video_decode::scripted::Script {
+            time_base: (1, 30_000),
+            frames: (0..30)
+                .map(|index| cap_video_decode::scripted::ScriptFrame {
+                    pts: match index {
+                        14 => 14_760,
+                        15 => 15_180,
+                        _ => index * 1_000,
+                    },
+                    keyframe: index == 0,
+                })
+                .collect(),
+            last_duration: 1_000,
+        };
+        let registration = cap_video_decode::scripted::register(script);
+        let (decoder, join) = ordinary_worker(registration.path().to_owned(), 0.0, false).await;
+        for preview in [true, false] {
+            for index in 0..18 {
+                let offset = index % 6;
+                let time = (0.492 + offset as f64 / 60.0) as f32;
+                let answer = if preview {
+                    decoder
+                        .get_frame_for_exact_preview(time, index == 0, 0.592)
+                        .await
+                } else {
+                    decoder.get_frame_for_clip(time, index == 0, 0.592).await
+                }
+                .unwrap()
+                .unwrap();
+                assert_eq!(
+                    scripted_sample(&answer),
+                    Some([14, 15, 15, 16, 16, 17][offset]),
+                    "frame {index}, preview {preview}"
+                );
+            }
+            for (time, end, expected) in [
+                (0.506, 0.506, 14),
+                (0.506, 0.592, 15),
+                (0.49, 0.592, 13),
+                (0.50, 0.592, 14),
+                (0.99, 1.0, 29),
+                (0.492, 0.592, 14),
+            ] {
+                let answer = decoder
+                    .get_frame_for_clip(time, false, end)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    scripted_sample(&answer),
+                    Some(expected),
+                    "time {time}, end {end}"
+                );
+            }
+            let grid = decoder
+                .get_frame_for_export(0.0, true, None)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(scripted_sample(&grid), Some(0));
+        }
+        drop(decoder);
+        join.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn exact_preview_keeps_native_samples_through_their_presentation_interval() {
+        let (sender, receiver) = mpsc::channel();
+        let join = std::thread::spawn(move || {
+            while let Ok(VideoDecoderMessage::GetFrame(_, _, reply)) = receiver.recv() {
+                let frame = DecodedFrame::new(vec![1; 16 * 16 * 4], 16, 16)
+                    .with_presentation_secs(0.492)
+                    .with_sample_duration(0.014);
+                let _ = reply.send(frame);
+            }
+        });
+        let mut decoder = AsyncVideoDecoderHandle::for_test(sender, 16, 16).with_test_fps(30);
+        decoder.preview_verifier = Some(Arc::new(PreviewVerifier {
+            name: "screen",
+            path: PathBuf::new(),
+            decoder: tokio::sync::OnceCell::new(),
+        }));
+        for time in [0.492, 0.5, 0.505] {
+            let frame = decoder
+                .get_frame_for_exact_preview(time, true, 0.592)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(frame.presentation_secs(), Some(0.492));
+        }
+        assert!(
+            decoder
+                .preview_verifier
+                .as_ref()
+                .unwrap()
+                .decoder
+                .get()
+                .is_none()
+        );
+        drop(decoder);
+        join.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn exact_preview_rechecks_native_holds_and_rejects_a_damaged_final_gop() {
+        let registration = cap_video_decode::scripted::register(keyframe_every_61());
+        registration.fail_ffmpeg_decode_from(158);
+        let (sender, receiver) = mpsc::channel();
+        let join = std::thread::spawn(move || {
+            while let Ok(VideoDecoderMessage::GetFrame(_, _, reply)) = receiver.recv() {
+                let stale =
+                    DecodedFrame::new(vec![0; 16 * 16 * 4], 16, 16).with_presentation_secs(0.0);
+                let _ = reply.send(stale);
+            }
+        });
+        let mut decoder = AsyncVideoDecoderHandle::for_test(sender, 16, 16).with_test_fps(30);
+        decoder.offset = 0.5;
+        decoder.preview_verifier = Some(Arc::new(PreviewVerifier {
+            name: "screen",
+            path: registration.path().to_owned(),
+            decoder: tokio::sync::OnceCell::new(),
+        }));
+        let corrected = decoder
+            .get_frame_for_exact_preview(0.0, true, f64::INFINITY)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(scripted_sample(&corrected), Some(15));
+        assert!(matches!(
+            decoder
+                .get_frame_for_exact_preview(5.0, true, f64::INFINITY)
+                .await,
+            Err(ExportDecodeError::Failed)
+        ));
+        let export = decoder
+            .get_frame_for_export(5.0, true, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(export.presentation_secs(), Some(0.0));
+        drop(decoder);
+        join.join().unwrap();
+    }
+
     /// A decode error leaves no correct picture for the samples after it until
     /// the next keyframe. An export must then get the exact frame or an error,
     /// never an older picture passed off as the frame on screen.
@@ -3803,7 +4335,7 @@ mod managed_worker_tests {
         for k in 0..360u32 {
             let expected = k / 2;
             let time = (k as f32 + 0.25) / 60.0;
-            match handle.get_frame_for_export(time, k == 0).await {
+            match handle.get_frame_for_export(time, k == 0, None).await {
                 Ok(Some(frame)) if scripted_sample(&frame) == Some(expected) => {}
                 Ok(frame) => wrong.push((expected, frame.and_then(|f| scripted_sample(&f)))),
                 Err(_) => failed.push(k),
@@ -3831,7 +4363,7 @@ mod managed_worker_tests {
         for k in 0..360u32 {
             let expected = k / 2;
             let time = (k as f32 + 0.25) / 60.0;
-            match handle.get_frame_for_export(time, k == 0).await {
+            match handle.get_frame_for_export(time, k == 0, None).await {
                 Ok(Some(frame)) if scripted_sample(&frame) == Some(expected) => {}
                 other => wrong.push((expected, other.map(|f| f.and_then(|f| scripted_sample(&f))))),
             }
@@ -3854,7 +4386,7 @@ mod managed_worker_tests {
         for k in 0..360u32 {
             let expected = k / 2;
             let time = (k as f32 + 0.25) / 60.0;
-            match handle.get_frame_for_export(time, k == 0).await {
+            match handle.get_frame_for_export(time, k == 0, None).await {
                 Ok(Some(frame)) if scripted_sample(&frame) == Some(expected) => {}
                 other => wrong.push((expected, other.map(|f| f.and_then(|f| scripted_sample(&f))))),
             }

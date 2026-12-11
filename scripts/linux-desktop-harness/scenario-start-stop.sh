@@ -9,7 +9,10 @@
 #      TRAY_CLICK (host|pointer), AREA (x,y,width,height).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-export XDG_RUNTIME_DIR=/run/user/$(id -u)
+# shellcheck source=panics.sh
+source "$here/panics.sh"
+XDG_RUNTIME_DIR=/run/user/$(id -u)
+export XDG_RUNTIME_DIR
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 out=${HARNESS_OUT:-/out}
 launch=${LAUNCH:-dock}
@@ -28,11 +31,8 @@ eval "$(systemctl --user show-environment | grep -E "^(WAYLAND_DISPLAY|XDG_SESSI
 result() { printf '%s=%s\n' "$1" "$2" >>"$out/result.txt"; }
 count() { grep -c -- "$1" "$log" 2>/dev/null || true; }
 
-tray_items() {
-  gdbus call --session --dest org.kde.StatusNotifierWatcher --object-path /StatusNotifierWatcher \
-    --method org.freedesktop.DBus.Properties.Get org.kde.StatusNotifierWatcher \
-    RegisteredStatusNotifierItems 2>/dev/null | grep -o "'[^']*'" | wc -l
-}
+# Stop controls only: Cap's own tray item is there from launch.
+tray_items() { python3 "$here/sni-click.py" --count 2>/dev/null || echo 0; }
 
 point() {
   if [[ -z "$1" ]]; then
@@ -79,7 +79,7 @@ use_control() {
         --method org.gnome.Shell.Eval 'Main.overview.hide()' >/dev/null 2>&1
       sleep 1
       rect=$(gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
-        --method org.gnome.Shell.Eval "(() => { const w = global.display.list_all_windows().find(w => /^(Cap|so\.cap\.Cap)$/.test(w.get_wm_class() || '') && w.showing_on_its_workspace() && w.get_frame_rect().width === 352 && w.get_frame_rect().height === 150); if (!w) return ''; const r = w.get_frame_rect(); return [r.x, r.y, r.width, r.height].join(' '); })()" \
+        --method org.gnome.Shell.Eval "(() => { const w = global.display.list_all_windows().find(w => /^(Cap|so\.cap\.Cap)$/.test(w.get_wm_class() || '') && w.showing_on_its_workspace() && [352, 384].includes(w.get_frame_rect().width) && w.get_frame_rect().height === 150); if (!w) return ''; const r = w.get_frame_rect(); return [r.x, r.y, r.width, r.height].join(' '); })()" \
         2>/dev/null | sed -n "s/^(true, '\\(.*\\)')$/\\1/p" | tr -d '"')
       echo "controls window: ${rect:-not shown}" >>"$out/actions.log"
       result visible_controls_shown "$([[ -n "$rect" ]] && echo yes || echo no)"
@@ -123,8 +123,24 @@ attempt() {
     if [[ $(tray_items) -gt 0 ]]; then control=tray; break; fi
     if [[ -n "${PRESS_AFTER:-}" && $((SECONDS - began)) -ge $PRESS_AFTER ]]; then control=shortcut; break; fi
   done
+  # Cap can keep its controls on screen, outside the capture: the recording
+  # then starts by itself, and its tray icon or shortcut, once ready, stops.
+  local on_screen=no
+  if [[ $(count "recording with the controls on screen") -gt 0 ]]; then
+    on_screen=yes
+    for _ in $(seq 40); do
+      [[ $control == tray || $control == shortcut ]] && break
+      if [[ $(count "recording Stop control ready") -gt 0 ]]; then
+        if grep "recording Stop control ready" "$log" | tail -1 | grep -q "tray icon"; then control=tray; else control=shortcut; fi
+        break
+      fi
+      if [[ $(tray_items) -gt 0 ]]; then control=tray; break; fi
+      sleep 0.5
+    done
+    echo "controls on screen; $control only stops" >>"$out/actions.log"
+  fi
   result "attempt${n}_control" "$control"
-  [[ $control == tray || $control == shortcut ]] && use_control "$control"
+  [[ $on_screen == no ]] && [[ $control == tray || $control == shortcut ]] && use_control "$control"
   # The screen-share dialog: a person picks the screen and presses Share.
   # GNOME's portal draws this dialog on GNOME, and on niri, which uses it;
   # KDE's portal on Plasma.
@@ -167,6 +183,10 @@ attempt() {
 # tray: GNOME_TRAY=0).
 if [[ ${GNOME_TRAY:-1} != 0 ]]; then
   coproc TRAY_HOST { python3 -u "$here/sni-click.py" "$out"; }
+  if ! read -r -t 10 host_ready <&"${TRAY_HOST[0]}" || [[ $host_ready != ready ]]; then
+    echo "The test tray host did not register" >&2
+    exit 1
+  fi
 fi
 if [[ ${TRAY_CLICK:-host} == pointer || ${GNOME_TRAY:-1} == 0 ]]; then
   # The pointer must exist before Cap starts (see mutter-pointer.py).
@@ -189,8 +209,7 @@ result app_id_required "$(count 'An app id is required')"
 result tray_unavailable "$(count 'Stop tray is no longer available')"
 result preflight_failed "$(count 'clean capture preflight failed')"
 result pipeline_failed "$(count 'recording pipeline failed')"
-crashes="$out/profile/logs/cap-gpui.log.crashes"
-result panics "$(( $(count 'panicked at\|cap_desktop_panic\|panic location') + $(grep -E 'panic thread=|native crash' "$crashes" 2>/dev/null | wc -l) ))"
+result panics "$(cap_panics "$log" "$out/profile/logs")"
 result projects "$(find "$out/profile/recordings" -maxdepth 1 -name '*.cap' | wc -l)"
 if [[ -n ${AREA:-} ]]; then
   video=$(find "$out/profile/recordings" -path "*segment-0/display.mp4" | head -1)

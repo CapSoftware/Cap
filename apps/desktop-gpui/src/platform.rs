@@ -103,14 +103,14 @@ async fn complete_file_dialog(
 }
 
 #[cfg(target_os = "linux")]
-enum LinuxFileDialogParent {
+pub(crate) enum LinuxFileDialogParent {
     Wayland(wayland_client::protocol::wl_surface::WlSurface),
     X11(std::os::raw::c_ulong),
 }
 
 #[cfg(target_os = "linux")]
 impl LinuxFileDialogParent {
-    fn from_window(window: &gpui::Window) -> Option<Self> {
+    pub(crate) fn from_window(window: &gpui::Window) -> Option<Self> {
         if let Some(surface) = window.wayland_surface() {
             return Some(Self::Wayland(surface));
         }
@@ -122,7 +122,7 @@ impl LinuxFileDialogParent {
         }
     }
 
-    async fn identifier(self) -> Option<ashpd::WindowIdentifier> {
+    pub(crate) async fn identifier(self) -> Option<ashpd::WindowIdentifier> {
         match self {
             Self::Wayland(surface) => {
                 use wayland_client::Proxy;
@@ -245,20 +245,38 @@ where
 fn portal_file_response(
     request: ashpd::desktop::Request<ashpd::desktop::file_chooser::SelectedFiles>,
 ) -> LinuxFileDialogResult {
+    portal_file_response_and_choice(request, "").0
+}
+
+/// The chosen file, and the value picked for the choice `choice` when the
+/// desktop's dialog showed it. A request's response can be read only once.
+#[cfg(target_os = "linux")]
+fn portal_file_response_and_choice(
+    request: ashpd::desktop::Request<ashpd::desktop::file_chooser::SelectedFiles>,
+    choice: &str,
+) -> (LinuxFileDialogResult, Option<String>) {
     match request.response() {
-        Ok(response) => response
-            .uris()
-            .first()
-            .map(|uri| {
-                uri.to_file_path().map_err(|()| {
-                    LinuxFileDialogError::NativeResponse(
-                        "The selected location is not a local file.".into(),
-                    )
+        Ok(response) => {
+            let picked = response
+                .choices()
+                .iter()
+                .find(|(id, _)| id == choice)
+                .map(|(_, value)| value.clone());
+            let path = response
+                .uris()
+                .first()
+                .map(|uri| {
+                    uri.to_file_path().map_err(|()| {
+                        LinuxFileDialogError::NativeResponse(
+                            "The selected location is not a local file.".into(),
+                        )
+                    })
                 })
-            })
-            .transpose(),
-        Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => Ok(None),
-        Err(error) => Err(LinuxFileDialogError::NativeResponse(error.to_string())),
+                .transpose();
+            (path, picked)
+        }
+        Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => (Ok(None), None),
+        Err(error) => (Err(LinuxFileDialogError::NativeResponse(error.to_string())), None),
     }
 }
 
@@ -332,6 +350,59 @@ async fn linux_save_file_panel(
         portal_file_response(request)
     })
     .await
+}
+
+#[cfg(target_os = "linux")]
+const FORMAT_CHOICE: &str = "format";
+
+/// A save dialog that asks for the name and, in a format choice, the file
+/// type, as the macOS save sheet does. `formats` are (key, label) pairs.
+/// Returns the path and the key picked, when the desktop's dialog shows
+/// choices.
+#[cfg(target_os = "linux")]
+pub(crate) async fn save_file_panel_with_format_async(
+    suggested: &str,
+    directory: Option<std::path::PathBuf>,
+    label: &str,
+    formats: &[(&'static str, String)],
+    initial: &str,
+    cx: &mut gpui::AsyncWindowContext,
+) -> Option<(std::path::PathBuf, Option<String>)> {
+    let (owner, parent) = cx
+        .update_root(|root, window, _| {
+            (
+                (window.window_handle(), root.entity_id()),
+                LinuxFileDialogParent::from_window(window),
+            )
+        })
+        .ok()?;
+    let name = suggested.to_owned();
+    let choice = formats.iter().fold(
+        ashpd::desktop::file_chooser::Choice::new(FORMAT_CHOICE, label, initial),
+        |choice, (key, label)| choice.insert(key, label),
+    );
+    let picked = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let slot = picked.clone();
+    let result = run_linux_file_dialog(cx, Some(owner), parent, move |identifier| async move {
+        let request = ashpd::desktop::file_chooser::SaveFileRequest::default()
+            .identifier(identifier)
+            .current_name(name.as_str())
+            .current_folder::<&std::path::PathBuf>(directory.as_ref())
+            .map_err(|error| LinuxFileDialogError::BeforeDispatch(error.to_string()))?
+            .choice(choice)
+            .send()
+            .await
+            .map_err(|error| LinuxFileDialogError::Indeterminate(error.to_string()))?;
+        let (result, value) = portal_file_response_and_choice(request, FORMAT_CHOICE);
+        if let Ok(mut slot) = slot.lock() {
+            *slot = value;
+        }
+        result
+    })
+    .await;
+    let path = finish_linux_file_dialog(result, Some(owner), cx).await?;
+    let value = picked.lock().ok().and_then(|mut value| value.take());
+    Some((path, value))
 }
 
 #[cfg(target_os = "linux")]
@@ -605,7 +676,7 @@ pub fn active_material(cx: &gpui::App) -> Option<MaterialKind> {
         .and_then(|material| material.0)
 }
 
-fn clipboard_file_path(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+pub(crate) fn clipboard_file_path(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
     let path = std::path::absolute(path)
         .map_err(|error| format!("Could not resolve the clipboard file: {error}"))?;
     let metadata = std::fs::metadata(&path)
@@ -642,10 +713,58 @@ impl ClipboardWrites {
 
 static CLIPBOARD_WRITES: ClipboardWrites = ClipboardWrites::new();
 
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct TestImageWrites(pub std::cell::Cell<usize>);
+
+#[cfg(test)]
+impl gpui::Global for TestImageWrites {}
+
 pub fn copy_image_to_clipboard(
     path: std::path::PathBuf,
     cx: &gpui::App,
 ) -> gpui::Task<Result<(), String>> {
+    let copy = crate::screenshot_output::clipboard::begin_copy();
+    copy_claimed_image_to_clipboard(path, copy, cx)
+}
+
+pub fn copy_claimed_image_to_clipboard(
+    path: std::path::PathBuf,
+    copy: u64,
+    cx: &gpui::App,
+) -> gpui::Task<Result<(), String>> {
+    let copied = try_copy_claimed_image_to_clipboard(path, copy, cx);
+    cx.spawn(async move |_| copied.await.map(drop))
+}
+
+pub(crate) fn try_copy_claimed_image_to_clipboard(
+    path: std::path::PathBuf,
+    copy: u64,
+    cx: &gpui::App,
+) -> gpui::Task<Result<bool, String>> {
+    let current = move || crate::screenshot_output::clipboard::is_latest(copy);
+    if !current() {
+        return gpui::Task::ready(Ok(false));
+    }
+    try_copy_image_to_clipboard_while(path, cx, current)
+}
+
+/// [`copy_image_to_clipboard`] whose write also goes only if `current`,
+/// asked right before it, still says so.
+pub fn copy_image_to_clipboard_while(
+    path: std::path::PathBuf,
+    cx: &gpui::App,
+    current: impl FnOnce() -> bool + 'static,
+) -> gpui::Task<Result<(), String>> {
+    let copied = try_copy_image_to_clipboard_while(path, cx, current);
+    cx.spawn(async move |_| copied.await.map(drop))
+}
+
+fn try_copy_image_to_clipboard_while(
+    path: std::path::PathBuf,
+    cx: &gpui::App,
+    current: impl FnOnce() -> bool + 'static,
+) -> gpui::Task<Result<bool, String>> {
     let id = CLIPBOARD_WRITES.request();
     cx.spawn(async move |cx| {
         let image = cx
@@ -657,11 +776,16 @@ pub fn copy_image_to_clipboard(
             })
             .await?;
         cx.update(|cx| {
-            if !CLIPBOARD_WRITES.is_current(id) {
+            if !CLIPBOARD_WRITES.is_current(id) || !current() {
                 tracing::debug!("skipping a superseded clipboard image write");
-                return Ok(());
+                return Ok(false);
             }
-            write_clipboard_image(image, cx)
+            #[cfg(test)]
+            if let Some(writes) = cx.try_global::<TestImageWrites>() {
+                writes.0.set(writes.0.get() + 1);
+                return Ok(true);
+            }
+            write_clipboard_image(image, cx).map(|()| true)
         })
     })
 }
@@ -672,6 +796,100 @@ fn confirmation_accepted(result: rfd::MessageDialogResult, accept: &str) -> bool
         rfd::MessageDialogResult::Ok => true,
         rfd::MessageDialogResult::Custom(label) => label == accept,
         _ => false,
+    }
+}
+
+/// [`alert_dialog`] for a task to await. macOS and Windows show their alert
+/// inside the call with its own modal loop, so Cap keeps drawing, and they
+/// call it exactly where they always have. Linux waits on a child process
+/// (zenity, or Cap's own dialog process) for as long as the dialog is open;
+/// doing that on the main thread stops Cap drawing and answering the desktop,
+/// which then calls it not responding. There the wait moves to its own thread.
+///
+/// Cap stays usable while a Linux alert is open, so the same alert asked for
+/// again (a second click on Check for updates during a download) is not
+/// stacked on top of the one already showing.
+pub async fn alert_dialog_async(title: &str, message: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        static OPEN: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+        struct Shown((String, String));
+        impl Drop for Shown {
+            fn drop(&mut self) {
+                if let Ok(mut open) = OPEN.lock() {
+                    open.retain(|shown| shown != &self.0);
+                }
+            }
+        }
+        let key = (title.to_string(), message.to_string());
+        let shown = {
+            let Ok(mut open) = OPEN.lock() else {
+                return;
+            };
+            if open.contains(&key) {
+                return;
+            }
+            open.push(key.clone());
+            Shown(key)
+        };
+        let (title, message) = shown.0.clone();
+        off_main_thread(move || alert_dialog(&title, &message)).await;
+        drop(shown);
+    }
+    #[cfg(not(target_os = "linux"))]
+    alert_dialog(title, message);
+}
+
+/// [`confirm_dialog`] for a task to await; see [`alert_dialog_async`].
+pub async fn confirm_dialog_async(
+    title: &str,
+    message: &str,
+    accept: &str,
+    cancel: &str,
+    warning: bool,
+) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let (title, message, accept, cancel) = (
+            title.to_string(),
+            message.to_string(),
+            accept.to_string(),
+            cancel.to_string(),
+        );
+        off_main_thread(move || confirm_dialog(&title, &message, &accept, &cancel, warning)).await
+    }
+    #[cfg(not(target_os = "linux"))]
+    confirm_dialog(title, message, accept, cancel, warning)
+}
+
+/// Runs a blocking dialog on its own thread and awaits its answer. If the
+/// thread cannot start, the dialog runs here as it did before. A dialog that
+/// ends without an answer counts as dismissed (`T::default()`: no, for a
+/// confirmation).
+#[cfg(target_os = "linux")]
+async fn off_main_thread<T, F>(dialog: F) -> T
+where
+    T: Default + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(dialog)));
+    let worker_slot = slot.clone();
+    let (sender, receiver) = flume::bounded(1);
+    let spawned = std::thread::Builder::new()
+        .name("cap-dialog".into())
+        .spawn(move || {
+            let dialog = worker_slot.lock().ok().and_then(|mut slot| slot.take());
+            if let Some(dialog) = dialog {
+                let _ = sender.send(dialog());
+            }
+        });
+    match spawned {
+        Ok(_) => receiver.recv_async().await.unwrap_or_default(),
+        Err(error) => {
+            tracing::warn!(%error, "could not start the dialog thread; showing the dialog here");
+            let dialog = slot.lock().ok().and_then(|mut slot| slot.take());
+            dialog.map(|dialog| dialog()).unwrap_or_default()
+        }
     }
 }
 
@@ -687,7 +905,38 @@ pub struct PanelBehavior {
 }
 
 #[cfg(target_os = "macos")]
+mod macos_lid;
+#[cfg(target_os = "macos")]
 pub use mac::*;
+#[cfg(target_os = "macos")]
+pub(crate) use macos_lid::macos_lid_closed;
+
+/// The app in front when it is not Cap, so focus can go back to it later.
+/// macOS only; elsewhere there is nothing to hand back.
+pub fn frontmost_other_app() -> Option<i32> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::frontmost_other_app_pid()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// Bring the app `pid` to the front again, if Cap is still in front (the user
+/// has not moved on to another app meanwhile).
+pub fn return_focus_to(pid: i32) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        mac::frontmost_app_pid() == Some(std::process::id() as i32) && mac::activate_app_pid(pid)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        false
+    }
+}
 
 /// GPUI keeps its own Reduce Motion flag and never reads the OS setting, so
 /// every animation ignored it until this fed it in.
@@ -1057,6 +1306,16 @@ mod mac {
             ))
         });
         if has_recent_menu {
+            return;
+        }
+
+        if crate::streaming_mode::enabled() {
+            let hidden_item = NSMenuItem::new(main_thread);
+            hidden_item.setTitle(&NSString::from_str(
+                crate::i18n::tr::menu::file::open_recent(),
+            ));
+            hidden_item.setEnabled(false);
+            file_menu.insertItem_atIndex(&hidden_item, OPEN_RECENT_ROW);
             return;
         }
 
@@ -1662,6 +1921,8 @@ mod mac {
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
         fn CGWindowLevelForKey(key: i32) -> i32;
+        fn CGShieldingWindowLevel() -> i32;
+        fn CGPreflightScreenCaptureAccess() -> bool;
     }
 
     /// The level the recording controls bar runs at.
@@ -1697,12 +1958,34 @@ mod mac {
         unsafe { CGWindowLevelForKey(13) as isize }
     }
 
+    /// The screenshot pickers' level. Shielding, above every window (menus
+    /// and other apps' floating panels included), as the reference; until
+    /// Screen Recording is granted they keep the recording pickers' level so
+    /// the system's prompt can show over them. Anything that must sit over a
+    /// screenshot picker goes above this.
+    pub fn screenshot_picker_level() -> isize {
+        let shielding = unsafe { CGShieldingWindowLevel() } as isize;
+        let granted = unsafe { CGPreflightScreenCaptureAccess() };
+        crate::platform::picker_level_for(true, granted, shielding, target_overlay_level())
+    }
+
     /// Where an Area overlay kept on screen as the recording outline goes once
     /// the recording starts: the level every overlay had before #1852, one
     /// below the recording controls bar (and the camera bubble), so the
     /// stacking while recording is unchanged.
     pub fn recording_area_level() -> isize {
         recording_controls_level() - 1
+    }
+
+    /// Cap windows that float over every app and the menu bar but step under
+    /// the capture picker (pins, and the screenshot cards while a picker or
+    /// History is up): the status item level (25), and never at or above the
+    /// picker. Pop-up menus (101) stay over them, so their own menus show.
+    /// Pinned to the status level rather than following the picker, which
+    /// #5035 raised to 1000 over full-screen apps.
+    pub fn under_picker_level() -> isize {
+        let status = unsafe { CGWindowLevelForKey(9) as isize };
+        status.min(target_overlay_level() - 1)
     }
 
     /// Set a panel's level outright, lowering it if needed. Same task-only rule
@@ -1924,6 +2207,48 @@ mod mac {
         ns_window.orderFrontRegardless();
     }
 
+    /// A placed panel made fully clear, or opaque again, through the window
+    /// server. Two such flips in one turn land on the same screen refresh.
+    pub fn set_panel_clear(native: &NativeWindow, clear: bool) {
+        native.0.setAlphaValue(if clear { 0. } else { 1. });
+    }
+
+    /// Shows a panel with `show`, fading it in from transparent through the
+    /// window server on the cubic bezier `curve`. The compositor runs the
+    /// fade at the display's rate from the moment it starts; one drawn frame
+    /// by frame starts late on a newly shown window and drops frames while
+    /// the window server is busy grabbing.
+    pub fn fade_in_native(
+        native: &NativeWindow,
+        duration: std::time::Duration,
+        curve: (f32, f32, f32, f32),
+        show: impl FnOnce(),
+    ) {
+        use objc2::{class, msg_send};
+        let ns_window = &native.0;
+        ns_window.setAlphaValue(0.);
+        show();
+        let (x1, y1, x2, y2) = curve;
+        let timing =
+            objc2_quartz_core::CAMediaTimingFunction::functionWithControlPoints(x1, y1, x2, y2);
+        unsafe {
+            let context_class = class!(NSAnimationContext);
+            let _: () = msg_send![context_class, beginGrouping];
+            let context: *mut AnyObject = msg_send![context_class, currentContext];
+            if !context.is_null() {
+                let _: () = msg_send![context, setDuration: duration.as_secs_f64()];
+                let _: () = msg_send![context, setTimingFunction: &*timing];
+            }
+            let animator: *mut AnyObject = msg_send![&**ns_window, animator];
+            if animator.is_null() {
+                ns_window.setAlphaValue(1.);
+            } else {
+                let _: () = msg_send![animator, setAlphaValue: 1.0f64];
+            }
+            let _: () = msg_send![context_class, endGrouping];
+        }
+    }
+
     /// The window's raw AppKit frame (bottom-left origin). The dev-restore
     /// snapshot stores frames in AppKit coordinates and hands them straight
     /// back to [`set_window_frame`], so the roundtrip needs no flip math and
@@ -1936,6 +2261,27 @@ mod mac {
             frame.size.width,
             frame.size.height,
         )
+    }
+
+    /// The visible frame (menu bar and Dock excluded) of the screen the window
+    /// is on, in the same AppKit coordinates as [`window_frame`].
+    pub fn window_visible_frame(native: &NativeWindow) -> Option<(f64, f64, f64, f64)> {
+        use objc2::{msg_send, runtime::AnyObject};
+        use objc2_foundation::NSRect;
+
+        // Raw messages: the typed `NSScreen` binding needs a feature that
+        // would pull in a second objc2-app-kit build.
+        let screen: *mut AnyObject = unsafe { msg_send![&*native.0, screen] };
+        if screen.is_null() {
+            return None;
+        }
+        let visible: NSRect = unsafe { msg_send![screen, visibleFrame] };
+        Some((
+            visible.origin.x,
+            visible.origin.y,
+            visible.size.width,
+            visible.size.height,
+        ))
     }
 
     /// Counterpart of [`window_frame`]: `setFrame:display:` with the captured
@@ -2196,6 +2542,14 @@ mod mac {
         native.0.ignoresMouseEvents() == click_through
     }
 
+    /// No AppKit fade when the window is shown or closed: the window draws
+    /// its own.
+    pub fn set_window_unanimated(native: &NativeWindow) {
+        native
+            .0
+            .setAnimationBehavior(objc2_app_kit::NSWindowAnimationBehavior::None);
+    }
+
     thread_local! {
         static DRAW_CURSOR: std::cell::OnceCell<Option<Retained<AnyObject>>> =
             const { std::cell::OnceCell::new() };
@@ -2294,6 +2648,32 @@ mod mac {
         }
         native.0.makeKeyAndOrderFront(None);
         rerun_occlusion_handler_after_show(&native.0);
+    }
+
+    /// [`show_native`] for an ordinary window, which lives on the Space it
+    /// opened on. Raised from Cap's main window, which is on every Space, a
+    /// window left on another Space would stay there while the main window
+    /// hides, so it moves to the active Space first. A fullscreen window
+    /// keeps its own Space.
+    pub fn show_native_on_active_space(native: &NativeWindow) {
+        use objc2::msg_send;
+        const MOVE_TO_ACTIVE_SPACE: usize = 1 << 1;
+        const FULL_SCREEN: usize = 1 << 14;
+        unsafe {
+            let on_active_space: bool = msg_send![&*native.0, isOnActiveSpace];
+            let miniaturized: bool = msg_send![&*native.0, isMiniaturized];
+            let mask: usize = msg_send![&*native.0, styleMask];
+            if on_active_space || miniaturized || mask & FULL_SCREEN != 0 {
+                show_native(native);
+                return;
+            }
+            let behavior: usize = msg_send![&*native.0, collectionBehavior];
+            let _: () =
+                msg_send![&*native.0, setCollectionBehavior: behavior | MOVE_TO_ACTIVE_SPACE];
+            show_native(native);
+            let _: () = msg_send![&*native.0, setCollectionBehavior: behavior];
+        }
+        tracing::info!("window moved from another Space to the active one");
     }
 
     /// [`show_native`] without making the window key: it comes to the front
@@ -2645,6 +3025,47 @@ mod mac {
         })
     }
 
+    /// The frontmost app's pid.
+    pub fn frontmost_app_pid() -> Option<i32> {
+        use objc2::{class, msg_send};
+
+        unsafe {
+            let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+            let app: *mut AnyObject = msg_send![workspace, frontmostApplication];
+            if app.is_null() {
+                return None;
+            }
+            // `pid_t`, an `i32`.
+            let pid: i32 = msg_send![app, processIdentifier];
+            (pid > 0).then_some(pid)
+        }
+    }
+
+    /// The frontmost app's pid when it is not Cap.
+    pub fn frontmost_other_app_pid() -> Option<i32> {
+        frontmost_app_pid().filter(|pid| *pid != std::process::id() as i32)
+    }
+
+    /// Activate the running app `pid`, as [`focus_capture_target_window`]
+    /// does for a picked window's owner.
+    pub fn activate_app_pid(pid: i32) -> bool {
+        use objc2::{class, msg_send};
+
+        /// `NSApplicationActivationOptions::ActivateIgnoringOtherApps`, an
+        /// `NSUInteger`.
+        const ACTIVATE_IGNORING_OTHER_APPS: usize = 1 << 1;
+        unsafe {
+            let running: *mut AnyObject = msg_send![
+                class!(NSRunningApplication),
+                runningApplicationWithProcessIdentifier: pid
+            ];
+            if running.is_null() {
+                return false;
+            }
+            msg_send![running, activateWithOptions: ACTIVATE_IGNORING_OTHER_APPS]
+        }
+    }
+
     /// Whether the user is in System Settings or one of the authentication
     /// sheets a privacy-list change raises.
     pub fn system_settings_frontmost() -> bool {
@@ -2670,75 +3091,70 @@ mod mac {
         }
     }
 
-    /// Close the window the way the red traffic light does: ask the
-    /// delegate's `windowShouldClose:` (gpui's `on_window_should_close`,
-    /// where every window's close bookkeeping lives), then `close`.
-    ///
-    /// NOT `performClose:`. That is the obvious spelling and it silently
-    /// refuses here -- observed on macOS 26 with the close button present,
-    /// enabled, and the delegate wired (the ⌘W action logged, `performClose:`
-    /// returned, the window stayed). Its close-button simulation is the only
-    /// part the contract loses, so the two real steps are spelled out
-    /// directly. Same retained-handle discipline as [`hide_native`].
-    /// The dock icon. An unbundled dev binary carries no Info.plist icon, so
-    /// one is set at runtime with `setApplicationIconImage:`.
-    ///
-    /// The shape matters more than the bytes on macOS 26: the system
-    /// re-renders every *bundle* icon onto its standard squircle plate (the
-    /// legacy-icon treatment), which is what the shipping Cap.app's dock tile
-    /// shows -- but a raw `setApplicationIconImage:` bypasses that pipeline,
-    /// so the classic `icon.png` renders with its own pre-26 rounded-rect
-    /// shape and looks visibly different next to the original. NSWorkspace's
-    /// `iconForFile:` hands back the icon *as the system presents it*,
-    /// treatment included, so the installed Cap.app's is used when it exists
-    /// and the raw asset only as a fallback. A future .app bundle with its
-    /// own (Icon Composer) icon supersedes all of this.
+    fn exe_in_app_bundle() -> bool {
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        let Some(macos_dir) = exe.parent() else {
+            return false;
+        };
+        let Some(contents_dir) = macos_dir.parent() else {
+            return false;
+        };
+        let Some(app_dir) = contents_dir.parent() else {
+            return false;
+        };
+        macos_dir.file_name().is_some_and(|name| name == "MacOS")
+            && contents_dir
+                .file_name()
+                .is_some_and(|name| name == "Contents")
+            && app_dir.extension().is_some_and(|ext| ext == "app")
+    }
+
+    pub fn has_bundle_dock_icon() -> bool {
+        use objc2::msg_send;
+        use objc2::rc::autoreleasepool;
+        use objc2_foundation::{NSBundle, NSString};
+        autoreleasepool(|_| {
+            let bundle = NSBundle::mainBundle();
+            if bundle.bundleIdentifier().is_none() && !exe_in_app_bundle() {
+                return false;
+            }
+            let icon_file_key = NSString::from_str("CFBundleIconFile");
+            let icon_name_key = NSString::from_str("CFBundleIconName");
+            unsafe {
+                let icon_file: *mut AnyObject =
+                    msg_send![&*bundle, objectForInfoDictionaryKey: &*icon_file_key];
+                let icon_name: *mut AnyObject =
+                    msg_send![&*bundle, objectForInfoDictionaryKey: &*icon_name_key];
+                !icon_file.is_null() || !icon_name.is_null()
+            }
+        })
+    }
+
+    /// Loads the embedded dock icon for unbundled binaries; a `.app` bundle
+    /// already declares `icon.icns` in `Info.plist`, and calling
+    /// `setApplicationIconImage:` at runtime overrides the bundle icon.
     pub fn load_dock_icon(fallback_png: &[u8]) -> Option<DockIcon> {
         use objc2::rc::autoreleasepool;
         use objc2::{class, msg_send};
-        use objc2_foundation::NSString;
-        autoreleasepool(|_| unsafe {
-            let mut image: Option<Retained<AnyObject>> = None;
-
-            let cap_app = NSString::from_str("/Applications/Cap.app");
-            let exists: bool = {
-                let manager: *mut AnyObject = msg_send![class!(NSFileManager), defaultManager];
-                !manager.is_null() && msg_send![manager, fileExistsAtPath: &*cap_app]
-            };
-            if exists {
-                let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
-                if !workspace.is_null() {
-                    let raw: *mut AnyObject = msg_send![workspace, iconForFile: &*cap_app];
-                    // `iconForFile:` is autoreleased; retain for the setter.
-                    image = Retained::retain(raw);
-                    if let Some(image) = &image {
-                        // The workspace icon's nominal size is small (32pt);
-                        // the reps go up to 1024. Ask for dock resolution.
-                        let _: () = msg_send![
-                            &**image,
-                            setSize: objc2_foundation::NSSize::new(512., 512.)
-                        ];
-                    }
-                }
+        autoreleasepool(|_| {
+            if has_bundle_dock_icon() {
+                return None;
             }
-
-            if image.is_none() {
+            unsafe {
                 let data: *mut AnyObject = msg_send![
                     class!(NSData),
                     dataWithBytes: fallback_png.as_ptr().cast::<std::ffi::c_void>(),
                     length: fallback_png.len(),
                 ];
-                if !data.is_null() {
-                    let alloc: *mut AnyObject = msg_send![class!(NSImage), alloc];
-                    let raw: *mut AnyObject = msg_send![alloc, initWithData: data];
-                    image = Retained::from_raw(raw);
+                if data.is_null() {
+                    return None;
                 }
+                let alloc: *mut AnyObject = msg_send![class!(NSImage), alloc];
+                let raw: *mut AnyObject = msg_send![alloc, initWithData: data];
+                Retained::from_raw(raw).map(|image| DockIcon { image })
             }
-
-            image.map(|image| DockIcon {
-                image,
-                from_installed_app: exists,
-            })
         })
     }
 
@@ -2750,19 +3166,25 @@ mod mac {
                 let _: () = msg_send![app, setApplicationIconImage: &*icon.image];
             }
         }
-        tracing::info!(
-            from_installed_app = icon.from_installed_app,
-            "dock icon set"
-        );
+        tracing::info!("dock icon set");
     }
 
     pub struct DockIcon {
         image: Retained<AnyObject>,
-        from_installed_app: bool,
     }
 
     unsafe impl Send for DockIcon {}
 
+    /// Close the window the way the red traffic light does: ask the
+    /// delegate's `windowShouldClose:` (gpui's `on_window_should_close`,
+    /// where every window's close bookkeeping lives), then `close`.
+    ///
+    /// NOT `performClose:`. That is the obvious spelling and it silently
+    /// refuses here -- observed on macOS 26 with the close button present,
+    /// enabled, and the delegate wired (the ⌘W action logged, `performClose:`
+    /// returned, the window stayed). Its close-button simulation is the only
+    /// part the contract loses, so the two real steps are spelled out
+    /// directly. Same retained-handle discipline as [`hide_native`].
     pub fn close_native(native: &NativeWindow) {
         use objc2::{msg_send, sel};
         unsafe {
@@ -2821,6 +3243,9 @@ mod mac {
         const K_EVENT_CLASS_KEYBOARD: u32 = 0x6b65_7962;
         const K_EVENT_HOT_KEY_PRESSED: u32 = 5;
         const KVK_ESCAPE: u32 = 53;
+        const KVK_RETURN: u32 = 36;
+        const ESCAPE_ID: u32 = 1;
+        const RETURN_ID: u32 = 2;
         const SIGNATURE: u32 = 0x4361_7047;
         /// `kEventParamDirectObject` (`'----'`) / `typeEventHotKeyID` (`'hkid'`) /
         /// `eventNotHandledErr`.
@@ -2861,7 +3286,9 @@ mod mac {
 
         thread_local! {
             static ESCAPE_TX: RefCell<Option<flume::Sender<()>>> = const { RefCell::new(None) };
+            static RETURN_TX: RefCell<Option<flume::Sender<()>>> = const { RefCell::new(None) };
             static HOTKEY: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
+            static RETURN_HOTKEY: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
             static HANDLER_INSTALLED: Cell<bool> = const { Cell::new(false) };
         }
 
@@ -2893,12 +3320,92 @@ mod mac {
             if status != 0 || pressed.signature != SIGNATURE {
                 return EVENT_NOT_HANDLED_ERR;
             }
-            ESCAPE_TX.with(|tx| {
+            let channel = if pressed.id == RETURN_ID {
+                &RETURN_TX
+            } else {
+                &ESCAPE_TX
+            };
+            channel.with(|tx| {
                 if let Some(sender) = tx.borrow().as_ref() {
                     let _ = sender.send(());
                 }
             });
             0
+        }
+
+        /// Return presses while [`register_return`] holds the key. Each call
+        /// replaces the previous stream.
+        pub fn return_events() -> flume::Receiver<()> {
+            let (tx, rx) = flume::unbounded();
+            RETURN_TX.with(|slot| *slot.borrow_mut() = Some(tx));
+            rx
+        }
+
+        /// Register the global Return, for as long as a capture runs. It
+        /// takes Return from every app, so it is never held longer.
+        pub fn register_return() {
+            if !RETURN_HOTKEY.with(|slot| slot.get().is_null()) || !install_handler() {
+                return;
+            }
+            let id = EventHotKeyId {
+                signature: SIGNATURE,
+                id: RETURN_ID,
+            };
+            let mut hotkey = std::ptr::null_mut();
+            let status = unsafe {
+                RegisterEventHotKey(
+                    KVK_RETURN,
+                    0,
+                    id,
+                    GetEventDispatcherTarget(),
+                    0,
+                    &mut hotkey,
+                )
+            };
+            if status != 0 {
+                tracing::warn!(status, "RegisterEventHotKey(Return) failed");
+                return;
+            }
+            RETURN_HOTKEY.with(|slot| slot.set(hotkey));
+            tracing::info!("global Return hotkey registered");
+        }
+
+        pub fn unregister_return() {
+            let hotkey = RETURN_HOTKEY.with(|slot| slot.replace(std::ptr::null_mut()));
+            if hotkey.is_null() {
+                return;
+            }
+            unsafe {
+                let _ = UnregisterEventHotKey(hotkey);
+            }
+            tracing::info!("global Return hotkey unregistered");
+        }
+
+        fn install_handler() -> bool {
+            if HANDLER_INSTALLED.with(Cell::get) {
+                return true;
+            }
+            let spec = EventTypeSpec {
+                event_class: K_EVENT_CLASS_KEYBOARD,
+                event_kind: K_EVENT_HOT_KEY_PRESSED,
+            };
+            let mut handler_ref = std::ptr::null_mut();
+            let status = unsafe {
+                InstallEventHandler(
+                    GetEventDispatcherTarget(),
+                    escape_pressed,
+                    1,
+                    &spec,
+                    std::ptr::null_mut(),
+                    &mut handler_ref,
+                )
+            };
+            if status != 0 {
+                tracing::warn!(status, "InstallEventHandler failed; no global keys");
+                return false;
+            }
+            HANDLER_INSTALLED.with(|slot| slot.set(true));
+            true
         }
 
         /// The press stream. First call wires the channel; the handler itself
@@ -2916,31 +3423,13 @@ mod mac {
             if !HOTKEY.with(|slot| slot.get().is_null()) {
                 return;
             }
+            if !install_handler() {
+                return;
+            }
             unsafe {
-                let target = GetEventDispatcherTarget();
-                if !HANDLER_INSTALLED.with(Cell::get) {
-                    let spec = EventTypeSpec {
-                        event_class: K_EVENT_CLASS_KEYBOARD,
-                        event_kind: K_EVENT_HOT_KEY_PRESSED,
-                    };
-                    let mut handler_ref = std::ptr::null_mut();
-                    let status = InstallEventHandler(
-                        target,
-                        escape_pressed,
-                        1,
-                        &spec,
-                        std::ptr::null_mut(),
-                        &mut handler_ref,
-                    );
-                    if status != 0 {
-                        tracing::warn!(status, "InstallEventHandler failed; no global Escape");
-                        return;
-                    }
-                    HANDLER_INSTALLED.with(|slot| slot.set(true));
-                }
                 let id = EventHotKeyId {
                     signature: SIGNATURE,
-                    id: 1,
+                    id: ESCAPE_ID,
                 };
                 let mut hotkey = std::ptr::null_mut();
                 let status = RegisterEventHotKey(
@@ -2981,6 +3470,15 @@ mod mac {
     }
     pub fn unregister_escape_hotkey() {
         escape_hotkey::unregister();
+    }
+    pub fn return_hotkey_events() -> flume::Receiver<()> {
+        escape_hotkey::return_events()
+    }
+    pub fn register_return_hotkey() {
+        escape_hotkey::register_return();
+    }
+    pub fn unregister_return_hotkey() {
+        escape_hotkey::unregister_return();
     }
 
     /// `performMiniaturize:` -- the selector muda gives the Window menu's
@@ -3309,7 +3807,64 @@ mod mac {
         }
     }
 
+    /// [`confirm_dialog`] with only a title, over everything at the capture
+    /// overlay level: an alert's own modal level sits beneath those panels.
+    /// Cap comes forward so the alert takes the keyboard. Same borrow rule:
+    /// call it from a spawned task.
+    pub fn ask_above_panels(title: &str, accept: &str, cancel: &str) -> bool {
+        confirm_above_panels(title, None, accept, cancel)
+    }
+
+    /// [`ask_above_panels`] with a message under the title. Esc picks
+    /// `cancel` whatever it is called (AppKit only maps it to "Cancel").
+    pub fn confirm_above_panels(
+        title: &str,
+        message: Option<&str>,
+        accept: &str,
+        cancel: &str,
+    ) -> bool {
+        use objc2::{class, msg_send};
+        use objc2_foundation::NSString;
+
+        const NS_ALERT_STYLE_INFORMATIONAL: usize = 1;
+        const NS_ALERT_FIRST_BUTTON_RETURN: isize = 1000;
+
+        activate_app();
+        unsafe {
+            let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
+            let _: () = msg_send![&*alert, setMessageText: &*NSString::from_str(title)];
+            if let Some(message) = message {
+                let _: () = msg_send![&*alert, setInformativeText: &*NSString::from_str(message)];
+            }
+            let _: () = msg_send![&*alert, setAlertStyle: NS_ALERT_STYLE_INFORMATIONAL];
+            let _: *mut AnyObject =
+                msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(accept)];
+            let cancel_button: *mut AnyObject =
+                msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(cancel)];
+            if !cancel_button.is_null() {
+                let _: () =
+                    msg_send![cancel_button, setKeyEquivalent: &*NSString::from_str("\u{1b}")];
+            }
+            let _: () = msg_send![&*alert, layout];
+            let window: *mut AnyObject = msg_send![&*alert, window];
+            if !window.is_null() {
+                let _: () = msg_send![window, setLevel: target_overlay_level() + 1];
+            }
+            let response: isize = msg_send![&*alert, runModal];
+            response == NS_ALERT_FIRST_BUTTON_RETURN
+        }
+    }
+
     pub fn alert_dialog(title: &str, message: &str) {
+        show_alert(title, Some(message), "OK", None);
+    }
+
+    pub fn alert_above_pins(title: &str, button: &str) {
+        activate_app();
+        show_alert(title, None, button, Some(under_picker_level() + 1));
+    }
+
+    fn show_alert(title: &str, message: Option<&str>, button: &str, level: Option<isize>) {
         use objc2::{class, msg_send};
         use objc2_foundation::NSString;
 
@@ -3318,11 +3873,35 @@ mod mac {
         unsafe {
             let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
             let _: () = msg_send![&*alert, setMessageText: &*NSString::from_str(title)];
-            let _: () = msg_send![&*alert, setInformativeText: &*NSString::from_str(message)];
+            if let Some(message) = message {
+                let _: () = msg_send![&*alert, setInformativeText: &*NSString::from_str(message)];
+            }
             let _: () = msg_send![&*alert, setAlertStyle: NS_ALERT_STYLE_INFORMATIONAL];
             let _: *mut AnyObject =
-                msg_send![&*alert, addButtonWithTitle: &*NSString::from_str("OK")];
+                msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(button)];
+            let timer = level.map(|level| {
+                use objc2_foundation::{NSRunLoop, NSTimer};
+                use std::ptr::NonNull;
+
+                // AppKit resets the window level as runModal begins.
+                let alert = alert.clone();
+                let block = block2::RcBlock::new(move |_timer: NonNull<NSTimer>| {
+                    let window: *mut AnyObject = msg_send![&*alert, window];
+                    let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+                    let modal: *mut AnyObject = msg_send![app, modalWindow];
+                    if !window.is_null() && window == modal {
+                        let _: () = msg_send![window, setLevel: level];
+                    }
+                });
+                let timer = NSTimer::timerWithTimeInterval_repeats_block(0., false, &block);
+                let mode = NSString::from_str("NSModalPanelRunLoopMode");
+                NSRunLoop::currentRunLoop().addTimer_forMode(&timer, &mode);
+                timer
+            });
             let _: isize = msg_send![&*alert, runModal];
+            if let Some(timer) = timer {
+                timer.invalidate();
+            }
         }
     }
 
@@ -3655,6 +4234,9 @@ mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::*;
 
+#[cfg(target_os = "linux")]
+mod x11_key_grab;
+
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod stub {
     use gpui::Window;
@@ -3675,7 +4257,13 @@ mod stub {
     pub fn target_overlay_level() -> isize {
         0
     }
+    pub fn screenshot_picker_level() -> isize {
+        0
+    }
     pub fn recording_area_level() -> isize {
+        0
+    }
+    pub fn under_picker_level() -> isize {
         0
     }
     pub fn set_panel_level(_native: &NativeWindow, _level: isize) {}
@@ -3695,6 +4283,8 @@ mod stub {
     pub fn set_window_click_through(_native: &NativeWindow, _click_through: bool) -> bool {
         false
     }
+
+    pub fn set_window_unanimated(_native: &NativeWindow) {}
     pub fn set_draw_cursor() {}
     pub fn reset_cursor() {}
     pub fn native_window(_window: &Window) -> Option<NativeWindow> {
@@ -3714,6 +4304,7 @@ mod stub {
         _level: isize,
     ) {
     }
+    pub fn set_panel_clear(_native: &NativeWindow, _clear: bool) {}
     pub fn kick_display_link(_window: &Window) {}
     pub fn take_key_only_on_click(_window: &Window) {}
     pub fn take_key_only_when_active(_window: &Window) {}
@@ -3739,13 +4330,15 @@ mod stub {
             }
         }
         #[cfg(all(unix, not(target_os = "macos")))]
-        apply_x11_always_on_top(window);
+        set_x11_always_on_top(window, true);
         #[cfg(not(any(windows, unix)))]
         let _ = window;
     }
 
+    /// Asks the X11 window manager to keep `window` above other windows, or
+    /// to stop. Does nothing on Wayland, which has no such request.
     #[cfg(all(unix, not(target_os = "macos")))]
-    fn apply_x11_always_on_top(window: &Window) {
+    pub fn set_x11_always_on_top(window: &Window, on_top: bool) {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         use x11rb::connection::Connection;
         use x11rb::protocol::xproto::{
@@ -3779,7 +4372,7 @@ mod stub {
             sequence: 0,
             window: window_id,
             type_: state.atom,
-            data: [1, above.atom, 0, 0, 0].into(),
+            data: [u32::from(on_top), above.atom, 0, 0, 0].into(),
         };
         let _ = conn.send_event(
             false,
@@ -3790,6 +4383,11 @@ mod stub {
         let _ = conn.flush();
     }
     pub fn hide_native(_native: &NativeWindow) {}
+    #[cfg(target_os = "linux")]
+    pub fn begin_file_drag(window: &Window, path: &std::path::Path) -> bool {
+        crate::wayland_drag::begin(window, path, Some((path, None)), |_| {})
+    }
+    #[cfg(not(target_os = "linux"))]
     pub fn begin_file_drag(_window: &Window, _path: &std::path::Path) -> bool {
         false
     }
@@ -3803,6 +4401,7 @@ mod stub {
         false
     }
     pub fn show_native(_native: &NativeWindow) {}
+    pub fn show_native_on_active_space(_native: &NativeWindow) {}
     pub fn show_native_quietly(_native: &NativeWindow) {}
 
     #[cfg(target_os = "linux")]
@@ -3825,6 +4424,248 @@ mod stub {
         connection
             .change_property32(PropMode::REPLACE, window_id, atom, atom, &[2, 0, 0, 0, 0])?
             .check()?;
+        connection.flush()?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn linux_window_has_alpha(window: &Window) -> bool {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use x11rb::protocol::xproto::ConnectionExt as _;
+
+        let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            return false;
+        };
+        match handle.as_raw() {
+            RawWindowHandle::Wayland(_) => true,
+            RawWindowHandle::Xcb(_) | RawWindowHandle::Xlib(_) => {
+                let Ok((connection, screen_num)) = x11rb::connect(None) else {
+                    return false;
+                };
+                let atom = format!("_NET_WM_CM_S{screen_num}");
+                let Ok(cookie) = connection.intern_atom(false, atom.as_bytes()) else {
+                    return false;
+                };
+                let Ok(reply) = cookie.reply() else {
+                    return false;
+                };
+                let Ok(owner_cookie) = connection.get_selection_owner(reply.atom) else {
+                    return false;
+                };
+                let Ok(owner_reply) = owner_cookie.reply() else {
+                    return false;
+                };
+                super::x11_compositor_owner_is_active(owner_reply.owner)
+            }
+            _ => false,
+        }
+    }
+
+    /// The X11 window behind a gpui window; `None` on Wayland.
+    #[cfg(target_os = "linux")]
+    pub fn x11_window_id(window: &Window) -> Option<u32> {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+            RawWindowHandle::Xlib(handle) => u32::try_from(handle.window).ok(),
+            RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
+            _ => None,
+        }
+    }
+
+    /// Let the pointer through an X11 window (an empty input shape), or give
+    /// it back its whole input area. False where the window is not an X11
+    /// one or the X server refused. What the window draws is unchanged.
+    #[cfg(target_os = "linux")]
+    pub fn set_x11_click_through(window: &Window, click_through: bool) -> bool {
+        let Some(window_id) = x11_window_id(window) else {
+            return false;
+        };
+        x11_input_shape(window_id, click_through)
+            .inspect_err(|error| tracing::debug!(%error, "x11 input shape not set"))
+            .is_ok()
+    }
+
+    /// Cut `hole` (x, y, width, height in the window's points) out of an X11
+    /// window: what lies under the hole is on screen there, for the eye and
+    /// for a screen grab alike, compositor or not. False on Wayland or when
+    /// the X server refused.
+    #[cfg(target_os = "linux")]
+    pub fn set_x11_shape_hole(window: &Window, hole: (f64, f64, f64, f64)) -> bool {
+        let Some(window_id) = x11_window_id(window) else {
+            return false;
+        };
+        let scale = f64::from(window.scale_factor());
+        let size = window.viewport_size();
+        let size = (
+            (f64::from(f32::from(size.width)) * scale).round() as i32,
+            (f64::from(f32::from(size.height)) * scale).round() as i32,
+        );
+        let hole = (
+            (hole.0 * scale).round() as i32,
+            (hole.1 * scale).round() as i32,
+            (hole.2 * scale).round() as i32,
+            (hole.3 * scale).round() as i32,
+        );
+        x11_bounding_shape(window_id, &rects_around(size, hole))
+            .inspect_err(|error| tracing::debug!(%error, "x11 shape hole not set"))
+            .is_ok()
+    }
+
+    /// The parts of a `size` window outside `hole`, as rectangles: the band
+    /// above, the band below, and the two sides between them.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn rects_around(
+        size: (i32, i32),
+        hole: (i32, i32, i32, i32),
+    ) -> Vec<x11rb::protocol::xproto::Rectangle> {
+        let (width, height) = size;
+        let left = hole.0.clamp(0, width);
+        let top = hole.1.clamp(0, height);
+        let right = (hole.0 + hole.2).clamp(left, width);
+        let bottom = (hole.1 + hole.3).clamp(top, height);
+        let rect = |x: i32, y: i32, w: i32, h: i32| x11rb::protocol::xproto::Rectangle {
+            x: x as i16,
+            y: y as i16,
+            width: w as u16,
+            height: h as u16,
+        };
+        [
+            rect(0, 0, width, top),
+            rect(0, bottom, width, height - bottom),
+            rect(0, top, left, bottom - top),
+            rect(right, top, width - right, bottom - top),
+        ]
+        .into_iter()
+        .filter(|rect| rect.width > 0 && rect.height > 0)
+        .collect()
+    }
+
+    /// Shape an X11 window to a disc (centre and radius in the window's
+    /// points), or to nothing: the rest of the window is not on screen, for
+    /// the eye and for a screen grab alike, compositor or not. Returns once
+    /// the X server has applied it. False on Wayland or when it refused.
+    #[cfg(target_os = "linux")]
+    pub fn set_x11_disc_shape(window: &Window, disc: Option<((f32, f32), f32)>) -> bool {
+        let Some(window_id) = x11_window_id(window) else {
+            return false;
+        };
+        let scale = window.scale_factor();
+        let rects = disc.map_or_else(Vec::new, |(center, radius)| {
+            disc_rows(
+                (
+                    (center.0 * scale).round() as i32,
+                    (center.1 * scale).round() as i32,
+                ),
+                (radius * scale).ceil() as i32,
+            )
+        });
+        x11_bounding_shape(window_id, &rects)
+            .inspect_err(|error| tracing::debug!(%error, "x11 disc shape not set"))
+            .is_ok()
+    }
+
+    /// A disc of `radius` pixels about `center`, one rectangle a pixel row.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn disc_rows(
+        center: (i32, i32),
+        radius: i32,
+    ) -> Vec<x11rb::protocol::xproto::Rectangle> {
+        let r = f64::from(radius);
+        (-radius..radius)
+            .filter_map(|row| {
+                let middle = f64::from(row) + 0.5;
+                let half = (r * r - middle * middle).max(0.).sqrt();
+                let left = (f64::from(center.0) - half).round() as i32;
+                let right = (f64::from(center.0) + half).round() as i32;
+                (right > left).then(|| x11rb::protocol::xproto::Rectangle {
+                    x: left as i16,
+                    y: (center.1 + row) as i16,
+                    width: (right - left) as u16,
+                    height: 1,
+                })
+            })
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn x11_bounding_shape(
+        window_id: u32,
+        rects: &[x11rb::protocol::xproto::Rectangle],
+    ) -> anyhow::Result<()> {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
+        use x11rb::protocol::xproto::ClipOrdering;
+
+        let (connection, _) = x11rb::connect(None)?;
+        connection
+            .shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::UNSORTED, window_id, 0, 0, rects)?
+            .check()?;
+        connection.flush()?;
+        Ok(())
+    }
+
+    /// Move and resize an X11 window to `frame` (x, y, width, height in
+    /// gpui's global points). For windows the window manager leaves alone
+    /// (override-redirect), which gpui places only as they open.
+    #[cfg(target_os = "linux")]
+    pub fn set_x11_window_frame(window: &Window, frame: (f32, f32, f32, f32)) -> bool {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
+        let Some(window_id) = x11_window_id(window) else {
+            return false;
+        };
+        let scale = window.scale_factor();
+        let px = |value: f32| (value * scale).round() as i32;
+        let configure = || -> anyhow::Result<()> {
+            let (connection, _) = x11rb::connect(None)?;
+            connection
+                .configure_window(
+                    window_id,
+                    &ConfigureWindowAux::new()
+                        .x(px(frame.0))
+                        .y(px(frame.1))
+                        .width(px(frame.2).max(1) as u32)
+                        .height(px(frame.3).max(1) as u32),
+                )?
+                .check()?;
+            connection.flush()?;
+            Ok(())
+        };
+        configure()
+            .inspect_err(|error| tracing::debug!(%error, "x11 window frame not set"))
+            .is_ok()
+    }
+
+    /// Whether an X11 window is mapped and viewable; false on Wayland.
+    #[cfg(target_os = "linux")]
+    pub fn x11_window_viewable(window: &Window) -> bool {
+        use x11rb::protocol::xproto::{ConnectionExt as _, MapState};
+        let Some(window_id) = x11_window_id(window) else {
+            return false;
+        };
+        x11rb::connect(None)
+            .ok()
+            .and_then(|(connection, _)| connection.get_window_attributes(window_id).ok()?.reply().ok())
+            .is_some_and(|attributes| attributes.map_state == MapState::VIEWABLE)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn x11_input_shape(window_id: u32, click_through: bool) -> anyhow::Result<()> {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
+        use x11rb::protocol::xproto::ClipOrdering;
+
+        let (connection, _) = x11rb::connect(None)?;
+        if click_through {
+            connection
+                .shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, window_id, 0, 0, &[])?
+                .check()?;
+        } else {
+            // No mask: the input shape is the window's whole area again.
+            connection
+                .shape_mask(SO::SET, SK::INPUT, window_id, 0, 0, x11rb::NONE)?
+                .check()?;
+        }
         connection.flush()?;
         Ok(())
     }
@@ -3854,6 +4695,9 @@ mod stub {
         (0., 0., 0., 0.)
     }
     pub fn set_window_frame(_native: &NativeWindow, _x: f64, _y: f64, _width: f64, _height: f64) {}
+    pub fn window_visible_frame(_native: &NativeWindow) -> Option<(f64, f64, f64, f64)> {
+        None
+    }
     pub fn order_front_native(_native: &NativeWindow) {}
     pub fn raise_panel_native(_native: &NativeWindow, _level: isize) {}
     pub fn frame_is_on_screen(_x: f64, _y: f64, _width: f64, _height: f64) -> bool {
@@ -3861,14 +4705,69 @@ mod stub {
     }
 
     pub fn close_native(_native: &NativeWindow) {}
+    #[cfg(not(target_os = "linux"))]
     pub fn show_about_panel(_name: &str, _version: &str) {}
+    /// A dialog with the version and the lines of the macOS About panel. On
+    /// its own thread: the dialog blocks until it is closed, and the main
+    /// window keeps drawing meanwhile. A second About while one is open does
+    /// nothing.
+    #[cfg(target_os = "linux")]
+    pub fn show_about_panel(_name: &str, version: &str) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        static OPEN: AtomicBool = AtomicBool::new(false);
+        if OPEN.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let title = crate::i18n::tr::menu::app::about().to_string();
+        let message = crate::linux_app_menu::about_message(version);
+        let spawned = std::thread::Builder::new()
+            .name("cap-about".into())
+            .spawn(move || {
+                alert_dialog(&title, &message);
+                OPEN.store(false, Ordering::Release);
+            });
+        if let Err(error) = spawned {
+            OPEN.store(false, Ordering::Release);
+            tracing::warn!(%error, "could not open About Cap");
+        }
+    }
+    // The pickers' global Escape and Return: on X11 a grab held while the
+    // focus is outside Cap (`x11_key_grab`); nothing on Wayland.
+    #[cfg(target_os = "linux")]
+    pub fn escape_hotkey_events() -> flume::Receiver<()> {
+        super::x11_key_grab::events(super::x11_key_grab::Key::Escape)
+    }
+    #[cfg(not(target_os = "linux"))]
     pub fn escape_hotkey_events() -> flume::Receiver<()> {
         // A channel whose sender is dropped immediately: the drain task's
         // `recv` errors once and the task exits.
         flume::unbounded().1
     }
-    pub fn register_escape_hotkey() {}
-    pub fn unregister_escape_hotkey() {}
+    pub fn register_escape_hotkey() {
+        #[cfg(target_os = "linux")]
+        super::x11_key_grab::set_wanted(super::x11_key_grab::Key::Escape, true);
+    }
+    pub fn unregister_escape_hotkey() {
+        #[cfg(target_os = "linux")]
+        super::x11_key_grab::set_wanted(super::x11_key_grab::Key::Escape, false);
+    }
+    #[cfg(target_os = "linux")]
+    pub fn return_hotkey_events() -> flume::Receiver<()> {
+        super::x11_key_grab::events(super::x11_key_grab::Key::Return)
+    }
+    #[cfg(not(target_os = "linux"))]
+    pub fn return_hotkey_events() -> flume::Receiver<()> {
+        flume::unbounded().1
+    }
+    pub fn register_return_hotkey() {
+        #[cfg(target_os = "linux")]
+        super::x11_key_grab::set_wanted(super::x11_key_grab::Key::Return, true);
+    }
+    pub fn unregister_return_hotkey() {
+        #[cfg(target_os = "linux")]
+        super::x11_key_grab::set_wanted(super::x11_key_grab::Key::Return, false);
+    }
     pub fn minimize_native(_native: &NativeWindow) {}
     pub fn window_is_minimized(_window: &Window) -> bool {
         false
@@ -3901,6 +4800,7 @@ mod stub {
                 message: message.to_string(),
                 accept: accept.to_string(),
                 cancel: Some(cancel.to_string()),
+                cancel_filled: false,
             })
         {
             return accepted;
@@ -3929,6 +4829,7 @@ mod stub {
                 message: message.to_string(),
                 accept: "OK".to_string(),
                 cancel: None,
+                cancel_filled: false,
             })
             .is_some()
         {
@@ -3955,10 +4856,13 @@ mod stub {
 
     pub fn copy_file_to_clipboard(path: &std::path::Path, cx: &gpui::App) -> Result<(), String> {
         let path = super::clipboard_file_path(path)?;
-        cx.try_write_to_clipboard(
-            gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(vec![path].into())).into(),
-        )
-        .map_err(crate::i18n::tr::dialog::clipboard::copy_file)
+        let item: gpui::ClipboardItem =
+            gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(vec![path].into())).into();
+        #[cfg(target_os = "linux")]
+        let written = crate::wayland_clipboard::write(item, cx);
+        #[cfg(not(target_os = "linux"))]
+        let written = cx.try_write_to_clipboard(item);
+        written.map_err(crate::i18n::tr::dialog::clipboard::copy_file)
     }
 
     pub struct ClipboardImage(gpui::ClipboardItem);
@@ -3980,8 +4884,11 @@ mod stub {
     }
 
     pub fn write_clipboard_image(image: ClipboardImage, cx: &gpui::App) -> Result<(), String> {
-        cx.try_write_to_clipboard(image.0)
-            .map_err(crate::i18n::tr::dialog::clipboard::copy_image)
+        #[cfg(target_os = "linux")]
+        let written = crate::wayland_clipboard::write(image.0, cx);
+        #[cfg(not(target_os = "linux"))]
+        let written = cx.try_write_to_clipboard(image.0);
+        written.map_err(crate::i18n::tr::dialog::clipboard::copy_image)
     }
     pub fn desktop_picture_path() -> Option<std::path::PathBuf> {
         #[cfg(target_os = "linux")]
@@ -4004,8 +4911,48 @@ mod stub {
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub use stub::*;
 
+/// The level a picker overlay takes: shielding for a screenshot picker once
+/// Screen Recording is granted, the recording pickers' level otherwise.
+pub fn picker_level_for(screenshot: bool, screen_granted: bool, shielding: isize, picker: isize) -> isize {
+    if screenshot && screen_granted {
+        shielding
+    } else {
+        picker
+    }
+}
+
+#[cfg(target_os = "linux")]
+const X11_NO_OWNER: u32 = x11rb::NONE;
+
+#[cfg(all(not(target_os = "linux"), test))]
+const X11_NO_OWNER: u32 = 0;
+
+#[cfg(any(target_os = "linux", test))]
+fn x11_compositor_owner_is_active(owner: u32) -> bool {
+    owner != X11_NO_OWNER
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn x11_compositor_owner_is_active_when_non_zero() {
+        assert!(!super::x11_compositor_owner_is_active(0));
+        assert!(super::x11_compositor_owner_is_active(1));
+        assert!(super::x11_compositor_owner_is_active(0x0040_0001));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn screenshot_pickers_shield_the_screen_once_screen_recording_is_granted() {
+        let (shielding, picker) = (2_147_483_628, 26);
+        assert_eq!(super::picker_level_for(true, true, shielding, picker), shielding);
+        // Until it is granted the system's prompt must be able to show.
+        assert_eq!(super::picker_level_for(true, false, shielding, picker), picker);
+        // Recording pickers keep their level.
+        assert_eq!(super::picker_level_for(false, true, shielding, picker), picker);
+        assert_eq!(super::picker_level_for(false, false, shielding, picker), picker);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn target_picker_sits_above_the_menu_bar_and_recording_stacking_is_unchanged() {
@@ -4317,5 +5264,60 @@ mod file_dialog_tests {
             FileDialogPermit::acquire(&active),
             Err(LinuxFileDialogError::RestartRequired)
         ));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod dialog_thread_tests {
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Poll, Waker},
+        time::Duration,
+    };
+
+    use super::off_main_thread;
+
+    struct Unpark(std::thread::Thread);
+
+    impl std::task::Wake for Unpark {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    /// Polls until the future is ready, parked until its waker fires.
+    fn wait<T>(mut future: std::pin::Pin<&mut impl Future<Output = T>>) -> T {
+        let waker = Waker::from(std::sync::Arc::new(Unpark(std::thread::current())));
+        let mut cx = Context::from_waker(&waker);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
+                return value;
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!left.is_zero(), "the dialog never answered");
+            std::thread::park_timeout(left);
+        }
+    }
+
+    #[test]
+    fn an_open_dialog_does_not_hold_the_calling_thread() {
+        let (close, closed) = std::sync::mpsc::channel::<()>();
+        let caller = format!("{:?}", std::thread::current().id());
+        let mut future = pin!(off_main_thread(move || {
+            let _ = closed.recv();
+            format!("{:?}", std::thread::current().id())
+        }));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(future.as_mut().poll(&mut cx).is_pending());
+        close.send(()).unwrap();
+        assert_ne!(wait(future), caller);
+    }
+
+    #[test]
+    fn a_dialog_that_ends_without_an_answer_counts_as_dismissed() {
+        let future = pin!(off_main_thread(|| -> bool { panic!("the dialog process failed") }));
+        assert!(!wait(future));
     }
 }

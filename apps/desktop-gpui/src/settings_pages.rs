@@ -9,6 +9,8 @@
 //! two apps keep reading each other's state. Web calls run on the gpui_tokio
 //! runtime (reqwest needs tokio); persistence goes through [`crate::store`].
 
+mod feedback;
+
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -20,7 +22,12 @@ use std::{
     time::Duration,
 };
 
-use cap_cli_install as cli_install;
+mod agents;
+
+use cap_cli_install::{
+    self as cli_install,
+    mcp::{Access, Target as AgentTarget},
+};
 use gpui::{
     AppContext as _, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
@@ -101,6 +108,7 @@ enum DiagnosticStatus {
 /// The finished report, kept whole so "Send to Cap" never re-collects it.
 #[derive(Debug, Clone)]
 struct DiagnosticPayload {
+    summary: Value,
     report_json: String,
     diagnostics_json: String,
 }
@@ -289,6 +297,36 @@ enum AutoField {
     ActionExportDir(usize),
 }
 
+#[derive(Clone, Copy)]
+enum AgentAction {
+    Check,
+    Set(Access),
+}
+
+#[derive(Default)]
+enum AgentAccess {
+    #[default]
+    Unchecked,
+    Pending(AgentAction),
+    Ready(Option<Access>),
+    Failed(String),
+}
+
+impl AgentAccess {
+    fn begin(&mut self, action: AgentAction) -> bool {
+        let allowed = match action {
+            AgentAction::Check => !matches!(self, Self::Pending(_)),
+            AgentAction::Set(enabled) => {
+                matches!(self, Self::Ready(current) if Some(enabled) != *current)
+            }
+        };
+        if allowed {
+            *self = Self::Pending(action);
+        }
+        allowed
+    }
+}
+
 /// Everything the pages here own. Lives on [`SettingsWindow`] as one field so
 /// the shell's struct stays readable.
 pub(crate) struct PagesState {
@@ -298,8 +336,13 @@ pub(crate) struct PagesState {
     shortcut_saved: Option<SavedShortcut>,
     shortcut_saved_reset: Option<gpui::Task<()>>,
     shortcut_blocked: Option<&'static str>,
+    shortcut_search: Entity<ui::TextInputState>,
+    shortcut_query: String,
+    system_defaults_running: bool,
 
     // CLI (cli.tsx). `None` while the status fetch is in flight.
+    connections: agents::Connections,
+    agent_access: [AgentAccess; AgentTarget::ALL.len()],
     cli_status: Option<Result<cli_install::CliInstallStatus, String>>,
     cli_installing: bool,
     cli_uninstalling: bool,
@@ -312,8 +355,14 @@ pub(crate) struct PagesState {
     feedback_input: Entity<ui::TextInputState>,
     feedback_draft: String,
     feedback: FeedbackStatus,
-    /// Best-effort local stand-in for `commands.getSystemDiagnostics`.
-    os_version: Option<Option<String>>,
+    feedback_session: u64,
+    monitor: feedback::Monitor,
+    /// Filled in when the session answers, so a slow portal never holds
+    /// the page back.
+    #[cfg(target_os = "linux")]
+    capture_supported: Option<bool>,
+    #[cfg(target_os = "linux")]
+    capture_probing: bool,
     /// "Upload Logs" under Debug Information.
     logs_upload: UploadStatus,
 
@@ -368,6 +417,11 @@ impl PagesState {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<SettingsWindow>) -> Self {
         let feedback_input = cx.new(|cx| ui::TextInputState::multi_line(window, cx));
         let license_input = cx.new(|cx| ui::TextInputState::single_line(window, cx));
+        let shortcut_search = cx.new(|cx| {
+            let mut input = ui::TextInputState::single_line(window, cx);
+            input.set_placeholder(tr::shot_entry::shortcuts::search());
+            input
+        });
         let s3_inputs = std::array::from_fn(|index| {
             cx.new(|cx| {
                 let mut input = ui::TextInputState::single_line(window, cx);
@@ -390,11 +444,21 @@ impl PagesState {
                 this.page_field_event(PageField::S3(index), input, event, cx)
             }));
         }
+        subscriptions.push(cx.subscribe(&shortcut_search, |this, input, event, cx| {
+            if *event == ui::TextInputEvent::Changed {
+                this.pages.shortcut_query = input.read(cx).text().trim().to_lowercase();
+                cx.notify();
+            }
+        }));
         // Keys stop arriving once the window loses focus, so a recording row
         // would otherwise keep every global shortcut paused.
         subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.shortcuts_cancel(cx);
+            } else if this.page == Page::Shortcuts {
+                // Back from System Settings: the macOS screenshot keys may
+                // have just been turned off.
+                crate::screenshot_shortcuts::refresh_macos_owned(cx).detach();
             }
         }));
 
@@ -404,6 +468,11 @@ impl PagesState {
             shortcut_saved: None,
             shortcut_saved_reset: None,
             shortcut_blocked: None,
+            shortcut_search,
+            shortcut_query: String::new(),
+            system_defaults_running: false,
+            connections: Default::default(),
+            agent_access: Default::default(),
             cli_status: None,
             cli_installing: false,
             cli_uninstalling: false,
@@ -413,7 +482,12 @@ impl PagesState {
             feedback_input,
             feedback_draft: String::new(),
             feedback: FeedbackStatus::Idle,
-            os_version: None,
+            feedback_session: 0,
+            monitor: feedback::Monitor::default(),
+            #[cfg(target_os = "linux")]
+            capture_supported: None,
+            #[cfg(target_os = "linux")]
+            capture_probing: false,
             logs_upload: UploadStatus::Idle,
             diagnostic: DiagnosticStatus::Idle,
             diagnostic_mode: diagnostics::SyncMode::Both,
@@ -474,14 +548,27 @@ impl SettingsWindow {
     /// Per-page fetch/reset on navigation -- what each route's mount effects
     /// do. Called from [`SettingsWindow::page_shown`].
     pub(crate) fn pages_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::Feedback {
+            self.pages.monitor.stop();
+            self.pages.monitor.detach();
+        }
         match self.page {
             Page::Shortcuts => {
                 self.pages.hotkeys = store::hotkeys_raw();
                 self.pages.shortcut_saved = None;
                 self.pages.shortcut_saved_reset = None;
                 self.pages.shortcut_blocked = None;
+                crate::screenshot_shortcuts::refresh_macos_owned(cx).detach();
             }
-            Page::Cli => self.cli_refresh(window, cx),
+            Page::Cli => {
+                if cli_install::require_user_profile().is_err() {
+                    return;
+                }
+                for index in 0..AgentTarget::ALL.len() {
+                    self.agent_run(index, AgentAction::Check, window, cx);
+                }
+                self.cli_refresh(window, cx);
+            }
             Page::Transcription => {
                 // The one dictionary lives in the meetings settings.
                 if let Some(meetings) = crate::meetings::Meetings::try_global(cx) {
@@ -490,11 +577,9 @@ impl SettingsWindow {
                 self.pages.meetings.sounds_for = None;
             }
             Page::Feedback => {
-                self.pages.feedback = FeedbackStatus::Idle;
-                self.pages.feedback_draft.clear();
-                let input = self.pages.feedback_input.clone();
-                input.update(cx, |input, cx| input.set_text("", cx));
-                self.feedback_load_os_version(window, cx);
+                self.feedback_open(window, cx);
+                #[cfg(target_os = "linux")]
+                self.feedback_load_capture_support(window, cx);
             }
             Page::Changelog => self.changelog_fetch(window, cx),
             Page::Meetings => self.meetings_page_shown(window, cx),
@@ -534,7 +619,12 @@ impl SettingsWindow {
             ui::TextInputEvent::Changed => {
                 let value = input.read(cx).text().to_string();
                 match field {
-                    PageField::Feedback => self.pages.feedback_draft = value,
+                    PageField::Feedback => {
+                        if self.pages.feedback != FeedbackStatus::Pending {
+                            self.pages.feedback = FeedbackStatus::Idle;
+                        }
+                        self.pages.feedback_draft = value;
+                    }
                     PageField::LicenseKey => self.pages.license_draft = value,
                     PageField::S3(index) => self.pages.s3.drafts[index] = value,
                 }
@@ -547,6 +637,7 @@ impl SettingsWindow {
     /// Option lists for the [`MenuKind`] variants owned by these pages.
     pub(crate) fn pages_menu_items(&self, kind: MenuKind) -> Vec<ui::MenuItem> {
         match kind {
+            MenuKind::AgentTools(agent) => self.agent_tools_menu(agent),
             MenuKind::S3Provider => S3_PROVIDERS
                 .iter()
                 .map(|(value, label)| ui::MenuItem::new(label(), *value == self.pages.s3.provider))
@@ -700,6 +791,7 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) {
         match kind {
+            MenuKind::AgentTools(agent) => self.choose_agent_tools(agent, index, window, cx),
             MenuKind::S3Provider => {
                 if let Some((value, _)) = S3_PROVIDERS.get(index) {
                     self.pages.s3.provider = (*value).to_string();
@@ -912,6 +1004,7 @@ impl SettingsWindow {
 
 const SCREENSHOT_SHORTCUTS: [&str; 3] = ["screenshotArea", "screenshotWindow", "screenshotDisplay"];
 
+
 const RECORDING_SHORTCUTS: [&str; 8] = [
     "startRecording",
     "startStudioRecording",
@@ -923,7 +1016,7 @@ const RECORDING_SHORTCUTS: [&str; 8] = [
     "cycleRecordingMode",
 ];
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const WHILE_RECORDING_SHORTCUTS: &[&str] = &[
     "stopRecording",
     "togglePauseRecording",
@@ -932,8 +1025,7 @@ const WHILE_RECORDING_SHORTCUTS: &[&str] = &[
     store::DRAW_HOTKEY,
 ];
 
-/// Drawing on screen is macOS only, so its shortcut is too.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const WHILE_RECORDING_SHORTCUTS: &[&str] = &[
     "stopRecording",
     "togglePauseRecording",
@@ -947,6 +1039,26 @@ const MEETING_SHORTCUTS: [&str; 3] = [
     crate::hotkeys::MEETING_OPEN_HOTKEY,
 ];
 
+const TEXT_CAPTURE_SHORTCUTS: [&str; 2] = [
+    crate::hotkeys::CAPTURE_TEXT_WITH_LINE_BREAKS_HOTKEY,
+    crate::hotkeys::CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY,
+];
+
+const PIN_CARD_ORDER: [&str; 3] = [
+    crate::pinned_screenshots::TOGGLE_PINS_HOTKEY,
+    crate::pinned_screenshots::CLOSE_ALL_PINS_HOTKEY,
+    crate::pinned_screenshots::PIN_LAST_HOTKEY,
+];
+
+/// Pins exist only where [`crate::pinned_screenshots::available`] holds.
+fn pin_shortcuts() -> &'static [&'static str] {
+    if crate::pinned_screenshots::available() {
+        &crate::pinned_screenshots::HOTKEYS
+    } else {
+        &[]
+    }
+}
+
 const SHORTCUT_SAVED_NOTICE: std::time::Duration = std::time::Duration::from_secs(6);
 
 fn page_shortcuts() -> impl Iterator<Item = &'static str> {
@@ -955,7 +1067,67 @@ fn page_shortcuts() -> impl Iterator<Item = &'static str> {
         .chain(RECORDING_SHORTCUTS.iter())
         .chain(WHILE_RECORDING_SHORTCUTS.iter())
         .chain(MEETING_SHORTCUTS.iter())
+        .chain(TEXT_CAPTURE_SHORTCUTS.iter())
+        .chain(pin_shortcuts().iter())
         .copied()
+        .chain(new_screenshot_shortcuts())
+}
+
+/// The screenshot slots after the first three, for this platform.
+fn new_screenshot_shortcuts() -> impl Iterator<Item = &'static str> {
+    crate::screenshot_entry::ALL
+        .into_iter()
+        .filter(|action| !action.is_legacy() && action.supported())
+        .map(|action| action.store_key())
+}
+
+/// A screenshot slot whose feature is not in this build: listed so the page
+/// keeps its shape, but it takes no shortcut until the feature lands.
+fn shot_not_in_build(action: &str, cx: &gpui::App) -> bool {
+    crate::screenshot_entry::ShotAction::from_store_key(action)
+        .is_some_and(|shot| !crate::screenshot_entry::available(shot, cx))
+}
+
+/// The store keys of one Settings card, for this platform.
+fn shot_card_keys(card: &[crate::screenshot_entry::ShotAction]) -> Vec<&'static str> {
+    let mut keys: Vec<&'static str> = card
+        .iter()
+        .filter(|action| action.supported())
+        .map(|action| action.store_key())
+        .collect();
+    // The line-break variants sit under Capture Text, in the one OCR card.
+    if crate::text_capture::SUPPORTED && card.contains(&crate::screenshot_entry::ShotAction::Text) {
+        keys.extend(TEXT_CAPTURE_SHORTCUTS);
+    }
+    if card.contains(&crate::screenshot_entry::ShotAction::PinImage) {
+        keys.extend(
+            PIN_CARD_ORDER
+                .iter()
+                .copied()
+                .filter(|key| pin_shortcuts().contains(key)),
+        );
+    }
+    keys
+}
+
+/// Every screenshot row, in page order: General, Screenshots, then the
+/// groups after Recording.
+#[cfg(test)]
+fn screenshot_group_shortcuts() -> Vec<&'static str> {
+    use crate::screenshot_entry::{
+        SETTINGS_AFTER_RECORDING, SETTINGS_GENERAL, SETTINGS_SCREENSHOTS,
+    };
+    SETTINGS_GENERAL
+        .cards
+        .iter()
+        .chain(SETTINGS_SCREENSHOTS.iter())
+        .chain(
+            SETTINGS_AFTER_RECORDING
+                .iter()
+                .flat_map(|group| group.cards.iter()),
+        )
+        .flat_map(|card| shot_card_keys(card))
+        .collect()
 }
 
 fn shortcut_owners(
@@ -989,47 +1161,31 @@ fn assign_shortcut(
     owners.first().copied()
 }
 
+/// Every shortcut the page shows back to Cap's defaults.
+fn restore_default_bindings(bindings: &mut Map<String, Value>) {
+    for action in page_shortcuts() {
+        bindings.remove(action);
+    }
+    let mut defaults = vec![(
+        store::RECORDING_MARKER_HOTKEY,
+        store::default_recording_marker_hotkey(),
+    )];
+    if crate::live_draw::SUPPORTED {
+        defaults.push((store::DRAW_HOTKEY, store::default_draw_hotkey()));
+    }
+    for (action, hotkey) in defaults {
+        if let Ok(value) = serde_json::to_value(&hotkey) {
+            bindings.insert(action.to_string(), value);
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct OutcomeOption {
     icon: &'static str,
     label: fn() -> &'static str,
     hint: fn() -> &'static str,
 }
-
-const SCREENSHOT_OUTCOMES: [(store::PostScreenshotBehaviour, OutcomeOption); 4] = [
-    (
-        store::PostScreenshotBehaviour::OpenEditor,
-        OutcomeOption {
-            icon: "icons/edit.svg",
-            label: tr::settings::shortcuts::outcome::screenshot_open_editor,
-            hint: tr::settings::shortcuts::outcome::screenshot_open_editor_hint,
-        },
-    ),
-    (
-        store::PostScreenshotBehaviour::Copy,
-        OutcomeOption {
-            icon: "icons/copy.svg",
-            label: tr::settings::shortcuts::outcome::screenshot_copy,
-            hint: tr::settings::shortcuts::outcome::screenshot_copy_hint,
-        },
-    ),
-    (
-        store::PostScreenshotBehaviour::CopyAndOpenEditor,
-        OutcomeOption {
-            icon: "icons/layers.svg",
-            label: tr::settings::shortcuts::outcome::screenshot_copy_and_edit,
-            hint: tr::settings::shortcuts::outcome::screenshot_copy_and_edit_hint,
-        },
-    ),
-    (
-        store::PostScreenshotBehaviour::Save,
-        OutcomeOption {
-            icon: "icons/folder-down.svg",
-            label: tr::settings::shortcuts::outcome::screenshot_do_nothing,
-            hint: tr::settings::shortcuts::outcome::saved_to_library,
-        },
-    ),
-];
 
 const STUDIO_OUTCOMES: [(store::PostStudioBehaviour, OutcomeOption); 3] = [
     (
@@ -1124,7 +1280,7 @@ const EDITOR_CLOSE_OUTCOMES: [(bool, OutcomeOption); 2] = [
     ),
 ];
 
-fn shortcut_label(action: &str) -> &'static str {
+pub(crate) fn shortcut_label(action: &str) -> &'static str {
     match action {
         "screenshotArea" => tr::settings::shortcuts::label::screenshot_area(),
         "screenshotWindow" => tr::settings::shortcuts::label::screenshot_window(),
@@ -1145,7 +1301,21 @@ fn shortcut_label(action: &str) -> &'static str {
         crate::hotkeys::MEETING_TOGGLE_HOTKEY => tr::meeting::shortcuts::toggle(),
         crate::hotkeys::MEETING_OPEN_HOTKEY => tr::meeting::shortcuts::open(),
         crate::hotkeys::NEW_NOTE_HOTKEY => tr::meeting::shortcuts::new_note(),
-        _ => tr::settings::shortcuts::label::fallback(),
+        crate::hotkeys::CAPTURE_TEXT_WITH_LINE_BREAKS_HOTKEY => {
+            tr::text_capture::shortcuts::with_line_breaks()
+        }
+        crate::hotkeys::CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY => {
+            tr::text_capture::shortcuts::without_line_breaks()
+        }
+        crate::pinned_screenshots::PIN_LAST_HOTKEY => tr::pinned_screenshots::shortcuts::pin_last(),
+        crate::pinned_screenshots::TOGGLE_PINS_HOTKEY => tr::pinned_screenshots::shortcuts::toggle(),
+        crate::pinned_screenshots::CLOSE_ALL_PINS_HOTKEY => {
+            tr::pinned_screenshots::shortcuts::close_all()
+        }
+        other => crate::screenshot_entry::ShotAction::from_store_key(other).map_or_else(
+            tr::settings::shortcuts::label::fallback,
+            |action| action.settings_label(),
+        ),
     }
 }
 
@@ -1154,7 +1324,7 @@ fn shortcut_label(action: &str) -> &'static str {
 /// capitalized for the description.
 #[derive(Clone, Copy)]
 struct ShortcutEffect {
-    /// Completes "Saved. Press ⌘⇧4 in any app to ...".
+    /// Completes "Saved. Press ⇧⌘4 in any app to ...".
     phrase: fn() -> &'static str,
     /// The row's description.
     sentence: fn() -> &'static str,
@@ -1306,7 +1476,31 @@ fn shortcut_effect(
             phrase: tr::meeting::shortcuts::new_note_effect,
             sentence: tr::meeting::shortcuts::new_note_sentence,
         },
-        _ => return None,
+        crate::hotkeys::CAPTURE_TEXT_WITH_LINE_BREAKS_HOTKEY => ShortcutEffect {
+            phrase: tr::text_capture::shortcuts::with_line_breaks_effect,
+            sentence: tr::text_capture::shortcuts::with_line_breaks_sentence,
+        },
+        crate::hotkeys::CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY => ShortcutEffect {
+            phrase: tr::text_capture::shortcuts::without_line_breaks_effect,
+            sentence: tr::text_capture::shortcuts::without_line_breaks_sentence,
+        },
+        crate::pinned_screenshots::PIN_LAST_HOTKEY => ShortcutEffect {
+            phrase: tr::pinned_screenshots::shortcuts::pin_last_effect,
+            sentence: tr::pinned_screenshots::shortcuts::pin_last_sentence,
+        },
+        crate::pinned_screenshots::TOGGLE_PINS_HOTKEY => ShortcutEffect {
+            phrase: tr::pinned_screenshots::shortcuts::toggle_effect,
+            sentence: tr::pinned_screenshots::shortcuts::toggle_sentence,
+        },
+        crate::pinned_screenshots::CLOSE_ALL_PINS_HOTKEY => ShortcutEffect {
+            phrase: tr::pinned_screenshots::shortcuts::close_all_effect,
+            sentence: tr::pinned_screenshots::shortcuts::close_all_sentence,
+        },
+        other => {
+            let (phrase, sentence) =
+                crate::screenshot_entry::ShotAction::from_store_key(other)?.effect()?;
+            ShortcutEffect { phrase, sentence }
+        }
     };
     Some(effect)
 }
@@ -1448,13 +1642,11 @@ const NEEDS_MODIFIER: fn() -> &'static str = if cfg!(target_os = "macos") {
 
 const UNSUPPORTED_KEY: fn() -> &'static str = tr::settings::shortcuts::unsupported_key;
 
-/// `HotkeyText`'s key list: modifiers in ⌘⌃⌥⇧ order, then the main key.
-/// [`ui::kbd_symbol`] does the per-OS glyph mapping.
+/// `HotkeyText`'s key list: modifiers in the macOS menu order (⌃⌥⇧⌘, and
+/// Ctrl, Alt, Shift, Win or Super elsewhere), as the menu bar shows them,
+/// then the main key. [`ui::kbd_symbol`] does the per-OS glyph mapping.
 pub(crate) fn hotkey_display_keys(hotkey: &Hotkey) -> Vec<String> {
     let mut keys = Vec::new();
-    if hotkey.meta {
-        keys.push("meta".to_string());
-    }
     if hotkey.ctrl {
         keys.push("ctrl".to_string());
     }
@@ -1464,15 +1656,15 @@ pub(crate) fn hotkey_display_keys(hotkey: &Hotkey) -> Vec<String> {
     if hotkey.shift {
         keys.push("shift".to_string());
     }
+    if hotkey.meta {
+        keys.push("meta".to_string());
+    }
     keys.push(hotkey.code.clone());
     keys
 }
 
 fn held_modifier_keys(modifiers: gpui::Modifiers) -> Vec<String> {
     let mut keys = Vec::new();
-    if modifiers.platform {
-        keys.push("meta".to_string());
-    }
     if modifiers.control {
         keys.push("ctrl".to_string());
     }
@@ -1482,10 +1674,13 @@ fn held_modifier_keys(modifiers: gpui::Modifiers) -> Vec<String> {
     if modifiers.shift {
         keys.push("shift".to_string());
     }
+    if modifiers.platform {
+        keys.push("meta".to_string());
+    }
     keys
 }
 
-fn hotkey_inline_text(hotkey: &Hotkey) -> String {
+pub(crate) fn hotkey_inline_text(hotkey: &Hotkey) -> String {
     let separator = if cfg!(target_os = "macos") { "" } else { "+" };
     hotkey_display_keys(hotkey)
         .iter()
@@ -1554,6 +1749,9 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if shot_not_in_build(action, cx) {
+            return;
+        }
         self.pages.shortcut_saved = None;
         self.pages.shortcut_saved_reset = None;
         if !crate::hotkeys::pause(cx) {
@@ -1562,6 +1760,7 @@ impl SettingsWindow {
             return;
         }
         self.pages.shortcut_blocked = None;
+        self.tool_key_listening = None;
         self.pages.listening = Some(ListeningHotkey {
             action,
             modifiers: window.modifiers(),
@@ -1570,6 +1769,27 @@ impl SettingsWindow {
         });
         // Keys must reach the root's on_key_down, not a focused field.
         self.focus_root(window, cx);
+        cx.notify();
+    }
+
+    /// The main window's "Keyboard shortcuts" row lands here: the page
+    /// scrolls to its Screenshots group, and nothing records until a slot is
+    /// clicked.
+    pub(crate) fn show_screenshot_shortcuts(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page != Page::Shortcuts {
+            self.set_page(Page::Shortcuts, window, cx);
+        }
+        self.shortcuts_cancel(cx);
+        // A search left from earlier would list matches in place of the group.
+        self.pages
+            .shortcut_search
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.pages.shortcut_query.clear();
+        self.screenshot_shortcuts_scroll_request = true;
         cx.notify();
     }
 
@@ -1661,6 +1881,12 @@ impl SettingsWindow {
             cx.notify();
             return true;
         }
+        if crate::screenshot_shortcuts::reserved_by_macos(&hotkey) {
+            listening.error = Some(tr::shot_entry::shortcuts::reserved);
+            listening.conflict = None;
+            cx.notify();
+            return true;
+        }
 
         if let Some(owner) = shortcut_owners(&self.pages.hotkeys, &hotkey, action)
             .first()
@@ -1719,44 +1945,102 @@ impl SettingsWindow {
             if !crate::hotkeys::resume(cx) {
                 crate::hotkeys::reload(cx);
             }
+            crate::app_windows::reload_main_screenshot_prefs(cx);
             cx.refresh_windows();
         });
         cx.notify();
     }
 
+    pub(crate) fn render_all_in_one_settings(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let remember = self.setting_row(
+            tr::all_in_one::settings::remember(),
+            Some(tr::all_in_one::settings::remember_description()),
+            self.toggle(
+                "all-in-one-remember",
+                tr::all_in_one::settings::remember(),
+                crate::all_in_one::remember_last_selection(),
+                cx,
+                |_, cx| {
+                    let enabled = !crate::all_in_one::remember_last_selection();
+                    crate::all_in_one::set_remember_last_selection(enabled);
+                    cx.notify();
+                },
+            )
+            .into_any_element(),
+        );
+        self.section(
+            tr::all_in_one::settings::title(),
+            Some(tr::all_in_one::settings::description()),
+            None,
+            vec![self.rows(vec![remember]).into_any_element()],
+        )
+        .into_any_element()
+    }
+
     pub(crate) fn render_shortcuts(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let unavailable = crate::hotkeys::unavailable_actions(cx);
         let mode = crate::main_window::Mode::from_store();
+        let query = self.pages.shortcut_query.as_str();
+        let searching = !query.is_empty();
         let rows_for = |actions: &[&'static str], cx: &mut Context<Self>| {
             actions
                 .iter()
+                .filter(|action| {
+                    !searching || shortcut_label(action).to_lowercase().contains(query)
+                })
                 .map(|action| {
                     self.render_shortcut_row(action, mode, unavailable.contains(action), cx)
                 })
                 .collect::<Vec<_>>()
         };
 
-        let mut screenshots = rows_for(&SCREENSHOT_SHORTCUTS, cx);
-        screenshots.push(
-            self.render_outcome_panel(
-                "outcome-screenshot",
-                tr::settings::shortcuts::after_screenshot::title(),
-                tr::settings::shortcuts::after_screenshot::hint(),
-                &SCREENSHOT_OUTCOMES
-                    .iter()
-                    .map(|(value, option)| {
-                        (*option, *value == self.settings.post_screenshot_behaviour)
-                    })
-                    .collect::<Vec<_>>(),
-                |this, index, cx| {
-                    if let Some((value, _)) = SCREENSHOT_OUTCOMES.get(index) {
-                        this.settings.post_screenshot_behaviour = *value;
-                        this.write_enum("postScreenshotBehaviour", *value, cx);
-                    }
-                },
-                cx,
-            ),
-        );
+        use crate::screenshot_entry::{
+            SETTINGS_AFTER_RECORDING, SETTINGS_GENERAL, SETTINGS_SCREENSHOTS,
+        };
+        let general = rows_for(&shot_card_keys(SETTINGS_GENERAL.cards[0]), cx);
+        #[cfg(target_os = "linux")]
+        let general = {
+            // It covers every shortcut the desktop takes, so it leads the page.
+            let mut general = general;
+            if !searching && let Some(state) = crate::wayland_shortcuts::state(cx) {
+                general.insert(0, self.render_wayland_shortcuts_notice(state, cx));
+            }
+            general
+        };
+        let mut screenshots = Vec::new();
+        if !searching
+            && crate::screenshot_shortcuts::any_binding_owned_by_macos(&self.pages.hotkeys)
+        {
+            screenshots.push(self.render_macos_shortcuts_notice(cx));
+        }
+        screenshots.extend(rows_for(&shot_card_keys(SETTINGS_SCREENSHOTS[0]), cx));
+        let screenshot_combos = rows_for(&shot_card_keys(SETTINGS_SCREENSHOTS[1]), cx);
+        let later: Vec<(&'static str, &'static str, Vec<gpui::AnyElement>)> =
+            SETTINGS_AFTER_RECORDING
+                .iter()
+                .map(|group| {
+                    (
+                        (group.title)(),
+                        group.id,
+                        rows_for(&shot_card_keys(group.cards[0]), cx),
+                    )
+                })
+                .collect();
+        if searching {
+            let mut rows = general;
+            rows.extend(screenshots);
+            rows.extend(screenshot_combos);
+            rows.extend(rows_for(&RECORDING_SHORTCUTS, cx));
+            rows.extend(later.into_iter().flat_map(|(_, _, rows)| rows));
+            rows.extend(rows_for(WHILE_RECORDING_SHORTCUTS, cx));
+            if crate::meetings_ui::live::settings(cx).is_some_and(|settings| settings.enabled) {
+                rows.extend(rows_for(&MEETING_SHORTCUTS, cx));
+            }
+            return self.render_shortcut_search_results(rows, cx);
+        }
+        // What happens after a screenshot is set in one place, General ›
+        // After capture; this row leads there.
+        let screenshot_outcome = vec![self.render_after_capture_link(cx)];
 
         let mut recording = rows_for(&RECORDING_SHORTCUTS, cx);
         recording.push(
@@ -1870,13 +2154,28 @@ impl SettingsWindow {
         };
 
         let mut sections = vec![
+            self.render_shortcut_search(),
             self.section(
-                tr::settings::shortcuts::screenshots_title(),
-                Some(tr::settings::shortcuts::screenshots_description()),
+                (SETTINGS_GENERAL.title)(),
                 None,
-                vec![card("shortcuts-screenshots", screenshots, cx)],
+                None,
+                vec![card("shortcuts-general", general, cx)],
             )
             .into_any_element(),
+            div()
+                .id("shortcuts-screenshots-section")
+                .anchor_scroll(Some(self.screenshot_shortcuts_anchor.clone()))
+                .child(self.section(
+                    tr::settings::shortcuts::screenshots_title(),
+                    Some(tr::settings::shortcuts::screenshots_description()),
+                    None,
+                    vec![
+                        card("shortcuts-screenshots", screenshots, cx),
+                        card("shortcuts-screenshot-combos", screenshot_combos, cx),
+                        card("shortcuts-screenshot-outcome", screenshot_outcome, cx),
+                    ],
+                ))
+                .into_any_element(),
             self.section(
                 tr::settings::shortcuts::recording_title(),
                 Some(tr::settings::shortcuts::recording_description()),
@@ -1885,19 +2184,25 @@ impl SettingsWindow {
             )
             .into_any_element(),
         ];
-        // Linux has no main-window visibility probe, so a cancel there always
-        // counts the window as having been open and the choice would do nothing.
-        if !cfg!(target_os = "linux") {
+        // Each group carries its own card id, so none can be left out.
+        for (title, id, rows) in later {
             sections.push(
-                self.section(
-                    tr::settings::shortcuts::cancelling_title(),
-                    Some(tr::settings::shortcuts::cancelling_description()),
-                    None,
-                    vec![card("shortcuts-cancel", cancel, cx)],
-                )
-                .into_any_element(),
+                self.section(title, None, None, vec![card(id, rows, cx)])
+                    .into_any_element(),
             );
+            if id == crate::screenshot_entry::TOOL_KEYS_AFTER {
+                sections.push(self.render_tool_keys_section(cx));
+            }
         }
+        sections.push(
+            self.section(
+                tr::settings::shortcuts::cancelling_title(),
+                Some(tr::settings::shortcuts::cancelling_description()),
+                None,
+                vec![card("shortcuts-cancel", cancel, cx)],
+            )
+            .into_any_element(),
+        );
         sections.push(
             self.section(
                 tr::settings::shortcuts::closing_editor_title(),
@@ -1928,7 +2233,426 @@ impl SettingsWindow {
                 .into_any_element(),
             );
         }
+        let options = vec![self.render_shortcut_options(cx)];
+        sections.push(
+            self.section(
+                tr::shot_entry::shortcuts::options_title(),
+                None,
+                None,
+                vec![card("shortcuts-options", options, cx)],
+            )
+            .into_any_element(),
+        );
         sections
+    }
+
+    /// The search field above the groups. It filters every group by label.
+    fn render_shortcut_search(&self) -> gpui::AnyElement {
+        div()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .child(
+                div()
+                    .w(px(327.))
+                    .child(self.pages_input("shortcut-search", &self.pages.shortcut_search)),
+            )
+            .into_any_element()
+    }
+
+    /// While searching, one card of the matching rows from every group.
+    fn render_shortcut_search_results(
+        &self,
+        rows: Vec<gpui::AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let mut sections = vec![self.render_shortcut_search()];
+        if rows.is_empty() {
+            sections.push(
+                div()
+                    .py(px(24.))
+                    .flex()
+                    .justify_center()
+                    .text_size(px(13.))
+                    .text_color(self.theme.settings_muted())
+                    .child(tr::shot_entry::shortcuts::no_results())
+                    .into_any_element(),
+            );
+            return sections;
+        }
+        let listening_any = self.pages.listening.is_some();
+        sections.push(
+            self.rows(rows)
+                .id("shortcuts-search-results")
+                .when(listening_any, |this| {
+                    this.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _window, cx| this.shortcuts_cancel(cx)),
+                    )
+                })
+                .into_any_element(),
+        );
+        sections
+    }
+
+    /// Shown while one of Cap's shortcuts sits on keys macOS still answers.
+    fn render_macos_shortcuts_notice(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let amber: Hsla = self.theme.amber_11.into();
+        div()
+            .id("shortcuts-macos-notice")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .p(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(6.))
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(amber)
+                    .child(
+                        svg()
+                            .path("icons/triangle-alert.svg")
+                            .flex_shrink_0()
+                            .mt(px(2.))
+                            .size(px(12.))
+                            .text_color(amber),
+                    )
+                    .child(div().min_w_0().child(tr::shot_entry::shortcuts::not_disabled())),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(self.button(
+                        "shortcuts-macos-steps",
+                        (ui::ButtonVariant::Gray, None),
+                        tr::shot_entry::shortcuts::show_how(),
+                        false,
+                        cx,
+                        |this, _window, cx| {
+                            this.shortcuts_cancel(cx);
+                            crate::screenshot_shortcuts::show_steps_from(cx);
+                        },
+                    )),
+            )
+            .into_any_element()
+    }
+
+    /// Wayland: whether the desktop took Cap's shortcuts.
+    #[cfg(target_os = "linux")]
+    fn render_wayland_shortcuts_notice(
+        &self,
+        state: crate::wayland_shortcuts::State,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        use crate::wayland_shortcuts::State;
+        let (message, icon, color): (&'static str, &'static str, Hsla) = match state {
+            State::Pending => (
+                tr::wayland_shortcuts::pending(),
+                "icons/info.svg",
+                self.theme.settings_muted(),
+            ),
+            State::Ready if crate::wayland_shortcuts::bound_in_compositor_config() => (
+                tr::wayland_shortcuts::hyprland(),
+                "icons/info.svg",
+                self.theme.settings_muted(),
+            ),
+            State::Ready => (
+                tr::wayland_shortcuts::ready(),
+                "icons/circle-check.svg",
+                self.theme.settings_muted(),
+            ),
+            State::Declined => (
+                tr::wayland_shortcuts::declined(),
+                "icons/triangle-alert.svg",
+                self.theme.amber_11.into(),
+            ),
+            State::Unavailable => (
+                tr::wayland_shortcuts::unavailable(),
+                "icons/triangle-alert.svg",
+                self.theme.amber_11.into(),
+            ),
+        };
+        div()
+            .id("shortcuts-wayland-notice")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .p(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(6.))
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(color)
+                    .child(
+                        svg()
+                            .path(icon)
+                            .flex_shrink_0()
+                            .mt(px(2.))
+                            .size(px(12.))
+                            .text_color(color),
+                    )
+                    .child(div().min_w_0().child(message)),
+            )
+            .when(state == State::Declined, |row| {
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(self.button(
+                            "shortcuts-wayland-approve",
+                            (ui::ButtonVariant::Gray, None),
+                            tr::wayland_shortcuts::approve(),
+                            false,
+                            cx,
+                            |_this, _window, cx| crate::wayland_shortcuts::ask_again(cx),
+                        )),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// The Options footer: "Use System Default Shortcuts..." (macOS) and
+    /// "Restore Defaults", right-aligned.
+    fn render_shortcut_options(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        div()
+            .id("shortcuts-options-row")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .gap(px(8.))
+            .p(px(8.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(
+                crate::screenshot_shortcuts::SUPPORTED || crate::print_screen::SUPPORTED,
+                |row| {
+                    let holds = if crate::print_screen::SUPPORTED {
+                        crate::print_screen::holds_key(&self.pages.hotkeys)
+                    } else {
+                        crate::screenshot_shortcuts::holds_any_system_key(&self.pages.hotkeys)
+                    };
+                    let label = match (crate::print_screen::SUPPORTED, holds) {
+                        (true, true) => tr::print_screen::give_back(),
+                        (true, false) => tr::print_screen::use_print_screen(),
+                        (false, true) => tr::shot_entry::shortcuts::give_back(),
+                        (false, false) => tr::shot_entry::shortcuts::use_system_defaults(),
+                    };
+                    row.child(self.button(
+                        "shortcuts-use-system-defaults",
+                        (ui::ButtonVariant::Gray, None),
+                        label,
+                        self.pages.system_defaults_running,
+                        cx,
+                        move |this, _window, cx| this.use_system_default_shortcuts(holds, cx),
+                    ))
+                },
+            )
+            .child(self.button(
+                "shortcuts-restore-defaults",
+                (ui::ButtonVariant::Gray, None),
+                tr::shot_entry::shortcuts::restore_defaults(),
+                false,
+                cx,
+                |this, _window, cx| this.restore_default_shortcuts(cx),
+            ))
+            .into_any_element()
+    }
+
+    /// "Restore Defaults": every shortcut on the page back to how Cap ships
+    /// (only the marker and drawing shortcuts bound), after a confirmation.
+    /// Bindings for actions this build does not show are left alone.
+    fn restore_default_shortcuts(&mut self, cx: &mut Context<Self>) {
+        self.shortcuts_cancel(cx);
+        cx.spawn(async move |this, cx| {
+            if !crate::platform::confirm_dialog(
+                tr::shot_entry::shortcuts::restore_title(),
+                tr::shot_entry::shortcuts::restore_message(),
+                tr::shot_entry::shortcuts::restore_confirm(),
+                tr::shot_entry::shortcuts::restore_cancel(),
+                true,
+            ) {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                restore_default_bindings(&mut this.pages.hotkeys);
+                this.pages.shortcut_saved = None;
+                this.shortcuts_commit(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn can_prepare_stop_code(cx: &gpui::App) -> bool {
+        cx.has_global::<crate::app_windows::AppWindows>()
+            && crate::session::RecordingSession::try_global(cx).is_some()
+            && !crate::app_windows::capture_busy(cx)
+            && !crate::scrolling_capture::capture_pending(cx)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn show_stop_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !Self::can_prepare_stop_code(cx) {
+            return;
+        }
+        let Ok(privacy) = crate::screenshot::CAPTURE_VISIBILITY.try_write() else {
+            return;
+        };
+        let session = crate::session::RecordingSession::global(cx);
+        let Some(code) = session.update(cx, |session, _| session.prepare_link_stop_code()) else {
+            return;
+        };
+        let answer = window.prompt(
+            gpui::PromptLevel::Info,
+            &format!("{}\n\n{code}", tr::url_api::settings::linux_stop_code()),
+            None,
+            &[tr::settings::prompt::ok()],
+            cx,
+        );
+        cx.spawn(async move |_, cx| {
+            let _ = answer.await;
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+            drop(privacy);
+        })
+        .detach();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn prepare_stop_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::url_api::{self, Gate};
+
+        if !Self::can_prepare_stop_code(cx) {
+            return;
+        }
+        match url_api::current_gate() {
+            Gate::Drop => return,
+            Gate::Run => return self.show_stop_code(window, cx),
+            Gate::Ask => {}
+        }
+        let revision = url_api::switch_revision();
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            tr::url_api::prompt::title(),
+            Some(tr::url_api::settings::description()),
+            &[
+                gpui::PromptButton::ok(tr::url_api::prompt::allow()),
+                gpui::PromptButton::cancel(tr::common::cancel()),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await.ok() != Some(0) {
+                return;
+            }
+            this.update_in(cx, |this, window, cx| {
+                if revision == url_api::switch_revision()
+                    && url_api::current_gate() == Gate::Ask
+                    && Self::can_prepare_stop_code(cx)
+                {
+                    url_api::remember_answer(true);
+                    this.show_stop_code(window, cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(crate) fn render_url_api(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.section(
+            tr::url_api::settings::title(),
+            cfg!(target_os = "linux").then(tr::url_api::settings::linux_stop_links),
+            None,
+            vec![
+                self.rows(vec![self.setting_row(
+                    tr::url_api::settings::label(),
+                    Some(tr::url_api::settings::description()),
+                    self.toggle(
+                        "url-scheme-api",
+                        tr::url_api::settings::label(),
+                        crate::url_api::allowed(),
+                        cx,
+                        |_, cx| {
+                            if !crate::url_api::set_allowed(!crate::url_api::allowed()) {
+                                tracing::warn!("saving the URL scheme API switch failed");
+                            }
+                            cx.notify();
+                        },
+                    )
+                    .into_any_element(),
+                )])
+                .into_any_element(),
+                #[cfg(target_os = "linux")]
+                ui::Button::settings(
+                    &self.theme,
+                    "prepare-stop-code",
+                    ui::ButtonVariant::Gray,
+                    ui::ButtonSize::Md,
+                )
+                .label(tr::url_api::settings::linux_stop_code())
+                .disabled(!crate::url_api::allowed() || !Self::can_prepare_stop_code(cx))
+                .on_click(cx.listener(|this, _, window, cx| this.prepare_stop_code(window, cx)))
+                .into_any_element(),
+            ],
+        )
+        .into_any_element()
+    }
+
+    /// The demo hook types into the search field.
+    #[cfg(debug_assertions)]
+    pub(crate) fn demo_search_shortcuts(&mut self, text: &str, cx: &mut Context<Self>) {
+        let text = text.to_string();
+        self.pages
+            .shortcut_search
+            .update(cx, |input, cx| input.set_text(text, cx));
+    }
+
+    pub(crate) fn use_system_default_shortcuts(&mut self, give_back: bool, cx: &mut Context<Self>) {
+        if self.pages.system_defaults_running {
+            return;
+        }
+        self.shortcuts_cancel(cx);
+        self.pages.system_defaults_running = true;
+        self.pages.shortcut_saved = None;
+        let flow = match (crate::print_screen::SUPPORTED, give_back) {
+            (true, true) => crate::print_screen::give_back(cx),
+            (true, false) => crate::print_screen::run(cx),
+            (false, true) => crate::screenshot_shortcuts::give_back(cx),
+            (false, false) => crate::screenshot_shortcuts::run(true, cx),
+        };
+        self.pages.hotkeys = store::hotkeys_raw();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            flow.await;
+            this.update(cx, |this, cx| {
+                this.pages.system_defaults_running = false;
+                this.pages.hotkeys = store::hotkeys_raw();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn render_outcome_panel(
@@ -2096,6 +2820,15 @@ impl SettingsWindow {
             }
         } else if unavailable && binding.is_some() {
             (tr::settings::shortcuts::unavailable().into(), amber, None)
+        } else if binding
+            .as_ref()
+            .is_some_and(crate::screenshot_shortcuts::owned_by_macos)
+        {
+            (
+                tr::shot_entry::shortcuts::not_disabled().into(),
+                amber,
+                None,
+            )
         } else if let Some(shared) =
             binding
                 .as_ref()
@@ -2135,7 +2868,13 @@ impl SettingsWindow {
 
         let group: SharedString = format!("shortcut-row-{action}").into();
 
+        let not_in_build = shot_not_in_build(action, cx);
         let field = self.render_shortcut_field(action, binding.as_ref(), listening, cx);
+        let field = if not_in_build {
+            div().opacity(0.45).child(field).into_any_element()
+        } else {
+            field
+        };
         let replace = listening
             .filter(|listening| listening.conflict.is_some())
             .map(|_| {
@@ -2159,7 +2898,7 @@ impl SettingsWindow {
             .rounded(px(6.))
             .cursor_pointer()
             .invisible()
-            .when(binding.is_some() && listening.is_none(), |this| {
+            .when(binding.is_some() && listening.is_none() && !not_in_build, |this| {
                 this.group_hover(group.clone(), |style| style.visible())
             })
             .hover(|style| style.bg(theme.settings_hover()))
@@ -2353,6 +3092,44 @@ impl SettingsWindow {
 // ---------------------------------------------------------------------------
 
 impl SettingsWindow {
+    fn agent_run(
+        &mut self,
+        index: usize,
+        action: AgentAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.pages.agent_access[index].begin(action) {
+            return;
+        }
+        cx.notify();
+        let target = AgentTarget::ALL[index];
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    if let AgentAction::Set(enabled) = action {
+                        target.set_access(enabled)?;
+                    }
+                    target.configured()
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.pages.agent_access[index] = match result {
+                    Ok(access) => {
+                        this.pages.connections.remember(index, access);
+                        AgentAccess::Ready(access)
+                    }
+                    Err(error) => AgentAccess::Failed(error),
+                };
+                cx.notify();
+                window.refresh();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn cli_refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pages.cli_status = None;
         cx.spawn_in(window, async move |this, cx| {
@@ -2409,6 +3186,12 @@ impl SettingsWindow {
     }
 
     pub(crate) fn render_cli(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        if let Err(reason) = cli_install::require_user_profile() {
+            return vec![
+                self.section(tr::settings::nav::cli(), Some(reason), None, vec![])
+                    .into_any_element(),
+            ];
+        }
         let theme = self.theme;
 
         let body: gpui::AnyElement = match &self.pages.cli_status {
@@ -2447,6 +3230,7 @@ impl SettingsWindow {
         };
 
         vec![
+            self.render_agents(cx),
             self.section(
                 tr::settings::cli::title(),
                 Some(tr::settings::cli::description()),
@@ -2482,13 +3266,19 @@ impl SettingsWindow {
             .split_once(COMMAND_MARKER)
             .unwrap_or((installs_command.as_str(), ""));
 
-        // `<code class="font-mono text-gray-12">`.
-        let code_span = |text: String| {
-            div()
-                .font_family(MONO_FONT)
-                .text_color(theme.settings_text())
-                .child(text)
-        };
+        // Separate flex children wrapped as blocks and began a line with the
+        // space after `cap`; one text run wraps as a sentence.
+        let command_start = before_command.len();
+        let installs_command_text = format!("{before_command}cap{after_command}");
+        let installs_command_text =
+            gpui::StyledText::new(installs_command_text).with_highlights(vec![(
+                command_start..command_start + "cap".len(),
+                gpui::HighlightStyle {
+                    color: Some(theme.settings_text()),
+                    font_weight: Some(FontWeight::MEDIUM),
+                    ..Default::default()
+                },
+            )]);
 
         let header = div()
             .flex()
@@ -2509,16 +3299,10 @@ impl SettingsWindow {
                     }))
                     .child(
                         div()
-                            .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .items_center()
                             .text_size(px(12.))
                             .line_height(px(16.))
                             .text_color(theme.settings_muted())
-                            .child(before_command.to_string())
-                            .child(code_span("cap".into()).text_size(px(12.)))
-                            .child(after_command.to_string()),
+                            .child(installs_command_text),
                     ),
             )
             .child(
@@ -2776,22 +3560,22 @@ const NO_SELFTEST_BINARY: &str =
     "The Cap command-line tool was not found next to this build, so the sync test could not run.";
 
 impl SettingsWindow {
-    /// The page's two one-shot probes: the OS string and whether there is a
-    /// `cap` sidecar to run the sync test with. Both stat the filesystem, so
-    /// neither runs on the UI thread and neither is repeated per frame.
-    fn feedback_load_os_version(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pages.os_version.is_some() {
+    #[cfg(target_os = "linux")]
+    fn feedback_load_capture_support(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pages.capture_supported.is_some() || self.pages.capture_probing {
             return;
         }
+        self.pages.capture_probing = true;
         cx.spawn_in(window, async move |this, cx| {
-            let version = cx.background_executor().spawn(async { os_version() }).await;
-            let selftest = cx
-                .background_executor()
-                .spawn(async { diagnostics::resolve_selftest_binary() })
-                .await;
+            let Ok(task) = cx.update(|_window, cx| {
+                gpui_tokio::Tokio::spawn(cx, linux_screen_capture_supported())
+            }) else {
+                return;
+            };
+            let supported = task.await.ok().flatten();
             this.update_in(cx, |this, window, cx| {
-                this.pages.os_version = Some(version);
-                this.pages.selftest_binary = Some(selftest);
+                this.pages.capture_probing = false;
+                this.pages.capture_supported = supported;
                 cx.notify();
                 window.refresh();
             })
@@ -2815,7 +3599,9 @@ impl SettingsWindow {
             return;
         };
 
-        let feedback = self.pages.feedback_draft.clone();
+        let Some(feedback) = self.feedback_message() else {
+            return;
+        };
         let url = format!("{}/api/desktop/feedback", self.settings.server_url);
         let os = if cfg!(target_os = "macos") {
             "macos"
@@ -2824,6 +3610,7 @@ impl SettingsWindow {
         } else {
             "linux"
         };
+        let session = self.pages.feedback_session;
         self.pages.feedback = FeedbackStatus::Pending;
         let input = self.pages.feedback_input.clone();
         input.update(cx, |input, cx| input.set_disabled(true, cx));
@@ -2844,15 +3631,21 @@ impl SettingsWindow {
                         ("os", os.to_string()),
                         ("version", env!("CARGO_PKG_VERSION").to_string()),
                     ]),
-                    None,
+                    Some(Duration::from_secs(30)),
                 )
                 .await
             },
-            |this, result, _window, cx| {
+            move |this, result, _window, cx| {
+                if this.pages.feedback_session != session {
+                    return;
+                }
                 let input = this.pages.feedback_input.clone();
                 input.update(cx, |input, cx| input.set_disabled(false, cx));
                 this.pages.feedback = match result {
-                    Ok((200, _)) => FeedbackStatus::Success,
+                    Ok((200, body)) if body["success"] == true => {
+                        this.pages.monitor.detach();
+                        FeedbackStatus::Success
+                    }
                     Ok(_) => {
                         FeedbackStatus::Error(tr::settings::feedback::submit_failed().to_string())
                     }
@@ -2862,54 +3655,75 @@ impl SettingsWindow {
         );
     }
 
-    /// Run the A/V sync self-test, then collect the environment report around
-    /// it and write it next to the store.
-    ///
-    /// The self-test is a subprocess by necessity -- it builds its own event
-    /// loop and needs the process main thread, which gpui owns -- and the
-    /// environment probes block for tens of seconds, so the whole thing lives
-    /// on the background executor and reports back over a channel, the same
-    /// shape the editor's export progress uses.
-    fn diagnostic_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.pages.diagnostic, DiagnosticStatus::Running { .. }) {
-            return;
+    fn diagnostic_options(&self) -> diagnostics::SyncTestOptions {
+        diagnostics::SyncTestOptions {
+            mode: self.pages.diagnostic_mode,
+            microphone: self.pages.diagnostic_mic,
+            duration_secs: self.pages.diagnostic_duration_secs,
         }
+    }
 
-        // The test starts its own recording and flashes the screen, which
-        // would land in whatever the user is currently recording.
+    fn diagnostic_can_run(&mut self, cx: &mut Context<Self>) -> bool {
+        if matches!(self.pages.diagnostic, DiagnosticStatus::Running { .. }) {
+            return false;
+        }
         if crate::session::RecordingSession::recording_in_flight(cx) {
             self.pages.diagnostic = DiagnosticStatus::Error(
                 tr::settings::feedback::diagnostic::stop_recording_first().to_string(),
             );
             cx.notify();
+            return false;
+        }
+        true
+    }
+
+    fn diagnostic_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.diagnostic_can_run(cx) {
             return;
         }
-
-        // A stray click costs a couple of minutes of hijacked screen and loud
-        // beeps, so it is confirmed the way the Tauri app confirms it.
-        let message =
-            tr::settings::feedback::diagnostic::confirm_body(self.pages.diagnostic_duration_secs);
+        let options = self.diagnostic_options();
+        let session = self.pages.feedback_session;
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            tr::settings::feedback::diagnostic::confirm_title(),
+            Some(&tr::settings::feedback::diagnostic::confirm_body(
+                options.duration_secs,
+            )),
+            &[
+                gpui::PromptButton::ok(tr::settings::feedback::diagnostic::run()),
+                gpui::PromptButton::cancel(tr::common::cancel()),
+            ],
+            cx,
+        );
         cx.spawn_in(window, async move |this, cx| {
-            if !crate::platform::confirm_dialog(
-                tr::settings::feedback::diagnostic::confirm_title(),
-                &message,
-                tr::settings::feedback::diagnostic::run(),
-                tr::common::cancel(),
-                true,
-            ) {
+            if answer.await.ok() != Some(0) {
                 return;
             }
-            this.update_in(cx, |this, window, cx| this.diagnostic_start(window, cx))
-                .ok();
+            this.update_in(cx, |this, window, cx| {
+                if this.pages.feedback_session == session
+                    && this.page == Page::Feedback
+                    && this.diagnostic_options() == options
+                    && this.diagnostic_can_run(cx)
+                {
+                    this.diagnostic_start(options, window, cx);
+                }
+            })
+            .ok();
         })
         .detach();
     }
 
-    fn diagnostic_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn diagnostic_start(
+        &mut self,
+        options: diagnostics::SyncTestOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Process-global, not per-page: Settings builds a fresh state every
         // time it opens while the run is a detached task that outlives the
         // window, so `self.pages.diagnostic` alone cannot see the run started
         // by a previous Settings window.
+        let session = self.pages.feedback_session;
         let guard = match diagnostics::RunGuard::acquire() {
             Ok(guard) => guard,
             Err(error) => {
@@ -2919,15 +3733,11 @@ impl SettingsWindow {
             }
         };
 
-        let options = diagnostics::SyncTestOptions {
-            mode: self.pages.diagnostic_mode,
-            microphone: self.pages.diagnostic_mic,
-            duration_secs: self.pages.diagnostic_duration_secs,
-        };
         let cancel = Arc::new(AtomicBool::new(false));
         self.pages.diagnostic_cancel = Some(cancel.clone());
         self.pages.diagnostic_cancelling = false;
         self.pages.diagnostic_payload = None;
+        self.pages.monitor.test_changed();
         self.pages.diagnostic_upload = UploadStatus::Idle;
         self.pages.diagnostic = DiagnosticStatus::Running {
             stage: diagnostics::START_STAGE.to_string(),
@@ -2992,6 +3802,7 @@ impl SettingsWindow {
                         path,
                         sync_test_error,
                         DiagnosticPayload {
+                            summary: diagnostics::agent_report::summarize(&report),
                             report_json,
                             diagnostics_json,
                         },
@@ -3011,7 +3822,8 @@ impl SettingsWindow {
                     this.update_in(cx, |this, window, cx| {
                         // A stage still in flight when Cancel was pressed must
                         // not walk the label back off "Cancelling".
-                        if this.pages.diagnostic_cancelling
+                        if this.pages.feedback_session != session
+                            || this.pages.diagnostic_cancelling
                             || this.pages.diagnostic_cancel.is_none()
                         {
                             return;
@@ -3035,11 +3847,15 @@ impl SettingsWindow {
 
             let outcome = run.await;
             this.update_in(cx, |this, window, cx| {
+                if this.pages.feedback_session != session {
+                    return;
+                }
                 this.pages.diagnostic_cancel = None;
                 this.pages.diagnostic_cancelling = false;
                 this.pages.diagnostic = match outcome {
                     Ok((verdict, summary, report_path, sync_test_error, payload)) => {
                         this.pages.diagnostic_payload = Some(payload);
+                        this.pages.monitor.test_changed();
                         DiagnosticStatus::Done {
                             verdict,
                             summary,
@@ -3094,6 +3910,52 @@ impl SettingsWindow {
         if self.upload_status(target) == &UploadStatus::Pending {
             return;
         }
+        let session = self.pages.feedback_session;
+        let (title, notice, action) = match target {
+            UploadTarget::Diagnostic => (
+                tr::settings::feedback::confirm_report(),
+                tr::settings::feedback::full_report_notice(),
+                tr::settings::feedback::diagnostic::send(),
+            ),
+            UploadTarget::Logs => (
+                tr::settings::feedback::confirm_logs(),
+                tr::settings::feedback::debug_description(),
+                tr::settings::feedback::upload_logs(),
+            ),
+        };
+        let answer = window.prompt(
+            gpui::PromptLevel::Info,
+            title,
+            Some(notice),
+            &[
+                gpui::PromptButton::ok(action),
+                gpui::PromptButton::cancel(tr::common::cancel()),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await.ok() == Some(0) {
+                this.update_in(cx, |this, window, cx| {
+                    if this.pages.feedback_session == session {
+                        this.upload_confirmed(target, window, cx);
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn upload_confirmed(
+        &mut self,
+        target: UploadTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.upload_status(target) == &UploadStatus::Pending {
+            return;
+        }
+        let session = self.pages.feedback_session;
         let payload = match target {
             UploadTarget::Diagnostic => match self.pages.diagnostic_payload.clone() {
                 Some(payload) => Some(payload),
@@ -3139,6 +4001,9 @@ impl SettingsWindow {
                 .unwrap_or_else(|_| Err(tr::settings::feedback::upload_interrupted().to_string()));
 
             this.update_in(cx, |this, window, cx| {
+                if this.pages.feedback_session != session {
+                    return;
+                }
                 *this.upload_status_mut(target) = match result {
                     Ok(()) => UploadStatus::Success,
                     Err(error) => UploadStatus::Error(error),
@@ -3263,6 +4128,7 @@ impl SettingsWindow {
                         cx.notify();
                     },
                 )
+                .disabled(&theme, running)
                 .into_any_element(),
             ),
         ]);
@@ -3352,7 +4218,7 @@ impl SettingsWindow {
                     );
                 }
 
-                let mut buttons = div().flex().flex_row().gap(px(8.)).child(
+                let mut buttons = div().flex().flex_row().flex_wrap().gap(px(8.)).child(
                     ui::Button::settings(
                         &theme,
                         "diagnostic-send",
@@ -3436,13 +4302,8 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    /// PASS / WARN / FAIL / INCONCLUSIVE, in the same pill shape the System
-    /// Information block's capture-support chip uses.
     fn verdict_chip(&self, verdict: Option<&str>) -> gpui::AnyElement {
         let theme = self.theme;
-        // The same green/red pair the capture-support chip below uses, plus an
-        // amber for `warn`; `inconclusive` and "no sync test at all" are not
-        // failures, so they stay in the muted grey.
         let (label, fill, text): (&str, Hsla, Hsla) = match verdict {
             Some("pass") => (
                 tr::settings::feedback::diagnostic::verdict::pass(),
@@ -3489,272 +4350,38 @@ impl SettingsWindow {
             )
             .into_any_element()
     }
-
-    pub(crate) fn render_feedback(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let theme = self.theme;
-        let pending = self.pages.feedback == FeedbackStatus::Pending;
-        // `disabled={feedback().trim().length < 4}`.
-        let submit_disabled = pending || self.pages.feedback_draft.trim().chars().count() < 4;
-        self.pages.feedback_input.update(cx, |input, _| {
-            input.set_placeholder(tr::settings::feedback::placeholder())
-        });
-
-        // The `<textarea>`: `p-2 w-full h-32 text-[13px] rounded-md border
-        // bg-gray-2 border-gray-3`. The chrome lives on the container; the
-        // multi-line field inside is bare and scrolls.
-        let textarea = div()
-            .id("feedback-box")
-            .w_full()
-            .h(px(128.))
-            .p(px(8.))
-            .rounded(px(6.))
-            .bg(theme.settings_card_bg())
-            .border_1()
-            .border_color(theme.settings_border())
-            .overflow_y_scroll()
-            .child(
-                ui::TextInput::bare(&theme, "feedback-input", &self.pages.feedback_input)
-                    .text_size(px(13.))
-                    .text_color(theme.settings_text())
-                    .placeholder_color(theme.settings_muted()),
-            );
-
-        let mut form = div().flex().flex_col().gap(px(8.)).child(textarea);
-        if let FeedbackStatus::Error(error) = &self.pages.feedback {
-            form = form.child(
-                div()
-                    .text_size(px(13.))
-                    .text_color(Hsla::from(theme.red_9))
-                    .child(error.clone()),
-            );
-        }
-        if self.pages.feedback == FeedbackStatus::Success {
-            form = form.child(
-                div()
-                    .text_size(px(13.))
-                    .child(tr::settings::feedback::thanks()),
-            );
-        }
-        form = form.child(
-            div().child(
-                ui::Button::settings(
-                    &theme,
-                    "feedback-submit",
-                    ui::ButtonVariant::Dark,
-                    ui::ButtonSize::Md,
-                )
-                .label(if pending {
-                    tr::settings::feedback::submitting()
-                } else {
-                    tr::settings::feedback::submit()
-                })
-                .disabled_settings(&theme, submit_disabled)
-                .on_click(cx.listener(|this, _, window, cx| this.feedback_submit(window, cx))),
-            ),
-        );
-
-        let discord = div().child(
-            ui::Button::settings(
-                &theme,
-                "feedback-discord",
-                ui::ButtonVariant::Gray,
-                ui::ButtonSize::Md,
-            )
-            .label(tr::settings::feedback::join_discord())
-            .on_click(|_, _, cx| cx.open_url("https://cap.link/discord")),
-        );
-
-        // `commands.uploadLogs()`. The gpui app writes a rolling log file of
-        // its own (`main.rs`), so this posts the same multipart form the Tauri
-        // app posts -- minus the diagnostic report, which the section above
-        // owns.
-        let logs_pending = self.pages.logs_upload == UploadStatus::Pending;
-        let upload_logs = div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(
-                div().child(
-                    ui::Button::settings(
-                        &theme,
-                        "feedback-upload-logs",
-                        ui::ButtonVariant::Gray,
-                        ui::ButtonSize::Md,
-                    )
-                    .label(if logs_pending {
-                        tr::settings::feedback::uploading()
-                    } else {
-                        tr::settings::feedback::upload_logs()
-                    })
-                    .disabled_settings(&theme, logs_pending)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.upload_to_cap(UploadTarget::Logs, window, cx)
-                    })),
-                ),
-            )
-            .children(self.upload_note(UploadTarget::Logs));
-
-        let system_info: gpui::AnyElement = match &self.pages.os_version {
-            None => div()
-                .text_size(px(12.))
-                .line_height(px(18.))
-                .text_color(theme.settings_muted())
-                .child(tr::settings::feedback::system_loading())
-                .into_any_element(),
-            Some(version) => {
-                let info_block = |label: &'static str, value: String| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.settings_muted())
-                                .child(label),
-                        )
-                        .child(
-                            div()
-                                .px(px(8.))
-                                .py(px(6.))
-                                .rounded(px(4.))
-                                .bg(theme.settings_card_bg())
-                                .font_family(MONO_FONT)
-                                .text_size(px(12.))
-                                .text_color(theme.settings_muted())
-                                .child(value),
-                        )
-                };
-                // ScreenCaptureKit / Windows Graphics Capture are both a given
-                // on the OS versions this app runs on.
-                let capture_supported = cfg!(any(target_os = "macos", target_os = "windows"));
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.))
-                    .children(version.clone().map(|version| {
-                        info_block(tr::settings::feedback::operating_system(), version)
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.settings_muted())
-                                    .child(tr::settings::feedback::capture_support()),
-                            )
-                            .child(
-                                div().flex().flex_row().child(
-                                    div()
-                                        .px(px(8.))
-                                        .py(px(4.))
-                                        .rounded(px(4.))
-                                        .text_size(px(12.))
-                                        .bg(Theme::with_alpha(
-                                            if capture_supported {
-                                                gpui::rgb(0x22c55e)
-                                            } else {
-                                                theme.red_9
-                                            },
-                                            0.2,
-                                        ))
-                                        .text_color(Hsla::from(if capture_supported {
-                                            gpui::rgb(0x4ade80)
-                                        } else {
-                                            theme.red_9
-                                        }))
-                                        .child(if capture_supported {
-                                            tr::settings::feedback::capture_supported()
-                                        } else {
-                                            tr::settings::feedback::capture_unsupported()
-                                        }),
-                                ),
-                            ),
-                    )
-                    .child(info_block(
-                        tr::settings::feedback::app_version(),
-                        format!("v{}", env!("CARGO_PKG_VERSION")),
-                    ))
-                    .into_any_element()
-            }
-        };
-
-        vec![
-            self.section(
-                tr::settings::feedback::title(),
-                Some(tr::settings::feedback::description()),
-                None,
-                vec![form.into_any_element()],
-            )
-            .into_any_element(),
-            self.section(
-                tr::settings::feedback::community_title(),
-                Some(tr::settings::feedback::community_description()),
-                None,
-                vec![discord.into_any_element()],
-            )
-            .into_any_element(),
-            self.section(
-                tr::settings::feedback::diagnostic::title(),
-                Some(tr::settings::feedback::diagnostic::description()),
-                None,
-                vec![self.render_diagnostic(cx)],
-            )
-            .into_any_element(),
-            self.section(
-                tr::settings::feedback::debug_title(),
-                Some(tr::settings::feedback::debug_description()),
-                None,
-                vec![upload_logs.into_any_element()],
-            )
-            .into_any_element(),
-            self.section(
-                tr::settings::feedback::system_title(),
-                None,
-                None,
-                vec![system_info],
-            )
-            .into_any_element(),
-        ]
-    }
 }
 
-/// Best-effort `SystemDiagnostics.{macos,linux}Version.displayName`.
-fn os_version() -> Option<String> {
-    #[cfg(target_os = "macos")]
-    {
-        let read = |arg: &str| {
-            std::process::Command::new("sw_vers")
-                .arg(arg)
-                .output()
-                .ok()
-                .filter(|output| output.status.success())
-                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-                .filter(|value| !value.is_empty())
-        };
-        let version = read("-productVersion")?;
-        Some(match read("-buildVersion") {
-            Some(build) => format!("macOS {version} ({build})"),
-            None => format!("macOS {version}"),
-        })
+/// Linux capture depends on the session: X11 capture needs the X server, and
+/// Wayland capture needs a ScreenCast portal that can share a screen. `None`
+/// when the portal did not answer in time, so the page asks again the next
+/// time it opens instead of keeping a wrong answer.
+#[cfg(target_os = "linux")]
+async fn linux_screen_capture_supported() -> Option<bool> {
+    if !cap_recording::screenshot::uses_wayland_portal() {
+        return Some(x11rb::connect(None).is_ok());
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::fs::read_to_string("/etc/os-release")
-            .ok()?
-            .lines()
-            .find_map(|line| line.strip_prefix("PRETTY_NAME=").map(str::to_string))
-            .map(|value| value.trim_matches('"').to_string())
-    }
-    #[cfg(target_os = "windows")]
-    {
-        None
-    }
+    let answer = tokio::time::timeout(Duration::from_secs(5), async {
+        let portal = ashpd::desktop::screencast::Screencast::new().await?;
+        portal.available_source_types().await
+    })
+    .await
+    .ok();
+    wayland_capture_answer(answer)
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_capture_answer<E>(
+    answer: Option<Result<ashpd::enumflags2::BitFlags<ashpd::desktop::screencast::SourceType>, E>>,
+) -> Option<bool> {
+    answer.map(|result| portal_can_share_a_screen(result.ok()))
+}
+
+#[cfg(target_os = "linux")]
+fn portal_can_share_a_screen(
+    sources: Option<ashpd::enumflags2::BitFlags<ashpd::desktop::screencast::SourceType>>,
+) -> bool {
+    sources.is_some_and(|sources| sources.contains(ashpd::desktop::screencast::SourceType::Monitor))
 }
 
 // ---------------------------------------------------------------------------
@@ -3842,7 +4469,7 @@ impl SettingsWindow {
                                                 .rounded(px(6.))
                                                 .bg(Hsla::from(theme.blue_9))
                                                 .text_size(px(12.))
-                                                .font_weight(FontWeight::BOLD)
+                                                .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(gpui::white())
                                                 .child(tr::settings::changelog::new()),
                                         ),
@@ -3851,7 +4478,7 @@ impl SettingsWindow {
                                 .child(
                                     div()
                                         .text_size(px(14.))
-                                        .font_weight(FontWeight::BOLD)
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .mb(px(8.))
                                         .child(entry.title.clone()),
                                 )
@@ -3870,14 +4497,24 @@ impl SettingsWindow {
                                     markdown_paragraphs(&entry.content).into_iter().map(
                                         |paragraph| {
                                             div()
+                                                .flex()
+                                                .flex_row()
+                                                .gap(px(8.))
                                                 .text_size(px(13.))
                                                 .line_height(px(20.))
                                                 .text_color(theme.settings_muted())
                                                 .when(paragraph.heading, |this| {
-                                                    this.font_weight(FontWeight::BOLD)
+                                                    this.mt(px(6.))
+                                                        .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(theme.settings_text())
                                                 })
-                                                .child(paragraph.text)
+                                                .when(paragraph.bullet, |this| {
+                                                    this.pl(px(2.))
+                                                        .child(div().flex_shrink_0().child("•"))
+                                                })
+                                                .child(
+                                                    div().flex_1().min_w_0().child(paragraph.text),
+                                                )
                                         },
                                     ),
                                 ))
@@ -3899,6 +4536,7 @@ fn changelog_date(published_at: &str) -> String {
 struct MarkdownParagraph {
     text: String,
     heading: bool,
+    bullet: bool,
 }
 
 /// The stand-in for `SolidMarkdown`: paragraphs split on blank lines,
@@ -3922,6 +4560,10 @@ fn markdown_paragraphs(content: &str) -> Vec<MarkdownParagraph> {
             if line.starts_with("![") {
                 return None;
             }
+            let (line, bullet) = match line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+                Some(item) if !heading => (item.trim_start(), true),
+                _ => (line, false),
+            };
             let mut text = line.replace("**", "").replace('`', "");
             while let (Some(open), Some(mid)) = (text.find('['), text.find("](")) {
                 let Some(close) = text[mid..].find(')').map(|offset| mid + offset) else {
@@ -3937,6 +4579,7 @@ fn markdown_paragraphs(content: &str) -> Vec<MarkdownParagraph> {
             Some(MarkdownParagraph {
                 text: text.to_string(),
                 heading,
+                bullet,
             })
         })
         .collect()
@@ -4246,8 +4889,8 @@ impl SettingsWindow {
                                     ui::Button::settings(
                                         &theme,
                                         "license-pricing",
-                                        ui::ButtonVariant::Dark,
-                                        ui::ButtonSize::Sm,
+                                        ui::ButtonVariant::Primary,
+                                        ui::ButtonSize::Lg,
                                     )
                                     .label(tr::settings::license::view_pricing())
                                     .on_click(|_, _, cx| cx.open_url(crate::auth::PRICING_URL)),
@@ -4390,54 +5033,50 @@ impl SettingsWindow {
             input.set_placeholder(tr::settings::license::placeholder())
         });
 
-        div()
+        let row = div()
             .flex()
-            .flex_col()
-            .gap(px(12.))
-            .w_full()
-            .max_w(px(700.))
-            .p(px(24.))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(theme.settings_border())
-            .bg(theme.settings_card_bg())
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
             .child(
                 div()
-                    .text_size(px(20.))
-                    .text_center()
-                    .mb(px(8.))
-                    .child(tr::settings::license::have_key()),
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.pages_input("license-key-input", &self.pages.license_input)),
             )
-            .child(self.pages_input("license-key-input", &self.pages.license_input))
-            .child(
-                div()
+            .child(self.button(
+                "license-activate",
+                (ui::ButtonVariant::Primary, None),
+                if activating {
+                    tr::settings::license::activating()
+                } else {
+                    tr::settings::license::activate()
+                },
+                disabled,
+                cx,
+                |this, window, cx| this.license_activate(window, cx),
+            ));
+        self.section(
+            tr::settings::license::have_key(),
+            None,
+            None,
+            vec![
+                self.card(true)
                     .flex()
-                    .flex_row()
-                    .justify_center()
-                    .mt(px(16.))
-                    .child(self.button(
-                        "license-activate",
-                        (ui::ButtonVariant::Primary, None),
-                        if activating {
-                            tr::settings::license::activating()
-                        } else {
-                            tr::settings::license::activate()
-                        },
-                        disabled,
-                        cx,
-                        |this, window, cx| this.license_activate(window, cx),
-                    )),
-            )
-            .when_some(self.pages.license_error.clone(), |this, error| {
-                this.child(
-                    div()
-                        .mt(px(8.))
-                        .text_size(px(13.))
-                        .text_center()
-                        .text_color(Hsla::from(theme.red_9))
-                        .child(error),
-                )
-            })
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(row)
+                    .when_some(self.pages.license_error.clone(), |this, error| {
+                        this.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(Hsla::from(theme.red_9))
+                                .child(error),
+                        )
+                    })
+                    .into_any_element(),
+            ],
+        )
     }
 }
 
@@ -4922,7 +5561,9 @@ impl SettingsWindow {
                 match result {
                     Ok((200, body)) => {
                         let message = match body.get("email").and_then(Value::as_str) {
-                            Some(email) => tr::settings::integrations::gdrive::working_for(email),
+                            Some(email) => tr::settings::integrations::gdrive::working_for(
+                                &crate::streaming_mode::email(email),
+                            ),
                             None => tr::settings::integrations::gdrive::working().to_string(),
                         };
                         this.info_dialog(&message, window, cx);
@@ -5159,8 +5800,7 @@ impl SettingsWindow {
             .flex()
             .flex_row()
             .items_center()
-            .justify_between()
-            .pb(px(12.))
+            .gap(px(12.))
             .child(self.button(
                 "integration-back",
                 (ui::ButtonVariant::Gray, Some("icons/arrow-left.svg")),
@@ -5174,8 +5814,10 @@ impl SettingsWindow {
             ))
             .child(
                 div()
-                    .text_size(px(14.))
-                    .font_weight(FontWeight::BOLD)
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
     }
@@ -5239,7 +5881,9 @@ impl SettingsWindow {
                     .text_size(px(12.))
                     .line_height(px(18.))
                     .text_color(theme.settings_muted())
-                    .child(tr::settings::integrations::managed_by(organization)),
+                    .child(tr::settings::integrations::managed_by(
+                        &crate::streaming_mode::text(&organization),
+                    )),
             );
         }
         form = form.child(
@@ -5428,7 +6072,9 @@ impl SettingsWindow {
                     .text_size(px(12.))
                     .line_height(px(18.))
                     .text_color(theme.settings_muted())
-                    .child(tr::settings::integrations::managed_by(organization)),
+                    .child(tr::settings::integrations::managed_by(
+                        &crate::streaming_mode::text(&organization),
+                    )),
             );
         }
         card = card.child(
@@ -6209,7 +6855,7 @@ fn action_applies_to_trigger(kind: ActionType, trigger: Trigger) -> bool {
 
 fn action_note(kind: ActionType, previous: Option<&Action>) -> Option<(&'static str, bool)> {
     match kind {
-        ActionType::RecognizeTextToClipboard => {
+        ActionType::RecognizeTextToClipboard if !crate::text_capture::SUPPORTED => {
             Some((tr::settings::automations::action_unsupported(), true))
         }
         ActionType::Notify => Some((tr::settings::automations::notify_needs_setting(), false)),
@@ -7281,11 +7927,10 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    /// `<GroupLabel>`. The catalog holds the uppercase form, so scripts
-    /// without case keep their text.
+    /// `<GroupLabel>`.
     fn group_label(&self, text: &'static str) -> impl IntoElement {
         div()
-            .text_size(px(11.))
+            .text_size(px(12.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(self.theme.settings_muted())
             .child(text)
@@ -7303,10 +7948,11 @@ impl SettingsWindow {
             .iter()
             .any(|action| action_is_dangerous(action_type_of(action)));
         let compatibility_checked = self.pages.compatibility_checks.contains(&rule.id);
-        let compatibility_message = if rule
-            .actions
-            .iter()
-            .any(|action| matches!(action, Action::RecognizeTextToClipboard))
+        let compatibility_message = if !crate::text_capture::SUPPORTED
+            && rule
+                .actions
+                .iter()
+                .any(|action| matches!(action, Action::RecognizeTextToClipboard))
         {
             tr::settings::automations::compatibility_unsupported()
         } else {
@@ -8377,6 +9023,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn agent_access_requires_a_fresh_status_before_changing_permissions() {
+        let mut state = AgentAccess::default();
+        assert!(!state.begin(AgentAction::Set(Access::All)));
+        assert!(state.begin(AgentAction::Check));
+        assert!(!state.begin(AgentAction::Check));
+        assert!(!state.begin(AgentAction::Set(Access::All)));
+
+        state = AgentAccess::Ready(Some(Access::Cloud));
+        assert!(!state.begin(AgentAction::Set(Access::Cloud)));
+        assert!(state.begin(AgentAction::Set(Access::All)));
+        assert!(!state.begin(AgentAction::Check));
+        assert!(!state.begin(AgentAction::Set(Access::All)));
+
+        state = AgentAccess::Failed(cli_install::mcp::CONFLICT.into());
+        assert!(!state.begin(AgentAction::Set(Access::Cloud)));
+        assert!(state.begin(AgentAction::Check));
+        state = AgentAccess::Ready(Some(Access::All));
+        assert!(state.begin(AgentAction::Set(Access::Cloud)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_capture_support_follows_the_screencast_portal() {
+        use ashpd::desktop::screencast::SourceType;
+        assert!(!portal_can_share_a_screen(None), "no portal");
+        assert!(!portal_can_share_a_screen(Some(Default::default())));
+        assert!(!portal_can_share_a_screen(Some(SourceType::Window.into())));
+        assert!(portal_can_share_a_screen(Some(SourceType::Monitor.into())));
+        assert!(portal_can_share_a_screen(Some(
+            SourceType::Monitor | SourceType::Window | SourceType::Virtual
+        )));
+        assert_eq!(
+            wayland_capture_answer::<()>(None),
+            None,
+            "a portal that did not answer in time is asked again later"
+        );
+        assert_eq!(wayland_capture_answer(Some(Err(()))), Some(false));
+        assert_eq!(
+            wayland_capture_answer::<()>(Some(Ok(SourceType::Monitor.into()))),
+            Some(true)
+        );
+    }
+
+    #[test]
     fn lifetime_license_has_no_expiry_label() {
         assert_eq!(license_expiry_label(Some(2_147_483_647_000.)), None);
         let hour = 60. * 60. * 1000.;
@@ -8449,9 +9139,14 @@ mod tests {
             .chain(RECORDING_SHORTCUTS.iter())
             .chain(WHILE_RECORDING_SHORTCUTS.iter())
             .chain(MEETING_SHORTCUTS.iter())
+            .chain(TEXT_CAPTURE_SHORTCUTS.iter())
+            .chain(pin_shortcuts().iter())
             .copied()
             .collect();
-        assert_eq!(shown.len(), 18 + usize::from(crate::live_draw::SUPPORTED));
+        assert_eq!(
+            shown.len(),
+            20 + usize::from(crate::live_draw::SUPPORTED) + pin_shortcuts().len()
+        );
         let settings = store::GeneralSettings::default();
         for action in &shown {
             assert_eq!(shown.iter().filter(|other| *other == action).count(), 1);
@@ -8461,6 +9156,134 @@ mod tests {
                 "{action}"
             );
         }
+    }
+
+    /// Capture Text has one card: K's slot, then the line-break variants.
+    #[test]
+    fn capture_text_has_one_card_with_the_line_break_variants() {
+        let ocr = crate::screenshot_entry::SETTINGS_AFTER_RECORDING
+            .iter()
+            .find(|group| group.cards[0].contains(&crate::screenshot_entry::ShotAction::Text))
+            .expect("an OCR group");
+        let keys = shot_card_keys(ocr.cards[0]);
+        let mut expected = Vec::new();
+        if crate::screenshot_entry::ShotAction::Text.supported() {
+            expected.push("screenshotText");
+        }
+        if crate::text_capture::SUPPORTED {
+            expected.extend(TEXT_CAPTURE_SHORTCUTS);
+        }
+        assert_eq!(keys, expected);
+        let group = screenshot_group_shortcuts();
+        for key in ["screenshotText", "captureText"]
+            .into_iter()
+            .chain(TEXT_CAPTURE_SHORTCUTS)
+        {
+            assert!(
+                group.iter().filter(|other| **other == key).count() <= 1,
+                "{key}"
+            );
+        }
+        assert!(!group.contains(&"captureText"));
+    }
+
+    /// The Screenshots group lists every slot once, in menu order, and every
+    /// shortcut on the page, old or new, has its own label and effect.
+    #[test]
+    fn every_screenshot_slot_is_listed_once_with_a_label_and_effect() {
+        let group = screenshot_group_shortcuts();
+        // Linux hides the desktop icons slot; every other platform lists it.
+        let expected: Vec<&str> = [
+            "screenshotAllInOne",
+            "toggleDesktopIcons",
+            "openCaptureHistory",
+            "restoreLastCapture",
+            "screenshotArea",
+            "screenshotPreviousArea",
+        ]
+        .into_iter()
+        .filter(|key| {
+            crate::screenshot_entry::ShotAction::from_store_key(key)
+                .is_some_and(|action| action.supported())
+        })
+        .collect();
+        assert_eq!(&group[..expected.len()], expected.as_slice());
+        for slot in [
+            "screenshotAreaCopy",
+            "screenshotAreaSave",
+            "screenshotAreaAnnotate",
+            "screenshotAreaPin",
+        ] {
+            assert!(group.contains(&slot), "{slot}");
+        }
+        let all: Vec<&str> = page_shortcuts().collect();
+        let settings = store::GeneralSettings::default();
+        for action in &all {
+            assert_eq!(
+                all.iter().filter(|other| *other == action).count(),
+                1,
+                "{action}"
+            );
+            assert_ne!(shortcut_label(action), "Shortcut", "{action}");
+            assert!(
+                shortcut_effect(action, &settings, crate::main_window::Mode::Studio).is_some(),
+                "{action}"
+            );
+        }
+        for action in &group {
+            assert!(all.contains(action), "{action}");
+        }
+    }
+
+    /// Restore Defaults clears every page shortcut, puts the shipped marker
+    /// (and drawing) shortcut back, and keeps keys for unknown actions.
+    #[test]
+    fn restore_defaults_brings_back_only_the_shipped_shortcuts() {
+        let mut bindings = Map::new();
+        for action in ["screenshotArea", "startRecording", "screenshotAreaCopy"] {
+            bindings.insert(
+                action.into(),
+                serde_json::to_value(hotkey("KeyZ", true, false, false, true)).unwrap(),
+            );
+        }
+        bindings.insert("someFutureAction".into(), json!({"code": "KeyQ"}));
+        restore_default_bindings(&mut bindings);
+        assert!(!bindings.contains_key("screenshotArea"));
+        assert!(!bindings.contains_key("startRecording"));
+        assert!(!bindings.contains_key("screenshotAreaCopy"));
+        assert!(bindings.contains_key("someFutureAction"));
+        assert_eq!(
+            bindings
+                .get(store::RECORDING_MARKER_HOTKEY)
+                .and_then(store::hotkey_from_value),
+            Some(store::default_recording_marker_hotkey())
+        );
+        assert_eq!(
+            bindings.contains_key(store::DRAW_HOTKEY),
+            crate::live_draw::SUPPORTED
+        );
+    }
+
+    /// A combo "Use System Default Shortcuts..." gives one slot comes off
+    /// every other shortcut on the page, the same move Replace makes.
+    #[test]
+    fn system_defaults_move_keys_like_replace_does() {
+        let keys = hotkey("Digit4", true, false, false, true);
+        let mut bindings = Map::new();
+        bindings.insert(
+            "screenshotAreaCopy".into(),
+            serde_json::to_value(&keys).unwrap(),
+        );
+        assert_eq!(
+            shortcut_owners(&bindings, &keys, "screenshotArea"),
+            vec!["screenshotAreaCopy"]
+        );
+        crate::screenshot_shortcuts::assign(
+            &mut bindings,
+            crate::screenshot_entry::ShotAction::Area,
+            &keys,
+        );
+        assert!(shortcut_owners(&bindings, &keys, "screenshotArea").is_empty());
     }
 
     /// The reserved two lines only hold if no outcome-dependent description
@@ -8505,15 +9328,6 @@ mod tests {
     #[test]
     fn every_after_capture_value_has_exactly_one_card() {
         use store::SettingsEnum as _;
-        for value in store::PostScreenshotBehaviour::ALL {
-            assert_eq!(
-                SCREENSHOT_OUTCOMES
-                    .iter()
-                    .filter(|(v, _)| v == value)
-                    .count(),
-                1
-            );
-        }
         for value in store::PostStudioBehaviour::ALL {
             assert_eq!(
                 STUDIO_OUTCOMES.iter().filter(|(v, _)| v == value).count(),
@@ -8643,6 +9457,9 @@ mod tests {
             "restartRecording" => "throw away the current take and start again".into(),
             "addRecordingMarker" => "mark this moment in a Studio recording".into(),
             "toggleDrawing" => "start or stop drawing on screen while recording".into(),
+            "scrollingCapture" => {
+                "select an area, scroll through it and save it as one long image".into()
+            }
             _ => String::new(),
         }
     }
@@ -8795,11 +9612,15 @@ mod tests {
     fn combos_read_naturally_inside_a_sentence() {
         assert_eq!(
             hotkey_inline_text(&hotkey("Digit4", true, false, false, true)),
-            "⌘⇧4"
+            "⇧⌘4"
         );
         assert_eq!(
             hotkey_inline_text(&hotkey("KeyR", false, true, true, false)),
             "⌃⌥R"
+        );
+        assert_eq!(
+            hotkey_inline_text(&hotkey("Digit4", true, true, true, false)),
+            "⌃⌥⌘4"
         );
         assert_eq!(
             hotkey_inline_text(&hotkey("Slash", true, false, false, false)),
@@ -8912,7 +9733,7 @@ mod tests {
         };
         assert_eq!(
             hotkey_display_keys(&hotkey),
-            ["meta", "alt", "shift", "KeyS"]
+            ["alt", "shift", "meta", "KeyS"]
         );
     }
 
@@ -9045,6 +9866,14 @@ mod tests {
         assert_eq!(paragraphs[0].text, "What's new");
         assert_eq!(paragraphs[1].text, "We shipped a thing, see the docs.");
         assert_eq!(paragraphs[2].text, "And another line.");
+        assert!(paragraphs.iter().all(|paragraph| !paragraph.bullet));
+
+        let items = markdown_paragraphs("- Edit by transcript\n* **Voice EQ**\n-not a bullet");
+        assert_eq!(items.len(), 3);
+        assert!(items[0].bullet && items[1].bullet && !items[2].bullet);
+        assert_eq!(items[0].text, "Edit by transcript");
+        assert_eq!(items[1].text, "Voice EQ");
+        assert_eq!(items[2].text, "-not a bullet");
     }
 
     #[test]

@@ -97,7 +97,7 @@ fn build() -> Guide {
         schema_version: GUIDE_SCHEMA_VERSION,
         binary: env!("CARGO_PKG_NAME"),
         version: env!("CARGO_PKG_VERSION"),
-        description: "Cap screen recording, driven from the command line. Add --json to any command \
+        description: "Record, edit, inspect frames and share videos from the command line. Add --json to any command \
                       for machine-readable output.",
         output_convention: OutputConvention {
             json_flag: "--json (global) or a command's --format json",
@@ -170,7 +170,7 @@ fn build() -> Guide {
             ),
             cmd(
                 "targets",
-                "List screens/windows/cameras/mics. `id` (screen/window), `deviceId` (camera) and `name` (mic) feed back into record/screenshot.",
+                "List screens, windows, cameras and mics. Use screen or window id, camera deviceId and mic name. Check supportsWindowOnly and screen logicalSize.",
                 OutputMode::SingleJson,
                 &[],
             ),
@@ -181,7 +181,7 @@ fn build() -> Guide {
                 ),
                 ..cmd(
                     "record start",
-                    "Start a recording. Foreground emits `started` then `stopped` (success requires recordingMetaExists:true); see notes for `--detach` and low disk space.",
+                    "Record a screen, a logical --area x,y,width,height on that screen, a window, or --camera-only with --camera. Use --window <id> --window-only to isolate a covered window without capturing cursor or keyboard. --no-keyboard and --no-automations skip keyboard events and desktop rules. Check recordingMetaExists on stop. See notes for --detach and low disk space.",
                     OutputMode::Ndjson,
                     &["started", "storage", "stopped", "error"],
                 )
@@ -206,7 +206,7 @@ fn build() -> Guide {
                 ),
                 ..cmd(
                     "export",
-                    "Render one or more .cap projects to video files.",
+                    "Render one or more .cap projects to video files. Use --no-recovery to require completed recordings and skip repairs.",
                     OutputMode::Ndjson,
                     &[
                         "Progress",
@@ -226,7 +226,7 @@ fn build() -> Guide {
             ),
             cmd(
                 "screenshot",
-                "Capture a still of a screen/window. JSON emits {path,width,height}.",
+                "Capture a window, screen or logical screen --area x,y,width,height. Pass --no-automations to skip desktop rules. JSON emits {path,width,height}.",
                 OutputMode::SingleJson,
                 &[],
             ),
@@ -364,13 +364,13 @@ fn build() -> Guide {
             ),
             cmd(
                 "mcp serve",
-                "Run the local stdio MCP server. Stdout is reserved exclusively for protocol traffic.",
+                "Run a stdio MCP server with protocol-only stdout. Add --studio for authorized local capture, frame inspection, editing, export and confirmed MP4 upload. Local tools work without a login.",
                 OutputMode::TextOnly,
                 &[],
             ),
             cmd(
                 "agents install",
-                "Preview and install the Cap skill, MCP configuration, or both for one explicit agent target.",
+                "Preview or install for one agent. Use --studio with --component mcp or all to enable local recording and editing for a trusted agent.",
                 OutputMode::SingleJson,
                 &[],
             ),
@@ -382,7 +382,7 @@ fn build() -> Guide {
             ),
             cmd(
                 "project inspect",
-                "Print project metadata + editor config. `meta` is RecordingMeta (snake_case passthrough).",
+                "Read revision, durationSeconds, Studio sources with dimensions and timing, and effective editor config. `meta` is RecordingMeta (snake_case passthrough).",
                 OutputMode::SingleJson,
                 &[],
             ),
@@ -390,6 +390,42 @@ fn build() -> Guide {
                 "project validate",
                 "Verify a project's metadata + media files exist. Exits non-zero when invalid.",
                 OutputMode::AlwaysJson,
+                &[],
+            ),
+            cmd(
+                "project activity",
+                "List click-down times, source positions and track availability after cuts and speed changes. Filter output seconds with --from and --to. Use nextOffset with --offset and --limit (1–500).",
+                OutputMode::AlwaysJson,
+                &[],
+            ),
+            cmd(
+                "project effects",
+                "List Studio settings and edit examples. Pass --track <name> for details, including background wallpapers and audioSegments music.",
+                OutputMode::AlwaysJson,
+                &[],
+            ),
+            cmd(
+                "project asset",
+                "Copy a local image or audio file into a Studio project. Use project asset <project.cap> <source> [--kind image|audio]. Returns a project-relative path and media properties.",
+                OutputMode::AlwaysJson,
+                &[],
+            ),
+            cmd(
+                "project edit",
+                "Apply set, update, remove and append to a Studio project with --changes-json, --changes-file or --stdin. Guard with --if-revision from project inspect. Use --dry-run to preview the resulting config without saving.",
+                OutputMode::AlwaysJson,
+                &[],
+            ),
+            cmd(
+                "project undo",
+                "Restore the configuration before the last project edit. Pass --if-revision with the saved revision. Supports --dry-run. Imported assets remain.",
+                OutputMode::AlwaysJson,
+                &[],
+            ),
+            cmd(
+                "project frame",
+                "Render a PNG to a new --output file. Choose --frame <zero-based index> or --time <seconds>. For a contact sheet, pass --samples <2–16> or --frames 0,29,30,31. Match --fps and --resolution to export. Returns frame, time, fps, totalFrames, dimensions, sourceTime and transition details. --source reveals original footage before cuts and redactions.",
+                OutputMode::SingleJson,
                 &[],
             ),
             cmd(
@@ -428,11 +464,13 @@ fn build() -> Guide {
              ProjectConfiguration, export NDJSON) preserve their original field casing.",
             "`cap completions <shell>` prints a shell completion script.",
             "Recording without --duration requires either --detach or an interactive terminal.",
+            "Keep isolated windows open and unminimized. Window-only capture omits cursor events. System audio can include other apps. Wayland requires user selection and cannot guarantee a specific window ID.",
+            "Edit completed Studio projects. Clip times are source seconds. Most effects use edited seconds and keep their timestamps when clips change. Recheck effects and redactions with project frame before sharing.",
             "Automations authored in Cap Desktop run automatically after `cap screenshot`, `cap record` \
              finishes, and `cap upload`. Clipboard/OCR/notification/editor actions are desktop-only and \
              are skipped on the CLI. List them with `cap automations list`.",
             "Cap library reads and waits never start transcription, AI generation, or other paid processing.",
-            "MCP never accepts passwords, S3 credentials, image files, or newly issued developer credentials. Use confirmed secure CLI commands for those values.",
+            "Use secure CLI commands for passwords, S3 credentials, account or organization images, and new developer credentials. Studio tools can return authorized local previews as PNGs.",
             "Developer video uploads and transcripts read a local file path and send it straight to Cap storage. Signed upload URLs stay inside the CLI and are never printed or returned by MCP.",
         ],
     }

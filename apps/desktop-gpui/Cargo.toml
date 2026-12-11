@@ -5,11 +5,11 @@
 # gpui's tree does not want.
 [workspace]
 resolver = "2"
-members = [".", "kernels", "i18n-build", "glass", "notes", "notes-ui", "calendar", "meetings", "meeting-platform", "diarize"]
+members = [".", "kernels", "i18n-build", "glass", "notes", "notes-ui", "calendar", "meetings", "meeting-platform", "diarize", "nano-metal"]
 
 [package]
 name = "cap-desktop-gpui"
-version = "0.6.4"
+version = "0.7.0"
 description = "Beautiful screen recordings, owned by you."
 edition = "2024"
 license = "AGPL-3.0"
@@ -26,6 +26,7 @@ path = "../../crates/recording/examples/studio-finalization-benchmark.rs"
 [dependencies]
 memmap2 = "0.9"
 cap-audio = { path = "../../crates/audio" }
+cap-nano-metal = { path = "nano-metal" }
 cap-cli-install = { path = "../../crates/cli-install" }
 cap-gpui-kernels = { path = "kernels" }
 cap-glass = { path = "glass" }
@@ -137,10 +138,12 @@ global-hotkey = "0.7.0"
 # cap-recording's actor system; version must match its `kameo = "0.17.2"`.
 kameo = "0.17.2"
 flume = "0.11.0"
+hound = "3.5.1"
 # Round caps and joins for the onboarding doodles; already in the tree via gpui.
 lyon_tessellation = "1.0"
 anyhow = "1"
 chrono = "0.4"
+sysinfo = "0.35.2"
 # The JSON `store` file in the app-data directory (`src/store.rs`).
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
@@ -157,6 +160,9 @@ minisign-verify = "0.2.4"
 rfd = { version = "0.15", default-features = false, features = [
     "xdg-portal",
     "tokio",
+    # Windows: confirmation dialogs name their own buttons (a task dialog,
+    # which needs the Common Controls 6 dependency gpui's manifest declares).
+    "common-controls-v6",
 ] }
 # The screenshot export compositor (`src/screenshot_export.rs`): the canvas-2d
 # work `renderScreenshotExportCanvas` does in the webview -- shape rasterizing,
@@ -223,12 +229,32 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 clipboard-rs = "0.2.4"
+# Windows.Media.Ocr for Capture Text. The recording crates already build this
+# `windows`; only the OCR, imaging and stream features are new.
+windows = { version = "0.60", features = [
+    # The card's Share (`screenshot_card/actions.rs`).
+    "ApplicationModel_DataTransfer",
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage",
+    "Storage_Streams",
+    # File drags out of cards, pins and history (`platform/windows/file_drag.rs`).
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_UI_Shell",
+] }
 raw-window-handle = "0.6"
 scap-cpal = { path = "../../crates/scap-cpal" }
 tray-icon = { version = "0.21.1", default-features = false }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
@@ -240,22 +266,52 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.11", default-features = false, features = ["tokio"] }
+# SIGTERM at logout and shutdown (`src/linux_session_end.rs`).
+tokio = { version = "1", features = ["signal"] }
 # Notes' reader-free capture: a PipeWire input stream of Cap's own. Already in
 # the tree through cap-recording's screen capture.
 pipewire = "0.10.0"
 # GNOME's wallpapers are JPEG XL, which `image` cannot read.
 jxl-oxide = { version = "0.12", features = ["image"] }
 wayland-client = "0.31"
+# Clipboard writes with no window of Cap's focused (`src/wayland_clipboard.rs`).
+# Already in the tree through gpui.
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+# Converts X11 captures from the display's colour profile to sRGB
+# (`src/screenshot_output/encode.rs`). Already in the tree through `image`.
+moxcms = "0.8"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# tests/accesskit_registry.rs drives AccessKit's Linux adapter against private
+# D-Bus daemons. All three are already in the tree through gpui.
+accesskit = "0.24"
+accesskit_unix = "0.21"
+zbus = { version = "5", default-features = false }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 raw-window-handle = "0.6"
-x11rb = "0.13"
+# XTEST types back a Space a screenshot card took (`screenshot_card::typing`)
+# and Auto-Scroll's wheel clicks; SHAPE cuts click-through and see-through
+# parts out of X11 overlays. XFIXES reads the pointer drawn into screenshots.
+x11rb = { version = "0.13", features = ["shape", "xfixes", "xtest"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# QR codes in Capture Text where the system recogniser reads text only
+# (`src/text_capture/qr.rs`). Pure Rust, no image-crate dependency.
+rqrr = { version = "0.9", default-features = false }
+
+[target.'cfg(not(target_os = "macos"))'.dev-dependencies]
+# Generates the QR fixtures for the decoder's tests.
+qrcode = { version = "0.14", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Native window treatment (panel levels, Spaces) gpui does not expose. Same
@@ -270,6 +326,7 @@ objc2-app-kit = { version = "0.3.2", features = [
     "NSResponder",
     "NSGraphics",
     "NSPasteboard",
+    "NSPasteboardItem",
     "NSMenuItemBadge",
     "NSVisualEffectView",
     "NSWorkspace",
@@ -277,6 +334,7 @@ objc2-app-kit = { version = "0.3.2", features = [
 ] }
 objc2-quartz-core = { version = "0.3.2", features = [
     "CALayer",
+    "CAMediaTimingFunction",
     "CATransaction",
     "objc2-core-foundation",
 ] }
@@ -327,6 +385,10 @@ ort = { version = "2.0.0-rc.12", default-features = false, features = ["std"] }
 # and tested against the vendored wgpu-hal, not the crates.io release.
 [patch.crates-io]
 wgpu-hal = { path = "../../vendor/wgpu-hal" }
+# 0.21.1 plus the upstream fix that stops a registry which cannot start from
+# panicking AccessKit's D-Bus thread (accesskit #741, in 0.22.1, which needs a
+# newer accesskit than gpui pins).
+accesskit_unix = { path = "../../vendor/accesskit_unix" }
 
 # Local checkout of the pinned wingleeio/zed rev plus one commit: paint_surface
 # accepts 32BGRA CVPixelBuffers, which the editor preview's zero-copy path

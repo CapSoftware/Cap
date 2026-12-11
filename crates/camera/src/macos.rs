@@ -97,13 +97,7 @@ fn find_device(info: &CameraInfo) -> Option<arc::R<av::CaptureDevice>> {
     let devices = list_video_devices();
     devices
         .iter()
-        .find(
-            |d| match (ModelID::from_avfoundation(d).as_ref(), info.model_id()) {
-                (Some(a), Some(b)) => a == b,
-                (None, None) => d.unique_id().to_string() == info.device_id(),
-                _ => false,
-            },
-        )
+        .find(|device| device.unique_id().to_string() == info.device_id())
         .map(|v| v.retained())
 }
 

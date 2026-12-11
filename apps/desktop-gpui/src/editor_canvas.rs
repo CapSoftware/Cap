@@ -513,12 +513,19 @@ pub fn switch_captions_to_manual(
     drawn: NormRect,
 ) -> bool {
     let mut changed = false;
+    // A caption that has ended is still on screen while it fades out.
+    let on_screen = project
+        .captions
+        .as_ref()
+        .zip(project.timeline.as_ref())
+        .and_then(|(captions, timeline)| {
+            cap_rendering::drawn_caption_id(captions, &timeline.caption_segments, time)
+        });
     if let Some(timeline) = project.timeline.as_mut() {
-        for segment in timeline
-            .caption_segments
-            .iter_mut()
-            .filter(|segment| segment.start <= time && time < segment.end)
-        {
+        for segment in timeline.caption_segments.iter_mut().filter(|segment| {
+            (segment.start <= time && time < segment.end)
+                || on_screen.as_deref() == Some(segment.id.as_str())
+        }) {
             if segment
                 .position_override
                 .as_deref()
@@ -691,7 +698,7 @@ impl EditorWindow {
         )
     }
 
-    fn show_display(&self) -> bool {
+    pub(crate) fn show_display(&self) -> bool {
         self.canvas_overlay_visible()
             && !self.pane_scene()
             && !matches!(
@@ -701,24 +708,22 @@ impl EditorWindow {
             && !self.blank_canvas_at(self.preview_or_playhead())
     }
 
-    /// A blank project's starting canvas draws no screen, so there is none to
-    /// select or move while it is on screen.
     fn blank_canvas_at(&self, time: f64) -> bool {
-        if !self.summary().is_some_and(|summary| summary.blank) {
+        let Some(instance) = &self.instance else {
             return false;
-        }
-        self.timeline
-            .clips
-            .iter()
-            .find(|clip| time >= clip.start && time < clip.end)
-            .or_else(|| self.timeline.clips.last())
+        };
+        let meta = &instance.render_constants.meta;
+        let clips = &self.timeline.clips;
+        clips
+            .get(clips.partition_point(|clip| clip.end <= time))
+            .or_else(|| clips.last())
             .is_some_and(|clip| {
                 matches!(
                     clip.detail,
                     crate::editor_timeline::SegmentDetail::Clip {
-                        recording_clip: 0,
+                        recording_clip,
                         ..
-                    }
+                    } if meta.segment_hides_display(recording_clip as usize)
                 )
             })
     }
@@ -2467,6 +2472,7 @@ mod tests {
     fn layout(width: u32, height: u32, display: [f32; 4]) -> FrameLayout {
         FrameLayout {
             display,
+            display_content: display,
             camera: None,
             output_size: [width, height],
             caption: None,
@@ -2925,6 +2931,52 @@ mod tests {
                 .as_deref(),
             Some("top")
         );
+    }
+
+    /// A caption that has ended is still drawn while it fades out, so one
+    /// picked up there is the one that moves. Past the fade nothing is
+    /// drawn, and nothing changes.
+    #[test]
+    fn picking_up_a_fading_caption_switches_its_override_to_manual() {
+        let drawn = NormRect {
+            x: 0.4,
+            y: 0.1,
+            w: 0.2,
+            h: 0.1,
+        };
+        let mut project: cap_project::ProjectConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "timeline": { "segments": [], "zoomSegments": [] }
+            }))
+            .unwrap();
+        let mut captions = cap_project::CaptionsData::default();
+        captions.settings.position = "manual".into();
+        captions.settings.fade_duration = 0.5;
+        project.captions = Some(captions);
+        project.timeline.as_mut().unwrap().caption_segments.push(
+            cap_project::CaptionTrackSegment {
+                id: "a".into(),
+                start: 0.,
+                end: 2.,
+                text: "Hi".into(),
+                words: Vec::new(),
+                fade_duration_override: None,
+                linger_duration_override: None,
+                position_override: Some("top".into()),
+                color_override: None,
+                background_color_override: None,
+                font_size_override: None,
+            },
+        );
+        let placement = |project: &cap_project::ProjectConfiguration| {
+            project.timeline.as_ref().unwrap().caption_segments[0]
+                .position_override
+                .clone()
+        };
+        assert!(!switch_captions_to_manual(&mut project, 2.6, drawn));
+        assert_eq!(placement(&project).as_deref(), Some("top"));
+        assert!(switch_captions_to_manual(&mut project, 2.2, drawn));
+        assert_eq!(placement(&project).as_deref(), Some("manual"));
     }
 
     /// A corner drag grows the caption about its centre and keeps to the

@@ -28,7 +28,7 @@ const CORES_PER_CHUNK: usize = 4;
 /// Frames a later chunk renders and discards before its first frame, so
 /// state carried from frame to frame (the camera blur's mask smoothing)
 /// matches a standard export's at the seam.
-fn preroll_frames(fps: u32, start: u32) -> u32 {
+pub(crate) fn preroll_frames(fps: u32, start: u32) -> u32 {
     (fps / 2).max(16).min(start)
 }
 
@@ -234,7 +234,6 @@ fn render_chunk<F: FnMut(u32) -> bool + Send + 'static>(
                     Some(frames),
                     None,
                     None,
-                    true,
                     {
                         let progress = progress.clone();
                         move |frame| {

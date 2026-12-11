@@ -8,17 +8,21 @@ mod view;
 pub const TITLE: &str = "Cap Meeting Setup";
 
 use cap_meetings::settings::{Engine, MeetingSettings};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, KeyDownEvent, Subscription, Task, Window,
 };
 
-pub(crate) use permissions::{Mark, Perm, Stage};
+pub(crate) use permissions::{Mark, Perm};
 
 use super::{
     MeetingWindows,
-    settings::shared::{self, Access, CloudState},
+    settings::{
+        accounts::LinkForm,
+        picker::Pickers,
+        shared::{self, Access, CloudState},
+    },
 };
 use crate::{
     meetings::{CalendarError, MeetingEvent, Meetings, StartSource},
@@ -33,49 +37,32 @@ const PROGRESS_FILE: &str = "setup-progress.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Step {
-    Welcome,
-    Permissions,
     Transcription,
+    Permissions,
     Calendar,
-    Behavior,
-    Ready,
 }
 
 impl Step {
-    pub const ALL: [Step; 6] = [
-        Step::Welcome,
-        Step::Permissions,
-        Step::Transcription,
-        Step::Calendar,
-        Step::Behavior,
-        Step::Ready,
-    ];
+    pub const ALL: [Step; 3] = [Self::Transcription, Self::Permissions, Self::Calendar];
 
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|s| *s == self).unwrap_or(0)
     }
 
-    pub fn next(self) -> Option<Step> {
-        Self::ALL.get(self.index() + 1).copied()
-    }
-
-    pub fn previous(self) -> Option<Step> {
-        self.index().checked_sub(1).map(|i| Self::ALL[i])
-    }
-
     pub fn slug(self) -> &'static str {
         match self {
-            Step::Welcome => "welcome",
             Step::Permissions => "permissions",
             Step::Transcription => "transcription",
             Step::Calendar => "calendar",
-            Step::Behavior => "behavior",
-            Step::Ready => "ready",
         }
     }
 
     pub fn from_slug(slug: &str) -> Option<Step> {
-        Self::ALL.into_iter().find(|s| s.slug() == slug)
+        match slug {
+            "welcome" => Some(Self::Transcription),
+            "behavior" | "ready" => Some(Self::Calendar),
+            _ => Self::ALL.into_iter().find(|s| s.slug() == slug),
+        }
     }
 }
 
@@ -87,8 +74,16 @@ fn progress_path() -> std::path::PathBuf {
 
 pub fn saved_step() -> Option<Step> {
     let text = std::fs::read_to_string(progress_path()).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    Step::from_slug(value.get("step")?.as_str()?)
+    progress_step(&text)
+}
+
+fn progress_step(text: &str) -> Option<Step> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let step = Step::from_slug(value.get("step")?.as_str()?)?;
+    if step == Step::Permissions && value.get("version").is_none() {
+        return Some(Step::Transcription);
+    }
+    Some(step)
 }
 
 fn save_step(step: Step) {
@@ -101,7 +96,7 @@ fn save_step(step: Step) {
     }
     let _ = std::fs::write(
         &path,
-        serde_json::json!({ "step": step.slug() }).to_string(),
+        serde_json::json!({ "version": 2, "step": step.slug() }).to_string(),
     );
 }
 
@@ -114,12 +109,9 @@ fn clear_saved_step() {
 
 pub fn resume_step(settings: &MeetingSettings, saved: Option<Step>) -> Step {
     if settings.setup_completed {
-        return Step::Welcome;
-    }
-    match saved {
-        Some(Step::Ready) => Step::Behavior,
-        Some(step) => step,
-        None => Step::Welcome,
+        Step::Transcription
+    } else {
+        saved.unwrap_or(Step::Transcription)
     }
 }
 
@@ -129,45 +121,50 @@ pub fn open(cx: &mut App) {
 
 #[cfg(test)]
 thread_local! {
+    pub(crate) static RECORDING_REQUEST: std::cell::RefCell<Option<StartSource>> = const { std::cell::RefCell::new(None) };
     pub(crate) static OPEN_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub fn open_at(step: Option<Step>, cx: &mut App) {
+    open_setup(step, None, cx);
+}
+
+pub fn open_for_recording(source: StartSource, cx: &mut App) {
+    open_setup(None, Some(source), cx);
+}
+
+fn open_setup(step: Option<Step>, recording: Option<StartSource>, cx: &mut App) {
     if Meetings::try_global(cx).is_none() {
         return;
     }
     #[cfg(test)]
     {
         let _ = step;
+        RECORDING_REQUEST.set(recording);
         OPEN_REQUESTS.with(|count| count.set(count.get() + 1));
         return;
     }
     #[cfg(not(test))]
-    open_window(step, cx);
+    open_window(step, recording, cx);
 }
 
 #[cfg(not(test))]
-fn open_window(step: Option<Step>, cx: &mut App) {
+fn open_window(step: Option<Step>, recording: Option<StartSource>, cx: &mut App) {
     use gpui::{Bounds, WindowBounds, WindowKind, WindowOptions, px, size};
     crate::app_windows::hide_main_for_meeting_window(cx);
     if let Some(handle) = MeetingWindows::get(cx).setup {
-        let native = handle
-            .update(cx, |view, window, cx| {
-                if let (Some(step), Ok(view)) = (step, view.downcast::<SetupWindow>()) {
-                    view.update(cx, |view, cx| view.go_to(step, window, cx));
-                }
-                window.activate_window();
-                crate::platform::native_window(window)
-            })
-            .ok()
-            .flatten();
-        cx.spawn(async move |_| {
-            if let Some(native) = &native {
-                crate::platform::show_native(native);
+        let open = handle.update(cx, |view, window, cx| {
+            if let Ok(view) = view.downcast::<SetupWindow>() {
+                view.update(cx, |view, cx| {
+                    view.set_request(step, recording.clone(), window, cx);
+                });
             }
-        })
-        .detach();
-        return;
+        });
+        if open.is_ok() {
+            super::bring_to_front(handle, cx);
+            return;
+        }
+        MeetingWindows::get(cx).setup = None;
     }
     let (width, height) = window_size(cx);
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
@@ -188,7 +185,7 @@ fn open_window(step: Option<Step>, cx: &mut App) {
         },
         move |window, cx| {
             window.set_window_title(TITLE);
-            cx.new(|cx| SetupWindow::new(step, window, cx))
+            cx.new(|cx| SetupWindow::new(step, recording, window, cx))
         },
     );
     let handle = match handle {
@@ -208,6 +205,8 @@ fn open_window(step: Option<Step>, cx: &mut App) {
         })
         .ok()
         .flatten();
+    #[cfg(target_os = "macos")]
+    super::bring_to_front(handle.into(), cx);
     cx.spawn(async move |cx| {
         if let Some(native) = &native {
             crate::platform::show_native(native);
@@ -249,17 +248,6 @@ pub fn close(cx: &mut App) {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SetupMenu {
-    Lead,
-    AutoRecord,
-}
-
-pub(crate) struct OpenMenu {
-    pub kind: SetupMenu,
-    pub state: ui::MenuState,
-}
-
 /// Where a permission request stands, beyond what the OS reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ask {
@@ -279,24 +267,23 @@ pub struct SetupWindow {
     pub(crate) settings: MeetingSettings,
     pub(crate) mic: Access,
     pub(crate) audio: Access,
-    pub(crate) accessibility: Access,
     pub(crate) calendar: Access,
-    pub(crate) asks: [Ask; 3],
-    pub(crate) ax_skipped: bool,
-    pub(crate) focused: Option<Perm>,
-    pub(crate) marks: [(Mark, Instant); 3],
-    pub(crate) shown: Option<(Stage, bool)>,
-    pub(crate) shown_at: Instant,
+    pub(crate) asks: [Ask; Perm::ALL.len()],
     pub(crate) calendar_requesting: bool,
     pub(crate) cloud: CloudState,
-    pub(crate) preselected: bool,
+    pub(crate) local_setup: bool,
+    local_details: bool,
     pub(crate) url_input: Entity<ui::TextInputState>,
     pub(crate) url_draft: String,
     pub(crate) add_error: Option<CalendarError>,
-    pub(crate) link_open: bool,
-    pub(crate) try_error: bool,
+    pub(crate) link_form: LinkForm,
+    pub(crate) pickers: Pickers,
+    recording: Option<StartSource>,
+    #[cfg(test)]
+    confirmed: Option<flume::Sender<StartSource>>,
+    skip_audio: bool,
+    finishing: bool,
     pub(crate) visible_override: Option<bool>,
-    pub(crate) menu: Option<OpenMenu>,
     pub(crate) poll: Option<Task<()>>,
     pub(crate) download_tick: Option<Task<()>>,
     pub(crate) step_at: Instant,
@@ -304,7 +291,6 @@ pub struct SetupWindow {
     pub(crate) direction: f32,
     pub(crate) active: bool,
     pub(crate) keyboard: bool,
-    advance: Option<Task<()>>,
     recheck: Option<Task<()>>,
     request: Option<Task<()>>,
     focus: FocusHandle,
@@ -327,12 +313,13 @@ pub(crate) fn surface_visible(window: &Window) -> bool {
     }
 }
 
-/// How long a permission that was just allowed stays on the card, its tick
-/// drawn, before the next one comes up.
-const ADVANCE_AFTER: Duration = Duration::from_millis(1400);
-
 impl SetupWindow {
-    pub fn new(step: Option<Step>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        step: Option<Step>,
+        recording: Option<StartSource>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         #[cfg(not(test))]
         crate::theme::bind_window(window, cx);
         window.on_window_should_close(cx, |_window, cx| {
@@ -350,21 +337,33 @@ impl SetupWindow {
         let cloud = shared::cloud_state(meetings.read(cx));
         let url_input = cx.new(|cx| ui::TextInputState::single_line(window, cx));
         let mut subscriptions = vec![
-            cx.subscribe(&url_input, |this, input, event, cx| match event {
-                ui::TextInputEvent::Changed => {
-                    this.url_draft = input.read(cx).text().to_string();
-                    this.add_error = None;
-                    cx.notify();
-                }
-                ui::TextInputEvent::Confirmed => this.add_link(cx),
-                _ => {}
-            }),
+            cx.subscribe_in(
+                &url_input,
+                window,
+                |this, input, event, window, cx| match event {
+                    ui::TextInputEvent::Changed => {
+                        this.url_draft = input.read(cx).text().to_string();
+                        this.add_error = None;
+                        cx.notify();
+                    }
+                    ui::TextInputEvent::Confirmed => this.add_link(window, cx),
+                    ui::TextInputEvent::Cancelled => this.close_link(window, cx),
+                    _ => {}
+                },
+            ),
             cx.subscribe(&meetings, |this, meetings, event, cx| match event {
                 MeetingEvent::SettingsChanged => {
-                    this.settings = meetings.read(cx).settings().clone();
+                    let settings = meetings.read(cx).settings();
+                    if settings.transcription.engine != this.settings.transcription.engine {
+                        this.local_setup = settings.transcription.engine == Engine::Local;
+                    }
+                    this.settings = settings.clone();
                     cx.notify();
                 }
-                MeetingEvent::CalendarChanged => cx.notify(),
+                MeetingEvent::CalendarChanged => {
+                    this.pickers.reconcile(meetings.read(cx).calendar_sources());
+                    cx.notify();
+                }
                 _ => {}
             }),
             cx.observe(&meetings, |this, meetings, cx| {
@@ -378,17 +377,27 @@ impl SetupWindow {
                 &crate::media_access::MediaAccess::global(cx),
                 |this, _, cx| {
                     this.mic = shared::microphone_access(cx);
+                    this.reconcile_requests();
                     cx.notify();
                 },
             ),
+            cx.observe(&crate::sign_in::SignIn::global(cx), |_, _, cx| cx.notify()),
             cx.subscribe(&crate::sign_in::SignIn::global(cx), |this, _, event, cx| {
-                if matches!(event, crate::sign_in::SignInEvent::AccountRefreshed) {
-                    shared::retry_capabilities(cx);
-                    if let Some(meetings) = Meetings::try_global(cx) {
-                        this.cloud = shared::cloud_state(meetings.read(cx));
+                use crate::sign_in::{SignInEvent, SignInOutcome};
+                match event {
+                    SignInEvent::Finished {
+                        outcome: SignInOutcome::SignedIn,
+                        ..
+                    } => {
+                        this.cloud = CloudState::Checking;
                     }
-                    cx.notify();
+                    SignInEvent::AccountRefreshed => {
+                        shared::retry_capabilities(cx);
+                        this.cloud = shared::cloud_state(Meetings::global(cx).read(cx));
+                    }
+                    SignInEvent::Finished { .. } => return,
                 }
+                cx.notify();
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.active = window.is_window_active();
@@ -404,8 +413,19 @@ impl SetupWindow {
         ];
         subscriptions.push(crate::ui::keyboard_nav::install(window, cx, |_, _| false));
         subscriptions.shrink_to_fit();
-        let step = step.unwrap_or_else(|| resume_step(&settings, saved_step()));
-        let (audio, accessibility, calendar) = shared::sweep_permissions();
+        let mic = shared::microphone_access(cx);
+        let explicit = step.is_some();
+        let mut step = step.unwrap_or_else(|| resume_step(&settings, saved_step()));
+        if step == Step::Calendar && (recording.is_some() || (!explicit && !mic.ready())) {
+            step = Step::Permissions;
+        }
+        let local_setup = settings.transcription.engine == Engine::Local
+            && (settings.setup_completed
+                || matches!(
+                    shared::notes_model(&settings).state,
+                    shared::ModelState::Downloading(_) | shared::ModelState::Failed
+                ));
+        let (audio, calendar) = permissions::sweep();
         #[cfg(not(test))]
         let theme = Theme::for_window(window, cx, true);
         #[cfg(test)]
@@ -414,27 +434,26 @@ impl SetupWindow {
         Self {
             theme,
             step,
-            mic: shared::microphone_access(cx),
+            mic,
             audio,
-            accessibility,
             calendar,
             settings,
-            asks: [Ask::Idle; 3],
-            ax_skipped: false,
-            focused: None,
-            marks: [(Mark::Pending, now); 3],
-            shown: None,
-            shown_at: now,
+            asks: [Ask::Idle; Perm::ALL.len()],
             calendar_requesting: false,
             cloud,
-            preselected: false,
+            local_setup,
+            local_details: false,
             url_input,
             url_draft: String::new(),
             add_error: None,
-            link_open: false,
-            try_error: false,
+            link_form: LinkForm::Closed,
+            pickers: Pickers::default(),
+            recording,
+            #[cfg(test)]
+            confirmed: None,
+            skip_audio: false,
+            finishing: false,
             visible_override: None,
-            menu: None,
             poll: None,
             download_tick: None,
             step_at: now,
@@ -442,7 +461,6 @@ impl SetupWindow {
             direction: 1.,
             active: window.is_window_active(),
             keyboard: false,
-            advance: None,
             recheck: None,
             request: None,
             focus: cx.focus_handle(),
@@ -473,9 +491,9 @@ impl SetupWindow {
         shared::ensure_capabilities(cx);
         crate::media_access::MediaAccess::refresh_global(cx);
         self.mic = shared::microphone_access(cx);
+        self.reconcile_requests();
         if self.step == Step::Transcription {
             crate::transcription::refresh_downloaded_models();
-            self.preselect_engine(cx);
         }
         if self.step == Step::Calendar {
             shared::sync_unsynced_calendars(cx);
@@ -491,7 +509,7 @@ impl SetupWindow {
         self.recheck = Some(cx.spawn_in(window, async move |this, cx| {
             let sweep = cx
                 .background_executor()
-                .spawn(async { shared::sweep_permissions() })
+                .spawn(async { permissions::sweep() })
                 .await;
             this.update(cx, |this, cx| {
                 this.recheck = None;
@@ -501,16 +519,13 @@ impl SetupWindow {
         }));
     }
 
-    fn apply_sweep(&mut self, sweep: (Access, Access, Access), cx: &mut Context<Self>) {
-        let (audio, accessibility, calendar) = sweep;
+    fn apply_sweep(&mut self, (audio, calendar): (Access, Access), cx: &mut Context<Self>) {
         let mic = shared::microphone_access(cx);
-        if (audio, accessibility, calendar, mic)
-            != (self.audio, self.accessibility, self.calendar, self.mic)
-        {
+        if (audio, calendar, mic) != (self.audio, self.calendar, self.mic) {
             self.audio = audio;
-            self.accessibility = accessibility;
             self.calendar = calendar;
             self.mic = mic;
+            self.reconcile_requests();
             cx.notify();
         }
     }
@@ -526,104 +541,180 @@ impl SetupWindow {
         cx.notify();
     }
 
-    fn preselect_engine(&mut self, cx: &mut Context<Self>) {
-        if self.preselected || self.settings.setup_completed {
+    fn choose_local(&mut self, cx: &mut Context<Self>) {
+        self.local_details = false;
+        self.local_setup = true;
+        self.update_settings(cx, |s| s.transcription.engine = Engine::Local);
+    }
+
+    fn set_request(
+        &mut self,
+        step: Option<Step>,
+        recording: Option<StartSource>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.finishing || (step.is_none() && recording.is_none() && self.recording.is_none()) {
             return;
         }
-        self.preselected = true;
-        let engine = if matches!(self.cloud, CloudState::Available | CloudState::Checking) {
-            Engine::Cloud
+        if self.recording != recording {
+            self.step_revision += 1;
+        }
+        self.recording = recording;
+        self.skip_audio = false;
+        let mut target = step.unwrap_or(self.step);
+        if self.recording.is_some() && target == Step::Calendar {
+            target = Step::Permissions;
+        }
+        self.go_to(target, window, cx);
+        self.focus_root(window, cx);
+        cx.notify();
+    }
+
+    fn steps(&self) -> &'static [Step] {
+        if self.recording.is_some() {
+            &[Step::Transcription, Step::Permissions]
+        } else if self.skip_audio || (self.step == Step::Transcription && self.audio_ready()) {
+            &[Step::Transcription, Step::Calendar]
         } else {
-            Engine::Local
-        };
-        self.update_settings(cx, |s| s.transcription.engine = engine);
+            &Step::ALL
+        }
+    }
+
+    fn audio_ready(&self) -> bool {
+        self.mic.ready() && (self.audio.ready() || self.audio == Access::Unsupported)
+    }
+
+    fn confirming_recording(&self) -> bool {
+        self.recording.is_some() && self.step == Step::Permissions
+    }
+
+    fn previewing_local(&self) -> bool {
+        self.step == Step::Transcription && self.local_details && !self.local_setup
+    }
+
+    fn skipping_transcription(&self, local_model: Option<&shared::NotesModel>) -> bool {
+        self.step == Step::Transcription
+            && if self.local_setup {
+                !local_model.map_or_else(
+                    || shared::notes_model(&self.settings).ready_or_downloading(),
+                    shared::NotesModel::ready_or_downloading,
+                )
+            } else {
+                !self.cloud.selectable() || self.settings.transcription.engine != Engine::Cloud
+            }
+    }
+
+    fn selecting_calendars(&self, cx: &App) -> bool {
+        self.step == Step::Calendar
+            && Meetings::global(cx)
+                .read(cx)
+                .calendar_sources()
+                .iter()
+                .any(|source| source.needs_calendar_selection())
     }
 
     pub fn can_continue(&self) -> bool {
-        self.step != Step::Permissions || self.mic.ready()
+        !self.finishing
+            && !self.previewing_local()
+            && (self.step != Step::Permissions
+                || (self.mic.ready() && !self.asks.contains(&Ask::Waiting)))
     }
 
     pub fn go_to(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         if self.step == step {
             return;
         }
+        if self.step == Step::Calendar && self.link_form != LinkForm::Closed {
+            self.close_link(window, cx);
+        }
         self.direction = if step > self.step { 1. } else { -1. };
         self.step = step;
+        self.local_details = false;
         self.step_at = Instant::now();
         self.step_revision += 1;
-        self.menu = None;
         self.poll = None;
         self.request = None;
-        self.advance = None;
-        self.focused = None;
-        self.shown = None;
+        self.calendar_requesting = false;
         for ask in &mut self.asks {
             if *ask == Ask::Waiting {
                 *ask = Ask::Idle;
             }
         }
-        self.try_error = false;
         save_step(step);
         self.focus_root(window, cx);
         self.step_shown(window, cx);
         cx.notify();
     }
 
+    fn accepts_transcription_action(&self, revision: usize) -> bool {
+        self.step == Step::Transcription && revision == self.step_revision && !self.finishing
+    }
+
+    fn accepts_advance(&self, revision: usize, clicks: usize) -> bool {
+        revision == self.step_revision && (!self.confirming_recording() || clicks == 1)
+    }
+
     pub fn next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_continue() {
             return;
         }
-        match self.step.next() {
-            Some(step) => self.go_to(step, window, cx),
-            None => self.finish(cx),
+        match self.step {
+            Step::Transcription => {
+                self.skip_audio = self.recording.is_none() && self.audio_ready();
+                self.go_to(self.steps()[1], window, cx);
+            }
+            Step::Permissions if self.recording.is_none() => self.go_to(Step::Calendar, window, cx),
+            Step::Calendar if !self.settings.setup_completed && !self.mic.ready() => {
+                self.skip_audio = false;
+                self.go_to(Step::Permissions, window, cx);
+            }
+            Step::Permissions | Step::Calendar => self.finish(cx),
         }
     }
 
     pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(step) = self.step.previous() {
-            self.go_to(step, window, cx);
-        }
+        let target = match self.step {
+            Step::Transcription => return,
+            Step::Calendar if !self.skip_audio => Step::Permissions,
+            _ => Step::Transcription,
+        };
+        self.skip_audio = false;
+        self.go_to(target, window, cx);
     }
 
-    pub fn finish(&mut self, cx: &mut Context<Self>) {
+    fn finish(&mut self, cx: &mut Context<Self>) {
+        if !self.can_continue() || (self.recording.is_some() && !self.confirming_recording()) {
+            return;
+        }
+        self.finishing = true;
         self.update_settings(cx, |s| {
+            if !s.setup_completed {
+                s.enabled = true;
+            }
             s.setup_completed = true;
-            s.enabled = true;
         });
         clear_saved_step();
         self.poll = None;
         self.download_tick = None;
-        cx.defer(|cx| {
+        let recording = self.recording.take();
+        #[cfg(test)]
+        let confirmed = self.confirmed.take();
+        cx.defer(move |cx| {
             close(cx);
-            // Back to the notes window when setup came from it.
-                if MeetingWindows::get(cx).documents.is_some() {
-                    super::documents::open(None, cx);
+            if let Some(active) = super::live::active(cx) {
+                super::documents::open(Some(active.doc_id), cx);
+            } else if let Some(source) = recording {
+                #[cfg(test)]
+                if let Some(confirmed) = confirmed {
+                    confirmed.send(source).unwrap();
+                    return;
                 }
-        });
-    }
-
-    pub fn try_it(&mut self, cx: &mut Context<Self>) {
-        self.update_settings(cx, |s| {
-            s.setup_completed = true;
-            s.enabled = true;
-        });
-        clear_saved_step();
-        let result =
-            Meetings::global(cx).update(cx, |m, cx| m.start_recording(StartSource::Manual, cx));
-        match result {
-            Ok(doc_id) => {
-                self.poll = None;
-                cx.defer(move |cx| {
-                    close(cx);
-                    super::documents::open(Some(doc_id), cx);
-                });
+                super::documents::start_listening(source, cx);
+            } else {
+                super::documents::open(None, cx);
             }
-            Err(error) => {
-                tracing::warn!(%error, "the first meeting recording did not start");
-                self.try_error = true;
-                cx.notify();
-            }
-        }
+        });
     }
 
     pub(crate) fn on_key(
@@ -633,23 +724,6 @@ impl SetupWindow {
         cx: &mut Context<Self>,
     ) {
         let key = &event.keystroke;
-        if self.menu.is_some() {
-            let Some(menu) = self.menu.as_mut() else {
-                return;
-            };
-            let kind = menu.kind;
-            match menu.state.on_key(&key.key) {
-                ui::MenuKey::Moved => cx.notify(),
-                ui::MenuKey::Commit(index) => self.choose(kind, index, cx),
-                ui::MenuKey::Dismiss => {
-                    self.menu = None;
-                    cx.notify();
-                }
-                ui::MenuKey::Ignored => return,
-            }
-            cx.stop_propagation();
-            return;
-        }
         let close_chord = if cfg!(target_os = "macos") {
             key.modifiers.platform
         } else {
@@ -663,78 +737,31 @@ impl SetupWindow {
         if key.modifiers.platform || key.modifiers.control || key.modifiers.alt {
             return;
         }
-        if ui::text_input_has_focus(window, cx) {
+        if ui::text_input_has_focus(window, cx)
+            || (key.key == "enter"
+                && !self.focus.is_focused(window)
+                && window.focused(cx).is_some())
+        {
             return;
         }
         match key.key.as_str() {
-            "enter" | "right" => {
-                if self.step == Step::Ready && key.key == "enter" {
-                    self.finish(cx);
-                } else if self.step != Step::Ready {
-                    self.next(window, cx);
-                }
+            "left" | "escape" if self.local_details => {
+                self.local_details = false;
+                self.focus_root(window, cx);
+                cx.notify();
+            }
+            "enter" | "right"
+                if !self.confirming_recording()
+                    && !self.skipping_transcription(None)
+                    && !self.selecting_calendars(cx) =>
+            {
+                self.next(window, cx)
             }
             "left" => self.back(window, cx),
             "escape" => cx.defer(close),
             _ => return,
         }
         cx.stop_propagation();
-    }
-
-    pub(crate) fn open_menu(
-        &mut self,
-        kind: SetupMenu,
-        origin: gpui::Point<gpui::Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let items = self.menu_items(kind);
-        self.focus_root(window, cx);
-        self.menu = Some(OpenMenu {
-            kind,
-            state: ui::MenuState::new(origin, &items),
-        });
-        cx.notify();
-    }
-
-    pub(crate) fn menu_items(&self, kind: SetupMenu) -> Vec<ui::MenuItem> {
-        match kind {
-            SetupMenu::Lead => shared::LEAD_OPTIONS
-                .iter()
-                .map(|secs| {
-                    ui::MenuItem::new(
-                        super::settings::lead_label(*secs),
-                        *secs == self.settings.notifications.lead_secs,
-                    )
-                })
-                .collect(),
-            SetupMenu::AutoRecord => super::settings::AUTO_RECORD
-                .iter()
-                .map(|v| {
-                    ui::MenuItem::new(
-                        super::settings::auto_record_label(*v),
-                        *v == self.settings.automation.auto_record,
-                    )
-                })
-                .collect(),
-        }
-    }
-
-    pub(crate) fn choose(&mut self, kind: SetupMenu, index: usize, cx: &mut Context<Self>) {
-        self.menu = None;
-        match kind {
-            SetupMenu::Lead => {
-                if let Some(secs) = shared::LEAD_OPTIONS.get(index).copied() {
-                    self.update_settings(cx, |s| s.notifications.lead_secs = secs);
-                }
-            }
-            SetupMenu::AutoRecord => {
-                if let Some(value) = super::settings::AUTO_RECORD.get(index).copied() {
-                    self.update_settings(cx, |s| s.automation.auto_record = value);
-                }
-            }
-        }
-        cx.notify();
     }
 
     pub(crate) fn arm_poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -746,7 +773,7 @@ impl SetupWindow {
             loop {
                 let sweep = cx
                     .background_executor()
-                    .spawn(async { shared::sweep_permissions() })
+                    .spawn(async { permissions::sweep() })
                     .await;
                 let keep = this
                     .update_in(cx, |this, window, cx| {
@@ -807,7 +834,6 @@ impl SetupWindow {
         if self.mic == Access::Denied {
             self.asks[Perm::Microphone.index()] = Ask::InSettings;
         }
-        self.focused = Some(Perm::Microphone);
         crate::media_access::MediaAccess::global(cx)
             .update(cx, |m, cx| m.request(OSPermission::Microphone, cx));
         cx.notify();
@@ -818,7 +844,6 @@ impl SetupWindow {
     /// background executor and the card says where to look meanwhile.
     pub(crate) fn request_audio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let slot = Perm::Audio.index();
-        self.focused = Some(Perm::Audio);
         match self.audio {
             Access::Denied => {
                 self.asks[slot] = Ask::InSettings;
@@ -863,54 +888,6 @@ impl SetupWindow {
         cx.notify();
     }
 
-    pub(crate) fn request_accessibility(&mut self, cx: &mut Context<Self>) {
-        let slot = Perm::Accessibility.index();
-        self.focused = Some(Perm::Accessibility);
-        self.ax_skipped = false;
-        if self.asks[slot] == Ask::InSettings {
-            shared::open_accessibility_settings();
-        } else {
-            self.asks[slot] = Ask::InSettings;
-            shared::request_accessibility();
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn skip_accessibility(&mut self, cx: &mut Context<Self>) {
-        self.ax_skipped = true;
-        self.asks[Perm::Accessibility.index()] = Ask::Idle;
-        if self.focused == Some(Perm::Accessibility) {
-            self.focused = None;
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn focus_permission(&mut self, perm: Perm, cx: &mut Context<Self>) {
-        self.advance = None;
-        self.focused = Some(perm);
-        if perm == Perm::Accessibility {
-            self.ax_skipped = false;
-        }
-        cx.notify();
-    }
-
-    /// Hold a permission that was just allowed on the card for a moment, so
-    /// the drawn tick is seen before the next one slides in.
-    pub(crate) fn hold_granted(&mut self, perm: Perm, window: &mut Window, cx: &mut Context<Self>) {
-        self.focused = Some(perm);
-        self.advance = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(ADVANCE_AFTER).await;
-            this.update(cx, |this, cx| {
-                if this.focused == Some(perm) {
-                    this.focused = None;
-                    cx.notify();
-                }
-                this.advance = None;
-            })
-            .ok();
-        }));
-    }
-
     pub(crate) fn connect_system(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.calendar {
             Access::Granted => self.add_system(cx),
@@ -952,27 +929,51 @@ impl SetupWindow {
         cx.notify();
     }
 
-    pub(crate) fn add_link(&mut self, cx: &mut Context<Self>) {
+    fn close_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.link_form = LinkForm::Closed;
+        self.add_error = None;
+        self.url_draft.clear();
+        self.url_input.update(cx, |input, cx| {
+            input.set_text("", cx);
+            input.clear_history();
+        });
+        self.focus_root(window, cx);
+        cx.notify();
+    }
+
+    fn toggle_link(&mut self, form: LinkForm, window: &mut Window, cx: &mut Context<Self>) {
+        if self.link_form == form {
+            self.close_link(window, cx);
+            return;
+        }
+        if self.link_form != LinkForm::Closed {
+            self.close_link(window, cx);
+        }
+        self.link_form = form;
+        self.add_error = None;
+        self.url_input
+            .update(cx, |i, cx| i.focus_and_select_all(window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn add_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url = self.url_draft.trim().to_string();
         if url.is_empty() {
             return;
         }
         let result = Meetings::global(cx).update(cx, |m, cx| m.add_calendar_feed(&url, None, cx));
         match result {
-            Ok(_) => {
-                self.add_error = None;
-                self.url_draft.clear();
-                let input = self.url_input.clone();
-                input.update(cx, |i, cx| i.set_text("", cx));
+            Ok(_) => self.close_link(window, cx),
+            Err(error) => {
+                self.add_error = Some(error);
+                cx.notify();
             }
-            Err(error) => self.add_error = Some(error),
         }
-        cx.notify();
     }
 
     pub(crate) fn download(&mut self, model: &str, window: &mut Window, cx: &mut Context<Self>) {
         shared::start_download(model, cx);
-        self.update_settings(cx, |s| s.transcription.engine = Engine::Local);
+        self.choose_local(cx);
         self.arm_download_tick(window, cx);
         cx.notify();
     }

@@ -220,6 +220,12 @@ impl Mp4ExportSettings {
         options: turbo::TurboOptions,
         on_progress: impl FnMut(u32) -> bool + Send + 'static,
     ) -> Result<PathBuf, String> {
+        if base.0.reserved_encoder_path.is_some() {
+            if options.strict {
+                return Err("Turbo export requires its own temporary output".into());
+            }
+            return self.export_prepared(base, on_progress).await;
+        }
         let _export_activity = cap_rendering::ExportActivity::begin();
         let mut base = base.0;
         let on_progress = Arc::new(Mutex::new(on_progress));
@@ -312,7 +318,9 @@ impl Mp4ExportSettings {
     ) -> Result<PathBuf, String> {
         // `MP4File` writes to an `.mp4` path whatever extension it is given, so
         // the path returned to the caller has to carry it too.
-        base.output_path.set_extension("mp4");
+        if base.reserved_encoder_path.is_none() {
+            base.output_path.set_extension("mp4");
+        }
         info!("Exporting mp4 with settings: {:?}", &self);
         info!("Expected to render {} frames", base.total_frames(self.fps));
 
@@ -392,31 +400,32 @@ impl Mp4ExportSettings {
         mut base: ExporterBase,
         output_size: (u32, u32),
         fps: u32,
-        on_progress: impl FnMut(u32) -> bool + Send + 'static,
+        mut on_progress: impl FnMut(u32) -> bool + Send,
         mut mode: ExportNv12Mode,
     ) -> Result<PathBuf, String> {
-        let on_progress = Arc::new(Mutex::new(on_progress));
-        let user_cancellation = base
+        let streaming_cancellation = base
             .audio_cancellation
             .as_ref()
             .map(|control| control.user.clone());
         loop {
-            let progress = on_progress.clone();
+            let mut progress_cancelled = false;
             let hardware_encoder_failed = Arc::new(AtomicBool::new(false));
             let result = self
                 .export_nv12_attempt(
                     &mut base,
                     output_size,
                     fps,
-                    move |frame| {
-                        let mut on_progress =
-                            progress.lock().unwrap_or_else(PoisonError::into_inner);
-                        (*on_progress)(frame)
+                    |frame| {
+                        progress_cancelled = !on_progress(frame);
+                        !progress_cancelled
                     },
                     mode.clone(),
                     hardware_encoder_failed.clone(),
                 )
                 .await;
+            if progress_cancelled {
+                return Err("Export cancelled".into());
+            }
             // A hardware encoder can fail mid-stream when the media engine is
             // busy or resets. The MP4 cannot switch codecs partway, so the
             // export starts over once with the software encoder.
@@ -426,7 +435,7 @@ impl Mp4ExportSettings {
                         mode.software_encoder,
                         base.sample_timing.is_some(),
                         hardware_encoder_failed.load(Ordering::Relaxed),
-                        user_cancellation
+                        base.user_cancellation
                             .as_ref()
                             .is_some_and(|cancel| cancel.load(Ordering::Relaxed)),
                     ) =>
@@ -435,7 +444,8 @@ impl Mp4ExportSettings {
                         %error,
                         "Hardware video encoder failed during export, restarting with the software encoder"
                     );
-                    base.reopen_streaming(user_cancellation.clone()).await?;
+                    base.reopen_streaming(streaming_cancellation.clone())
+                        .await?;
                     mode.software_encoder = true;
                 }
                 result => return result,
@@ -448,7 +458,7 @@ impl Mp4ExportSettings {
         base: &mut ExporterBase,
         output_size: (u32, u32),
         fps: u32,
-        on_progress: impl FnMut(u32) -> bool + Send + 'static,
+        on_progress: impl FnMut(u32) -> bool + Send,
         mode: ExportNv12Mode,
         hardware_encoder_failed: Arc<AtomicBool>,
     ) -> Result<PathBuf, String> {
@@ -485,6 +495,7 @@ impl Mp4ExportSettings {
             });
             (task, abort, failure)
         });
+        let reserved_encoder_path = base.reserved_encoder_path.clone();
         let encoder_output_path = temporary_output
             .as_ref()
             .map(|path| path.to_path_buf())
@@ -547,9 +558,13 @@ impl Mp4ExportSettings {
             // Faststart: shared links play this file straight from the CDN,
             // and a moov box at the end costs every viewer a seek to the end
             // of the file before the first frame.
-            let mut encoder = MP4File::init(
+            if let Some(path) = &reserved_encoder_path {
+                crate::check_reserved_path(path).map_err(|error| error.to_string())?;
+            }
+            let mut encoder = MP4File::init_with_reserved_path(
                 "output",
                 encoder_output_path.clone(),
+                reserved_encoder_path.as_deref(),
                 true,
                 |o| {
                     #[cfg(target_os = "macos")]
@@ -830,10 +845,8 @@ impl Mp4ExportSettings {
             base.sample_windows.clone(),
             stop_after_frames_sent,
             nv12_render_startup_breakdown_ms,
-            audio_cancellation.is_some(),
             on_progress,
-            base.sample_windows
-                .is_none()
+            (base.sample_windows.is_none() && base.reserved_encoder_path.is_none())
                 .then(|| base.project_path.clone()),
         )
         .then(move |v| async move {
@@ -887,8 +900,8 @@ impl Mp4ExportSettings {
                     .map_err(|error| error.to_string())?;
             }
         } else {
-            tokio::try_join!(encoder_thread, render_video_task)
-                .map_err(Mp4PipelineError::message)?;
+            let (encoder, render) = tokio::join!(encoder_thread, render_video_task);
+            resolve_pipeline_results(encoder, render, Ok(()))?;
         }
 
         Ok(output_path)
@@ -1392,7 +1405,7 @@ impl TemporaryExportOutput {
 }
 
 #[cfg(unix)]
-fn persist_without_replacing(
+pub fn persist_without_replacing(
     path: tempfile::TempPath,
     output: &std::path::Path,
 ) -> Result<(), tempfile::PathPersistError> {
@@ -1405,7 +1418,7 @@ fn persist_without_replacing(
 }
 
 #[cfg(not(unix))]
-fn persist_without_replacing(
+pub fn persist_without_replacing(
     path: tempfile::TempPath,
     output: &std::path::Path,
 ) -> Result<(), tempfile::PathPersistError> {
@@ -1706,8 +1719,7 @@ async fn export_render_to_channel(
     frame_windows: Option<cap_rendering::FrameWindows>,
     stop_after_frames_sent: Option<u32>,
     startup_breakdown_ms: Option<Arc<Mutex<Option<cap_rendering::Nv12RenderStartupBreakdownMs>>>>,
-    stop_on_encoder_drop: bool,
-    mut on_progress: impl FnMut(u32) -> bool + Send + 'static,
+    mut on_progress: impl FnMut(u32) -> bool + Send,
     screenshot_project_path: Option<PathBuf>,
 ) -> Result<(), cap_rendering::RenderingError> {
     let (tx_image_data, mut video_rx) = tokio::sync::mpsc::channel::<(Nv12RenderedFrame, u32)>(8);
@@ -1802,12 +1814,11 @@ async fn export_render_to_channel(
                 encoder_blocked += send_started.elapsed();
                 if sent.is_err() {
                     warn!("Encoder dropped, stopping render forwarding");
-                    if stop_on_encoder_drop {
-                        return Err(cap_rendering::RenderingError::ImageLoadError(
-                            "Export cancelled".to_string(),
-                        ));
-                    }
-                    break;
+                    // Returning an error drops the producer in try_join! before its
+                    // bounded queue can fill with no one left to drain it.
+                    return Err(cap_rendering::RenderingError::ImageLoadError(
+                        "Export cancelled".to_string(),
+                    ));
                 }
 
                 frame_count += 1;

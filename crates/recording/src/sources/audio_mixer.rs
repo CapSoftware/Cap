@@ -7,7 +7,7 @@ use std::time::Instant;
 use std::{
     collections::VecDeque,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -54,6 +54,8 @@ pub struct AudioMixerBuilder {
     master_clock: Option<Arc<MasterClock>>,
     health_tx: Option<HealthSender>,
     required_stop: Option<CancellationToken>,
+    instant_content: Option<std::path::PathBuf>,
+    first_unsent: Option<Arc<OnceLock<Timestamp>>>,
 }
 
 impl Default for AudioMixerBuilder {
@@ -70,6 +72,8 @@ impl AudioMixerBuilder {
             master_clock: None,
             health_tx: None,
             required_stop: None,
+            instant_content: None,
+            first_unsent: None,
         }
     }
 
@@ -91,6 +95,14 @@ impl AudioMixerBuilder {
     pub(crate) fn with_required_inputs(mut self, stop: CancellationToken) -> Self {
         self.required_stop = Some(stop);
         self
+    }
+
+    pub(crate) fn track_instant_audio_stop(
+        &mut self,
+        content: Option<std::path::PathBuf>,
+    ) -> Arc<OnceLock<Timestamp>> {
+        self.instant_content = content;
+        self.first_unsent.get_or_insert_with(Arc::default).clone()
     }
 
     pub fn has_sources(&self) -> bool {
@@ -149,7 +161,9 @@ impl AudioMixerBuilder {
             master_clock,
             buffering: MixerBufferingTracker::new(),
             health_tx: self.health_tx,
+            fail_on_filter_error: self.required_stop.is_some() || self.first_unsent.is_some(),
             required_stop: self.required_stop,
+            first_unsent: self.first_unsent,
             drain_deadline: None,
             finishing: false,
             input_waker: std::task::Waker::noop().clone(),
@@ -157,13 +171,14 @@ impl AudioMixerBuilder {
     }
 
     pub fn run(
-        self,
+        mut self,
         output: mpsc::Sender<AudioFrame>,
         ready_tx: oneshot::Sender<anyhow::Result<()>>,
         stop_flag: Arc<AtomicBool>,
     ) -> anyhow::Result<()> {
         let start = Timestamps::now();
 
+        let instant_content = self.instant_content.take();
         let mut mixer = match self.build(output) {
             Ok(mixer) => mixer,
             Err(e) => {
@@ -174,6 +189,11 @@ impl AudioMixerBuilder {
             }
         };
 
+        let report_failure = |_: &anyhow::Error| {
+            if let Some(content) = instant_content.as_deref() {
+                crate::instant_audio::report_incomplete(content);
+            }
+        };
         let _ = ready_tx.send(Ok(()));
         mixer.input_waker = std::task::Waker::from(Arc::new(ThreadUnpark(std::thread::current())));
 
@@ -185,13 +205,13 @@ impl AudioMixerBuilder {
                     .is_some_and(CancellationToken::is_cancelled)
             {
                 info!("Mixer stop flag triggered");
-                mixer.finish()?;
+                mixer.finish().inspect_err(report_failure)?;
                 break;
             }
 
             let now = mixer_now();
 
-            if !mixer.tick(start, now)? {
+            if !mixer.tick(start, now).inspect_err(report_failure)? {
                 info!("Mixer output closed");
                 break;
             }
@@ -229,7 +249,9 @@ pub struct AudioMixer {
     master_clock: Arc<MasterClock>,
     buffering: MixerBufferingTracker,
     health_tx: Option<HealthSender>,
+    fail_on_filter_error: bool,
     required_stop: Option<CancellationToken>,
+    first_unsent: Option<Arc<OnceLock<Timestamp>>>,
     drain_deadline: Option<Instant>,
     finishing: bool,
     input_waker: std::task::Waker,
@@ -473,7 +495,7 @@ impl AudioMixer {
                     error = %e,
                     "AudioMixer: failed to rebuild filter graph after source format change"
                 );
-                if self.required_stop.is_some() {
+                if self.fail_on_filter_error {
                     return Err(e).with_context(|| {
                         format!("Audio mixer source {index} filter rebuild failed")
                     });
@@ -805,7 +827,7 @@ impl AudioMixer {
                         buffer.inner.set_samples(samples);
                     }
                     let result = self.abuffers[i].source().add(&buffer.inner);
-                    if self.required_stop.is_some() {
+                    if self.fail_on_filter_error {
                         result.with_context(|| {
                             format!("Audio mixer source {i} filter input failed")
                         })?;
@@ -832,7 +854,7 @@ impl AudioMixer {
                     break;
                 }
                 Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => break,
-                Err(error) if self.required_stop.is_some() => {
+                Err(error) if self.fail_on_filter_error => {
                     return Err(error).context("Audio mixer filter output failed");
                 }
                 Err(_) => break,
@@ -856,6 +878,9 @@ impl AudioMixer {
                             .drain_deadline
                             .is_some_and(|deadline| Instant::now() >= deadline)
                         {
+                            if let Some(first_unsent) = &self.first_unsent {
+                                let _ = first_unsent.set(output_timestamp);
+                            }
                             warn!(
                                 "Audio mixer output did not drain before the stop deadline; dropping the rest"
                             );
@@ -1707,8 +1732,15 @@ mod test {
         assert_eq!(samples[4], samples[5]);
     }
 
+    #[derive(Clone, Copy)]
+    enum MixerMode {
+        Legacy,
+        Required,
+        Instant,
+    }
+
     fn mixer_fixture(
-        strict: bool,
+        mode: MixerMode,
     ) -> (
         AudioMixer,
         Vec<mpsc::Sender<AudioFrame>>,
@@ -1716,8 +1748,12 @@ mod test {
     ) {
         let (output, receiver) = mpsc::channel(4);
         let mut builder = AudioMixerBuilder::new();
-        if strict {
-            builder = builder.with_required_inputs(CancellationToken::new());
+        match mode {
+            MixerMode::Legacy => {}
+            MixerMode::Required => builder = builder.with_required_inputs(CancellationToken::new()),
+            MixerMode::Instant => {
+                builder.track_instant_audio_stop(None);
+            }
         }
         let mut senders = Vec::new();
         for _ in 0..2 {
@@ -1733,16 +1769,34 @@ mod test {
     }
 
     #[test]
+    fn instant_mixer_reports_full_output_at_the_deadline_only() {
+        for full in [false, true] {
+            let (mut mixer, mut sources, _output) = mixer_fixture(MixerMode::Instant);
+            let dropped = mixer.first_unsent.clone().unwrap();
+            let now = Timestamp::Instant(mixer.timestamps.instant());
+            if full {
+                while mixer.output.try_send(mixer_frame(now)).is_ok() {}
+            }
+            for source in &mut sources {
+                source.try_send(mixer_frame(now)).unwrap();
+            }
+            mixer.drain_deadline = Some(Instant::now());
+            assert_eq!(mixer.tick(mixer.timestamps, now).unwrap(), !full);
+            assert_eq!(dropped.get().is_some(), full);
+        }
+    }
+
+    #[test]
     fn strict_mixer_input_error_is_not_silent_but_legacy_still_degrades() {
-        for strict in [false, true] {
-            let (mut mixer, mut sources, _output) = mixer_fixture(strict);
+        for mode in [MixerMode::Legacy, MixerMode::Required, MixerMode::Instant] {
+            let (mut mixer, mut sources, _output) = mixer_fixture(mode);
             let now = Timestamp::Instant(mixer.timestamps.instant());
             let mut invalid = mixer_frame(now);
             invalid.inner.set_rate(0);
             sources[0].try_send(invalid).unwrap();
             sources[1].try_send(mixer_frame(now)).unwrap();
             let result = mixer.tick(mixer.timestamps, now);
-            if strict {
+            if !matches!(mode, MixerMode::Legacy) {
                 assert!(
                     result
                         .unwrap_err()
@@ -1757,15 +1811,15 @@ mod test {
 
     #[test]
     fn strict_mixer_rebuild_error_propagates_from_actual_graph() {
-        for strict in [false, true] {
-            let (mut mixer, mut sources, _output) = mixer_fixture(strict);
+        for mode in [MixerMode::Legacy, MixerMode::Required, MixerMode::Instant] {
+            let (mut mixer, mut sources, _output) = mixer_fixture(mode);
             let now = Timestamp::Instant(mixer.timestamps.instant());
             let mut invalid = mixer_frame(now);
             invalid.inner.set_rate(u32::MAX);
             sources[0].try_send(invalid).unwrap();
             sources[1].try_send(mixer_frame(now)).unwrap();
             let result = mixer.tick(mixer.timestamps, now);
-            if strict {
+            if !matches!(mode, MixerMode::Legacy) {
                 assert!(
                     result
                         .unwrap_err()
@@ -1780,7 +1834,7 @@ mod test {
 
     #[test]
     fn strict_mixer_real_empty_and_eof_reads_are_not_errors() {
-        let (mut mixer, _sources, _output) = mixer_fixture(true);
+        let (mut mixer, _sources, _output) = mixer_fixture(MixerMode::Required);
         let now = Timestamp::Instant(mixer.timestamps.instant());
         mixer.start_timestamp = Some(now);
         let mut observed_empty = false;
@@ -1816,8 +1870,8 @@ mod test {
 
     #[test]
     fn strict_mixer_output_failure_uses_the_real_drain_loop() {
-        for strict in [false, true] {
-            let (mut mixer, mut sources, _output) = mixer_fixture(strict);
+        for mode in [MixerMode::Legacy, MixerMode::Required, MixerMode::Instant] {
+            let (mut mixer, mut sources, _output) = mixer_fixture(mode);
             let now = Timestamp::Instant(mixer.timestamps.instant());
             for source in &mut sources {
                 source.try_send(mixer_frame(now)).unwrap();
@@ -1829,7 +1883,7 @@ mod test {
                 Err(ffmpeg::Error::InvalidData)
             });
             assert!(decoded);
-            if strict {
+            if !matches!(mode, MixerMode::Legacy) {
                 assert!(
                     result
                         .unwrap_err()
@@ -1844,13 +1898,13 @@ mod test {
 
     #[test]
     fn strict_mixer_distinguishes_open_empty_and_closed_requested_inputs() {
-        for strict in [false, true] {
-            let (mut mixer, mut sources, _output) = mixer_fixture(strict);
+        for mode in [MixerMode::Legacy, MixerMode::Required, MixerMode::Instant] {
+            let (mut mixer, mut sources, _output) = mixer_fixture(mode);
             let now = Timestamp::Instant(mixer.timestamps.instant());
             assert!(mixer.tick(mixer.timestamps, now).unwrap());
             drop(sources.remove(0));
             let result = mixer.tick(mixer.timestamps, now);
-            if strict {
+            if matches!(mode, MixerMode::Required) {
                 assert!(result.unwrap_err().to_string().contains("source 0 closed"));
             } else {
                 assert!(result.unwrap());
@@ -1860,7 +1914,7 @@ mod test {
 
     #[test]
     fn required_mixer_stop_token_precedes_async_stop_flag_and_input_close() {
-        let (mut mixer, sources, _output) = mixer_fixture(true);
+        let (mut mixer, sources, _output) = mixer_fixture(MixerMode::Required);
         let now = Timestamp::Instant(mixer.timestamps.instant());
         mixer.required_stop.as_ref().unwrap().cancel();
         drop(sources);
@@ -1893,7 +1947,7 @@ mod test {
     #[test]
     fn strict_mixer_valid_output_and_closed_consumer_remain_clean() {
         for close_output in [false, true] {
-            let (mut mixer, mut sources, mut output) = mixer_fixture(true);
+            let (mut mixer, mut sources, mut output) = mixer_fixture(MixerMode::Required);
             let now = Timestamp::Instant(mixer.timestamps.instant());
             for source in &mut sources {
                 source.try_send(mixer_frame(now)).unwrap();
@@ -1906,6 +1960,35 @@ mod test {
                 assert!(output.try_next().unwrap().is_some());
             }
         }
+    }
+
+    #[test]
+    fn instant_mixer_accepts_empty_reads_rate_changes_and_normal_eof() {
+        let (mut mixer, mut sources, mut output) = mixer_fixture(MixerMode::Instant);
+        let now = Timestamp::Instant(mixer.timestamps.instant());
+        mixer.start_timestamp = Some(now);
+        assert!(mixer.tick(mixer.timestamps, now).unwrap());
+        for source in &mut sources {
+            source.try_send(mixer_frame(now)).unwrap();
+        }
+        assert!(mixer.tick(mixer.timestamps, now).unwrap());
+        assert!(output.try_next().unwrap().is_some());
+
+        let next = now + Duration::from_millis(1);
+        let mut switched = SOURCE_INFO;
+        switched.sample_rate = 24_000;
+        sources[0]
+            .try_send(AudioFrame::new(switched.wrap_frame(&[128; 240]), next))
+            .unwrap();
+        sources[1]
+            .try_send(AudioFrame::new(SOURCE_INFO.wrap_frame(&[128; 480]), next))
+            .unwrap();
+        assert!(mixer.tick(mixer.timestamps, next).unwrap());
+        assert_eq!(mixer.sources[0].info.sample_rate, 24_000);
+        drop(sources);
+        mixer.finish().unwrap();
+        assert!(output.try_next().unwrap().is_some());
+        assert!(mixer.first_unsent.as_ref().unwrap().get().is_none());
     }
 
     mod buffering_tracker {

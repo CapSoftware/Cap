@@ -198,6 +198,12 @@ fn metadata(path: &Path, directory: bool) -> Result<fs::Metadata, String> {
     Ok(metadata)
 }
 
+fn require_uploadable(content: &Path) -> Result<(), String> {
+    crate::instant_video::ensure_finished(content)?;
+    crate::instant_audio::require_uploadable(content)?;
+    crate::instant_video::require_uploadable(content)
+}
+
 pub fn collect_segment_events(
     recording_dir: &Path,
     required_audio: bool,
@@ -205,6 +211,7 @@ pub fn collect_segment_events(
     metadata(recording_dir, true)?;
     let content = recording_dir.join("content");
     metadata(&content, true)?;
+    require_uploadable(&content)?;
     let mut events = collect_track(&content.join("display"), SegmentMediaType::Video)?;
     let audio = content.join("audio");
     match fs::symlink_metadata(&audio) {
@@ -221,6 +228,7 @@ pub fn collect_segment_events(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && !required_audio => {}
         Err(error) => return Err(format!("Required audio cannot be resumed: {error}")),
     }
+    require_uploadable(&content)?;
     Ok(events)
 }
 
@@ -351,6 +359,8 @@ pub fn seal_interrupted_track(
     media_type: SegmentMediaType,
 ) -> Result<usize, String> {
     metadata(directory, true)?;
+    let check_upload = || directory.parent().map_or(Ok(()), require_uploadable);
+    check_upload()?;
     let manifest_path = directory.join("manifest.json");
     metadata(&manifest_path, false)?;
     let bytes = fs::read(&manifest_path).map_err(|error| error.to_string())?;
@@ -367,6 +377,7 @@ pub fn seal_interrupted_track(
         ));
     }
     if manifest.is_complete {
+        check_upload()?;
         return Ok(manifest.segments.len());
     }
     let init = directory.join(&manifest.init_segment);
@@ -461,6 +472,7 @@ pub fn seal_interrupted_track(
         }
         set_aside.push(entry.path());
     }
+    check_upload()?;
     for (temporary, path) in pending {
         fs::rename(&temporary, &path)
             .map_err(|error| format!("{}: {error}", temporary.display()))?;
@@ -483,6 +495,10 @@ pub fn seal_interrupted_track(
     let sealed = serde_json::to_vec(&raw).map_err(|error| error.to_string())?;
     let temporary = directory.join(format!(".manifest-{}.sealing", uuid::Uuid::new_v4()));
     fs::write(&temporary, sealed).map_err(|error| error.to_string())?;
+    if let Err(error) = check_upload() {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
     if let Err(error) = fs::rename(&temporary, &manifest_path) {
         let _ = fs::remove_file(&temporary);
         return Err(format!("{}: {error}", manifest_path.display()));
@@ -989,6 +1005,47 @@ mod tests {
             .collect();
         files.sort();
         files
+    }
+
+    #[test]
+    fn mixer_failure_blocks_replay_and_preserves_both_unsealed_tracks() {
+        check_incomplete_tracks(
+            crate::instant_audio::mark_incomplete,
+            crate::instant_audio::INCOMPLETE_MESSAGE,
+        );
+    }
+
+    #[test]
+    fn lost_video_blocks_replay_and_preserves_both_unsealed_tracks() {
+        check_incomplete_tracks(
+            crate::instant_video::mark_incomplete,
+            crate::instant_video::INCOMPLETE_MESSAGE,
+        );
+    }
+
+    fn check_incomplete_tracks(mark: fn(&Path) -> io::Result<()>, message: &str) {
+        let project = fixture();
+        let content = project.path().join("content");
+        mark(&content).unwrap();
+        for required in [true, false] {
+            assert_eq!(
+                collect_segment_events(project.path(), required).unwrap_err(),
+                message
+            );
+        }
+        for (track, media_type) in [
+            ("display", SegmentMediaType::Video),
+            ("audio", SegmentMediaType::Audio),
+        ] {
+            interrupt_track(project.path(), track);
+            let directory = content.join(track);
+            let before = snapshot(&directory);
+            assert_eq!(
+                seal_interrupted_track(&directory, media_type).unwrap_err(),
+                message
+            );
+            assert_eq!(snapshot(&directory), before);
+        }
     }
 
     #[test]

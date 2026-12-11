@@ -32,6 +32,19 @@ pub enum FinishError {
     StorageStalled(#[from] crate::mux::write_behind::StorageStalled),
 }
 
+fn write_finished_pages_through(output: &mut format::context::Output) -> Result<(), ffmpeg::Error> {
+    // A finished page otherwise waits in the file buffer until that fills, so
+    // a recording that never reaches `finish` keeps none of it.
+    let result = unsafe {
+        ffmpeg::ffi::av_opt_set_int(output.as_mut_ptr().cast(), c"flush_packets".as_ptr(), 1, 0)
+    };
+    if result < 0 {
+        Err(ffmpeg::Error::from(result))
+    } else {
+        Ok(())
+    }
+}
+
 impl OggFile {
     pub fn init(
         mut output: PathBuf,
@@ -39,6 +52,7 @@ impl OggFile {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         output.set_extension("ogg");
         let mut output = format::output(&output)?;
+        write_finished_pages_through(&mut output)?;
 
         let encoder = encoder(&mut output)?;
 
@@ -123,20 +137,33 @@ mod tests {
         total_samples: usize,
         write_behind: bool,
     ) {
-        let info = AudioInfo::new_raw(
-            format::Sample::F32(format::sample::Type::Packed),
-            input_rate,
-            1,
-        );
+        let mut file = open_recording(path, input_rate, write_behind);
+        queue_tone(&mut file, input_rate, total_samples);
+        file.finish().unwrap().unwrap();
+    }
 
-        let mut file = OggFile::init(path, OpusEncoder::factory(info)).unwrap();
+    fn open_recording(path: std::path::PathBuf, input_rate: u32, write_behind: bool) -> OggFile {
+        let mut file = OggFile::init(path, OpusEncoder::factory(mono(input_rate))).unwrap();
         if write_behind {
             file.enable_write_behind().unwrap();
         }
+        file
+    }
 
+    fn mono(input_rate: u32) -> AudioInfo {
+        AudioInfo::new_raw(
+            format::Sample::F32(format::sample::Type::Packed),
+            input_rate,
+            1,
+        )
+    }
+
+    fn tone_frames(
+        input_rate: u32,
+        total_samples: usize,
+    ) -> impl Iterator<Item = (ffmpeg::frame::Audio, Duration)> {
         let chunk = 1024usize;
-        let mut written = 0usize;
-        while written < total_samples {
+        (0..total_samples).step_by(chunk).map(move |written| {
             let samples = chunk.min(total_samples - written);
             let mut frame = ffmpeg::frame::Audio::new(
                 format::Sample::F32(format::sample::Type::Packed),
@@ -154,13 +181,69 @@ mod tests {
                     &(0.5 * (t * 440.0 * std::f32::consts::TAU).sin()).to_ne_bytes(),
                 );
             }
+            (
+                frame,
+                Duration::from_secs_f64(written as f64 / input_rate as f64),
+            )
+        })
+    }
 
-            let timestamp = Duration::from_secs_f64(written as f64 / input_rate as f64);
+    fn queue_tone(file: &mut OggFile, input_rate: u32, total_samples: usize) {
+        for (frame, timestamp) in tone_frames(input_rate, total_samples) {
             file.queue_frame(frame, timestamp).unwrap();
-            written += samples;
         }
+    }
 
-        file.finish().unwrap().unwrap();
+    fn write_without_page_flush(path: &std::path::Path, input_rate: u32, total_samples: usize) {
+        let mut output = format::output(path).unwrap();
+        let mut encoder = OpusEncoder::init(mono(input_rate), &mut output).unwrap();
+        output.write_header().unwrap();
+        for (frame, timestamp) in tone_frames(input_rate, total_samples) {
+            encoder.queue_frame(frame, timestamp, &mut output).unwrap();
+        }
+        encoder.flush(&mut output).unwrap();
+        output.write_trailer().unwrap();
+    }
+
+    const END_OF_STREAM: u8 = 0x04;
+
+    struct Page {
+        flags: u8,
+        without_stream_identity: Vec<u8>,
+    }
+
+    /// The muxer gives every file a random stream serial and each page's
+    /// checksum covers it, so no two files of the same sound match in those
+    /// eight bytes of a page, with or without the page flush. They are blanked
+    /// here; every other byte has to be equal.
+    fn pages(bytes: &[u8]) -> Vec<Page> {
+        let mut pages = Vec::new();
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            assert_eq!(&rest[..4], b"OggS", "page {} is whole", pages.len());
+            let segments = rest[26] as usize;
+            let body: usize = rest[27..27 + segments]
+                .iter()
+                .map(|&size| size as usize)
+                .sum();
+            let (page, tail) = rest.split_at(27 + segments + body);
+            let mut page = page.to_vec();
+            page[14..18].fill(0);
+            page[22..26].fill(0);
+            pages.push(Page {
+                flags: page[5],
+                without_stream_identity: page,
+            });
+            rest = tail;
+        }
+        pages
+    }
+
+    fn page_bytes(path: &std::path::Path) -> Vec<Vec<u8>> {
+        pages(&std::fs::read(path).unwrap())
+            .into_iter()
+            .map(|page| page.without_stream_identity)
+            .collect()
     }
 
     fn probed_duration_secs(path: &std::path::Path) -> f64 {
@@ -203,6 +286,157 @@ mod tests {
             std::fs::metadata(&behind).unwrap().len()
         );
         assert!((probed_duration_secs(&behind) - probed_duration_secs(&inline)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_finished_file_is_the_one_a_writer_without_page_flush_makes() {
+        let dir = tempfile::tempdir().unwrap();
+        let reference = dir.path().join("reference.ogg");
+        write_without_page_flush(&reference, 48_000, 48_000 * 20);
+        let reference = page_bytes(&reference);
+        assert!(reference.len() > 20, "{} pages", reference.len());
+
+        for write_behind in [false, true] {
+            let path = dir.path().join(format!("behind-{write_behind}.ogg"));
+            write_recording_with(path.clone(), 48_000, 48_000 * 20, write_behind);
+            assert!(
+                page_bytes(&path) == reference,
+                "write_behind={write_behind}: pages differ from a writer without page flush"
+            );
+        }
+    }
+
+    const UNFINISHED_SECS: usize = 12;
+    const UNFINISHED_LAG_SECS: f64 = 3.0;
+
+    #[test]
+    fn an_unfinished_recording_has_its_sound_on_disk() {
+        for write_behind in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("audio-input.ogg");
+            let mut file = open_recording(path.clone(), 48_000, write_behind);
+            queue_tone(&mut file, 48_000, 48_000 * UNFINISHED_SECS);
+            file.output.drain();
+
+            let size = std::fs::metadata(&path).unwrap().len();
+            assert!(
+                size > 0,
+                "write_behind={write_behind}: nothing on disk after {UNFINISHED_SECS}s"
+            );
+            let on_disk = probed_duration_secs(&path);
+            assert!(
+                on_disk >= UNFINISHED_SECS as f64 - UNFINISHED_LAG_SECS,
+                "write_behind={write_behind}: {on_disk}s of {UNFINISHED_SECS}s on disk ({size} bytes)"
+            );
+        }
+    }
+
+    #[test]
+    fn page_flush_writes_about_once_a_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audio-input.ogg");
+        let mut file = open_recording(path.clone(), 48_000, false);
+        let seconds = 30;
+        let mut writes = 0;
+        let mut size = 0;
+        for (frame, timestamp) in tone_frames(48_000, 48_000 * seconds) {
+            file.queue_frame(frame, timestamp).unwrap();
+            let now = std::fs::metadata(&path).unwrap().len();
+            if now != size {
+                writes += 1;
+                size = now;
+            }
+        }
+        assert!(
+            (seconds / 2..=seconds * 2).contains(&writes),
+            "{writes} writes for {seconds}s of sound"
+        );
+    }
+
+    const KILLED_WRITER: &str = "CAP_OGG_KILLED_WRITER";
+    const KILLED_WRITER_READY: &str = "cap-ogg-killed-writer-ready";
+    const KILLED_WRITER_LIMIT: Duration = Duration::from_secs(60);
+
+    /// Runs twice: as the parent, and as the writer the parent kills.
+    #[test]
+    fn a_killed_writer_leaves_whole_pages_that_decode() {
+        use std::io::BufRead;
+
+        if let Some(path) = std::env::var_os(KILLED_WRITER) {
+            let write_behind = std::env::var_os("CAP_OGG_KILLED_WRITER_BEHIND").is_some();
+            let mut file = open_recording(path.into(), 48_000, write_behind);
+            queue_tone(&mut file, 48_000, 48_000 * UNFINISHED_SECS);
+            file.output.drain();
+            println!("{KILLED_WRITER_READY}");
+            std::thread::sleep(KILLED_WRITER_LIMIT * 2);
+            std::process::exit(0);
+        }
+
+        for write_behind in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("audio-input.ogg");
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "a_killed_writer_leaves_whole_pages_that_decode",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(KILLED_WRITER, &path)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null());
+            if write_behind {
+                command.env("CAP_OGG_KILLED_WRITER_BEHIND", "1");
+            }
+            let mut child = command.spawn().unwrap();
+            let stdout = child.stdout.take().unwrap();
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let ready = std::io::BufReader::new(stdout)
+                    .lines()
+                    .map_while(Result::ok)
+                    .any(|line| line.contains(KILLED_WRITER_READY));
+                let _ = ready_tx.send(ready);
+            });
+            let ready = ready_rx.recv_timeout(KILLED_WRITER_LIMIT).unwrap_or(false);
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert!(
+                ready,
+                "write_behind={write_behind}: the writer was not ready within {KILLED_WRITER_LIMIT:?}"
+            );
+
+            let pages = pages(&std::fs::read(&path).unwrap());
+            assert!(
+                pages.iter().all(|page| page.flags & END_OF_STREAM == 0),
+                "write_behind={write_behind}: a killed writer cannot have ended the stream"
+            );
+            let on_disk = probed_duration_secs(&path);
+            assert!(
+                on_disk >= UNFINISHED_SECS as f64 - UNFINISHED_LAG_SECS,
+                "write_behind={write_behind}: {on_disk}s of {UNFINISHED_SECS}s on disk"
+            );
+
+            let mut input = format::input(&path).unwrap();
+            let stream = input.streams().best(ffmpeg::media::Type::Audio).unwrap();
+            let mut decoder = ffmpeg::codec::Context::from_parameters(stream.parameters())
+                .unwrap()
+                .decoder()
+                .audio()
+                .unwrap();
+            let mut decoded = 0usize;
+            let mut frame = ffmpeg::frame::Audio::empty();
+            for (_, packet) in input.packets() {
+                decoder.send_packet(&packet).unwrap();
+                while decoder.receive_frame(&mut frame).is_ok() {
+                    decoded += frame.samples();
+                }
+            }
+            assert!(
+                decoded as f64 / 48_000.0 >= UNFINISHED_SECS as f64 - UNFINISHED_LAG_SECS,
+                "write_behind={write_behind}: decoded {decoded} samples"
+            );
+        }
     }
 
     #[test]

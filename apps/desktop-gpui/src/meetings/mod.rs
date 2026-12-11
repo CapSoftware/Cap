@@ -28,6 +28,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
     path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
@@ -42,7 +43,7 @@ use cap_meetings::{
     session::{OwnCall, Session, SessionAction, SessionState, Warning},
     settings::{Engine, Language, MeetingSettings, Microphone},
     templates::{self, Template},
-    transcript::{EchoConfig, LogLine, Transcript, Utterance, append_jsonl},
+    transcript::{EchoConfig, EchoReport, LogLine, Transcript, Utterance, Word, append_jsonl},
 };
 use cap_recording::feeds::microphone::{
     AddSender, MicrophoneFeed, MicrophoneSamples, RemoveSender,
@@ -57,8 +58,10 @@ pub use cap_calendar::{Agenda, CalendarEvent};
 pub use cap_meetings::{session::StopReason, transcript::Source};
 pub use capture::{CaptureStats, HealthIssue, SourceHealth};
 pub use cloud::Capabilities;
+pub(crate) use cloud::RepairAccess;
 pub use engine::EngineStatus;
 pub use generate::{AskAnswer, AskTurn, GenerateOptions, NotesError};
+pub use input_kind::{pickable_input, pickable_inputs};
 
 use capture::{CaptureConfig, CaptureEvent, MeetingCapture, MicInput};
 use engine::{
@@ -134,8 +137,13 @@ const LID_TRIAL_LONGEST: Duration = Duration::from_millis(4_500);
 const LID_LOOKUP_BOUND: Duration = Duration::from_secs(3);
 const DISK_CHECK_EVERY: Duration = Duration::from_secs(30);
 const NO_TAP_CALLBACKS_AFTER: Duration = Duration::from_secs(3);
-const LOCAL_MODELS: [&str; 4] = ["best", "best-max", "medium", "small"];
-/// Cap Notes is tuned for one speech model and asks for that one.
+const LOCAL_MODELS: [&str; 5] = [
+    crate::transcription::NANO_MODEL,
+    "best",
+    "best-max",
+    "medium",
+    "small",
+];
 pub const NOTES_MODEL: &str = "best";
 /// Where that model cannot run (a Mac without Apple silicon) or cannot write
 /// the meeting's language, the model that can.
@@ -157,6 +165,7 @@ pub enum StartSource {
     Into {
         doc_id: String,
         event_id: Option<String>,
+        new_plain_note: bool,
     },
 }
 
@@ -368,16 +377,19 @@ pub struct NotesState {
 const NOTES_RETRY_SECS: [u64; 5] = [2, 5, 10, 30, 60];
 const NOTES_RETRY_FOR: Duration = Duration::from_secs(30 * 60);
 
+const EMPTY_SUMMARY: &str = "the summary was empty";
+
 /// Failures worth trying again: the network or the server, never a
-/// refusal that would only repeat.
+/// refusal that would only repeat, nor an answer that held no summary
+/// (that one is not asked for again by itself).
 pub fn notes_retryable(error: &NotesError) -> bool {
-    matches!(
-        error,
-        NotesError::Offline(_)
-            | NotesError::Interrupted(_)
-            | NotesError::Failed(_)
-            | NotesError::RateLimited { .. }
-    )
+    match error {
+        NotesError::Failed(reason) => reason != EMPTY_SUMMARY,
+        NotesError::Offline(_) | NotesError::Interrupted(_) | NotesError::RateLimited { .. } => {
+            true
+        }
+        _ => false,
+    }
 }
 
 /// A wait on the network, not on Cap: only then is it the connection.
@@ -581,9 +593,40 @@ struct Origin {
     app_name: Option<String>,
     event_id: Option<String>,
     resume_doc: Option<String>,
+    new_plain_note: bool,
     automatic: bool,
     /// Cap opened the event's meeting link as these notes started.
     joining: bool,
+}
+
+impl Origin {
+    fn fresh_for_summary(
+        &self,
+        library: &Library,
+        meta: &DocMeta,
+        scratch: &std::path::Path,
+    ) -> bool {
+        if !self.new_plain_note || self.resume_doc.as_deref() != Some(meta.id.as_str()) {
+            return false;
+        }
+        let mut blank = DocMeta::new(meta.id.clone(), DocKind::Note, meta.created_at);
+        blank.folder_id = meta.folder_id.clone();
+        if meta != &blank
+            || !matches!(std::fs::symlink_metadata(scratch), Err(err) if err.kind() == std::io::ErrorKind::NotFound)
+        {
+            return false;
+        }
+        let Ok(dir) = library.doc_dir(&meta.id) else {
+            return false;
+        };
+        let Ok(mut files) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        matches!(files.next(), Some(Ok(file))
+            if file.file_name() == cap_meetings::library::DOC_FILE
+                && file.file_type().is_ok_and(|kind| kind.is_file()))
+            && files.next().is_none()
+    }
 }
 
 struct Watch {
@@ -674,6 +717,8 @@ struct Recording {
     lid_line_from: (u64, bool),
     restore_mic: Option<(Option<String>, Option<String>)>,
     awaiting_mode: bool,
+    cloud_repair: Option<cloud::RepairAccess>,
+    auto_notes_access: Option<cloud::RepairAccess>,
     voices: LiveVoices,
     audio_dir: Option<PathBuf>,
     health: health::Hysteresis,
@@ -738,6 +783,7 @@ struct Finishing {
     /// them have no saved audio to fill them from.
     open_gaps: u32,
     unrepairable: u32,
+    late: Option<Box<voices::LateResult>>,
     /// Finishing a meeting from an earlier run, not one just stopped.
     repair: bool,
     /// The transcript's size before the repair, to tell if it grew.
@@ -746,6 +792,8 @@ struct Finishing {
 
 pub struct Meetings {
     settings: MeetingSettings,
+    cloud_repair_enabled: Arc<AtomicBool>,
+    auto_notes_enabled: Arc<AtomicBool>,
     persist_settings: bool,
     library: Option<Library>,
     origin: Instant,
@@ -773,7 +821,7 @@ pub struct Meetings {
     calendar_task: Option<Task<()>>,
     calendar_connect: accounts::ConnectState,
     calendar_connect_task: Option<Task<()>>,
-    calendar_connect_cancel: Option<accounts::Cancel>,
+    calendar_connect_cancel: Option<(accounts::Cancel, Subscription)>,
     calendar_dirty: bool,
     calendar_watch: Option<(cap_meeting_platform::CalendarWatcher, Task<()>)>,
     #[cfg(test)]
@@ -1044,8 +1092,23 @@ fn platform() -> Platform {
     }
 }
 
-/// The one speech model Cap Notes needs on this computer for `language`.
 pub fn notes_model(language: &Language) -> &'static str {
+    recommended_model(&language_code(language))
+}
+
+fn recommended_model(language: &str) -> &'static str {
+    if device::class() == device::Class::Capable && crate::transcription::nano_recommended(language)
+    {
+        return crate::transcription::NANO_MODEL;
+    }
+    notes_model_for(
+        device::class(),
+        crate::transcription::supports_parakeet(),
+        language,
+    )
+}
+
+pub fn notes_fallback(language: &Language) -> &'static str {
     notes_model_for(
         device::class(),
         crate::transcription::supports_parakeet(),
@@ -1053,10 +1116,54 @@ pub fn notes_model(language: &Language) -> &'static str {
     )
 }
 
-/// The rule behind `notes_model`: Parakeet where it runs and writes the
-/// language, otherwise Whisper small, and on a slow computer Whisper base
-/// in place of small (an Intel Mac always: small falls minutes behind
-/// there).
+pub fn preferred_notes_model(settings: &MeetingSettings) -> &'static str {
+    preferred_model(
+        &settings.transcription.local_model,
+        &language_code(&settings.transcription.language),
+    )
+}
+
+fn preferred_model(requested: &str, language: &str) -> &'static str {
+    LOCAL_MODELS
+        .into_iter()
+        .find(|&model| {
+            model == requested.trim()
+                && crate::transcription::model_supports_language(model, language)
+        })
+        .unwrap_or_else(|| recommended_model(language))
+}
+
+pub fn installed_notes_model(
+    settings: &MeetingSettings,
+    installed: impl Fn(&str) -> bool,
+) -> Option<&'static str> {
+    installed_model_for(
+        &settings.transcription.local_model,
+        &language_code(&settings.transcription.language),
+        installed,
+    )
+}
+
+fn installed_model_for(
+    requested: &str,
+    language: &str,
+    installed: impl Fn(&str) -> bool,
+) -> Option<&'static str> {
+    let preferred = preferred_model(requested, language);
+    let recommended = recommended_model(language);
+    let fallback = notes_model_for(
+        device::class(),
+        crate::transcription::supports_parakeet(),
+        language,
+    );
+    [preferred, recommended, fallback]
+        .into_iter()
+        .chain(LOCAL_MODELS)
+        .find(|model| {
+            crate::transcription::model_supports_language(model, language) && installed(model)
+        })
+}
+
 pub fn notes_model_for(class: device::Class, parakeet: bool, language: &str) -> &'static str {
     let parakeet = parakeet && crate::transcription::parakeet_writes(language);
     match class {
@@ -1172,6 +1279,10 @@ impl Meetings {
             detector: Detector::new(platform(), DetectConfig::default()),
             planner: PromptPlanner::new(settings.prompt_config()),
             session: Session::new(settings.session_config()),
+            auto_notes_enabled: Arc::new(AtomicBool::new(settings.notes.auto_generate)),
+            cloud_repair_enabled: Arc::new(AtomicBool::new(
+                settings.transcription.engine == Engine::Cloud,
+            )),
             settings,
             persist_settings: true,
             library: None,
@@ -1289,6 +1400,21 @@ impl Meetings {
             return;
         }
         let mic_changed = next.recording.microphone != self.settings.recording.microphone;
+        if next.transcription.entries() != self.settings.transcription.entries() {
+            for engine in self
+                .recording
+                .iter()
+                .map(|r| &r.engine)
+                .chain(self.finishing.iter().map(|f| &f.engine))
+            {
+                engine.update_dictionary(next.transcription.entries());
+            }
+        }
+        cloud::update_permission(
+            &mut self.cloud_repair_enabled,
+            next.transcription.engine == Engine::Cloud,
+        );
+        cloud::update_permission(&mut self.auto_notes_enabled, next.notes.auto_generate);
         self.settings = next;
         if self.persist_settings
             && let Err(error) = persist::save_settings(&self.settings)
@@ -1645,6 +1771,73 @@ impl Meetings {
             .unwrap()
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_account_list_for_tests(
+        &mut self,
+        source_id: &str,
+        calendars: &[(&str, &str, bool)],
+    ) {
+        self.calendar.apply(vec![calendar::RefreshResult {
+            id: source_id.to_string(),
+            at: Utc::now(),
+            outcome: Ok(calendar::Fetched {
+                calendars: Some(
+                    calendars
+                        .iter()
+                        .map(|&(id, title, subscribed)| calendar::SubCalendar {
+                            id: id.to_string(),
+                            title: title.to_string(),
+                            subscribed,
+                        })
+                        .collect(),
+                ),
+                ..calendar::Fetched::default()
+            }),
+        }]);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unwritten_ids() -> Vec<String> {
+        access::unwritten_ids()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget_unwritten_for_tests(&self, doc_id: &str) {
+        self.forget_unwritten(doc_id);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_running_notes_for_tests(
+        &mut self,
+        doc_id: &str,
+        auto: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), NotesError>> {
+        self.auto_notes.remove(doc_id);
+        self.notes.insert(
+            doc_id.to_string(),
+            NotesState {
+                running: true,
+                ..NotesState::default()
+            },
+        );
+        self.remember_unwritten(vec![doc_id.to_string()]);
+        cx.emit(MeetingEvent::NotesProgress {
+            doc_id: doc_id.to_string(),
+            stage: NotesStage::Started,
+        });
+        let task: Task<Result<(), NotesError>> = cx.spawn(async move |_, _| {
+            std::future::pending::<()>().await;
+            Ok(())
+        });
+        if auto {
+            self.auto_notes.insert(doc_id.to_string(), task);
+            Task::ready(Ok(()))
+        } else {
+            task
+        }
+    }
+
     #[cfg(debug_assertions)]
     pub(crate) fn enable_in_memory(&mut self, cx: &mut Context<Self>) {
         self.persist_settings = false;
@@ -1672,12 +1865,12 @@ impl Meetings {
             self.handle_detect_events(events, cx);
         }
 
-        let want_quit = enabled || self.recording.is_some() || !self.finishing.is_empty();
+        let want_quit = enabled
+            || self.recording.is_some()
+            || !self.finishing.is_empty()
+            || engine::any_abandoned();
         if want_quit && self.quit_subscription.is_none() {
-            self.quit_subscription = Some(cx.on_app_quit(|this, cx| {
-                this.on_quit(cx);
-                async {}
-            }));
+            self.quit_subscription = Some(Self::wait_at_quit(cx));
         } else if !want_quit {
             self.quit_subscription = None;
         }
@@ -1718,6 +1911,22 @@ impl Meetings {
                             return;
                         }
                     }
+                    #[cfg(target_os = "linux")]
+                    let _ = this.update(cx, |this, cx| {
+                        let Some(watch) = &this.watch else {
+                            return;
+                        };
+                        let failure = watch._watcher.failure().map(ToString::to_string);
+                        if failure.is_some() {
+                            this.watch = None;
+                            this.latest_snapshot = None;
+                        }
+                        let error = failure
+                            .unwrap_or_else(|| "pactl subscribe ended unexpectedly".to_owned());
+                        tracing::warn!(%error, "meeting detection is unavailable");
+                        this.watch_error = Some(error);
+                        cx.notify();
+                    });
                 });
                 self.watch = Some(Watch {
                     _watcher: watcher,
@@ -1961,6 +2170,7 @@ impl Meetings {
                 app_id: Some(app_id.clone()),
                 event_id: event_id.clone(),
                 resume_doc: None,
+                new_plain_note: false,
                 automatic: true,
                 joining: false,
             },
@@ -1971,6 +2181,7 @@ impl Meetings {
                     app_name: call.map(|c| c.app_name.clone()),
                     event_id: Some(event_id.clone()),
                     resume_doc: None,
+                    new_plain_note: false,
                     automatic: true,
                     joining: self.accepting && self.accepting_join,
                 }
@@ -2079,13 +2290,18 @@ impl Meetings {
                 };
                 self.start_internal(origin, cx)
             }
-            StartSource::Into { doc_id, event_id } => {
+            StartSource::Into {
+                doc_id,
+                event_id,
+                new_plain_note,
+            } => {
                 let call = self.detector.active_calls().last();
                 let origin = Origin {
                     app_id: call.map(|c| c.app_id.clone()),
                     app_name: call.map(|c| c.app_name.clone()),
                     event_id,
                     resume_doc: Some(doc_id),
+                    new_plain_note,
                     ..Origin::default()
                 };
                 self.start_internal(origin, cx)
@@ -2095,11 +2311,25 @@ impl Meetings {
         result
     }
 
+    fn check_recording_target(&mut self, origin: &Origin) -> Result<(), MeetingError> {
+        if origin.resume_doc.as_deref().is_some_and(|id| {
+            self.is_finishing(id)
+                || self
+                    .library()
+                    .and_then(|library| library.load(id).ok())
+                    .is_some_and(|meta| persist::resume_pending(&meta))
+        }) {
+            return Err(MeetingError::NoAudioSource(STILL_STARTING.into()));
+        }
+        Ok(())
+    }
+
     fn start_internal(
         &mut self,
         origin: Origin,
         cx: &mut Context<Self>,
     ) -> Result<String, MeetingError> {
+        self.check_recording_target(&origin)?;
         if self.recording.is_some() {
             self.stop_recording(StopReason::Replaced, cx);
         }
@@ -2264,7 +2494,7 @@ impl Meetings {
     }
 
     /// The call the meeting being recorded belongs to changed (joined after
-    /// Start notes, or left again): its note shows that app, and an automatic
+    /// Start note, or left again): its note shows that app, and an automatic
     /// title follows it ("Zoom at 9:30 AM").
     fn set_meeting_app(&mut self, app_id: Option<String>, cx: &mut Context<Self>) {
         let app_name = app_id.as_ref().and_then(|id| {
@@ -2294,35 +2524,16 @@ impl Meetings {
         cx.emit(MeetingEvent::LibraryChanged);
     }
 
-    /// The notes model first; then, so nobody is left without a transcript
-    /// while it downloads, any other model already on this computer.
     fn resolve_local_model(&self, language: &str) -> Option<LocalModel> {
-        let requested = self.settings.transcription.local_model.trim().to_string();
-        let mut candidates: Vec<String> =
-            vec![notes_model(&self.settings.transcription.language).to_string()];
-        if requested != cap_meetings::settings::DEFAULT_LOCAL_MODEL {
-            candidates.push(requested);
-        } else {
-            if let Some(saved) =
-                crate::store::store_section(crate::transcription::GPUI_STORE_SECTION)
-                    .get(crate::transcription::SELECTED_MODEL_KEY)
-                    .and_then(serde_json::Value::as_str)
-            {
-                candidates.push(saved.to_string());
-            }
-            candidates.extend(LOCAL_MODELS.iter().map(|m| m.to_string()));
-        }
-        candidates
-            .into_iter()
-            .filter(|m| {
-                crate::transcription::supports_parakeet()
-                    || !crate::transcription::is_parakeet_model(m)
-            })
-            .find(|m| crate::transcription::live_model_ready(m, language).is_ok())
-            .map(|model| LocalModel {
-                model,
-                language: language.to_string(),
-            })
+        installed_model_for(
+            &self.settings.transcription.local_model,
+            language,
+            crate::transcription::model_available,
+        )
+        .map(|model| LocalModel {
+            model: model.to_string(),
+            language: language.to_string(),
+        })
     }
 
     fn engine_plan(&mut self, cx: &mut Context<Self>) -> (EngineMode, Option<LocalModel>, bool) {
@@ -3885,7 +4096,7 @@ impl Meetings {
     fn open_doc(
         &mut self,
         origin: &Origin,
-    ) -> Result<(DocMeta, Transcript, u64, String), MeetingError> {
+    ) -> Result<(DocMeta, Transcript, u64, String, bool), MeetingError> {
         let event = origin
             .event_id
             .as_ref()
@@ -3905,12 +4116,14 @@ impl Meetings {
             .cloned()
             .ok_or_else(|| MeetingError::Library("the library is unavailable".into()))?;
         if let Some(doc_id) = &origin.resume_doc {
-            self.opened_here.mark(doc_id);
+            self.check_recording_target(origin)?;
+            let mut opened = self.opened_here.lock();
             let lock = lock_meta();
             let mut meta = library.load(doc_id).map_err(|_| MeetingError::NotFound)?;
             if meta.is_trashed() {
                 return Err(MeetingError::NotFound);
             }
+            let fresh = origin.fresh_for_summary(&library, &meta, &persist::scratch_dir(doc_id));
             if meta.kind != DocKind::Meeting {
                 // A plain note being recorded into becomes a meeting note;
                 // what was typed stays as the person's own notes.
@@ -3947,29 +4160,38 @@ impl Meetings {
                     meeting.language = Some(language.clone());
                 }
             }
-            let transcript = library
+            let path = library
                 .transcript_path(doc_id)
-                .ok()
-                .and_then(|p| Transcript::load_jsonl(&p).ok())
-                .map(|(t, _)| t)
-                .unwrap_or_default();
+                .map_err(|e| MeetingError::Library(e.to_string()))?;
+            let (transcript, _) =
+                Transcript::load_jsonl(&path).map_err(|e| MeetingError::Library(e.to_string()))?;
+            opened.insert(doc_id.clone());
+            drop(opened);
+            persist::seed_repair_tries(&mut meta, transcript.gaps());
             let meeting = meta.meeting.get_or_insert_with(MeetingDetails::default);
             let previous_ms = meeting
                 .duration_ms
-                .max(transcript.stats().last_speech_end_ms.unwrap_or(0));
-            let suffix = persist::resume_suffix(meeting);
-            meeting.ended_at = None;
-            meeting.stop_reason = None;
+                .max(transcript.stats().last_speech_end_ms.unwrap_or(0))
+                .max(persist::ledger_end_ms(transcript.gaps()));
+            let kept = library
+                .audio_dir(doc_id)
+                .map_err(|e| MeetingError::Library(e.to_string()))?;
+            let suffix = persist::resume_suffix(meeting, &[&kept, &persist::scratch_dir(doc_id)])
+                .map_err(|e| MeetingError::Library(e.to_string()))?;
             if meeting.started_at.is_none() {
                 meeting.started_at = Some(Utc::now());
             }
             meta.updated_at = Utc::now();
+            let mut recording = meta.clone();
+            if let Some(meeting) = recording.meeting.as_mut() {
+                cloud::clear_summary_access(meeting);
+            }
             library
-                .save(&meta)
+                .save(&recording)
                 .map_err(|e| MeetingError::Library(e.to_string()))?;
             drop(lock);
             let offset = previous_ms + RESUME_GAP_MS;
-            return Ok((meta, transcript, offset, suffix));
+            return Ok((meta, transcript, offset, suffix, fresh));
         }
         let now = Utc::now();
         let mut meta = library
@@ -4015,7 +4237,7 @@ impl Meetings {
         library
             .save(&meta)
             .map_err(|e| MeetingError::Library(e.to_string()))?;
-        Ok((meta, Transcript::new(), 0, String::new()))
+        Ok((meta, Transcript::new(), 0, String::new(), true))
     }
 
     fn begin_capture(&mut self, resume: bool, cx: &mut Context<Self>) {
@@ -4035,17 +4257,30 @@ impl Meetings {
                 .map_err(|e| MeetingError::Library(e.to_string()))?;
             Ok((opened, library, path))
         });
-        let ((mut meta, transcript, offset_ms, suffix), library, transcript_path) = match opened {
-            Ok(opened) => opened,
-            Err(error) => {
-                self.fail_start(error, cx);
-                return;
-            }
-        };
+        let ((mut meta, transcript, offset_ms, suffix, fresh), library, transcript_path) =
+            match opened {
+                Ok(opened) => opened,
+                Err(error) => {
+                    self.fail_start(error, cx);
+                    return;
+                }
+            };
         let doc_id = meta.id.clone();
         let start_title = meta.title.clone();
 
         let (mode, fallback, awaiting_mode) = self.engine_plan(cx);
+        let auth = crate::store::auth_snapshot();
+        let cloud_live = cloud::RepairAccess::for_live(&auth, &self.cloud_repair_enabled);
+        let cloud_repair = meta
+            .meeting
+            .as_ref()
+            .and_then(|meeting| {
+                cloud::RepairAccess::for_meeting(meeting, &auth, &self.cloud_repair_enabled)
+            })
+            .filter(|_| matches!(mode, EngineMode::Cloud { .. } | EngineMode::Pending));
+        let auto_notes_access = meta.meeting.as_ref().and_then(|meeting| {
+            cloud::RepairAccess::for_summary(meeting, &auth, &self.auto_notes_enabled, fresh)
+        });
         let live = self.settings.transcription.live;
         // Cap Cloud on a computer too slow for live local captions: off
         // unless the user turned them on (the cloud's lines come instead).
@@ -4058,20 +4293,25 @@ impl Meetings {
             ..LiveVoices::default()
         };
         let (engine_tx, engine_rx) = flume::unbounded::<EngineEvent>();
-        let engine = EngineHandle::spawn(EngineConfig {
+        let (engine, start_engine) = EngineHandle::prepare(EngineConfig {
             doc_id: doc_id.clone(),
             transcript_path,
             mode: mode.clone(),
             fallback,
-            vocabulary: self.settings.transcription.vocabulary.clone(),
-            dictionary: std::sync::Arc::new(cap_meetings::dictionary::Corrector::new(
-                self.settings.transcription.entries(),
-            )),
+            dictionary: engine::LiveDictionary::new(self.settings.transcription.entries()),
             live,
             slow_cloud_live,
             voices: voices_config,
             audio: persist::audio_parts(&library, &meta),
+            cloud_live,
+            cloud_repair: cloud_repair.clone(),
             gaps: transcript.gaps().to_vec(),
+            excluded: transcript
+                .gaps()
+                .iter()
+                .filter(|g| persist::exhausted(&meta, g))
+                .cloned()
+                .collect(),
             runtime: gpui_tokio::Tokio::handle(cx),
             events: engine_tx,
         });
@@ -4192,6 +4432,7 @@ impl Meetings {
             .map(|i| i.describe())
             .unwrap_or_else(|| "no audio source is available".into());
         let waited = doc_id.clone();
+        let awaiting_open = first_open.is_some();
         let rest = move |this: &mut Self,
                          restore_mic: Option<(Option<String>, Option<String>)>,
                          cx: &mut Context<Self>| {
@@ -4201,6 +4442,7 @@ impl Meetings {
                 meta = saved;
             }
             if let Some(meeting) = meta.meeting.as_mut() {
+                cloud::clear_summary_access(meeting);
                 if offset_ms == 0 {
                     meeting.started_at = Some(capture.origin_wall());
                 }
@@ -4246,13 +4488,26 @@ impl Meetings {
                     EngineMode::Unavailable(_) => "none".into(),
                 });
             }
-            if let Err(error) = library.save(&meta) {
-                tracing::warn!(%error, "could not save the meeting before recording");
-            }
+            let saved = persist::register_capture(&library, &mut meta);
             drop(lock);
+            if let Err(error) = saved {
+                drop(start_engine);
+                drop(capture);
+                drop(engine);
+                this.give_back_microphone(restore_mic, cx);
+                let error = MeetingError::Library(error.to_string());
+                if awaiting_open {
+                    this.refuse_late_start(Some(error), cx);
+                } else {
+                    this.fail_start(error, cx);
+                }
+                return;
+            }
             for part in persist::audio_parts(&library, &meta) {
                 let _ = engine.send(EngineCommand::AudioPart(part));
             }
+            let _ = start_engine.send(());
+            capture.start_registered_sources();
             let low_disk = health::free_bytes(&persist::documents_dir())
                 .is_some_and(|free| free < health::LOW_DISK_BYTES);
             if low_disk {
@@ -4336,6 +4591,8 @@ impl Meetings {
                 lid_line_from: (0, false),
                 restore_mic,
                 awaiting_mode,
+                cloud_repair,
+                auto_notes_access,
                 voices: live_voices,
                 audio_dir,
                 health: health::Hysteresis::default(),
@@ -4454,6 +4711,7 @@ impl Meetings {
             .planner
             .set_recording(self.now_pair(), RecordingState::Idle);
         self.apply_prompt_actions(actions, cx);
+        self.next_repair(cx);
     }
 
     /// Moves a note a start created to the trash when that start did not go
@@ -4491,8 +4749,20 @@ impl Meetings {
         .detach();
     }
 
+    fn wait_at_quit(cx: &mut Context<Self>) -> Subscription {
+        cx.on_app_quit(|this, cx| {
+            this.on_quit(cx);
+            async {}
+        })
+    }
+
     fn fail_start(&mut self, error: MeetingError, cx: &mut Context<Self>) {
         tracing::warn!(%error, "meeting recording did not start");
+        // The refused start's engine may still be loading its model: quitting
+        // waits for it, also with Notes turned off.
+        if self.quit_subscription.is_none() && engine::any_abandoned() {
+            self.quit_subscription = Some(Self::wait_at_quit(cx));
+        }
         self.last_start_error = Some(error);
         let actions = self.session.on_capture_error(self.now());
         self.apply_session_actions(actions, cx);
@@ -4580,6 +4850,12 @@ impl Meetings {
                 meeting.transcript_chars = chars;
                 meeting.set_speaker_count(speakers);
                 meeting.audio = tracks;
+                cloud::finish_capture(
+                    meeting,
+                    recording.cloud_repair.as_ref(),
+                    recording.auto_notes_access.as_ref(),
+                    &crate::store::auth_snapshot(),
+                );
             }
             // One hold-up stops both tracks, so the longer track's total is
             // what the meeting missed.
@@ -4591,6 +4867,7 @@ impl Meetings {
                     "the meeting missed audio while it recorded"
                 );
             }
+            persist::mark_finishing(&mut meta);
             meta.updated_at = Utc::now();
             if let Err(error) = library.save(&meta) {
                 tracing::warn!(%error, "could not save the stopped meeting");
@@ -4615,6 +4892,7 @@ impl Meetings {
             voices,
             open_gaps: 0,
             unrepairable: 0,
+            late: None,
             repair: false,
             chars_before: 0,
         });
@@ -4905,6 +5183,33 @@ impl Meetings {
 
     fn on_engine_event(&mut self, event: EngineEvent, cx: &mut Context<Self>) {
         match event {
+            EngineEvent::Refined { doc_id, changes } => {
+                if let Some((transcript, _)) = self.edit_target(&doc_id) {
+                    let lines: Vec<_> = changes
+                        .into_iter()
+                        .filter_map(|change| change.apply(transcript))
+                        .collect();
+                    if !lines.is_empty() {
+                        self.edit_voices(&doc_id, lines, cx);
+                    }
+                }
+            }
+            EngineEvent::Respell { doc_id, corrector } => {
+                if let Some((transcript, _)) = self.edit_target(&doc_id) {
+                    let changes: Vec<_> = transcript
+                        .utterances()
+                        .iter()
+                        .filter_map(|line| respell(&corrector, line))
+                        .collect();
+                    if !changes.is_empty() {
+                        for line in changes {
+                            transcript.upsert(line);
+                        }
+                        self.dirty_transcripts.insert(doc_id);
+                        self.schedule_notify(cx);
+                    }
+                }
+            }
             EngineEvent::Utterance { doc_id, utterance } => {
                 let is_final = utterance.is_final;
                 let source = utterance.source;
@@ -4947,14 +5252,18 @@ impl Meetings {
                         let _ =
                             engine.send(EngineCommand::EchoStretches(echo.stretches().to_vec()));
                     }
-                    if !echoes.is_empty() {
-                        let line = vec![LogLine::Delete { ids: echoes }];
-                        if let Some(engine) = engine
-                            && let Err(EngineCommand::Append(lines)) =
-                                engine.send(EngineCommand::Append(line))
-                        {
-                            self.append_direct(&doc_id, lines);
-                        }
+                    let mut updates = echoes.trimmed;
+                    if !echoes.removed.is_empty() {
+                        updates.push(LogLine::Delete {
+                            ids: echoes.removed,
+                        });
+                    }
+                    if !updates.is_empty()
+                        && let Some(engine) = engine
+                        && let Err(EngineCommand::Append(lines)) =
+                            engine.send(EngineCommand::Append(updates))
+                    {
+                        self.append_direct(&doc_id, lines);
                     }
                 }
                 if unknown && is_final {
@@ -4990,7 +5299,11 @@ impl Meetings {
                 self.apply_final_voices(&doc_id, *voices, cx);
             }
             EngineEvent::LateSpeakers { doc_id, late } => {
-                self.apply_late_voices(&doc_id, *late, cx);
+                if let Some(finishing) = self.finishing.iter_mut().find(|f| f.doc_id == doc_id) {
+                    finishing.late = Some(late);
+                } else {
+                    self.apply_late_voices(&doc_id, *late, cx);
+                }
             }
             EngineEvent::Status { doc_id, status } => {
                 if let Some(finishing) = self.finishing.iter_mut().find(|f| f.doc_id == doc_id) {
@@ -5002,11 +5315,64 @@ impl Meetings {
                     self.mark_active(cx);
                 }
             }
-            EngineEvent::Drained { doc_id } => self.on_drained(doc_id, cx),
+            EngineEvent::Drained {
+                doc_id,
+                wait,
+                attempts,
+                echo_prefixes,
+            } => self.finish_transcript(doc_id, wait, attempts, echo_prefixes, cx),
         }
     }
 
-    fn on_drained(&mut self, doc_id: String, cx: &mut Context<Self>) {
+    fn finish_transcript(
+        &mut self,
+        doc_id: String,
+        wait: Option<engine::RepairWait>,
+        attempts: Vec<(String, bool)>,
+        echo_prefixes: HashMap<String, Vec<Word>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(finishing) = self.finishing.iter().find(|f| f.doc_id == doc_id) else {
+            return;
+        };
+        if !finishing.repair && self.recording.as_ref().is_none_or(|r| r.doc_id != doc_id) {
+            let terms = cap_meetings::dictionary::spellings(self.settings.transcription.entries());
+            let edits = finishing.transcript.mixed_echo_edits(
+                &terms,
+                &echo_prefixes,
+                &finishing.echo.heard_spans(),
+            );
+            if !edits.is_empty() {
+                self.edit_voices(&doc_id, edits, cx);
+            }
+        }
+        // Auto-notes reload the file as soon as the meeting leaves finishing.
+        // Its last speaker and transcript edits can still be in the writer queue.
+        let (done, saved) = flume::bounded(1);
+        if let Some(finishing) = self.finishing.iter().find(|f| f.doc_id == doc_id)
+            && finishing.engine.send(EngineCommand::Flush(done)).is_ok()
+        {
+            cx.spawn(async move |this, cx| {
+                let written = saved.recv_async().await.unwrap_or(false);
+                this.update(cx, |this, cx| {
+                    this.on_drained(doc_id, wait, attempts, written, cx)
+                })
+                .ok();
+            })
+            .detach();
+        } else {
+            self.on_drained(doc_id, wait, attempts, false, cx);
+        }
+    }
+
+    fn on_drained(
+        &mut self,
+        doc_id: String,
+        wait: Option<engine::RepairWait>,
+        attempts: Vec<(String, bool)>,
+        written: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(index) = self.finishing.iter().position(|f| f.doc_id == doc_id) else {
             return;
         };
@@ -5035,7 +5401,6 @@ impl Meetings {
             meeting.set_speaker_count(speakers);
             // Audio still waiting for its words is tried again next launch;
             // gaps with no saved audio can't be, so they don't keep it waiting.
-            let open = finishing.open_gaps > finishing.unrepairable;
             if finishing.unrepairable > 0 {
                 tracing::warn!(doc_id, gaps = finishing.unrepairable, "meeting words missing with no saved audio to repair them");
             }
@@ -5046,7 +5411,7 @@ impl Meetings {
                 tracing::info!(doc_id, added = chars - finishing.chars_before, "a repair added words after the notes were written");
                 persist::set_flag(&mut meta, persist::NOTES_STALE_KEY, true);
             }
-            match persist::after_repair(&mut meta, open) {
+            match persist::after_drain(&mut meta, &attempts, !written, wait) {
                 (true, _) => {
                     tracing::warn!(doc_id, gaps = finishing.open_gaps, "meeting audio left to repair at the next launch");
                 }
@@ -5058,7 +5423,8 @@ impl Meetings {
                 ),
                 (false, false) => {}
             }
-            if let Err(error) = library.save(&meta) {
+            let saved = library.save(&meta);
+            if let Err(error) = &saved {
                 tracing::warn!(%error, "could not save the meeting transcript size");
             }
             drop(lock);
@@ -5067,9 +5433,10 @@ impl Meetings {
             // through resumes into it even if nobody had spoken yet.
             let resumable = self.session.last_stop_reason() == Some(StopReason::Sleep)
                 && self.session.resume_may_follow();
-            if resumable && !again && false_start(&library, &meta, chars) {
+            let empty = saved.is_ok() && !again && written && false_start(&library, &meta, chars);
+            if resumable && empty {
                 self.sleep_kept = Some(doc_id.clone());
-            } else if !again && false_start(&library, &meta, chars) {
+            } else if empty {
                 // A false start: nothing heard, nothing typed. Trash keeps it
                 // restorable while home stays clean.
                 heard_nothing = true;
@@ -5090,13 +5457,19 @@ impl Meetings {
             && self.session_doc.as_deref() == Some(doc_id.as_str())
         {
             self.session_doc = None;
-            let actions = self.session.on_capture_stopped(self.now(), chars);
+            let mut actions = self.session.on_capture_stopped(self.now(), chars);
+            if !written {
+                actions.retain(|action| !matches!(action, SessionAction::GenerateNotes));
+            }
             self.apply_session_actions(actions, cx);
         }
-        if finishing.generate_notes && !heard_nothing {
+        if written && let Some(late) = finishing.late {
+            self.apply_late_voices(&doc_id, *late, cx);
+        }
+        if written && finishing.generate_notes && !heard_nothing {
             self.start_auto_notes(doc_id.clone(), cx);
         }
-        if finishing.repair && !heard_nothing && !finishing.generate_notes {
+        if written && finishing.repair && !heard_nothing && !finishing.generate_notes {
             self.notes_after_repair(&doc_id, cx);
         }
         self.drop_scratch_when_done(&doc_id, cx);
@@ -5126,25 +5499,54 @@ impl Meetings {
         let Ok(meta) = library.load(doc_id) else {
             return false;
         };
+        if meta.is_trashed() {
+            return false;
+        }
         let Ok(path) = library.transcript_path(doc_id) else {
             return false;
         };
-        let transcript = Transcript::load_jsonl(&path).map(|(t, _)| t).unwrap_or_default();
+        if !persist::ready_to_repair(&meta) {
+            return false;
+        }
+        let Ok((transcript, _)) = Transcript::load_jsonl(&path) else {
+            return false;
+        };
         let language = meta
             .meeting
             .as_ref()
             .and_then(|m| m.language.clone())
             .unwrap_or_else(|| language_code(&self.settings.transcription.language));
+        if !persist::migrate_repair_tries(&library, &meta, transcript.gaps()) {
+            return false;
+        }
         let local = self.resolve_local_model(&language);
         let auth = crate::store::auth_snapshot();
-        let cloud = self.settings.transcription.engine == Engine::Cloud
-            && auth.signed_in()
-            && auth.is_upgraded()
+        let cloud_repair = meta.meeting.as_ref().and_then(|meeting| {
+            cloud::RepairAccess::for_meeting(meeting, &auth, &self.cloud_repair_enabled)
+        });
+        // Gaps whose audio was never kept stay in the ledger as a record;
+        // only the rest can be filled.
+        let parts = persist::audio_parts(&library, &meta);
+        let repairable = persist::repairable(transcript.gaps(), &parts);
+        let cloud = !parts.is_empty()
+            && cloud_repair.is_some()
             && self.capabilities().is_none_or(|c| c.transcription);
-        let (mode, fallback) = match (cloud, local) {
+        let (mode, fallback) = match (cloud && !persist::waiting_for_reset(&meta), local) {
             (true, local) => (EngineMode::Cloud { language }, local),
+            (false, None)
+                if persist::only_exhausted_gaps(
+                    &meta,
+                    transcript.gaps(),
+                    &persist::audio_parts(&library, &meta),
+                ) =>
+            {
+                (
+                    EngineMode::Unavailable("no attempts remaining".into()),
+                    None,
+                )
+            }
             (false, Some(local)) => (EngineMode::Local(local), None),
-            (false, None) if persist::repairable(transcript.gaps(), &persist::audio_parts(&library, &meta)).is_empty() => {
+            (false, None) if repairable.is_empty() => {
                 (EngineMode::Unavailable("nothing to repair".into()), None)
             }
             (false, None) => {
@@ -5152,10 +5554,6 @@ impl Meetings {
                 return false;
             }
         };
-        // Gaps whose audio was never kept stay in the ledger as a record;
-        // only the rest can be filled.
-        let parts = persist::audio_parts(&library, &meta);
-        let repairable = persist::repairable(transcript.gaps(), &parts);
         let gaps = repairable.len();
         tracing::info!(doc_id, gaps, ledger = transcript.gaps().len(), ?mode, "finishing a meeting from its saved audio");
         // Repaired lines get voices like live ones: new voices numbered after
@@ -5167,15 +5565,15 @@ impl Meetings {
             transcript_path: path,
             mode,
             fallback,
-            vocabulary: self.settings.transcription.vocabulary.clone(),
-            dictionary: std::sync::Arc::new(cap_meetings::dictionary::Corrector::new(
-                self.settings.transcription.entries(),
-            )),
+            dictionary: engine::LiveDictionary::new(self.settings.transcription.entries()),
             live: false,
             slow_cloud_live: None,
             voices,
             audio: parts.clone(),
+            cloud_live: None,
+            cloud_repair,
             gaps: repairable,
+            excluded: persist::excluded_from_repair(&meta, transcript.gaps(), &parts),
             runtime: gpui_tokio::Tokio::handle(cx),
             events: engine_tx,
         });
@@ -5199,6 +5597,7 @@ impl Meetings {
             voices: LiveVoices::default(),
             open_gaps,
             unrepairable: 0,
+            late: None,
             repair: true,
             chars_before,
         });
@@ -5212,7 +5611,9 @@ impl Meetings {
             return;
         }
         let task = self.generate_notes(doc_id, GenerateOptions::default(), cx);
-        self.auto_notes.insert(doc_id.to_string(), task);
+        if self.notes.get(doc_id).is_some_and(|s| s.running) {
+            self.auto_notes.insert(doc_id.to_string(), task);
+        }
     }
 
     /// The person saw the note's one-time line ("recovered", or "transcript
@@ -5257,6 +5658,7 @@ impl Meetings {
             return;
         };
         if persist::flag(&meta, persist::REPAIR_KEY)
+            || meta.meeting.as_ref().is_some_and(|m| m.ended_at.is_none())
             || !persist::settle_audio_in(&library, &persist::scratch_root(), &mut meta, keep)
         {
             return;
@@ -5271,7 +5673,10 @@ impl Meetings {
 
     /// One repair at a time, and none while a meeting records.
     fn next_repair(&mut self, cx: &mut Context<Self>) {
-        if self.recording.is_some() || self.finishing.iter().any(|f| f.repair) {
+        if self.recording.is_some()
+            || self.starting_doc.is_some()
+            || self.finishing.iter().any(|f| f.repair)
+        {
             return;
         }
         while let Some(doc_id) = self.repair_queue.pop_front() {
@@ -5320,16 +5725,19 @@ impl Meetings {
             .map(|(t, _)| Cow::Owned(t))
     }
 
-    fn edit_transcript(&mut self, doc_id: &str, line: LogLine, cx: &mut Context<Self>) {
-        let target = if let Some(r) = self.recording.as_mut().filter(|r| r.doc_id == doc_id) {
+    fn edit_target(&mut self, doc_id: &str) -> Option<(&mut Transcript, &EngineHandle)> {
+        if let Some(r) = self.recording.as_mut().filter(|r| r.doc_id == doc_id) {
             Some((&mut r.transcript, &r.engine))
         } else {
             self.finishing
                 .iter_mut()
                 .find(|f| f.doc_id == doc_id)
                 .map(|f| (&mut f.transcript, &f.engine))
-        };
-        match target {
+        }
+    }
+
+    fn edit_transcript(&mut self, doc_id: &str, line: LogLine, cx: &mut Context<Self>) {
+        match self.edit_target(doc_id) {
             Some((transcript, engine)) => {
                 transcript.apply(line.clone());
                 if let Err(EngineCommand::Append(lines)) =
@@ -5386,28 +5794,19 @@ impl Meetings {
         Self::library_changed_when(note, cx);
     }
 
-    /// "Always spell as": the dictionary learns `wrong` as a sounds-like form
-    /// of `right`, and this meeting's transcript is fixed in place. Returns
-    /// how many lines changed.
     pub fn always_spell(
         &mut self,
         doc_id: &str,
         wrong: &str,
         right: &str,
         cx: &mut Context<Self>,
-    ) -> usize {
+    ) -> bool {
         let (wrong, right) = (wrong.trim(), right.trim());
-        if wrong.is_empty() || right.is_empty() || wrong == right {
-            return 0;
+        let mut entries = self.settings.transcription.entries().to_vec();
+        if !cap_meetings::dictionary::learn_word(&mut entries, right, wrong) {
+            return false;
         }
-        self.update_settings(
-            |s| {
-                let mut entries = s.transcription.entries().to_vec();
-                cap_meetings::dictionary::learn(&mut entries, right, wrong);
-                s.transcription.dictionary = Some(entries);
-            },
-            cx,
-        );
+        self.update_settings(|s| s.transcription.dictionary = Some(entries), cx);
         crate::store::mirror_transcription_hints(&self.settings.transcription.vocabulary);
         let corrector =
             cap_meetings::dictionary::Corrector::new(&[cap_meetings::dictionary::Entry::new(
@@ -5423,11 +5822,23 @@ impl Meetings {
                     .collect()
             })
             .unwrap_or_default();
-        let count = fixed.len();
-        for utterance in fixed {
-            self.edit_transcript(doc_id, LogLine::Upsert { utterance }, cx);
+        if let Some((transcript, engine)) = self.edit_target(doc_id)
+            && engine
+                .send(EngineCommand::Respell(std::sync::Arc::new(corrector)))
+                .is_ok()
+        {
+            for line in fixed {
+                transcript.upsert(line);
+            }
+            cx.emit(MeetingEvent::TranscriptChanged {
+                doc_id: doc_id.to_string(),
+            });
+        } else {
+            for utterance in fixed.into_iter().filter(|u| u.is_final) {
+                self.edit_transcript(doc_id, LogLine::Upsert { utterance }, cx);
+            }
         }
-        count
+        true
     }
 
     pub fn delete_utterances(&mut self, doc_id: &str, ids: Vec<String>, cx: &mut Context<Self>) {
@@ -6312,6 +6723,8 @@ impl Meetings {
     }
 
     fn on_quit(&mut self, cx: &mut Context<Self>) {
+        self.cancel_calendar_connect(cx);
+        self.calendar_task = None;
         if self.recording.is_some() {
             let actions = self.session.stop(self.now(), StopReason::Quit);
             self.apply_session_actions(actions, cx);
@@ -6330,12 +6743,17 @@ impl Meetings {
                 && let (_lock, Ok(mut meta)) = (lock_meta(), library.load(&finishing.doc_id))
             {
                 // Whatever the drain did not reach is finished next launch.
+                let finished = finished && !persist::scan_pending(&meta);
                 let open = !finished
-                    || !persist::repairable(transcript.gaps(), &persist::audio_parts(library, &meta))
-                        .is_empty();
+                    || !persist::repairable(
+                        &persist::pending_gaps(&meta, transcript.gaps()),
+                        &persist::audio_parts(library, &meta),
+                    )
+                    .is_empty();
                 if open {
                     tracing::warn!(doc_id = finishing.doc_id, finished, "quitting before a meeting's transcript was finished");
                 }
+                persist::set_flag(&mut meta, persist::FINISH_KEY, !finished);
                 persist::set_flag(&mut meta, persist::REPAIR_KEY, open);
                 if !open {
                     drained.push(finishing.doc_id.clone());
@@ -6355,6 +6773,7 @@ impl Meetings {
                 let _ = library.save(&meta);
             }
         }
+        engine::join_abandoned(deadline.saturating_duration_since(Instant::now()));
         unwritten.extend(self.auto_notes.keys().cloned());
         // Next launch sweeps away scratch audio, so Keep audio as it is now
         // decides here. One still to repair decides after its repair.
@@ -6569,9 +6988,28 @@ impl Meetings {
         self.calendar_connect
     }
 
-    pub fn connect_calendar_account(
+    pub fn set_account_calendars(
+        &mut self,
+        source_id: &str,
+        calendar_ids: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), CalendarError> {
+        self.calendar.ensure_loaded();
+        self.calendar
+            .set_account_calendars(source_id, calendar_ids)?;
+        self.calendar_task = None;
+        if self.calendar_active {
+            self.push_calendar_to_planner(cx);
+        }
+        cx.emit(MeetingEvent::CalendarChanged);
+        self.sync_calendars(cx);
+        Ok(())
+    }
+
+    pub fn connect_calendar_account<T: 'static>(
         &mut self,
         provider: accounts::Provider,
+        owner: &Entity<T>,
         cx: &mut Context<Self>,
     ) {
         if self.calendar_connect.busy().is_some() {
@@ -6586,17 +7024,33 @@ impl Meetings {
             }
         };
         cx.open_url(&pending.authorize_url);
+        let cancel = pending.cancel.clone();
+        let task = gpui_tokio::Tokio::spawn(cx, pending.finish());
+        self.wait_for_calendar_connection(
+            provider,
+            owner,
+            cancel,
+            async move { task.await.unwrap_or(Err(accounts::ConnectError::Rejected)) },
+            cx,
+        );
+    }
+
+    fn wait_for_calendar_connection<T: 'static>(
+        &mut self,
+        provider: accounts::Provider,
+        owner: &Entity<T>,
+        cancel: accounts::Cancel,
+        result: impl Future<Output = Result<accounts::Connected, accounts::ConnectError>> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let release = cx.observe_release(owner, |this, _, cx| this.cancel_calendar_connect(cx));
         self.calendar_connect = accounts::ConnectState::WaitingForBrowser(provider);
-        self.calendar_connect_cancel = Some(pending.cancel.clone());
+        self.calendar_connect_cancel = Some((cancel, release));
         self.calendar_connect_task = Some(cx.spawn(async move |this, cx| {
-            let result = gpui_tokio::Tokio::spawn(cx, pending.finish()).await;
+            let outcome = result.await;
             this.update(cx, |this, cx| {
                 this.calendar_connect_task = None;
                 this.calendar_connect_cancel = None;
-                let outcome = match result {
-                    Ok(outcome) => outcome,
-                    Err(_) => Err(accounts::ConnectError::Rejected),
-                };
                 this.calendar_connect = match outcome {
                     Ok(connected) => {
                         this.calendar.ensure_loaded();
@@ -6630,7 +7084,7 @@ impl Meetings {
     }
 
     pub fn cancel_calendar_connect(&mut self, cx: &mut Context<Self>) {
-        if let Some(cancel) = self.calendar_connect_cancel.take() {
+        if let Some((cancel, _)) = self.calendar_connect_cancel.take() {
             cancel.cancel();
         }
         self.calendar_connect_task = None;
@@ -6705,7 +7159,23 @@ impl Meetings {
         cx: &mut Context<Self>,
     ) -> Result<(), CalendarError> {
         self.calendar.ensure_loaded();
+        let account = self
+            .calendar
+            .sources
+            .iter()
+            .find_map(|source| match &source.config {
+                SourceConfig::Account { provider, .. } if source.id == id => Some(*provider),
+                _ => None,
+            });
         self.calendar.remove(id)?;
+        if let Some(provider) = account {
+            if self.calendar_connect.busy() == Some(provider) {
+                self.cancel_calendar_connect(cx);
+            }
+            if self.calendar_task.take().is_some() && !self.calendar.sources.is_empty() {
+                self.sync_calendars(cx);
+            }
+        }
         if self.calendar_active {
             self.push_calendar_to_planner(cx);
         }
@@ -6779,12 +7249,18 @@ impl Meetings {
         self.start_auto_notes(doc_id, cx);
     }
 
-    fn start_auto_notes(&mut self, doc_id: String, cx: &mut Context<Self>) {
-        self.auto_notes_for(doc_id, cx);
+    pub(crate) fn can_summarize_automatically(&self, meeting: &MeetingDetails) -> bool {
+        cloud::RepairAccess::for_summary(
+            meeting,
+            &crate::store::auth_snapshot(),
+            &self.auto_notes_enabled,
+            false,
+        )
+        .is_some()
     }
 
-    fn self_name(meta: &DocMeta) -> Option<String> {
-        speakers::user_name(meta)
+    fn start_auto_notes(&mut self, doc_id: String, cx: &mut Context<Self>) {
+        self.auto_notes_for(doc_id, cx);
     }
 
     pub fn generate_notes(
@@ -6793,6 +7269,23 @@ impl Meetings {
         options: GenerateOptions,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), NotesError>> {
+        self.generate_notes_for(RepairAccess::manual(), doc_id, options, cx)
+    }
+
+    fn self_name(meta: &DocMeta) -> Option<String> {
+        speakers::user_name(meta)
+    }
+
+    pub(crate) fn generate_notes_for(
+        &mut self,
+        access: Option<cloud::RepairAccess>,
+        doc_id: &str,
+        options: GenerateOptions,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), NotesError>> {
+        if self.notes.get(doc_id).is_some_and(|s| s.running) {
+            return Task::ready(Err(NotesError::Busy));
+        }
         let prepared = self.prepare_notes(doc_id, &options);
         let (body, title_requested, template_id, left_out) = match prepared {
             Ok(prepared) => prepared,
@@ -6811,6 +7304,7 @@ impl Meetings {
                 return Task::ready(Err(error));
             }
         };
+        self.auto_notes.remove(doc_id);
         self.notes.insert(
             doc_id.to_string(),
             NotesState {
@@ -6829,8 +7323,10 @@ impl Meetings {
             let mut attempt = 0usize;
             let result = loop {
                 let (tx, rx) = flume::unbounded();
-                let request =
-                    gpui_tokio::Tokio::spawn(cx, generate::stream(NOTES_PATH, body.clone(), tx));
+                let request = gpui_tokio::Tokio::spawn(
+                    cx,
+                    generate::stream(NOTES_PATH, body.clone(), tx, access.clone()),
+                );
                 let mut heard = false;
                 while let Ok(event) = rx.recv_async().await {
                     heard |= matches!(
@@ -6864,6 +7360,10 @@ impl Meetings {
                             .update(cx, |this, cx| {
                                 this.notes_waiting(&doc, false, false, cx);
                                 this.notes.get(&doc).is_some_and(|s| s.running)
+                                    && this
+                                        .library()
+                                        .and_then(|l| l.load(&doc).ok())
+                                        .is_some_and(|meta| !meta.is_trashed())
                             })
                             .unwrap_or(false);
                         if !still {
@@ -6878,6 +7378,29 @@ impl Meetings {
             })
             .unwrap_or(Err(NotesError::Failed("the app is closing".into())))
         })
+    }
+
+    pub fn cancel_notes(&mut self, doc_id: &str, forget_unwritten: bool, cx: &mut Context<Self>) {
+        if self.auto_notes.contains_key(doc_id) {
+            return;
+        }
+        let Some(state) = self.notes.get_mut(doc_id) else {
+            return;
+        };
+        if !state.running {
+            return;
+        }
+        state.running = false;
+        state.waiting = false;
+        state.offline = false;
+        if forget_unwritten {
+            self.forget_unwritten(doc_id);
+        }
+        self.drop_scratch_when_done(doc_id, cx);
+        if let Some(renames) = self.late_summary_renames.remove(doc_id) {
+            self.follow_late_renames(doc_id, renames, cx);
+        }
+        cx.notify();
     }
 
     fn prepare_notes(
@@ -6895,6 +7418,9 @@ impl Meetings {
         }
         let library = self.library().cloned().ok_or(NotesError::NotFound)?;
         let meta = library.load(doc_id).map_err(|_| NotesError::NotFound)?;
+        if meta.is_trashed() {
+            return Err(NotesError::NotFound);
+        }
         let transcript = self
             .transcript(doc_id)
             .map(Cow::into_owned)
@@ -7000,7 +7526,7 @@ impl Meetings {
         state.running = false;
         let outcome = result.and_then(|()| {
             if state.markdown.trim().is_empty() {
-                return Err(NotesError::Failed("the summary was empty".into()));
+                return Err(NotesError::Failed(EMPTY_SUMMARY.into()));
             }
             Ok((state.markdown.clone(), state.title.clone()))
         });
@@ -7138,7 +7664,7 @@ impl Meetings {
         let doc = doc_id.to_string();
         cx.spawn(async move |this, cx| {
             let (tx, rx) = flume::unbounded();
-            let request = gpui_tokio::Tokio::spawn(cx, generate::stream(ASK_PATH, body, tx));
+            let request = gpui_tokio::Tokio::spawn(cx, generate::stream(ASK_PATH, body, tx, None));
             let mut answer = String::new();
             while let Ok(event) = rx.recv_async().await {
                 if let generate::SseEvent::Delta(text) = event {
@@ -7170,8 +7696,14 @@ impl Meetings {
 /// no notes, no title the person gave it. It goes to Trash when its
 /// recording finishes, so tests and false starts do not pile up on home.
 pub(crate) fn false_start(library: &Library, meta: &DocMeta, transcript_chars: usize) -> bool {
-    let has_summary = meta.meeting.as_ref().is_some_and(|m| m.has_enhanced);
-    if transcript_chars > 0 || meta.is_trashed() || has_summary {
+    if transcript_chars > 0
+        || meta.is_trashed()
+        || persist::flag(meta, persist::REPAIR_KEY)
+        || meta
+            .meeting
+            .as_ref()
+            .is_some_and(|m| m.has_enhanced || (m.started_at.is_some() && m.ended_at.is_none()))
+    {
         return false;
     }
     let event_title = meta
@@ -7185,13 +7717,21 @@ pub(crate) fn false_start(library: &Library, meta: &DocMeta, transcript_chars: u
     {
         return false;
     }
-    let typed = library
-        .read_notes(&meta.id)
-        .ok()
-        .flatten()
-        .and_then(|json| cap_notes::Document::from_json(&json).ok())
-        .is_some_and(|document| !document.to_markdown().trim().is_empty());
-    !typed
+    let Ok(path) = library.transcript_path(&meta.id) else {
+        return false;
+    };
+    let Ok((transcript, report)) = Transcript::load_jsonl(&path) else {
+        return false;
+    };
+    if !transcript.gaps().is_empty() || report.skipped > 0 || transcript.stats().total_chars > 0 {
+        return false;
+    }
+    match library.read_notes(&meta.id) {
+        Ok(None) => true,
+        Ok(Some(json)) => cap_notes::Document::from_json(&json)
+            .is_ok_and(|document| document.to_markdown().trim().is_empty()),
+        Err(_) => false,
+    }
 }
 
 /// One line spelled with `corrector`, when anything in it changes.
@@ -7231,7 +7771,7 @@ pub(crate) fn respell(
 /// saying it, on the devices of that stretch (`echo`): on a headset nothing
 /// comes back, and a quick "Yes." over the other side's "Yes" is the
 /// person's own.
-fn remove_echoes(transcript: &mut Transcript, echo: &mut echo_periods::EchoPeriods) -> Vec<String> {
+fn remove_echoes(transcript: &mut Transcript, echo: &mut echo_periods::EchoPeriods) -> EchoReport {
     let live: HashSet<String> = transcript
         .utterances()
         .iter()
@@ -7239,24 +7779,21 @@ fn remove_echoes(transcript: &mut Transcript, echo: &mut echo_periods::EchoPerio
         .map(|u| u.id.clone())
         .collect();
     let config = EchoConfig::default();
-    let report = transcript.suppress_echo_in(&config, &echo.heard_spans());
-    let mut removed = report.removed;
+    let mut report = transcript.suppress_echo_in(&config, &echo.heard_spans());
     let mut newly = false;
-    for at_ms in report.heard_at_ms {
+    for &at_ms in &report.heard_at_ms {
         newly |= echo.heard_at(at_ms);
     }
     if newly {
         // A sentence of the call just came back through the speakers: the
         // short pieces of it already on the microphone in that stretch go
         // too.
-        removed.extend(
-            transcript
-                .suppress_echo_in(&config, &echo.heard_spans())
-                .removed,
-        );
+        let second = transcript.suppress_echo_in(&config, &echo.heard_spans());
+        report.removed.extend(second.removed);
+        report.trimmed.extend(second.trimmed);
     }
-    removed.retain(|id| !live.contains(id));
-    removed
+    report.removed.retain(|id| !live.contains(id));
+    report
 }
 
 fn speakers_with_lines(
@@ -7337,6 +7874,8 @@ fn late_labels(
         tracing::info!(offered, "Nemotron after Stop: nothing left to move");
         return None;
     }
+    let skipped = offered - assign.len();
+    transcript.include_split_replies(&mut assign);
     let mut relabelled = transcript.clone();
     relabelled.assign_speakers(&assign);
     pass.speakers = speakers_with_lines(&pass.speakers, &relabelled);
@@ -7354,7 +7893,7 @@ fn late_labels(
     let changes = names.apply_late(&pass);
     tracing::info!(
         relabelled = assign.len(),
-        skipped = offered - assign.len(),
+        skipped,
         voices = pass.speakers.len(),
         renamed = changes.len(),
         "Nemotron after Stop moved lines"

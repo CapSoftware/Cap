@@ -31,6 +31,9 @@ use super::{
     pts_to_frame, record_pts_hole,
 };
 
+mod presentation;
+use presentation::{ClipRequest, ClipSamples};
+
 #[cfg(test)]
 mod tests;
 
@@ -38,6 +41,7 @@ mod tests;
 struct ProcessedFrame {
     number: u32,
     presentation_secs: f64,
+    damaged: bool,
     data: Arc<Vec<u8>>,
     width: u32,
     height: u32,
@@ -90,11 +94,20 @@ impl ProcessedFrame {
     }
 
     fn to_decoded_frame(&self) -> DecodedFrame {
+        let mut frame = self
+            .decoded_pixels()
+            .with_presentation_secs(self.presentation_secs);
+        if let Some(sample) = &mut frame.presentation {
+            sample.damaged = self.damaged;
+        }
+        frame
+    }
+
+    fn decoded_pixels(&self) -> DecodedFrame {
         #[cfg(target_os = "linux")]
         if let Some(cuda) = &self.cuda {
             return DecodedFrame::new_nv12_cuda(Arc::clone(cuda), Arc::clone(&self.data))
-                .with_matrix(self.matrix)
-                .with_presentation_secs(self.presentation_secs);
+                .with_matrix(self.matrix);
         }
         if let Some(backing) = &self.ffmpeg_backing {
             let frame = match self.format {
@@ -114,9 +127,7 @@ impl ProcessedFrame {
                 ),
                 PixelFormat::Rgba => unreachable!("RGBA frames are copied out of FFmpeg"),
             };
-            return frame
-                .with_matrix(self.matrix)
-                .with_presentation_secs(self.presentation_secs);
+            return frame.with_matrix(self.matrix);
         }
         let frame = match self.format {
             PixelFormat::Rgba => {
@@ -137,9 +148,7 @@ impl ProcessedFrame {
                 self.uv_stride,
             ),
         };
-        frame
-            .with_matrix(self.matrix)
-            .with_presentation_secs(self.presentation_secs)
+        frame.with_matrix(self.matrix)
     }
 }
 
@@ -307,6 +316,7 @@ impl CachedFrame {
                 number,
                 presentation_secs,
             } => {
+                let damaged = frame.pts().is_none() || frame.is_corrupt();
                 #[cfg(target_os = "linux")]
                 if crate::linux_gpu::enabled() && frame.format() == format::Pixel::CUDA {
                     // Keep NVDEC's surface: a new reference holds it alive
@@ -328,6 +338,7 @@ impl CachedFrame {
                             data: Arc::new(Vec::new()),
                             number: *number,
                             presentation_secs: *presentation_secs,
+                            damaged,
                             width: frame.width(),
                             height: frame.height(),
                             format: PixelFormat::Nv12,
@@ -354,6 +365,7 @@ impl CachedFrame {
                         data: empty_plane_slot(),
                         number: *number,
                         presentation_secs: *presentation_secs,
+                        damaged,
                         width,
                         height,
                         format: pixel_format,
@@ -379,6 +391,7 @@ impl CachedFrame {
                         data: Arc::new(yuv_data),
                         number: *number,
                         presentation_secs: *presentation_secs,
+                        damaged,
                         width,
                         height,
                         format: pixel_format,
@@ -396,6 +409,7 @@ impl CachedFrame {
                         data: Arc::new(frame_buffer),
                         number: *number,
                         presentation_secs: *presentation_secs,
+                        damaged,
                         width,
                         height,
                         format: PixelFormat::Rgba,
@@ -576,6 +590,43 @@ impl DecoderInput {
                 )
             }
         }
+    }
+}
+
+/// The hardware decoder a Linux host asks for. Both are opt-in through
+/// `CAP_LINUX_HW_DECODE`: `cuda` for NVDEC (render farm workers), `vaapi`
+/// for VA-API on an Intel or AMD GPU's render node. Otherwise the decoder
+/// runs in software.
+#[cfg(target_os = "linux")]
+fn linux_hw_device_type(
+    hw_decode_env: Option<&str>,
+    vaapi_available: bool,
+) -> Option<ffmpeg::sys::AVHWDeviceType> {
+    match hw_decode_env {
+        Some("cuda") => Some(ffmpeg::sys::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA),
+        Some("vaapi") if vaapi_available => {
+            Some(ffmpeg::sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI)
+        }
+        _ => None,
+    }
+}
+
+/// Test-only: inputs whose decoder asks for this hardware device whatever the
+/// host has, so tests reach the hardware paths with scripted media.
+#[cfg(all(test, target_os = "linux"))]
+pub(super) static TEST_HW_INPUTS: std::sync::Mutex<Vec<(PathBuf, ffmpeg::sys::AVHWDeviceType)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(all(test, target_os = "linux"))]
+fn test_forced_device(input: &DecoderInput) -> Option<ffmpeg::sys::AVHWDeviceType> {
+    match input {
+        DecoderInput::Ordinary(path) => TEST_HW_INPUTS
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(input, _)| input == path)
+            .map(|(_, device)| *device),
+        DecoderInput::Managed(_) => None,
     }
 }
 
@@ -761,13 +812,21 @@ impl FfmpegDecoder {
             {
                 Some(AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX)
             }
-            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+            #[cfg(target_os = "linux")]
             {
-                // Opt-in NVDEC for Linux GPU hosts (render farm workers).
-                match std::env::var("CAP_LINUX_HW_DECODE").as_deref() {
-                    Ok("cuda") => Some(ffmpeg::sys::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA),
-                    _ => None,
-                }
+                let hw_decode_env = std::env::var("CAP_LINUX_HW_DECODE").ok();
+                let device = linux_hw_device_type(
+                    hw_decode_env.as_deref(),
+                    hw_decode_env.as_deref() == Some("vaapi")
+                        && !cap_enc_ffmpeg::vaapi_decode_render_nodes().is_empty(),
+                );
+                #[cfg(test)]
+                let device = test_forced_device(&input).or(device);
+                device
+            }
+            #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+            {
+                None
             }
         } else {
             None
@@ -796,6 +855,7 @@ impl FfmpegDecoder {
         };
 
         let time_base = this.decoder().time_base();
+        let stream_start = this.start_time();
         let video_width = this.decoder().width();
         let video_height = this.decoder().height();
         let is_hw = this.is_hardware_accelerated();
@@ -838,9 +898,31 @@ impl FfmpegDecoder {
             }
         };
 
+        // VA-API whose driver cannot decode this profile hands FFmpeg's
+        // software formats back through a decoder opened without frame
+        // threads; reopen it in software like hardware that failed.
+        #[cfg(target_os = "linux")]
+        let vaapi = hw_device_type == Some(ffmpeg::sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI);
+        #[cfg(target_os = "linux")]
+        let hardware_fell_back = vaapi && is_hw && !frames.is_hardware_accelerated();
+        #[cfg(target_os = "linux")]
+        if hardware_fell_back {
+            info!("'{name}' hardware decode fell back to software formats; reopening in software");
+        }
+        #[cfg(not(target_os = "linux"))]
+        let hardware_fell_back = false;
+
         // Hardware that failed before its first picture decodes in software
         // from the start, so no request before that picture gets a later one.
-        if (first_frame_result.is_none() || opening_error) && is_hw {
+        if (first_frame_result.is_none() || opening_error || hardware_fell_back) && is_hw {
+            // Close the VA-API decoder, and the first picture it may still
+            // hold as a VA surface, before the software one opens, so no
+            // VA-API context stays live or is blamed for a later crash.
+            #[cfg(target_os = "linux")]
+            if vaapi {
+                drop(first_frame_result);
+                drop(this);
+            }
             let mut sw_this = match input.open(None, managed.as_ref()) {
                 Err(e) => {
                     if let Some(control) = &managed {
@@ -856,6 +938,7 @@ impl FfmpegDecoder {
             };
 
             let sw_time_base = sw_this.decoder().time_base();
+            let sw_stream_start = sw_this.start_time();
 
             let mut sw_cache = BTreeMap::<u32, CachedFrame>::new();
             let mut sw_last_active_frame = None::<u32>;
@@ -877,7 +960,11 @@ impl FfmpegDecoder {
             let mut sw_frames = sw_this.frames();
             let mut sw_converter = FrameConverter::new();
 
-            let first_software_frame = match first_frame(&mut sw_frames, managed.as_ref()) {
+            let mut sw_opening_error = false;
+            let first_software_frame = match first_frame(
+                &mut (&mut sw_frames).inspect(|frame| sw_opening_error |= frame.is_err()),
+                managed.as_ref(),
+            ) {
                 Ok(frame) => frame,
                 Err(error) => {
                     let _ = ready_tx.send(Err(error.to_string()));
@@ -892,6 +979,11 @@ impl FfmpegDecoder {
                 return;
             }
             if let Some(frame) = first_software_frame {
+                let verified_start = !sw_opening_error
+                    && frame.pts().is_some_and(|pts| {
+                        pts == sw_stream_start || Some(pts) == sw_frames.opening_keyframe_pts()
+                    })
+                    && !frame.is_corrupt();
                 let current_frame = pts_to_frame(frame.pts().unwrap_or(0), sw_time_base, fps);
                 let current_secs = super::pts_secs(frame.pts().unwrap_or(0), sw_time_base);
                 let mut cache_frame = CachedFrame::Raw {
@@ -899,7 +991,10 @@ impl FfmpegDecoder {
                     number: current_frame,
                     presentation_secs: current_secs,
                 };
-                let output = cache_frame.produce(&mut sw_converter);
+                let mut output = cache_frame.produce(&mut sw_converter);
+                if verified_start {
+                    output.frame = output.frame.with_verified_start();
+                }
                 sw_cache.insert(current_frame, cache_frame);
                 *sw_first_ever_frame.borrow_mut() = Some(output.clone());
                 *sw_last_sent_frame.borrow_mut() = Some(output);
@@ -917,6 +1012,10 @@ impl FfmpegDecoder {
             };
             let _ = ready_tx.send(Ok(sw_init_result));
 
+            let mut sw_clips = ClipSamples::new(
+                sw_first_ever_frame.borrow().as_ref(),
+                sw_cache.values().next(),
+            );
             while let Ok(r) = rx.recv() {
                 if managed_stopped(managed.as_ref()) {
                     return;
@@ -974,11 +1073,35 @@ impl FfmpegDecoder {
                         continue;
                     }
 
-                    let last_sent_number = sw_last_sent_frame.borrow().as_ref().map(|f| f.number);
-                    let is_backward_seek = last_sent_number
-                        .map(|last| requested_frame < last)
-                        .unwrap_or(false);
+                    if let Some(exact) = &exact
+                        && let Some(end) = exact.clip_end
+                    {
+                        sw_cache.clear();
+                        let result = sw_clips.read(
+                            name,
+                            &input,
+                            &mut sw_this,
+                            &mut sw_converter,
+                            ClipRequest {
+                                time_base: sw_time_base,
+                                time: requested_time,
+                                end,
+                                fps,
+                            },
+                        );
+                        sw_frames = sw_this.frames();
 
+                        match result {
+                            Ok(frame) => {
+                                let _ = reply.send(frame);
+                            }
+                            Err(error) => {
+                                tracing::warn!(name, requested_time, %error, "Could not decode clip sample");
+                                exact.fail();
+                            }
+                        }
+                        continue;
+                    }
                     if let Some(cached) = sw_cache.get_mut(&requested_frame) {
                         let data = cached.produce(&mut sw_converter);
                         if reply.send(data.frame.clone()).is_err() {
@@ -1020,6 +1143,13 @@ impl FfmpegDecoder {
                             continue;
                         }
                     }
+
+                    let returning_from_clip = sw_clips.leave();
+                    let last_sent_number = sw_last_sent_frame.borrow().as_ref().map(|f| f.number);
+                    let is_backward_seek = returning_from_clip
+                        || last_sent_number
+                            .map(|last| requested_frame < last)
+                            .unwrap_or(false);
 
                     if is_backward_seek {
                         if let Err(error) = sw_this.reset(requested_time)
@@ -1432,6 +1562,11 @@ impl FfmpegDecoder {
             return;
         }
         if let Some(frame) = first_frame_result {
+            let verified_start = !opening_error
+                && frame.pts().is_some_and(|pts| {
+                    pts == stream_start || Some(pts) == frames.opening_keyframe_pts()
+                })
+                && !frame.is_corrupt();
             let current_frame = pts_to_frame(frame.pts().unwrap_or(0), time_base, fps);
             let current_secs = super::pts_secs(frame.pts().unwrap_or(0), time_base);
             let mut cache_frame = CachedFrame::Raw {
@@ -1439,7 +1574,10 @@ impl FfmpegDecoder {
                 number: current_frame,
                 presentation_secs: current_secs,
             };
-            let output = cache_frame.produce(&mut converter);
+            let mut output = cache_frame.produce(&mut converter);
+            if verified_start {
+                output.frame = output.frame.with_verified_start();
+            }
 
             cache.insert(current_frame, cache_frame);
             *first_ever_frame.borrow_mut() = Some(output.clone());
@@ -1486,6 +1624,7 @@ impl FfmpegDecoder {
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or(0)
             .min(readahead_limit);
+        let mut clips = ClipSamples::new(first_ever_frame.borrow().as_ref(), cache.values().next());
         let mut readahead_exhausted = false;
         loop {
             let r = if readahead > 0 {
@@ -1501,6 +1640,7 @@ impl FfmpegDecoder {
                             .map(|sent| sent.number)
                             .or(last_active_frame);
                         if !readahead_exhausted && wants_readahead(&cache, anchor, readahead) {
+                            clips.leave();
                             if managed_stopped(managed.as_ref()) {
                                 return;
                             }
@@ -1613,11 +1753,36 @@ impl FfmpegDecoder {
                     continue;
                 }
 
-                let last_sent_number = last_sent_frame.borrow().as_ref().map(|f| f.number);
-                let is_backward_seek = last_sent_number
-                    .map(|last| requested_frame < last)
-                    .unwrap_or(false);
-
+                if let Some(exact) = &exact
+                    && let Some(end) = exact.clip_end
+                {
+                    cache.clear();
+                    let result = clips.read(
+                        name,
+                        &input,
+                        &mut this,
+                        &mut converter,
+                        ClipRequest {
+                            time_base,
+                            time: requested_time,
+                            end,
+                            fps,
+                        },
+                    );
+                    frames = this.frames();
+                    hardware = frames.is_hardware_accelerated();
+                    readahead_exhausted = true;
+                    match result {
+                        Ok(frame) => {
+                            let _ = reply.send(frame);
+                        }
+                        Err(error) => {
+                            tracing::warn!(name, requested_time, %error, "Could not decode clip sample");
+                            exact.fail();
+                        }
+                    }
+                    continue;
+                }
                 if let Some(cached) = cache.get_mut(&requested_frame) {
                     let data = cached.produce(&mut converter);
 
@@ -1665,6 +1830,13 @@ impl FfmpegDecoder {
                         continue;
                     }
                 }
+
+                let returning_from_clip = clips.leave();
+                let last_sent_number = last_sent_frame.borrow().as_ref().map(|f| f.number);
+                let is_backward_seek = returning_from_clip
+                    || last_sent_number
+                        .map(|last| requested_frame < last)
+                        .unwrap_or(false);
 
                 if is_backward_seek {
                     if let Err(error) = this.reset(requested_time)
@@ -2094,6 +2266,7 @@ mod cache_tests {
         CachedFrame::Processed(ProcessedFrame {
             number,
             presentation_secs: f64::from(number),
+            damaged: false,
             data: Arc::new(vec![0; bytes]),
             width: 2,
             height: 2,
@@ -2236,6 +2409,21 @@ mod cache_tests {
         assert_ne!(next.frame.data().as_ptr() as usize, ptr);
         assert_eq!(output.frame.data(), rgba.as_slice());
         assert_eq!(output.frame.data()[0], 7);
+    }
+
+    #[test]
+    fn exact_preview_does_not_trust_a_missing_timestamp_after_caching() {
+        let mut converter = FrameConverter::new();
+        let (mut cached, output) = decoded_packed(&mut converter, format::Pixel::YUV420P, 7);
+        assert!(output.frame.presentation.unwrap().damaged);
+        assert!(
+            cached
+                .produce(&mut converter)
+                .frame
+                .presentation
+                .unwrap()
+                .damaged
+        );
     }
 
     #[test]

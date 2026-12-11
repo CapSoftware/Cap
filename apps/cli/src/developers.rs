@@ -889,6 +889,7 @@ impl DevelopersArgs {
                         args.name.as_deref(),
                         args.user_id.as_deref(),
                         &developer_media::Created::default(),
+                        crate::instant_integrity::require_uploadable_file,
                     )
                     .await?;
                     if !args.wait {
@@ -897,6 +898,8 @@ impl DevelopersArgs {
                     let id = developer_media::created_id(&uploaded, "video")?;
                     let value =
                         developer_media::wait_for_video(&client, &args.app, &id, timeout).await?;
+                    crate::instant_integrity::require_uploadable_file(&args.file)
+                        .map_err(invalid)?;
                     print(&value, format)
                 }
                 DeveloperVideoCommands::Delete(args) => {
@@ -933,10 +936,15 @@ impl DevelopersArgs {
                     };
                     let client = client()?;
                     let tracked = developer_media::Created::default();
-                    let created = match (args.file, args.url) {
+                    let created = match (args.file.as_ref(), args.url) {
                         (Some(file), None) => {
                             developer_media::create_transcript_from_file(
-                                &client, &args.app, &file, &options, &tracked,
+                                &client,
+                                &args.app,
+                                file,
+                                &options,
+                                &tracked,
+                                crate::instant_integrity::require_uploadable_file,
                             )
                             .await
                         }
@@ -955,6 +963,9 @@ impl DevelopersArgs {
                     let value =
                         developer_media::wait_for_transcript(&client, &args.app, &id, timeout)
                             .await?;
+                    if let Some(file) = &args.file {
+                        crate::instant_integrity::require_uploadable_file(file).map_err(invalid)?;
+                    }
                     print_transcript_text(&value, format)
                 }
                 DeveloperTranscriptCommands::Get(args) => {

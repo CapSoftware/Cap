@@ -20,6 +20,16 @@ pub struct CursorMoveEvent {
     pub y: f64,
 }
 
+impl CursorMoveEvent {
+    // Only this exact pair marks a break. Other off-screen coordinates describe
+    // real motion and can still leave part of the cursor visible at an edge.
+    pub const HIDDEN_POSITION: (f64, f64) = (-1.0, -1.0);
+
+    pub fn is_visibility_break(&self) -> bool {
+        (self.x, self.y) == Self::HIDDEN_POSITION
+    }
+}
+
 impl PartialOrd for CursorMoveEvent {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         self.time_ms.partial_cmp(&other.time_ms)
@@ -319,7 +329,7 @@ impl CursorEvents {
                 closest.time_ms, closest.x, closest.y
             );
 
-            return Some(XY::new(closest.x, closest.y));
+            return (!closest.is_visibility_break()).then(|| XY::new(closest.x, closest.y));
         }
 
         // If no events happened before, find the earliest one
@@ -334,7 +344,7 @@ impl CursorEvents {
                 "No events before requested time, using earliest at {} with pos ({}, {})",
                 event.time_ms, event.x, event.y
             );
-            return Some(XY::new(event.x, event.y));
+            return (!event.is_visibility_break()).then(|| XY::new(event.x, event.y));
         }
 
         println!("Could not find any usable cursor position");

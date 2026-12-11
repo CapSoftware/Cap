@@ -101,7 +101,10 @@ pub fn open_blank_in_editor(cx: &mut App) {
                 cap_utils::ensure_unique_filename(&format!("{folder}.cap"), &recordings_dir)?;
             let project_path = recordings_dir.join(name);
             match create_blank_project(&project_path, &pretty_name) {
-                Ok(_) => break Ok(project_path),
+                Ok(_) => {
+                    crate::library::mark_fresh_blank(&project_path);
+                    break Ok(project_path);
+                }
                 Err(AudioProjectError::Exists(_)) if attempts < 8 => attempts += 1,
                 Err(error) => break Err(error.to_string()),
             }
@@ -111,7 +114,6 @@ pub fn open_blank_in_editor(cx: &mut App) {
         Ok(project_path) => {
             tracing::info!(path = %project_path.display(), "created a blank project");
             cx.update(|cx| {
-                crate::import::refresh_libraries(cx);
                 app_windows::open_editor(project_path, cx);
             });
         }

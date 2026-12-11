@@ -6,7 +6,7 @@ use cidre::{cg, sc};
 use core_foundation::base::TCFType;
 use core_foundation::data::{CFData, CFDataRef};
 
-use super::Screenshot;
+use super::Encoded;
 
 unsafe extern "C" {
     fn cap_capture_hdr_screenshot(
@@ -17,7 +17,7 @@ unsafe extern "C" {
     ) -> bool;
 }
 
-pub(super) async fn capture(target: &ScreenCaptureTarget) -> anyhow::Result<Screenshot> {
+pub(super) async fn capture(target: &ScreenCaptureTarget) -> anyhow::Result<Encoded> {
     let content = tokio::time::timeout(Duration::from_secs(3), sc::ShareableContent::current())
         .await
         .context("shareable content timed out")?
@@ -56,7 +56,7 @@ pub(super) async fn capture(target: &ScreenCaptureTarget) -> anyhow::Result<Scre
         }
         let png = unsafe { CFData::wrap_under_create_rule(png) };
         let heic = (!heic.is_null()).then(|| unsafe { CFData::wrap_under_create_rule(heic) });
-        Ok(Screenshot::Encoded {
+        Ok(Encoded {
             png: png.bytes().to_vec(),
             heic: heic.map(|data| data.bytes().to_vec()),
         })

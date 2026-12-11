@@ -11,6 +11,7 @@ const PREFIXES: &[&str] = &[
     "settings.feedback.",
     "settings.integrations.",
     "settings.license.",
+    "settings.mcp.",
     "settings.options.",
     "settings.prompt.",
     "settings.quality.",
@@ -43,6 +44,7 @@ const FORMATTED: &[&str] = &[
     "settings.cli.load_failed",
     "settings.cli.installs_command",
     "settings.cli.path_missing",
+    "settings.mcp.failed",
     "settings.dictionary.count",
     "settings.feedback.diagnostic.confirm_body",
     "settings.feedback.diagnostic.duration_option",
@@ -68,9 +70,9 @@ fn settings_surfaces_match_the_literals_they_replaced() {
             "Click to sign in",
         ),
         (tr::settings::sidebar::signed_in(), "Signed in"),
-        (tr::settings::sidebar::sign_in(), "Sign In"),
-        (tr::settings::sidebar::sign_out(), "Sign Out"),
-        (tr::settings::sidebar::cancel_sign_in(), "Cancel Sign In"),
+        (tr::settings::sidebar::sign_in(), "Sign in"),
+        (tr::settings::sidebar::sign_out(), "Sign out"),
+        (tr::settings::sidebar::cancel_sign_in(), "Cancel sign in"),
         (
             tr::settings::sidebar::check_for_updates(),
             "Check for updates",
@@ -118,7 +120,7 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         ),
         (tr::settings::recordings::failed(), "Recording failed"),
         (tr::settings::recordings::open_link(), "Open link"),
-        (tr::settings::recordings::save_audio(), "Save Audio"),
+        (tr::settings::recordings::save_audio(), "Save audio"),
         (tr::settings::recordings::edit(), "Edit"),
         (tr::settings::recordings::retry_upload(), "Retry upload"),
         (
@@ -151,7 +153,11 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         ),
         (tr::settings::screenshots::load_more(), "Load more"),
         (tr::settings::screenshots::copy(), "Copy to clipboard"),
-        (tr::settings::screenshots::save_as(), "Save as"),
+        (tr::settings::screenshots::save_as(), "Export…"),
+        (
+            tr::settings::screenshots::screenshot_settings(),
+            "Screenshot settings",
+        ),
         (
             tr::settings::screenshots::save_hdr_original(),
             "Save HDR original (unedited)",
@@ -162,23 +168,24 @@ fn settings_surfaces_match_the_literals_they_replaced() {
             tr::settings::quality::save_failed(),
             "Couldn't save your recording settings. Please try again.",
         ),
-        (tr::settings::quality::studio::title(), "Studio Mode"),
+        (tr::settings::quality::studio::title(), "Studio mode"),
         (
             tr::settings::quality::studio::description(),
-            "Records your screen at full resolution, up to 4K, in the highest quality, and saves it to your computer for editing. You choose the export size later, in the editor.",
+            "Records automatically at your screen's full resolution, up to 4K, and saves it to your computer for editing. You don't need to change anything here.",
         ),
         (tr::settings::quality::studio::resolution(), "Resolution"),
+        (tr::settings::quality::studio::automatic(), "Automatic"),
         (
             tr::settings::quality::studio::resolution_description(),
-            "Your screen's full resolution, up to 4K. Windows and areas record at their own size.",
+            "Set automatically to your screen's full resolution, up to 4K. Windows and areas record at their own size.",
         ),
         (
             tr::settings::quality::studio::resolution_description_several(),
-            "Each screen records at its own full resolution, up to 4K. Windows and areas record at their own size.",
+            "Set automatically to each screen's full resolution, up to 4K. Windows and areas record at their own size.",
         ),
         (
             tr::settings::quality::studio::resolution_description_compatibility(),
-            "Each screen records at its full resolution, up to 4K. With a camera on, the Smaller files setting records at up to 1600 × 1000.",
+            "Set automatically to each screen's full resolution, up to 4K. With a camera on, the Smaller files setting records at up to 1600 × 1000.",
         ),
         (tr::settings::quality::studio::recommended(), "Recommended"),
         (tr::settings::quality::studio::balanced(), "Balanced"),
@@ -205,11 +212,11 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::settings::quality::studio::frame_rate::description(),
-            "Studio Mode records up to this rate and never faster than your display refreshes. With a camera on, it records at 30 FPS or less.",
+            "Studio mode records up to this rate and never faster than your display refreshes. With a camera on, it records at 30 FPS or less.",
         ),
         (
             tr::settings::quality::studio::frame_rate::description_high(),
-            "Recording above 60 FPS uses more CPU and disk space, and some computers encode it in software. Studio Mode never records faster than your display refreshes. With a camera on, it records at 30 FPS or less.",
+            "Recording above 60 FPS uses more CPU and disk space, and some computers encode it in software. Studio mode never records faster than your display refreshes. With a camera on, it records at 30 FPS or less.",
         ),
         (
             tr::settings::quality::studio::frame_rate::fps_24(),
@@ -225,7 +232,7 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::settings::quality::studio::frame_rate::fps_60(),
-            "60 FPS (Recommended)",
+            "60 FPS (recommended)",
         ),
         (
             tr::settings::quality::studio::frame_rate::fps_120(),
@@ -257,10 +264,18 @@ fn settings_surfaces_match_the_literals_they_replaced() {
             tr::settings::quality::studio::bitrate_description(),
             "Higher keeps more detail and makes larger files. Very high values can be more than your computer's encoder delivers.",
         ),
-        (tr::settings::quality::instant::title(), "Instant Mode"),
+        (tr::settings::quality::instant::title(), "Instant mode"),
         (
             tr::settings::quality::instant::description(),
-            "Uploaded while you record, so the link is ready the moment you stop. For the best quality, use Studio Mode: it records at the highest quality your screen allows, and you can export up to 4K.",
+            "Cap uploads as you record. For more detail, record in Studio mode and export up to 4K.",
+        ),
+        (
+            tr::settings::quality::instant::auto_resolution(),
+            "Auto resolution",
+        ),
+        (
+            tr::settings::quality::instant::auto_resolution_description(),
+            "When you start recording, Cap uses recent upload speeds to choose a resolution between 480p and your maximum.",
         ),
         (
             tr::settings::quality::instant::max_resolution(),
@@ -268,11 +283,15 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::settings::quality::instant::free_plan(),
-            "720p on the free plan. Cap Pro records up to 4K.",
+            "Record up to 720p on the free plan or up to 4K with Cap Pro.",
+        ),
+        (
+            tr::settings::quality::instant::res_480p(),
+            "Smallest files for very slow connections.",
         ),
         (
             tr::settings::quality::instant::res_720p(),
-            "Smallest uploads, so links are ready fastest.",
+            "Smaller files for slower connections.",
         ),
         (
             tr::settings::quality::instant::res_1080p(),
@@ -413,31 +432,6 @@ fn settings_surfaces_match_the_literals_they_replaced() {
             "The share link is always copied",
         ),
         (
-            tr::settings::shortcuts::outcome::screenshot_open_editor(),
-            "Open editor",
-        ),
-        (
-            tr::settings::shortcuts::outcome::screenshot_open_editor_hint(),
-            "Annotate first",
-        ),
-        (tr::settings::shortcuts::outcome::screenshot_copy(), "Copy"),
-        (
-            tr::settings::shortcuts::outcome::screenshot_copy_hint(),
-            "Paste anywhere",
-        ),
-        (
-            tr::settings::shortcuts::outcome::screenshot_copy_and_edit(),
-            "Copy and edit",
-        ),
-        (
-            tr::settings::shortcuts::outcome::screenshot_copy_and_edit_hint(),
-            "Both at once",
-        ),
-        (
-            tr::settings::shortcuts::outcome::screenshot_do_nothing(),
-            "Do nothing",
-        ),
-        (
             tr::settings::shortcuts::outcome::saved_to_library(),
             "Saved to library",
         ),
@@ -535,15 +529,15 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::settings::shortcuts::label::screenshot_area(),
-            "Screenshot an area",
+            "Screenshot area",
         ),
         (
             tr::settings::shortcuts::label::screenshot_window(),
-            "Screenshot a window",
+            "Screenshot window",
         ),
         (
             tr::settings::shortcuts::label::screenshot_display(),
-            "Screenshot the display",
+            "Screenshot display",
         ),
         (
             tr::settings::shortcuts::label::start_studio(),
@@ -616,7 +610,47 @@ fn settings_surfaces_match_the_literals_they_replaced() {
             tr::settings::shortcuts::label::start_selected(),
             "Start in selected mode",
         ),
-        (tr::settings::cli::title(), "Command Line"),
+        (tr::settings::mcp::arguments(), "Arguments"),
+        (tr::settings::mcp::both(), "Record & edit"),
+        (tr::settings::mcp::capture(), "Record"),
+        (tr::settings::mcp::checking(), "Checking…"),
+        (tr::settings::mcp::cloud(), "Cloud only"),
+        (
+            tr::settings::mcp::conflict(),
+            "This agent's existing MCP configuration for 'cap' is incompatible. Check its settings and retry.",
+        ),
+        (tr::settings::mcp::copy_config(), "Copy config"),
+        (tr::settings::mcp::custom(), "Use any MCP client over stdio"),
+        (
+            tr::settings::mcp::description(),
+            "Choose what each agent can do in Cap. Only allow recording for agents you trust with your screen, camera and microphone.",
+        ),
+        (tr::settings::mcp::disable(), "Disable"),
+        (tr::settings::mcp::disabling(), "Disabling…"),
+        (tr::settings::mcp::edit(), "Edit"),
+        (tr::settings::mcp::enable(), "Enable"),
+        (tr::settings::mcp::enabled(), "Local access enabled"),
+        (tr::settings::mcp::enabling(), "Enabling…"),
+        (tr::settings::mcp::fields(), "Fields"),
+        (tr::settings::mcp::hide(), "Hide"),
+        (
+            tr::settings::mcp::instructions(),
+            "Add Cap to your client’s MCP settings, then restart it. Merge this entry with any existing servers.",
+        ),
+        (tr::settings::mcp::other_agent(), "Other agent"),
+        (
+            tr::settings::mcp::passed(),
+            "Cap’s MCP server responded with the selected tools.",
+        ),
+        (
+            tr::settings::mcp::restart(),
+            "Restart your agent after changes. Cloud tools stay available when local access is off. No CLI install needed.",
+        ),
+        (tr::settings::mcp::setup(), "Set up"),
+        (tr::settings::mcp::test(), "Test server"),
+        (tr::settings::mcp::testing(), "Testing…"),
+        (tr::settings::mcp::title(), "Connect your agent"),
+        (tr::settings::cli::title(), "Command line"),
         (
             tr::settings::cli::description(),
             "Install the Cap command for terminals, agents, scripts, and local automation.",
@@ -670,11 +704,11 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         (tr::settings::feedback::title(), "Feedback"),
         (
             tr::settings::feedback::description(),
-            "Help us improve Cap by submitting feedback or reporting bugs. We'll get right on it.",
+            "Report a problem or suggest an improvement.",
         ),
         (
             tr::settings::feedback::placeholder(),
-            "Tell us what you think about Cap...",
+            "What happened? Include the steps to reproduce it and what you expected.",
         ),
         (
             tr::settings::feedback::submit_failed(),
@@ -685,23 +719,61 @@ fn settings_surfaces_match_the_literals_they_replaced() {
             "Thank you for your feedback!",
         ),
         (tr::settings::feedback::submitting(), "Submitting..."),
-        (tr::settings::feedback::submit(), "Submit Feedback"),
-        (
-            tr::settings::feedback::community_title(),
-            "Join the Community",
-        ),
-        (
-            tr::settings::feedback::community_description(),
-            "Have questions, want to share ideas, or just hang out? Join the Cap Discord community.",
-        ),
+        (tr::settings::feedback::submit(), "Send feedback"),
         (tr::settings::feedback::join_discord(), "Join Discord"),
-        (tr::settings::feedback::debug_title(), "Debug Information"),
+        (tr::settings::feedback::performance(), "Performance"),
+        (tr::settings::feedback::frame_time(), "UI draw time"),
+        (tr::settings::feedback::cpu(), "Cap CPU"),
+        (tr::settings::feedback::logs_title(), "App logs"),
+        (tr::settings::feedback::memory(), "Cap memory"),
+        (tr::settings::feedback::disk_free(), "Free space"),
+        (tr::settings::feedback::peak(), "Peak"),
+        (tr::settings::feedback::live(), "Live"),
+        (tr::settings::feedback::paused(), "Paused"),
+        (tr::settings::feedback::pause(), "Pause"),
+        (tr::settings::feedback::resume(), "Resume"),
+        (tr::settings::feedback::report(), "View report"),
+        (tr::settings::feedback::hide_report(), "Hide report"),
+        (tr::settings::feedback::copy_metrics(), "Copy metrics"),
+        (tr::settings::feedback::copy_agent(), "Copy for agent"),
+        (tr::settings::feedback::attach(), "Attach diagnostics"),
+        (
+            tr::settings::feedback::privacy(),
+            "Diagnostics stay on this device until you share them. They exclude logs, file paths and recordings.",
+        ),
+        (
+            tr::settings::feedback::agent_hint(),
+            "Copy for agent includes your message, metrics and instructions for a Cap pull request.",
+        ),
+        (tr::settings::feedback::recent(), "Recent activity"),
+        (
+            tr::settings::feedback::no_activity(),
+            "No recent operations",
+        ),
+        (
+            tr::settings::feedback::email_notice(),
+            "Cap will email you a copy of your message and diagnostics. The report excludes logs, paths and recordings.",
+        ),
+        (tr::settings::feedback::failed(), "Failed"),
+        (tr::settings::feedback::interrupted(), "Interrupted"),
+        (tr::settings::feedback::running(), "In progress"),
+        (tr::settings::feedback::completed(), "Completed"),
+        (tr::settings::feedback::observed(), "Observed"),
+        (
+            tr::settings::feedback::unclean_exit(),
+            "Cap didn’t quit cleanly last time.",
+        ),
+        (
+            tr::settings::feedback::frozen(),
+            "The report is paused for review. Resume to refresh it.",
+        ),
+        (tr::settings::feedback::debug_title(), "Troubleshooting"),
         (
             tr::settings::feedback::debug_description(),
-            "Upload your logs to help us diagnose issues with Cap. No personal information is included.",
+            "Share redacted logs and device details with support. Logs can still contain personal information.",
         ),
         (tr::settings::feedback::uploading(), "Uploading..."),
-        (tr::settings::feedback::upload_logs(), "Upload Logs"),
+        (tr::settings::feedback::upload_logs(), "Upload logs"),
         (
             tr::settings::feedback::upload_sent(),
             "Sent. Thank you -- this helps us find the problem.",
@@ -710,20 +782,31 @@ fn settings_surfaces_match_the_literals_they_replaced() {
             tr::settings::feedback::upload_interrupted(),
             "The upload was interrupted",
         ),
-        (tr::settings::feedback::system_title(), "System Information"),
+        (
+            tr::settings::feedback::confirm_logs(),
+            "Upload logs and device details?",
+        ),
+        (
+            tr::settings::feedback::confirm_report(),
+            "Upload the full report and logs?",
+        ),
+        (
+            tr::settings::feedback::full_report_notice(),
+            "This includes redacted logs, device names, recording metadata and settings. Some personal details may remain. No media files are sent.",
+        ),
         (
             tr::settings::feedback::system_loading(),
             "Loading system information...",
         ),
         (
-            tr::settings::feedback::operating_system(),
-            "Operating System",
+            tr::settings::feedback::sync_details(),
+            "Check audio timing, permissions and recording devices.",
         ),
-        (tr::settings::feedback::capture_support(), "Capture Support"),
-        (tr::settings::feedback::app_version(), "App Version"),
+        (tr::settings::feedback::configure(), "Set up"),
+        (tr::settings::feedback::less(), "Show less"),
         (
             tr::settings::feedback::diagnostic::title(),
-            "Diagnostic Report",
+            "Audio & video sync test",
         ),
         (
             tr::settings::feedback::diagnostic::description(),
@@ -737,7 +820,7 @@ fn settings_surfaces_match_the_literals_they_replaced() {
             tr::settings::feedback::diagnostic::confirm_title(),
             "Run diagnostic?",
         ),
-        (tr::settings::feedback::diagnostic::run(), "Run Diagnostic"),
+        (tr::settings::feedback::diagnostic::run(), "Run diagnostic"),
         (
             tr::settings::feedback::diagnostic::no_cli(),
             "The Cap command-line tool was not found next to this build, so the report will cover your environment only.",
@@ -780,19 +863,19 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         ),
         (tr::settings::feedback::diagnostic::sending(), "Sending..."),
         (tr::settings::feedback::diagnostic::send(), "Send to Cap"),
-        (tr::settings::feedback::diagnostic::show_file(), "Show File"),
-        (tr::settings::feedback::diagnostic::run_again(), "Run Again"),
-        (tr::settings::feedback::diagnostic::try_again(), "Try Again"),
-        (tr::settings::feedback::diagnostic::verdict::pass(), "PASS"),
-        (tr::settings::feedback::diagnostic::verdict::warn(), "WARN"),
-        (tr::settings::feedback::diagnostic::verdict::fail(), "FAIL"),
+        (tr::settings::feedback::diagnostic::show_file(), "Show file"),
+        (tr::settings::feedback::diagnostic::run_again(), "Run again"),
+        (tr::settings::feedback::diagnostic::try_again(), "Try again"),
+        (tr::settings::feedback::diagnostic::verdict::pass(), "Pass"),
+        (tr::settings::feedback::diagnostic::verdict::warn(), "Warn"),
+        (tr::settings::feedback::diagnostic::verdict::fail(), "Fail"),
         (
             tr::settings::feedback::diagnostic::verdict::inconclusive(),
-            "INCONCLUSIVE",
+            "Inconclusive",
         ),
         (
             tr::settings::feedback::diagnostic::verdict::environment_only(),
-            "ENVIRONMENT ONLY",
+            "Environment only",
         ),
         (tr::settings::sign_in_required::title(), "Sign in required"),
         (
@@ -804,7 +887,7 @@ fn settings_surfaces_match_the_literals_they_replaced() {
             tr::settings::changelog::fetch_failed(),
             "Failed to fetch changelog",
         ),
-        (tr::settings::changelog::new(), "NEW"),
+        (tr::settings::changelog::new(), "New"),
         (tr::settings::license::title(), "Plan & license"),
         (
             tr::settings::license::description(),
@@ -815,7 +898,7 @@ fn settings_surfaces_match_the_literals_they_replaced() {
             tr::settings::license::pro_description(),
             "Your account includes cloud sharing, Pro features and a desktop license for commercial use.",
         ),
-        (tr::settings::license::desktop_name(), "Desktop License"),
+        (tr::settings::license::desktop_name(), "Desktop license"),
         (
             tr::settings::license::desktop_description(),
             "Your desktop license covers commercial recording and editing. Cap Pro adds cloud sharing and collaboration features.",
@@ -841,7 +924,7 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::settings::license::explore_desktop(),
-            "Desktop License · Commercial use of the desktop recorder and editor.",
+            "Desktop license · Commercial use of the desktop recorder and editor.",
         ),
         (
             tr::settings::license::explore_pro(),
@@ -856,9 +939,9 @@ fn settings_surfaces_match_the_literals_they_replaced() {
             "Opens cap.so/pricing in your browser.",
         ),
         (tr::settings::license::active_title(), "Desktop license"),
-        (tr::settings::license::key(), "License Key"),
+        (tr::settings::license::key(), "License key"),
         (tr::settings::license::expires(), "Expires"),
-        (tr::settings::license::deactivate(), "Deactivate License"),
+        (tr::settings::license::deactivate(), "Deactivate license"),
         (tr::settings::license::deactivating(), "Deactivating..."),
         (
             tr::settings::license::deactivate_failed(),
@@ -867,7 +950,7 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         (tr::settings::license::have_key(), "Have a license key?"),
         (tr::settings::license::placeholder(), "License key"),
         (tr::settings::license::activating(), "Activating..."),
-        (tr::settings::license::activate(), "Activate License"),
+        (tr::settings::license::activate(), "Activate license"),
         (tr::settings::license::no_instance(), "No instance ID found"),
         (
             tr::settings::license::save_failed(),
@@ -882,7 +965,7 @@ fn settings_surfaces_match_the_literals_they_replaced() {
             tr::settings::integrations::google_drive_description(),
             "Connect Google Drive for new shareable link uploads. Cap stores new videos in a private Cap folder in your Drive and continues serving them through Cap after normal access checks.",
         ),
-        (tr::settings::integrations::s3_name(), "S3 Config"),
+        (tr::settings::integrations::s3_name(), "S3 config"),
         (
             tr::settings::integrations::s3_description(),
             "Connect your own S3 bucket for complete control over your data storage. All new shareable link uploads will be automatically uploaded to your configured S3 bucket, ensuring you maintain complete ownership and control over your content. Perfect for organizations requiring data sovereignty and custom storage policies.",
@@ -903,11 +986,11 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::settings::integrations::s3::guide(),
-            "Storage Config Guide",
+            "Storage config guide",
         ),
         (
             tr::settings::integrations::s3::provider(),
-            "Storage Provider",
+            "Storage provider",
         ),
         (
             tr::settings::integrations::s3::other_provider(),
@@ -915,19 +998,19 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::settings::integrations::s3::access_key(),
-            "Access Key ID",
+            "Access key ID",
         ),
         (
             tr::settings::integrations::s3::secret_key(),
-            "Secret Access Key",
+            "Secret access key",
         ),
         (tr::settings::integrations::s3::endpoint(), "Endpoint"),
-        (tr::settings::integrations::s3::bucket(), "Bucket Name"),
+        (tr::settings::integrations::s3::bucket(), "Bucket name"),
         (tr::settings::integrations::s3::region(), "Region"),
         (tr::settings::integrations::s3::removing(), "Removing..."),
-        (tr::settings::integrations::s3::remove(), "Remove Config"),
+        (tr::settings::integrations::s3::remove(), "Remove config"),
         (tr::settings::integrations::s3::testing(), "Testing..."),
-        (tr::settings::integrations::s3::test(), "Test Connection"),
+        (tr::settings::integrations::s3::test(), "Test connection"),
         (tr::settings::integrations::s3::saving(), "Saving..."),
         (
             tr::settings::integrations::s3::fetch_failed(),
@@ -1541,23 +1624,23 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::settings::feedback::capture_supported(),
-            format!("Screen Capture: {}", "Supported"),
+            format!("Screen capture: {}", "supported"),
         ),
         (
             tr::settings::feedback::capture_unsupported(),
-            format!("Screen Capture: {}", "Not Supported"),
+            format!("Screen capture: {}", "not supported"),
         ),
         (
             tr::settings::automations::when(),
-            "When this happens".to_uppercase(),
+            "When this happens".to_string(),
         ),
         (
             tr::settings::automations::only_if(),
-            "Only run if".to_uppercase(),
+            "Only run if".to_string(),
         ),
         (
             tr::settings::automations::then(),
-            "Then do this".to_uppercase(),
+            "Then do this".to_string(),
         ),
     ];
     for (translated, literal) in assembled {
@@ -1608,7 +1691,7 @@ fn settings_surface_messages_format_like_the_code_they_replaced() {
         assert_eq!(
             tr::settings::quality::studio::frame_rate::description_match(fps),
             format!(
-                "Records at your display's refresh rate, up to {fps} FPS. Recording above 60 FPS uses more CPU and disk space. With a camera on, Studio Mode records at 30 FPS or less."
+                "Records at your display's refresh rate, up to {fps} FPS. Recording above 60 FPS uses more CPU and disk space. With a camera on, Studio mode records at 30 FPS or less."
             )
         );
     }
@@ -1635,7 +1718,7 @@ fn settings_surface_messages_format_like_the_code_they_replaced() {
         format!("Installing v{version}…")
     );
 
-    let keys = "⌘⇧4".to_string();
+    let keys = "⇧⌘4".to_string();
     let effect = tr::settings::shortcuts::effect::screenshot_area_copy();
     let mut moved = format!("Saved. Press {} in any app to {effect}.", keys);
     assert_eq!(tr::settings::shortcuts::saved(&keys, effect), moved);
@@ -1655,6 +1738,10 @@ fn settings_surface_messages_format_like_the_code_they_replaced() {
     );
 
     let error = "permission denied".to_string();
+    assert_eq!(
+        tr::settings::mcp::failed(&error),
+        format!("Check the agent's settings and retry. {error}")
+    );
     assert_eq!(
         tr::settings::cli::load_failed(&error),
         format!("Couldn't load CLI status: {error}")

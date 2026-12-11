@@ -290,6 +290,51 @@ fn a_screenshot_joins_only_a_stack_that_is_already_up(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn superseded_screenshot_copies_return_to_idle(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("store");
+    std::fs::write(
+        &store,
+        r#"{"screenshot_output":{"clipboardFormat":"image"},"general_settings":{"enableNotifications":false}}"#,
+    )
+    .unwrap();
+    crate::store::set_test_tauri_store_path(Some(store));
+    cx.update(|cx| cx.set_global(platform::TestImageWrites::default()));
+    let overlay = cx.new(|_| Overlay::default());
+    let recording = bundle(&dir, "recording");
+    overlay.update(cx, |overlay, cx| {
+        overlay.add(recording, MediaKind::Recording, cx)
+    });
+    let shots = [
+        bundle(&dir, "shot").join("original.png"),
+        dir.path().join("standalone.png"),
+    ];
+    let states = shots.map(|path| {
+        image::RgbImage::new(4, 4).save(&path).unwrap();
+        let id = overlay.update(cx, |overlay, cx| {
+            overlay.screenshot_captured(Some(&path), cx);
+            let id = overlay.entries[0].id;
+            overlay.copy(id, cx);
+            assert!(overlay.entry(id).unwrap().state.is_busy());
+            id
+        });
+        crate::screenshot_output::clipboard::begin_copy();
+        cx.run_until_parked();
+        overlay.read_with(cx, |overlay, cx| {
+            let entry = overlay.entry(id).unwrap();
+            assert!(entry.task.is_none());
+            assert_eq!(cx.global::<platform::TestImageWrites>().0.get(), 0);
+            (entry.state.clone(), entry.settle.is_some())
+        })
+    });
+    crate::store::set_test_tauri_store_path(None);
+    assert_eq!(
+        states,
+        [(ActionState::Idle, false), (ActionState::Idle, false)]
+    );
+}
+
+#[gpui::test]
 fn coming_back_from_a_capture_drops_recordings_deleted_meanwhile(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let kept = bundle(&dir, "kept");

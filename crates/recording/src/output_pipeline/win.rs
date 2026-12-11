@@ -37,15 +37,29 @@ fn get_muxer_buffer_size() -> usize {
         .unwrap_or(DEFAULT_MUXER_BUFFER_SIZE)
 }
 
-pub(super) fn reference_video_frame(frame: &ffmpeg::frame::Video) -> ffmpeg::frame::Video {
-    let mut reference = ffmpeg::frame::Video::empty();
+fn try_reference_video_frame(
+    frame: &ffmpeg::frame::Video,
+) -> Result<ffmpeg::frame::Video, ffmpeg::Error> {
+    let mut reference = cap_media_info::try_empty_video_frame()?;
     let status = unsafe { ffmpeg::ffi::av_frame_ref(reference.as_mut_ptr(), frame.as_ptr()) };
-
-    if status >= 0 {
-        reference
-    } else {
-        frame.clone()
+    if status < 0 {
+        return Err(status.into());
     }
+    Ok(reference)
+}
+
+pub(super) fn reference_video_frame(frame: &ffmpeg::frame::Video) -> Option<ffmpeg::frame::Video> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static FAILURES: AtomicU64 = AtomicU64::new(0);
+    try_reference_video_frame(frame)
+        .inspect_err(|error| {
+            let failures = FAILURES.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+            if failures.is_power_of_two() {
+                warn!(%error, failures, "Failed to retain a video frame for replay");
+            }
+        })
+        .ok()
 }
 
 struct FrameDropTracker {
@@ -456,19 +470,19 @@ impl Muxer for WindowsMuxer {
                             let (ffmpeg_frame, ts) = match pacer.next(&video_rx, &pause_flag) {
                                 Paced::Frame(frame, timestamp) => match frame.as_ffmpeg() {
                                     Ok(f) => {
-                                        last_ffmpeg_frame = Some(reference_video_frame(&f));
+                                        last_ffmpeg_frame = reference_video_frame(&f);
                                         (Some(f), timestamp)
                                     }
                                     Err(e) => {
                                         warn!("Failed to convert frame: {e:?}");
                                         (
-                                            last_ffmpeg_frame.as_ref().map(reference_video_frame),
+                                            last_ffmpeg_frame.as_ref().and_then(reference_video_frame),
                                             timestamp,
                                         )
                                     }
                                 },
                                 Paced::Repeat(timestamp) => (
-                                    last_ffmpeg_frame.as_ref().map(reference_video_frame),
+                                    last_ffmpeg_frame.as_ref().and_then(reference_video_frame),
                                     timestamp,
                                 ),
                                 Paced::End => break,
@@ -542,12 +556,19 @@ mod tests {
     use super::reference_video_frame;
 
     #[test]
+    fn missing_video_planes_cannot_be_retained_for_replay() {
+        let empty = ffmpeg::frame::Video::empty();
+        assert!(super::try_reference_video_frame(&empty).is_err());
+        assert!(reference_video_frame(&empty).is_none());
+    }
+
+    #[test]
     fn retained_software_frame_shares_pixels_and_survives_original() {
         let mut original = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::BGRA, 16, 12);
         original.set_pts(Some(417));
         original.data_mut(0)[..4].copy_from_slice(&[11, 22, 33, 44]);
 
-        let retained = reference_video_frame(&original);
+        let retained = reference_video_frame(&original).unwrap();
 
         assert_eq!(retained.data(0).as_ptr(), original.data(0).as_ptr());
         assert_eq!(retained.format(), original.format());
@@ -570,12 +591,12 @@ mod tests {
     #[test]
     fn repeated_static_software_frames_reuse_retained_pixels() {
         let original = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::BGRA, 16, 12);
-        let retained = reference_video_frame(&original);
+        let retained = reference_video_frame(&original).unwrap();
         let pointer = retained.data(0).as_ptr();
         let buffer = unsafe { (*retained.as_ptr()).buf[0] };
 
         for _ in 0..8 {
-            let replay = reference_video_frame(&retained);
+            let replay = reference_video_frame(&retained).unwrap();
             assert_eq!(replay.data(0).as_ptr(), pointer);
             assert_eq!(unsafe { ffmpeg::ffi::av_buffer_get_ref_count(buffer) }, 3);
             drop(replay);
@@ -1455,7 +1476,8 @@ pub(crate) fn camera_frame_to_ffmpeg(
             (data, ffmpeg_format)
         };
 
-    let mut ffmpeg_frame = ffmpeg::frame::Video::new(final_format, frame.width, frame.height);
+    let mut ffmpeg_frame =
+        cap_media_info::try_video_frame(final_format, frame.width, frame.height)?;
     let flip = frame.is_bottom_up && frame.pixel_format != cap_camera_windows::PixelFormat::UYVY422;
 
     match frame.pixel_format {

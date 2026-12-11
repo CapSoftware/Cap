@@ -41,6 +41,17 @@ fn create_project(path: &Path) {
     .unwrap();
 }
 
+fn settings() -> Mp4ExportSettings {
+    Mp4ExportSettings {
+        fps: 10,
+        resolution_base: XY::new(64, 64),
+        compression: ExportCompression::Maximum,
+        custom_bpp: None,
+        force_ffmpeg_decoder: false,
+        optimize_filesize: false,
+    }
+}
+
 async fn export(project: &Path, output: &Path) -> Result<std::path::PathBuf, String> {
     let base = Box::pin(
         ExporterBase::builder(project.to_path_buf())
@@ -50,18 +61,7 @@ async fn export(project: &Path, output: &Path) -> Result<std::path::PathBuf, Str
     )
     .await
     .unwrap();
-    Box::pin(
-        Mp4ExportSettings {
-            fps: 10,
-            resolution_base: XY::new(64, 64),
-            compression: ExportCompression::Maximum,
-            custom_bpp: None,
-            force_ffmpeg_decoder: false,
-            optimize_filesize: false,
-        }
-        .export(base, |_| true),
-    )
-    .await
+    Box::pin(settings().export(base, |_| true)).await
 }
 
 #[tokio::test]
@@ -79,5 +79,150 @@ async fn mp4_export_returns_the_path_it_wrote() {
         assert!(written.is_file(), "{requested}");
         assert!(!directory.path().join(requested).exists(), "{requested}");
         fs::remove_file(&written).unwrap();
+    }
+}
+
+fn assert_rendered(output: &Path, total: u32) {
+    let decoded = Command::new("ffmpeg")
+        .args(["-v", "error", "-xerror", "-i"])
+        .arg(output)
+        .args([
+            "-map",
+            "0:v:0",
+            "-fps_mode",
+            "passthrough",
+            "-f",
+            "framemd5",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        decoded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&decoded.stderr)
+    );
+    let frames = String::from_utf8(decoded.stdout).unwrap();
+    assert_eq!(
+        frames.lines().filter(|line| !line.starts_with('#')).count(),
+        total as usize
+    );
+}
+
+fn export_reserved(project: &Path, output: &Path) {
+    fs::write(output, b"").unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let base = Box::pin(
+            ExporterBase::builder(project.to_owned())
+                .with_config(ProjectConfiguration::default())
+                .with_reserved_output(output.to_owned(), output.to_owned(), true)
+                .build_for_mp4(Default::default()),
+        )
+        .await
+        .unwrap();
+        let total = base.total_frames(settings().fps);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = Box::pin(settings().export_prepared(base, move |frame| tx.send(frame).is_ok()))
+            .await
+            .unwrap();
+        assert_eq!(path, output);
+        let frames = rx.try_iter().collect::<Vec<_>>();
+        assert!(frames.ends_with(&(0..total).collect::<Vec<_>>()));
+        assert_rendered(&path, total);
+    });
+}
+
+#[test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
+fn reserved_mp4_leaves_project_thumbnails_untouched() {
+    let directory = tempfile::tempdir().unwrap();
+    let project = directory.path().join("project.cap");
+    create_project(&project);
+    let output = directory.path().join("reserved.mp4");
+    let screenshots = project.join("screenshots");
+    let thumbnail = screenshots.join("display.jpg");
+    export_reserved(&project, &output);
+    assert!(!screenshots.exists());
+
+    let victim = directory.path().join("unrelated");
+    fs::write(&victim, b"original").unwrap();
+    fs::create_dir(&screenshots).unwrap();
+    fs::hard_link(&victim, &thumbnail).unwrap();
+    export_reserved(&project, &output);
+    assert_eq!(fs::read(&victim).unwrap(), b"original");
+    assert_eq!(fs::read(&thumbnail).unwrap(), b"original");
+    fs::remove_file(&thumbnail).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(&victim, &thumbnail).unwrap();
+        export_reserved(&project, &output);
+        assert_eq!(fs::read_link(&thumbnail).unwrap(), victim);
+        assert_eq!(fs::read(&victim).unwrap(), b"original");
+        fs::remove_file(&thumbnail).unwrap();
+
+        fs::remove_dir(&screenshots).unwrap();
+        let outside = directory.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        symlink(&outside, &screenshots).unwrap();
+        export_reserved(&project, &output);
+        assert_eq!(fs::read_link(&screenshots).unwrap(), outside);
+        assert!(!outside.join("display.jpg").exists());
+        fs::remove_file(&screenshots).unwrap();
+    }
+
+    // Dropping each runtime drains the detached screenshot writer before checking its effects.
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(export(&project, &directory.path().join("ordinary.mp4")))
+        .unwrap();
+    image::open(thumbnail).unwrap();
+}
+
+#[cfg(feature = "test-hooks")]
+#[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
+async fn mp4_progress_cancellation_wins_over_hardware_failure() {
+    let directory = tempfile::tempdir().unwrap();
+    let project = directory.path().join("project.cap");
+    create_project(&project);
+    for cancel in [true, false] {
+        let output = directory.path().join(format!("export-{cancel}.mp4"));
+        fs::write(&output, b"").unwrap();
+        let mut base = Box::pin(
+            ExporterBase::builder(project.clone())
+                .with_config(ProjectConfiguration::default())
+                .with_reserved_output(output.clone(), output.clone(), false)
+                .build_for_mp4(Default::default()),
+        )
+        .await
+        .unwrap();
+        assert!(!base.uses_streaming_audio());
+        let total = base.total_frames(settings().fps);
+        base.fail_video_encoder_at(1);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut cancel_once = cancel;
+        let result = Box::pin(settings().export_prepared(base, move |frame| {
+            tx.send(frame).unwrap();
+            frame != 1 || !std::mem::take(&mut cancel_once)
+        }))
+        .await;
+        let frames = rx.try_iter().collect::<Vec<_>>();
+        if cancel {
+            assert_eq!(result, Err("Export cancelled".into()));
+            assert_eq!(frames, [0, 1]);
+        } else {
+            assert_eq!(result.unwrap(), output);
+            assert_rendered(&output, total);
+            assert_eq!(frames.iter().filter(|&&frame| frame == 0).count(), 2);
+            assert!(frames.ends_with(&(0..total).collect::<Vec<_>>()));
+        }
     }
 }

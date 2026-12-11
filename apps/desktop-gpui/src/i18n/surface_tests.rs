@@ -21,6 +21,9 @@ pub(super) fn is_main_surface_key(key: &str) -> bool {
 }
 
 const FORMATTED: &[&str] = &[
+    "main.after_capture.list",
+    "main.after_capture.pair",
+    "main.after_capture.summary",
     "main.device.format.available",
     "main.device.format.apply_failed",
     "main.device.format.channels",
@@ -39,6 +42,8 @@ const FORMATTED: &[&str] = &[
     "main.recovery.error.storage",
     "main.recovery.segments",
     "main.recovery.segments_with_duration",
+    "main.slow_upload.keep_resolution",
+    "main.slow_upload.use_resolution",
     "main.storage.blocked",
     "main.storage.can_start",
     "main.storage.check_failed",
@@ -58,7 +63,7 @@ fn main_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::main::mode::hover::studio_description(),
-            "Saves to your computer and opens the editor when you stop. Choose recording quality in settings.",
+            "Records at your screen's full resolution, up to 4K, by default. Nothing to set up. Opens the editor when you stop.",
         ),
         (
             tr::main::mode::hover::screenshot_description(),
@@ -68,7 +73,7 @@ fn main_surfaces_match_the_literals_they_replaced() {
             tr::main::mode::hover::quality_settings(),
             "Quality settings",
         ),
-        (tr::main::mode::info::title(), "Recording Modes"),
+        (tr::main::mode::info::title(), "Recording modes"),
         (tr::main::mode::info::current(), "Current"),
         (tr::main::mode::info_tooltip(), "Recording mode info"),
         (tr::camera::blur::light(), "Light"),
@@ -153,10 +158,14 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (tr::main::target::display(), "Display"),
         (tr::main::target::window(), "Window"),
         (tr::main::target::area(), "Area"),
-        (tr::main::target::camera_only(), "Camera Only"),
-        (tr::main::target::audio_only(), "Audio Only"),
-        (tr::main::target::solo_title(), "Camera or audio only"),
+        (tr::main::target::camera_only(), "Camera only"),
+        (tr::main::target::audio_only(), "Audio only"),
+        (tr::main::target::camera(), "Camera"),
+        (tr::main::target::audio(), "Audio"),
+        (tr::main::target::start_note(), "Start note"),
+        (tr::main::target::choose_camera(), "Choose a camera"),
         (tr::main::target::choose_display(), "Choose a display"),
+        (tr::main::target::choose_microphone(), "Choose a microphone"),
         (tr::main::target::choose_window(), "Choose a window"),
         (tr::main::target::no_displays(), "No displays found"),
         (
@@ -171,8 +180,8 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (tr::main::target::heading(), "Choose a capture source"),
         (tr::main::device::camera(), "Camera"),
         (tr::main::device::microphone(), "Microphone"),
-        (tr::main::device::no_camera(), "No Camera"),
-        (tr::main::device::no_microphone(), "No Microphone"),
+        (tr::main::device::no_camera(), "No camera"),
+        (tr::main::device::no_microphone(), "No microphone"),
         (tr::main::device::no_cameras(), "No cameras found"),
         (
             tr::main::device::no_matching_cameras(),
@@ -185,10 +194,9 @@ fn main_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::main::device::heading(),
-            "Choose your camera and microphone",
+            "Choose your recording settings",
         ),
-        (tr::main::device::system_audio_on(), "Record System Audio"),
-        (tr::main::device::system_audio_off(), "No System Audio"),
+        (tr::main::device::open_teleprompter(), "Open teleprompter"),
         (tr::main::device::pill::on(), "On"),
         (tr::main::device::pill::off(), "Off"),
         (tr::main::device::pill::not_connected(), "Not connected"),
@@ -234,11 +242,11 @@ fn main_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::main::library::view_all_recordings(),
-            "View All Recordings",
+            "View all recordings",
         ),
         (
             tr::main::library::view_all_screenshots(),
-            "View All Screenshots",
+            "View all screenshots",
         ),
         (
             tr::main::library::no_matching_recordings(),
@@ -271,13 +279,37 @@ fn main_surfaces_match_the_literals_they_replaced() {
         ),
         (tr::common::yes(), "Yes"),
         (tr::common::no(), "No"),
-        (tr::main::header::help(), "Help & Tour"),
+        (tr::main::header::help(), "Help & tour"),
         (tr::main::header::settings(), "Settings"),
         (tr::main::header::screenshots(), "Screenshots"),
         (tr::main::header::recordings(), "Recordings"),
         (tr::main::header::notes(), "Notes"),
-        (tr::main::header::teleprompter(), "Teleprompter"),
+        (tr::main::header::editor(), "Editor"),
+        (tr::main::after_shot::heading(), "After a screenshot"),
+        (tr::main::after_shot::copy(), "Copy to clipboard"),
+        (tr::main::after_shot::editor(), "Open in editor"),
+        (tr::main::after_shot::shortcuts(), "Keyboard shortcuts"),
+        (tr::main::after_shot::set_up(), "Set up"),
+        (tr::main::after_shot::edit(), "Edit"),
+        (tr::main::target::scrolling(), "Scrolling"),
+        (tr::main::target::read_text(), "Copy text"),
+        (tr::main::target::timer(), "Timer"),
+        (tr::main::after_capture::show_card(), "show a card"),
+        (tr::main::after_capture::copy(), "copy it"),
+        (tr::main::after_capture::save(), "save it"),
+        (tr::main::after_capture::upload(), "get a link"),
+        (
+            tr::main::after_capture::open_editor(),
+            "open it in the editor",
+        ),
+        (tr::main::after_capture::pin(), "pin it"),
+        (tr::main::after_capture::keep(), "keep it in Recent"),
+        (tr::main::after_capture::change(), "Change"),
+        (tr::main::after_capture::freeze(), "Freeze screen"),
+        (tr::main::after_capture::recent(), "Recent captures"),
+        (tr::main::after_capture::open(), "Open"),
         (tr::main::header::library(), "Library"),
+        (tr::main::header::menu(), "Menu"),
         (tr::main::plan::personal(), "Personal"),
         (tr::main::plan::commercial(), "Commercial"),
         (tr::main::clip::record_new(), "Record a new clip"),
@@ -291,13 +323,18 @@ fn main_surfaces_match_the_literals_they_replaced() {
             "Recording paused. Cap will hide before resuming.",
         ),
         (tr::main::recording::resume(), "Resume"),
-        (tr::main::recording::cancel(), "Cancel Recording"),
+        (tr::main::recording::cancel(), "Cancel recording"),
         (tr::main::recording::stopping(), "Stopping..."),
-        (tr::main::recording::stop(), "Stop Recording"),
+        (tr::main::recording::stop(), "Stop recording"),
         (tr::common::back(), "Back"),
         (tr::common::search(), "Search"),
         (tr::common::loading(), "Loading..."),
         (tr::common::close(), "Close"),
+        (tr::main::slow_upload::title(), "Upload fell behind"),
+        (
+            tr::main::slow_upload::body(),
+            "Last time, Cap recorded faster than it could upload. Use a lower resolution for this recording only?",
+        ),
         (tr::main::storage::title(), "Low storage"),
         (tr::main::storage::record_anyway(), "Record anyway"),
         (tr::common::go_back(), "Go back"),
@@ -316,6 +353,12 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (
             tr::main::sign_in::timed_out(),
             "Sign in timed out. Try again.",
+        ),
+        (tr::main::link_stop::title(), "Stop recording?"),
+        (tr::main::link_stop::stop(), "Stop recording"),
+        (
+            tr::main::link_stop::message(),
+            "An app or website wants to stop your current recording.",
         ),
         (tr::main::link_start::title(), "Start recording?"),
         (tr::main::link_start::start(), "Start recording"),
@@ -345,21 +388,53 @@ fn main_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::main::sign_in::message(),
-            "Instant Mode uploads while you record, so your shareable link is ready the moment you stop.",
+            "Instant mode uploads while you record, so your shareable link is ready the moment you stop.",
         ),
         (
             tr::main::sign_in::open_browser_again(),
             "Open browser again",
         ),
-        (tr::main::sign_in::sign_in(), "Sign In"),
+        (tr::main::sign_in::sign_in(), "Sign in"),
         (tr::main::sign_in::use_studio(), "Use Studio"),
         (tr::main::sign_in::not_now(), "Not now"),
         (tr::main::sign_in::waiting(), "Waiting for your browser"),
-        (tr::main::sign_in::title(), "Sign in to use Instant Mode"),
+        (tr::main::sign_in::title(), "Sign in to use Instant mode"),
         (tr::main::clean_capture::title(), "Keep your capture clean"),
-        (tr::main::recovery::title(), "Incomplete Recording"),
+        (tr::main::recovery::title(), "Incomplete recording"),
         (tr::main::recovery::recover(), "Recover"),
         (tr::main::recovery::discard(), "Discard"),
+        (
+            tr::main::recovery::unverified(),
+            "The recording could not be verified. Recover saves a local copy only.",
+        ),
+        (
+            tr::main::recovery::local_unverified_warning(),
+            "Unverified recording · Saved locally",
+        ),
+        (
+            tr::main::recovery::incomplete_audio(),
+            "Audio is incomplete. Recover saves a local copy only.",
+        ),
+        (
+            tr::main::recovery::local_audio_warning(),
+            "Incomplete audio · Saved locally",
+        ),
+        (
+            tr::main::recovery::incomplete_video(),
+            "Video is incomplete. Recover saves a local copy only.",
+        ),
+        (
+            tr::main::recovery::local_video_warning(),
+            "Incomplete video · Saved locally",
+        ),
+        (
+            tr::main::recovery::incomplete_both(),
+            "Audio and video are incomplete. Recover saves a local copy only.",
+        ),
+        (
+            tr::main::recovery::local_both_warning(),
+            "Incomplete audio and video · Saved locally",
+        ),
         (
             tr::main::recovery::error::still_recording(),
             "Another Cap process is still recording this. Try again when that recording stops.",
@@ -384,6 +459,10 @@ fn main_surfaces_match_the_literals_they_replaced() {
             tr::controls::draw::window_unavailable(),
             "Drawing works in display and area recordings",
         ),
+        (
+            tr::controls::draw::desktop_unavailable(),
+            "Drawing isn't available on this desktop",
+        ),
         (tr::controls::draw::pen(), "Pen, ⇧ for a straight line"),
         (
             tr::controls::draw::highlighter(),
@@ -394,13 +473,13 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (tr::controls::draw::undo(), "Undo"),
         (tr::controls::draw::clear(), "Clear all"),
         (tr::controls::stop::error(), "Error"),
-        (tr::controls::confirm::restart_title(), "Confirm Restart"),
+        (tr::controls::confirm::restart_title(), "Confirm restart"),
         (
             tr::controls::confirm::restart_message(),
             "Are you sure you want to restart the recording? The current recording will be discarded.",
         ),
         (tr::controls::confirm::restart(), "Restart"),
-        (tr::controls::confirm::delete_title(), "Confirm Delete"),
+        (tr::controls::confirm::delete_title(), "Confirm delete"),
         (
             tr::controls::confirm::delete_message(),
             "Are you sure you want to delete the recording?",
@@ -505,7 +584,7 @@ fn main_surfaces_match_the_literals_they_replaced() {
             "Your camera is unblurred and not mirrored.",
         ),
         (tr::camera::waiting_title(), "Waiting for camera access"),
-        (tr::onboarding::modes::instant::title(), "Instant Mode"),
+        (tr::onboarding::modes::instant::title(), "Instant mode"),
         (
             tr::onboarding::modes::instant::tagline(),
             "Record & share in seconds",
@@ -530,7 +609,7 @@ fn main_surfaces_match_the_literals_they_replaced() {
             tr::onboarding::modes::instant::feature_4(),
             "Browser-based playback",
         ),
-        (tr::onboarding::modes::studio::title(), "Studio Mode"),
+        (tr::onboarding::modes::studio::title(), "Studio mode"),
         (
             tr::onboarding::modes::studio::tagline(),
             "Professional editing tools",
@@ -557,7 +636,7 @@ fn main_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::onboarding::modes::screenshot::title(),
-            "Screenshot Mode",
+            "Screenshot mode",
         ),
         (
             tr::onboarding::modes::screenshot::tagline(),
@@ -628,12 +707,13 @@ fn main_surfaces_match_the_literals_they_replaced() {
             tr::onboarding::error::save_sound(),
             "Could not save the sound preference.",
         ),
-        (tr::onboarding::welcome::get_started(), "Get Started"),
+        (tr::onboarding::welcome::get_started(), "Get started"),
         (
             tr::onboarding::welcome::click_or_press(),
             "Click here, or press",
         ),
-        (tr::onboarding::welcome::space_key(), "Space"),
+        (tr::onboarding::welcome::enter_key(), "Enter"),
+        (tr::onboarding::welcome::title(), "Welcome"),
         (
             tr::onboarding::welcome::tagline(),
             "The open source screen sharing app for everyone.",
@@ -653,32 +733,32 @@ fn main_surfaces_match_the_literals_they_replaced() {
             tr::onboarding::toggle::subtitle(),
             "Toggle between modes with a single click from the main Cap window.",
         ),
-        (tr::onboarding::faq::title(), "Frequently Asked Questions"),
+        (tr::onboarding::faq::title(), "Frequently asked questions"),
         (
             tr::onboarding::faq::subtitle(),
             "Everything you need to know to get started.",
         ),
         (
             tr::onboarding::customize::shortcuts::title(),
-            "Keyboard Shortcuts",
+            "Keyboard shortcuts",
         ),
         (
             tr::onboarding::customize::shortcuts::description(),
             "Global hotkeys for recording, screenshots, and switching modes",
         ),
-        (tr::onboarding::customize::s3::title(), "Custom S3 Storage"),
+        (tr::onboarding::customize::s3::title(), "Custom S3 storage"),
         (
             tr::onboarding::customize::s3::description(),
             "Connect your own S3-compatible bucket for full control over your recordings",
         ),
-        (tr::onboarding::customize::domain::title(), "Custom Domain"),
+        (tr::onboarding::customize::domain::title(), "Custom domain"),
         (
             tr::onboarding::customize::domain::description(),
             "Use your own domain for shareable links instead of cap.so",
         ),
         (
             tr::onboarding::customize::preferences::title(),
-            "Recording Preferences",
+            "Recording preferences",
         ),
         (
             tr::onboarding::customize::preferences::description(),
@@ -692,7 +772,7 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (tr::onboarding::faq::pricing_link(), "View pricing plans ↗"),
         (tr::onboarding::nav::relaunch(), "Relaunch Cap"),
         (tr::onboarding::nav::continue_to_cap(), "Continue to Cap"),
-        (tr::onboarding::nav::start(), "Start Using Cap"),
+        (tr::onboarding::nav::start(), "Start using Cap"),
         (tr::onboarding::nav::next(), "Continue"),
         (tr::onboarding::nav::back(), "←  Back"),
         (
@@ -704,15 +784,15 @@ fn main_surfaces_match_the_literals_they_replaced() {
             "Press Enter ↵ or use ← → arrow keys",
         ),
         (tr::onboarding::nav::skip(), "Skip the tour"),
-        (tr::onboarding::demo::start_recording(), "Start Recording"),
+        (tr::onboarding::demo::start_recording(), "Start recording"),
         (tr::onboarding::demo::stopped(), "Stopped"),
         (tr::onboarding::demo::link_ready(), "Link ready to share!"),
         (tr::onboarding::demo::copied(), "Copied!"),
         (tr::onboarding::demo::copy(), "Copy"),
-        (tr::onboarding::demo::editor(), "Cap Editor"),
+        (tr::onboarding::demo::editor(), "Cap editor"),
         (tr::onboarding::demo::export(), "Export"),
-        (tr::onboarding::demo::style(), "STYLE"),
-        (tr::onboarding::demo::background(), "BACKGROUND"),
+        (tr::onboarding::demo::style(), "Style"),
+        (tr::onboarding::demo::background(), "Background"),
         (tr::onboarding::demo::export_complete(), "Export complete!"),
         (tr::onboarding::demo::exporting(), "Exporting..."),
         (tr::onboarding::demo::save(), "Save"),
@@ -746,15 +826,15 @@ fn main_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::main::mode::header::instant(),
-            format!("{} Mode", Mode::Instant.panel_title()),
+            format!("{} mode", Mode::Instant.panel_title()),
         ),
         (
             tr::main::mode::header::studio(),
-            format!("{} Mode", Mode::Studio.panel_title()),
+            format!("{} mode", Mode::Studio.panel_title()),
         ),
         (
             tr::main::mode::header::screenshot(),
-            format!("{} Mode", Mode::Screenshot.panel_title()),
+            format!("{} mode", Mode::Screenshot.panel_title()),
         ),
     ];
     for (translated, literal) in assembled {
@@ -825,6 +905,8 @@ fn recovery_errors_name_the_folder_and_say_nothing_was_deleted() {
 
 #[test]
 fn main_surface_messages_format_like_the_code_they_replaced() {
+    assert_eq!(tr::main::slow_upload::use_resolution("480p"), "Use 480p");
+    assert_eq!(tr::main::slow_upload::keep_resolution("4K"), "Keep 4K");
     for count in [0, 3, 4, 8] {
         assert_eq!(
             tr::main::device::format::channels(count),

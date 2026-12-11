@@ -16,6 +16,7 @@ or executed by its production runtime.
 | `instant-mode-performance-macos.py` | Orchestrates profiling runs, records phase metrics, and validates recording output |
 | `instant-mode-process-sampler.c`    | Samples CPU, memory, energy, I/O, wakeups, syscalls, and related process counters  |
 | `instant-mode-action-macos.swift`   | Sends debug actions to the running app and reads its macOS window state            |
+| `recording-link.swift`              | Checks the recording and dialog before sending or approving a recording command    |
 
 The Python harness compiles the C and Swift helpers into the selected artifact
 directory. Compiled helper binaries are not written to the repository.
@@ -48,12 +49,18 @@ recordings, or upload profiling artifacts separately.
 - The repository's existing debug desktop app and `target/debug/cap` CLI
 - Camera, microphone, screen-recording, and Automation permissions for the
   process running the local app
-- Accessibility permission for the terminal running the harness, so it can
-  press Start recording on the confirmation a start link shows
+- Accessibility permission for the terminal to confirm Start and Stop in Cap
+- The default Cap session log level (Info) and a readable recording library
 - A camera and microphone available to the local development app
 
 Do not start another desktop development server for the harness. Use the
-already-running local app.
+already-running local app. If several copies are running, pass `--app-pid`.
+
+The profiler and the desktop check in `verify-recording-pipeline.mjs` require
+a fresh Start confirmation and one new project. They check the same Cap
+process, recording lock, session log and project before sending Stop and again
+before clicking its confirmation. If a check fails, inspect Cap. You may need
+to stop the test recording yourself.
 
 ## Run a profile
 
@@ -111,8 +118,12 @@ their raw samples when studying startup or shutdown, where processes can appear
 or exit during a phase. A stable process list does not prove that a workload or
 foreground capture target stayed unchanged.
 
-Run the profiler's measurement regression tests with:
+Run the synthetic tests from the repository root.
 
 ```bash
 python3 -B scripts/test-instant-mode-performance.py
+node --test scripts/verify-desktop-recording.test.mjs
+test_dir=$(mktemp -d)
+xcrun swiftc scripts/recording-link.swift scripts/test-recording-link.swift -o "$test_dir/test-recording-link"
+"$test_dir/test-recording-link"
 ```

@@ -2,6 +2,7 @@ use super::cadence::FrameCadenceGate;
 use super::linux_dmabuf_import;
 use super::linux_shm::{self, SharedMapping, ShmSegment};
 use super::*;
+use crate::cursor::wayland::{WaylandCursorImage, WaylandCursorSample, WaylandCursorSender};
 use crate::feeds::microphone::{self, MicrophoneFeed, MicrophoneFeedLock};
 use crate::ffmpeg::FFmpegVideoFrame;
 use crate::output_pipeline::{
@@ -37,6 +38,8 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 
 mod frame_scaler;
+mod pactl_subscribe;
+mod portal_grants;
 
 #[cfg(test)]
 mod x11_tests;
@@ -105,7 +108,11 @@ struct WaylandInputConfig {
     node_id: u32,
     fps: u32,
     crop_bounds: Option<CropBounds>,
+    window: bool,
     portal_session: WaylandPortalSession,
+    /// Where the portal's cursor metadata goes; `Some` only when the portal
+    /// sends the cursor as metadata, so the video has none drawn in.
+    cursor: Option<WaylandCursorSender>,
 }
 
 struct WaylandPortalSession {
@@ -121,21 +128,38 @@ impl WaylandPortalSession {
             let session = session.clone();
             async move {
                 let _ = dropped.await;
-                let result = tokio::time::timeout(Duration::from_secs(3), session.close())
-                    .await
-                    .context("Wayland screen capture portal session close timed out")?;
-                if let Err(ashpd::Error::Portal(ashpd::PortalError::ZBus(
-                    ashpd::zbus::Error::MethodError(name, _, _),
-                ))) = &result
-                    && matches!(
-                        name.as_str(),
-                        "org.freedesktop.DBus.Error.UnknownObject"
-                            | "org.freedesktop.DBus.Error.UnknownMethod"
-                    )
-                {
+                let failure =
+                    match tokio::time::timeout(Duration::from_secs(3), session.close()).await {
+                        Ok(Ok(())) => return Ok(()),
+                        Ok(Err(error)) => error,
+                        Err(_) => {
+                            return match portal_close_confirmed(
+                                PortalCloseFailure::TimedOut,
+                                wayland_compositor_alive(),
+                            ) {
+                                Some(reason) => {
+                                    tracing::info!(
+                                        reason,
+                                        "Wayland screen capture portal session counted as closed"
+                                    );
+                                    Ok(())
+                                }
+                                None => Err(anyhow!(
+                                    "Wayland screen capture portal session close timed out"
+                                )),
+                            };
+                        }
+                    };
+                let kind = portal_method_error(&failure)
+                    .map_or(PortalCloseFailure::Other, PortalCloseFailure::Method);
+                if let Some(reason) = portal_close_confirmed(kind, wayland_compositor_alive()) {
+                    tracing::info!(
+                        reason,
+                        "Wayland screen capture portal session counted as closed"
+                    );
                     return Ok(());
                 }
-                result.context("close Wayland screen capture portal session")
+                Err(failure).context("close Wayland screen capture portal session")
             }
         };
         if let Some(scope) = crate::output_pipeline::PipelineBuildScope::current() {
@@ -154,6 +178,163 @@ impl WaylandPortalSession {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum PortalCloseFailure<'a> {
+    Method(&'a str),
+    TimedOut,
+    Other,
+}
+
+/// Whether a portal session close that failed still counts as closed, and
+/// why. A session the portal no longer knows, or a portal service that has
+/// left the bus, cannot be casting. A slow portal might be, unless the
+/// compositor it casts from is gone too, as at logout. Anything else stays
+/// unconfirmed.
+fn portal_close_confirmed(
+    failure: PortalCloseFailure<'_>,
+    compositor_alive: bool,
+) -> Option<&'static str> {
+    match failure {
+        PortalCloseFailure::Method(
+            "org.freedesktop.DBus.Error.UnknownObject" | "org.freedesktop.DBus.Error.UnknownMethod",
+        ) => Some("the portal no longer has the session"),
+        PortalCloseFailure::Method(
+            "org.freedesktop.DBus.Error.ServiceUnknown" | "org.freedesktop.DBus.Error.Disconnected",
+        ) => Some("the portal service is gone"),
+        PortalCloseFailure::Method("org.freedesktop.DBus.Error.NoReply") if !compositor_alive => {
+            Some("the portal did not reply and the compositor is gone")
+        }
+        PortalCloseFailure::TimedOut if !compositor_alive => {
+            Some("the close timed out and the compositor is gone")
+        }
+        _ => None,
+    }
+}
+
+fn portal_method_error(error: &ashpd::Error) -> Option<&str> {
+    let error = match error {
+        ashpd::Error::Portal(ashpd::PortalError::ZBus(error)) | ashpd::Error::Zbus(error) => error,
+        _ => return None,
+    };
+    match error {
+        ashpd::zbus::Error::MethodError(name, _, _) => Some(name.as_str()),
+        _ => None,
+    }
+}
+
+/// Whether the Wayland compositor this process casts from still accepts
+/// connections. Unknown counts as alive.
+fn wayland_compositor_alive() -> bool {
+    compositor_socket_alive(
+        std::env::var_os("WAYLAND_DISPLAY").as_deref(),
+        std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
+    )
+}
+
+fn compositor_socket_alive(
+    display: Option<&std::ffi::OsStr>,
+    runtime_dir: Option<&std::ffi::OsStr>,
+) -> bool {
+    let Some(display) = display else {
+        return true;
+    };
+    let socket = std::path::Path::new(display);
+    let socket = if socket.is_absolute() {
+        socket.to_path_buf()
+    } else {
+        let Some(runtime_dir) = runtime_dir else {
+            return true;
+        };
+        std::path::Path::new(runtime_dir).join(socket)
+    };
+    // Only a socket nobody listens on, or one that is not there, means the
+    // compositor is gone; any other failure (permissions, no free file
+    // descriptors) says nothing about it.
+    match std::os::unix::net::UnixStream::connect(socket) {
+        Ok(_) => true,
+        Err(error) => !matches!(
+            error.kind(),
+            std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+        ),
+    }
+}
+
+#[cfg(test)]
+mod portal_close_tests {
+    use super::{PortalCloseFailure, compositor_socket_alive, portal_close_confirmed};
+
+    #[test]
+    fn only_a_gone_portal_or_a_gone_compositor_confirms_a_failed_close() {
+        let method = PortalCloseFailure::Method;
+        for compositor_alive in [true, false] {
+            for name in [
+                "org.freedesktop.DBus.Error.UnknownObject",
+                "org.freedesktop.DBus.Error.UnknownMethod",
+                "org.freedesktop.DBus.Error.ServiceUnknown",
+                "org.freedesktop.DBus.Error.Disconnected",
+            ] {
+                assert!(
+                    portal_close_confirmed(method(name), compositor_alive).is_some(),
+                    "{name} compositor_alive={compositor_alive}"
+                );
+            }
+            assert!(
+                portal_close_confirmed(
+                    method("org.freedesktop.DBus.Error.Failed"),
+                    compositor_alive
+                )
+                .is_none()
+            );
+            assert!(portal_close_confirmed(PortalCloseFailure::Other, compositor_alive).is_none());
+        }
+        for slow in [
+            method("org.freedesktop.DBus.Error.NoReply"),
+            PortalCloseFailure::TimedOut,
+        ] {
+            assert!(
+                portal_close_confirmed(slow, true).is_none(),
+                "a slow portal on a live compositor stays unconfirmed: {slow:?}"
+            );
+            assert!(
+                portal_close_confirmed(slow, false).is_some(),
+                "a slow portal with the compositor gone is closed: {slow:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_compositor_is_gone_only_when_its_socket_refuses_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().as_os_str();
+        let display = std::ffi::OsStr::new("wayland-test");
+        let listener =
+            std::os::unix::net::UnixListener::bind(dir.path().join("wayland-test")).unwrap();
+        assert!(compositor_socket_alive(Some(display), Some(runtime)));
+        let absolute = dir.path().join("wayland-test");
+        assert!(compositor_socket_alive(Some(absolute.as_os_str()), None));
+        drop(listener);
+        assert!(!compositor_socket_alive(Some(display), Some(runtime)));
+        assert!(!compositor_socket_alive(
+            Some(std::ffi::OsStr::new("wayland-none")),
+            Some(runtime)
+        ));
+        assert!(
+            compositor_socket_alive(None, Some(runtime)),
+            "no display: unknown counts as alive"
+        );
+        assert!(
+            compositor_socket_alive(Some(display), None),
+            "no runtime dir: unknown counts as alive"
+        );
+        let file = dir.path().join("not-a-dir");
+        std::fs::write(&file, b"").unwrap();
+        assert!(
+            compositor_socket_alive(Some(file.join("wayland-0").as_os_str()), None),
+            "any other connect error says nothing: unknown counts as alive"
+        );
+    }
+}
+
 pub struct VideoSource {
     info: VideoInfo,
     stop_token: CancellationToken,
@@ -163,8 +344,22 @@ impl ScreenCaptureConfig<X11Capture> {
     pub async fn to_sources(
         &self,
     ) -> anyhow::Result<(VideoSourceConfig, Option<SystemAudioSourceConfig>)> {
+        self.to_sources_with_wayland_cursor(None)
+            .await
+            .map(|(video, system_audio, _)| (video, system_audio))
+    }
+
+    /// [`Self::to_sources`], and on Wayland, when `cursor` is given and the
+    /// portal can send the cursor as metadata, the cursor goes to `cursor`
+    /// instead of into the video. The `bool` says whether it does.
+    pub async fn to_sources_with_wayland_cursor(
+        &self,
+        cursor: Option<WaylandCursorSender>,
+    ) -> anyhow::Result<(VideoSourceConfig, Option<SystemAudioSourceConfig>, bool)> {
+        let mut cursor_track = false;
         let source = if prefers_wayland_portal() {
-            let (video_info, input) = create_wayland_source_config(self).await?;
+            let (video_info, input) = create_wayland_source_config(self, cursor).await?;
+            cursor_track = input.cursor.is_some();
             VideoSourceConfig {
                 video_info,
                 input: LinuxInputConfig::Wayland(input),
@@ -235,7 +430,7 @@ impl ScreenCaptureConfig<X11Capture> {
             None
         };
 
-        Ok((source, system_audio))
+        Ok((source, system_audio, cursor_track))
     }
 }
 
@@ -375,6 +570,8 @@ struct WaylandPortalCapture {
     stream: PortalStream,
     fd: OwnedFd,
     portal_session: WaylandPortalSession,
+    /// The portal sends the cursor as buffer metadata instead of drawing it.
+    cursor_metadata: bool,
 }
 
 struct PipewireCaptureState {
@@ -382,6 +579,10 @@ struct PipewireCaptureState {
     scaler: Option<FrameScaler>,
     video_info: VideoInfo,
     crop_bounds: Option<CropBounds>,
+    video_crop_meta: bool,
+    keep_shape: bool,
+    outside_region_logged: bool,
+    cursor: Option<WaylandCursorSender>,
     video_tx: mpsc::Sender<FFmpegVideoFrame>,
     health_tx: output_pipeline::HealthSender,
     stop_requested: Arc<AtomicBool>,
@@ -389,6 +590,8 @@ struct PipewireCaptureState {
     sent: Arc<AtomicU64>,
     dropped: Arc<AtomicU64>,
     rate_limited: Arc<AtomicU64>,
+    cursor_only_empty: Arc<AtomicU64>,
+    cursor_only_corrupted: Arc<AtomicU64>,
     capture_clock: Instant,
     cadence_gate: FrameCadenceGate,
     /// Reads frames with a GPU-tiled modifier; `None` without a usable EGL.
@@ -407,17 +610,43 @@ impl PipewireCaptureState {
 
 async fn create_wayland_source_config(
     config: &ScreenCaptureConfig<X11Capture>,
+    cursor: Option<WaylandCursorSender>,
 ) -> anyhow::Result<(VideoInfo, WaylandInputConfig)> {
-    let portal =
-        open_wayland_portal(&config.config.linux_source, config.config.show_cursor).await?;
+    let portal = open_wayland_portal(
+        &config.config.linux_source,
+        config.config.show_cursor,
+        cursor.is_some(),
+        Some(&config.config.display),
+    )
+    .await?;
+    record_wayland_share_place(WaylandSharePlace {
+        position: portal.stream.position(),
+        size: portal.stream.size(),
+    });
     if matches!(config.config.linux_source, LinuxCaptureSource::Area) {
         let displays = Display::list();
-        let selected = displays
+        let display = displays
             .iter()
             .find(|display| display.id() == config.config.display)
-            .and_then(|display| display.raw_handle().logical_bounds())
+            .map(Display::raw_handle);
+        let selected = display
+            .and_then(|display| display.logical_bounds())
             .ok_or_else(|| anyhow!("Selected Wayland display is no longer available"))?;
+        let same_output = display.is_some_and(|display| {
+            portal
+                .stream
+                .mapping_id()
+                .is_some_and(|name| display.is_wayland_output(name))
+        });
+        tracing::info!(
+            position = ?portal.stream.position(),
+            size = ?portal.stream.size(),
+            mapping_id = ?portal.stream.mapping_id(),
+            same_output,
+            "Wayland area stream"
+        );
         if !wayland_area_matches_display(
+            same_output,
             portal.stream.position(),
             portal.stream.size(),
             selected,
@@ -430,8 +659,35 @@ async fn create_wayland_source_config(
         LinuxCaptureSource::Area => config.config.crop_bounds,
         LinuxCaptureSource::Display | LinuxCaptureSource::Window { .. } => None,
     };
+    let window = matches!(
+        config.config.linux_source,
+        LinuxCaptureSource::Window { .. }
+    );
+    let window_size = if window {
+        let probe_started = Instant::now();
+        let size = wayland_window_frame_size(&portal).await;
+        let probe_ms = probe_started.elapsed().as_millis() as u64;
+        match size {
+            Ok((width, height)) => {
+                tracing::info!(
+                    width,
+                    height,
+                    probe_ms,
+                    portal_size = ?portal.stream.size(),
+                    "Wayland window recording takes the window's own size"
+                );
+                i32::try_from(width).ok().zip(i32::try_from(height).ok())
+            }
+            Err(error) => {
+                tracing::warn!(%error, probe_ms, "Wayland window size unknown; using the portal's");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let video_info = wayland_video_info(
-        portal.stream.size(),
+        window_size.or(portal.stream.size()),
         config.video_info,
         &config.config.linux_source,
     );
@@ -443,28 +699,85 @@ async fn create_wayland_source_config(
             node_id: portal.stream.pipe_wire_node_id(),
             fps: config.config.fps,
             crop_bounds,
+            window,
             portal_session: portal.portal_session,
+            cursor: cursor.filter(|_| portal.cursor_metadata),
         },
     ))
 }
 
+/// The size a picked window's frames have once cut to the window: GNOME
+/// shares a window in a monitor-sized buffer with the window in one corner,
+/// and its portal reports the monitor's size, so the stream size alone makes
+/// a video that is mostly black. Read from one frame of a second connection
+/// to the same stream.
+async fn wayland_window_frame_size(portal: &WaylandPortalCapture) -> anyhow::Result<(u32, u32)> {
+    let proxy: Screencast<'static> = Screencast::new()
+        .await
+        .context("connect to XDG Desktop Portal ScreenCast")?;
+    let fd = proxy
+        .open_pipe_wire_remote(&portal.portal_session.session)
+        .await
+        .context("open PipeWire remote to size the Wayland window")?;
+    let frame = first_wayland_window_frame(fd, portal.stream.pipe_wire_node_id()).await?;
+    Ok((frame.inner.width() & !1, frame.inner.height() & !1))
+}
+
+/// Where the screen share the portal last started sits on the desktop, in
+/// logical points, as the portal reported it (either half may be missing).
+/// The app reads it before a recording is armed, so none of its own windows
+/// is left on a display that is being recorded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WaylandSharePlace {
+    pub position: Option<(i32, i32)>,
+    pub size: Option<(i32, i32)>,
+}
+
+static LAST_WAYLAND_SHARE: std::sync::Mutex<Option<WaylandSharePlace>> =
+    std::sync::Mutex::new(None);
+
+fn record_wayland_share_place(place: WaylandSharePlace) {
+    if let Ok(mut last) = LAST_WAYLAND_SHARE.lock() {
+        *last = Some(place);
+    }
+}
+
+/// The place [`create_wayland_source_config`] last recorded, taken so a later
+/// start never reads an earlier share.
+pub fn take_wayland_share_place() -> Option<WaylandSharePlace> {
+    LAST_WAYLAND_SHARE
+        .lock()
+        .ok()
+        .and_then(|mut last| last.take())
+}
+
+/// `cursor_track`: send the cursor as metadata when the portal can, so it
+/// is recorded as its own track; otherwise `show_cursor` decides.
 async fn open_wayland_portal(
     source: &LinuxCaptureSource,
     show_cursor: bool,
+    cursor_track: bool,
+    display: Option<&DisplayId>,
 ) -> anyhow::Result<WaylandPortalCapture> {
     let proxy: Screencast<'static> = Screencast::new()
         .await
         .context("connect to XDG Desktop Portal ScreenCast")?;
+    let cursor_mode = portal_cursor_mode(&proxy, show_cursor, cursor_track).await;
+    portal_grants::open(&proxy, source, cursor_mode, display).await
+}
+
+async fn request_wayland_portal(
+    proxy: &Screencast<'static>,
+    source: &LinuxCaptureSource,
+    cursor_mode: CursorMode,
+    restore_token: Option<&str>,
+    persist_mode: PersistMode,
+) -> anyhow::Result<(WaylandPortalCapture, Option<String>)> {
     let session = proxy
         .create_session()
         .await
         .context("create XDG Desktop Portal ScreenCast session")?;
     let portal_session = WaylandPortalSession::new(session);
-    let cursor_mode = if show_cursor {
-        CursorMode::Embedded
-    } else {
-        CursorMode::Hidden
-    };
 
     proxy
         .select_sources(
@@ -472,8 +785,8 @@ async fn open_wayland_portal(
             cursor_mode,
             wayland_source_type(source),
             false,
-            None,
-            PersistMode::DoNot,
+            restore_token,
+            persist_mode,
         )
         .await
         .context("select Wayland screen capture source")?;
@@ -494,11 +807,70 @@ async fn open_wayland_portal(
         .await
         .context("open PipeWire remote for Wayland screen capture")?;
 
-    Ok(WaylandPortalCapture {
-        stream,
-        fd,
-        portal_session,
+    Ok((
+        WaylandPortalCapture {
+            stream,
+            fd,
+            portal_session,
+            cursor_metadata: cursor_mode == CursorMode::Metadata,
+        },
+        response.restore_token().map(str::to_string),
+    ))
+}
+
+/// The cursor mode Cap asks the portal for. Only a cursor track reads the
+/// portal's modes; everything else asks as before.
+async fn portal_cursor_mode(
+    proxy: &Screencast<'static>,
+    show_cursor: bool,
+    cursor_track: bool,
+) -> CursorMode {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+    let measured = cursor_metadata_desktop(desktop.as_deref());
+    if cursor_track && !measured {
+        tracing::info!(
+            ?desktop,
+            "keeping the cursor drawn into the video on this desktop"
+        );
+    }
+    let metadata_available = cursor_track
+        && measured
+        && match proxy.available_cursor_modes().await {
+            Ok(modes) => {
+                tracing::info!(?modes, "screen capture portal cursor modes");
+                modes.contains(CursorMode::Metadata)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not read the portal's cursor modes");
+                false
+            }
+        };
+    wayland_cursor_mode(show_cursor, metadata_available)
+}
+
+/// Desktops whose portals were measured sending the cursor as metadata. Every
+/// other desktop keeps the cursor drawn into the video, as before: a portal
+/// that lists metadata but never sends it would leave a recording with no
+/// cursor at all.
+fn cursor_metadata_desktop(xdg_current_desktop: Option<&str>) -> bool {
+    xdg_current_desktop.is_some_and(|desktops| {
+        desktops
+            .split(':')
+            .any(|desktop| desktop == "GNOME" || desktop == "KDE")
     })
+}
+
+/// The cursor as metadata when it is recorded as its own track and the
+/// portal offers that, else drawn into the video or left out as
+/// `show_cursor` says.
+fn wayland_cursor_mode(show_cursor: bool, metadata_available: bool) -> CursorMode {
+    if metadata_available {
+        CursorMode::Metadata
+    } else if show_cursor {
+        CursorMode::Embedded
+    } else {
+        CursorMode::Hidden
+    }
 }
 
 pub(crate) fn prefers_wayland_portal() -> bool {
@@ -520,12 +892,19 @@ fn wayland_source_type(source: &LinuxCaptureSource) -> ashpd::enumflags2::BitFla
     }
 }
 
+/// `same_output`: the stream's `mapping_id` names the selected output. Some
+/// portals (xdg-desktop-portal-hyprland 1.5) report position (0, 0) and the
+/// buffer size for every monitor, so only the name tells them apart.
 fn wayland_area_matches_display(
+    same_output: bool,
     stream_position: Option<(i32, i32)>,
     stream_size: Option<(i32, i32)>,
     selected: LogicalBounds,
     only_display: bool,
 ) -> bool {
+    if same_output {
+        return true;
+    }
     stream_position.map_or(only_display, |(x, y)| {
         f64::from(x) == selected.position().x() && f64::from(y) == selected.position().y()
     }) && stream_size.map_or(only_display, |(width, height)| {
@@ -571,7 +950,9 @@ fn capture_wayland(
         node_id,
         fps,
         crop_bounds,
+        window,
         portal_session: _portal_session,
+        cursor,
     } = input;
     capture_pipewire_node(
         video_info,
@@ -580,11 +961,181 @@ fn capture_wayland(
             node_id,
             fps,
             crop_bounds,
+            video_crop_meta: window,
+            keep_shape: window,
+            cursor,
         },
         video_tx,
         stop_token,
         health_tx,
     )
+}
+
+/// How long a window screenshot waits for the window's first frame once the
+/// user has picked it.
+const WAYLAND_WINDOW_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+const WAYLAND_WINDOW_FRAME_FPS: u32 = 30;
+
+/// One frame of a window the user picks in the desktop's own window picker
+/// (the ScreenCast portal's window source): Wayland lets no app find or grab
+/// another app's window itself. The frame keeps the size the compositor
+/// shares it at.
+pub(crate) async fn capture_wayland_window_frame(id: WindowId) -> anyhow::Result<image::RgbImage> {
+    let WaylandPortalCapture {
+        stream,
+        fd,
+        portal_session,
+        ..
+    } = open_wayland_portal(&LinuxCaptureSource::Window { id }, false, false, None).await?;
+    let node_id = stream.pipe_wire_node_id();
+    tracing::info!(
+        node_id,
+        size = ?stream.size(),
+        "window picked for a screenshot; waiting for its frame"
+    );
+    let frame = first_wayland_window_frame(fd, node_id).await;
+    drop(portal_session);
+    let frame = frame?;
+    tracing::info!(
+        width = frame.inner.width(),
+        height = frame.inner.height(),
+        "window frame received"
+    );
+    bgrz_frame_to_rgb(&frame.inner)
+}
+
+/// How long a kept screen share approval gets to restore before Cap gives it
+/// up: restoring answers at once, so anything longer is the desktop's share
+/// dialog, which a screenshot must never bring up.
+const WAYLAND_RESTORE_WAIT: Duration = Duration::from_secs(2);
+
+pub enum WaylandCursorFrame {
+    Frame(image::RgbImage),
+    NoGrant,
+    GrantDropped,
+}
+
+pub(crate) async fn capture_wayland_display_frame_with_cursor(
+    display: &DisplayId,
+) -> anyhow::Result<WaylandCursorFrame> {
+    let proxy: Screencast<'static> = Screencast::new()
+        .await
+        .context("connect to XDG Desktop Portal ScreenCast")?;
+    let restored =
+        portal_grants::restore_only(&proxy, display, CursorMode::Embedded, WAYLAND_RESTORE_WAIT)
+            .await?;
+    let WaylandPortalCapture {
+        stream,
+        fd,
+        portal_session,
+        ..
+    } = match restored {
+        portal_grants::Restored::Capture(capture) => capture,
+        portal_grants::Restored::NoGrant => return Ok(WaylandCursorFrame::NoGrant),
+        portal_grants::Restored::Dropped => return Ok(WaylandCursorFrame::GrantDropped),
+    };
+    let frame = first_wayland_window_frame(fd, stream.pipe_wire_node_id()).await;
+    drop(portal_session);
+    Ok(WaylandCursorFrame::Frame(bgrz_frame_to_rgb(&frame?.inner)?))
+}
+
+/// `false` when the person declines, or when no approval could be kept for the
+/// display they shared (a stream no output can be matched to).
+pub async fn ask_wayland_cursor_grant() -> anyhow::Result<bool> {
+    let proxy: Screencast<'static> = Screencast::new()
+        .await
+        .context("connect to XDG Desktop Portal ScreenCast")?;
+    match portal_grants::open(
+        &proxy,
+        &LinuxCaptureSource::Display,
+        CursorMode::Embedded,
+        None,
+    )
+    .await
+    {
+        Ok(capture) => Ok(portal_grants::kept(&capture, CursorMode::Embedded)),
+        Err(error) if portal_grants::cancelled(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+async fn first_wayland_window_frame(fd: OwnedFd, node_id: u32) -> anyhow::Result<FFmpegVideoFrame> {
+    let (video_tx, mut video_rx) = mpsc::channel(2);
+    let (health_tx, _health_rx) = tokio::sync::mpsc::channel(16);
+    let stop = CancellationToken::new();
+    let capture = tokio::task::spawn_blocking({
+        let stop = stop.clone();
+        move || {
+            capture_pipewire_node(
+                native_size_video_info(),
+                PipewireNodeInput {
+                    fd,
+                    node_id,
+                    fps: WAYLAND_WINDOW_FRAME_FPS,
+                    crop_bounds: None,
+                    video_crop_meta: true,
+                    keep_shape: false,
+                    cursor: None,
+                },
+                video_tx,
+                stop,
+                health_tx,
+            )
+        }
+    });
+    let frame = tokio::time::timeout(WAYLAND_WINDOW_FRAME_TIMEOUT, video_rx.next()).await;
+    stop.cancel();
+    drop(video_rx);
+    // The capture loop checks the stop every 20 ms; a PipeWire call that never
+    // returns must not hold the caller up with it.
+    let ended = match tokio::time::timeout(Duration::from_secs(3), capture).await {
+        Ok(joined) => joined.context("Wayland window capture task failed")?,
+        Err(_) => Err(anyhow!("The window capture did not stop")),
+    };
+    match frame {
+        Ok(Some(frame)) => {
+            if let Err(error) = ended {
+                tracing::debug!(%error, "Wayland window stream ended after its frame");
+            }
+            Ok(frame)
+        }
+        Ok(None) => Err(ended
+            .err()
+            .unwrap_or_else(|| anyhow!("The window stream ended before its first frame"))),
+        Err(_) => Err(anyhow!(
+            "The selected window shared no frame within {} seconds",
+            WAYLAND_WINDOW_FRAME_TIMEOUT.as_secs()
+        )),
+    }
+}
+
+/// No size: frames keep the size they arrive at (see [`prepare_pipewire_frame`]).
+fn native_size_video_info() -> VideoInfo {
+    VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 0, 0, WAYLAND_WINDOW_FRAME_FPS)
+}
+
+fn bgrz_frame_to_rgb(frame: &ffmpeg::frame::Video) -> anyhow::Result<image::RgbImage> {
+    if frame.format() != ffmpeg::format::Pixel::BGRZ {
+        bail!("Unexpected window frame format {:?}", frame.format());
+    }
+    let (width, height) = (frame.width(), frame.height());
+    if width == 0 || height == 0 {
+        bail!("The window frame is empty");
+    }
+    let stride = frame.stride(0);
+    let data = frame.data(0);
+    let row_len = width as usize * 4;
+    if stride < row_len || data.len() < stride * (height as usize - 1) + row_len {
+        bail!("The window frame is shorter than its size");
+    }
+    let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+    for row in data.chunks(stride).take(height as usize) {
+        for pixel in row[..row_len].chunks_exact(4) {
+            rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+        }
+    }
+    image::RgbImage::from_raw(width, height, rgb)
+        .ok_or_else(|| anyhow!("The window frame could not be read"))
 }
 
 /// A PipeWire video node to capture: the portal's remote and node, or in
@@ -594,6 +1145,15 @@ struct PipewireNodeInput {
     node_id: u32,
     fps: u32,
     crop_bounds: Option<CropBounds>,
+    /// Cut each frame to the region the producer marks as its content
+    /// (`SPA_META_VideoCrop`): GNOME shares a window in a monitor-sized
+    /// buffer with the window in one corner.
+    video_crop_meta: bool,
+    /// A window recording: frames whose size differs from the video's (the
+    /// window was resized) are fitted into it with their shape kept.
+    keep_shape: bool,
+    /// Read each buffer's cursor metadata (`SPA_META_Cursor`) into this.
+    cursor: Option<WaylandCursorSender>,
 }
 
 fn capture_pipewire_node(
@@ -608,6 +1168,10 @@ fn capture_pipewire_node(
     let sent = Arc::new(AtomicU64::new(0));
     let dropped = Arc::new(AtomicU64::new(0));
     let rate_limited = Arc::new(AtomicU64::new(0));
+    let self_mapped_before = PIPEWIRE_SELF_MAPPED_FRAMES.load(Ordering::Relaxed);
+    PIPEWIRE_MAPPING_CHECK_REFUSED.store(false, Ordering::Relaxed);
+    let cursor_only_empty = Arc::new(AtomicU64::new(0));
+    let cursor_only_corrupted = Arc::new(AtomicU64::new(0));
     let started = Instant::now();
 
     let thread_loop = unsafe { pw::thread_loop::ThreadLoopBox::new(Some("cap-wayland"), None) }
@@ -635,6 +1199,10 @@ fn capture_pipewire_node(
         scaler: None,
         video_info,
         crop_bounds: input.crop_bounds,
+        video_crop_meta: input.video_crop_meta,
+        keep_shape: input.keep_shape,
+        outside_region_logged: false,
+        cursor: input.cursor,
         video_tx,
         health_tx,
         stop_requested: stop_requested.clone(),
@@ -642,6 +1210,8 @@ fn capture_pipewire_node(
         sent: sent.clone(),
         dropped: dropped.clone(),
         rate_limited: rate_limited.clone(),
+        cursor_only_empty: cursor_only_empty.clone(),
+        cursor_only_corrupted: cursor_only_corrupted.clone(),
         capture_clock: started,
         cadence_gate: FrameCadenceGate::new(1_000_000_000 / i64::from(input.fps.max(1))),
         importer,
@@ -668,6 +1238,18 @@ fn capture_pipewire_node(
         })
         .param_changed(|stream, state, id, param| {
             match update_pipewire_format(state, id, param) {
+                Ok(change @ (PipewireFormatChange::DmaBuf | PipewireFormatChange::Memory))
+                    if state.video_crop_meta || state.cursor.is_some() =>
+                {
+                    if let Err(error) = request_buffer_meta(
+                        stream,
+                        state.video_crop_meta,
+                        state.cursor.is_some(),
+                        change == PipewireFormatChange::DmaBuf,
+                    ) {
+                        state.set_fatal_error(error.to_string());
+                    }
+                }
                 Ok(PipewireFormatChange::DmaBuf) => {
                     // A compositor that only shares DMA-BUFs (niri) still has to
                     // be told the consumer takes them.
@@ -745,6 +1327,11 @@ fn capture_pipewire_node(
         sent = sent.load(Ordering::Relaxed),
         dropped = dropped.load(Ordering::Relaxed),
         rate_limited = rate_limited.load(Ordering::Relaxed),
+        self_mapped = PIPEWIRE_SELF_MAPPED_FRAMES
+            .load(Ordering::Relaxed)
+            .saturating_sub(self_mapped_before),
+        cursor_only_empty = cursor_only_empty.load(Ordering::Relaxed),
+        cursor_only_corrupted = cursor_only_corrupted.load(Ordering::Relaxed),
         elapsed_ms = started.elapsed().as_millis() as u64,
         "Linux Wayland PipeWire capture stopped"
     );
@@ -816,7 +1403,276 @@ fn update_pipewire_format(
     })
 }
 
+/// Asks for each buffer's crop region when `crop`, its cursor when `cursor`,
+/// and for DMA-BUFs as [`request_dmabuf_buffers`] does when `dmabuf`.
+fn request_buffer_meta(
+    stream: &pw::stream::Stream,
+    crop: bool,
+    cursor: bool,
+    dmabuf: bool,
+) -> anyhow::Result<()> {
+    let mut params = Vec::new();
+    if crop {
+        let meta = spa::pod::object!(
+            spa::utils::SpaTypes::ObjectParamMeta,
+            spa::param::ParamType::Meta,
+            spa::pod::Property::new(
+                spa::sys::SPA_PARAM_META_type,
+                spa::pod::Value::Id(spa::utils::Id(spa::sys::SPA_META_VideoCrop)),
+            ),
+            spa::pod::Property::new(
+                spa::sys::SPA_PARAM_META_size,
+                spa::pod::Value::Int(std::mem::size_of::<spa::sys::spa_meta_region>() as i32),
+            )
+        );
+        params.push(serialize_pod(meta, "PipeWire crop metadata parameter")?);
+    }
+    if cursor {
+        params.push(cursor_meta_param()?);
+    }
+    if dmabuf {
+        params.push(dmabuf_buffers_param()?);
+    }
+    let mut pods = params
+        .iter()
+        .map(|bytes| {
+            spa::pod::Pod::from_bytes(bytes)
+                .ok_or_else(|| anyhow!("create PipeWire stream parameter"))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    stream
+        .update_params(&mut pods)
+        .context("ask PipeWire for the screen capture buffer metadata")
+}
+
+/// Bytes of cursor metadata holding a `width` x `height` 32-bit image.
+fn cursor_meta_size(width: usize, height: usize) -> i32 {
+    (std::mem::size_of::<spa::sys::spa_meta_cursor>()
+        + std::mem::size_of::<spa::sys::spa_meta_bitmap>()
+        + width * height * 4) as i32
+}
+
+/// Cursor metadata with room for its image. A range, so the producer's own
+/// size (GNOME asks for 384 x 384) is met: a fixed size it does not
+/// share leaves the buffers without cursor metadata.
+fn cursor_meta_param() -> anyhow::Result<Vec<u8>> {
+    let meta = spa::pod::object!(
+        spa::utils::SpaTypes::ObjectParamMeta,
+        spa::param::ParamType::Meta,
+        spa::pod::Property::new(
+            spa::sys::SPA_PARAM_META_type,
+            spa::pod::Value::Id(spa::utils::Id(spa::sys::SPA_META_Cursor)),
+        ),
+        spa::pod::Property::new(
+            spa::sys::SPA_PARAM_META_size,
+            spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+                spa::utils::ChoiceFlags::empty(),
+                spa::utils::ChoiceEnum::Range {
+                    default: cursor_meta_size(256, 256),
+                    min: cursor_meta_size(1, 1),
+                    max: cursor_meta_size(1024, 1024),
+                },
+            ))),
+        )
+    );
+    serialize_pod(meta, "PipeWire cursor metadata parameter")
+}
+
+/// The cursor one buffer carries, placed in the recorded frame. `size` is the
+/// stream's frame size and `crop` the part of it Cap records. An id of 0 means
+/// the pointer is off the stream.
+fn cursor_sample(
+    meta: &spa::buffer::meta::MetaCursor,
+    size: spa::utils::Rectangle,
+    crop: Option<CropBounds>,
+    at: Instant,
+) -> WaylandCursorSample {
+    if !meta.is_valid() {
+        return WaylandCursorSample {
+            at,
+            position: None,
+            image: None,
+        };
+    }
+    let (left, top, width, height) = match crop {
+        Some(crop) => (
+            crop.position().x(),
+            crop.position().y(),
+            crop.size().width(),
+            crop.size().height(),
+        ),
+        None => (0.0, 0.0, f64::from(size.width), f64::from(size.height)),
+    };
+    let position = (width > 0.0 && height > 0.0).then(|| {
+        (
+            (f64::from(meta.position().x) - left) / width,
+            (f64::from(meta.position().y) - top) / height,
+        )
+    });
+    let image = meta.bitmap().and_then(|bitmap| {
+        let hotspot = (f64::from(meta.hotspot().x), f64::from(meta.hotspot().y));
+        cursor_bitmap_rgba(bitmap).map(|(width, height, rgba)| WaylandCursorImage {
+            width,
+            height,
+            rgba,
+            hotspot,
+        })
+    });
+    WaylandCursorSample {
+        at,
+        position,
+        image,
+    }
+}
+
+/// A cursor bitmap as straight RGBA rows; a 0 x 0 bitmap is the hidden
+/// cursor. `None` for a format Cap does not read.
+fn cursor_bitmap_rgba(bitmap: &spa::buffer::meta::MetaBitmap) -> Option<(u32, u32, Vec<u8>)> {
+    use spa::param::video::VideoFormat;
+
+    let size = bitmap.size();
+    if size.width == 0 || size.height == 0 {
+        return bitmap.is_valid().then(|| (0, 0, Vec::new()));
+    }
+    // (byte order of R, G, B, A; whether the fourth byte is padding)
+    let format = bitmap.format();
+    let (order, opaque): ([usize; 4], bool) = if format == VideoFormat::RGBA {
+        ([0, 1, 2, 3], false)
+    } else if format == VideoFormat::RGBx {
+        ([0, 1, 2, 3], true)
+    } else if format == VideoFormat::BGRA {
+        ([2, 1, 0, 3], false)
+    } else if format == VideoFormat::BGRx {
+        ([2, 1, 0, 3], true)
+    } else if format == VideoFormat::ARGB {
+        ([1, 2, 3, 0], false)
+    } else if format == VideoFormat::xRGB {
+        ([1, 2, 3, 0], true)
+    } else if format == VideoFormat::ABGR {
+        ([3, 2, 1, 0], false)
+    } else if format == VideoFormat::xBGR {
+        ([3, 2, 1, 0], true)
+    } else {
+        return None;
+    };
+    let data = bitmap.bitmap_data()?;
+    let (width, height) = (size.width as usize, size.height as usize);
+    let stride = bitmap.stride().unsigned_abs() as usize;
+    if stride < width * 4 || data.len() < stride * height {
+        return None;
+    }
+    let mut rgba = Vec::with_capacity(width * height * 4);
+    for row in data.chunks(stride).take(height) {
+        for pixel in row[..width * 4].chunks_exact(4) {
+            rgba.extend_from_slice(&[
+                pixel[order[0]],
+                pixel[order[1]],
+                pixel[order[2]],
+                if opaque { 255 } else { pixel[order[3]] },
+            ]);
+        }
+    }
+    Some((size.width, size.height, rgba))
+}
+
+/// In metadata mode: sends the buffer's cursor to the cursor track, and says
+/// whether the buffer carries only that cursor update, so it is no frame.
+fn take_cursor_metadata(
+    buffer: &mut pw::buffer::Buffer<'_>,
+    state: &PipewireCaptureState,
+    crop_bounds: Option<CropBounds>,
+) -> bool {
+    let Some(cursor) = &state.cursor else {
+        return false;
+    };
+    if let Some(meta) = buffer.find_meta::<spa::buffer::meta::MetaCursor>() {
+        let size = state.format.size();
+        let mut sample = cursor_sample(meta, size, crop_bounds, Instant::now());
+        if state.keep_shape {
+            let region = crop_bounds.map_or((size.width, size.height), |crop| {
+                (crop.size().width() as u32, crop.size().height() as u32)
+            });
+            sample.position = sample
+                .position
+                .map(|position| fitted_cursor_position(position, region, state.video_info));
+        }
+        let _ = cursor.send(sample);
+    }
+    let Some(data) = buffer.datas_mut().first() else {
+        return false;
+    };
+    let reason = cursor_only_buffer(
+        data.chunk().size(),
+        data.chunk().flags(),
+        data.type_() == spa::buffer::DataType::DmaBuf,
+    );
+    match reason {
+        Some(CursorOnly::Empty) => state.cursor_only_empty.fetch_add(1, Ordering::Relaxed),
+        Some(CursorOnly::Corrupted) => state.cursor_only_corrupted.fetch_add(1, Ordering::Relaxed),
+        None => 0,
+    };
+    reason.is_some()
+}
+
+/// Where a place in a window's recorded region lands in the video once
+/// [`fit_pipewire_frame`] has fitted the region into it, as a fraction of the
+/// video.
+fn fitted_cursor_position(
+    position: (f64, f64),
+    region: (u32, u32),
+    output: VideoInfo,
+) -> (f64, f64) {
+    if output.width == 0
+        || output.height == 0
+        || region == (output.width, output.height)
+        || output.pixel_format != ffmpeg::format::Pixel::BGRZ
+    {
+        return position;
+    }
+    let (width, height, x, y) = fitted_placement(region.0, region.1, output.width, output.height);
+    (
+        (f64::from(x) + position.0 * f64::from(width)) / f64::from(output.width),
+        (f64::from(y) + position.1 * f64::from(height)) / f64::from(output.height),
+    )
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CursorOnly {
+    /// The producer left the frame empty (size 0).
+    Empty,
+    /// The producer marked the frame corrupted.
+    Corrupted,
+}
+
+/// A buffer that carries only a cursor update: the producer marks it
+/// corrupted (GNOME, KDE and niri do this in metadata mode when only the
+/// pointer moved), or leaves a shared-memory frame empty. Its memory holds an
+/// older frame, never this one. A DMA-BUF's chunk size may be left unset on a
+/// real frame, so an empty DMA-BUF chunk is still read as a frame.
+fn cursor_only_buffer(
+    chunk_size: u32,
+    chunk_flags: spa::buffer::ChunkFlags,
+    dmabuf: bool,
+) -> Option<CursorOnly> {
+    if chunk_flags.contains(spa::buffer::ChunkFlags::CORRUPTED) {
+        Some(CursorOnly::Corrupted)
+    } else if chunk_size == 0 && !dmabuf {
+        Some(CursorOnly::Empty)
+    } else {
+        None
+    }
+}
+
 fn request_dmabuf_buffers(stream: &pw::stream::Stream) -> anyhow::Result<()> {
+    let bytes = dmabuf_buffers_param()?;
+    let pod = spa::pod::Pod::from_bytes(&bytes)
+        .ok_or_else(|| anyhow!("create PipeWire buffers parameter"))?;
+    stream
+        .update_params(&mut [pod])
+        .context("ask PipeWire for DMA-BUF screen capture buffers")
+}
+
+fn dmabuf_buffers_param() -> anyhow::Result<Vec<u8>> {
     let dmabuf = 1 << spa::buffer::DataType::DmaBuf.as_raw();
     let object = spa::pod::object!(
         spa::utils::SpaTypes::ObjectParamBuffers,
@@ -832,15 +1688,10 @@ fn request_dmabuf_buffers(stream: &pw::stream::Stream) -> anyhow::Result<()> {
             ))),
         )
     );
-    let bytes = serialize_pod(object, "PipeWire buffers parameter")?;
-    let pod = spa::pod::Pod::from_bytes(&bytes)
-        .ok_or_else(|| anyhow!("create PipeWire buffers parameter"))?;
-    stream
-        .update_params(&mut [pod])
-        .context("ask PipeWire for DMA-BUF screen capture buffers")
+    serialize_pod(object, "PipeWire buffers parameter")
 }
 
-/// A DMA-BUF the producer did not map, mapped for reading one frame. LINEAR
+/// A DMA-BUF or memfd PipeWire did not map readable, mapped for reading one frame. LINEAR
 /// buffers are plain rows a CPU can read once the kernel syncs the buffer.
 struct DmaBufMapping {
     fd: std::os::fd::RawFd,
@@ -939,6 +1790,46 @@ fn process_pipewire_frame(
     let Some(mut buffer) = stream.dequeue_buffer() else {
         return Ok(None);
     };
+    let crop_bounds = if state.video_crop_meta {
+        buffer
+            .find_meta::<spa::buffer::meta::MetaVideoCrop>()
+            .map(|crop| crop.meta_region().clone())
+            .filter(|region| region.is_valid())
+            .map(|region| {
+                CropBounds::new(
+                    PhysicalPosition::new(
+                        f64::from(region.position().x),
+                        f64::from(region.position().y),
+                    ),
+                    PhysicalSize::new(
+                        f64::from(region.size().width),
+                        f64::from(region.size().height),
+                    ),
+                )
+            })
+            .or(state.crop_bounds)
+    } else {
+        state.crop_bounds
+    };
+    let crop_bounds = if state.keep_shape {
+        let size = state.format.size();
+        let inside = region_inside(crop_bounds, size.width, size.height);
+        if crop_bounds.is_some() && inside.is_none() && !state.outside_region_logged {
+            state.outside_region_logged = true;
+            tracing::warn!(
+                region = ?crop_bounds,
+                width = size.width,
+                height = size.height,
+                "Wayland window region is outside its buffer; recording the whole buffer"
+            );
+        }
+        even_region(inside, size.width, size.height)
+    } else {
+        crop_bounds
+    };
+    if take_cursor_metadata(&mut buffer, state, crop_bounds) {
+        return Ok(None);
+    }
     let datas = buffer.datas_mut();
     if datas.is_empty() {
         return Ok(None);
@@ -967,17 +1858,21 @@ fn process_pipewire_frame(
         imported_pipewire_frame(
             &datas[0],
             state.format,
-            state.crop_bounds,
+            crop_bounds,
             importer,
             &mut state.imported,
         )?
     } else {
-        frame_from_pipewire_data(&mut datas[0], state.format, state.crop_bounds)?
+        frame_from_pipewire_data(&mut datas[0], state.format, crop_bounds)?
     };
     let Some(raw_frame) = raw_frame else {
         return Ok(Some(StallSendOutcome::StalledAndDropped { waited_ms: 0 }));
     };
-    let frame = prepare_pipewire_frame(raw_frame, &mut state.scaler, state.video_info)?;
+    let frame = if state.keep_shape {
+        fit_pipewire_frame(raw_frame, &mut state.scaler, state.video_info)?
+    } else {
+        prepare_pipewire_frame(raw_frame, &mut state.scaler, state.video_info)?
+    };
     let timestamp = Timestamp::Instant(captured_at);
 
     Ok(Some(send_with_stall_budget_futures(
@@ -991,11 +1886,125 @@ fn process_pipewire_frame(
     )))
 }
 
+/// A region that starts outside its buffer would end the recording when read,
+/// so a window recording drops it and reads the whole buffer.
+fn region_inside(
+    crop_bounds: Option<CropBounds>,
+    source_width: u32,
+    source_height: u32,
+) -> Option<CropBounds> {
+    crop_bounds.filter(|crop| {
+        let (x, y) = (crop.position().x(), crop.position().y());
+        x.is_finite()
+            && y.is_finite()
+            && x.max(0.0).floor() < f64::from(source_width)
+            && y.max(0.0).floor() < f64::from(source_height)
+    })
+}
+
+/// The region of a buffer to read, cut to whole even sizes: the video takes
+/// even sizes, and dropping a window's odd last row or column keeps its
+/// frames unscaled.
+fn even_region(
+    crop_bounds: Option<CropBounds>,
+    source_width: u32,
+    source_height: u32,
+) -> Option<CropBounds> {
+    let (x, y, width, height) = match crop_bounds {
+        Some(crop) => (
+            crop.position().x(),
+            crop.position().y(),
+            crop.size().width(),
+            crop.size().height(),
+        ),
+        None => (0.0, 0.0, f64::from(source_width), f64::from(source_height)),
+    };
+    let even = |value: f64| ((value.max(0.0).floor() as u32) & !1).max(2);
+    let (even_width, even_height) = (even(width), even(height));
+    if crop_bounds.is_none() && even_width == source_width && even_height == source_height {
+        return None;
+    }
+    Some(CropBounds::new(
+        PhysicalPosition::new(x, y),
+        PhysicalSize::new(f64::from(even_width), f64::from(even_height)),
+    ))
+}
+
+fn fitted_placement(
+    width: u32,
+    height: u32,
+    video_width: u32,
+    video_height: u32,
+) -> (u32, u32, u32, u32) {
+    let scale = (f64::from(video_width) / f64::from(width.max(1)))
+        .min(f64::from(video_height) / f64::from(height.max(1)));
+    let fit = |value: u32, limit: u32| {
+        (((f64::from(value) * scale).round() as u32).min(limit) & !1).max(2)
+    };
+    let (fit_width, fit_height) = (fit(width, video_width), fit(height, video_height));
+    (
+        fit_width,
+        fit_height,
+        (video_width - fit_width) / 2,
+        (video_height - fit_height) / 2,
+    )
+}
+
+/// A window frame for a video of a fixed size: as is when it has that size,
+/// otherwise scaled to fit with its shape kept and centred on black, so a
+/// window resized during a recording is never stretched.
+fn fit_pipewire_frame(
+    frame: ffmpeg::frame::Video,
+    scaler: &mut Option<FrameScaler>,
+    output: VideoInfo,
+) -> anyhow::Result<ffmpeg::frame::Video> {
+    if output.width == 0
+        || output.height == 0
+        || (frame.width() == output.width && frame.height() == output.height)
+        || output.pixel_format != ffmpeg::format::Pixel::BGRZ
+    {
+        return prepare_pipewire_frame(frame, scaler, output);
+    }
+    let (width, height, x, y) =
+        fitted_placement(frame.width(), frame.height(), output.width, output.height);
+    let fitted = prepare_pipewire_frame(
+        frame,
+        scaler,
+        VideoInfo {
+            width,
+            height,
+            ..output
+        },
+    )?;
+    let mut placed = ffmpeg::frame::Video::new(output.pixel_format, output.width, output.height);
+    placed.data_mut(0).fill(0);
+    let (source_stride, target_stride) = (fitted.stride(0), placed.stride(0));
+    let row = width as usize * 4;
+    for line in 0..height as usize {
+        let source = line * source_stride;
+        let target = (y as usize + line) * target_stride + x as usize * 4;
+        placed.data_mut(0)[target..target + row]
+            .copy_from_slice(&fitted.data(0)[source..source + row]);
+    }
+    placed.set_pts(fitted.pts());
+    Ok(placed)
+}
+
 fn prepare_pipewire_frame(
     frame: ffmpeg::frame::Video,
     scaler: &mut Option<FrameScaler>,
     output: VideoInfo,
 ) -> anyhow::Result<ffmpeg::frame::Video> {
+    // A one-frame capture asks for no size: keep the frame's own.
+    let output = if output.width == 0 || output.height == 0 {
+        VideoInfo {
+            width: frame.width(),
+            height: frame.height(),
+            ..output
+        }
+    } else {
+        output
+    };
     if frame.format() == output.pixel_format
         && frame.width() == output.width
         && frame.height() == output.height
@@ -1016,6 +2025,49 @@ fn prepare_pipewire_frame(
         .as_mut()
         .expect("PipeWire frame scaler initialized")
         .scale(&frame, output)
+}
+
+/// Frames Cap mapped itself because PipeWire's mapping could not be read.
+static PIPEWIRE_SELF_MAPPED_FRAMES: AtomicU64 = AtomicU64::new(0);
+/// Whether this capture has logged that the mapping check was refused.
+static PIPEWIRE_MAPPING_CHECK_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// Whether both ends of a block PipeWire mapped can be read. PipeWire maps a
+/// block with one call, so its ends answer for all of it. The kernel does the
+/// read, so an unreadable page is an error here instead of a fault; any
+/// failure, a refused call included, counts as unreadable.
+fn mapping_is_readable(pointer: *const u8, len: usize) -> bool {
+    if pointer.is_null() || len == 0 {
+        return false;
+    }
+    let mut probe = [0u8; 2];
+    let local = libc::iovec {
+        iov_base: probe.as_mut_ptr().cast(),
+        iov_len: probe.len(),
+    };
+    let remote = [
+        libc::iovec {
+            iov_base: pointer as *mut libc::c_void,
+            iov_len: 1,
+        },
+        libc::iovec {
+            iov_base: pointer.wrapping_add(len - 1) as *mut libc::c_void,
+            iov_len: 1,
+        },
+    ];
+    let read = unsafe { libc::process_vm_readv(libc::getpid(), &local, 1, remote.as_ptr(), 2, 0) };
+    if read < 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EFAULT)
+            && !PIPEWIRE_MAPPING_CHECK_REFUSED.swap(true, Ordering::Relaxed)
+        {
+            tracing::debug!(
+                %error,
+                "PipeWire screen capture mapping could not be checked; reading buffers through their file descriptor"
+            );
+        }
+    }
+    read == 2
 }
 
 fn frame_from_pipewire_data(
@@ -1056,15 +2108,37 @@ fn frame_from_pipewire_data(
     };
     let (crop_x, crop_y, crop_width, crop_height) =
         pipewire_crop(source_width, source_height, crop_bounds)?;
-    let offset = chunk_offset as usize;
+    let mut offset = chunk_offset as usize;
     let dmabuf_fd = (data.type_() == spa::buffer::DataType::DmaBuf).then(|| data.fd() as i32);
+    let fd = matches!(
+        data.type_(),
+        spa::buffer::DataType::DmaBuf | spa::buffer::DataType::MemFd
+    )
+    .then(|| data.fd() as i32);
+    let (mapped, mapped_len, map_offset) = {
+        let raw = data.as_raw();
+        (
+            raw.data as *const u8,
+            raw.maxsize as usize,
+            raw.mapoffset as usize,
+        )
+    };
+    // xdg-desktop-portal-wlr shares memfds without SPA_DATA_FLAG_READABLE.
+    // PipeWire from 1.5.81 maps a buffer by its flags, so those arrive
+    // PROT_NONE and reading them segfaults (#4560); older PipeWire maps them
+    // readable whatever the flags say, so the mapping itself is asked.
+    let readable = fd.is_none()
+        || data.flags().contains(spa::buffer::DataFlags::READABLE)
+        || mapping_is_readable(mapped, mapped_len);
     let mapping;
-    let source: &[u8] = match data.data() {
+    let source: &[u8] = match readable.then(|| data.data()).flatten() {
         Some(source) => source,
         None => {
-            let Some(fd) = dmabuf_fd else {
+            let Some(fd) = fd else {
                 bail!("PipeWire screen capture buffer was not memory-mapped");
             };
+            PIPEWIRE_SELF_MAPPED_FRAMES.fetch_add(1, Ordering::Relaxed);
+            offset += map_offset;
             mapping = DmaBufMapping::map(fd, offset + source_stride * source_height)?;
             mapping.bytes()
         }
@@ -1518,6 +2592,7 @@ pub(crate) enum PulseInputRole {
 }
 
 mod alsa_input_backend {
+    use super::AlsaHardwareCard;
     use anyhow::{Context as _, anyhow, bail, ensure};
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
 
@@ -1538,6 +2613,7 @@ mod alsa_input_backend {
             result: *mut *mut c_void,
         ) -> c_int;
         fn snd_config_get_string(config: *const c_void, result: *mut *const c_char) -> c_int;
+        fn snd_config_get_integer(config: *const c_void, result: *mut std::ffi::c_long) -> c_int;
         #[cfg(test)]
         fn snd_config_load_string(
             config: *mut *mut c_void,
@@ -1590,12 +2666,13 @@ mod alsa_input_backend {
     }
 
     /// Where an ALSA device's capture (or playback) chain ends.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq, Eq)]
     pub(super) enum CaptureBackend {
         /// The PulseAudio ALSA plugin (PulseAudio or PipeWire's pulse server).
         Pulse,
         /// A sound card opened directly, which a running sound server cannot share.
         Hardware,
+        ExclusiveHardware(AlsaHardwareCard),
         /// Any other plugin: PipeWire's own ALSA plugin, JACK, a file, a null device.
         Other,
     }
@@ -1606,6 +2683,7 @@ mod alsa_input_backend {
         key: &CStr,
         side: &CStr,
         depth: usize,
+        allow_shared: bool,
     ) -> anyhow::Result<CaptureBackend> {
         let node = child(node, key).context("ALSA input slave is missing")?;
         let named = string(node)
@@ -1613,7 +2691,7 @@ mod alsa_input_backend {
             .transpose()?;
         let slave = named.as_ref().map_or(node, |config| config.raw);
         let pcm = child(slave, c"pcm").context("ALSA input slave PCM is missing")?;
-        node_capture_backend(root, pcm, side, depth + 1)
+        node_capture_backend(root, pcm, side, depth + 1, allow_shared)
     }
 
     /// `side` is the `asym` branch to follow: `capture` or `playback`.
@@ -1622,6 +2700,7 @@ mod alsa_input_backend {
         node: *mut c_void,
         side: &CStr,
         depth: usize,
+        allow_shared: bool,
     ) -> anyhow::Result<CaptureBackend> {
         ensure!(
             depth < 32,
@@ -1629,21 +2708,26 @@ mod alsa_input_backend {
         );
         if let Some(name) = string(node) {
             let resolved = definition(root, c"pcm", &name)?;
-            return node_capture_backend(root, resolved.raw, side, depth + 1);
+            return node_capture_backend(root, resolved.raw, side, depth + 1, allow_shared);
         }
         let kind = child(node, c"type")
             .and_then(string)
             .context("ALSA input plugin type is missing")?;
         match kind.as_bytes() {
             b"pulse" => Ok(CaptureBackend::Pulse),
-            b"hw" => Ok(CaptureBackend::Hardware),
-            b"asym" => nested_pcm(root, node, side, side, depth),
+            b"hw" if allow_shared => Ok(CaptureBackend::Hardware),
+            b"hw" => Ok(resolved_hardware_card(node)
+                .map_or(CaptureBackend::Other, CaptureBackend::ExclusiveHardware)),
+            b"asym" => nested_pcm(root, node, side, side, depth, allow_shared),
             b"file" if child(node, c"infile").is_some() => Ok(CaptureBackend::Other),
             b"plug" | b"rate" | b"route" | b"linear" | b"lfloat" | b"copy" | b"softvol"
-            | b"dsnoop" | b"dmix" | b"mmap_emul" | b"file" => {
-                nested_pcm(root, node, c"slave", side, depth)
+            | b"mmap_emul" => nested_pcm(root, node, c"slave", side, depth, allow_shared),
+            b"dsnoop" | b"dmix" | b"file" if allow_shared => {
+                nested_pcm(root, node, c"slave", side, depth, allow_shared)
             }
-            _ if child(node, c"slave").is_some() => nested_pcm(root, node, c"slave", side, depth),
+            _ if allow_shared && child(node, c"slave").is_some() => {
+                nested_pcm(root, node, c"slave", side, depth, allow_shared)
+            }
             b"multi" => {
                 bail!("ALSA input has multiple backends; cannot identify a single Pulse route")
             }
@@ -1651,15 +2735,60 @@ mod alsa_input_backend {
         }
     }
 
+    fn resolved_hardware_card(node: *mut c_void) -> Option<AlsaHardwareCard> {
+        let card = child(node, c"card")?;
+        if let Some(name) = string(card) {
+            let name = name.to_str().ok()?;
+            if name.is_empty() {
+                return None;
+            }
+            if name
+                .strip_prefix('-')
+                .unwrap_or(name)
+                .bytes()
+                .all(|byte| byte.is_ascii_digit())
+            {
+                return name
+                    .parse()
+                    .ok()
+                    .filter(|index| *index >= 0)
+                    .map(AlsaHardwareCard::Index);
+            }
+            return name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+                .then(|| AlsaHardwareCard::Id(name.to_owned()));
+        }
+        let mut index = 0;
+        if unsafe { snd_config_get_integer(card, &mut index) } < 0 {
+            return None;
+        }
+        i32::try_from(index)
+            .ok()
+            .filter(|index| *index >= 0)
+            .map(AlsaHardwareCard::Index)
+    }
+
     pub(super) fn capture_backend(device_name: &str) -> anyhow::Result<CaptureBackend> {
-        backend(device_name, c"capture")
+        backend(device_name, c"capture", true)
     }
 
     pub(super) fn playback_backend(device_name: &str) -> anyhow::Result<CaptureBackend> {
-        backend(device_name, c"playback")
+        backend(device_name, c"playback", true)
     }
 
-    fn backend(device_name: &str, side: &CStr) -> anyhow::Result<CaptureBackend> {
+    pub(super) fn exclusive_hardware_card(device_name: &str) -> Option<AlsaHardwareCard> {
+        match backend(device_name, c"capture", false).ok()? {
+            CaptureBackend::ExclusiveHardware(card) => Some(card),
+            _ => None,
+        }
+    }
+
+    fn backend(
+        device_name: &str,
+        side: &CStr,
+        allow_shared: bool,
+    ) -> anyhow::Result<CaptureBackend> {
         let name = CString::new(device_name).context("Invalid ALSA input name")?;
         let mut raw = std::ptr::null_mut();
         let status = unsafe { snd_config_update_ref(&mut raw) };
@@ -1668,7 +2797,7 @@ mod alsa_input_backend {
         }
         let root = Config { raw, shared: true };
         let input = definition(root.raw, c"pcm", &name)?;
-        node_capture_backend(root.raw, input.raw, side, 0)
+        node_capture_backend(root.raw, input.raw, side, 0, allow_shared)
     }
 
     pub(super) fn uses_pulse(device_name: &str) -> anyhow::Result<bool> {
@@ -1684,6 +2813,13 @@ mod alsa_input_backend {
         }
 
         fn configured_capture_backend(text: &str) -> anyhow::Result<CaptureBackend> {
+            configured_capture_backend_with_sharing(text, true)
+        }
+
+        fn configured_capture_backend_with_sharing(
+            text: &str,
+            allow_shared: bool,
+        ) -> anyhow::Result<CaptureBackend> {
             let text = CString::new(text)?;
             let mut raw = std::ptr::null_mut();
             let status =
@@ -1694,7 +2830,7 @@ mod alsa_input_backend {
             );
             let root = Config { raw, shared: false };
             let input = definition(root.raw, c"pcm", c"default")?;
-            node_capture_backend(root.raw, input.raw, c"capture", 0)
+            node_capture_backend(root.raw, input.raw, c"capture", 0, allow_shared)
         }
 
         fn configured_playback_backend(text: &str) -> anyhow::Result<CaptureBackend> {
@@ -1708,7 +2844,83 @@ mod alsa_input_backend {
             );
             let root = Config { raw, shared: false };
             let output = definition(root.raw, c"pcm", c"default")?;
-            node_capture_backend(root.raw, output.raw, c"playback", 0)
+            node_capture_backend(root.raw, output.raw, c"playback", 0, true)
+        }
+
+        #[test]
+        fn default_exclusive_capture_follows_only_nonsharing_hardware() {
+            for (config, expected) in [
+                ("pcm.default { type hw card 0 }", true),
+                ("pcm.default { type hw card -1 }", false),
+                (r#"pcm.default { type hw card "-1" }"#, false),
+                (r#"pcm.default { type hw card "not a card ID" }"#, false),
+                (
+                    "pcm.default { type asym playback.pcm { type hw card 0 } capture.pcm { type pulse } }",
+                    false,
+                ),
+                (
+                    "pcm.default { type file file /dev/null slave.pcm { type hw card 0 } }",
+                    false,
+                ),
+                (
+                    "pcm.default { type rate slave.pcm { type hw card 0 } }",
+                    true,
+                ),
+                (r#"pcm.default { type hw card "" }"#, false),
+                ("pcm.default { type hw }", false),
+                (r#"pcm.default { type hw card "$CARD" }"#, false),
+                (
+                    "pcm.hard { type hw card 0 } pcm.default { type asym playback.pcm { type pulse } capture.pcm { type plug slave.pcm hard } }",
+                    true,
+                ),
+                (
+                    r#"pcm.hard { @args [ CARD ] @args.CARD { type integer } type hw card $CARD } pcm.default { type plug slave.pcm "hard:0" }"#,
+                    true,
+                ),
+                ("pcm.default { type plug slave.pcm { type pulse } }", false),
+                ("pcm.default { type pipewire }", false),
+                ("pcm.default { type jack }", false),
+                (
+                    "pcm.default { type plug slave.pcm { type dsnoop ipc_key 1 slave.pcm { type hw card 0 } } }",
+                    false,
+                ),
+                (
+                    "pcm.default { type dmix slave.pcm { type hw card 0 } }",
+                    false,
+                ),
+                ("pcm.default { type multi }", false),
+                ("pcm.default { type plug slave.pcm nonexistent }", false),
+                (
+                    "pcm.hard { @args [ CARD ] @args.CARD { type integer } type hw card $CARD } pcm.default { type plug slave.pcm hard }",
+                    false,
+                ),
+                (
+                    "pcm.default { type unrecognized slave.pcm { type hw card 0 } }",
+                    false,
+                ),
+            ] {
+                assert_eq!(
+                    matches!(
+                        configured_capture_backend_with_sharing(config, false),
+                        Ok(CaptureBackend::ExclusiveHardware(_))
+                    ),
+                    expected,
+                    "{config}",
+                );
+            }
+            assert_eq!(
+                configured_capture_backend_with_sharing(
+                    r#"pcm.default { type hw card "MicA" }"#,
+                    false,
+                )
+                .unwrap(),
+                CaptureBackend::ExclusiveHardware(AlsaHardwareCard::Id("MicA".to_owned())),
+            );
+            assert_eq!(
+                configured_capture_backend_with_sharing("pcm.default { type hw card 10 }", false)
+                    .unwrap(),
+                CaptureBackend::ExclusiveHardware(AlsaHardwareCard::Index(10)),
+            );
         }
 
         #[test]
@@ -2046,6 +3258,16 @@ pub(crate) fn microphone_input_device(label: &str) -> Option<String> {
     .then(|| "pulse".to_string())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AlsaHardwareCard {
+    Index(i32),
+    Id(String),
+}
+
+pub(crate) fn default_microphone_alsa_card() -> Option<AlsaHardwareCard> {
+    alsa_input_backend::exclusive_hardware_card("default")
+}
+
 /// The ALSA output Cap plays its own sounds through when ALSA "default"
 /// playback is the bare sound card and a sound server runs. Opening the card
 /// would take the speakers from the server, which silences other apps and the
@@ -2124,10 +3346,10 @@ impl AudioSource for SystemAudioSource {
     }
 
     async fn stop(&mut self) -> anyhow::Result<()> {
-        drop(self.monitor_route.take());
-        // Stop waits until held samples have been handed to the muxer.
-        // Killing the feed first drops that flush on a dead actor.
+        // Mixed audio stops here without a separate finish_capture pass.
+        // Restoring the input first makes the last monitor check discard the tail.
         self.inner.stop().await?;
+        drop(self.monitor_route.take());
         self.feed.actor.kill();
         self.feed.actor.wait_for_stop().await;
         self.feed.stopped = true;
@@ -2966,14 +4188,37 @@ fn wait_for_route_poll(cancel: &CancellationToken, wait: Duration) {
     }
 }
 
+/// Makes `pactl subscribe` die with Cap. The kernel sends the child SIGKILL
+/// when the thread that spawned it exits, so a killed or crashed Cap never
+/// leaves it holding a sound server connection. Call it only from a thread
+/// that lives as long as the child's owner.
+fn die_with_parent(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    let parent = unsafe { libc::getpid() };
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // Cap went before the line above took effect.
+            if libc::getppid() != parent {
+                libc::_exit(1);
+            }
+            Ok(())
+        });
+    }
+}
+
 fn spawn_route_subscribe() -> (std::sync::mpsc::Receiver<()>, Option<std::process::Child>) {
     let (wake_tx, wake_rx) = std::sync::mpsc::channel();
-    let mut child = Command::new("pactl")
+    let mut command = Command::new("pactl");
+    command
         .arg("subscribe")
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok();
+        .stderr(std::process::Stdio::null());
+    die_with_parent(&mut command);
+    let mut child = pactl_subscribe::spawn(&mut command).ok();
     if let Some(stdout) = child.as_mut().and_then(|child| child.stdout.take()) {
         let _ = std::thread::Builder::new()
             .name("system-audio-subscribe".into())
@@ -3044,6 +4289,13 @@ pub(crate) fn watch_system_audio_route(
             let check_started = Instant::now();
             last_inspection = Some(check_started);
             let (plan, monitor) = inspect_system_audio_source_output(current.source_output);
+            if cancel.is_cancelled() {
+                break;
+            }
+            if *route.lock().unwrap() != Some(current) {
+                event_pending = true;
+                continue;
+            }
             let resolved = match plan {
                 SystemAudioRoutePlan::Reattach => {
                     on_watch(
@@ -3474,6 +4726,25 @@ struct X11WindowCapture {
     border_width: u16,
 }
 
+pub fn check_x11_window_capture() -> anyhow::Result<()> {
+    let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".to_string());
+    let (conn, _) = x11rb::connect(Some(&display))
+        .with_context(|| format!("connect to X11 display {display}"))?;
+    require_xcomposite(&conn)
+}
+
+fn require_xcomposite(conn: &RustConnection) -> anyhow::Result<()> {
+    let version = conn
+        .composite_query_version(0, 4)
+        .context("XComposite is required for isolated window capture")?
+        .reply()
+        .context("query XComposite version")?;
+    if version.major_version == 0 && version.minor_version < 2 {
+        bail!("XComposite 0.2 or later is required for isolated window capture");
+    }
+    Ok(())
+}
+
 impl X11Grabber {
     pub fn new(config: &X11InputConfig) -> anyhow::Result<Self> {
         Self::with_shm(config, true)
@@ -3562,17 +4833,11 @@ impl X11Grabber {
         );
 
         let window = if let Some(id) = config.window_id {
-            let version = conn
-                .composite_query_version(0, 4)
-                .context("XComposite is required for isolated window capture")?
-                .reply()
-                .context("query XComposite version")?;
-            if version.major_version == 0 && version.minor_version < 2 {
-                bail!("XComposite 0.2 or later is required for isolated window capture");
-            }
+            require_xcomposite(&conn)?;
             conn.change_window_attributes(
                 id,
-                &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
+                &ChangeWindowAttributesAux::new()
+                    .event_mask(EventMask::STRUCTURE_NOTIFY | EventMask::EXPOSURE),
             )?
             .check()?;
             conn.composite_redirect_window(id, Redirect::AUTOMATIC)
@@ -3695,8 +4960,12 @@ impl X11Grabber {
             return Ok(());
         };
         let mut storage_changed = false;
+        let mut needs_first_paint = false;
         while let Some(event) = self.conn.poll_for_event()? {
             match event {
+                Event::Expose(event) if event.window == window.id && window.pixmap == 0 => {
+                    needs_first_paint = true;
+                }
                 Event::UnmapNotify(event) if event.window == window.id => {
                     bail!("Selected X11 window was unmapped");
                 }
@@ -3710,6 +4979,11 @@ impl X11Grabber {
                 Event::MapNotify(event) if event.window == window.id => storage_changed = true,
                 _ => {}
             }
+        }
+        if needs_first_paint {
+            // Without a compositor, redirecting an obscured window exposes a new
+            // pixmap. Let the client repaint before reading its empty background.
+            std::thread::sleep(Duration::from_millis(80));
         }
         let attributes = self
             .conn
@@ -4961,6 +6235,9 @@ mod pipewire_frame_tests {
                         node_id,
                         fps: 30,
                         crop_bounds: None,
+                        video_crop_meta: false,
+                        keep_shape: false,
+                        cursor: None,
                     },
                     video_tx,
                     stop,
@@ -5053,6 +6330,181 @@ mod pipewire_frame_tests {
         }
     }
 
+    /// xdg-desktop-portal-wlr shares memfds with no data flags, so PipeWire
+    /// maps them PROT_NONE for the consumer (#4560).
+    #[test]
+    fn an_unreadable_memfd_frame_is_read_from_its_file_descriptor() {
+        let (width, height, stride) = (4usize, 3usize, 16usize);
+        let mut bytes = vec![0u8; stride * height];
+        for y in 0..height {
+            for x in 0..width {
+                let pixel = &mut bytes[y * stride + x * 4..][..4];
+                pixel.copy_from_slice(&[x as u8, y as u8, 0x80, 0xff]);
+            }
+        }
+        let file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut &file, &bytes).unwrap();
+        let unreadable = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                bytes.len(),
+                libc::PROT_NONE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        assert_ne!(unreadable, libc::MAP_FAILED);
+
+        let mut chunk = spa::sys::spa_chunk {
+            offset: 0,
+            size: bytes.len() as u32,
+            stride: stride as i32,
+            flags: 0,
+        };
+        let mut raw: spa::sys::spa_data = unsafe { std::mem::zeroed() };
+        raw.type_ = spa::sys::SPA_DATA_MemFd;
+        raw.flags = 0;
+        raw.fd = i64::from(file.as_raw_fd());
+        raw.maxsize = bytes.len() as u32;
+        raw.data = unreadable;
+        raw.chunk = &mut chunk;
+        let data = unsafe { &mut *(&mut raw as *mut spa::sys::spa_data as *mut spa::buffer::Data) };
+
+        let mut format = spa::param::video::VideoInfoRaw::new();
+        format.set_format(spa::param::video::VideoFormat::BGRx);
+        format.set_size(spa::utils::Rectangle {
+            width: width as u32,
+            height: height as u32,
+        });
+        let frame = frame_from_pipewire_data(data, format, None)
+            .unwrap()
+            .expect("a frame");
+        unsafe {
+            libc::munmap(unreadable, bytes.len());
+        }
+        for y in 0..height {
+            let row = &frame.data(0)[y * frame.stride(0)..][..width * 4];
+            assert_eq!(row, &bytes[y * stride..][..width * 4], "row {y}");
+        }
+    }
+
+    const MEMFD_FRAME: (usize, usize, usize) = (4, 3, 16);
+
+    fn memfd_frame_bytes(tag: u8) -> Vec<u8> {
+        let (width, height, stride) = MEMFD_FRAME;
+        let mut bytes = vec![0u8; stride * height];
+        for y in 0..height {
+            for x in 0..width {
+                let pixel = &mut bytes[y * stride + x * 4..][..4];
+                pixel.copy_from_slice(&[x as u8, y as u8, tag, 0xff]);
+            }
+        }
+        bytes
+    }
+
+    fn visible_rows(bytes: &[u8]) -> Vec<u8> {
+        let (width, height, stride) = MEMFD_FRAME;
+        (0..height)
+            .flat_map(|y| bytes[y * stride..][..width * 4].to_vec())
+            .collect()
+    }
+
+    fn read_memfd_frame(
+        file: &std::fs::File,
+        mapped: *mut libc::c_void,
+        flags: u32,
+        map_offset: u32,
+    ) -> Vec<u8> {
+        let (width, height, stride) = MEMFD_FRAME;
+        let mut chunk = spa::sys::spa_chunk {
+            offset: 0,
+            size: (stride * height) as u32,
+            stride: stride as i32,
+            flags: 0,
+        };
+        let mut raw: spa::sys::spa_data = unsafe { std::mem::zeroed() };
+        raw.type_ = spa::sys::SPA_DATA_MemFd;
+        raw.flags = flags;
+        raw.fd = i64::from(file.as_raw_fd());
+        raw.mapoffset = map_offset;
+        raw.maxsize = (stride * height) as u32;
+        raw.data = mapped;
+        raw.chunk = &mut chunk;
+        let data = unsafe { &mut *(&mut raw as *mut spa::sys::spa_data as *mut spa::buffer::Data) };
+
+        let mut format = spa::param::video::VideoInfoRaw::new();
+        format.set_format(spa::param::video::VideoFormat::BGRx);
+        format.set_size(spa::utils::Rectangle {
+            width: width as u32,
+            height: height as u32,
+        });
+        let frame = frame_from_pipewire_data(data, format, None)
+            .unwrap()
+            .expect("a frame");
+        (0..height)
+            .flat_map(|y| frame.data(0)[y * frame.stride(0)..][..width * 4].to_vec())
+            .collect()
+    }
+
+    /// GNOME and KDE share memfds PipeWire maps readable. Cap reads that
+    /// mapping; the file holds other bytes here, so a read through the file
+    /// descriptor would show.
+    #[test]
+    fn a_readable_memfd_frame_is_read_from_the_mapping_pipewire_made() {
+        let file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut &file, &memfd_frame_bytes(0x22)).unwrap();
+        let mut mapped = memfd_frame_bytes(0x11);
+
+        let rows = read_memfd_frame(
+            &file,
+            mapped.as_mut_ptr().cast(),
+            spa::sys::SPA_DATA_FLAG_READABLE,
+            0,
+        );
+        assert_eq!(rows, visible_rows(&memfd_frame_bytes(0x11)));
+    }
+
+    /// PipeWire before 1.5.81 maps a buffer readable whatever its flags say,
+    /// so xdg-desktop-portal-wlr's memfds are read from that mapping there.
+    #[test]
+    fn a_memfd_frame_without_the_readable_flag_is_read_from_a_mapping_that_can_be_read() {
+        let file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut &file, &memfd_frame_bytes(0x22)).unwrap();
+        let mut mapped = memfd_frame_bytes(0x11);
+
+        let rows = read_memfd_frame(&file, mapped.as_mut_ptr().cast(), 0, 0);
+        assert_eq!(rows, visible_rows(&memfd_frame_bytes(0x11)));
+    }
+
+    /// A buffer PipeWire mapped from an offset into its file is read from the
+    /// same offset when Cap maps the file itself.
+    #[test]
+    fn an_unreadable_memfd_frame_is_read_from_its_map_offset() {
+        let map_offset = 4096usize;
+        let bytes = memfd_frame_bytes(0x33);
+        let file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut &file, &vec![0xeeu8; map_offset]).unwrap();
+        std::io::Write::write_all(&mut &file, &bytes).unwrap();
+        let unreadable = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                bytes.len(),
+                libc::PROT_NONE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                map_offset as libc::off_t,
+            )
+        };
+        assert_ne!(unreadable, libc::MAP_FAILED);
+
+        let rows = read_memfd_frame(&file, unreadable, 0, map_offset as u32);
+        unsafe {
+            libc::munmap(unreadable, bytes.len());
+        }
+        assert_eq!(rows, visible_rows(&bytes));
+    }
+
     #[test]
     fn dmabuf_offer_follows_shared_memory_with_a_mandatory_linear_modifier() {
         let shm = pipewire_format_param(30).unwrap();
@@ -5089,30 +6541,81 @@ mod pipewire_frame_tests {
             LogicalSize::new(960.0, 540.0),
         );
         assert!(wayland_area_matches_display(
+            false,
             Some((960, 0)),
             Some((960, 540)),
             selected,
             false,
         ));
         assert!(!wayland_area_matches_display(
+            false,
             Some((0, 0)),
             Some((960, 540)),
             selected,
             false,
         ));
         assert!(!wayland_area_matches_display(
+            false,
             None,
             Some((960, 540)),
             selected,
             false,
         ));
         assert!(!wayland_area_matches_display(
+            false,
             Some((960, 0)),
             Some((1920, 1080)),
             selected,
             false,
         ));
-        assert!(wayland_area_matches_display(None, None, selected, true));
+        assert!(wayland_area_matches_display(
+            false, None, None, selected, true
+        ));
+    }
+
+    #[test]
+    fn wayland_area_accepts_the_monitor_the_portal_names() {
+        use scap_targets::bounds::{LogicalBounds, LogicalPosition, LogicalSize};
+
+        // xdg-desktop-portal-hyprland 1.5: (0, 0) and the buffer size for
+        // every monitor, with the monitor's name in mapping_id.
+        let right = LogicalBounds::new(
+            LogicalPosition::new(1920.0, 0.0),
+            LogicalSize::new(1920.0, 1080.0),
+        );
+        assert!(!wayland_area_matches_display(
+            false,
+            Some((0, 0)),
+            Some((1920, 1080)),
+            right,
+            false,
+        ));
+        assert!(wayland_area_matches_display(
+            true,
+            Some((0, 0)),
+            Some((1920, 1080)),
+            right,
+            false,
+        ));
+
+        let scaled = LogicalBounds::new(
+            LogicalPosition::new(0.0, 0.0),
+            LogicalSize::new(960.0, 540.0),
+        );
+        assert!(!wayland_area_matches_display(
+            false,
+            Some((0, 0)),
+            Some((1920, 1080)),
+            scaled,
+            true,
+        ));
+        assert!(wayland_area_matches_display(
+            true,
+            Some((0, 0)),
+            Some((1920, 1080)),
+            scaled,
+            true,
+        ));
     }
 
     #[test]
@@ -5253,5 +6756,474 @@ mod shm_publish_tests {
             SHM_PLANE_PADDING,
             ffmpeg::ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize
         );
+    }
+}
+
+#[cfg(test)]
+mod wayland_window_frame_tests {
+    use super::{
+        CropBounds, PhysicalPosition, PhysicalSize, VideoInfo, bgrz_frame_to_rgb, even_region,
+        fit_pipewire_frame, fitted_placement, native_size_video_info, pipewire_crop,
+        prepare_pipewire_frame, region_inside,
+    };
+
+    fn white_frame(width: u32, height: u32) -> ffmpeg::frame::Video {
+        let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::BGRZ, width, height);
+        frame.data_mut(0).fill(255);
+        frame
+    }
+
+    fn white_rows(frame: &ffmpeg::frame::Video) -> Vec<usize> {
+        let stride = frame.stride(0);
+        (0..frame.height() as usize)
+            .filter(|row| frame.data(0)[row * stride + (frame.width() as usize / 2) * 4] == 255)
+            .collect()
+    }
+
+    fn white_columns(frame: &ffmpeg::frame::Video) -> Vec<usize> {
+        let middle = (frame.height() as usize / 2) * frame.stride(0);
+        (0..frame.width() as usize)
+            .filter(|column| frame.data(0)[middle + column * 4] == 255)
+            .collect()
+    }
+
+    #[test]
+    fn a_window_widened_during_a_recording_keeps_its_shape() {
+        let output = VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 200, 200, 30);
+        let mut scaler = None;
+        let frame = fit_pipewire_frame(white_frame(400, 200), &mut scaler, output).unwrap();
+        assert_eq!((frame.width(), frame.height()), (200, 200));
+        let rows = white_rows(&frame);
+        assert_eq!(
+            (rows.first(), rows.last(), rows.len()),
+            (Some(&50), Some(&149), 100)
+        );
+        assert_eq!(white_columns(&frame).len(), 200);
+    }
+
+    #[test]
+    fn a_window_narrowed_during_a_recording_keeps_its_shape() {
+        let output = VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 540, 900, 30);
+        let mut scaler = None;
+        let frame = fit_pipewire_frame(white_frame(900, 540), &mut scaler, output).unwrap();
+        assert_eq!((frame.width(), frame.height()), (540, 900));
+        let rows = white_rows(&frame);
+        assert_eq!((rows.first(), rows.len()), (Some(&288), 324));
+        assert_eq!(white_columns(&frame).len(), 540);
+    }
+
+    #[test]
+    fn a_window_frame_at_the_video_size_is_passed_through() {
+        let output = VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 540, 900, 30);
+        let frame = white_frame(540, 900);
+        let source = frame.data(0).as_ptr();
+        let mut scaler = None;
+        let frame = fit_pipewire_frame(frame, &mut scaler, output).unwrap();
+        assert_eq!(frame.data(0).as_ptr(), source);
+        assert!(scaler.is_none());
+    }
+
+    #[test]
+    fn fitted_sizes_are_even_and_centred() {
+        assert_eq!(fitted_placement(400, 200, 200, 200), (200, 100, 0, 50));
+        assert_eq!(fitted_placement(900, 540, 540, 900), (540, 324, 0, 288));
+        assert_eq!(fitted_placement(541, 901, 540, 900), (540, 898, 0, 1));
+    }
+
+    #[test]
+    fn a_window_region_outside_its_buffer_is_dropped_not_fatal() {
+        let region = |x: f64, y: f64| {
+            Some(CropBounds::new(
+                PhysicalPosition::new(x, y),
+                PhysicalSize::new(540.0, 900.0),
+            ))
+        };
+        assert!(region_inside(region(1920.0, 0.0), 1920, 1080).is_none());
+        assert!(region_inside(region(0.0, 1080.0), 1920, 1080).is_none());
+        assert!(region_inside(region(f64::NAN, 0.0), 1920, 1080).is_none());
+        assert!(region_inside(region(10.0, 20.0), 1920, 1080).is_some());
+        assert!(region_inside(None, 1920, 1080).is_none());
+        let read = even_region(region_inside(region(1920.0, 0.0), 1920, 1080), 1920, 1080);
+        assert_eq!(pipewire_crop(1920, 1080, read).unwrap(), (0, 0, 1920, 1080));
+    }
+
+    #[test]
+    fn a_window_region_is_cut_to_even_sizes() {
+        let region = |x: f64, y: f64, width: f64, height: f64| {
+            Some(CropBounds::new(
+                PhysicalPosition::new(x, y),
+                PhysicalSize::new(width, height),
+            ))
+        };
+        let size = |crop: Option<CropBounds>| {
+            crop.map(|crop| {
+                (
+                    crop.position().x(),
+                    crop.position().y(),
+                    crop.size().width(),
+                    crop.size().height(),
+                )
+            })
+        };
+        assert_eq!(
+            size(even_region(region(3.0, 5.0, 541.0, 901.0), 1920, 1080)),
+            Some((3.0, 5.0, 540.0, 900.0))
+        );
+        assert_eq!(size(even_region(None, 1920, 1080)), None);
+        assert_eq!(
+            size(even_region(None, 541, 901)),
+            Some((0.0, 0.0, 540.0, 900.0))
+        );
+    }
+
+    #[test]
+    fn a_window_frame_keeps_its_own_size_and_colours() {
+        let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::BGRZ, 3, 2);
+        let stride = frame.stride(0);
+        for y in 0..2usize {
+            for x in 0..3usize {
+                let offset = y * stride + x * 4;
+                frame.data_mut(0)[offset..offset + 4].copy_from_slice(&[
+                    10 * x as u8,
+                    20,
+                    30 + y as u8,
+                    0,
+                ]);
+            }
+        }
+        let mut scaler = None;
+        let frame = prepare_pipewire_frame(frame, &mut scaler, native_size_video_info()).unwrap();
+        assert!(scaler.is_none(), "a frame at its own size needs no scaler");
+        let rgb = bgrz_frame_to_rgb(&frame).unwrap();
+        assert_eq!(rgb.dimensions(), (3, 2));
+        assert_eq!(rgb.get_pixel(2, 1).0, [31, 20, 20]);
+        assert_eq!(rgb.get_pixel(0, 0).0, [30, 20, 0]);
+    }
+
+    #[test]
+    fn frames_in_other_formats_are_not_misread() {
+        let frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB24, 2, 2);
+        assert!(bgrz_frame_to_rgb(&frame).is_err());
+    }
+}
+
+#[cfg(test)]
+mod cursor_metadata_tests {
+    use super::{
+        CropBounds, CursorOnly, VideoInfo, cursor_meta_param, cursor_metadata_desktop,
+        cursor_only_buffer, cursor_sample, fitted_cursor_position, spa, wayland_cursor_mode,
+    };
+    use ashpd::desktop::screencast::CursorMode;
+    use scap_targets::bounds::{PhysicalPosition, PhysicalSize};
+    use spa::buffer::meta::MetaCursor;
+    use spa::param::video::VideoFormat;
+    use spa::sys::{spa_meta_bitmap, spa_meta_cursor};
+    use std::time::Instant;
+
+    struct Bitmap<'a> {
+        format: VideoFormat,
+        width: u32,
+        height: u32,
+        pixels: &'a [u8],
+    }
+
+    /// Cursor metadata as a producer lays it out: the cursor, then its bitmap
+    /// header, then the pixels. `u64` words keep it aligned.
+    fn meta(
+        id: u32,
+        position: (i32, i32),
+        hotspot: (i32, i32),
+        bitmap: Option<Bitmap>,
+    ) -> Vec<u64> {
+        let cursor_len = std::mem::size_of::<spa_meta_cursor>();
+        let bitmap_len = std::mem::size_of::<spa_meta_bitmap>();
+        let pixels_len = bitmap.as_ref().map_or(0, |bitmap| bitmap.pixels.len());
+        let mut words = vec![0_u64; (cursor_len + bitmap_len + pixels_len).div_ceil(8)];
+        let base = words.as_mut_ptr().cast::<u8>();
+        let mut cursor: spa_meta_cursor = unsafe { std::mem::zeroed() };
+        cursor.id = id;
+        cursor.position.x = position.0;
+        cursor.position.y = position.1;
+        cursor.hotspot.x = hotspot.0;
+        cursor.hotspot.y = hotspot.1;
+        if let Some(bitmap) = bitmap {
+            cursor.bitmap_offset = cursor_len as u32;
+            let mut header: spa_meta_bitmap = unsafe { std::mem::zeroed() };
+            header.format = bitmap.format.as_raw();
+            header.size.width = bitmap.width;
+            header.size.height = bitmap.height;
+            header.stride = (bitmap.width * 4) as i32;
+            header.offset = bitmap_len as u32;
+            unsafe {
+                base.add(cursor_len)
+                    .cast::<spa_meta_bitmap>()
+                    .write_unaligned(header);
+                std::ptr::copy_nonoverlapping(
+                    bitmap.pixels.as_ptr(),
+                    base.add(cursor_len + bitmap_len),
+                    bitmap.pixels.len(),
+                );
+            }
+        }
+        unsafe { base.cast::<spa_meta_cursor>().write_unaligned(cursor) };
+        words
+    }
+
+    fn as_meta(words: &[u64]) -> &MetaCursor {
+        unsafe { &*words.as_ptr().cast::<MetaCursor>() }
+    }
+
+    fn size(width: u32, height: u32) -> spa::utils::Rectangle {
+        spa::utils::Rectangle { width, height }
+    }
+
+    #[test]
+    fn a_display_cursor_is_placed_in_the_frame_with_its_image() {
+        // Two BGRA pixels: blue opaque, red half transparent.
+        let pixels = [255, 0, 0, 255, 0, 0, 255, 128];
+        let words = meta(
+            1,
+            (960, 540),
+            (1, 0),
+            Some(Bitmap {
+                format: VideoFormat::BGRA,
+                width: 2,
+                height: 1,
+                pixels: &pixels,
+            }),
+        );
+        let sample = cursor_sample(as_meta(&words), size(1920, 1080), None, Instant::now());
+        assert_eq!(sample.position, Some((0.5, 0.5)));
+        let image = sample.image.unwrap();
+        assert_eq!(
+            (image.width, image.height, image.hotspot),
+            (2, 1, (1.0, 0.0))
+        );
+        assert_eq!(image.rgba, vec![0, 0, 255, 255, 255, 0, 0, 128]);
+    }
+
+    #[test]
+    fn positions_follow_the_stream_size_at_fractional_scale() {
+        // A 1920 x 1080 display at 150 % streams 2880 x 1620 pixels.
+        let words = meta(1, (720, 1215), (0, 0), None);
+        let sample = cursor_sample(as_meta(&words), size(2880, 1620), None, Instant::now());
+        assert_eq!(sample.position, Some((0.25, 0.75)));
+        assert_eq!(sample.image, None);
+    }
+
+    #[test]
+    fn area_recordings_place_the_cursor_in_the_area() {
+        let crop = CropBounds::new(
+            PhysicalPosition::new(100.0, 200.0),
+            PhysicalSize::new(800.0, 400.0),
+        );
+        let inside = meta(1, (500, 400), (0, 0), None);
+        let sample = cursor_sample(
+            as_meta(&inside),
+            size(1920, 1080),
+            Some(crop),
+            Instant::now(),
+        );
+        assert_eq!(sample.position, Some((0.5, 0.5)));
+        let outside = meta(1, (50, 200), (0, 0), None);
+        let sample = cursor_sample(
+            as_meta(&outside),
+            size(1920, 1080),
+            Some(crop),
+            Instant::now(),
+        );
+        assert_eq!(sample.position, Some((-0.0625, 0.0)));
+    }
+
+    #[test]
+    fn a_pointer_off_the_stream_has_no_position() {
+        let words = meta(0, (10, 10), (0, 0), None);
+        let sample = cursor_sample(as_meta(&words), size(1920, 1080), None, Instant::now());
+        assert_eq!(sample.position, None);
+        assert_eq!(sample.image, None);
+    }
+
+    #[test]
+    fn an_empty_bitmap_is_the_hidden_cursor_and_padding_reads_opaque() {
+        let hidden = meta(
+            1,
+            (5, 5),
+            (0, 0),
+            Some(Bitmap {
+                format: VideoFormat::RGBA,
+                width: 0,
+                height: 0,
+                pixels: &[],
+            }),
+        );
+        let image = cursor_sample(as_meta(&hidden), size(100, 100), None, Instant::now())
+            .image
+            .unwrap();
+        assert_eq!((image.width, image.height), (0, 0));
+        let padded = meta(
+            1,
+            (5, 5),
+            (0, 0),
+            Some(Bitmap {
+                format: VideoFormat::xRGB,
+                width: 1,
+                height: 1,
+                pixels: &[0, 10, 20, 30],
+            }),
+        );
+        let image = cursor_sample(as_meta(&padded), size(100, 100), None, Instant::now())
+            .image
+            .unwrap();
+        assert_eq!(image.rgba, vec![10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn a_resized_window_places_the_cursor_where_its_fitted_frame_is() {
+        let video = VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 900, 700, 60);
+        // The window kept its size: nothing moves.
+        assert_eq!(
+            fitted_cursor_position((0.25, 0.75), (900, 700), video),
+            (0.25, 0.75)
+        );
+        // Grown to 1300 x 800: fitted to 900 x 554 with 73 px bars above and below.
+        let (x, y) = fitted_cursor_position((0.0, 0.0), (1300, 800), video);
+        assert_eq!(x, 0.0);
+        assert!((y - 73.0 / 700.0).abs() < 1e-9);
+        let (x, y) = fitted_cursor_position((1.0, 1.0), (1300, 800), video);
+        assert_eq!(x, 1.0);
+        assert!((y - (73.0 + 554.0) / 700.0).abs() < 1e-9);
+        let (x, y) = fitted_cursor_position((0.5, 0.5), (1300, 800), video);
+        assert!((x - 0.5).abs() < 1e-9 && (y - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn only_measured_desktops_get_the_cursor_as_metadata() {
+        for desktop in ["ubuntu:GNOME", "GNOME-Classic:GNOME", "KDE", "GNOME"] {
+            assert!(cursor_metadata_desktop(Some(desktop)), "{desktop}");
+        }
+        for desktop in [
+            None,
+            Some(""),
+            Some("GNOME-Flashback"),
+            Some("Unity"),
+            Some("niri"),
+            Some("COSMIC"),
+            Some("Hyprland"),
+        ] {
+            assert!(!cursor_metadata_desktop(desktop), "{desktop:?}");
+        }
+    }
+
+    #[test]
+    fn cursor_only_buffers_are_not_frames() {
+        let empty = spa::buffer::ChunkFlags::empty();
+        let corrupted = spa::buffer::ChunkFlags::CORRUPTED;
+        assert_eq!(cursor_only_buffer(0, empty, false), Some(CursorOnly::Empty));
+        assert_eq!(
+            cursor_only_buffer(0, corrupted, false),
+            Some(CursorOnly::Corrupted)
+        );
+        assert_eq!(
+            cursor_only_buffer(4096, corrupted, false),
+            Some(CursorOnly::Corrupted)
+        );
+        assert_eq!(
+            cursor_only_buffer(0, corrupted, true),
+            Some(CursorOnly::Corrupted)
+        );
+        assert_eq!(cursor_only_buffer(4096, empty, false), None);
+        // A DMA-BUF frame with its chunk size left unset is still a frame.
+        assert_eq!(cursor_only_buffer(0, empty, true), None);
+    }
+
+    #[test]
+    fn the_cursor_is_sent_as_metadata_only_when_the_portal_offers_it() {
+        assert_eq!(wayland_cursor_mode(true, true), CursorMode::Metadata);
+        assert_eq!(wayland_cursor_mode(true, false), CursorMode::Embedded);
+        assert_eq!(wayland_cursor_mode(false, false), CursorMode::Hidden);
+    }
+
+    #[test]
+    fn the_cursor_metadata_request_is_a_valid_parameter() {
+        let bytes = cursor_meta_param().unwrap();
+        assert!(spa::pod::Pod::from_bytes(&bytes).is_some());
+    }
+}
+
+#[cfg(test)]
+mod wayland_share_place_tests {
+    use super::{WaylandSharePlace, record_wayland_share_place, take_wayland_share_place};
+
+    #[test]
+    fn a_share_place_is_read_once() {
+        let place = WaylandSharePlace {
+            position: Some((1920, 0)),
+            size: Some((1920, 1080)),
+        };
+        record_wayland_share_place(place);
+        assert_eq!(take_wayland_share_place(), Some(place));
+        // A later start never reads an earlier share.
+        assert_eq!(take_wayland_share_place(), None);
+    }
+}
+
+#[cfg(test)]
+mod die_with_parent_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    const ROLE: &str = "CAP_DIE_WITH_PARENT_ROLE";
+
+    fn gone(pid: u32) -> bool {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat
+                .rsplit(')')
+                .next()
+                .is_some_and(|rest| rest.trim_start().starts_with('Z')),
+            Err(_) => true,
+        }
+    }
+
+    #[test]
+    fn the_child_dies_with_its_parent() {
+        if std::env::var(ROLE).is_ok() {
+            let mut sleeper = Command::new("sleep");
+            sleeper.arg("30").stdin(Stdio::null());
+            die_with_parent(&mut sleeper);
+            let sleeper = sleeper.spawn().unwrap();
+            println!("SLEEPER {}", sleeper.id());
+            std::thread::sleep(Duration::from_secs(30));
+            return;
+        }
+        let name = module_path!().split_once("::").unwrap().1.to_owned()
+            + "::the_child_dies_with_its_parent";
+        let mut parent = Command::new(std::env::current_exe().unwrap())
+            .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+            .env(ROLE, "1")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let sleeper: u32 = BufReader::new(parent.stdout.take().unwrap())
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|line| {
+                line.rsplit_once("SLEEPER ")
+                    .and_then(|(_, pid)| pid.trim().parse().ok())
+            })
+            .expect("the parent started the child");
+        assert!(!gone(sleeper));
+        parent.kill().unwrap();
+        parent.wait().unwrap();
+        let waited = Instant::now();
+        while !gone(sleeper) && waited.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let died = gone(sleeper);
+        if !died {
+            unsafe { libc::kill(sleeper as i32, libc::SIGKILL) };
+        }
+        assert!(died, "the child outlived its parent");
     }
 }

@@ -205,18 +205,18 @@ jobs:
         env:
           LD_LIBRARY_PATH: ${{ github.workspace }}/target/native-deps/lib
         run: |
-          sudo apt-get install -y -qq pipewire wireplumber libpipewire-0.3-dev dbus >/dev/null
+          APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh pipewire wireplumber libpipewire-0.3-dev dbus
           RUSTUP_TOOLCHAIN=1.95.0 bash scripts/linux-desktop-harness/niri-screencast/run.sh
 
       - name: Confirmation dialog without zenity (X11 input)
         run: |
-          sudo apt-get install -y -qq xdotool xvfb >/dev/null
+          APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh xdotool xvfb
           bash scripts/linux-desktop-harness/dialog-x11.sh \
             apps/desktop-gpui/target/debug/cap-gpui target/native-deps/lib
 
       - name: X11 display, area and window recordings, audio and a screenshot
         run: |
-          sudo apt-get install -y -qq x11-utils pulseaudio pulseaudio-utils libasound2-plugins ffmpeg >/dev/null
+          APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh x11-utils pulseaudio pulseaudio-utils libasound2-plugins ffmpeg
           bash scripts/linux-desktop-harness/x11-capture.sh \
             apps/desktop-gpui/target/debug/cap-gpui target/native-deps/lib "$RUNNER_TEMP/out/x11-capture"
 
@@ -339,6 +339,24 @@ jobs:
             "$RUNNER_TEMP/out/gnome-settings" GNOME_UNSAFE=1
           cat "$RUNNER_TEMP/out/gnome-settings/result.txt"
           grep -qx settings_closed=yes "$RUNNER_TEMP/out/gnome-settings/result.txt"
+          grep -qx panics=0 "$RUNNER_TEMP/out/gnome-settings/result.txt"
+
+      # Cap's tray: the menu AppIndicator draws, clicked with the pointer.
+      - name: GNOME 50 tray menu (AppIndicator)
+        env:
+          DEV_BIN: ${{ runner.temp }}/build/cap-gpui
+          DEV_LIBS: ${{ runner.temp }}/build/libs
+          SCENARIO: tray-menu
+        run: |
+          result="$RUNNER_TEMP/out/gnome-tray-menu/result.txt"
+          sudo -E bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
+            "$RUNNER_TEMP/out/gnome-tray-menu" GNOME_UNSAFE=1
+          cat "$result"
+          for line in item=yes host_shown=1 open_main=yes settings=yes library=yes streaming_on=yes streaming_marked=1 \
+            streaming_panel_marked=1 streaming_off=yes mode_studio=yes studio_marked=1 record_display=yes quit=yes \
+            quit_exited=yes panics=0; do
+            grep -qx "$line" "$result"
+          done
 
       - name: GNOME 50 relaunch from the app grid reaches the running Cap
         env:
@@ -350,6 +368,7 @@ jobs:
             "$RUNNER_TEMP/out/gnome-reopen"
           cat "$RUNNER_TEMP/out/gnome-reopen/result.txt"
           grep -qx reopen_forwarded=yes "$RUNNER_TEMP/out/gnome-reopen/result.txt"
+          grep -qx panics=0 "$RUNNER_TEMP/out/gnome-reopen/result.txt"
 
       - name: GNOME 50 relaunch brings Cap to the front over its settings
         env:
@@ -362,6 +381,7 @@ jobs:
               "$RUNNER_TEMP/out/gnome-raise-$window" GNOME_UNSAFE=1 RAISE_WINDOW=$window
             cat "$RUNNER_TEMP/out/gnome-raise-$window/result.txt"
             grep -qx main_raised=yes "$RUNNER_TEMP/out/gnome-raise-$window/result.txt"
+            grep -qx panics=0 "$RUNNER_TEMP/out/gnome-raise-$window/result.txt"
           done
 
       - name: GNOME 50 editor background image from the portal file chooser
@@ -373,7 +393,7 @@ jobs:
           sudo -E bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
             "$RUNNER_TEMP/out/gnome-pick-background" GNOME_UNSAFE=1 LAUNCH=dock APPROVE_SHORTCUT_AFTER=6
           cat "$RUNNER_TEMP/out/gnome-pick-background/result.txt"
-          for line in recorded=yes editor_opened=yes chooser_opened=yes background_chosen=yes cap_alive=yes; do
+          for line in recorded=yes editor_opened=yes chooser_opened=yes background_chosen=yes cap_alive=yes panics=0; do
             grep -qx "$line" "$RUNNER_TEMP/out/gnome-pick-background/result.txt"
           done
 
@@ -388,7 +408,7 @@ jobs:
             "$RUNNER_TEMP/out/gnome-wallpaper" LAUNCH=dock APPROVE_SHORTCUT_AFTER=6
           cat "$RUNNER_TEMP/out/gnome-wallpaper/result.txt"
           for line in recorded=yes expected_exists=yes editor_opened=yes wallpaper_found=yes wallpaper_imported=yes \
-            cap_alive=yes; do
+            cap_alive=yes panics=0; do
             grep -qx "$line" "$RUNNER_TEMP/out/gnome-wallpaper/result.txt"
           done
 
@@ -442,7 +462,7 @@ jobs:
             "$RUNNER_TEMP/out/gnome-export" LAUNCH=dock APPROVE_SHORTCUT_AFTER=6
           cat "$RUNNER_TEMP/out/gnome-export/result.txt"
           for line in recorded=yes mp4_exported=yes mp4_has_video=yes mp4_cap_alive=yes gif_exported=yes \
-            gif_has_video=yes gif_cap_alive=yes; do
+            gif_has_video=yes gif_cap_alive=yes panics=0; do
             grep -qx "$line" "$RUNNER_TEMP/out/gnome-export/result.txt"
           done
 
@@ -451,6 +471,170 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: linux-desktop-reliability-gnome-apps
+          path: ${{ runner.temp }}/out
+          if-no-files-found: ignore
+
+  gnome-wayland-shots:
+    name: Screenshots on GNOME with two displays
+    needs: build
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 55
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: cap-gpui-linux
+          path: ${{ runner.temp }}/build
+
+      - name: Make the build executable
+        run: chmod +x "$RUNNER_TEMP/build/cap-gpui"
+
+      - name: Fetch the Cap package for desktop integration
+        run: |
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/cap.deb" "$CAP_DEB_URL"
+          echo "$CAP_DEB_SHA256  $RUNNER_TEMP/cap.deb" | sha256sum --check
+
+      - name: GNOME 50 screenshots on two displays (layout crop, window picker, global shortcut)
+        env:
+          DEV_BIN: ${{ runner.temp }}/build/cap-gpui
+          DEV_LIBS: ${{ runner.temp }}/build/libs
+          SCENARIO: wayland-shots
+        run: |
+          sudo -E timeout 30m bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
+            "$RUNNER_TEMP/out/gnome-wayland-shots" GNOME_UNSAFE=1 "VIRTUAL_MONITORS=1920x1080 1920x1080"
+          cat "$RUNNER_TEMP/out/gnome-wayland-shots/result.txt"
+          for line in displays=2 distinct_monitors=2 fullscreen0=pixels-match fullscreen1=pixels-match \
+            area0=pixels-match area1=pixels-match previous_area=pixels-match window_size=640x400 window_shutter_after_frame=yes \
+            shortcut_approved=yes shortcut_capture=yes shortcut_after_relaunch=yes capture_failed=0 panics=0; do
+            grep -qx "$line" "$RUNNER_TEMP/out/gnome-wayland-shots/result.txt"
+          done
+          result="$RUNNER_TEMP/out/gnome-wayland-shots/result.txt"
+          grep -Fxq 'window_copy_focus_after="Harness target"' "$result"
+          if ! grep -Fxq window_copy_pixels=exact "$result"; then
+            for line in window_copy_placeholder=intact window_copy_refocus=unchanged window_copy_retry=clicked window_copy_retry_pixels=exact; do
+              grep -Fxq "$line" "$result"
+            done
+          fi
+
+      - name: GNOME 50 live area picker on one display
+        env:
+          DEV_BIN: ${{ runner.temp }}/build/cap-gpui
+          DEV_LIBS: ${{ runner.temp }}/build/libs
+          SCENARIO: wayland-shots
+        run: |
+          result="$RUNNER_TEMP/out/gnome-live-area/result.txt"
+          sudo -E timeout 12m bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
+            "$RUNNER_TEMP/out/gnome-live-area" GNOME_UNSAFE=1 VIRTUAL_MONITORS=1920x1080 STEPS=live-area
+          cat "$result"
+          for line in displays=1 live_area_picker_before=live live_area_picker_after=live \
+            live_area=pixels-match-live capture_failed=0 panics=0; do
+            grep -Fxq "$line" "$result"
+          done
+
+      - name: GNOME 50 picker features on two displays (freeze, magnifier, text, self-timer, pins, scrolling, copy)
+        env:
+          DEV_BIN: ${{ runner.temp }}/build/cap-gpui
+          DEV_LIBS: ${{ runner.temp }}/build/libs
+          SCENARIO: wayland-shots
+        run: |
+          result="$RUNNER_TEMP/out/gnome-wayland-features/result.txt"
+          sudo -E timeout 30m bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
+            "$RUNNER_TEMP/out/gnome-wayland-features" GNOME_UNSAFE=1 "VIRTUAL_MONITORS=1920x1080 1920x1080" \
+            "STEPS=freeze magnifier text timer pin scroll copy"
+          cat "$result"
+          # Checks that never use the harness pointer come first, so a Cap
+          # failure in them is named even when the pointer failed.
+          for line in displays=2 freeze0_pickers_on_their_displays=yes freeze0=pixels-match-frozen \
+            freeze1_pickers_on_their_displays=yes freeze1=pixels-match-frozen text_cer=0.0000 qr=link-read \
+            pin_hidden=yes capture_failed=0 panics=0; do
+            grep -qx "$line" "$result"
+          done
+          grep -q '^pin_shown=at=' "$result"
+          grep -q '^pin_shown_again=at=[0-9]' "$result"
+          if grep -qx 'harness_pointer=dead' "$result"; then
+            echo "::error title=INCONCLUSIVE (harness pointer dead)::The harness's own control clicks never reached its test window, so the pointer checks say nothing about Cap. It does not count as a pass: rerun the job."
+            exit 1
+          fi
+          for line in timer_fired=yes timer_click_reached_window=yes timer_ring_cancel=yes timer_cancel_took_nothing=yes \
+            pin_locked_click_through=1 pin_hidden_unlocked_click_through=2 copy_pixels=0 copy_clipboard=image; do
+            grep -qx "$line" "$result"
+          done
+          grep -Eq '^magnifier=loupe=[1-9]' "$result"
+          grep -q '^text_clipboard=copied' "$result"
+          # One unbroken run of the window's rows, well past one screen of it.
+          grep -Eq '^scroll=first=[0-9]+ last=[0-9]+ rows=[0-9]{4,} breaks=0$' "$result"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-desktop-reliability-gnome-wayland-shots
+          path: ${{ runner.temp }}/out
+          if-no-files-found: ignore
+
+  kde-wayland-shots:
+    name: Screenshots on KDE with kernel input
+    needs: build
+    # KWin reads kernel input (uinput) only on its DRM backend, here on vkms,
+    # which is in the hosted runner's extra kernel modules.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: cap-gpui-linux
+          path: ${{ runner.temp }}/build
+
+      - name: Display device and kernel input
+        run: |
+          chmod +x "$RUNNER_TEMP/build/cap-gpui"
+          if ! sudo modprobe vkms 2>/dev/null; then
+            APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh "linux-modules-extra-$(uname -r)"
+            sudo modprobe vkms
+          fi
+          sudo modprobe uinput
+          APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh python3-evdev
+          mkdir -p "$RUNNER_TEMP/uinput"
+          {
+            sudo nohup python3 scripts/linux-desktop-harness/uinput-pointer.py "$RUNNER_TEMP/uinput" 1920 1080
+          } >"$RUNNER_TEMP/uinput.log" 2>&1 &
+          sleep 3
+          cat "$RUNNER_TEMP/uinput.log"
+
+      - name: Arch Linux base image
+        run: sudo bash scripts/linux-desktop-harness/pull-arch-base.sh
+
+      - name: Plasma 6 picker features (freeze, magnifier, text, self-timer, pins, copy)
+        env:
+          SCENARIO: wayland-shots
+        run: |
+          result="$RUNNER_TEMP/out/kde-wayland-shots/result.txt"
+          sudo -E timeout 30m env DEV_BIN="$RUNNER_TEMP/build/cap-gpui" DEV_LIBS="$RUNNER_TEMP/build/libs" \
+            DOCKER_EXTRA="-v /run/udev:/run/udev:ro -v $RUNNER_TEMP/uinput:/uinput" \
+            bash scripts/linux-desktop-harness/run-desktop.sh kde "$RUNNER_TEMP/build/cap-gpui" \
+            "$RUNNER_TEMP/out/kde-wayland-shots" KDE_BACKEND=drm "STEPS=inputcheck freeze magnifier text timer pin copy" \
+            VK_LOADER_LAYERS_DISABLE=VK_LAYER_MESA_device_select
+          cat "$result"
+          for line in input_click=1 freeze0=pixels-match-frozen timer_fired=yes timer_click_reached_window=yes \
+            timer_ring_cancel=yes timer_cancel_took_nothing=yes pin_hidden=yes pin_locked_click_through=1 \
+            pin_hidden_unlocked_click_through=2 copy_clipboard=image text_cer=0.0000 qr=link-read \
+            capture_failed=0 panics=0; do
+            grep -qx "$line" "$result"
+          done
+          grep -Eq '^magnifier=loupe=[1-9]' "$result"
+          grep -q '^text_clipboard=copied' "$result"
+          grep -q '^pin_shown_again=at=[0-9]' "$result"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-desktop-reliability-kde-wayland-shots
           path: ${{ runner.temp }}/out
           if-no-files-found: ignore
 
@@ -475,8 +659,7 @@ jobs:
           # Newer runner kernels ship vkms in the base modules package and
           # have no linux-modules-extra package at all.
           if ! sudo modprobe vkms 2>/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh "linux-modules-extra-$(uname -r)"
             sudo modprobe vkms
           fi
           ls -la /dev/dri
@@ -500,6 +683,21 @@ jobs:
             bash scripts/linux-desktop-harness/run-desktop.sh hyprland "$RUNNER_TEMP/build/cap-gpui" \
             "$RUNNER_TEMP/out/hyprland-gl" LAUNCH=dock VK_ICD_FILENAMES=/nonexistent.json
           grep -q 'Selected GPU adapter: .*(Gl)' "$RUNNER_TEMP/out/hyprland-gl/cap.log"
+
+      # Cap's tray in waybar, clicked the way waybar sends a menu click.
+      - name: Hyprland tray menu (waybar)
+        env:
+          SCENARIO: tray-menu
+        run: |
+          result="$RUNNER_TEMP/out/hyprland-tray-menu/result.txt"
+          sudo -E env DEV_BIN="$RUNNER_TEMP/build/cap-gpui" DEV_LIBS="$RUNNER_TEMP/build/libs" \
+            bash scripts/linux-desktop-harness/run-desktop.sh hyprland "$RUNNER_TEMP/build/cap-gpui" \
+            "$RUNNER_TEMP/out/hyprland-tray-menu"
+          cat "$result"
+          for line in item=yes host_shown=1 open_main=yes settings=yes library=yes streaming_on=yes streaming_marked=1 \
+            streaming_off=yes mode_studio=yes studio_marked=1 record_display=yes quit=yes quit_exited=yes panics=0; do
+            grep -qx "$line" "$result"
+          done
 
       - name: Hyprland screenshot
         env:
@@ -550,8 +748,11 @@ jobs:
 
       - name: Install camera test dependencies
         timeout-minutes: 10
+        env:
+          APT_ATTEMPT_SECONDS: "120"
+          APT_INSTALL_RECOMMENDS: "1"
         run: |
-          sudo apt-get install -y -qq "linux-headers-$(uname -r)" v4l2loopback-dkms xvfb xdotool ffmpeg dbus >/dev/null
+          bash .github/actions/install-desktop-deps/apt-install.sh "linux-headers-$(uname -r)" v4l2loopback-dkms xvfb xdotool ffmpeg dbus
 
       - name: X11 recording with a camera
         run: |
@@ -585,6 +786,7 @@ jobs:
           for key in typing_reached_field paste_reached_field copy_reached_clipboard; do
             grep -qx "$key=yes" "$RUNNER_TEMP/out/hyprland-clipboard/result.txt"
           done
+          grep -qx panics=0 "$RUNNER_TEMP/out/hyprland-clipboard/result.txt"
 
       # Omarchy draws its wallpaper with swaybg.
       - name: Hyprland editor background from the swaybg wallpaper
@@ -595,7 +797,7 @@ jobs:
             bash scripts/linux-desktop-harness/run-desktop.sh hyprland "$RUNNER_TEMP/build/cap-gpui" \
             "$RUNNER_TEMP/out/hyprland-wallpaper" LAUNCH=dock WALLPAPER=swaybg
           cat "$RUNNER_TEMP/out/hyprland-wallpaper/result.txt"
-          for line in recorded=yes editor_opened=yes wallpaper_found=yes wallpaper_imported=yes cap_alive=yes; do
+          for line in recorded=yes editor_opened=yes wallpaper_found=yes wallpaper_imported=yes cap_alive=yes panics=0; do
             grep -qx "$line" "$RUNNER_TEMP/out/hyprland-wallpaper/result.txt"
           done
 
@@ -695,8 +897,7 @@ jobs:
           # Newer runner kernels ship vkms in the base modules package and
           # have no linux-modules-extra package at all.
           if ! sudo modprobe vkms 2>/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh "linux-modules-extra-$(uname -r)"
             sudo modprobe vkms
           fi
           ls -la /dev/dri
@@ -733,6 +934,7 @@ jobs:
           for key in typing_reached_field paste_reached_field copy_reached_clipboard; do
             grep -qx "$key=yes" "$RUNNER_TEMP/out/niri-clipboard/result.txt"
           done
+          grep -qx panics=0 "$RUNNER_TEMP/out/niri-clipboard/result.txt"
 
       - name: Check results
         run: |

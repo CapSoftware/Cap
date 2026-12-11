@@ -2706,3 +2706,30 @@ mod word_edit_ui {
         );
     }
 }
+
+#[test]
+fn captions_offer_dismiss_stays_legible_on_hover_in_light_and_dark() {
+    let variant = super::view::captions_offer_dismiss_variant();
+    let light = crate::ui::Button::editor(
+        &crate::theme::Theme::light(),
+        "transcript-captions-offer-dismiss",
+        variant,
+        crate::ui::ButtonSize::Sm,
+    );
+    let dark = crate::ui::Button::editor(
+        &crate::theme::Theme::dark(),
+        "transcript-captions-offer-dismiss",
+        variant,
+        crate::ui::ButtonSize::Sm,
+    );
+    assert!(
+        light.hover_text_color().l < 0.5,
+        "light hover text should stay dark, got {:?}",
+        light.hover_text_color()
+    );
+    assert!(
+        dark.hover_text_color().l > 0.5,
+        "dark hover text should stay light, got {:?}",
+        dark.hover_text_color()
+    );
+}

@@ -1,0 +1,13 @@
+pactl and parec in the Cap AppImage, with the libpulse and libpulsecommon
+libraries they load, are PulseAudio 15.99.1 from the Ubuntu source package
+pulseaudio, as installed on the build image. The exact package versions of
+each build are in ../packages/PACKAGES.txt, and the Debian copyright files in
+../packages/pulseaudio-utils/ and ../packages/libpulse0/ give the terms file by
+file.
+
+PulseAudio is licensed under the GNU Lesser General Public License, version 2.1
+or later. The full text is in LGPL-2.1.txt next to this file.
+
+Source code:
+- PulseAudio: https://gitlab.freedesktop.org/pulseaudio/pulseaudio
+- Ubuntu source package pulseaudio: https://launchpad.net/ubuntu/+source/pulseaudio

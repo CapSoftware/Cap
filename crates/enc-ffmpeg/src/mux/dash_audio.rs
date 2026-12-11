@@ -11,6 +11,10 @@ use std::{
     ffi::CString,
     io::Write,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -156,6 +160,10 @@ pub enum FinishError {
     FFmpeg(#[from] ffmpeg::Error),
     #[error("IO: {0}")]
     Io(#[from] std::io::Error),
+    #[error(
+        "Instant audio is incomplete ({0} AAC packets lost). Saved fragments were kept for recovery."
+    )]
+    PacketsLost(u64),
 }
 
 impl DashAudioSegmentEncoder {
@@ -285,15 +293,29 @@ impl DashAudioSegmentEncoder {
     }
 
     pub fn finish(&mut self) -> Result<(), FinishError> {
+        self.finish_tracking(None)
+    }
+
+    pub fn on_packet_loss(&self, report: impl FnOnce() + Send + 'static) {
+        self.mux.on_packet_loss(report);
+    }
+
+    pub fn finish_instant(&mut self) -> Result<(), FinishError> {
+        self.finish_tracking(self.mux.lost_packets_counter())
+    }
+
+    fn finish_tracking(&mut self, lost: Option<Arc<AtomicU64>>) -> Result<(), FinishError> {
         let encoder = &mut self.encoder;
         self.mux
             .finish(
                 |mux| encoder.flush_to(mux),
-                |mux: &mut AudioSegmentMux, flush_result| {
+                move |mux: &mut AudioSegmentMux, flush_result| {
                     let flush_result = flush_result.inspect_err(|error| {
                         tracing::warn!(%error, "Audio encoder flush failed");
                     });
-                    mux.finish(flush_result)
+                    // The writer can discard queued packets while draining, after AAC flush.
+                    let packets_lost = lost.map_or(0, |count| count.load(Ordering::Relaxed));
+                    mux.finish(flush_result, packets_lost)
                 },
             )
             .map_err(std::io::Error::from)?
@@ -444,7 +466,11 @@ impl AudioSegmentMux {
         }
     }
 
-    fn finish(&mut self, flush_result: Result<(), ffmpeg::Error>) -> Result<(), FinishError> {
+    fn finish(
+        &mut self,
+        flush_result: Result<(), ffmpeg::Error>,
+        packets_lost: u64,
+    ) -> Result<(), FinishError> {
         let trailer_result = self.output.write_trailer().inspect_err(|error| {
             tracing::warn!(%error, "Audio trailer publication failed");
         });
@@ -463,7 +489,10 @@ impl AudioSegmentMux {
             self.write_in_progress_manifest();
             return Err(error.into());
         }
-        self.finalize_manifest()?;
+        self.finalize_manifest(packets_lost == 0)?;
+        if packets_lost != 0 {
+            return Err(FinishError::PacketsLost(packets_lost));
+        }
 
         Ok(())
     }
@@ -563,7 +592,7 @@ impl AudioSegmentMux {
         self.completed_segments.sort_by_key(|s| s.index);
     }
 
-    fn finalize_manifest(&self) -> std::io::Result<()> {
+    fn finalize_manifest(&self, is_complete: bool) -> std::io::Result<()> {
         let total_duration: Duration = self.completed_segments.iter().map(|s| s.duration).sum();
 
         let manifest = Manifest {
@@ -586,8 +615,8 @@ impl AudioSegmentMux {
                     file_size: s.file_size,
                 })
                 .collect(),
-            total_duration: Some(total_duration.as_secs_f64()),
-            is_complete: true,
+            total_duration: is_complete.then_some(total_duration.as_secs_f64()),
+            is_complete,
         };
 
         let manifest_path = self.base_path.join("manifest.json");
@@ -628,7 +657,13 @@ mod tests {
         frame
     }
 
-    fn record_audio_segments(base_path: &Path, write_behind: bool) -> Vec<(u32, u64, bool)> {
+    fn queue_audio_segments(
+        base_path: &Path,
+        write_behind: bool,
+    ) -> (
+        DashAudioSegmentEncoder,
+        mpsc::Receiver<SegmentCompletedEvent>,
+    ) {
         let mut encoder = DashAudioSegmentEncoder::init(
             base_path.to_path_buf(),
             test_audio_info(),
@@ -648,11 +683,85 @@ mod tests {
                 )
                 .unwrap();
         }
+        (encoder, rx)
+    }
+
+    fn record_audio_segments(base_path: &Path, write_behind: bool) -> Vec<(u32, u64, bool)> {
+        let (mut encoder, rx) = queue_audio_segments(base_path, write_behind);
         encoder.finish().unwrap();
         drop(encoder);
         rx.try_iter()
             .map(|event| (event.index, event.file_size, event.is_init))
             .collect()
+    }
+
+    #[test]
+    fn instant_audio_lost_packets_keep_final_fragments_without_certifying_completion() {
+        ffmpeg::init().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        let (mut encoder, _events) = queue_audio_segments(path, true);
+        encoder.mux.drain();
+        let retained = encoder.completed_segments();
+        assert!(!retained.is_empty());
+        let first = std::fs::read(&retained[0].path).unwrap();
+        let lost = encoder.mux.lost_packets_counter().unwrap();
+        assert_eq!(lost.load(Ordering::Relaxed), 0);
+        lost.store(3, Ordering::Relaxed);
+
+        assert!(matches!(
+            encoder.finish_instant(),
+            Err(FinishError::PacketsLost(3))
+        ));
+        super::super::dash_output::verify_final_manifest(path).unwrap();
+        assert_eq!(std::fs::read(&retained[0].path).unwrap(), first);
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["is_complete"], false);
+        assert!(manifest.get("total_duration").is_none());
+        let segments = manifest["segments"].as_array().unwrap();
+        assert!(segments.len() > retained.len());
+        for segment in segments {
+            assert_eq!(segment["is_complete"], true);
+            let fragment = path.join(segment["path"].as_str().unwrap());
+            assert!(read_fragment_metadata(&fragment).unwrap().duration > Duration::ZERO);
+        }
+    }
+
+    #[test]
+    fn instant_audio_packet_loss_does_not_mask_manifest_io_errors() {
+        ffmpeg::init().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        let (mut encoder, _events) = queue_audio_segments(path, true);
+        encoder.mux.drain();
+        encoder
+            .mux
+            .lost_packets_counter()
+            .unwrap()
+            .store(1, Ordering::Relaxed);
+        std::fs::create_dir(path.join("manifest.json.tmp")).unwrap();
+
+        assert!(matches!(encoder.finish_instant(), Err(FinishError::Io(_))));
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["is_complete"], false);
+    }
+
+    #[test]
+    fn instant_audio_zero_loss_finalizes_inline_and_queued() {
+        ffmpeg::init().unwrap();
+        for write_behind in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path();
+            let (mut encoder, _events) = queue_audio_segments(path, write_behind);
+            encoder.finish_instant().unwrap();
+            let manifest: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(path.join("manifest.json")).unwrap())
+                    .unwrap();
+            assert_eq!(manifest["is_complete"], true);
+            assert!(manifest["total_duration"].as_f64().unwrap() > 0.0);
+        }
     }
 
     #[test]

@@ -1,0 +1,87 @@
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -852,6 +852,19 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+         let _ = token;
+         self.activate();
+     }
++    /// Moves a layer-shell window by its margins from the edges it is
++    /// anchored to, in logical pixels. False for any other window.
++    fn set_layer_shell_margin(&self, top: i32, right: i32, bottom: i32, left: i32) -> bool {
++        let _ = (top, right, bottom, left);
++        false
++    }
++
++    /// Asks again for a fullscreen window to fill the output it was opened
++    /// for. False where there is no such window or request.
++    fn fullscreen_on_preferred_output(&self) -> bool {
++        false
++    }
++
+     /// Requests that the operating system draw attention to this window.
+     fn request_attention(&self) {}
+     fn is_active(&self) -> bool;
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -5816,6 +5816,18 @@ impl Window {
+         self.platform_window.activate_with_token(token);
+     }
+ 
++    /// Moves a layer-shell window by its margins. See
++    /// [`PlatformWindow::set_layer_shell_margin`].
++    pub fn set_layer_shell_margin(&self, top: i32, right: i32, bottom: i32, left: i32) -> bool {
++        self.platform_window
++            .set_layer_shell_margin(top, right, bottom, left)
++    }
++
++    /// See [`PlatformWindow::fullscreen_on_preferred_output`].
++    pub fn fullscreen_on_preferred_output(&self) -> bool {
++        self.platform_window.fullscreen_on_preferred_output()
++    }
++
+     /// Requests that the operating system draw attention to this window.
+     pub fn request_attention(&self) {
+         self.platform_window.request_attention();
+diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
+--- a/crates/gpui_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_linux/src/linux/wayland/window.rs
+@@ -2143,6 +2143,38 @@ impl PlatformWindow for WaylandWindow {
+         self.activate();
+     }
+ 
++    fn set_layer_shell_margin(&self, top: i32, right: i32, bottom: i32, left: i32) -> bool {
++        let state = self.borrow();
++        let Some(layer_surface) = state.surface_state.layer_surface() else {
++            return false;
++        };
++        layer_surface.set_margin(top, right, bottom, left);
++        state.surface.commit();
++        true
++    }
++
++    fn fullscreen_on_preferred_output(&self) -> bool {
++        let state = self.borrow();
++        if !state.fullscreen {
++            return false;
++        }
++        let Some(toplevel) = state.surface_state.toplevel() else {
++            return false;
++        };
++        let Some(output) = state.fullscreen_output() else {
++            return false;
++        };
++        // Only once the surface is on an output, and not on its own: a
++        // compositor leaves a fullscreen window where it is when asked for
++        // fullscreen again, so it leaves fullscreen and comes back on it.
++        if state.outputs.is_empty() || state.outputs.contains_key(&output.id()) {
++            return false;
++        }
++        toplevel.unset_fullscreen();
++        toplevel.set_fullscreen(Some(output));
++        true
++    }
++
+     fn request_attention(&self) {}
+ 
+     fn is_active(&self) -> bool {

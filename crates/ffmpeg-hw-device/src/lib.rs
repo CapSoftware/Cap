@@ -87,6 +87,22 @@ fn linux_gpu_frames() -> bool {
     *ENABLED.get_or_init(|| std::env::var("CAP_LINUX_GPU_FRAMES").as_deref() == Ok("1"))
 }
 
+// av_hwframe_transfer_data copies pixels only. Losing AV_FRAME_FLAG_CORRUPT
+// here makes a damaged sample look valid to the offline renderer.
+fn copy_transfer_metadata(src: &Video, dst: &mut Video) {
+    dst.set_pts(src.pts());
+    unsafe {
+        let (dst, src) = (&mut *dst.as_mut_ptr(), &*src.as_ptr());
+        dst.flags = src.flags;
+        dst.decode_error_flags = src.decode_error_flags;
+        dst.color_range = src.color_range;
+        dst.color_primaries = src.color_primaries;
+        dst.color_trc = src.color_trc;
+        dst.colorspace = src.colorspace;
+        dst.chroma_location = src.chroma_location;
+    }
+}
+
 impl HwDevice {
     /// Whether FFmpeg took a software format because the hardware setup
     /// failed, so the decoder is running on the CPU despite this device.
@@ -105,16 +121,7 @@ impl HwDevice {
                 let mut sw_frame = frame::Video::empty();
 
                 if av_hwframe_transfer_data(sw_frame.as_mut_ptr(), src.as_ptr(), 0) >= 0 {
-                    sw_frame.set_pts(src.pts());
-                    // The transfer copies pixels only. Keep the colour tags so
-                    // consumers convert hardware-decoded frames with the same
-                    // matrix as software-decoded ones.
-                    let (dst, src) = (&mut *sw_frame.as_mut_ptr(), &*src.as_ptr());
-                    dst.color_range = src.color_range;
-                    dst.color_primaries = src.color_primaries;
-                    dst.color_trc = src.color_trc;
-                    dst.colorspace = src.colorspace;
-                    dst.chroma_location = src.chroma_location;
+                    copy_transfer_metadata(src, &mut sw_frame);
                     return Some(sw_frame);
                 };
             }
@@ -134,6 +141,11 @@ impl Drop for HwDevice {
 
 pub trait CodecContextExt {
     fn try_use_hw_device(&mut self, device_type: AVHWDeviceType) -> Result<HwDevice, &'static str>;
+
+    /// VA-API on one DRM render node. FFmpeg's default device is the first
+    /// node libva can open, which can be a virtual device or the wrong GPU.
+    #[cfg(target_os = "linux")]
+    fn try_use_vaapi_device(&mut self, node: &std::path::Path) -> Result<HwDevice, &'static str>;
 }
 
 impl CodecContextExt for codec::decoder::decoder::Decoder {
@@ -169,6 +181,49 @@ impl CodecContextExt for codec::decoder::decoder::Decoder {
                 // downloaded at once, so NVDEC's pool needs headroom. NVDEC
                 // caps a decoder at 32 surfaces including the DPB (~16).
                 (*self.as_mut_ptr()).extra_hw_frames = 12;
+            }
+
+            HW_PIX_FMT.set((*hw_config).pix_fmt);
+
+            let context = self.as_mut_ptr();
+            let software_fallback = Arc::new(AtomicBool::new(false));
+
+            install_get_format(context, &software_fallback);
+            (*context).hw_device_ctx = av_buffer_ref(hw_device_ctx);
+
+            Ok(HwDevice {
+                device_type,
+                ctx: hw_device_ctx,
+                software_fallback,
+            })
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn try_use_vaapi_device(&mut self, node: &std::path::Path) -> Result<HwDevice, &'static str> {
+        let device_type = AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI;
+        let codec = self.codec().ok_or("no codec")?;
+        let node = std::ffi::CString::new(node.as_os_str().as_encoded_bytes())
+            .map_err(|_| "render node path has a NUL byte")?;
+
+        unsafe {
+            let Some(hw_config) = codec.hw_configs().find(|&config| {
+                (*config).device_type == device_type
+                    && (*config).methods & (AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX as i32) == 1
+            }) else {
+                return Err("no hw config");
+            };
+
+            let mut hw_device_ctx = null_mut();
+            if av_hwdevice_ctx_create(
+                &mut hw_device_ctx,
+                device_type,
+                node.as_ptr(),
+                null_mut(),
+                0,
+            ) < 0
+            {
+                return Err("failed to create hw device context");
             }
 
             HW_PIX_FMT.set((*hw_config).pix_fmt);
@@ -243,7 +298,38 @@ impl CodecExt for codec::codec::Codec {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ffmpeg::sys::{avcodec_alloc_context3, avcodec_free_context};
+    use ffmpeg::sys::{self, avcodec_alloc_context3, avcodec_free_context};
+
+    #[test]
+    fn hardware_readback_preserves_damage_timing_and_colour() {
+        let mut source = Video::empty();
+        source.set_pts(Some(14760));
+        unsafe {
+            let src = &mut *source.as_mut_ptr();
+            src.flags = sys::AV_FRAME_FLAG_CORRUPT | sys::AV_FRAME_FLAG_DISCARD;
+            src.decode_error_flags = sys::FF_DECODE_ERROR_MISSING_REFERENCE;
+            src.color_range = sys::AVColorRange::AVCOL_RANGE_JPEG;
+            src.color_primaries = sys::AVColorPrimaries::AVCOL_PRI_BT709;
+            src.color_trc = sys::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
+            src.colorspace = sys::AVColorSpace::AVCOL_SPC_BT709;
+            src.chroma_location = sys::AVChromaLocation::AVCHROMA_LOC_TOPLEFT;
+        }
+
+        let mut transferred = Video::empty();
+        copy_transfer_metadata(&source, &mut transferred);
+        assert!(transferred.is_corrupt());
+        assert_eq!(transferred.pts(), source.pts());
+        unsafe {
+            let (src, dst) = (&*source.as_ptr(), &*transferred.as_ptr());
+            assert_eq!(dst.flags, src.flags);
+            assert_eq!(dst.decode_error_flags, src.decode_error_flags);
+            assert_eq!(dst.color_range, src.color_range);
+            assert_eq!(dst.color_primaries, src.color_primaries);
+            assert_eq!(dst.color_trc, src.color_trc);
+            assert_eq!(dst.colorspace, src.colorspace);
+            assert_eq!(dst.chroma_location, src.chroma_location);
+        }
+    }
 
     #[test]
     fn get_format_falls_back_to_software_when_hardware_setup_fails() {

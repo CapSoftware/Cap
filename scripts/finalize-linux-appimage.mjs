@@ -266,14 +266,63 @@ export function withStartupNotify(entry) {
 	);
 }
 
-export async function notifyStartupInDesktopEntries(root, entries) {
+// KWin lets an app take screenshots through its own interface, which leaves
+// the pointer out (the KDE screenshot portal always draws it in), only when
+// the app's desktop entry lists that interface and its Exec program is the
+// running binary: KWin compares the canonical path of Exec's first word with
+// the process's executable, so a bare `Cap` never matches. `exec` is that
+// absolute path where the package installs the binary at a fixed place.
+export function withKwinScreenshotAccess(entry, exec) {
+	let updated = entry;
+	if (exec) {
+		updated = updated.replace(/^Exec=Cap(?=\s|$)/m, `Exec=${exec}`);
+	}
+	if (/^X-KDE-DBUS-Restricted-Interfaces=/m.test(updated)) return updated;
+	return updated.replace(
+		/^\[Desktop Entry\]\n/m,
+		"[Desktop Entry]\nX-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2\n",
+	);
+}
+
+export const IMAGE_MIME_TYPES = [
+	"image/png",
+	"image/jpeg",
+	"image/webp",
+	"image/tiff",
+];
+
+// `%U` also hands cap-desktop:// links to Cap, which the entry's Exec
+// dropped before.
+export function withImageOpen(entry) {
+	let updated = entry.replace(/^Exec=.*$/m, (line) =>
+		/\s%[fFuU](?=\s|$)/.test(line) ? line : `${line} %U`,
+	);
+	const listed = updated.match(/^MimeType=(.*)$/m);
+	if (listed) {
+		const types = listed[1].split(";").filter(Boolean);
+		for (const type of IMAGE_MIME_TYPES) {
+			if (!types.includes(type)) types.push(type);
+		}
+		updated = updated.replace(/^MimeType=.*$/m, `MimeType=${types.join(";")};`);
+	} else {
+		updated = updated.replace(
+			/^\[Desktop Entry\]\n/m,
+			`[Desktop Entry]\nMimeType=${IMAGE_MIME_TYPES.join(";")};\n`,
+		);
+	}
+	return updated;
+}
+
+export async function notifyStartupInDesktopEntries(root, entries, exec) {
 	const changed = [];
 	for (const entry of entries) {
 		const filename = path.join(root, entry);
 		const stats = await lstat(filename).catch(() => null);
 		if (!stats?.isFile()) continue;
 		const before = await readFile(filename, "utf8");
-		const after = withStartupNotify(before);
+		const after = withImageOpen(
+			withKwinScreenshotAccess(withStartupNotify(before), exec),
+		);
 		if (after !== before) {
 			await writeFile(filename, after);
 			changed.push(entry);
@@ -620,6 +669,142 @@ export async function signUpdaterArtifact(
 	}
 }
 
+const capExecutables = new Set(["Cap", "cap-muxer", "cap-cli"]);
+
+const exists = (filename) =>
+	stat(filename).then(
+		() => true,
+		() => false,
+	);
+
+function dpkgQuery(args, env, run) {
+	return run("dpkg-query", args, {
+		env: { ...env, LC_ALL: "C" },
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "ignore"],
+	});
+}
+
+const systemFile = /^\/(?:usr\/)?(?:bin|lib(?:64)?)(?:\/[^/]+)*$/;
+
+async function owningPackage(name, env, run) {
+	const pattern = name.startsWith("/") ? name : `*/${name}`;
+	let result;
+	try {
+		result = await dpkgQuery(["--search", pattern], env, run);
+	} catch {
+		return null;
+	}
+	const base = path.basename(name);
+	const owners = new Set();
+	for (const line of String(result.stdout ?? "").split("\n")) {
+		const match = /^([^:,\s]+(?::[a-z0-9]+)?): (\/\S+)$/.exec(line.trim());
+		if (
+			match &&
+			path.basename(match[2]) === base &&
+			systemFile.test(path.dirname(match[2]))
+		) {
+			owners.add(match[1]);
+		}
+	}
+	if (owners.size > 1) {
+		throw new Error(
+			`${name} belongs to more than one package: ${[...owners].join(", ")}`,
+		);
+	}
+	return owners.size === 1 ? [...owners][0] : null;
+}
+
+export async function writeBundledPackageNotices(
+	appDir,
+	{ env = process.env, run = runCommand, docRoot = "/usr/share" } = {},
+) {
+	const files = [];
+	for (const directory of ["usr/bin", "usr/lib", "usr/lib/alsa-lib"]) {
+		const entries = await readdir(path.join(appDir, directory), {
+			withFileTypes: true,
+		}).catch(() => []);
+		for (const entry of entries) {
+			if (!entry.isFile() || capExecutables.has(entry.name)) continue;
+			const filename = path.join(appDir, directory, entry.name);
+			if (await isElf(filename)) files.push(`${directory}/${entry.name}`);
+		}
+	}
+	try {
+		await dpkgQuery(["--version"], env, run);
+	} catch (error) {
+		throw new Error(
+			"The AppImage's licence notices need dpkg-query: build it on Debian or Ubuntu",
+			{ cause: error },
+		);
+	}
+	const output = path.join(appDir, "usr/lib/cap/licenses/packages");
+	await rm(output, { recursive: true, force: true });
+	await mkdir(path.join(output, "common-licenses"), { recursive: true });
+	const rows = [];
+	const copied = new Set();
+	for (const file of files.toSorted()) {
+		const name = path.basename(file);
+		const owner = await owningPackage(
+			file.startsWith("usr/bin/") ? `/${file}` : name,
+			env,
+			run,
+		);
+		if (!owner) {
+			const nativeDeps = path.join(appDir, "usr/lib/cap", name);
+			if (await exists(nativeDeps)) continue;
+			throw new Error(`No Debian package owns ${file}; its licence is unknown`);
+		}
+		const fields = String(
+			(
+				await dpkgQuery(
+					[
+						"--show",
+						`--showformat=\${Package}\t\${Version}\t\${source:Package}\t\${source:Version}`,
+						owner,
+					],
+					env,
+					run,
+				)
+			).stdout ?? "",
+		).trim();
+		const [binary, version, source, sourceVersion] = fields.split("\t");
+		if (!binary || !version || !source || !sourceVersion) {
+			throw new Error(`dpkg-query gave no versions for ${owner}`);
+		}
+		rows.push([file, binary, version, source, sourceVersion].join("\t"));
+		if (copied.has(binary)) continue;
+		copied.add(binary);
+		const copyright = await readFile(
+			path.join(docRoot, "doc", binary, "copyright"),
+			"utf8",
+		);
+		await mkdir(path.join(output, binary), { recursive: true });
+		await writeFile(path.join(output, binary, "copyright"), copyright);
+		for (const [, licence] of copyright.matchAll(
+			/\/usr\/share\/common-licenses\/([A-Za-z0-9.+_-]*[A-Za-z0-9+_-])/g,
+		)) {
+			const target = path.join(output, "common-licenses", licence);
+			if (await exists(target)) continue;
+			const text = await readFile(
+				path.join(docRoot, "common-licenses", licence),
+				"utf8",
+			).catch(() => null);
+			if (text !== null) await writeFile(target, text);
+		}
+	}
+	await writeFile(
+		path.join(output, "PACKAGES.txt"),
+		`${[
+			"Programs and libraries in this AppImage that come from the Ubuntu build image, with the Debian package and source package each one is built from and their exact versions. Each package's copyright file is in the folder of the same name; the licence texts they refer to are in common-licenses.",
+			"",
+			"File\tPackage\tVersion\tSource package\tSource version",
+			...rows,
+		].join("\n")}\n`,
+	);
+	return rows;
+}
+
 export async function finalizeLinuxAppImage(
 	filename,
 	{
@@ -628,6 +813,7 @@ export async function finalizeLinuxAppImage(
 		env = process.env,
 		run = runCommand,
 		replace = rename,
+		packageNotices = writeBundledPackageNotices,
 		outputPlugin = path.join(
 			env.XDG_CACHE_HOME || path.join(homedir(), ".cache"),
 			"tauri/linuxdeploy-plugin-appimage.AppImage",
@@ -675,6 +861,7 @@ export async function finalizeLinuxAppImage(
 			await isolateBundledLibva(appDir, {
 				replacement: await fallbackLibvaDirectory(work, { env: tools, run }),
 			});
+			await packageNotices(appDir, { env: tools, run });
 			await notifyStartupInDesktopEntries(appDir, [
 				"Cap.desktop",
 				"usr/share/applications/Cap.desktop",

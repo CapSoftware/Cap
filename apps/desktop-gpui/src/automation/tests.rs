@@ -1521,10 +1521,40 @@ fn notifications_fill_the_event_into_both_templates() {
     );
 }
 
+#[test]
+fn text_recognition_runs_where_cap_can_read_text() {
+    assert_eq!(
+        GpuiAutomationHost::default()
+            .capabilities()
+            .contains(&Capability::RecognizeText),
+        crate::text_capture::SUPPORTED
+    );
+}
+
 #[tokio::test]
-async fn text_recognition_is_not_run_yet() {
+async fn text_recognition_needs_an_image() {
+    let host = GpuiAutomationHost::default();
+    let video = TriggerContext::new().with_output_path(PathBuf::from("export.mp4"));
+    assert!(host.recognize_text_to_clipboard(&video).await.is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn text_recognition_of_a_blank_capture_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("blank.png");
+    image::RgbaImage::from_pixel(320, 120, image::Rgba([255, 255, 255, 255]))
+        .save(&path)
+        .unwrap();
+    let host = GpuiAutomationHost::default();
+    let ctx = TriggerContext::new().with_image_path(path);
+    assert_eq!(host.recognize_text_to_clipboard(&ctx).await, Ok(()));
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+#[tokio::test]
+async fn text_recognition_reports_that_it_is_unavailable() {
     let host = GpuiAutomationHost::default();
     let ctx = TriggerContext::new().with_image_path(PathBuf::from("shot.png"));
     assert!(host.recognize_text_to_clipboard(&ctx).await.is_err());
-    assert!(!host.capabilities().contains(&Capability::RecognizeText));
 }

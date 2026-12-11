@@ -381,6 +381,11 @@ impl Button {
         self.on_open = Some(Box::new(handler));
         self
     }
+
+    #[cfg(test)]
+    pub(crate) fn hover_text_color(&self) -> Hsla {
+        self.paint.hover_text.unwrap_or(self.paint.text)
+    }
 }
 
 /// The Radix fills for one variant, before any material remap.
@@ -483,7 +488,6 @@ impl RenderOnce for Button {
             exposed,
         } = self;
 
-        let icon_color = paint.text;
         let flat = flat_ring.is_some();
         let finish = paint.bg.map(|bg| match &flat_ring {
             Some(ring) => ButtonFinish {
@@ -492,17 +496,29 @@ impl RenderOnce for Button {
             },
             None => ButtonFinish::new(bg, dark),
         });
-        let hover_fill = paint.hover_bg.map(|bg| {
-            if flat {
-                bg.into()
-            } else {
-                ButtonFinish::sheen(bg, dark)
-            }
-        });
         let pressed_fill = paint
             .hover_bg
             .or(paint.bg)
             .map(|bg| ButtonFinish::pressed(bg, dark));
+        let (fade, level) = super::hover_fade(window, cx, SharedString::from(format!("{id}-fade")));
+        let level = if disabled { 0. } else { level };
+        let text = paint.hover_text.map_or(paint.text, |hover| {
+            super::hover_blend(paint.text, hover, level)
+        });
+        let border = paint.border.map(|border| {
+            paint
+                .hover_border
+                .map_or(border, |hover| super::hover_blend(border, hover, level))
+        });
+        let faded_fill = paint.hover_bg.filter(|_| level > 0.).map(|hover| {
+            let rest = paint.bg.unwrap_or_else(|| hover.opacity(0.));
+            let mixed = super::hover_blend(rest, hover, level);
+            if flat || paint.bg.is_none() {
+                mixed.into()
+            } else {
+                ButtonFinish::sheen(mixed, dark)
+            }
+        });
 
         div()
             .id(id)
@@ -530,36 +546,25 @@ impl RenderOnce for Button {
             })
             .text_size(size.text_size())
             .when_some(font_weight, |this, weight| this.font_weight(weight))
-            .text_color(paint.text)
+            .text_color(text)
             .when_some(finish, |this, finish| {
                 this.bg(finish.fill).shadow(finish.shadow)
             })
-            .when_some(paint.border, |this, border| {
-                this.border_1().border_color(border)
-            })
+            .when_some(faded_fill, |this, fill| this.bg(fill))
+            .when_some(border, |this, border| this.border_1().border_color(border))
             .when(dim_disabled, |this| this.opacity(0.5))
-            .when(!disabled, |this| {
-                this.hover(move |style| {
-                    let style = match hover_fill {
-                        Some(fill) => style.bg(fill),
-                        None => style,
-                    };
-                    let style = match paint.hover_text {
-                        Some(color) => style.text_color(color),
-                        None => style,
-                    };
-                    match paint.hover_border {
-                        Some(color) => style.border_color(color),
-                        None => style,
-                    }
-                })
+            .on_hover(move |hovered, _, cx| {
+                fade.update(cx, |fade, cx| {
+                    fade.set_hovered(*hovered);
+                    cx.notify();
+                });
             })
             .children(icon.map(|icon| {
                 svg()
                     .path(icon)
                     .size(size.icon_size())
                     .flex_shrink_0()
-                    .text_color(icon_color)
+                    .text_color(text)
             }))
             .children(label)
             .children(right_icon.map(|icon| {
@@ -567,7 +572,7 @@ impl RenderOnce for Button {
                     .path(icon)
                     .size(px(14.))
                     .flex_shrink_0()
-                    .text_color(icon_color)
+                    .text_color(text)
             }))
             .when(!disabled, |this| {
                 this.active(move |style| match pressed_fill {
@@ -813,6 +818,12 @@ impl RenderOnce for IconButton {
             rounded,
             on_click,
         } = self;
+        let fades = !disabled && !active && bg.is_none_or(|bg| bg.a <= 0.9);
+        let (fade, level) = super::hover_fade(window, cx, SharedString::from(format!("{id}-fade")));
+        let faded_bg = hover_bg.filter(|_| fades && level > 0.).map(|hover| {
+            let rest = bg.unwrap_or_else(|| hover.opacity(0.));
+            super::hover_blend(rest, hover, level)
+        });
 
         div()
             .id(id)
@@ -838,24 +849,35 @@ impl RenderOnce for IconButton {
                 }
             })
             .when_some(border, |this, border| this.border_1().border_color(border))
+            .when_some(faded_bg, |this, bg| this.bg(bg))
             .when(active, |this| {
                 this.when_some(active_bg, |this, bg| this.bg(bg))
             })
             .when(disabled, |this| this.opacity(0.45))
             .child(svg().path(icon).size(icon_size).text_color(if active {
                 active_color
+            } else if fades {
+                hover_color.map_or(idle, |hover| super::hover_blend(idle, hover, level))
             } else {
                 idle
             }))
+            .when(hover_bg.is_some() || hover_color.is_some(), |this| {
+                this.on_hover(move |hovered, _, cx| {
+                    fade.update(cx, |fade, cx| {
+                        fade.set_hovered(*hovered);
+                        cx.notify();
+                    });
+                })
+            })
             .when(
                 !disabled && (hover_bg.is_some() || hover_color.is_some()),
                 |this| {
                     this.hover(move |style| {
-                        let style = match hover_bg {
+                        let style = match hover_bg.filter(|_| !fades) {
                             Some(bg) => style.bg(bg),
                             None => style,
                         };
-                        match hover_color {
+                        match hover_color.filter(|_| !fades) {
                             Some(color) => style.text_color(color),
                             None => style,
                         }

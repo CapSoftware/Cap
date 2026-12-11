@@ -11,6 +11,13 @@ use crate::theme::NotesTheme;
 const LIVE_LAYOUT_BUDGET: usize = 1500;
 const EVICTION_MARGIN: usize = 200;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SourceTarget {
+    Text,
+    Timestamp,
+    Play,
+}
+
 #[derive(Default)]
 pub(crate) struct Slot {
     pub layout: Option<BlockLayout>,
@@ -70,9 +77,7 @@ pub(crate) struct Store {
     pub labels: HashMap<SharedString, ShapedLine>,
     /// Where this frame drew people's name pills, for clicks.
     pub pills: Vec<(gpui::Bounds<gpui::Pixels>, String)>,
-    /// Where this frame drew points with a known source: the area, the
-    /// mark and whether it is the timestamp.
-    pub source_hits: Vec<(gpui::Bounds<gpui::Pixels>, usize, bool)>,
+    pub source_hits: Vec<(Bounds<Pixels>, usize, SourceTarget)>,
     /// A scroll the host should make to keep the caret in view (fit mode).
     pub fit_reveal: Option<f32>,
     pub painted: Vec<Painted>,
