@@ -2936,7 +2936,24 @@ impl RecoveryManager {
                         &audio,
                         &Self::find_complete_fragments_with_init(&audio).fragments,
                     );
-                (missing(&display, &video.fragments), missing_audio)
+                let mut respawns = None;
+                let missing_respawn = torn.iter().any(|path| {
+                    let Some(dir) = path.parent() else {
+                        return false;
+                    };
+                    dir.parent() == Some(display.as_path())
+                        && respawn_directory_index(dir).is_some()
+                        && !respawns
+                            .get_or_insert_with(|| {
+                                Self::collect_respawn_groups(&display, None, false)
+                            })
+                            .iter()
+                            .any(|(_, _, fragments)| fragments.contains(path))
+                });
+                (
+                    missing(&display, &video.fragments) || missing_respawn,
+                    missing_audio,
+                )
             } else {
                 (false, false)
             };
@@ -6509,6 +6526,44 @@ mod instant_cleanup_tests {
             RecoveryManager::validate_instant_output(project, false).unwrap();
             assert!(!crate::instant_video::is_incomplete(project).unwrap());
         }
+    }
+
+    #[test]
+    fn restarted_instant_video_distinguishes_an_omitted_tail_from_a_pending_one() {
+        let directory = instant_project_with_frames(200);
+        let project = directory.path();
+        let content = project.join("content");
+        let display = content.join("display");
+        let restarted = display.join("respawn-1");
+        fs::create_dir(&restarted).unwrap();
+        for entry in fs::read_dir(&display).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_file() {
+                fs::copy(entry.path(), restarted.join(entry.file_name())).unwrap();
+            }
+        }
+        let output = content.join("output.mp4");
+        let recover =
+            || RecoveryManager::finalize_instant_output(&display, &content.join("audio"), &output);
+        let last = RecoveryManager::find_complete_fragments_with_init(&restarted)
+            .fragments
+            .pop()
+            .unwrap();
+        let held = project.join("held.m4s");
+        fs::rename(&last, &held).unwrap();
+        recover().unwrap();
+        let partial = blake3::hash(&fs::read(&output).unwrap());
+        assert!(crate::instant_video::is_incomplete(project).unwrap());
+        assert!(crate::instant_video::require_uploadable(&content).is_err());
+        fs::rename(&held, last.with_extension("m4s.tmp")).unwrap();
+        recover().unwrap();
+        let full = blake3::hash(&fs::read(&output).unwrap());
+        assert_ne!(partial, full);
+        assert!(!crate::instant_video::is_incomplete(project).unwrap());
+        fs::rename(last.with_extension("m4s.tmp"), held).unwrap();
+        assert!(recover().is_err());
+        assert_eq!(blake3::hash(&fs::read(&output).unwrap()), full);
+        assert!(!crate::instant_video::is_incomplete(project).unwrap());
     }
 
     #[test]
