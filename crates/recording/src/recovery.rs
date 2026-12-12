@@ -5,7 +5,9 @@ use std::{
 };
 
 use cap_enc_ffmpeg::RelocatableSource;
-use cap_enc_ffmpeg::fragmented_mp4::{read_fragment_prefix, tail_is_complete};
+use cap_enc_ffmpeg::fragmented_mp4::{
+    read_fragment_metadata, read_fragment_prefix, tail_is_complete,
+};
 use cap_enc_ffmpeg::remux::{
     concatenate_audio_to_ogg, concatenate_m4s_segments_with_init,
     concatenate_m4s_segments_with_init_validated, concatenate_video_fragments,
@@ -1649,16 +1651,19 @@ impl RecoveryManager {
         let mut total = Duration::ZERO;
 
         for fragment in fragments {
-            let prefix_duration = fragment
+            let duration = match fragment
                 .extension()
-                .is_some_and(|extension| extension == "tmp")
-                .then(|| {
-                    read_fragment_prefix(&fragment.with_file_name("init.mp4"), fragment)
-                        .ok()
-                        .map(|prefix| prefix.duration)
-                })
-                .flatten();
-            if let Some(duration) = prefix_duration.or_else(|| get_media_duration(fragment)) {
+                .and_then(|extension| extension.to_str())
+            {
+                Some("tmp") => read_fragment_prefix(&fragment.with_file_name("init.mp4"), fragment)
+                    .ok()
+                    .map(|prefix| prefix.duration),
+                Some(ext) if ext.eq_ignore_ascii_case("m4s") => read_fragment_metadata(fragment)
+                    .ok()
+                    .map(|metadata| metadata.duration),
+                _ => None,
+            };
+            if let Some(duration) = duration.or_else(|| get_media_duration(fragment)) {
                 total += duration;
             }
         }
@@ -7328,6 +7333,20 @@ mod clean_studio_snapshot_tests {
         )
         .unwrap();
         directory
+    }
+
+    #[test]
+    fn recovery_estimates_duration_from_complete_display_fragments() {
+        let directory = playable_studio_project(StudioRecordingStatus::InProgress);
+        let recording = RecoveryManager::inspect_recording(directory.path()).unwrap();
+        assert!(
+            recording
+                .estimated_duration
+                .abs_diff(Duration::from_secs(2))
+                <= Duration::from_millis(34),
+            "estimated {:?}",
+            recording.estimated_duration
+        );
     }
 
     fn add_fragmented_audio(project: &Path, name: &str, blocks: i64) -> PathBuf {
