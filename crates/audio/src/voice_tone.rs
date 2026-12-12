@@ -14,6 +14,7 @@ const DETECTION_FLOOR: f64 = 3e-4;
 const CACHED_BLOCKS: usize = 3;
 const BUTTERWORTH_Q: [f64; 2] = [0.541_196_100_146_197, 1.306_562_964_876_376_5];
 const MAX_SECTIONS: usize = 10;
+const CASCADE_CHUNK: usize = 16;
 
 pub const VOICE_TONE_LOOKBEHIND_SAMPLES: usize =
     BLOCK_FRAMES + EQ_PREROLL_FRAMES + DETECTION_MARGIN + DEPENDENCY_MARGIN;
@@ -230,24 +231,27 @@ impl Biquad {
         numerator / denominator
     }
 
-    /// Runs every section on each sample before moving to the next, so the
-    /// sections' feedback chains overlap instead of each section making its
-    /// own serial pass. Every section still sees the same inputs in the same
-    /// order, so the output is bit-identical to filtering one section at a
-    /// time.
+    /// Runs every section over a short chunk before moving to the next chunk.
+    /// Each section keeps its state in locals across the chunk, and the chunk
+    /// is short enough that the sections' feedback chains still overlap.
+    /// Every section sees the same inputs in the same order, so the output is
+    /// bit-identical to filtering one section at a time.
     fn process_cascade(sections: &[Biquad], samples: &mut [f64]) {
         let mut states = [[0.0f64; 4]; MAX_SECTIONS];
         let states = &mut states[..sections.len()];
-        for sample in samples {
-            let mut x0 = *sample;
-            for (section, [x1, x2, y1, y2]) in sections.iter().zip(states.iter_mut()) {
-                let y0 = section.b0 * x0 + section.b1 * *x1 + section.b2 * *x2
-                    - section.a1 * *y1
-                    - section.a2 * *y2;
-                (*x2, *x1, *y2, *y1) = (*x1, x0, *y1, y0);
-                x0 = y0;
+        for chunk in samples.chunks_mut(CASCADE_CHUNK) {
+            for (section, state) in sections.iter().zip(states.iter_mut()) {
+                let [mut x1, mut x2, mut y1, mut y2] = *state;
+                for sample in chunk.iter_mut() {
+                    let x0 = *sample;
+                    let y0 = section.b0 * x0 + section.b1 * x1 + section.b2 * x2
+                        - section.a1 * y1
+                        - section.a2 * y2;
+                    (x2, x1, y2, y1) = (x1, x0, y1, y0);
+                    *sample = y0;
+                }
+                *state = [x1, x2, y1, y2];
             }
-            *sample = x0;
         }
     }
 }
@@ -423,6 +427,8 @@ const IDENTITY: Coefficients = {
 };
 
 const WINDOW: usize = 2 * SUB_BLOCK;
+const RESIDUAL_LANES: usize = 8;
+const PERCENTILE_TAIL: usize = 3 * SUB_BLOCK - 3 * SUB_BLOCK * 98 / 100;
 
 static HANN: LazyLock<[f64; WINDOW]> = LazyLock::new(|| {
     std::array::from_fn(|index| 0.5 - 0.5 * (2.0 * PI * (index as f64 + 0.5) / WINDOW as f64).cos())
@@ -434,11 +440,26 @@ fn sub_block_coefficients(signal: &Signal, block: usize) -> Coefficients {
     for (index, (value, hann)) in window.iter_mut().zip(HANN.iter()).enumerate() {
         *value = signal.at(start + index as isize) * hann;
     }
-    let mut correlation = [0.0; AR_ORDER + 1];
-    for (lag, value) in correlation.iter_mut().enumerate() {
-        *value = window[lag..].iter().zip(&window).map(|(a, b)| a * b).sum();
-    }
+    let correlation = autocorrelation(&window);
     levinson(&correlation).unwrap_or(IDENTITY)
+}
+
+/// Accumulates every lag at once so the lags vectorise, while each lag still
+/// sums its products in index order from `-0.0`, exactly as `Iterator::sum`
+/// does, so the result is bit-identical to summing one lag at a time.
+fn autocorrelation(window: &[f64; WINDOW]) -> [f64; AR_ORDER + 1] {
+    let mut correlation = [-0.0; AR_ORDER + 1];
+    for (lagged, value) in window.windows(AR_ORDER + 1).zip(window) {
+        for (sum, lagged) in correlation.iter_mut().zip(lagged) {
+            *sum += lagged * value;
+        }
+    }
+    for (index, value) in window.iter().enumerate().skip(WINDOW - AR_ORDER) {
+        for (sum, lagged) in correlation.iter_mut().zip(&window[index..]) {
+            *sum += lagged * value;
+        }
+    }
+    correlation
 }
 
 fn levinson(correlation: &[f64; AR_ORDER + 1]) -> Option<Coefficients> {
@@ -466,12 +487,61 @@ fn levinson(correlation: &[f64; AR_ORDER + 1]) -> Option<Coefficients> {
     Some(coefficients)
 }
 
-fn percentile_98(values: &mut [f64]) -> f64 {
-    if values.is_empty() {
-        return 0.0;
+/// The 98th percentile of a `count`-sample window, found among the largest
+/// `PERCENTILE_TAIL` values of each of its sub-blocks, which always include
+/// every value at or above it.
+fn percentile_98(candidates: &mut [f64], count: usize) -> f64 {
+    let rank = (count * 98 / 100).min(count - 1);
+    let index = candidates.len() - (count - rank);
+    *candidates.select_nth_unstable_by(index, f64::total_cmp).1
+}
+
+fn largest_per_sub_block(values: &[f64]) -> Vec<[f64; PERCENTILE_TAIL]> {
+    values
+        .chunks_exact(SUB_BLOCK)
+        .map(|chunk| {
+            let mut values: [f64; SUB_BLOCK] = chunk.try_into().unwrap();
+            values.select_nth_unstable_by(SUB_BLOCK - PERCENTILE_TAIL, f64::total_cmp);
+            values[SUB_BLOCK - PERCENTILE_TAIL..].try_into().unwrap()
+        })
+        .collect()
+}
+
+/// The absolute forward and backward prediction errors of each sub-block's AR
+/// model, computed eight frames at a time so the accumulators stay in
+/// registers. Each frame still sums its lags in order.
+fn prediction_errors(padded: &[f64], coefficients: &[Coefficients]) -> (Vec<f64>, Vec<f64>) {
+    let length = coefficients.len() * SUB_BLOCK;
+    let mut forward = vec![0.0; length];
+    let mut backward = vec![0.0; length];
+    for (chunk, (behind, ahead)) in forward
+        .chunks_exact_mut(RESIDUAL_LANES)
+        .zip(backward.chunks_exact_mut(RESIDUAL_LANES))
+        .enumerate()
+    {
+        let first = chunk * RESIDUAL_LANES;
+        let a = &coefficients[first / SUB_BLOCK];
+        let center = first + AR_ORDER;
+        let mut past = [0.0; RESIDUAL_LANES];
+        let mut future = [0.0; RESIDUAL_LANES];
+        for (lag, coefficient) in a.iter().enumerate() {
+            let before = &padded[center - lag..][..RESIDUAL_LANES];
+            let after = &padded[center + lag..][..RESIDUAL_LANES];
+            for (sum, value) in past.iter_mut().zip(before) {
+                *sum += coefficient * value;
+            }
+            for (sum, value) in future.iter_mut().zip(after) {
+                *sum += coefficient * value;
+            }
+        }
+        for (output, sum) in behind.iter_mut().zip(past) {
+            *output = sum.abs();
+        }
+        for (output, sum) in ahead.iter_mut().zip(future) {
+            *output = sum.abs();
+        }
     }
-    let rank = (values.len() * 98 / 100).min(values.len() - 1);
-    *values.select_nth_unstable_by(rank, f64::total_cmp).1
+    (forward, backward)
 }
 
 /// Detection measures the forward and backward prediction error of a local AR
@@ -503,31 +573,21 @@ fn declick(
     let padded = (0..length + 2 * AR_ORDER)
         .map(|index| signal.at((base + index) as isize - AR_ORDER as isize))
         .collect::<Vec<_>>();
-    let mut forward = vec![0.0; length];
-    let mut backward = vec![0.0; length];
-    for index in 0..length {
-        let a = &coefficients[index / SUB_BLOCK];
-        let center = index + AR_ORDER;
-        let (mut ahead, mut behind) = (0.0, 0.0);
-        for (lag, coefficient) in a.iter().enumerate() {
-            behind += coefficient * padded[center - lag];
-            ahead += coefficient * padded[center + lag];
-        }
-        forward[index] = behind.abs();
-        backward[index] = ahead.abs();
-    }
+    let (forward, backward) = prediction_errors(&padded, &coefficients);
     let threshold = strength.threshold();
-    let mut scratch = Vec::with_capacity(3 * SUB_BLOCK);
+    let forward_largest = largest_per_sub_block(&forward);
+    let backward_largest = largest_per_sub_block(&backward);
+    let mut candidates = Vec::with_capacity(3 * PERCENTILE_TAIL);
     let thresholds = (first_block..=last_block)
         .map(|block| {
-            let from = block.saturating_sub(1) * SUB_BLOCK - base;
-            let to = (block + 2) * SUB_BLOCK - base;
-            let mut level = |values: &[f64]| {
-                scratch.clear();
-                scratch.extend_from_slice(&values[from..to]);
-                percentile_98(&mut scratch) * threshold
+            let from = block.saturating_sub(1) - residual_first;
+            let to = block + 2 - residual_first;
+            let mut level = |largest: &[[f64; PERCENTILE_TAIL]]| {
+                candidates.clear();
+                candidates.extend(largest[from..to].iter().flatten());
+                percentile_98(&mut candidates, (to - from) * SUB_BLOCK) * threshold
             };
-            (level(&forward), level(&backward))
+            (level(&forward_largest), level(&backward_largest))
         })
         .collect::<Vec<_>>();
     let outliers = |frame: usize| {
@@ -1038,6 +1098,526 @@ mod tests {
         let eq = VoiceTone::new(1, eq_only());
         assert_eq!(eq.source_range(50_000, 10), 38_400..72_000);
         assert_eq!(eq.source_range(50_000, 0), 50_000..50_000);
+    }
+
+    fn reference_autocorrelation(window: &[f64; WINDOW]) -> [f64; AR_ORDER + 1] {
+        let mut correlation = [0.0; AR_ORDER + 1];
+        for (lag, value) in correlation.iter_mut().enumerate() {
+            *value = window[lag..].iter().zip(window).map(|(a, b)| a * b).sum();
+        }
+        correlation
+    }
+
+    fn reference_coefficients(signal: &Signal, block: usize) -> Coefficients {
+        let start = (block * SUB_BLOCK) as isize - (SUB_BLOCK / 2) as isize;
+        let mut window = [0.0; WINDOW];
+        for (index, (value, hann)) in window.iter_mut().zip(HANN.iter()).enumerate() {
+            *value = signal.at(start + index as isize) * hann;
+        }
+        levinson(&reference_autocorrelation(&window)).unwrap_or(IDENTITY)
+    }
+
+    fn reference_prediction_errors(
+        padded: &[f64],
+        coefficients: &[Coefficients],
+    ) -> (Vec<f64>, Vec<f64>) {
+        let length = coefficients.len() * SUB_BLOCK;
+        let mut forward = vec![0.0; length];
+        let mut backward = vec![0.0; length];
+        for index in 0..length {
+            let a = &coefficients[index / SUB_BLOCK];
+            let center = index + AR_ORDER;
+            let (mut ahead, mut behind) = (0.0, 0.0);
+            for (lag, coefficient) in a.iter().enumerate() {
+                behind += coefficient * padded[center - lag];
+                ahead += coefficient * padded[center + lag];
+            }
+            forward[index] = behind.abs();
+            backward[index] = ahead.abs();
+        }
+        (forward, backward)
+    }
+
+    fn reference_percentile_98(values: &mut [f64]) -> f64 {
+        if values.is_empty() {
+            return 0.0;
+        }
+        let rank = (values.len() * 98 / 100).min(values.len() - 1);
+        *values.select_nth_unstable_by(rank, f64::total_cmp).1
+    }
+
+    fn reference_cascade(sections: &[Biquad], samples: &mut [f64]) {
+        let mut states = [[0.0f64; 4]; MAX_SECTIONS];
+        let states = &mut states[..sections.len()];
+        for sample in samples {
+            let mut x0 = *sample;
+            for (section, [x1, x2, y1, y2]) in sections.iter().zip(states.iter_mut()) {
+                let y0 = section.b0 * x0 + section.b1 * *x1 + section.b2 * *x2
+                    - section.a1 * *y1
+                    - section.a2 * *y2;
+                (*x2, *x1, *y2, *y1) = (*x1, x0, *y1, y0);
+                x0 = y0;
+            }
+            *sample = x0;
+        }
+    }
+
+    /// The de-click as it was before the residual, autocorrelation and
+    /// percentile loops were restructured, kept to pin the output bit for bit.
+    fn reference_declick(
+        signal: &Signal,
+        region_start: usize,
+        region: &mut [f64],
+        strength: DeclickStrength,
+    ) -> usize {
+        let region_end = region_start + region.len();
+        let detect_start = region_start.saturating_sub(DETECTION_MARGIN);
+        let detect_end = (region_end + DETECTION_MARGIN).min(signal.total);
+        if detect_end <= detect_start {
+            return 0;
+        }
+        let first_block = detect_start / SUB_BLOCK;
+        let last_block = (detect_end - 1) / SUB_BLOCK;
+        let residual_first = first_block.saturating_sub(1);
+        let residual_end = last_block + 2;
+        let coefficients = (residual_first..residual_end)
+            .map(|block| reference_coefficients(signal, block))
+            .collect::<Vec<_>>();
+        let base = residual_first * SUB_BLOCK;
+        let length = (residual_end - residual_first) * SUB_BLOCK;
+        let padded = (0..length + 2 * AR_ORDER)
+            .map(|index| signal.at((base + index) as isize - AR_ORDER as isize))
+            .collect::<Vec<_>>();
+        let mut forward = vec![0.0; length];
+        let mut backward = vec![0.0; length];
+        for index in 0..length {
+            let a = &coefficients[index / SUB_BLOCK];
+            let center = index + AR_ORDER;
+            let (mut ahead, mut behind) = (0.0, 0.0);
+            for (lag, coefficient) in a.iter().enumerate() {
+                behind += coefficient * padded[center - lag];
+                ahead += coefficient * padded[center + lag];
+            }
+            forward[index] = behind.abs();
+            backward[index] = ahead.abs();
+        }
+        let threshold = strength.threshold();
+        let mut scratch = Vec::with_capacity(3 * SUB_BLOCK);
+        let thresholds = (first_block..=last_block)
+            .map(|block| {
+                let from = block.saturating_sub(1) * SUB_BLOCK - base;
+                let to = (block + 2) * SUB_BLOCK - base;
+                let mut level = |values: &[f64]| {
+                    scratch.clear();
+                    scratch.extend_from_slice(&values[from..to]);
+                    reference_percentile_98(&mut scratch) * threshold
+                };
+                (level(&forward), level(&backward))
+            })
+            .collect::<Vec<_>>();
+        let outliers = |frame: usize| {
+            let index = frame - base;
+            let (forward_limit, backward_limit) = thresholds[frame / SUB_BLOCK - first_block];
+            (
+                forward[index] > forward_limit && forward[index] > DETECTION_FLOOR,
+                backward[index] > backward_limit && backward[index] > DETECTION_FLOOR,
+            )
+        };
+
+        let mut repaired = 0;
+        let mut frame = detect_start;
+        while frame < detect_end {
+            let (ahead, behind) = outliers(frame);
+            if !ahead && !behind {
+                frame += 1;
+                continue;
+            }
+            let first = frame;
+            let mut last = frame;
+            let mut onset = None;
+            let mut release = None;
+            let mut confirmed = false;
+            let mut cursor = frame;
+            while cursor < detect_end && cursor <= last + MERGE_DISTANCE {
+                let (ahead, behind) = outliers(cursor);
+                if ahead || behind {
+                    last = cursor;
+                }
+                if ahead {
+                    onset.get_or_insert(cursor);
+                }
+                if behind {
+                    release = Some(cursor);
+                }
+                confirmed |= ahead && behind;
+                cursor += 1;
+            }
+            frame = last + 1;
+            let (Some(onset), Some(release)) = (onset, release) else {
+                continue;
+            };
+            let touches_edge = first == detect_start || last + 1 >= detect_end;
+            let gap_start = onset.min(release).saturating_sub(GAP_PADDING);
+            let gap_end = (onset.max(release) + GAP_PADDING + 1).min(signal.total);
+            if !confirmed
+                || touches_edge
+                || gap_end - gap_start > strength.max_gap()
+                || gap_start < AR_ORDER
+                || gap_end + AR_ORDER > signal.total
+                || gap_end <= region_start
+                || gap_start >= region_end
+            {
+                continue;
+            }
+            let a = &coefficients[((gap_start + gap_end) / 2) / SUB_BLOCK - residual_first];
+            let values = interpolate(signal, a, gap_start, gap_end);
+            for (offset, value) in values.into_iter().enumerate() {
+                let frame = gap_start + offset;
+                if (region_start..region_end).contains(&frame) {
+                    region[frame - region_start] = value;
+                }
+            }
+            repaired += 1;
+        }
+        repaired
+    }
+
+    fn reference_render(settings: VoiceToneSettings, source: &Samples) -> Vec<f32> {
+        let tone = VoiceTone::new(source.channels, settings);
+        let channels = usize::from(source.channels);
+        let total = source.sample_count();
+        let mut output = Vec::with_capacity(source.data.len());
+        for block_start in (0..total).step_by(BLOCK_FRAMES) {
+            let block_end = (block_start + BLOCK_FRAMES).min(total);
+            let region_start = tone.region_start(block_start);
+            let read_start = region_start.saturating_sub(tone.context());
+            let read_end = (block_end + tone.context()).min(total);
+            let mut block = vec![0.0; (block_end - block_start) * channels];
+            for channel in 0..channels {
+                let input = (read_start..read_end)
+                    .map(|frame| {
+                        let value = source.data[frame * channels + channel];
+                        if value.is_finite() {
+                            f64::from(value)
+                        } else {
+                            0.0
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let mut region = input[region_start - read_start..block_end - read_start].to_vec();
+                if let Some(strength) = settings.declick {
+                    let signal = Signal {
+                        samples: &input,
+                        offset: read_start,
+                        total,
+                    };
+                    reference_declick(&signal, region_start, &mut region, strength);
+                }
+                reference_cascade(&tone.sections, &mut region);
+                for (frame, value) in region[block_start - region_start..].iter().enumerate() {
+                    block[frame * channels + channel] = *value as f32;
+                }
+            }
+            output.extend(block);
+        }
+        output
+    }
+
+    fn assert_bits(actual: &[f64], expected: &[f64], context: &str) {
+        assert_eq!(actual.len(), expected.len(), "{context}");
+        if let Some(index) =
+            (0..actual.len()).find(|index| actual[*index].to_bits() != expected[*index].to_bits())
+        {
+            panic!(
+                "{context}: index {index} is {} instead of {}",
+                actual[index], expected[index]
+            );
+        }
+    }
+
+    fn with_bursts(clean: &[f32], seed: u64, per_second: f64) -> Vec<f32> {
+        let mut random = Random(seed);
+        let mut data = clean.to_vec();
+        let mut frame = 3_000;
+        loop {
+            frame += (SAMPLE_RATE / per_second * (0.5 + random.next())) as usize;
+            if frame + 200 >= data.len() {
+                break;
+            }
+            let width = 1 + (random.next() * 120.0) as usize;
+            let amplitude = 0.1 + random.next() * 0.4;
+            for offset in 0..width {
+                data[frame + offset] += (amplitude * random.noise()) as f32;
+            }
+        }
+        data
+    }
+
+    fn exactness_signals() -> Vec<(&'static str, Vec<f32>)> {
+        let clean = voice(3.0, 31);
+        let mut edges = with_clicks(&clean, 32, 10.0).0;
+        for block in 1..3 {
+            for offset in [-40isize, -2, 0, 3] {
+                let frame = (block * BLOCK_FRAMES) as isize + offset;
+                edges[frame as usize] += 0.4;
+            }
+        }
+        edges[2] += 0.5;
+        let last = edges.len() - 3;
+        edges[last] -= 0.5;
+        vec![
+            ("voice", clean.clone()),
+            ("clicks", with_clicks(&clean, 33, 12.0).0),
+            ("bursts", with_bursts(&clean, 34, 8.0)),
+            ("edges", edges),
+            ("silence", vec![0.0; clean.len()]),
+        ]
+    }
+
+    #[test]
+    fn autocorrelation_matches_summing_each_lag() {
+        let clean = voice(1.0, 41);
+        let clicks = with_clicks(&clean, 42, 30.0).0;
+        let mut random = Random(43);
+        let mut windows = vec![[0.0; WINDOW], [-0.0; WINDOW], [0.25; WINDOW]];
+        windows.push(std::array::from_fn(|_| random.noise()));
+        for source in [&clean, &clicks] {
+            for start in [0, 700, 20_000, 47_000 - WINDOW] {
+                windows.push(std::array::from_fn(|index| {
+                    f64::from(source[start + index]) * HANN[index]
+                }));
+            }
+        }
+        let mut sparse = [0.0; WINDOW];
+        sparse[WINDOW - 1] = 0.5;
+        sparse[3] = -0.25;
+        windows.push(sparse);
+        for (index, window) in windows.iter().enumerate() {
+            assert_bits(
+                &autocorrelation(window),
+                &reference_autocorrelation(window),
+                &format!("window {index}"),
+            );
+        }
+    }
+
+    #[test]
+    fn prediction_errors_match_the_scalar_loop() {
+        for (name, data) in exactness_signals() {
+            let samples = data
+                .iter()
+                .map(|value| f64::from(*value))
+                .collect::<Vec<_>>();
+            let signal = Signal {
+                samples: &samples,
+                offset: 0,
+                total: samples.len(),
+            };
+            for first in [0, 1, 37, 90] {
+                let coefficients = (first..first + 12)
+                    .map(|block| sub_block_coefficients(&signal, block))
+                    .collect::<Vec<_>>();
+                let padded = (0..coefficients.len() * SUB_BLOCK + 2 * AR_ORDER)
+                    .map(|index| {
+                        signal.at((first * SUB_BLOCK + index) as isize - AR_ORDER as isize)
+                    })
+                    .collect::<Vec<_>>();
+                let (forward, backward) = prediction_errors(&padded, &coefficients);
+                let (expected_forward, expected_backward) =
+                    reference_prediction_errors(&padded, &coefficients);
+                assert_bits(
+                    &forward,
+                    &expected_forward,
+                    &format!("{name} forward {first}"),
+                );
+                assert_bits(
+                    &backward,
+                    &expected_backward,
+                    &format!("{name} backward {first}"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn percentile_matches_selecting_over_the_whole_window() {
+        let clean = voice(1.0, 51);
+        let samples = with_clicks(&clean, 52, 20.0)
+            .0
+            .iter()
+            .map(|value| f64::from(*value))
+            .collect::<Vec<_>>();
+        let signal = Signal {
+            samples: &samples,
+            offset: 0,
+            total: samples.len(),
+        };
+        let coefficients = (0..8)
+            .map(|block| sub_block_coefficients(&signal, block + 10))
+            .collect::<Vec<_>>();
+        let padded = (0..8 * SUB_BLOCK + 2 * AR_ORDER)
+            .map(|index| signal.at((10 * SUB_BLOCK + index) as isize - AR_ORDER as isize))
+            .collect::<Vec<_>>();
+        let residual = prediction_errors(&padded, &coefficients).0;
+        let length = 8 * SUB_BLOCK;
+        let mut random = Random(53);
+        let cases = [
+            ("residual", residual.clone()),
+            (
+                "ties",
+                residual
+                    .iter()
+                    .map(|value| (value * 40.0).round() / 40.0)
+                    .collect(),
+            ),
+            (
+                "increasing",
+                (0..length).map(|index| index as f64).collect(),
+            ),
+            (
+                "decreasing",
+                (0..length).rev().map(|index| index as f64).collect(),
+            ),
+            ("constant", vec![0.5; length]),
+            ("zeros", vec![0.0; length]),
+            (
+                "spikes",
+                (0..length)
+                    .map(|index| if index % 97 == 0 { 9.0 } else { random.next() })
+                    .collect::<Vec<_>>(),
+            ),
+        ];
+        for (name, values) in cases {
+            let largest = largest_per_sub_block(&values);
+            for (from, to) in [(0, 2), (0, 3), (2, 5), (5, 8), (6, 8)] {
+                let mut candidates = largest[from..to]
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .collect::<Vec<_>>();
+                let actual = percentile_98(&mut candidates, (to - from) * SUB_BLOCK);
+                let expected =
+                    reference_percentile_98(&mut values[from * SUB_BLOCK..to * SUB_BLOCK].to_vec());
+                assert_eq!(actual.to_bits(), expected.to_bits(), "{name} {from}..{to}");
+            }
+        }
+    }
+
+    #[test]
+    fn cascade_matches_running_each_section_per_sample() {
+        let sections = eq_only().sections();
+        let clean = voice(0.5, 61)
+            .iter()
+            .map(|value| f64::from(*value))
+            .collect::<Vec<_>>();
+        for count in 0..=sections.len() {
+            for length in [
+                0,
+                1,
+                CASCADE_CHUNK - 1,
+                CASCADE_CHUNK,
+                CASCADE_CHUNK + 1,
+                1_001,
+                clean.len(),
+            ] {
+                let mut actual = clean[..length].to_vec();
+                let mut expected = actual.clone();
+                Biquad::process_cascade(&sections[..count], &mut actual);
+                reference_cascade(&sections[..count], &mut expected);
+                assert_bits(
+                    &actual,
+                    &expected,
+                    &format!("{count} sections, {length} samples"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn declick_and_render_match_the_reference_bit_for_bit() {
+        let all = [
+            eq_only(),
+            VoiceToneSettings {
+                filters: [None; 5],
+                declick: Some(DeclickStrength::Light),
+            },
+            VoiceToneSettings {
+                filters: [None; 5],
+                declick: Some(DeclickStrength::Strong),
+            },
+            VoiceToneSettings {
+                declick: Some(DeclickStrength::Light),
+                ..eq_only()
+            },
+            VoiceToneSettings {
+                declick: Some(DeclickStrength::Strong),
+                ..eq_only()
+            },
+        ];
+        let signals = exactness_signals();
+        for (name, data) in &signals {
+            let samples = data
+                .iter()
+                .map(|value| f64::from(*value))
+                .collect::<Vec<_>>();
+            let signal = Signal {
+                samples: &samples,
+                offset: 0,
+                total: samples.len(),
+            };
+            for strength in [DeclickStrength::Light, DeclickStrength::Strong] {
+                for (start, length) in [(0, 30_000), (BLOCK_FRAMES - 700, 9_000), (100_000, 44_000)]
+                {
+                    let mut actual = samples[start..start + length].to_vec();
+                    let mut expected = actual.clone();
+                    let repaired = declick(&signal, start, &mut actual, strength);
+                    let expected_repaired =
+                        reference_declick(&signal, start, &mut expected, strength);
+                    assert_eq!(repaired, expected_repaired, "{name} {strength:?} {start}");
+                    assert_bits(&actual, &expected, &format!("{name} {strength:?} {start}"));
+                }
+            }
+        }
+        let mut sources = signals
+            .iter()
+            .map(|(name, data)| {
+                (
+                    format!("mono {name}"),
+                    Samples {
+                        data: data.clone(),
+                        channels: 1,
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        for pair in signals.windows(2) {
+            sources.push((
+                format!("stereo {} {}", pair[0].0, pair[1].0),
+                Samples {
+                    data: pair[0]
+                        .1
+                        .iter()
+                        .zip(&pair[1].1)
+                        .flat_map(|(l, r)| [*l, *r])
+                        .collect(),
+                    channels: 2,
+                },
+            ));
+        }
+        for (name, source) in &sources {
+            for settings in all {
+                let expected = reference_render(settings, source);
+                let actual = render_all(settings, source);
+                assert_eq!(actual.len(), expected.len(), "{name} {settings:?}");
+                assert!(
+                    actual
+                        .iter()
+                        .zip(&expected)
+                        .all(|(a, b)| a.to_bits() == b.to_bits()),
+                    "{name} {settings:?}"
+                );
+            }
+        }
     }
 
     fn with_clicks(clean: &[f32], seed: u64, per_second: f64) -> (Vec<f32>, Vec<usize>) {
