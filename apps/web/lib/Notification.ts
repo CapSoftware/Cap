@@ -11,6 +11,8 @@ import { and, eq, gte, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { UserPreferences } from "@/app/(org)/dashboard/dashboard-data";
 import { getSessionHash } from "@/lib/anonymous-names";
 import { queueNotificationPush } from "@/lib/mobile-push";
+import { isSlackFirstViewPaused } from "@/lib/notification-preferences";
+import { sendFirstViewSlackMessage } from "@/lib/slack/first-view";
 
 export type NotificationType = Notification["type"];
 
@@ -442,6 +444,7 @@ export async function sendFirstViewEmail(
 			.select({
 				firstViewEmailSentAt: videos.firstViewEmailSentAt,
 				videoName: videos.name,
+				orgId: videos.orgId,
 				ownerId: videos.ownerId,
 				ownerEmail: users.email,
 				preferences: users.preferences,
@@ -481,11 +484,11 @@ export async function sendFirstViewEmail(
 		// The first view is claimed even when its email is paused: later views
 		// aren't the first, and Loops reads this column as "the Cap was shared".
 		const preferences = videoWithOwner.preferences as UserPreferences;
-		if (params.isAnonymous) {
-			if (preferences?.notifications?.pauseAnonViews) return;
-		} else {
-			if (preferences?.notifications?.pauseViews) return;
-		}
+		const emailPaused = params.isAnonymous
+			? preferences?.notifications?.pauseAnonViews === true
+			: preferences?.notifications?.pauseViews === true;
+		const slackPaused = isSlackFirstViewPaused(preferences?.notifications);
+		if (emailPaused && slackPaused) return;
 
 		let viewerName: string;
 		if (params.isAnonymous) {
@@ -502,18 +505,34 @@ export async function sendFirstViewEmail(
 		const videoUrl = `${serverEnv().WEB_URL}/s/${params.videoId}`;
 
 		const displayName = videoWithOwner.videoName || "Untitled Video";
+		const ownerEmail = videoWithOwner.ownerEmail;
 
-		await sendEmail({
-			email: videoWithOwner.ownerEmail,
-			subject: `Your Cap "${displayName}" just got its first view!`,
-			react: FirstView({
-				email: videoWithOwner.ownerEmail,
-				url: videoUrl,
-				videoName: displayName,
-				viewerName,
-				manageNotificationsUrl: notificationSettingsUrl(),
-			}),
-		});
+		await Promise.all([
+			emailPaused
+				? undefined
+				: sendEmail({
+						email: ownerEmail,
+						subject: `Your Cap "${displayName}" just got its first view!`,
+						react: FirstView({
+							email: ownerEmail,
+							url: videoUrl,
+							videoName: displayName,
+							viewerName,
+							manageNotificationsUrl: notificationSettingsUrl(),
+						}),
+					}),
+			slackPaused
+				? undefined
+				: sendFirstViewSlackMessage({
+						organizationId: videoWithOwner.orgId,
+						ownerEmail,
+						videoName: displayName,
+						videoUrl,
+						viewerName,
+					}).catch((error) => {
+						console.error("Failed to send first view Slack message:", error);
+					}),
+		]);
 	} catch (error) {
 		console.error("Failed to send first view email:", error);
 	}

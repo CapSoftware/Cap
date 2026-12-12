@@ -1,3 +1,4 @@
+import { serverEnv } from "@cap/env";
 import type { Metadata } from "next";
 import { NotificationsSettings } from "./NotificationsSettings";
 
@@ -6,5 +7,9 @@ export const metadata: Metadata = {
 };
 
 export default function NotificationsSettingsPage() {
-	return <NotificationsSettings />;
+	return (
+		<NotificationsSettings
+			slackMessagesEnabled={serverEnv().SLACK_MESSAGES_ENABLED}
+		/>
+	);
 }

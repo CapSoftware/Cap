@@ -16,6 +16,7 @@ export const updatePreferences = async ({
 		pauseViews: boolean;
 		pauseReactions: boolean;
 		pauseAnonViews?: boolean;
+		pauseSlackFirstView?: boolean;
 	};
 }) => {
 	const currentUser = await getCurrentUser();

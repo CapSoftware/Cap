@@ -304,6 +304,9 @@ function createServerEnv() {
 			SLACK_CLIENT_ID: z.string().optional(),
 			SLACK_CLIENT_SECRET: z.string().optional(),
 			SLACK_SIGNING_SECRET: z.string().optional(),
+			SLACK_MESSAGES_ENABLED: boolString(false).describe(
+				"Asks for the Slack message scopes on install. Turn on only once the Slack app has them",
+			),
 
 			/// Tinybird analytics
 			TINYBIRD_HOST: z.string().optional(),

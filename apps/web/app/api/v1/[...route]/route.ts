@@ -7127,6 +7127,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								if (!user) return { state: "not_found" };
 								const current = user.preferences?.notifications;
 								const notifications = {
+									...current,
 									pauseComments:
 										payload.pauseComments ?? current?.pauseComments ?? false,
 									pauseReplies:
