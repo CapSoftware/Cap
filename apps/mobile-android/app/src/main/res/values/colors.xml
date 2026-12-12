@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#FFFFFF</color>
+    <color name="window_background">#FCFCFC</color>
+    <color name="widget_surface">#FCFCFC</color>
+    <color name="widget_text">#111111</color>
+    <color name="widget_text_secondary">#606060</color>
+    <color name="widget_action_instant">#FCFCFC</color>
+    <color name="widget_action_instant_text">#111111</color>
+    <color name="widget_action_screenshot">#111111</color>
+    <color name="widget_action_screenshot_text">#FCFCFC</color>
+    <color name="widget_ring_outer">#E8E8E8</color>
+    <color name="widget_ring_inner">#E0E0E0</color>
+</resources>

@@ -1,0 +1,9 @@
+build/
+.gradle/
+.kotlin/
+local.properties
+captures/
+*.iml
+
+.cxx/
+**/.cxx/
