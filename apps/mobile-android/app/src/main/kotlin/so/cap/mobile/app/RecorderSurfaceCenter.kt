@@ -49,15 +49,18 @@ class RecorderSurfaceCenter(
 
     @Synchronized
     fun prepareStart(mode: RecorderLaunchMode?): String {
+        val time = now()
+        pendingStarts.values.removeAll { !it.validAt(time) }
         val token = UUID.randomUUID().toString()
-        pendingStarts[token] = PendingStart(mode)
+        pendingStarts[token] = PendingStart(mode, time)
         return token
     }
 
     @Synchronized
     fun claimStart(token: String?, mode: RecorderLaunchMode?): Boolean {
         if (token == null) return false
-        return pendingStarts.remove(token)?.mode == mode
+        val pending = pendingStarts.remove(token) ?: return false
+        return pending.mode == mode && pending.validAt(now())
     }
 
     private var started = false
@@ -103,9 +106,12 @@ class RecorderSurfaceCenter(
         camera.value = phase?.activeCapture(now())
     }
 
-    private data class PendingStart(val mode: RecorderLaunchMode?)
+    private data class PendingStart(val mode: RecorderLaunchMode?, val createdAt: Long) {
+        fun validAt(time: Long) = time - createdAt in 0 until START_WINDOW_MILLIS
+    }
 
     companion object {
+        private const val START_WINDOW_MILLIS = 60_000L
         const val EXTRA_START_TOKEN = "so.cap.mobile.extra.RECORDER_START_TOKEN"
     }
 }

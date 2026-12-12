@@ -2,6 +2,7 @@ package so.cap.mobile
 
 import android.content.Intent
 import androidx.activity.compose.setContent
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -69,8 +70,8 @@ class StudioExportSheetTest {
         var begun = 0
 
         showing(onExport = { begun++ }) {
-            compose.onNodeWithText("720").assertExists()
-            compose.onNodeWithText("1080").assertExists()
+            compose.onNodeWithText("720p").assertExists()
+            compose.onNodeWithText("1080p").assertExists()
             compose.onNodeWithTag("export-quality-full_hd").assertIsSelected()
             compose
                 .onNodeWithText("Renders on this phone. Nothing uploads until you say so.")
@@ -94,6 +95,11 @@ class StudioExportSheetTest {
             compose.onNodeWithText("Rendering 0:42 at 1080p. Keep Cap open.").assertExists()
             compose.onNodeWithTag("export-progress").assertExists()
             compose.onNodeWithText("Cancel").performClick()
+            compose.runOnIdle { assertEquals(StudioExportModel.Stage.EXPORTING, exports.stage) }
+            compose.onNodeWithTag("export-continue").performClick()
+            compose.runOnIdle { assertEquals(StudioExportModel.Stage.EXPORTING, exports.stage) }
+            compose.onNodeWithTag("export-cancel").assertIsDisplayed().performClick()
+            compose.onNodeWithTag("export-confirm-cancel").performClick()
             compose.runOnIdle {
                 assertEquals(1, cancelled)
                 assertEquals(StudioExportModel.Stage.CHOOSING, exports.stage)
@@ -118,7 +124,9 @@ class StudioExportSheetTest {
             onSave = { saves++ },
         ) {
             compose.onNodeWithText("0:42").assertExists()
-            compose.onNodeWithText("Rendered and saved on this phone.").assertExists()
+            compose
+                .onNodeWithText("Rendered on this phone. Save to gallery to keep a copy.")
+                .assertExists()
             compose.onNodeWithText("Upload to Cap and copy the link").performClick()
             compose.onNodeWithText("Share").performClick()
             compose.onNodeWithText("Save to gallery").performClick()

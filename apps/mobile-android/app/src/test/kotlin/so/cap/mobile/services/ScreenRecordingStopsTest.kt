@@ -29,7 +29,9 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import so.cap.kit.CapApi
 import so.cap.kit.PlanStatus
+import so.cap.kit.RecordedSegment
 import so.cap.kit.RecordingJob
+import so.cap.kit.RecordingTrack
 import so.cap.kit.RecordingUploadEvent
 import so.cap.kit.RecordingUploads
 import so.cap.kit.UploadEngine
@@ -167,6 +169,23 @@ class ScreenRecordingStopsTest {
     }
 
     @Test
+    fun aFailedScreenUploadKeepsItsRecordedVideo() = runBlocking {
+        val video = RecordedSegment(RecordingTrack.VIDEO, 1, 2.0, 10)
+        recorder(
+            { Reply(404) },
+            until = { it is RecordingUploadEvent.Failed },
+            segments = listOf(video),
+        ) { uploads, api, job ->
+            RecordingUploads.markActive(job.id, true)
+            assertTrue(concludeScreenRecording(uploads, api, job.id, 2.0))
+            val kept = checkNotNull(uploads.job(job.id))
+            assertEquals(RecordingJob.Phase.FAILED, kept.phase)
+            assertEquals(listOf(video), kept.segments)
+            assertFalse(RecordingUploads.isActive(job.id))
+        }
+    }
+
+    @Test
     fun aRecordingWhoseCapCouldNotBeCreatedIsDiscardedNotKept() = runBlocking {
         recorder({ Reply(404) }, until = { it is RecordingUploadEvent.Failed }) { uploads, api, job
             ->
@@ -220,6 +239,7 @@ class ScreenRecordingStopsTest {
     private suspend fun recorder(
         handler: (RecordedRequest) -> Reply,
         until: (RecordingUploadEvent) -> Boolean = { it is RecordingUploadEvent.Created },
+        segments: List<RecordedSegment> = emptyList(),
         body: suspend (RecordingUploads, CapApi, RecordingJob) -> Unit,
     ) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -243,6 +263,7 @@ class ScreenRecordingStopsTest {
                     organizationId = null,
                     folderId = null,
                     hasAudio = true,
+                    segments = segments,
                 )
             uploads.begin(job)
             created.await()

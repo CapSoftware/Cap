@@ -46,6 +46,7 @@ class RecorderTest {
 
     @Before
     fun openTheRecorder() {
+        app.preselectCameraSource()
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         automation.grantRuntimePermission(app.packageName, Manifest.permission.CAMERA)
         automation.grantRuntimePermission(app.packageName, Manifest.permission.RECORD_AUDIO)
@@ -92,11 +93,11 @@ class RecorderTest {
         compose.onNode(hasContentDescription("Instant Mode")).assertIsSelected()
         compose.onNode(hasText("Studio")).assertIsDisplayed()
         compose.onNode(hasText("Screenshot")).assertIsDisplayed()
-        compose
-            .onNode(hasText("Uploads while you record. The link is ready when you stop."))
-            .assertIsDisplayed()
-        compose.onNode(hasText("Camera")).assertIsSelected()
-        compose.onNode(hasText("Screen")).assertIsNotSelected()
+        compose.onNode(hasText("Uploads as you record.")).assertIsDisplayed()
+        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasText("Camera") and hasTestTag("source-CAMERA")).assertIsSelected()
+        compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).assertIsNotSelected()
+        compose.onNode(hasTestTag("source-CAMERA")).performClick()
         assertTrue(cameraFlipVisible())
         compose.onNode(hasContentDescription("Camera preview")).assertIsDisplayed()
         compose
@@ -152,16 +153,18 @@ class RecorderTest {
 
     @Test
     fun screenModeUsesTheSameInstantRecorder() {
-        compose.onNode(hasText("Screen")).performClick()
+        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
 
-        compose.onNode(hasText("Screen")).assertIsSelected()
+        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).assertIsSelected()
+        compose.onNode(hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).assertIsDisplayed()
-        compose
-            .onNode(hasText("Uploads while you record. The link is ready when you stop."))
-            .assertIsDisplayed()
+        compose.onNode(hasText("Uploads as you record.")).assertIsDisplayed()
         assertFalse(cameraFlipVisible())
 
-        compose.onNode(hasText("Camera")).performClick()
+        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasText("Camera") and hasTestTag("source-CAMERA")).performClick()
         awaitCamera()
         assertTrue(cameraFlipVisible())
     }
@@ -171,13 +174,7 @@ class RecorderTest {
         compose.onNode(hasContentDescription("Studio Mode")).performClick()
 
         compose.onNode(hasContentDescription("Studio Mode")).assertIsSelected()
-        compose
-            .onNode(
-                hasText(
-                    "Screen, camera and voice on separate tracks. Edit before anything uploads."
-                )
-            )
-            .assertIsDisplayed()
+        compose.onNode(hasText("Edit before you share.")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Start recording")).assertIsDisplayed()
 
         compose.onNode(hasContentDescription("Instant Mode")).performClick()

@@ -16,7 +16,6 @@
     </plurals>
     <string name="screenshot_delay_short">%1$d s</string>
     <string name="screenshot_import">Import a screenshot</string>
-    <string name="screenshot_import_short">Import</string>
     <string name="screenshot_capture">Take screenshot</string>
     <string name="recorder_microphone">Microphone</string>
     <string name="recorder_pause">Pause recording</string>
@@ -27,8 +26,8 @@
     <string name="recorder_camera_preview_on">Camera is off. Tap to turn it on</string>
     <string name="recorder_open_library">Open the library</string>
     <string name="recorder_latest_cap">Latest Cap: %1$s</string>
-    <string name="recorder_instant_caption">Uploads while you record. The link is ready when you stop.</string>
-    <string name="recorder_studio_caption">Screen, camera and voice on separate tracks. Edit before anything uploads.</string>
+    <string name="recorder_instant_caption">Uploads as you record.</string>
+    <string name="recorder_studio_caption">Edit before you share.</string>
     <string name="recorder_stopped_studio_caption">Saved on this phone. Open it to edit.</string>
     <string name="recorder_stopped_screenshot_caption">Saved. Open it to mark it up.</string>
     <string name="recorder_countdown_caption">Tap the shutter to cancel.</string>
@@ -45,7 +44,7 @@
     <string name="recorder_recording">Recording</string>
     <string name="recorder_camera_unavailable">Camera unavailable</string>
     <string name="recorder_camera_denied_title">Cap needs your camera</string>
-    <string name="recorder_camera_denied_message">Cap records the bubble in the corner. Nothing is filmed until you press the shutter.</string>
+    <string name="recorder_camera_denied_message">The camera records you, not your screen.</string>
     <string name="recorder_use_screen">Use screen</string>
     <string name="screen_panel_title">Record your screen</string>
     <string name="screen_panel_recording">Recording your screen</string>

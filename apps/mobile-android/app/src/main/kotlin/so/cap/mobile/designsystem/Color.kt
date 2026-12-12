@@ -9,6 +9,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 
 object CapColorTokens {
+    val Midnight = Color(0xFF0A0C10)
+    val Frost = Color(0xFFF3F6FB)
     val BackgroundLight = Color(0xFFFCFCFC)
     val BackgroundDark = Color(0xFF111111)
     val TextLight = Color(0xFF202020)
@@ -71,6 +73,12 @@ object CapAnnotationColors {
 
 @Immutable
 data class CapColors(
+    val canvas: Color,
+    val onCanvas: Color,
+    val onCanvasSecondary: Color,
+    val panel: Color,
+    val link: Color,
+    val focus: Color,
     val background: Color,
     val text: Color,
     val textSecondary: Color,
@@ -95,10 +103,24 @@ data class CapColors(
     val warning: Color,
     val caution: Color,
     val purple: Color,
-)
+) {
+    val action = Color(0xFF326CE2)
+    val onAction = CapColorTokens.White
+    val playhead = Color(0xFFFF345C)
+    val viewer = Color(0xFF081A3D)
+    val viewerFocus = Color(0xFF9DC5FF)
+    val tray = Color(0xFF0D2248)
+    val selectedTray = Color(0xFF213B65)
+}
 
 internal val LightCapColors =
     CapColors(
+        canvas = CapColorTokens.White,
+        onCanvas = CapColorTokens.Midnight,
+        onCanvasSecondary = Color(0xFF5B6472),
+        panel = CapColorTokens.Frost,
+        link = Color(0xFF2356BD),
+        focus = CapColorTokens.Blue,
         background = CapColorTokens.BackgroundLight,
         text = CapColorTokens.TextLight,
         textSecondary = CapColorTokens.SecondaryTextLight,
@@ -127,6 +149,12 @@ internal val LightCapColors =
 
 internal val DarkCapColors =
     CapColors(
+        canvas = CapColorTokens.Midnight,
+        onCanvas = CapColorTokens.Frost,
+        onCanvasSecondary = Color(0xFFAFBBD0),
+        panel = Color(0xFF141922),
+        link = CapColorTokens.BlueSoft,
+        focus = CapColorTokens.BlueSoft,
         background = CapColorTokens.BackgroundDark,
         text = CapColorTokens.TextDark,
         textSecondary = CapColorTokens.SecondaryTextDark,
@@ -157,28 +185,28 @@ internal val LocalCapColors = staticCompositionLocalOf { LightCapColors }
 
 internal val LightColorScheme: ColorScheme =
     lightColorScheme(
-        primary = CapColorTokens.BlueTextLight,
+        primary = LightCapColors.link,
         onPrimary = CapColorTokens.White,
         primaryContainer = CapColorTokens.BlueSoft,
         onPrimaryContainer = CapColorTokens.TextLight,
-        inversePrimary = CapColorTokens.Blue,
-        secondary = CapColorTokens.BlueTextLight,
+        inversePrimary = DarkCapColors.link,
+        secondary = LightCapColors.link,
         onSecondary = CapColorTokens.White,
-        secondaryContainer = CapColorTokens.QuietFillLight,
-        onSecondaryContainer = CapColorTokens.TextLight,
-        tertiary = CapColorTokens.BlueTextLight,
+        secondaryContainer = LightCapColors.panel,
+        onSecondaryContainer = LightCapColors.onCanvas,
+        tertiary = LightCapColors.link,
         onTertiary = CapColorTokens.White,
         tertiaryContainer = CapColorTokens.BlueSoft,
         onTertiaryContainer = CapColorTokens.TextLight,
-        background = CapColorTokens.BackgroundLight,
-        onBackground = CapColorTokens.TextLight,
-        surface = CapColorTokens.BackgroundLight,
-        onSurface = CapColorTokens.TextLight,
-        surfaceVariant = CapColorTokens.QuietFillLight,
-        onSurfaceVariant = CapColorTokens.SecondaryTextLight,
-        surfaceTint = CapColorTokens.Blue,
-        inverseSurface = CapColorTokens.TextLight,
-        inverseOnSurface = CapColorTokens.BackgroundLight,
+        background = LightCapColors.canvas,
+        onBackground = LightCapColors.onCanvas,
+        surface = LightCapColors.canvas,
+        onSurface = LightCapColors.onCanvas,
+        surfaceVariant = LightCapColors.panel,
+        onSurfaceVariant = LightCapColors.onCanvasSecondary,
+        surfaceTint = LightCapColors.action,
+        inverseSurface = DarkCapColors.canvas,
+        inverseOnSurface = DarkCapColors.onCanvas,
         error = Color(0xFFD70015),
         onError = CapColorTokens.White,
         errorContainer = Color(0xFFFFDAD6),
@@ -186,39 +214,39 @@ internal val LightColorScheme: ColorScheme =
         outline = CapColorTokens.DialKnurlLight,
         outlineVariant = CapColorTokens.HairlineLight,
         scrim = Color.Black,
-        surfaceBright = CapColorTokens.BackgroundLight,
-        surfaceDim = CapColorTokens.QuietFillLight,
-        surfaceContainerLowest = CapColorTokens.BackgroundLight,
-        surfaceContainerLow = CapColorTokens.BackgroundLight,
-        surfaceContainer = CapColorTokens.QuietFillLight,
-        surfaceContainerHigh = CapColorTokens.QuietFillLight,
+        surfaceBright = LightCapColors.canvas,
+        surfaceDim = LightCapColors.panel,
+        surfaceContainerLowest = LightCapColors.canvas,
+        surfaceContainerLow = LightCapColors.canvas,
+        surfaceContainer = LightCapColors.panel,
+        surfaceContainerHigh = LightCapColors.panel,
         surfaceContainerHighest = CapColorTokens.HairlineLight,
     )
 
 internal val DarkColorScheme: ColorScheme =
     darkColorScheme(
-        primary = CapColorTokens.Blue,
-        onPrimary = CapColorTokens.BackgroundDark,
+        primary = DarkCapColors.link,
+        onPrimary = DarkCapColors.canvas,
         primaryContainer = CapColorTokens.BlueSoft,
         onPrimaryContainer = CapColorTokens.TextLight,
-        inversePrimary = CapColorTokens.Blue,
-        secondary = CapColorTokens.Blue,
-        onSecondary = CapColorTokens.BackgroundDark,
-        secondaryContainer = CapColorTokens.QuietFillDark,
-        onSecondaryContainer = CapColorTokens.TextDark,
-        tertiary = CapColorTokens.Blue,
-        onTertiary = CapColorTokens.BackgroundDark,
+        inversePrimary = LightCapColors.link,
+        secondary = DarkCapColors.link,
+        onSecondary = DarkCapColors.canvas,
+        secondaryContainer = DarkCapColors.panel,
+        onSecondaryContainer = DarkCapColors.onCanvas,
+        tertiary = DarkCapColors.link,
+        onTertiary = DarkCapColors.canvas,
         tertiaryContainer = CapColorTokens.BlueSoft,
         onTertiaryContainer = CapColorTokens.TextLight,
-        background = CapColorTokens.BackgroundDark,
-        onBackground = CapColorTokens.TextDark,
-        surface = CapColorTokens.BackgroundDark,
-        onSurface = CapColorTokens.TextDark,
-        surfaceVariant = CapColorTokens.QuietFillDark,
-        onSurfaceVariant = CapColorTokens.SecondaryTextDark,
-        surfaceTint = CapColorTokens.Blue,
-        inverseSurface = CapColorTokens.TextDark,
-        inverseOnSurface = CapColorTokens.BackgroundDark,
+        background = DarkCapColors.canvas,
+        onBackground = DarkCapColors.onCanvas,
+        surface = DarkCapColors.canvas,
+        onSurface = DarkCapColors.onCanvas,
+        surfaceVariant = DarkCapColors.panel,
+        onSurfaceVariant = DarkCapColors.onCanvasSecondary,
+        surfaceTint = DarkCapColors.link,
+        inverseSurface = LightCapColors.canvas,
+        inverseOnSurface = LightCapColors.onCanvas,
         error = Color(0xFFFF6B60),
         onError = Color(0xFF410002),
         errorContainer = Color(0xFF93000A),
@@ -226,11 +254,11 @@ internal val DarkColorScheme: ColorScheme =
         outline = CapColorTokens.DialKnurlDark,
         outlineVariant = CapColorTokens.HairlineDark,
         scrim = Color.Black,
-        surfaceBright = CapColorTokens.QuietFillDark,
-        surfaceDim = CapColorTokens.BackgroundDark,
-        surfaceContainerLowest = CapColorTokens.BackgroundDark,
-        surfaceContainerLow = CapColorTokens.DialFaceDark,
-        surfaceContainer = CapColorTokens.QuietFillDark,
-        surfaceContainerHigh = CapColorTokens.QuietFillDark,
+        surfaceBright = DarkCapColors.panel,
+        surfaceDim = DarkCapColors.canvas,
+        surfaceContainerLowest = DarkCapColors.canvas,
+        surfaceContainerLow = DarkCapColors.panel,
+        surfaceContainer = DarkCapColors.panel,
+        surfaceContainerHigh = DarkCapColors.panel,
         surfaceContainerHighest = CapColorTokens.DialRimDark,
     )

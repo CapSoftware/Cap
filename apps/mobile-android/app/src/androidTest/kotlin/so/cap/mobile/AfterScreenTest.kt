@@ -1,11 +1,14 @@
 package so.cap.mobile
 
 import android.content.Intent
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ActivityScenario
@@ -15,6 +18,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -97,6 +102,94 @@ class AfterScreenTest {
 
         RecordingUploads.markActive(job.id, false)
         compose.onNode(hasTestTag("afterOpenCap")).assertIsNotEnabled()
+    }
+
+    @Test
+    fun backAndCloseKeepTheFailedRecordingAvailableForRetry() {
+        compose.onNode(hasTestTag("failedRecordings")).assertDoesNotExist()
+        val id = failUpload()
+        scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        assertEquals(RecordingJob.Phase.FAILED, app.services.recordingUploads.job(id)?.phase)
+        openFailure()
+        compose.onNode(hasTestTag("afterClose")).performClick()
+        assertEquals(RecordingJob.Phase.FAILED, app.services.recordingUploads.job(id)?.phase)
+        openFailure()
+
+        relay.refusesCompletion = false
+        compose.onNode(hasTestTag("afterRetry")).performScrollTo().performClick()
+        compose.waitUntil(UI_TIMEOUT) {
+            compose.onAllNodes(hasText("Ready")).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertNull(app.services.recordingUploads.job(id))
+        compose.onNode(hasTestTag("afterClose")).performClick()
+        compose.onNode(hasTestTag("failedRecordings")).assertDoesNotExist()
+    }
+
+    @Test
+    fun onlyConfirmingDiscardRemovesTheRecording() {
+        val id = failUpload()
+        compose.onNode(hasTestTag("afterClose")).performClick()
+        val other = failUpload(seconds = 7)
+        compose.onNode(hasTestTag("afterClose")).performClick()
+        compose.onNode(hasTestTag("failedRecordings")).performClick()
+        compose.onNode(hasText("· 0:02", substring = true)).performScrollTo().performClick()
+        compose.onNode(hasTestTag("afterDiscard")).performScrollTo().performClick()
+        compose.onNode(hasText("Cancel")).performScrollTo().performClick()
+        assertEquals(RecordingJob.Phase.FAILED, app.services.recordingUploads.job(id)?.phase)
+        compose.onNode(hasTestTag("afterDiscard")).performScrollTo().performClick()
+        compose.onNode(hasTestTag("confirmDiscardRecording")).performScrollTo().performClick()
+        compose.waitUntil(UI_TIMEOUT) {
+            compose.onAllNodes(hasTestTag("afterClose")).fetchSemanticsNodes().isEmpty()
+        }
+        assertNull(app.services.recordingUploads.job(id))
+        assertEquals(RecordingJob.Phase.FAILED, app.services.recordingUploads.job(other)?.phase)
+        openFailure()
+        compose.onNode(hasText("· 0:07", substring = true)).performScrollTo().assertIsDisplayed()
+    }
+
+    private fun failUpload(seconds: Int = 2): String {
+        relay.refusesCompletion = true
+        val job =
+            RecordingJob(
+                userId = "user_richie",
+                title = "Test recording",
+                format = RecordingJob.Format(width = 1080, height = 1920, fps = 30),
+                organizationId = null,
+                folderId = null,
+                hasAudio = false,
+                capId = "cap_rec$seconds",
+                segments =
+                    listOf(
+                        RecordedSegment(
+                            RecordingTrack.VIDEO,
+                            0,
+                            0.0,
+                            8,
+                            RecordedSegment.State.UPLOADED,
+                        ),
+                        RecordedSegment(
+                            RecordingTrack.VIDEO,
+                            1,
+                            seconds.toDouble(),
+                            8,
+                            RecordedSegment.State.UPLOADED,
+                        ),
+                    ),
+            )
+        scenario.onActivity {
+            app.services.recordingUploads.begin(job)
+            app.services.recordingUploads.finish(job.id, seconds.toDouble())
+            app.services.recordingCoordinator.cameraRecordingStopped(job.id)
+        }
+        compose.waitUntil(UI_TIMEOUT) {
+            compose.onAllNodes(hasTestTag("afterRetry")).fetchSemanticsNodes().isNotEmpty()
+        }
+        return job.id
+    }
+
+    private fun openFailure() {
+        compose.onNode(hasTestTag("failedRecordings")).assertIsDisplayed().performClick()
+        compose.onNode(hasTestTag("afterRetry")).performScrollTo().assertIsDisplayed()
     }
 
     @Test

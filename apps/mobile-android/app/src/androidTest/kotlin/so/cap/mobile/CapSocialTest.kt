@@ -26,6 +26,8 @@ import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -66,10 +68,12 @@ class CapSocialTest {
         runBlocking { app.services.cache.removeAll() }
     }
 
-    private fun open(id: String): CapDetailModel {
+    private fun open(id: String, commentId: String? = null): CapDetailModel {
+        val link = Uri.parse("cap://s/$id").buildUpon()
+        if (commentId != null) link.appendQueryParameter("comment", commentId)
         scenario =
             ActivityScenario.launch<MainActivity>(
-                    Intent(Intent.ACTION_VIEW, Uri.parse("cap://s/$id"))
+                    Intent(Intent.ACTION_VIEW, link.build())
                         .setClass(app, MainActivity::class.java)
                         .putExtra(LaunchArguments.API_BASE_URL, relay.origin)
                         .putExtra(LaunchArguments.DEBUG_SESSION, richie)
@@ -81,7 +85,8 @@ class CapSocialTest {
         await { sessions.session != null }
         lateinit var model: CapDetailModel
         checkNotNull(scenario).onActivity {
-            model = models.model(Route.Cap(id), checkNotNull(sessions.session))
+            model =
+                models.model(Route.Cap(id, commentId = commentId), checkNotNull(sessions.session))
         }
         await { model.detail != null }
         return model
@@ -160,6 +165,40 @@ class CapSocialTest {
         }
         reveal(hasText(text))
         compose.onNode(hasText(text)).assertIsDisplayed()
+    }
+
+    @Test
+    fun aCommentPastTheEndOpensPausedAndPinsTheDraftInsideTheVideo() {
+        val route = Route.Cap("cap_london", commentId = "c3")
+        val model = open(route.id, route.commentId)
+        await { models.player(route)?.let { it.duration == 12.0 && it.currentTime > 0.0 } == true }
+        val player = checkNotNull(models.player(route))
+        checkNotNull(scenario).onActivity { assertFalse(player.player.playWhenReady) }
+        assertTrue(player.currentTime in 11.0..12.0)
+        assertEquals(72.0, checkNotNull(model.threads.single { it.id == "c3" }.root.timestamp), 0.0)
+
+        compose.onNode(hasSetTextAction()).performTextInput("At the end")
+        assertTrue(checkNotNull(model.composerTimestamp) in 11.0..12.0)
+    }
+
+    @Test
+    fun aRestoredDraftCannotKeepAnInvalidPinOrRegainARemovedOne() {
+        val route = Route.Cap("cap_london")
+        val model = open(route.id)
+        await { models.player(route)?.duration == 12.0 }
+        checkNotNull(scenario).onActivity {
+            model.draft = "Keep this draft"
+            model.composerTimestamp = 72.0
+        }
+        compose.waitForIdle()
+        assertEquals(12.0, checkNotNull(model.composerTimestamp), 0.0)
+        compose.onNode(hasContentDescription("Pinned to 12 seconds")).performClick()
+        checkNotNull(scenario).onActivity {
+            checkNotNull(models.player(route)).seek(4.0, play = false)
+        }
+        compose.waitForIdle()
+        assertNull(model.composerTimestamp)
+        assertEquals("Keep this draft", model.draft)
     }
 
     @Test

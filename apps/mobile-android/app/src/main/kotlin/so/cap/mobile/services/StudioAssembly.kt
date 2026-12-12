@@ -47,7 +47,11 @@ object StudioAssembly {
                     return StudioAssembled.Lost
                 }
                 val hasAudio = TrackFiles.join(screenSegments, SegmentTrack.AUDIO, audio)
-                TrackFiles.mux(listOfNotNull(video, audio.takeIf { hasAudio }), projects.screen(id))
+                TrackFiles.mux(
+                    listOfNotNull(video, audio.takeIf { hasAudio }),
+                    projects.screen(id),
+                    draft.recording.duration,
+                )
                 val cutOff = draft.recording.duration <= 0.0
                 val duration =
                     if (cutOff) TrackFiles.videoDuration(projects.screen(id))
@@ -60,7 +64,12 @@ object StudioAssembly {
                             SegmentTrack.VIDEO,
                             cameraVideo,
                         )
-                if (hasCamera) TrackFiles.mux(listOf(cameraVideo), projects.camera(id))
+                if (hasCamera)
+                    TrackFiles.mux(
+                        listOf(cameraVideo),
+                        projects.camera(id),
+                        draft.recording.cameraDuration,
+                    )
                 val recorded = draft.recording.copy(duration = duration)
                 val assembled =
                     draft.copy(
