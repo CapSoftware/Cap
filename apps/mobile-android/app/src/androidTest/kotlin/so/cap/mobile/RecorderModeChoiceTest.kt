@@ -2,7 +2,12 @@ package so.cap.mobile
 
 import android.Manifest
 import android.content.Intent
+import android.os.Build
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
@@ -13,6 +18,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -35,21 +42,24 @@ class RecorderModeChoiceTest {
 
     @Test
     fun choosingScreenInThePickerIsKeptForWidgetStarts() {
+        app.preselectCameraSource()
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         automation.grantRuntimePermission(app.packageName, Manifest.permission.CAMERA)
         automation.grantRuntimePermission(app.packageName, Manifest.permission.RECORD_AUDIO)
         launch()
         compose.waitUntil(UI_TIMEOUT) {
-            compose.onAllNodes(hasText("Screen")).fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodes(hasText("Source")).fetchSemanticsNodes().isNotEmpty()
         }
 
-        compose.onNode(hasText("Screen")).performClick()
+        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
 
         compose.waitUntil(UI_TIMEOUT) { savedInstantMode() == "SCREEN" }
     }
 
     @Test
     fun usingTheScreenInsteadOfABlockedCameraIsKeptForWidgetStarts() {
+        app.preselectCameraSource()
         app.deniedRuntimePermissions = setOf(RuntimeAppPermission.Camera)
         launch()
         compose.waitUntil(UI_TIMEOUT) {
@@ -66,20 +76,88 @@ class RecorderModeChoiceTest {
     }
 
     @Test
+    fun allowingTheCameraInScreenModeMakesItAvailableForCameraRecordings() {
+        app.preselectCameraSource()
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        automation.grantRuntimePermission(app.packageName, Manifest.permission.CAMERA)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            automation.grantRuntimePermission(
+                app.packageName,
+                Manifest.permission.POST_NOTIFICATIONS,
+            )
+        }
+        app.deniedRuntimePermissions = setOf(RuntimeAppPermission.Camera)
+        launch()
+        compose.onNode(hasText("Not now")).performClick()
+        compose.onNode(hasText("Use screen")).performScrollTo().performClick()
+        compose.onNode(hasContentDescription("Camera is off. Tap to turn it on")).performClick()
+        app.deniedRuntimePermissions = emptySet()
+        compose.onNode(hasText("Allow camera")).performClick()
+        compose.waitUntil(UI_TIMEOUT) {
+            compose
+                .onAllNodes(hasContentDescription("Camera preview. Tap to turn the camera off"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+
+        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasText("Camera") and hasTestTag("source-CAMERA")).performClick()
+
+        compose.onNode(hasText("Cap needs your camera")).assertDoesNotExist()
+        compose.onNode(hasContentDescription("Camera preview")).assertExists()
+    }
+
+    @Test
     fun studioOffersNoCameraOrScreenChoice() {
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         automation.grantRuntimePermission(app.packageName, Manifest.permission.CAMERA)
         automation.grantRuntimePermission(app.packageName, Manifest.permission.RECORD_AUDIO)
         launch()
         compose.waitUntil(UI_TIMEOUT) {
-            compose.onAllNodes(hasText("Screen")).fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodes(hasText("Source")).fetchSemanticsNodes().isNotEmpty()
         }
 
         compose.onNode(hasContentDescription("Studio Mode")).performClick()
 
         compose.waitUntil(UI_TIMEOUT) {
-            compose.onAllNodes(hasText("Screen")).fetchSemanticsNodes().isEmpty()
+            compose.onAllNodes(hasText("Source")).fetchSemanticsNodes().isEmpty()
         }
+    }
+
+    @Test
+    fun freshInstantStartsOnScreenWithoutRequestingPermissions() {
+        app.deniedRuntimePermissions =
+            setOf(RuntimeAppPermission.Camera, RuntimeAppPermission.Notifications)
+        launch()
+
+        compose.onNode(hasTestTag("recording-source") and hasText("Screen")).assertIsDisplayed()
+        compose.onNode(hasText("Record screen")).assertIsDisplayed().assertIsEnabled()
+        compose.onNode(hasText("Use your camera?")).assertDoesNotExist()
+        compose.onNode(hasText("Turn on notifications?")).assertDoesNotExist()
+        assertFalse(app.services.firstRun.permissionAsked(Manifest.permission.CAMERA))
+        assertNull(savedInstantMode())
+    }
+
+    @Test
+    fun aColdRecorderRestoresCameraAndOffersScreenWithoutRequiringAccess() {
+        app.deniedRuntimePermissions = setOf(RuntimeAppPermission.Camera)
+        launch()
+        compose.onNode(hasText("Source")).performScrollTo().performClick()
+        compose.onNode(hasTestTag("source-CAMERA")).performClick()
+        compose.waitUntil(UI_TIMEOUT) { savedInstantMode() == "CAMERA" }
+        compose.onNode(hasText("Not now")).performClick()
+        scenario.close()
+
+        launch()
+        compose.onNode(hasTestTag("recording-source") and hasText("Camera")).assertExists()
+        compose.onNode(hasText("Use your camera?")).assertIsDisplayed()
+        compose.onAllNodes(hasText("Allow camera")).assertCountEquals(1)
+        compose.onNode(hasText("Not now")).performClick()
+        compose.onNode(hasText("Allow camera")).assertIsDisplayed().assertIsEnabled()
+        compose.onNode(hasText("Use screen")).assertIsDisplayed().performClick()
+        compose.waitUntil(UI_TIMEOUT) { savedInstantMode() == "SCREEN" }
+        compose.onNode(hasText("Record screen")).assertIsEnabled()
+        assertFalse(app.services.firstRun.permissionAsked(Manifest.permission.CAMERA))
     }
 
     private fun savedInstantMode() = runBlocking { app.services.capture.instantMode() }

@@ -15,8 +15,6 @@
     <string name="screenshot_tool_crop">Crop</string>
     <string name="screenshot_tool_style">Style</string>
     <string name="screenshot_stroke">Width</string>
-    <string name="screenshot_undo">Undo</string>
-    <string name="screenshot_redo">Redo</string>
     <string name="screenshot_delete_annotation">Delete this %1$s</string>
     <string name="screenshot_text_hint">Tap the screenshot to write, then drag the text to move it.</string>
     <string name="screenshot_colour_blue">Blue</string>
@@ -43,14 +41,14 @@
     <string name="screenshot_shadow">Shadow</string>
     <string name="screenshot_text_placeholder">Type your text</string>
     <string name="screenshot_crop_hint">Drag across the screenshot to crop it.</string>
-    <string name="screenshot_crop_reset">Reset</string>
-    <string name="screenshot_mask_hint">Drag over anything private to hide it.</string>
+    <string name="screenshot_crop_reset">Reset crop</string>
+    <string name="screenshot_mask_hint">Drag over an area to mark it. Check the result before sharing.</string>
     <string name="screenshot_dimensions">%1$d × %2$d</string>
     <string name="screenshot_copy">Copy image</string>
     <string name="screenshot_share">Share</string>
     <string name="screenshot_save">Save to gallery</string>
     <string name="screenshot_upload">Upload to Cap and copy the link</string>
-    <string name="screenshot_upload_hint">Saved on this phone. Upload it and the link is copied.</string>
+    <string name="screenshot_upload_hint">Choose how to share or save this image.</string>
     <string name="screenshot_counting">Taking a screenshot</string>
     <string name="screenshot_counting_detail">Cap captures your screen when the timer ends.</string>
     <string name="screenshot_ready">Your screenshot is ready</string>
@@ -62,4 +60,11 @@
     <string name="screenshot_save_failed">Cap couldn\'t save the screenshot to your phone.</string>
     <string name="screenshot_uploading">Uploading your screenshot</string>
     <string name="screenshot_import_failed">Cap couldn\'t open that image.</string>
+    <string name="screenshot_loading">Loading image</string>
+    <string name="screenshot_missing">Screenshot unavailable on this device</string>
+    <string name="screenshot_preparing">Preparing image</string>
+    <string name="screenshot_back_to_editor">Back to editor</string>
+    <string name="screenshot_text_size">Size</string>
+    <string name="screenshot_device_frame">Device frame</string>
+    <string name="screenshot_bar_unavailable">No captured status bar is visible in this image.</string>
 </resources>

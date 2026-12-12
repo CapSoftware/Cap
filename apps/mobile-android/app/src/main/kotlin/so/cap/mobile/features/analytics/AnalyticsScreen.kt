@@ -1,36 +1,33 @@
 package so.cap.mobile.features.analytics
 
-import androidx.annotation.DrawableRes
-import androidx.annotation.StringRes
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,7 +39,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -65,14 +64,14 @@ import so.cap.kit.Space
 import so.cap.kit.SpaceKind
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.designsystem.CapHairline
+import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.CapTopBar
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.EmptyState
 import so.cap.mobile.designsystem.InkButton
-import so.cap.mobile.designsystem.SkeletonBlock
-import so.cap.mobile.designsystem.capCardBackground
 import so.cap.mobile.designsystem.monospacedDigit
-import so.cap.mobile.designsystem.shimmering
 import so.cap.mobile.features.analytics.AnalyticsModel.State
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -89,33 +88,29 @@ fun AnalyticsScreen(
     val isOrganization = model.scope == AnalyticsScope.Organization
     val scope = rememberCoroutineScope()
     var isPulling by remember { mutableStateOf(false) }
-    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column {
-            TopAppBar(
-                title = {
-                    Text(
-                        stringResource(
-                            if (isOrganization) R.string.tab_analytics
-                            else R.string.analytics_cap_title
-                        )
-                    )
-                },
-                navigationIcon = {
+    val colors = CapTheme.colors
+    val title =
+        stringResource(if (isOrganization) R.string.tab_analytics else R.string.analytics_cap_title)
+    val subject =
+        when (val target = model.scope) {
+            AnalyticsScope.Organization ->
+                session.bootstrap?.organizations?.firstOrNull { it.id == organizationId }?.name
+            is AnalyticsScope.Cap -> target.title.ifBlank { stringResource(R.string.cap_untitled) }
+        }
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = colors.canvas,
+        contentColor = colors.onCanvas,
+    ) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            CapTopBar(
+                title = title,
+                navigation = {
                     if (onBack != null) {
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                painterResource(R.drawable.ic_arrow_back),
-                                contentDescription = stringResource(R.string.navigate_back),
-                            )
-                        }
-                    }
-                },
-                actions = {
-                    if (isOrganization && session.spaces.isNotEmpty()) {
-                        SpaceFilter(
-                            spaces = session.spaces.filter { it.kind == SpaceKind.SPACE },
-                            selected = model.spaceId,
-                            onSelect = { model.spaceId = it },
+                        CapIconButton(
+                            R.drawable.ic_arrow_back,
+                            stringResource(R.string.navigate_back),
+                            onClick = onBack,
                         )
                     }
                 },
@@ -138,22 +133,37 @@ fun AnalyticsScreen(
                     modifier =
                         Modifier.fillMaxSize()
                             .verticalScroll(rememberScrollState())
-                            .padding(horizontal = CapTheme.spacing)
+                            .padding(horizontal = CapTheme.compactMargin)
                             .padding(bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    (model.scope as? AnalyticsScope.Cap)?.let {
-                        Text(
-                            text = it.title,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = CapType.headline,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        if (!subject.isNullOrBlank()) {
+                            Text(
+                                text = subject,
+                                modifier = Modifier.weight(1f).semantics { heading() },
+                                style = CapType.panelHeading,
+                            )
+                        } else Spacer(Modifier.weight(1f))
+                        if (isOrganization) {
+                            val spaces = session.spaces.filter { it.kind == SpaceKind.SPACE }
+                            if (spaces.isNotEmpty()) {
+                                SpaceFilter(
+                                    spaces,
+                                    model.spaceId,
+                                    onSelect = { model.spaceId = it },
+                                )
+                            }
+                        }
                     }
                     RangePicker(model.range, onSelect = { model.range = it })
                     when (val state = model.state) {
-                        State.Loading -> AnalyticsSkeleton()
+                        State.Loading ->
+                            EmptyState(
+                                icon = R.drawable.ic_schedule,
+                                title = stringResource(R.string.analytics_loading),
+                                modifier = Modifier.padding(top = 40.dp),
+                            )
                         State.ProRequired ->
                             EmptyState(
                                 icon = R.drawable.ic_monitoring,
@@ -190,20 +200,42 @@ fun AnalyticsScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RangePicker(range: AnalyticsRange, onSelect: (AnalyticsRange) -> Unit) {
-    val ranges = AnalyticsRange.entries
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-        ranges.forEachIndexed { index, option ->
-            SegmentedButton(
-                selected = option == range,
-                onClick = { onSelect(option) },
-                shape = SegmentedButtonDefaults.itemShape(index, ranges.size),
-                modifier = Modifier.semantics { contentDescription = option.accessibilityTitle },
-                icon = {},
-                label = { Text(option.title) },
-            )
+    val colors = CapTheme.colors
+    BoxWithConstraints(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.panel)
+            .padding(4.dp)
+    ) {
+        val columns =
+            if (maxWidth < 56.dp * LocalDensity.current.fontScale * AnalyticsRange.entries.size) 2
+            else 4
+        Column(Modifier.selectableGroup()) {
+            for (row in AnalyticsRange.entries.chunked(columns)) {
+                Row(Modifier.fillMaxWidth()) {
+                    for (option in row) {
+                        val selected = option == range
+                        Box(
+                            Modifier.weight(1f)
+                                .heightIn(min = CapTheme.touchTarget)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) colors.canvas else Color.Transparent)
+                                .selectable(selected, role = Role.RadioButton) { onSelect(option) }
+                                .semantics { contentDescription = option.accessibilityTitle }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                option.title,
+                                style = if (selected) CapType.control else CapType.bodyText,
+                                color = if (selected) colors.link else colors.onCanvasSecondary,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -211,14 +243,25 @@ private fun RangePicker(range: AnalyticsRange, onSelect: (AnalyticsRange) -> Uni
 @Composable
 private fun SpaceFilter(spaces: List<Space>, selected: String?, onSelect: (String?) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
+    val filter = stringResource(R.string.analytics_filter)
+    val spaceName =
+        spaces.firstOrNull { it.id == selected }?.name ?: stringResource(R.string.viewer_all_spaces)
     Box {
-        IconButton(onClick = { expanded = true }) {
+        TextButton(
+            onClick = { expanded = true },
+            modifier = Modifier.widthIn(max = 148.dp).semantics { contentDescription = filter },
+        ) {
+            Text(
+                spaceName,
+                modifier = Modifier.weight(1f, fill = false),
+                style = CapType.secondary,
+                color = CapTheme.colors.link,
+            )
             Icon(
-                painterResource(R.drawable.ic_filter_list),
-                contentDescription = stringResource(R.string.analytics_filter),
-                tint =
-                    if (selected == null) MaterialTheme.colorScheme.onSurface
-                    else MaterialTheme.colorScheme.primary,
+                painterResource(R.drawable.ic_cap_chevron_down),
+                null,
+                tint = CapTheme.colors.link,
+                modifier = Modifier.size(18.dp),
             )
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
@@ -245,23 +288,6 @@ private fun SpaceFilter(spaces: List<Space>, selected: String?, onSelect: (Strin
 }
 
 @Composable
-private fun AnalyticsSkeleton() {
-    val label = stringResource(R.string.analytics_loading)
-    val card = RoundedCornerShape(CapTheme.cardRadius)
-    Column(
-        modifier = Modifier.clearAndSetSemantics { contentDescription = label }.shimmering(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            SkeletonBlock(Modifier.weight(1f).height(110.dp), card)
-            SkeletonBlock(Modifier.weight(1f).height(110.dp), card)
-        }
-        SkeletonBlock(Modifier.fillMaxWidth().height(260.dp), card)
-        SkeletonBlock(Modifier.fillMaxWidth().height(200.dp), card)
-    }
-}
-
-@Composable
 private fun AnalyticsContent(
     data: AnalyticsData,
     range: AnalyticsRange,
@@ -270,65 +296,16 @@ private fun AnalyticsContent(
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        val colors = CapTheme.colors
-        val tiles = buildList {
-            add(
-                Tile(
-                    R.string.analytics_views,
-                    data.counts.views,
-                    R.drawable.ic_visibility,
-                    colors.blue,
-                )
-            )
-            add(
-                Tile(
-                    R.string.analytics_comments,
-                    data.counts.comments,
-                    R.drawable.ic_chat_bubble,
-                    colors.success,
-                )
-            )
-            add(
-                Tile(
-                    R.string.analytics_reactions,
-                    data.counts.reactions,
-                    R.drawable.ic_mood,
-                    colors.warning,
-                )
-            )
-            if (showsCaps) {
-                add(
-                    Tile(
-                        R.string.analytics_caps,
-                        data.counts.caps,
-                        R.drawable.ic_smart_display,
-                        colors.purple,
-                    )
-                )
-            }
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            tiles.chunked(if (showsCaps) 2 else 3).forEach { row ->
-                Row(
-                    modifier = Modifier.height(IntrinsicSize.Max),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    row.forEach { tile ->
-                        MetricTile(
-                            title = stringResource(tile.title),
-                            value = tile.value,
-                            icon = tile.icon,
-                            tint = tile.tint,
-                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                        )
-                    }
-                }
-            }
-        }
-        TrendCard(points = data.chart, range = range)
+        TrendCard(points = data.chart, range = range, counts = data.counts)
         val breakdowns = data.breakdowns
+        val topCaps = breakdowns.topCaps.filter { it.capId != null }
+        if (showsCaps) {
+            CapHairline()
+            TopCapsCard(topCaps, data.counts.caps, onOpenCap)
+        }
+        CapHairline()
         BreakdownCard(
-            title = R.string.analytics_locations,
+            title = R.string.viewer_audience,
             tabs =
                 listOf(
                     BreakdownTab(
@@ -337,33 +314,38 @@ private fun AnalyticsContent(
                         isCountry = true,
                     ),
                     BreakdownTab(R.string.analytics_cities, breakdowns.cities),
-                ),
-        )
-        BreakdownCard(
-            title = R.string.analytics_technology,
-            tabs =
-                listOf(
                     BreakdownTab(R.string.analytics_browsers, breakdowns.browsers),
                     BreakdownTab(R.string.analytics_os, breakdowns.operatingSystems),
                     BreakdownTab(R.string.analytics_devices, breakdowns.devices),
                 ),
         )
-        val topCaps = breakdowns.topCaps.filter { it.capId != null }
-        if (showsCaps && topCaps.isNotEmpty()) TopCapsCard(topCaps, onOpenCap)
     }
 }
 
 @Composable
-private fun TopCapsCard(caps: List<AnalyticsBreakdown>, onOpenCap: (String) -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxWidth().capCardBackground().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Text(
-            text = stringResource(R.string.analytics_top_caps),
-            modifier = Modifier.padding(bottom = 8.dp).semantics { heading() },
-            style = CapType.headline,
-        )
+private fun TopCapsCard(caps: List<AnalyticsBreakdown>, total: Int, onOpenCap: (String) -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                stringResource(R.string.analytics_top_caps),
+                modifier = Modifier.weight(1f).semantics { heading() },
+                style = CapType.panelHeading,
+            )
+            Text(
+                stringResource(R.string.analytics_caps) +
+                    " · " +
+                    NumberFormat.getIntegerInstance().format(total),
+                style = CapType.secondary.monospacedDigit(),
+                color = CapTheme.colors.onCanvasSecondary,
+            )
+        }
+        if (caps.isEmpty()) {
+            Text(
+                stringResource(R.string.analytics_no_data),
+                style = CapType.bodyText,
+                color = CapTheme.colors.onCanvasSecondary,
+            )
+        }
         caps.take(10).forEachIndexed { index, cap ->
             val id = cap.capId ?: return@forEachIndexed
             val views = NumberFormat.getIntegerInstance().format(cap.views)
@@ -373,7 +355,8 @@ private fun TopCapsCard(caps: List<AnalyticsBreakdown>, onOpenCap: (String) -> U
             Row(
                 modifier =
                     Modifier.fillMaxWidth()
-                        .clickable { onOpenCap(id) }
+                        .heightIn(min = 60.dp)
+                        .clickable(role = Role.Button) { onOpenCap(id) }
                         .padding(vertical = 8.dp)
                         .clearAndSetSemantics {
                             contentDescription = description
@@ -384,44 +367,37 @@ private fun TopCapsCard(caps: List<AnalyticsBreakdown>, onOpenCap: (String) -> U
             ) {
                 Text(
                     text = "${index + 1}",
-                    modifier = Modifier.width(20.dp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.widthIn(min = 22.dp),
+                    color = CapTheme.colors.onCanvasSecondary,
                     style =
                         CapType.subheadline.copy(fontWeight = FontWeight.Bold).monospacedDigit(),
                 )
                 Text(
                     text = name,
                     modifier = Modifier.weight(1f),
-                    style = CapType.subheadline,
-                    maxLines = 1,
+                    style = CapType.bodyText,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Icon(
                     painterResource(R.drawable.ic_visibility),
                     contentDescription = null,
                     modifier = Modifier.size(14.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = CapTheme.colors.onCanvasSecondary,
                 )
                 Text(
                     text = views,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = CapTheme.colors.onCanvasSecondary,
                     style =
                         CapType.footnote.copy(fontWeight = FontWeight.SemiBold).monospacedDigit(),
                 )
                 Icon(
-                    painterResource(R.drawable.ic_chevron_right),
+                    painterResource(R.drawable.ic_cap_chevron_right),
                     contentDescription = null,
                     modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.outline,
+                    tint = CapTheme.colors.link,
                 )
             }
         }
     }
 }
-
-private class Tile(
-    @StringRes val title: Int,
-    val value: Int,
-    @DrawableRes val icon: Int,
-    val tint: Color,
-)

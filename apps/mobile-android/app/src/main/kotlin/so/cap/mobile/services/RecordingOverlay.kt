@@ -12,6 +12,7 @@ import android.graphics.Outline
 import android.graphics.PixelFormat
 import android.graphics.SurfaceTexture
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
@@ -33,10 +34,12 @@ import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityManager
 import android.widget.Chronometer
 import android.widget.FrameLayout
-import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.TextView
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -52,6 +55,7 @@ import so.cap.media.GlFrameRenderer
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
 import so.cap.mobile.app.CapturePreferences
+import so.cap.mobile.features.record.recordingClock
 
 class RecordingOverlay(
     service: Context,
@@ -459,31 +463,64 @@ class RecordingOverlay(
             )
         private val pill = LinearLayout(context)
         private val handle = FrameLayout(context)
-        private val pause = ImageButton(context)
+        private val grip = GestureFrame(context)
+        private val dot = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+        private val state = label(12, SECONDARY, R.font.geist_regular)
         private val timer = Chronometer(context)
-        private val stop = ImageButton(context)
+        private val pauseIcon = ImageView(context)
+        private val pauseLabel = label(15, INK)
+        private val stopIcon = GradientDrawable().apply { cornerRadius = dp(3).toFloat() }
+        private val stopLabel = label(15, INK)
+        private val pause = button(pauseIcon, pauseLabel, onPauseToggle)
+        private val stop = button(View(context).apply { background = stopIcon }, stopLabel, onStop)
+        private var dragged: Pair<Int, Int>? = null
 
         init {
             pill.orientation = LinearLayout.HORIZONTAL
             pill.gravity = Gravity.CENTER_VERTICAL
-            pill.background =
-                GradientDrawable().apply {
-                    cornerRadius = dp(PILL_HEIGHT).toFloat()
-                    setColor(PILL_COLOUR)
+            pill.background = rounded(PILL_COLOUR, 22).apply { setStroke(1, BORDER) }
+            pill.setPadding(dp(2), dp(10), dp(6), dp(10))
+            val info = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+            val dots =
+                ImageView(context).apply {
+                    setImageResource(R.drawable.ic_overlay_grip)
+                    scaleType = ImageView.ScaleType.CENTER
                 }
-            pill.setPadding(dp(4), 0, dp(4), 0)
-            button(pause) { onPauseToggle() }
-            timer.setTextColor(Color.WHITE)
-            timer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            info.addView(dots, LinearLayout.LayoutParams(dp(42), dp(18)))
+            info.addView(
+                View(context).apply { background = dot },
+                LinearLayout.LayoutParams(dp(9), dp(9)).apply { marginEnd = dp(8) },
+            )
+            timer.typeface = context.resources.getFont(R.font.instrument_sans_medium)
+            timer.setTextColor(INK)
+            timer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            timer.includeFontPadding = false
             timer.fontFeatureSettings = "tnum"
-            timer.setPadding(dp(4), 0, dp(8), 0)
-            button(stop) { onStop() }
-            stop.setImageResource(R.drawable.ic_stop)
-            stop.imageTintList = ColorStateList.valueOf(STOP_COLOUR)
+            timer.letterSpacing = -0.03f
+            timer.setOnChronometerTickListener { showTime() }
+            info.addView(
+                LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(timer)
+                    addView(state)
+                }
+            )
+            grip.addView(
+                info,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER_VERTICAL,
+                ),
+            )
+            grip.contentDescription = context.getString(R.string.overlay_move)
+            grip.minimumHeight = dp(48)
+            enableDrag()
+            stopLabel.setText(R.string.overlay_stop_label)
             stop.contentDescription = context.getString(R.string.overlay_stop)
-            pill.addView(pause, LinearLayout.LayoutParams(dp(PILL_HEIGHT), dp(PILL_HEIGHT)))
-            pill.addView(timer)
-            pill.addView(stop, LinearLayout.LayoutParams(dp(PILL_HEIGHT), dp(PILL_HEIGHT)))
+            pill.addView(grip)
+            pill.addView(pause)
+            pill.addView(stop)
             val bar =
                 View(context).apply {
                     background =
@@ -502,18 +539,39 @@ class RecordingOverlay(
             )
             handle.contentDescription = context.getString(R.string.overlay_show_controls)
             handle.setOnClickListener { expand() }
-            root.addView(pill)
+            root.addView(
+                pill,
+                FrameLayout.LayoutParams(dp(PILL_WIDTH), ViewGroup.LayoutParams.WRAP_CONTENT),
+            )
             root.addView(handle, FrameLayout.LayoutParams(dp(HANDLE_WIDTH), dp(HANDLE_HEIGHT)))
+            handle.visibility = View.GONE
             update()
+        }
+
+        private fun showTime() {
+            timer.text = recordingClock(clock.elapsed(System.currentTimeMillis()) / 1_000)
         }
 
         fun update() {
             val paused = clock.isPaused
-            pause.setImageResource(if (paused) R.drawable.ic_play_arrow else R.drawable.ic_pause)
+            dot.setColor(if (paused) SECONDARY else MARKER)
+            state.setText(if (paused) R.string.widget_paused else R.string.widget_recording)
+            pauseIcon.setImageResource(
+                if (paused) R.drawable.ic_cap_play else R.drawable.ic_cap_pause
+            )
+            val text = if (paused) Color.WHITE else INK
+            pauseIcon.imageTintList = ColorStateList.valueOf(text)
+            pauseLabel.setTextColor(text)
+            pauseLabel.setText(
+                if (paused) R.string.overlay_resume_label else R.string.overlay_pause_label
+            )
+            pause.background = feedback(if (paused) COBALT else PAUSE_COLOUR)
             pause.contentDescription =
                 context.getString(if (paused) R.string.overlay_resume else R.string.overlay_pause)
+            stopIcon.setColor(if (paused) SECONDARY else STOP_COLOUR)
             timer.base = SystemClock.elapsedRealtime() - clock.elapsed(System.currentTimeMillis())
             if (paused) timer.stop() else timer.start()
+            showTime()
         }
 
         fun expanded(open: Boolean) {
@@ -523,36 +581,153 @@ class RecordingOverlay(
         }
 
         fun place(bubble: OverlayPlacement?, area: OverlayArea) {
+            if (expanded) fit(area)
             root.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
             val (x, y) =
-                BubbleLayout.controls(bubble, spot, root.measuredWidth, root.measuredHeight, area)
+                if (expanded)
+                    BubbleLayout.toolbar(
+                        bubble,
+                        dragged,
+                        root.measuredWidth,
+                        root.measuredHeight,
+                        area,
+                    )
+                else
+                    BubbleLayout.controls(
+                        bubble,
+                        spot,
+                        root.measuredWidth,
+                        root.measuredHeight,
+                        area,
+                    )
             params.x = x
             params.y = y
             move(root, params)
         }
 
-        private fun button(view: ImageButton, action: () -> Unit) {
-            view.background = null
-            view.imageTintList = ColorStateList.valueOf(Color.WHITE)
-            view.setOnClickListener {
-                touched()
-                action()
+        private fun fit(area: OverlayArea) {
+            val width = minOf(dp(PILL_WIDTH), area.width - dp(24)).coerceAtLeast(1)
+            val compact = width < dp(324) || context.resources.configuration.fontScale > 1.15f
+            val actionWidth = if (compact) dp(52) else dp(104)
+            if (pill.layoutParams.width == width && pause.layoutParams.width == actionWidth) return
+            pill.layoutParams = pill.layoutParams.apply { this.width = width }
+            val stopWidth = if (compact) dp(52) else width - dp(241)
+            pauseLabel.visibility = if (compact) View.GONE else View.VISIBLE
+            stopLabel.visibility = pauseLabel.visibility
+            val infoWidth = width - actionWidth - stopWidth - pill.paddingLeft - pill.paddingRight
+            grip.layoutParams =
+                LinearLayout.LayoutParams(
+                    infoWidth.coerceAtLeast(1),
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                )
+            pause.layoutParams = LinearLayout.LayoutParams(actionWidth, dp(48))
+            stop.layoutParams = LinearLayout.LayoutParams(stopWidth, dp(48))
+        }
+
+        private fun enableDrag() {
+            var dx = 0f
+            var dy = 0f
+            var moved = false
+            grip.onGesture = { event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        main.removeCallbacks(hide)
+                        moved = false
+                        dx = event.rawX - params.x
+                        dy = event.rawY - params.y
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val x = params.x
+                        val y = params.y
+                        dragged = (event.rawX - dx).roundToInt() to (event.rawY - dy).roundToInt()
+                        relayout()
+                        moved = moved || params.x != x || params.y != y
+                    }
+                    MotionEvent.ACTION_UP,
+                    MotionEvent.ACTION_CANCEL -> {
+                        touched()
+                        if (moved && Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+                            main.post { refreshAccessibilityWindow() }
+                        }
+                    }
+                }
+                false
             }
         }
+
+        private fun refreshAccessibilityWindow() {
+            if (controls !== this || !root.isAttachedToWindow) return
+            if (!context.getSystemService(AccessibilityManager::class.java).isEnabled) return
+            remove(root)
+            if (!add(root, params)) {
+                dismiss()
+                onCameraGone()
+            }
+        }
+
+        private fun rounded(color: Int, radius: Int) =
+            GradientDrawable().apply {
+                cornerRadius = dp(radius).toFloat()
+                setColor(color)
+            }
+
+        private fun feedback(color: Int) =
+            RippleDrawable(
+                ColorStateList.valueOf(0x240A0C10),
+                rounded(color, 12),
+                rounded(Color.WHITE, 12),
+            )
+
+        private fun label(size: Int, color: Int, font: Int = R.font.geist_medium) =
+            TextView(context).apply {
+                typeface = resources.getFont(font)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, size.toFloat())
+                setTextColor(color)
+                includeFontPadding = false
+                letterSpacing = -0.02f
+            }
+
+        private fun button(icon: View, label: TextView, action: () -> Unit): LinearLayout =
+            LinearLayout(context).apply {
+                gravity = Gravity.CENTER
+                background = feedback(Color.TRANSPARENT)
+                val side = dp(if (icon is ImageView) 22 else 14)
+                addView(icon, LinearLayout.LayoutParams(side, side))
+                addView(
+                    label,
+                    LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        )
+                        .apply {
+                            marginStart = dp(if (icon is ImageView) 3 else 7)
+                        },
+                )
+                setOnClickListener {
+                    touched()
+                    action()
+                }
+            }
     }
 
     companion object {
         private const val BUBBLE_TITLE = "Cap camera bubble"
         private const val CONTROLS_TITLE = "Cap recording controls"
         private const val LEGACY_STATUS_BAR = 24
-        private const val PILL_HEIGHT = 48
+        private const val PILL_WIDTH = 340
         private const val HANDLE_WIDTH = 24
         private const val HANDLE_HEIGHT = 56
         private const val HANDLE_BAR_WIDTH = 6
         private const val HANDLE_BAR_HEIGHT = 40
-        private const val PILL_COLOUR = 0xE6161618.toInt()
+        private const val PILL_COLOUR = 0xFFF6F6F9.toInt()
+        private const val INK = 0xFF0A0C10.toInt()
+        private const val SECONDARY = 0xFF5B6472.toInt()
+        private const val MARKER = 0xFFFF345C.toInt()
+        private const val PAUSE_COLOUR = 0xFFE7EDF8.toInt()
+        private const val COBALT = 0xFF326CE2.toInt()
+        private const val BORDER = 0x300A0C10
         private const val HANDLE_COLOUR = 0xB3FFFFFF.toInt()
-        private const val STOP_COLOUR = 0xFFFF453A.toInt()
+        private const val STOP_COLOUR = 0xFFC51D43.toInt()
     }
 }
 

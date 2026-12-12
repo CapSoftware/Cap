@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
@@ -37,8 +38,12 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import so.cap.mobile.app.RecentRecording
+import so.cap.mobile.app.RecentStatus
 import so.cap.mobile.designsystem.CapColorTokens
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.features.record.FailedRecordingsButton
+import so.cap.mobile.features.record.MinuteDial
 import so.cap.mobile.features.record.RecorderCameraFlipButton
 import so.cap.mobile.features.record.RecorderDialMode
 import so.cap.mobile.features.record.RecorderHome
@@ -81,15 +86,80 @@ class RecorderHomeOverlapTest {
     }
 
     @Test
+    fun aShortWindowKeepsRecoverySeparateFromTheStudioAndCameraControls() {
+        showRecorderHome(
+            width = 320,
+            height = 560,
+            fontScale = 2f,
+            darkTheme = false,
+            failed = true,
+        )
+        compose.onNodeWithTag("failedRecordings").performScrollTo().assertIsDisplayed()
+        val failure = bounds("failedRecordings")
+        val density =
+            InstrumentationRegistry.getInstrumentation()
+                .targetContext
+                .resources
+                .displayMetrics
+                .density
+        assertTrue("recovery target is too small", failure.height >= 48f * density - 1f)
+        for (tag in
+            listOf(
+                "recorder-dial-accessory",
+                "recorder-camera",
+                "recorder-library",
+                "recorder-shutter",
+            )) {
+            assertFalse("failed recordings overlaps $tag", failure.intersects(bounds(tag)))
+        }
+        compose.onNodeWithTag("recorder-shutter").assertIsDisplayed()
+        assertEveryTextNodeIsFullyDrawn()
+    }
+
+    @Test
+    fun cameraActionsAreVisibleBeforeScrollingOnAShortWindowAtDoubleText() {
+        notice = cameraNotice.copy(message = "The camera records you, not your screen.")
+        showRecorderHome(width = 320, height = 600, fontScale = 2f, darkTheme = true)
+        compose.onNode(hasText("Allow camera")).assertIsDisplayed().assertIsEnabled()
+        compose.onNode(hasText("Use screen")).assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithTag("recorder-shutter").assertDoesNotExist()
+        assertEveryTextNodeIsFullyDrawn()
+    }
+
+    @Test
+    fun aWideShortDialKeepsTheSubtitleBelowTheRuler() {
+        compose.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(density.density, fontScale = 2f)
+            ) {
+                CapTheme(darkTheme = true) {
+                    Box(
+                        Modifier.requiredWidth(560.dp).requiredHeight(250.dp),
+                        propagateMinConstraints = true,
+                    ) {
+                        MinuteDial("0:00", 0L, "Uploads as you record.", false)
+                    }
+                }
+            }
+        }
+        val ruler = bounds("recorder-compact-ruler")
+        val caption =
+            compose.onNode(hasText("Uploads as you record.")).fetchSemanticsNode().boundsInRoot
+        assertTrue("caption overlaps the ruler", caption.top >= ruler.bottom)
+        assertEveryTextNodeIsFullyDrawn()
+    }
+
+    @Test
     fun aPermissionNoticeOnAShortScreenStaysClearOfTheDialAndScrolls() {
         notice = cameraNotice
         showRecorderHome(width = 360, height = 640, fontScale = 1f, darkTheme = true)
         compose.waitForIdle()
 
-        assertClearOfDial("recorder-permission", aboveTheCrown = false)
+        assertClearOfDial("recorder-permission")
         compose.onNode(hasText("Allow camera")).performScrollTo().assertIsDisplayed()
         compose.onNode(hasText("Use screen")).performScrollTo().assertIsDisplayed()
-        assertClearOfDial("recorder-permission", aboveTheCrown = false)
+        assertClearOfDial("recorder-permission")
     }
 
     @Test
@@ -110,7 +180,7 @@ class RecorderHomeOverlapTest {
         compose.onNodeWithTag("recorder-permission").assertIsDisplayed()
         listOf("Allow camera", "Use screen").forEach { action ->
             compose.onNode(hasText(action)).performScrollTo().assertIsDisplayed()
-            assertClearOfDial("recorder-permission", aboveTheCrown = false)
+            assertClearOfDial("recorder-permission")
             assertFalse(
                 "recorder-permission crosses recorder-dial-accessory",
                 bounds("recorder-permission").intersects(bounds("recorder-dial-accessory")),
@@ -120,7 +190,7 @@ class RecorderHomeOverlapTest {
         compose.onNode(hasContentDescription("Studio Mode")).performScrollTo().assertIsDisplayed()
         compose.onNode(hasContentDescription("Studio Mode")).performClick()
         assertEquals("STUDIO", chosenMode)
-        assertClearOfDial("recorder-permission", aboveTheCrown = false)
+        assertClearOfDial("recorder-permission")
     }
 
     @Test
@@ -142,7 +212,7 @@ class RecorderHomeOverlapTest {
         compose.onNodeWithTag("recorder-permission").assertIsDisplayed()
         listOf(cameraError.title, cameraError.message).forEach { text ->
             compose.onNode(hasText(text)).performScrollTo().assertIsDisplayed()
-            assertClearOfDial("recorder-permission", aboveTheCrown = false)
+            assertClearOfDial("recorder-permission")
         }
     }
 
@@ -177,7 +247,7 @@ class RecorderHomeOverlapTest {
             assertEveryTextNodeIsFullyDrawn()
         }
         assertClearOfDial("recorder-timer-caption")
-        assertTheClearanceMarkerSitsAboveTheCrown()
+        assertDialKeepsTimeClearOfTheModes()
         assertCameraBubbleKeepsItsDesignPosition()
         assertCameraFlipControlIsAccessible(darkTheme)
 
@@ -202,7 +272,13 @@ class RecorderHomeOverlapTest {
         assertEveryTextNodeIsFullyDrawn()
     }
 
-    private fun showRecorderHome(width: Int, height: Int, fontScale: Float, darkTheme: Boolean) {
+    private fun showRecorderHome(
+        width: Int,
+        height: Int,
+        fontScale: Float,
+        darkTheme: Boolean,
+        failed: Boolean = false,
+    ) {
         compose.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(
@@ -251,8 +327,19 @@ class RecorderHomeOverlapTest {
                             onLibrary = {},
                             onSettings = {},
                             accountName = "Richie",
-                            accountImageUrl = null,
                             notice = notice,
+                            uploadRecovery = {
+                                if (failed) {
+                                    FailedRecordingsButton(
+                                        listOf(
+                                            RecentRecording(
+                                                "failed",
+                                                RecentStatus.Failed("Offline"),
+                                            )
+                                        )
+                                    ) {}
+                                }
+                            },
                             dialAccessory = {
                                 Box(
                                     Modifier.width(240.dp)
@@ -300,10 +387,10 @@ class RecorderHomeOverlapTest {
             1.0,
         )
         val icon =
-            if (darkTheme) CapColorTokens.TextDark.toArgb() else CapColorTokens.TextLight.toArgb()
+            if (darkTheme) CapColorTokens.Frost.toArgb() else CapColorTokens.Midnight.toArgb()
         val background =
-            if (darkTheme) CapColorTokens.BackgroundDark.toArgb()
-            else CapColorTokens.BackgroundLight.toArgb()
+            if (darkTheme) CapColorTokens.QuietFillDark.toArgb()
+            else CapColorTokens.QuietFillLight.toArgb()
         val pixels = node.captureToImage().toPixelMap()
         var iconPixels = 0
         for (x in 0 until pixels.width) {
@@ -338,34 +425,38 @@ class RecorderHomeOverlapTest {
             0.0722 * channel(argb and 0xff)
     }
 
-    private fun assertTheClearanceMarkerSitsAboveTheCrown() {
-        val marker = bounds("recorder-dial-clearance")
-        repeat(5) { index ->
-            val probe = bounds("recorder-crown-probe-$index")
-            assertTrue(
-                "recorder-dial-clearance $marker sits below recorder-crown-probe-$index $probe",
-                marker.top <= probe.top,
-            )
-        }
+    private fun assertDialKeepsTimeClearOfTheModes() {
+        val scale = bounds("recorder-minute-scale")
+        val time = bounds("recorder-timer-caption")
+        assertTrue("dial has no area", scale.width > 0f && scale.height > 0f)
+        assertTrue("readout $time misses the centre of $scale", time.contains(scale.center))
+        assertEquals("scale is circular", scale.width.toDouble(), scale.height.toDouble(), 1.0)
+        assertClearOfDial("recorder-minute-scale")
     }
 
     private fun assertCameraBubbleKeepsItsDesignPosition() {
-        val camera = boundsOrNull("recorder-camera") ?: return
-        val shutter = bounds("recorder-shutter")
+        val camera = bounds("recorder-camera")
+        val flip = bounds("recorder-camera-flip")
         val density =
             InstrumentationRegistry.getInstrumentation()
                 .targetContext
                 .resources
                 .displayMetrics
                 .density
-        val centerY = shutter.top + 48f * density
-        val expectedTop = centerY - 358f * density
         assertEquals(
-            "camera bubble leaves the crown in its design position",
-            expectedTop.toDouble(),
-            camera.top.toDouble(),
-            2.0,
+            "camera and flip share a row",
+            flip.center.y.toDouble(),
+            camera.center.y.toDouble(),
+            1.0,
         )
+        assertEquals("camera is circular", camera.width.toDouble(), camera.height.toDouble(), 1.0)
+        assertTrue("camera target is too small", camera.width >= 48f * density - 1f)
+        assertTrue("camera overlaps its flip control", camera.right <= flip.left)
+        assertTrue(
+            "camera crosses the minute scale",
+            bounds("recorder-minute-scale").bottom <= camera.top,
+        )
+        assertTrue("camera crosses the shutter", camera.bottom <= bounds("recorder-shutter").top)
     }
 
     private fun assertTextIsFullyDrawn(text: String) {
@@ -404,15 +495,8 @@ class RecorderHomeOverlapTest {
         }
     }
 
-    private fun assertClearOfDial(subjectTag: String, aboveTheCrown: Boolean = true) {
+    private fun assertClearOfDial(subjectTag: String) {
         val subject = bounds(subjectTag)
-        val dialClearance = bounds("recorder-dial-clearance")
-        if (aboveTheCrown) {
-            assertTrue(
-                "$subjectTag $subject crosses the dial clearance $dialClearance",
-                subject.bottom <= dialClearance.top + 0.5f,
-            )
-        }
         val obstacles =
             listOf(
                 "recorder-dial-label-INSTANT",
@@ -420,6 +504,9 @@ class RecorderHomeOverlapTest {
                 "recorder-dial-label-SCREENSHOT",
                 "recorder-shutter",
                 "recorder-camera",
+                "recorder-camera-flip",
+                "recorder-dial-accessory",
+                "failedRecordings",
             )
         obstacles.forEach { tag ->
             val obstacle = boundsOrNull(tag) ?: return@forEach
@@ -429,14 +516,9 @@ class RecorderHomeOverlapTest {
             )
         }
         val camera = boundsOrNull("recorder-camera")
-        if (camera != null) {
-            repeat(5) { index ->
-                val probe = boundsOrNull("recorder-crown-probe-$index") ?: return@repeat
-                assertFalse(
-                    "recorder-camera $camera intersects recorder-crown-probe-$index $probe",
-                    camera.intersects(probe),
-                )
-            }
+        val dial = boundsOrNull("recorder-minute-scale")
+        if (camera != null && dial != null) {
+            assertFalse("camera $camera intersects the minute scale $dial", camera.intersects(dial))
         }
         val accessory = boundsOrNull("recorder-dial-accessory")
         if (accessory != null) {

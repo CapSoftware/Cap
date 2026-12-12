@@ -3,6 +3,7 @@ package so.cap.mobile.app
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -34,6 +35,8 @@ data class RecentRecording(
     val linkCopied: Boolean = false,
     val screen: Boolean = false,
     val durationSeconds: Double? = null,
+    val createdAt: Instant? = null,
+    val title: String? = null,
 )
 
 class RecordingCoordinator(
@@ -46,13 +49,15 @@ class RecordingCoordinator(
 ) : RecordingUploadFeed {
     var session: SessionModel? = null
         set(value) {
-            if (value?.credentials?.userId != field?.credentials?.userId) {
+            val changed = value?.credentials?.userId != field?.credentials?.userId
+            field = value
+            if (changed) {
                 recent = emptyList()
                 links.clear()
                 completions.clear()
                 afterJobId = null
+                refreshFailures()
             }
-            field = value
         }
 
     var activeModel: RecordModel? = null
@@ -60,6 +65,9 @@ class RecordingCoordinator(
     var pendingOverlayMode: CaptureMode? by mutableStateOf(null)
 
     var recent: List<RecentRecording> by mutableStateOf(emptyList())
+        private set
+
+    var failedRecordings: List<RecentRecording> by mutableStateOf(emptyList())
         private set
 
     var afterJobId: String? by mutableStateOf(null)
@@ -99,15 +107,24 @@ class RecordingCoordinator(
     private fun recordingStopped(jobId: String, screen: Boolean) {
         val link = links.remove(jobId)
         val completion = completions.remove(jobId)
+        val job = recordings.job(jobId)
+        if (job?.phase == RecordingJob.Phase.FAILED) {
+            if (job.userId != session?.credentials?.userId) return
+            insert(job.failedItem().copy(screen = screen))
+            afterJobId = jobId
+            refreshFailures()
+            return
+        }
         insert(
             RecentRecording(
                 jobId,
                 if (completion != null) RecentStatus.Ready else RecentStatus.Uploading(0.0),
                 link?.first,
                 link?.second,
-                durationSeconds =
-                    recordings.job(jobId)?.durationSeconds ?: completion?.durationSeconds,
+                durationSeconds = job?.durationSeconds ?: completion?.durationSeconds,
                 screen = screen,
+                createdAt = job?.createdAt,
+                title = job?.title,
             )
         )
         afterJobId = jobId
@@ -143,20 +160,26 @@ class RecordingCoordinator(
     }
 
     fun openAfter(jobId: String) {
-        if (recent.any { it.jobId == jobId }) afterJobId = jobId
+        if (recent.none { it.jobId == jobId }) {
+            insert(failedRecordings.firstOrNull { it.jobId == jobId } ?: return)
+        }
+        afterJobId = jobId
     }
 
     fun dismissAfter() {
-        val item = afterItem()
         afterJobId = null
-        if (item?.status is RecentStatus.Failed) discardFailed(item.jobId)
     }
 
     fun retryAfter() {
         val item = afterItem() ?: return
         if (item.status !is RecentStatus.Failed) return
+        if (item.durationSeconds == null) {
+            session?.toasts?.show(item.status.message, R.drawable.ic_warning, Toast.Style.Error)
+            return
+        }
+        if (!recordings.retry(item.jobId)) return
         update(item.jobId) { it.copy(status = RecentStatus.Uploading(0.0)) }
-        recordings.retry(item.jobId)
+        refreshFailures()
         startUploads()
     }
 
@@ -178,10 +201,38 @@ class RecordingCoordinator(
         }
     }
 
-    private fun discardFailed(jobId: String) {
-        val capId = recordings.job(jobId)?.capId ?: recent.firstOrNull { it.jobId == jobId }?.capId
-        recordings.dismissFailed(jobId)
-        capId?.let(::deleteCap)
+    fun discardFailed(jobId: String) {
+        if (failedRecordings.none { it.jobId == jobId }) return
+        recordings.dismissFailed(jobId)?.let(::deleteCap)
+    }
+
+    private fun RecordingJob.failedItem(): RecentRecording {
+        val previous = recent.firstOrNull { it.jobId == id }
+        return RecentRecording(
+            jobId = id,
+            status = RecentStatus.Failed(failure ?: "The recording couldn't be uploaded."),
+            capId = capId,
+            shareUrl = shareUrl,
+            linkCopied = previous?.linkCopied == true,
+            screen = previous?.screen == true,
+            durationSeconds = durationSeconds ?: recordedDuration,
+            createdAt = createdAt,
+            title = title,
+        )
+    }
+
+    private fun refreshFailures() {
+        val userId = session?.credentials?.userId
+        failedRecordings =
+            recordings.jobs.asReversed().mapNotNull { job ->
+                if (
+                    job.userId == userId &&
+                        job.phase == RecordingJob.Phase.FAILED &&
+                        !RecordingUploads.isActive(job.id)
+                )
+                    job.failedItem()
+                else null
+            }
     }
 
     private fun handle(event: RecordingUploadEvent) {
@@ -222,7 +273,11 @@ class RecordingCoordinator(
             }
             is RecordingUploadEvent.Failed -> {
                 links.remove(event.job.id)
-                update(event.job.id) { it.copy(status = RecentStatus.Failed(event.message)) }
+                val job = recordings.job(event.job.id) ?: return
+                if (job.phase != RecordingJob.Phase.FAILED) return
+                if (session != null && job.userId != session?.credentials?.userId) return
+                update(job.id) { job.failedItem() }
+                refreshFailures()
                 publish(event.job, LivePhase.Failed, event.message)
                 activeModel?.uploadFailed(event.job.id)
                 val capturing = RecordingUploads.isActive(event.job.id)
@@ -230,11 +285,9 @@ class RecordingCoordinator(
                 if (!isRecorderVisible) {
                     session?.toasts?.show(event.message, R.drawable.ic_warning, Toast.Style.Error)
                 }
-                if (capturing) return
-                if (event.job.id != afterJobId) discardFailed(event.job.id)
             }
             is RecordingUploadEvent.Discarded -> {
-                if (event.job.phase == RecordingJob.Phase.FAILED) return
+                if (event.job.phase == RecordingJob.Phase.FAILED) refreshFailures()
                 links.remove(event.jobId)
                 completions.remove(event.jobId)
                 recent = recent.filterNot { it.jobId == event.jobId }
@@ -271,7 +324,7 @@ class RecordingCoordinator(
     }
 
     private fun insert(item: RecentRecording) {
-        recent = (listOf(item) + recent).take(KEPT)
+        recent = (listOf(item) + recent.filterNot { it.jobId == item.jobId }).take(KEPT)
     }
 
     private fun copyLinkIfNewest(jobId: String) {
