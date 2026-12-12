@@ -3,7 +3,7 @@ package so.cap.mobile.features.cap
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import androidx.annotation.DrawableRes
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -14,19 +14,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -38,12 +39,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.text.Normalizer
 import java.util.Locale
@@ -52,6 +57,8 @@ import so.cap.kit.TranscriptCue
 import so.cap.kit.TranscriptExport
 import so.cap.mobile.R
 import so.cap.mobile.app.ToastCenter
+import so.cap.mobile.designsystem.CapIconButton
+import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.EmptyState
@@ -61,7 +68,6 @@ import so.cap.mobile.features.cap.CapDetailModel.Transcript
 internal fun LazyListScope.transcriptSection(
     model: CapDetailModel,
     player: CapPlayer?,
-    toasts: ToastCenter,
     query: String,
     onQuery: (String) -> Unit,
 ) {
@@ -77,8 +83,8 @@ internal fun LazyListScope.transcriptSection(
                     CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                     Text(
                         stringResource(R.string.transcript_loading),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = CapType.footnote,
+                        color = CapTheme.colors.onCanvasSecondary,
+                        style = CapType.control,
                     )
                 }
             }
@@ -86,8 +92,28 @@ internal fun LazyListScope.transcriptSection(
             item(key = TRANSCRIPT_NONE_KEY) {
                 EmptyState(
                     icon = R.drawable.ic_closed_caption,
-                    title = stringResource(R.string.transcript_none),
+                    title =
+                        stringResource(
+                            when (transcript.message) {
+                                R.string.transcript_processing ->
+                                    R.string.viewer_preparing_transcript
+                                R.string.transcript_failed -> R.string.viewer_transcript_failed
+                                R.string.transcript_no_audio -> R.string.viewer_no_audio
+                                else -> R.string.transcript_none
+                            }
+                        ),
                     description = stringResource(transcript.message),
+                    actions =
+                        if (transcript.message == R.string.transcript_failed) {
+                            {
+                                TextButton(onClick = { model.refresh() }) {
+                                    Text(
+                                        stringResource(R.string.home_try_again),
+                                        color = CapTheme.colors.link,
+                                    )
+                                }
+                            }
+                        } else null,
                 )
             }
         is Transcript.Loaded -> {
@@ -100,9 +126,27 @@ internal fun LazyListScope.transcriptSection(
                         icon = R.drawable.ic_search,
                         title = stringResource(R.string.transcript_no_results, trimmed),
                         description = stringResource(R.string.transcript_no_results_hint),
+                        actions = {
+                            TextButton(onClick = { onQuery("") }) {
+                                Text(
+                                    stringResource(R.string.transcript_clear),
+                                    color = CapTheme.colors.link,
+                                )
+                            }
+                        },
                     )
                 }
             } else {
+                if (trimmed.isNotEmpty()) {
+                    item(key = "matches") {
+                        Text(
+                            "${visible.size}/${cues.size}",
+                            modifier = Modifier.padding(horizontal = CapTheme.pageMargin),
+                            color = CapTheme.colors.onCanvasSecondary,
+                            style = CapType.secondary.monospacedDigit(),
+                        )
+                    }
+                }
                 items(visible, key = { "cue-${it.id}" }) { cue ->
                     TranscriptRow(
                         cue,
@@ -132,108 +176,162 @@ internal fun TranscriptSearch(
     model: CapDetailModel,
     cues: List<TranscriptCue>,
     toasts: ToastCenter,
-    query: String,
-    onQuery: (String) -> Unit,
+    state: TextFieldState,
     modifier: Modifier,
 ) {
-    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+    val colors = CapTheme.colors
     val label = stringResource(R.string.transcript_search)
+    var focused by remember { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+    val searching = focused || state.text.isNotEmpty()
     Row(
-        modifier.fillMaxWidth(),
+        modifier.fillMaxWidth().background(colors.canvas),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TextField(
-            value = query,
-            onValueChange = onQuery,
+        BasicTextField(
+            state = state,
             modifier =
                 Modifier.weight(1f)
                     .semantics { contentDescription = label }
-                    .onFocusChanged { if (it.isFocused) model.requestSectionReveal() },
-            placeholder = { Text(label) },
-            leadingIcon = {
-                Icon(
-                    painterResource(R.drawable.ic_cap_search),
-                    contentDescription = null,
-                    tint = secondary,
-                )
-            },
-            trailingIcon =
-                if (query.isNotEmpty()) {
-                    {
-                        IconButton(onClick = { onQuery("") }) {
-                            Icon(
-                                painterResource(R.drawable.ic_cancel),
-                                contentDescription = stringResource(R.string.transcript_clear),
-                                tint = secondary,
+                    .onFocusChanged {
+                        if (it.isFocused && !focused) model.requestSectionReveal()
+                        focused = it.isFocused
+                    },
+            lineLimits = TextFieldLineLimits.SingleLine,
+            textStyle = CapType.bodyText.copy(color = colors.onCanvas),
+            cursorBrush = SolidColor(colors.link),
+            decorator = { field ->
+                Row(
+                    Modifier.fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .background(
+                            if (searching) colors.panel else Color.Transparent,
+                            RoundedCornerShape(12.dp),
+                        )
+                        .padding(start = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (searching)
+                        Icon(
+                            painterResource(R.drawable.ic_cap_search),
+                            null,
+                            tint = colors.onCanvasSecondary,
+                        )
+                    Box(Modifier.weight(1f)) {
+                        if (state.text.isEmpty()) {
+                            Text(
+                                stringResource(R.string.viewer_search),
+                                color = if (searching) colors.onCanvasSecondary else colors.link,
+                                style = CapType.control,
                             )
                         }
+                        field()
                     }
-                } else {
-                    null
-                },
-            singleLine = true,
-            textStyle = CapType.bodyStrong,
-            shape = RoundedCornerShape(0.dp),
-            colors =
-                TextFieldDefaults.colors(
-                    focusedContainerColor = Color.Transparent,
-                    unfocusedContainerColor = Color.Transparent,
-                    focusedIndicatorColor = MaterialTheme.colorScheme.onSurface,
-                    unfocusedIndicatorColor = CapTheme.colors.hairline,
-                    disabledIndicatorColor = Color.Transparent,
-                ),
+                    if (searching) {
+                        CapIconButton(
+                            R.drawable.ic_close,
+                            stringResource(R.string.transcript_clear),
+                            onClick = {
+                                state.clearText()
+                                focus.clearFocus()
+                            },
+                            tint = colors.onCanvasSecondary,
+                        )
+                    }
+                }
+            },
         )
-        val matches = filterCues(cues, query.trim()).size
-        if (query.isNotBlank()) {
-            Text(
-                "$matches/${cues.size}",
-                color = secondary,
-                style = CapType.metadata.monospacedDigit(),
-            )
-        }
-        TranscriptOptions(model.detail?.cap?.title, cues, toasts)
+        if (!searching) TranscriptOptions(model.detail?.cap?.title, cues, toasts)
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TranscriptOptions(title: String?, cues: List<TranscriptCue>, toasts: ToastCenter) {
     val context = LocalContext.current
-    var isOpen by remember { mutableStateOf(false) }
+    var copyOpen by remember { mutableStateOf(false) }
     val subject = title ?: stringResource(R.string.cap_section_transcript)
-    Box {
-        IconButton(onClick = { isOpen = true }) {
-            Icon(
-                painterResource(R.drawable.ic_more_horiz),
-                contentDescription = stringResource(R.string.transcript_options),
-                tint = MaterialTheme.colorScheme.onSurface,
+    val colors = CapTheme.colors
+    val compact = LocalDensity.current.fontScale > 1.25f
+    val share = {
+        val send =
+            Intent(Intent.ACTION_SEND)
+                .setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, TranscriptExport.plainText(cues))
+                .putExtra(Intent.EXTRA_SUBJECT, subject)
+                .putExtra(Intent.EXTRA_TITLE, subject)
+        context.startActivity(Intent.createChooser(send, null))
+    }
+    if (compact) {
+        CapIconButton(
+            R.drawable.ic_content_copy,
+            stringResource(R.string.transcript_copy),
+            onClick = { copyOpen = true },
+            tint = colors.link,
+        )
+        CapIconButton(
+            R.drawable.ic_share,
+            stringResource(R.string.transcript_share),
+            onClick = share,
+            tint = colors.link,
+        )
+    } else {
+        TextButton(onClick = { copyOpen = true }) {
+            Text(stringResource(R.string.viewer_copy), color = colors.link, style = CapType.control)
+        }
+        TextButton(onClick = share) {
+            Text(
+                stringResource(R.string.cap_action_share),
+                color = colors.link,
+                style = CapType.control,
             )
         }
-        DropdownMenu(expanded = isOpen, onDismissRequest = { isOpen = false }) {
-            @Composable
-            fun option(label: Int, @DrawableRes icon: Int, action: () -> Unit) =
-                DropdownMenuItem(
-                    text = { Text(stringResource(label)) },
-                    onClick = {
-                        isOpen = false
-                        action()
-                    },
-                    leadingIcon = { Icon(painterResource(icon), contentDescription = null) },
-                )
-            option(R.string.transcript_copy, R.drawable.ic_content_copy) {
-                copyTranscript(context, TranscriptExport.plainText(cues), toasts)
-            }
-            option(R.string.transcript_copy_timestamps, R.drawable.ic_schedule) {
-                copyTranscript(context, TranscriptExport.timestamped(cues), toasts)
-            }
-            option(R.string.transcript_share, R.drawable.ic_share) {
-                val send =
-                    Intent(Intent.ACTION_SEND)
-                        .setType("text/plain")
-                        .putExtra(Intent.EXTRA_TEXT, TranscriptExport.plainText(cues))
-                        .putExtra(Intent.EXTRA_SUBJECT, subject)
-                        .putExtra(Intent.EXTRA_TITLE, subject)
-                context.startActivity(Intent.createChooser(send, null))
+    }
+    if (copyOpen) {
+        ModalBottomSheet(
+            onDismissRequest = { copyOpen = false },
+            containerColor = colors.canvas,
+            contentColor = colors.onCanvas,
+            dragHandle = null,
+        ) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = CapTheme.compactMargin, vertical = 12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.viewer_copy_transcript),
+                        modifier = Modifier.weight(1f),
+                        style = CapType.panelHeading,
+                    )
+                    CapIconButton(
+                        R.drawable.ic_close,
+                        stringResource(R.string.action_cancel),
+                        onClick = { copyOpen = false },
+                    )
+                }
+                for (includeTimes in listOf(true, false)) {
+                    Text(
+                        stringResource(
+                            if (includeTimes) R.string.transcript_copy_timestamps
+                            else R.string.transcript_copy
+                        ),
+                        style = CapType.control,
+                        modifier =
+                            Modifier.fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .clickable(role = Role.Button) {
+                                    copyOpen = false
+                                    val text =
+                                        if (includeTimes) TranscriptExport.timestamped(cues)
+                                        else TranscriptExport.plainText(cues)
+                                    copyTranscript(context, text, toasts)
+                                }
+                                .padding(vertical = 16.dp),
+                    )
+                }
             }
         }
     }
@@ -256,36 +354,64 @@ private fun TranscriptRow(
     val isActive by
         remember(cue, cues, player) {
             derivedStateOf {
-                player != null && TranscriptCue.active(cues, player.currentTime)?.id == cue.id
+                player != null &&
+                    TranscriptCue.active(cues, player.scrubTime ?: player.currentTime)?.id == cue.id
             }
         }
-    val accent = MaterialTheme.colorScheme.primary
-    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
-    val stamp = CapFormat.timestamp(cue.start)
-    Box(modifier) {
-        Row(
-            Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (isActive) accent.copy(alpha = 0.1f) else Color.Transparent)
-                .clickable(onClickLabel = stringResource(R.string.transcript_play_from, stamp)) {
-                    player?.seek(cue.start)
-                }
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                stamp,
-                modifier = Modifier.width(40.dp).alignByBaseline(),
-                color = if (isActive) accent else secondary,
-                style = CapType.caption.copy(fontWeight = FontWeight.SemiBold).monospacedDigit(),
+    TimedTextRow(cue.start, cue.text, isActive, player, modifier)
+}
+
+@Composable
+internal fun TimedTextRow(
+    seconds: Double,
+    text: String,
+    active: Boolean,
+    player: CapPlayer?,
+    modifier: Modifier,
+    label: String? = null,
+) {
+    val colors = CapTheme.colors
+    val stamp = CapFormat.timestamp(seconds)
+    val tint by
+        animateColorAsState(
+            if (active) colors.link.copy(alpha = if (CapTheme.isDark) 0.18f else 0.10f)
+            else Color.Transparent,
+            CapMotion.tick(),
+        )
+    val play = stringResource(R.string.transcript_play_from, spokenTime(seconds))
+    Row(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(tint)
+            .then(
+                if (player != null)
+                    Modifier.clickable(role = Role.Button, onClickLabel = play) {
+                        player.seek(seconds)
+                    }
+                else Modifier
             )
-            Text(
-                cue.text,
-                modifier = Modifier.weight(1f).alignByBaseline(),
-                color = if (isActive) MaterialTheme.colorScheme.onSurface else secondary,
-                style = CapType.body,
-            )
-        }
+            .semantics(mergeDescendants = true) {
+                selected = active
+                if (label != null) contentDescription = label
+            }
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            stamp,
+            modifier = Modifier.widthIn(min = 44.dp),
+            color = if (player == null) colors.onCanvasSecondary else colors.link,
+            style = if (player == null) CapType.bodyText.monospacedDigit() else CapType.timeLink,
+        )
+        Text(
+            text,
+            modifier = Modifier.weight(1f),
+            color = colors.onCanvas,
+            style = if (active) CapType.control else CapType.bodyText,
+        )
     }
 }
 

@@ -1,9 +1,10 @@
 package so.cap.mobile.features.cap
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
@@ -13,11 +14,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
@@ -26,6 +25,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,214 +34,248 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
-import so.cap.mobile.designsystem.monospacedDigit
 
 @Composable
 internal fun CommentComposer(
     model: CapDetailModel,
     player: CapPlayer?,
-    ownerName: String?,
     onFocusChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    compactReply: Boolean = false,
 ) {
     val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
+    var autoPin by rememberSaveable(model.id.rawValue) { mutableStateOf(true) }
     val canSend = model.draft.isNotBlank() && !model.isSendingComment
     val reply = model.replyingTo
     val fallback = stringResource(R.string.composer_reply_fallback)
+    val name = reply?.author?.name?.takeIf { it.isNotBlank() } ?: fallback
     val placeholder =
-        when {
-            reply != null ->
-                stringResource(R.string.composer_reply, reply.author.name.firstWord() ?: fallback)
-            else ->
-                stringResource(
-                    R.string.composer_comment_at,
-                    CapFormat.timestamp(model.feedbackTimestamp(player?.currentTime ?: 0.0) ?: 0.0),
-                )
-        }
-    val pins = reply == null && !model.isScreenshot
-    LaunchedEffect(reply?.id) { if (reply != null) focus.requestFocus() }
-    Column(
-        modifier.fillMaxWidth().padding(bottom = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        so.cap.mobile.designsystem.CapHairline()
         if (reply != null) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val secondary = MaterialTheme.colorScheme.onSurfaceVariant
-                Icon(
-                    painterResource(R.drawable.ic_reply),
-                    contentDescription = null,
-                    tint = secondary,
-                    modifier = Modifier.size(14.dp),
-                )
-                Text(
-                    stringResource(R.string.composer_replying_to, reply.author.name ?: fallback),
-                    modifier = Modifier.weight(1f),
-                    color = secondary,
-                    style = CapType.footnote.copy(fontWeight = FontWeight.Medium),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                IconButton(onClick = model::cancelReply, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        painterResource(R.drawable.ic_cancel),
-                        contentDescription = stringResource(R.string.composer_cancel_reply),
-                        tint = secondary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
+            stringResource(R.string.composer_reply, name)
+        } else stringResource(R.string.viewer_comment)
+    val colors = CapTheme.colors
+    val shape = RoundedCornerShape(16.dp)
+    fun reconcilePin() {
+        val end = player?.mediaDuration ?: return
+        val pinned = model.composerTimestamp ?: return
+        if (pinned > end) model.composerTimestamp = model.feedbackTimestamp(end)
+    }
+    LaunchedEffect(model, player?.mediaDuration, model.composerTimestamp) { reconcilePin() }
+    LaunchedEffect(reply?.id) {
+        if (reply != null) {
+            focus.requestFocus()
+            keyboard?.show()
+        }
+    }
+    BoxWithConstraints(
+        modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .clip(shape)
+            .background(colors.panel)
+            .border(
+                if (focused) 2.dp else 1.dp,
+                if (focused) colors.focus else colors.onCanvas.copy(alpha = 0.08f),
+                shape,
+            )
+            .padding(horizontal = 4.dp)
+    ) {
+        val feedback =
+            if (reply == null && player != null) {
+                model.feedbackTimestamp(player.scrubTime ?: player.currentTime)
+            } else null
+        val preview = if (autoPin && !focused && model.draft.isEmpty()) feedback else null
+        val shown = if (reply == null) model.composerTimestamp ?: preview else null
+        val hasTime = shown != null || feedback != null
+        val measure = rememberTextMeasurer()
+        val timeWidth =
+            if (shown != null) {
+                val text = CapFormat.timestamp(shown)
+                val pixels = measure.measure(text, style = CapType.timeLink).size.width
+                with(LocalDensity.current) { pixels.toDp() } + 44.dp
+            } else CapTheme.touchTarget
+        val stacked = hasTime && maxWidth - timeWidth < 160.dp * LocalDensity.current.fontScale
+        val timeToggle: @Composable () -> Unit = {
+            TimestampToggle(shown, feedback) {
+                autoPin = it != null
+                model.composerTimestamp = it
             }
         }
-        Row(
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            TextField(
-                value = model.draft,
-                onValueChange = { model.draft = it.clippedToComment() },
-                modifier =
-                    Modifier.weight(1f).focusRequester(focus).onFocusChanged { state ->
-                        if (state.isFocused && !focused) {
-                            model.beginComposing(player?.currentTime ?: 0.0)
-                            player?.player?.pause()
-                        }
-                        focused = state.isFocused
-                        onFocusChange(state.isFocused)
-                    },
-                placeholder = { Text(placeholder) },
-                leadingIcon =
-                    if (pins) {
-                        { TimestampToggle(model, player, focused) }
-                    } else {
-                        null
-                    },
-                shape = RoundedCornerShape(0.dp),
-                colors =
-                    TextFieldDefaults.colors(
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent,
-                        disabledIndicatorColor = Color.Transparent,
-                    ),
-                minLines = 1,
-                maxLines = 5,
-            )
-            IconButton(
-                onClick = {
-                    focusManager.clearFocus()
-                    model.sendComment()
-                },
-                enabled = canSend,
-                modifier = Modifier.padding(bottom = 6.dp).size(44.dp),
-            ) {
-                if (model.isSendingComment) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp).clearAndSetSemantics {},
-                        strokeWidth = 2.dp,
-                    )
-                } else {
+        Column {
+            if (reply != null && !compactReply) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     Icon(
-                        painterResource(R.drawable.ic_cap_send),
-                        contentDescription =
-                            stringResource(
-                                if (reply == null) R.string.composer_send
-                                else R.string.composer_send_reply
-                            ),
+                        painterResource(R.drawable.ic_reply),
+                        null,
+                        tint = colors.onCanvasSecondary,
+                        modifier = Modifier.size(16.dp),
                     )
+                    Text(
+                        stringResource(R.string.composer_replying_to, name),
+                        modifier = Modifier.weight(1f),
+                        color = colors.onCanvasSecondary,
+                        style = CapType.secondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    IconButton(
+                        onClick = model::cancelReply,
+                        modifier = Modifier.size(CapTheme.touchTarget),
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.ic_cancel),
+                            contentDescription = stringResource(R.string.composer_cancel_reply),
+                            tint = colors.onCanvasSecondary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            } else if (stacked) {
+                timeToggle()
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (hasTime && !stacked) timeToggle()
+                TextField(
+                    value = model.draft,
+                    onValueChange = { model.draft = it.clippedToComment() },
+                    modifier =
+                        Modifier.weight(1f).focusRequester(focus).onFocusChanged { state ->
+                            if (state.isFocused && !focused) {
+                                if (
+                                    reply == null &&
+                                        autoPin &&
+                                        model.draft.isEmpty() &&
+                                        player != null
+                                ) {
+                                    model.beginComposing(player.currentTime)
+                                }
+                                player?.player?.pause()
+                            }
+                            focused = state.isFocused
+                            onFocusChange(state.isFocused)
+                        },
+                    placeholder = {
+                        Text(
+                            placeholder,
+                            style = CapType.bodyText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    textStyle = CapType.bodyText,
+                    colors =
+                        TextFieldDefaults.colors(
+                            focusedTextColor = colors.onCanvas,
+                            unfocusedTextColor = colors.onCanvas,
+                            focusedPlaceholderColor = colors.onCanvasSecondary,
+                            unfocusedPlaceholderColor = colors.onCanvasSecondary,
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                        ),
+                    maxLines = if (compactReply) 1 else 3,
+                )
+                val label =
+                    stringResource(
+                        if (reply == null) R.string.composer_send else R.string.composer_send_reply
+                    )
+                IconButton(
+                    onClick = {
+                        focusManager.clearFocus()
+                        reconcilePin()
+                        model.sendComment()
+                        autoPin = true
+                    },
+                    enabled = canSend,
+                    modifier =
+                        Modifier.size(CapTheme.touchTarget).semantics {
+                            contentDescription = label
+                        },
+                    colors =
+                        IconButtonDefaults.iconButtonColors(
+                            containerColor = colors.action,
+                            contentColor = colors.onAction,
+                            disabledContainerColor = colors.link.copy(alpha = 0.08f),
+                            disabledContentColor = colors.onCanvasSecondary,
+                        ),
+                ) {
+                    if (model.isSendingComment) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp).clearAndSetSemantics {},
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(
+                            painterResource(R.drawable.ic_cap_send),
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-private fun String?.firstWord(): String? = this?.split(' ')?.firstOrNull { it.isNotEmpty() }
-
 @Composable
-private fun TimestampToggle(model: CapDetailModel, player: CapPlayer?, focused: Boolean) {
-    var open by remember { mutableStateOf(false) }
-    val accent = MaterialTheme.colorScheme.primary
-    val feedback = model.feedbackTimestamp(player?.currentTime ?: 0.0)
-    val pinned = model.composerTimestamp
-    val shown = pinned ?: if (focused) null else feedback
+private fun TimestampToggle(shown: Double?, feedback: Double?, onChange: (Double?) -> Unit) {
+    val time = shown ?: feedback ?: return
     val label =
-        pinned?.let { stringResource(R.string.composer_pinned_to, CapFormat.timestamp(it)) }
-            ?: stringResource(R.string.composer_not_pinned)
-    Box(Modifier.padding(start = 8.dp)) {
-        Box(
-            Modifier.defaultMinSize(minWidth = 28.dp, minHeight = 28.dp)
-                .clip(CircleShape)
-                .then(
-                    if (shown != null) Modifier.background(accent.copy(alpha = 0.14f)) else Modifier
-                )
-                .clickable(role = Role.Button) { open = true }
-                .clearAndSetSemantics {
-                    contentDescription = label
-                    role = Role.Button
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            if (shown != null) {
-                Text(
-                    CapFormat.timestamp(shown),
-                    modifier = Modifier.padding(horizontal = 8.dp),
-                    color = accent,
-                    style =
-                        CapType.caption.copy(fontWeight = FontWeight.SemiBold).monospacedDigit(),
-                )
-            } else {
-                Icon(
-                    painterResource(R.drawable.ic_schedule),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
+        if (shown != null) {
+            stringResource(R.string.composer_pinned_to, spokenTime(time))
+        } else stringResource(R.string.composer_pin_to, spokenTime(time))
+    Row(
+        Modifier.defaultMinSize(CapTheme.touchTarget, CapTheme.touchTarget)
+            .clip(CircleShape)
+            .clickable(
+                role = Role.Button,
+                onClickLabel =
+                    if (shown != null) stringResource(R.string.composer_unpin) else label,
+            ) {
+                onChange(if (shown != null) null else feedback)
             }
+            .semantics { contentDescription = label }
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (shown != null) {
+            Text(
+                CapFormat.timestamp(shown),
+                modifier = Modifier.clearAndSetSemantics {},
+                color = CapTheme.colors.link,
+                style = CapType.timeLink,
+            )
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            if (feedback != null) {
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            stringResource(R.string.composer_pin_to, CapFormat.timestamp(feedback))
-                        )
-                    },
-                    leadingIcon = { Icon(painterResource(R.drawable.ic_schedule), null) },
-                    onClick = {
-                        model.composerTimestamp = feedback
-                        open = false
-                    },
-                )
-            }
-            if (pinned != null) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.composer_unpin)) },
-                    leadingIcon = { Icon(painterResource(R.drawable.ic_close), null) },
-                    onClick = {
-                        model.composerTimestamp = null
-                        open = false
-                    },
-                )
-            }
-        }
+        Icon(
+            painterResource(if (shown != null) R.drawable.ic_close else R.drawable.ic_schedule),
+            contentDescription = null,
+            tint = CapTheme.colors.link,
+            modifier = Modifier.size(if (shown != null) 16.dp else 22.dp),
+        )
     }
 }

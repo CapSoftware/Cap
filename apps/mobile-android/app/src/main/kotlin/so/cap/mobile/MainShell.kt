@@ -127,16 +127,27 @@ fun MainShell(
             .collect(capModels::keepEditors)
     }
 
-    LaunchedEffect(shareLink) {
-        val link = shareLink ?: return@LaunchedEffect
-        onShareLinkOpened()
-        tab = AppTab.Caps
-        capsStack.removeAll { it != Route.Caps }
-        capsStack.add(Route.Cap(link.id.rawValue, link.startTime, link.commentId))
-    }
-
     var linkSheetOpen by rememberSaveable { mutableStateOf(false) }
     var loomSheetOpen by rememberSaveable { mutableStateOf(false) }
+    val top = backStack.lastOrNull()
+    val editing = top is Route.Edit
+    val darkBars = CapTheme.isDark || editing
+    SystemBarIcons(
+        darkStatusBar = darkBars || (top is Route.Cap && !recorderOpen),
+        darkNavigationBar = darkBars,
+    )
+    val deferShare = editing || recorderOpen || loomSheetOpen || session.folderDraft != null
+    LaunchedEffect(shareLink, deferShare) {
+        val link = shareLink ?: return@LaunchedEffect
+        linkSheetOpen = false
+        if (deferShare) return@LaunchedEffect
+        tab = AppTab.Caps
+        val route = Route.Cap(link.id.rawValue, link.startTime, link.commentId)
+        if (capsStack.lastOrNull() is Route.Cap) capsStack[capsStack.lastIndex] = route
+        else capsStack.add(route)
+        onShareLinkOpened()
+    }
+
     val notificationPermission =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     val askForNotifications = {
@@ -194,11 +205,13 @@ fun MainShell(
         }
     }
     val add = addIn(null)
-    if (linkSheetOpen) {
+    if (linkSheetOpen && shareLink == null) {
         OpenLinkSheet(
-            onOpen = { id ->
-                linkSheetOpen = false
-                capsStack.add(Route.Cap(id.rawValue))
+            onOpen = { target ->
+                if (linkSheetOpen) {
+                    linkSheetOpen = false
+                    capsStack.add(Route.Cap(target.id.rawValue, target.startTime, target.commentId))
+                }
             },
             onCancel = { linkSheetOpen = false },
         )
