@@ -6,7 +6,7 @@ import type { Video } from "@cap/web-domain";
 import { faPlay } from "@fortawesome/free-solid-svg-icons/faPlay";
 import { useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import Hls, { type Fragment } from "hls.js";
+import type { Fragment, default as Hls } from "hls.js";
 import { AlertTriangleIcon } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import dynamic from "next/dynamic";
@@ -15,6 +15,16 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import { retryVideoProcessing } from "@/actions/video/retry-processing";
+import {
+	AUTO_LEVEL,
+	type CapPlayerLevel,
+	isSharper,
+	listLevels,
+	PICK_AT_ONCE_SHARE,
+	pickStartingLevel,
+	renditionLabel,
+	startingEstimate,
+} from "@/components/cap-player/source";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import type { ShareCallToAction } from "@/lib/share-call-to-action";
 import { CallToActionOverlay } from "./call-to-action/CallToActionOverlay";
@@ -22,6 +32,18 @@ import { bindCaptionTrackCueText } from "./caption-tracks";
 import { scheduleReadyRefresh } from "./deferred-ready-refresh";
 import { EarlyUploadOverlay } from "./EarlyUploadOverlay";
 import { useEarlyPlayback } from "./early-playback";
+import {
+	canUseClassicMse,
+	canUseMse,
+	type HlsQuality,
+	type HlsQualitySelection,
+	playerSize,
+	qualityLevelsFor,
+	rateAdjustedHlsConfig,
+	SHARE_BACK_BUFFER_SECONDS,
+	stallRecoveryAction,
+	toHlsLevel,
+} from "./hls-playback";
 import {
 	capturePlayback,
 	createSourceRefreshBudget,
@@ -34,7 +56,10 @@ import {
 	trackPlaybackIntent,
 	whenSourceRefreshDue,
 } from "./media-source-refresh";
-import { waitForSegmentPlayback } from "./segment-playback-probe";
+import {
+	needsSegmentPlaybackProbe,
+	waitForSegmentPlayback,
+} from "./segment-playback-probe";
 import {
 	canRetryFailedProcessing,
 	getUploadFailureMessage,
@@ -64,6 +89,12 @@ import {
 	MediaPlayerVolume,
 	MediaPlayerVolumeIndicator,
 } from "./video/media-player";
+
+export type {
+	HlsQuality,
+	HlsQualityLevel,
+	HlsQualitySelection,
+} from "./hls-playback";
 
 // Mounted only mid-upload; its RPC client drags the Effect runtime along, so
 // keeping it behind a dynamic import keeps that chunk off finished videos.
@@ -149,6 +180,12 @@ interface Props {
 	controlsPortalEl?: HTMLElement | null;
 	callToAction?: ShareCallToAction | null;
 	posterUrl?: string | null;
+	/**
+	 * Receives the hls.js renditions, the current pick and a setter whenever
+	 * they change, or null while there is nothing to choose between. The
+	 * fields match `MediaPlayerSettings`'s quality props.
+	 */
+	onQualityChange?: (quality: HlsQuality | null) => void;
 }
 
 export function HLSVideoPlayer({
@@ -182,6 +219,7 @@ export function HLSVideoPlayer({
 	controlsPortalEl = null,
 	callToAction = null,
 	posterUrl = null,
+	onQualityChange,
 }: Props) {
 	const hlsInstance = useRef<Hls | null>(null);
 	const [currentCue, setCurrentCue] = useState<string>("");
@@ -201,9 +239,31 @@ export function HLSVideoPlayer({
 	const reportedReadyRef = useRef(false);
 	const [isRetryingProcessing, setIsRetryingProcessing] = useState(false);
 	const [sourceVersion, setSourceVersion] = useState(0);
+	const needsProbe = needsSegmentPlaybackProbe({
+		isLiveSegments,
+		hasActiveUpload: hasActiveUpload ?? false,
+		earlyPlayback,
+		// Safari's own player cannot tell a 409 from a network failure, so it
+		// keeps the probe to show the incomplete-recording message.
+		nativePlayback: typeof window !== "undefined" && !canUseMse(),
+	});
 	const [isPlaybackSourceReady, setIsPlaybackSourceReady] = useState(
-		!isLiveSegments,
+		!needsProbe,
 	);
+	const [qualityLevels, setQualityLevels] = useState<readonly CapPlayerLevel[]>(
+		[],
+	);
+	const [playingQualityLabel, setPlayingQualityLabel] = useState<string | null>(
+		null,
+	);
+	const [selectedQuality, setSelectedQuality] =
+		useState<HlsQualitySelection>("auto");
+	const selectQualityRef = useRef<((level: number) => void) | null>(null);
+	const pickedLevelRef = useRef(AUTO_LEVEL);
+	const onQualityChangeRef = useRef(onQualityChange);
+	onQualityChangeRef.current = onQualityChange;
+	const defaultPlaybackSpeedRef = useRef(defaultPlaybackSpeed);
+	defaultPlaybackSpeedRef.current = defaultPlaybackSpeed;
 	const [playerDuration, setPlayerDuration] = useState(fallbackDuration ?? 0);
 	const queryClient = useQueryClient();
 	const router = useRouter();
@@ -214,11 +274,7 @@ export function HLSVideoPlayer({
 	// its last segment, and on ManagedMediaSource alone (iPhone) the final
 	// segment was seen to go missing when it ended, so early playback needs
 	// hls.js on MediaSource. Everything else waits for the complete recording.
-	const isEarlyPlayback =
-		earlyPlayback &&
-		typeof window !== "undefined" &&
-		typeof window.MediaSource !== "undefined" &&
-		Hls.isSupported();
+	const isEarlyPlayback = earlyPlayback && canUseClassicMse();
 	const sourceSrc =
 		earlyPlayback && !isEarlyPlayback
 			? videoSrc.replace("earlyPlayback=1", "requireComplete=1")
@@ -235,6 +291,46 @@ export function HLSVideoPlayer({
 		setSourceFailure(null);
 		setSourceVersion((current) => current + 1);
 	}, []);
+
+	// Effects key on the mounted element, not on `videoRef.current`: read during
+	// render that is null on the first pass, so the first re-render after mount
+	// tore hls.js down and built it again.
+	const [videoElement, setVideoElement] = useState<HTMLVideoElement | null>(
+		null,
+	);
+	const attachVideoElement = useCallback(
+		(video: HTMLVideoElement | null) => {
+			videoRef.current = video;
+			setVideoElement(video);
+		},
+		[videoRef],
+	);
+
+	const handleQualityLevelChange = useCallback(
+		(selection: HlsQualitySelection) => {
+			setSelectedQuality(selection);
+			pickedLevelRef.current = toHlsLevel(selection);
+			selectQualityRef.current?.(pickedLevelRef.current);
+		},
+		[],
+	);
+
+	useEffect(() => {
+		onQualityChangeRef.current?.(
+			qualityLevels.length > 1
+				? {
+						qualityLevels: qualityLevelsFor(qualityLevels, playingQualityLabel),
+						currentQualityLevel: selectedQuality,
+						onQualityLevelChange: handleQualityLevelChange,
+					}
+				: null,
+		);
+	}, [
+		qualityLevels,
+		playingQualityLabel,
+		selectedQuality,
+		handleQualityLevelChange,
+	]);
 
 	useEffect(() => {
 		setPlayerDuration(fallbackDuration ?? 0);
@@ -272,7 +368,7 @@ export function HLSVideoPlayer({
 		isEarlyPlayback && !earlyPlaylistEnded ? early.recorded : null;
 
 	useEffect(() => {
-		if (!isLiveSegments) {
+		if (!needsProbe) {
 			setIsPlaybackSourceReady(true);
 			return;
 		}
@@ -298,15 +394,10 @@ export function HLSVideoPlayer({
 		});
 
 		return () => controller.abort();
-	}, [
-		isLiveSegments,
-		liveProbeSrc,
-		shouldDelayPlaybackSource,
-		onSourceComplete,
-	]);
+	}, [needsProbe, liveProbeSrc, shouldDelayPlaybackSource, onSourceComplete]);
 
 	useEffect(() => {
-		const video = videoRef.current;
+		const video = videoElement;
 		if (!video) return;
 		playbackStartedAtRef.current ??= performance.now();
 
@@ -386,185 +477,28 @@ export function HLSVideoPlayer({
 		};
 	}, [
 		playbackSrc,
-		videoRef.current,
+		videoElement,
 		isLiveSegments,
 		isBackgroundPreview,
 		isEarlyPlayback,
 	]);
 
 	useEffect(() => {
-		const video = videoRef.current;
+		const video = videoElement;
 		if (!video || !playbackSrc || !isPlaybackSourceReady) return;
 
 		setHlsInitFailed(false);
 
-		if (Hls.isSupported()) {
-			const hls = new Hls({
-				enableWorker: true,
-				lowLatencyMode: false,
-				backBufferLength: 90,
-				startFragPrefetch: true,
-				...(isLiveSegments
-					? {
-							liveSyncDurationCount: 3,
-							// Safari's ManagedMediaSource freezes after a seek in segment
-							// playlists, so they use MediaSource wherever that exists.
-							preferManagedMediaSource: false,
-							// Early playback watches from the start while the playlist
-							// grows, so it must never jump ahead to the live edge.
-							...(isEarlyPlayback
-								? { startPosition: 0 }
-								: { liveMaxLatencyDurationCount: 6 }),
-							manifestLoadingRetryDelay: 2000,
-							manifestLoadingMaxRetry: 30,
-							levelLoadingRetryDelay: 2000,
-							levelLoadingMaxRetry: 30,
-							fragLoadingRetryDelay: 2000,
-							fragLoadingMaxRetry: 30,
-						}
-					: {}),
-			});
+		let cancelled = false;
+		let cleanup: (() => void) | undefined;
 
-			hlsInstance.current = hls;
-
-			hls.loadSource(playbackSrc);
-			hls.attachMedia(video);
-			if (isLiveSegments) {
-				hls.startLoad(0);
+		const attachNative = () => {
+			if (!video.canPlayType("application/vnd.apple.mpegurl")) {
+				console.error("HLSVideoPlayer: HLS is not supported in this browser");
+				setHlsInitFailed(true);
+				return undefined;
 			}
 
-			let networkRetryCount = 0;
-			let mediaRetryCount = 0;
-			const maxNetworkRetries = isLiveSegments ? 30 : 6;
-			let reloadedForFragment: string | undefined | null = null;
-			let retryTimer: ReturnType<typeof setTimeout> | null = null;
-			let releaseHeldTime: (() => void) | null = null;
-
-			hls.on(Hls.Events.ERROR, (event, data) => {
-				console.error("HLSVideoPlayer: HLS error:", event, data);
-				if (isLiveSegments && data.response?.code === 409) {
-					setSourceFailure("incomplete");
-					hls.stopLoad();
-					video.pause();
-					return;
-				}
-
-				const isExpiredUrl =
-					data.response?.code === 403 || data.response?.code === 410;
-				// With a single rendition hls.js has nothing to switch to, so it
-				// reports the refused fragment as fatal and stops loading; the
-				// playlist reload below starts it again.
-				if (
-					isExpiredUrl &&
-					(data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR ||
-						data.details === Hls.ErrorDetails.KEY_LOAD_ERROR) &&
-					// S3 also answers 403 for a missing object, so a fragment refused
-					// again with fresh URLs has not expired and must not reload forever.
-					getFragmentKey(data.frag) !== reloadedForFragment
-				) {
-					reloadedForFragment = getFragmentKey(data.frag);
-					console.log(
-						"HLSVideoPlayer: Presigned URL expired, reloading playlist for fresh URLs",
-					);
-					// Reloading the same URL rebuilds the MediaSource, which resets the
-					// element to 0:00, paused, at normal speed. hls.js only rebuilds it
-					// once media has been buffered, so with nothing buffered yet the
-					// element keeps its position and the shown time is let go at once.
-					const { paused, playbackRate } = video;
-					const currentTime = displayedMediaTime(video);
-					const previousHold = releaseHeldTime;
-					releaseHeldTime = holdDisplayedTime(video, currentTime);
-					previousHold?.();
-					let mediaReattached = false;
-					const handleMediaAttaching = () => {
-						mediaReattached = true;
-					};
-					hls.on(Hls.Events.MEDIA_ATTACHING, handleMediaAttaching);
-					hls.config.startPosition = currentTime;
-					hls.loadSource(playbackSrc);
-					hls.off(Hls.Events.MEDIA_ATTACHING, handleMediaAttaching);
-					if (!mediaReattached) {
-						releaseHeldTime();
-						releaseHeldTime = null;
-					}
-					video.playbackRate = playbackRate;
-					if (!paused) void video.play().catch(() => {});
-					return;
-				}
-
-				if (data.fatal) {
-					switch (data.type) {
-						case Hls.ErrorTypes.NETWORK_ERROR:
-							if (
-								isLiveSegments &&
-								!hasPlayedOnceRef.current &&
-								segmentRetryCountRef.current < 30
-							) {
-								segmentRetryCountRef.current++;
-								if (
-									segmentRetryCountRef.current === 3 &&
-									!hasTriedRouterRefreshRef.current
-								) {
-									hasTriedRouterRefreshRef.current = true;
-									router.refresh();
-								}
-								retryTimer = setTimeout(reloadPlayback, 2000);
-							} else {
-								networkRetryCount++;
-								if (networkRetryCount <= maxNetworkRetries) {
-									const delay = isLiveSegments ? 2000 : 1000;
-									console.log(
-										`HLSVideoPlayer: Fatal network error, retrying in ${delay}ms (attempt ${networkRetryCount}/${maxNetworkRetries})`,
-									);
-									retryTimer = setTimeout(() => hls.startLoad(), delay);
-								} else {
-									console.log("HLSVideoPlayer: Network retries exhausted");
-									setHlsInitFailed(true);
-									hls.destroy();
-								}
-							}
-							break;
-						case Hls.ErrorTypes.MEDIA_ERROR:
-							if (mediaRetryCount++ < 3) hls.recoverMediaError();
-							else {
-								setHlsInitFailed(true);
-								hls.destroy();
-							}
-							break;
-						default:
-							console.log("HLSVideoPlayer: Fatal error, cannot recover");
-							setHlsInitFailed(true);
-							hls.destroy();
-							break;
-					}
-				}
-			});
-
-			hls.on(Hls.Events.MANIFEST_LOADED, () => {
-				networkRetryCount = 0;
-			});
-
-			hls.on(Hls.Events.FRAG_LOADED, (_event, data) => {
-				if (getFragmentKey(data.frag) === reloadedForFragment)
-					reloadedForFragment = null;
-			});
-
-			if (isEarlyPlayback) {
-				setEarlyPlaylistEnded(false);
-				hls.on(Hls.Events.LEVEL_UPDATED, (_event, data) => {
-					if (!data.details.live) setEarlyPlaylistEnded(true);
-				});
-			}
-
-			return () => {
-				if (retryTimer) clearTimeout(retryTimer);
-				releaseHeldTime?.();
-				if (hlsInstance.current) {
-					hlsInstance.current.destroy();
-					hlsInstance.current = null;
-				}
-			};
-		} else if (video.canPlayType("application/vnd.apple.mpegurl")) {
 			// The native player keeps the signed segment URLs from the playlist it
 			// loaded, so one that expired is refused; loading the playlist again
 			// signs them afresh.
@@ -621,10 +555,355 @@ export function HLSVideoPlayer({
 				video.removeEventListener("loadeddata", handleNativeLoaded);
 				video.removeEventListener("error", handleNativeError);
 			};
-		} else {
-			console.error("HLSVideoPlayer: HLS is not supported in this browser");
-			setHlsInitFailed(true);
-		}
+		};
+
+		const attachMse = async () => {
+			try {
+				const { default: Hls } = await import("hls.js");
+				if (cancelled) return;
+				if (!Hls.isSupported()) {
+					cleanup = attachNative();
+					return;
+				}
+
+				const estimate = startingEstimate();
+				const initialRate =
+					defaultPlaybackSpeedRef.current ?? video.playbackRate;
+				const hls = new Hls({
+					autoStartLoad: false,
+					enableWorker: true,
+					lowLatencyMode: false,
+					capLevelToPlayerSize: true,
+					abrEwmaDefaultEstimate: estimate,
+					abrEwmaDefaultEstimateMax: estimate,
+					backBufferLength: SHARE_BACK_BUFFER_SECONDS,
+					startFragPrefetch: true,
+					fragLoadingTimeOut: 10_000,
+					nudgeMaxRetry: 5,
+					nudgeOffset: 0.1,
+					maxBufferHole: 0.5,
+					...rateAdjustedHlsConfig(initialRate),
+					// Cap's streams carry no subtitle renditions; these controllers
+					// otherwise clear the captions this player draws itself.
+					subtitleStreamController: undefined,
+					subtitleTrackController: undefined,
+					timelineController: undefined,
+					...(isLiveSegments
+						? {
+								liveSyncDurationCount: 3,
+								// Safari's ManagedMediaSource freezes after a seek in segment
+								// playlists, so they use MediaSource wherever that exists.
+								preferManagedMediaSource: false,
+								// Early playback watches from the start while the playlist
+								// grows, so it must never jump ahead to the live edge.
+								...(isEarlyPlayback
+									? { startPosition: 0 }
+									: { liveMaxLatencyDurationCount: 6 }),
+								manifestLoadingRetryDelay: 2000,
+								manifestLoadingMaxRetry: 30,
+								levelLoadingRetryDelay: 2000,
+								levelLoadingMaxRetry: 30,
+								fragLoadingRetryDelay: 2000,
+								fragLoadingMaxRetry: 30,
+							}
+						: {}),
+				});
+
+				hlsInstance.current = hls;
+
+				let startPosition = isLiveSegments ? 0 : -1;
+				let networkRetryCount = 0;
+				let mediaRetryCount = 0;
+				let audioCodecSwapped = false;
+				const maxNetworkRetries = isLiveSegments ? 30 : 6;
+				let reloadedForFragment: string | undefined | null = null;
+				let retryTimer: ReturnType<typeof setTimeout> | null = null;
+				let releaseHeldTime: (() => void) | null = null;
+				let restoreAutoAfterDownshift = false;
+				let configRate = initialRate;
+				let stallPenaltyActive = false;
+				let stallPenaltyTimer: ReturnType<typeof setTimeout> | null = null;
+				let lastStallLevel = -1;
+				let lastStallAt = 0;
+				let repeatedStalls = 0;
+
+				const applyPlaybackRateConfig = () => {
+					const config = rateAdjustedHlsConfig(configRate);
+					const bandwidthPenalty = stallPenaltyActive ? 0.5 : 1;
+					hls.config.abrBandWidthFactor =
+						config.abrBandWidthFactor * bandwidthPenalty;
+					hls.config.abrBandWidthUpFactor =
+						config.abrBandWidthUpFactor * bandwidthPenalty;
+					hls.config.maxBufferLength = config.maxBufferLength;
+					hls.config.maxMaxBufferLength = config.maxMaxBufferLength;
+					hls.config.maxBufferSize = config.maxBufferSize;
+					hls.config.maxStarvationDelay = config.maxStarvationDelay;
+					hls.config.maxLoadingDelay = config.maxLoadingDelay;
+				};
+				const handleRateChange = () => {
+					configRate = video.playbackRate;
+					applyPlaybackRateConfig();
+				};
+				video.addEventListener("ratechange", handleRateChange);
+
+				selectQualityRef.current = (level) => {
+					// A manual pick outranks the return to auto queued by a stall.
+					restoreAutoAfterDownshift = false;
+					if (level === AUTO_LEVEL) {
+						hls.nextLevel = AUTO_LEVEL;
+						return;
+					}
+					const target = hls.levels[level];
+					const fast =
+						!!target &&
+						hls.bandwidthEstimate * PICK_AT_ONCE_SHARE >= target.bitrate;
+					if (fast && isSharper(hls.levels, level, hls.currentLevel)) {
+						hls.currentLevel = level;
+					} else {
+						hls.nextLevel = level;
+					}
+				};
+
+				const noteStall = (level: number) => {
+					if (level <= 0) return;
+					const now = Date.now();
+					repeatedStalls =
+						level === lastStallLevel && now - lastStallAt < 30_000
+							? repeatedStalls + 1
+							: 1;
+					lastStallLevel = level;
+					lastStallAt = now;
+					if (repeatedStalls < 2) return;
+					repeatedStalls = 0;
+					// Stalling twice on one rung means the line cannot hold it: halve
+					// the bandwidth margins for thirty seconds so auto does not climb
+					// straight back. autoLevelCapping is not used because
+					// capLevelToPlayerSize rewrites it every second.
+					stallPenaltyActive = true;
+					applyPlaybackRateConfig();
+					if (stallPenaltyTimer) clearTimeout(stallPenaltyTimer);
+					stallPenaltyTimer = setTimeout(() => {
+						stallPenaltyActive = false;
+						applyPlaybackRateConfig();
+					}, 30_000);
+				};
+
+				hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
+					setQualityLevels(listLevels(data.levels));
+					// A playlist reloaded for fresh URLs keeps the viewer's pick.
+					const picked = pickedLevelRef.current;
+					if (picked !== AUTO_LEVEL && data.levels[picked]) {
+						hls.loadLevel = picked;
+					} else {
+						hls.startLevel = pickStartingLevel(
+							data.levels,
+							playerSize(video),
+							estimate,
+						);
+					}
+					hls.startLoad(startPosition);
+				});
+
+				hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
+					const level = hls.levels[data.level];
+					setPlayingQualityLabel(level ? renditionLabel(level) : null);
+				});
+
+				hls.on(Hls.Events.ERROR, (event, data) => {
+					console.error("HLSVideoPlayer: HLS error:", event, data);
+					if (isLiveSegments && data.response?.code === 409) {
+						setSourceFailure("incomplete");
+						hls.stopLoad();
+						video.pause();
+						return;
+					}
+
+					const isExpiredUrl =
+						data.response?.code === 403 || data.response?.code === 410;
+					// With a single rendition hls.js has nothing to switch to, so it
+					// reports the refused fragment as fatal and stops loading; the
+					// playlist reload below starts it again.
+					if (
+						isExpiredUrl &&
+						(data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR ||
+							data.details === Hls.ErrorDetails.KEY_LOAD_ERROR) &&
+						// S3 also answers 403 for a missing object, so a fragment refused
+						// again with fresh URLs has not expired and must not reload forever.
+						getFragmentKey(data.frag) !== reloadedForFragment
+					) {
+						reloadedForFragment = getFragmentKey(data.frag);
+						console.log(
+							"HLSVideoPlayer: Presigned URL expired, reloading playlist for fresh URLs",
+						);
+						// Reloading the same URL rebuilds the MediaSource, which resets the
+						// element to 0:00, paused, at normal speed. hls.js only rebuilds it
+						// once media has been buffered, so with nothing buffered yet the
+						// element keeps its position and the shown time is let go at once.
+						const { paused, playbackRate } = video;
+						const currentTime = displayedMediaTime(video);
+						const previousHold = releaseHeldTime;
+						releaseHeldTime = holdDisplayedTime(video, currentTime);
+						previousHold?.();
+						let mediaReattached = false;
+						const handleMediaAttaching = () => {
+							mediaReattached = true;
+						};
+						hls.on(Hls.Events.MEDIA_ATTACHING, handleMediaAttaching);
+						startPosition = currentTime;
+						hls.loadSource(playbackSrc);
+						hls.off(Hls.Events.MEDIA_ATTACHING, handleMediaAttaching);
+						if (!mediaReattached) {
+							releaseHeldTime();
+							releaseHeldTime = null;
+						}
+						video.playbackRate = playbackRate;
+						if (!paused) void video.play().catch(() => {});
+						return;
+					}
+
+					if (
+						!data.fatal &&
+						(data.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR ||
+							data.details === Hls.ErrorDetails.FRAG_LOAD_TIMEOUT)
+					) {
+						const action = stallRecoveryAction({
+							levelCount: hls.levels.length,
+							autoLevelEnabled: hls.autoLevelEnabled,
+							currentLevel: hls.currentLevel,
+							forwardBuffer: hls.mainForwardBufferInfo?.len ?? 0,
+							playbackRate: video.playbackRate,
+						});
+						if (action) {
+							noteStall(hls.currentLevel);
+							hls.nextAutoLevel = 0;
+							if (action === "immediate") {
+								restoreAutoAfterDownshift = true;
+								hls.currentLevel = 0;
+							}
+						}
+						return;
+					}
+
+					if (data.fatal) {
+						switch (data.type) {
+							case Hls.ErrorTypes.NETWORK_ERROR:
+								if (
+									isLiveSegments &&
+									!hasPlayedOnceRef.current &&
+									segmentRetryCountRef.current < 30
+								) {
+									segmentRetryCountRef.current++;
+									if (
+										segmentRetryCountRef.current === 3 &&
+										!hasTriedRouterRefreshRef.current
+									) {
+										hasTriedRouterRefreshRef.current = true;
+										router.refresh();
+									}
+									retryTimer = setTimeout(reloadPlayback, 2000);
+								} else {
+									networkRetryCount++;
+									if (networkRetryCount <= maxNetworkRetries) {
+										const delay = isLiveSegments ? 2000 : 1000;
+										console.log(
+											`HLSVideoPlayer: Fatal network error, retrying in ${delay}ms (attempt ${networkRetryCount}/${maxNetworkRetries})`,
+										);
+										retryTimer = setTimeout(() => hls.startLoad(), delay);
+									} else {
+										console.log("HLSVideoPlayer: Network retries exhausted");
+										setHlsInitFailed(true);
+										hls.destroy();
+									}
+								}
+								break;
+							case Hls.ErrorTypes.MEDIA_ERROR: {
+								if (mediaRetryCount++ < 3) {
+									const audioCodecError =
+										(data.frag?.type === "audio" &&
+											data.details === Hls.ErrorDetails.FRAG_PARSING_ERROR) ||
+										(data.sourceBufferName === "audio" &&
+											(data.details ===
+												Hls.ErrorDetails.BUFFER_ADD_CODEC_ERROR ||
+												data.details === Hls.ErrorDetails.BUFFER_APPEND_ERROR));
+									if (audioCodecError && !audioCodecSwapped) {
+										audioCodecSwapped = true;
+										hls.swapAudioCodec();
+									}
+									hls.recoverMediaError();
+								} else {
+									setHlsInitFailed(true);
+									hls.destroy();
+								}
+								break;
+							}
+							default:
+								console.log("HLSVideoPlayer: Fatal error, cannot recover");
+								setHlsInitFailed(true);
+								hls.destroy();
+								break;
+						}
+					}
+				});
+
+				hls.on(Hls.Events.MANIFEST_LOADED, () => {
+					networkRetryCount = 0;
+				});
+
+				hls.on(Hls.Events.FRAG_LOADED, (_event, data) => {
+					if (getFragmentKey(data.frag) === reloadedForFragment)
+						reloadedForFragment = null;
+				});
+
+				hls.on(Hls.Events.FRAG_BUFFERED, (_event, data) => {
+					if (
+						restoreAutoAfterDownshift &&
+						data.frag.type === "main" &&
+						data.frag.level === 0
+					) {
+						restoreAutoAfterDownshift = false;
+						hls.loadLevel = AUTO_LEVEL;
+					}
+				});
+
+				if (isEarlyPlayback) {
+					setEarlyPlaylistEnded(false);
+					hls.on(Hls.Events.LEVEL_UPDATED, (_event, data) => {
+						if (!data.details.live) setEarlyPlaylistEnded(true);
+					});
+				}
+
+				hls.loadSource(playbackSrc);
+				hls.attachMedia(video);
+
+				cleanup = () => {
+					video.removeEventListener("ratechange", handleRateChange);
+					if (retryTimer) clearTimeout(retryTimer);
+					if (stallPenaltyTimer) clearTimeout(stallPenaltyTimer);
+					releaseHeldTime?.();
+					selectQualityRef.current = null;
+					pickedLevelRef.current = AUTO_LEVEL;
+					setQualityLevels([]);
+					setPlayingQualityLabel(null);
+					setSelectedQuality("auto");
+					if (hlsInstance.current) {
+						hlsInstance.current.destroy();
+						hlsInstance.current = null;
+					}
+				};
+			} catch (error) {
+				if (cancelled) return;
+				console.error("HLSVideoPlayer: Could not load hls.js", error);
+				cleanup = attachNative();
+			}
+		};
+
+		if (canUseMse()) void attachMse();
+		else cleanup = attachNative();
+
+		return () => {
+			cancelled = true;
+			cleanup?.();
+		};
 	}, [
 		playbackSrc,
 		isLiveSegments,
@@ -632,7 +911,7 @@ export function HLSVideoPlayer({
 		isPlaybackSourceReady,
 		reloadPlayback,
 		router,
-		videoRef.current,
+		videoElement,
 	]);
 
 	useEffect(() => {
@@ -937,7 +1216,7 @@ export function HLSVideoPlayer({
 			)}
 			<MediaPlayerVideo
 				src={undefined} // HLS source is handled by HLS.js
-				ref={videoRef}
+				ref={attachVideoElement}
 				onPlay={() => {
 					setShowPlayButton(false);
 					setHasPlayedOnce(true);

@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { waitForSegmentPlayback } from "@/app/s/[videoId]/_components/segment-playback-probe";
+import {
+	needsSegmentPlaybackProbe,
+	waitForSegmentPlayback,
+} from "@/app/s/[videoId]/_components/segment-playback-probe";
 
 describe("Instant playback polling", () => {
 	beforeEach(() => vi.useFakeTimers());
@@ -113,5 +116,55 @@ describe("Instant playback polling", () => {
 		expect(await result).toBe("unavailable");
 		expect(fetchImpl.mock.calls.length).toBeLessThan(110);
 		expect(vi.getTimerCount()).toBe(0);
+	});
+});
+
+describe("needsSegmentPlaybackProbe", () => {
+	it("skips the status round trip for a finished recording", () => {
+		expect(
+			needsSegmentPlaybackProbe({
+				isLiveSegments: true,
+				hasActiveUpload: false,
+				earlyPlayback: false,
+			}),
+		).toBe(false);
+	});
+
+	it("keeps the probe while the recording is still uploading", () => {
+		expect(
+			needsSegmentPlaybackProbe({
+				isLiveSegments: true,
+				hasActiveUpload: true,
+				earlyPlayback: false,
+			}),
+		).toBe(true);
+		expect(
+			needsSegmentPlaybackProbe({
+				isLiveSegments: true,
+				hasActiveUpload: false,
+				earlyPlayback: true,
+			}),
+		).toBe(true);
+	});
+
+	it("keeps the probe for the native player, which cannot see a 409", () => {
+		expect(
+			needsSegmentPlaybackProbe({
+				isLiveSegments: true,
+				hasActiveUpload: false,
+				earlyPlayback: false,
+				nativePlayback: true,
+			}),
+		).toBe(true);
+	});
+
+	it("never probes a source that is not a segment recording", () => {
+		expect(
+			needsSegmentPlaybackProbe({
+				isLiveSegments: false,
+				hasActiveUpload: true,
+				earlyPlayback: true,
+			}),
+		).toBe(false);
 	});
 });
