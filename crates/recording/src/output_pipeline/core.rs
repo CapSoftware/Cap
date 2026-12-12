@@ -985,10 +985,10 @@ tokio::task_local! {
 }
 
 #[cfg(any(windows, all(test, not(target_os = "linux"))))]
-pub(crate) async fn with_studio_screen_clock<F: Future>(pipeline: F) -> F::Output {
-    SCREEN_TIMING
-        .scope(ScreenTiming { audio_origin: None }, pipeline)
-        .await
+pub(crate) fn with_studio_screen_clock<F: Future>(pipeline: F) -> impl Future<Output = F::Output> {
+    // An async wrapper would retain the large WGC setup future inline in every
+    // enclosing startup future and overflow the Windows caller's stack.
+    SCREEN_TIMING.scope(ScreenTiming { audio_origin: None }, Box::pin(pipeline))
 }
 
 #[cfg(any(windows, all(test, not(target_os = "linux"))))]
@@ -6588,6 +6588,19 @@ mod tests {
                     }
                 }
             }
+        }
+
+        #[tokio::test]
+        async fn studio_screen_clock_keeps_large_pipeline_setup_off_the_callers_stack() {
+            let small = with_studio_screen_clock(async { 7_u8 });
+            let state = [7_u8; 32 * 1024];
+            let large = with_studio_screen_clock(async move {
+                tokio::task::yield_now().await;
+                assert!(InstantScreenOrigin::current().is_none());
+                std::hint::black_box(&state)[0]
+            });
+            assert_eq!(size_of_val(&large), size_of_val(&small));
+            assert_eq!(large.await, small.await);
         }
 
         #[tokio::test]
