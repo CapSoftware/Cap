@@ -1386,7 +1386,10 @@ impl TemporaryExportOutput {
                 path: self.path,
             });
         }
-        persist_without_replacing(self.path, output)
+        persist_without_replacing(self.path, output)?;
+        #[cfg(target_os = "macos")]
+        clear_export_hidden_flag(&self.file);
+        Ok(())
     }
 
     pub(crate) fn persist_replace(
@@ -1400,7 +1403,32 @@ impl TemporaryExportOutput {
                 path: self.path,
             });
         }
-        self.path.persist(output)
+        self.path.persist(output)?;
+        #[cfg(target_os = "macos")]
+        clear_export_hidden_flag(&self.file);
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn clear_export_hidden_flag(file: &std::fs::File) {
+    use std::os::{fd::AsRawFd, macos::fs::MetadataExt};
+
+    // iCloud may mark the dot-prefixed staging file hidden. Rename preserves
+    // that flag, so clear it only after publication, using the original inode.
+    let result = file.metadata().and_then(|metadata| {
+        let flags = metadata.st_flags();
+        if flags & libc::UF_HIDDEN != 0 {
+            // SAFETY: the descriptor belongs to the live File above.
+            if unsafe { libc::fchflags(file.as_raw_fd(), flags & !libc::UF_HIDDEN) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    });
+    // Publication already succeeded; do not report it as a failed export.
+    if let Err(error) = result {
+        warn!(%error, "Could not clear hidden flag on published export");
     }
 }
 
@@ -2113,6 +2141,47 @@ mod tests {
         drop(temporary.persist_noclobber(&output).unwrap_err());
         assert_eq!(std::fs::read(&output).unwrap(), b"existing");
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn published_export_clears_hidden_flag_and_preserves_other_flags() {
+        use std::os::{fd::AsRawFd, macos::fs::MetadataExt};
+
+        for replace in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let output = directory.path().join("export.mp4");
+            if replace {
+                std::fs::write(&output, b"existing").unwrap();
+            }
+            let temporary = temporary_export_output(&output).unwrap();
+            std::fs::write(&temporary, b"completed").unwrap();
+            // SAFETY: the descriptor belongs to the live temporary file.
+            assert_eq!(
+                unsafe {
+                    libc::fchflags(
+                        temporary.file.as_raw_fd(),
+                        libc::UF_HIDDEN | libc::UF_NODUMP,
+                    )
+                },
+                0
+            );
+            assert_ne!(
+                temporary.file.metadata().unwrap().st_flags() & libc::UF_HIDDEN,
+                0
+            );
+
+            if replace {
+                temporary.persist_replace(&output).unwrap();
+            } else {
+                temporary.persist_noclobber(&output).unwrap();
+            }
+
+            let flags = std::fs::metadata(&output).unwrap().st_flags();
+            assert_eq!(flags & libc::UF_HIDDEN, 0);
+            assert_ne!(flags & libc::UF_NODUMP, 0);
+            assert_eq!(std::fs::read(&output).unwrap(), b"completed");
+        }
     }
 
     #[cfg(unix)]
