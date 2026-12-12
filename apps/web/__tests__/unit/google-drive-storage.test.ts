@@ -1,6 +1,15 @@
 import { createHash } from "node:crypto";
 import { Organisation, Storage, User, Video } from "@cap/web-domain";
-import { Cause, Effect, Exit, Layer, Option } from "effect";
+import {
+	Cause,
+	Effect,
+	Exit,
+	Fiber,
+	Layer,
+	Option,
+	TestClock,
+	TestContext,
+} from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@cap/env", () => ({
@@ -24,6 +33,7 @@ import {
 	getGoogleDriveRecordingDownload,
 	getGoogleDriveRecordingResponse,
 	isGoogleDriveStorageFull,
+	refreshGoogleDriveAccessToken,
 	syncGoogleDriveVideoNames,
 } from "../../../../packages/web-backend/src/Storage/GoogleDrive";
 import { getGoogleDriveVideoNames } from "../../../../packages/web-backend/src/Storage/google-drive-names";
@@ -2642,5 +2652,97 @@ describe("Google Drive storage quota", () => {
 		);
 		expect(reads()).toBe(3);
 		expect(harness.objects.get(folderMapKey)?.uploadStatus).toBe("complete");
+	});
+});
+
+describe("Google Drive persisted token refresh lease", () => {
+	it("fails with StorageError after bounded lease attempts when the lease cannot be claimed", async () => {
+		let claimAttempts = 0;
+		const tokenStore: GoogleDriveTokenStore = {
+			cacheKey: "deleted-integration-lease-test",
+			getInitialAccessTokenCache: () => Effect.succeed(Option.none()),
+			getAccessTokenCache: () => Effect.succeed(Option.none()),
+			claimRefreshLease: () =>
+				Effect.sync(() => {
+					claimAttempts++;
+					return false;
+				}),
+			saveAccessTokenCache: () => Effect.succeed(false),
+			releaseRefreshLease: () => Effect.void,
+		};
+
+		const exit = await Effect.gen(function* () {
+			const fiber = yield* Effect.fork(
+				refreshGoogleDriveAccessToken(
+					{ refreshToken: "refresh-token", folderId: "folder-1" },
+					tokenStore,
+				),
+			);
+			for (let step = 0; step < 25; step++) {
+				yield* TestClock.adjust("5 seconds");
+				const polled = yield* Fiber.poll(fiber);
+				if (Option.isSome(polled)) return polled.value;
+			}
+			yield* Fiber.interrupt(fiber);
+			return null;
+		}).pipe(Effect.provide(TestContext.TestContext), Effect.runPromise);
+
+		expect(exit).not.toBeNull();
+		expect(exit ? Exit.isFailure(exit) : false).toBe(true);
+		const failure =
+			exit && Exit.isFailure(exit)
+				? Cause.failureOption(exit.cause)
+				: Option.none();
+		expect(Option.isSome(failure) ? failure.value : null).toBeInstanceOf(
+			Storage.StorageError,
+		);
+		expect(claimAttempts).toBe(2);
+	});
+
+	it("still claims the lease on the second attempt after a peer lease expires", async () => {
+		let claimAttempts = 0;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () =>
+				jsonResponse({
+					access_token: "fresh-token",
+					expires_in: 3600,
+				}),
+			),
+		);
+		const tokenStore: GoogleDriveTokenStore = {
+			cacheKey: "expired-peer-lease-test",
+			getInitialAccessTokenCache: () => Effect.succeed(Option.none()),
+			getAccessTokenCache: () => Effect.succeed(Option.none()),
+			claimRefreshLease: () =>
+				Effect.sync(() => {
+					claimAttempts++;
+					return claimAttempts >= 2;
+				}),
+			saveAccessTokenCache: () => Effect.succeed(true),
+			releaseRefreshLease: () => Effect.void,
+		};
+
+		const exit = await Effect.gen(function* () {
+			const fiber = yield* Effect.fork(
+				refreshGoogleDriveAccessToken(
+					{ refreshToken: "refresh-token", folderId: "folder-1" },
+					tokenStore,
+				),
+			);
+			for (let step = 0; step < 10; step++) {
+				yield* TestClock.adjust("5 seconds");
+				const polled = yield* Fiber.poll(fiber);
+				if (Option.isSome(polled)) return polled.value;
+			}
+			yield* Fiber.interrupt(fiber);
+			return null;
+		}).pipe(Effect.provide(TestContext.TestContext), Effect.runPromise);
+
+		expect(exit).not.toBeNull();
+		expect(exit && Exit.isSuccess(exit) ? exit.value : null).toBe(
+			"fresh-token",
+		);
+		expect(claimAttempts).toBe(2);
 	});
 });
