@@ -1,0 +1,397 @@
+package so.cap.mobile.app
+
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.flow.transformWhile
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import so.cap.kit.CapApi
+import so.cap.kit.CredentialSnapshot
+import so.cap.kit.RecordedSegment
+import so.cap.kit.RecordingJob
+import so.cap.kit.RecordingTrack
+import so.cap.kit.RecordingUploads
+import so.cap.kit.SnapshotCache
+import so.cap.kit.UploadEngine
+import so.cap.mobile.app.ApiServer.Companion.json
+
+class RecordingCoordinatorTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    private val clock = ModelClock()
+    private val uploadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val deleted = CompletableDeferred<String>()
+    private val copied = CompletableDeferred<String>()
+    private var server: ApiServer? = null
+
+    @After
+    fun stop() {
+        uploadScope.cancel()
+        server?.close()
+    }
+
+    private var origin = ""
+
+    private fun targets(body: String): String =
+        Regex("segments/[a-z]+/[a-z_0-9.]+").findAll(body).joinToString(",") {
+            """"${it.value}":{"type":"put","url":"$origin/storage/${it.value}","headers":{}}"""
+        }
+
+    private fun coordinator(
+        sequentialCaps: Boolean = false,
+        running: Boolean = true,
+        completion: () -> Reply = { json("{}", status = 403) },
+    ): RecordingCoordinator {
+        val created = java.util.concurrent.atomic.AtomicInteger(0)
+        val started = ApiServer { request ->
+            when {
+                request.method == "POST" && request.path == "/api/mobile/recordings" -> {
+                    val suffix = if (sequentialCaps) "_${created.incrementAndGet()}" else ""
+                    json("""{"id":"cap_rec$suffix","shareUrl":"https://cap.so/s/cap_rec$suffix"}""")
+                }
+                request.path.endsWith("/segments/targets") ->
+                    json("""{"uploads":{${targets(request.body)}}}""")
+                request.method == "PUT" -> Reply(200)
+                request.path.endsWith("/complete") -> completion()
+                request.method == "DELETE" -> {
+                    deleted.complete(request.path)
+                    json("{}")
+                }
+                else -> json("{}", status = 503)
+            }
+        }
+        server = started
+        origin = started.environment.baseUrl.trimEnd('/')
+        val api = CapApi(started.environment, "Cap-Android/test", credentials = { Samples.richie })
+        val recordings =
+            RecordingUploads(
+                root = folder.newFolder("recordings"),
+                api = api,
+                engine = UploadEngine(started.environment),
+                currentUserId = { Samples.richie.userId },
+                scope = uploadScope,
+            )
+        val coordinator =
+            RecordingCoordinator(
+                recordings,
+                api,
+                clock.scope,
+                clipboard = { copied.complete(it) },
+                startUploads = {},
+            )
+        coordinator.session =
+            SessionModel(api, SnapshotCache(folder.newFolder("cache")), Samples.richie, clock.scope)
+        if (running) coordinator.start()
+        return coordinator
+    }
+
+    private fun job() =
+        RecordingJob(
+            userId = Samples.richie.userId,
+            title = "Cap Recording",
+            format = RecordingJob.Format(1080, 1920, 30),
+            organizationId = null,
+            folderId = null,
+            hasAudio = true,
+        )
+
+    @Test
+    fun theNewestRecordingsLinkIsCopiedAsSoonAsItsCapExists() {
+        val coordinator = coordinator()
+        coordinator.isRecorderVisible = true
+        val job = job()
+        coordinator.recordings.begin(job)
+        coordinator.cameraRecordingStopped(job.id)
+
+        assertEquals("https://cap.so/s/cap_rec", runBlocking { copied.await() })
+        val item = coordinator.recent.single()
+        assertEquals("cap_rec", item.capId)
+        assertTrue(item.linkCopied)
+        assertEquals(RecentStatus.Uploading(0.0), item.status)
+    }
+
+    @Test
+    fun aRecordingThatFailsToUploadShowsWhyAndDeletesItsCap() {
+        val coordinator = coordinator()
+        val job = job()
+        coordinator.recordings.begin(job)
+        coordinator.cameraRecordingStopped(job.id)
+        runBlocking { copied.await() }
+        for (segment in
+            listOf(
+                RecordedSegment(RecordingTrack.VIDEO, 0, 0.0, 8),
+                RecordedSegment(RecordingTrack.VIDEO, 1, 2.0, 8),
+            )) {
+            File(coordinator.recordings.directory(job.id), segment.fileName)
+                .writeBytes(ByteArray(8))
+            coordinator.recordings.add(segment, job.id)
+        }
+        coordinator.recordings.finish(job.id, 2.0)
+        awaitPhase(coordinator, LivePhase.Failed)
+
+        val message =
+            "Recordings on the free plan can be up to 5 minutes. Upgrade to Cap Pro for longer ones."
+        assertEquals(RecentStatus.Failed(message), coordinator.recent.single().status)
+        runBlocking {
+            withTimeout(10_000) {
+                checkNotNull(coordinator.session).toasts.current.first { it?.message == message }
+            }
+        }
+
+        coordinator.dismissAfter()
+
+        assertEquals("/api/mobile/caps/cap_rec", runBlocking { deleted.await() })
+    }
+
+    @Test
+    fun aStoppedRecordingsUploadIsFedToTheUploadNotification() {
+        val heldCompletion = HeldReply(json("{}", status = 403))
+        val coordinator = coordinator(completion = { heldCompletion.answer() })
+        val job = job()
+        coordinator.recordings.begin(job)
+        for (segment in
+            listOf(
+                RecordedSegment(RecordingTrack.VIDEO, 0, 0.0, 8),
+                RecordedSegment(RecordingTrack.VIDEO, 1, 2.0, 8),
+            )) {
+            File(coordinator.recordings.directory(job.id), segment.fileName)
+                .writeBytes(ByteArray(8))
+            coordinator.recordings.add(segment, job.id)
+        }
+        coordinator.recordings.finish(job.id, 2.0)
+        coordinator.cameraRecordingStopped(job.id)
+        runBlocking { copied.await() }
+        heldCompletion.release.complete(Unit)
+
+        val updates = runBlocking {
+            coordinator
+                .updates()
+                .transformWhile {
+                    emit(it)
+                    it.state?.isActive == true
+                }
+                .toList()
+        }
+
+        assertTrue(updates.all { it.capId == "cap_rec" && it.title == "Cap Recording" })
+        assertEquals(LivePhase.Uploading, updates.first().state?.phase)
+        val message =
+            "Recordings on the free plan can be up to 5 minutes. Upgrade to Cap Pro for longer ones."
+        assertEquals(LivePhase.Failed, updates.last().state?.phase)
+        assertEquals(message, updates.last().state?.message)
+        assertEquals("cap_rec", updates.last().state?.capId)
+
+        coordinator.dismissAfter()
+
+        assertEquals("/api/mobile/caps/cap_rec", runBlocking { deleted.await() })
+    }
+
+    @Test
+    fun cancellingAnUploadingRecordingClearsItsRowPageAndNotification() {
+        val coordinator = coordinator()
+        val job = job()
+        coordinator.recordings.begin(job)
+        coordinator.cameraRecordingStopped(job.id)
+        runBlocking { copied.await() }
+
+        coordinator.recordings.discard(job.id)
+
+        val ended = runBlocking {
+            withTimeout(10_000) { coordinator.updates().first { it.state == null } }
+        }
+        assertEquals("cap_rec", ended.capId)
+        assertTrue(coordinator.recent.isEmpty())
+        assertEquals(null, coordinator.afterItem())
+    }
+
+    @Test
+    fun aFailureBeforeTheCoordinatorStartsIsStillShownAndCleanedUp() {
+        val coordinator = coordinator(running = false)
+        val job = job()
+        coordinator.recordings.begin(job)
+        for (segment in
+            listOf(
+                RecordedSegment(RecordingTrack.VIDEO, 0, 0.0, 8),
+                RecordedSegment(RecordingTrack.VIDEO, 1, 2.0, 8),
+            )) {
+            File(coordinator.recordings.directory(job.id), segment.fileName)
+                .writeBytes(ByteArray(8))
+            coordinator.recordings.add(segment, job.id)
+        }
+        coordinator.recordings.finish(job.id, 2.0)
+        runBlocking { withTimeout(10_000) { coordinator.recordings.awaitNoUnfinishedJobs() } }
+
+        coordinator.start()
+
+        awaitPhase(coordinator, LivePhase.Failed)
+        val message =
+            "Recordings on the free plan can be up to 5 minutes. Upgrade to Cap Pro for longer ones."
+        runBlocking {
+            withTimeout(10_000) {
+                checkNotNull(coordinator.session).toasts.current.first { it?.message == message }
+            }
+        }
+        assertEquals("/api/mobile/caps/cap_rec", runBlocking { deleted.await() })
+    }
+
+    @Test
+    fun anotherAccountStartsWithAnEmptyList() {
+        val coordinator = coordinator()
+        coordinator.cameraRecordingStopped(UUID.randomUUID().toString())
+        assertEquals(1, coordinator.recent.size)
+        val api =
+            CapApi(
+                checkNotNull(server).environment,
+                "Cap-Android/test",
+                credentials = { Samples.richie },
+            )
+        val other = CredentialSnapshot("6c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f", "user_other")
+
+        coordinator.session =
+            SessionModel(api, SnapshotCache(folder.newFolder("other")), other, clock.scope)
+
+        assertTrue(coordinator.recent.isEmpty())
+    }
+
+    @Test
+    fun theListKeepsTheSixNewestRecordings() {
+        val coordinator = coordinator()
+        val ids = List(7) { UUID.randomUUID().toString() }
+        ids.forEach(coordinator::cameraRecordingStopped)
+
+        assertEquals(ids.reversed().take(6), coordinator.recent.map { it.jobId })
+    }
+
+    @Test
+    fun stoppingARecordingOpensTheAfterScreenWithItsDuration() {
+        val coordinator = coordinator()
+        val job = job()
+        coordinator.recordings.begin(job)
+        coordinator.cameraRecordingStopped(job.id)
+
+        val item = coordinator.afterItem()
+        assertEquals(job.id, item?.jobId)
+        assertEquals(RecentStatus.Uploading(0.0), item?.status)
+    }
+
+    @Test
+    fun aFailureShownOnTheAfterScreenKeepsTheRecordingForRetry() {
+        val attempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val coordinator =
+            coordinator(
+                completion = {
+                    if (attempts.incrementAndGet() == 1) json("{}", status = 403)
+                    else json("""{"success":true}""")
+                }
+            )
+        coordinator.isRecorderVisible = true
+        val job = job()
+        coordinator.recordings.begin(job)
+        coordinator.cameraRecordingStopped(job.id)
+        runBlocking { copied.await() }
+        for (segment in
+            listOf(
+                RecordedSegment(RecordingTrack.VIDEO, 0, 0.0, 8),
+                RecordedSegment(RecordingTrack.VIDEO, 1, 2.0, 8),
+            )) {
+            File(coordinator.recordings.directory(job.id), segment.fileName)
+                .writeBytes(ByteArray(8))
+            coordinator.recordings.add(segment, job.id)
+        }
+        coordinator.recordings.finish(job.id, 2.0)
+
+        awaitPhase(coordinator, LivePhase.Failed)
+        assertTrue(coordinator.recent.single().status is RecentStatus.Failed)
+        assertTrue(coordinator.recordings.job(job.id) != null)
+
+        coordinator.retryAfter()
+
+        assertEquals(RecentStatus.Uploading(0.0), coordinator.recent.single().status)
+        awaitPhase(coordinator, LivePhase.Done)
+        assertEquals(RecentStatus.Ready, coordinator.recent.single().status)
+    }
+
+    @Test
+    fun dismissingAFailedRowDiscardsItsRecording() {
+        val coordinator = coordinator()
+        val job = job()
+        coordinator.recordings.begin(job)
+        coordinator.cameraRecordingStopped(job.id)
+        runBlocking { copied.await() }
+        for (segment in
+            listOf(
+                RecordedSegment(RecordingTrack.VIDEO, 0, 0.0, 8),
+                RecordedSegment(RecordingTrack.VIDEO, 1, 2.0, 8),
+            )) {
+            File(coordinator.recordings.directory(job.id), segment.fileName)
+                .writeBytes(ByteArray(8))
+            coordinator.recordings.add(segment, job.id)
+        }
+        coordinator.recordings.finish(job.id, 2.0)
+        awaitPhase(coordinator, LivePhase.Failed)
+
+        coordinator.dismissAfter()
+        coordinator.dismiss(coordinator.recent.single())
+
+        assertTrue(coordinator.recent.isEmpty())
+    }
+
+    @Test
+    fun earlyCompletionsAreBoundedToTheVisibleList() {
+        val coordinator =
+            coordinator(sequentialCaps = true, completion = { json("""{"success":true}""") })
+        val jobs = List(RecordingCoordinator.KEPT + 1) { job() }
+        for (job in jobs) {
+            coordinator.recordings.begin(job)
+            for (segment in
+                listOf(
+                    RecordedSegment(RecordingTrack.VIDEO, 0, 0.0, 8),
+                    RecordedSegment(RecordingTrack.VIDEO, 1, 2.0, 8),
+                )) {
+                File(coordinator.recordings.directory(job.id), segment.fileName)
+                    .writeBytes(ByteArray(8))
+                coordinator.recordings.add(segment, job.id)
+            }
+            coordinator.recordings.finish(job.id, 2.0)
+        }
+        val done = runBlocking {
+            withTimeout(10_000) {
+                coordinator
+                    .updates()
+                    .filter { it.state?.phase == LivePhase.Done }
+                    .take(jobs.size)
+                    .toList()
+            }
+        }
+        assertEquals(jobs.size, done.map { it.capId }.distinct().size)
+
+        val statuses = jobs.map {
+            coordinator.cameraRecordingStopped(it.id)
+            coordinator.recent.first { row -> row.jobId == it.id }.status
+        }
+
+        assertEquals(RecordingCoordinator.KEPT, statuses.count { it == RecentStatus.Ready })
+        assertEquals(1, statuses.count { it is RecentStatus.Uploading })
+    }
+
+    private fun awaitPhase(coordinator: RecordingCoordinator, phase: LivePhase) {
+        runBlocking {
+            withTimeout(10_000) { coordinator.updates().first { it.state?.phase == phase } }
+        }
+    }
+}

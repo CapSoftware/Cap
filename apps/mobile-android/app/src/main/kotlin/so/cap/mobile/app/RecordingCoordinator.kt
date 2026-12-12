@@ -1,0 +1,270 @@
+package so.cap.mobile.app
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
+import so.cap.kit.CapApi
+import so.cap.kit.CapApiException
+import so.cap.kit.CapId
+import so.cap.kit.RecordingJob
+import so.cap.kit.RecordingUploadEvent
+import so.cap.kit.RecordingUploads
+import so.cap.mobile.R
+import so.cap.mobile.features.record.RecordModel
+
+sealed interface RecentStatus {
+    data class Uploading(val fraction: Double) : RecentStatus
+
+    data object Ready : RecentStatus
+
+    data class Failed(val message: String) : RecentStatus
+}
+
+data class RecentRecording(
+    val jobId: String,
+    val status: RecentStatus,
+    val capId: String? = null,
+    val shareUrl: String? = null,
+    val linkCopied: Boolean = false,
+    val durationSeconds: Double? = null,
+)
+
+class RecordingCoordinator(
+    val recordings: RecordingUploads,
+    private val api: CapApi,
+    private val scope: CoroutineScope,
+    private val clipboard: (String) -> Unit,
+    private val startUploads: () -> Unit,
+) : RecordingUploadFeed {
+    var session: SessionModel? = null
+        set(value) {
+            if (value?.credentials?.userId != field?.credentials?.userId) {
+                recent = emptyList()
+                links.clear()
+                completions.clear()
+                afterJobId = null
+            }
+            field = value
+        }
+
+    var activeModel: RecordModel? = null
+    var isRecorderVisible = false
+
+    var recent: List<RecentRecording> by mutableStateOf(emptyList())
+        private set
+
+    var afterJobId: String? by mutableStateOf(null)
+        private set
+
+    private val links = mutableMapOf<String, Pair<String, String>>()
+    private val completions =
+        object : LinkedHashMap<String, CompletedUpload>() {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, CompletedUpload>?
+            ) = size > KEPT
+        }
+    private var started = false
+
+    private data class CompletedUpload(val durationSeconds: Double?)
+
+    private val uploadUpdates = Channel<RecordingUploadUpdate>(Channel.UNLIMITED)
+
+    override fun updates(): Flow<RecordingUploadUpdate> = uploadUpdates.receiveAsFlow()
+
+    fun start() {
+        if (started) return
+        started = true
+        scope.launch { recordings.feed.collect(::handle) }
+    }
+
+    fun cameraRecordingStopped(jobId: String) {
+        val link = links.remove(jobId)
+        val completion = completions.remove(jobId)
+        insert(
+            RecentRecording(
+                jobId,
+                if (completion != null) RecentStatus.Ready else RecentStatus.Uploading(0.0),
+                link?.first,
+                link?.second,
+                durationSeconds =
+                    recordings.job(jobId)?.durationSeconds ?: completion?.durationSeconds,
+            )
+        )
+        afterJobId = jobId
+        copyLinkIfNewest(jobId)
+        recordings.job(jobId)?.let { publish(it, LivePhase.Uploading) }
+        startUploads()
+        session?.refreshLibraries()
+    }
+
+    fun deleteCap(capId: String) {
+        val id = CapId.parse(capId) ?: return
+        scope.launch {
+            try {
+                api.deleteCap(id)
+                session?.refreshLibraries()
+            } catch (_: CapApiException) {}
+        }
+    }
+
+    fun copyLink(item: RecentRecording) {
+        val shareUrl = item.shareUrl ?: return
+        clipboard(shareUrl)
+        recent = recent.map { it.copy(linkCopied = it.jobId == item.jobId) }
+    }
+
+    fun dismiss(item: RecentRecording) {
+        recent = recent.filterNot { it.jobId == item.jobId }
+    }
+
+    fun afterItem(): RecentRecording? {
+        val id = afterJobId ?: return null
+        return recent.firstOrNull { it.jobId == id }
+    }
+
+    fun openAfter(jobId: String) {
+        if (recent.any { it.jobId == jobId }) afterJobId = jobId
+    }
+
+    fun dismissAfter() {
+        val item = afterItem()
+        afterJobId = null
+        if (item?.status is RecentStatus.Failed) discardFailed(item.jobId)
+    }
+
+    fun retryAfter() {
+        val item = afterItem() ?: return
+        if (item.status !is RecentStatus.Failed) return
+        update(item.jobId) { it.copy(status = RecentStatus.Uploading(0.0)) }
+        recordings.retry(item.jobId)
+        startUploads()
+    }
+
+    fun renameAfter(title: String) {
+        val capId = afterItem()?.capId?.let(CapId::parse) ?: return
+        scope.launch {
+            try {
+                api.updateTitle(capId, title)
+                session?.refreshLibraries()
+            } catch (_: CapApiException) {
+                session
+                    ?.toasts
+                    ?.show(
+                        "Couldn't rename the recording",
+                        R.drawable.ic_warning,
+                        Toast.Style.Error,
+                    )
+            }
+        }
+    }
+
+    private fun discardFailed(jobId: String) {
+        val capId = recordings.job(jobId)?.capId ?: recent.firstOrNull { it.jobId == jobId }?.capId
+        recordings.dismissFailed(jobId)
+        capId?.let(::deleteCap)
+    }
+
+    private fun handle(event: RecordingUploadEvent) {
+        when (event) {
+            is RecordingUploadEvent.Created -> {
+                if (recent.any { it.jobId == event.jobId }) {
+                    update(event.jobId) { it.copy(capId = event.capId, shareUrl = event.shareUrl) }
+                    copyLinkIfNewest(event.jobId)
+                } else {
+                    links[event.jobId] = event.capId to event.shareUrl
+                }
+                val job = recordings.job(event.jobId)
+                if (job != null && job.phase != RecordingJob.Phase.RECORDING && !job.isFinished) {
+                    publish(job, LivePhase.Uploading)
+                    session?.refreshLibraries()
+                }
+            }
+            is RecordingUploadEvent.Progress -> {
+                if (event.total <= 0) return
+                val job = recordings.job(event.jobId) ?: return
+                if (job.phase == RecordingJob.Phase.RECORDING || job.isFinished) return
+                publish(job, LivePhase.Uploading)
+                val fraction = event.uploaded.toDouble() / event.total
+                update(event.jobId) {
+                    if (it.status is RecentStatus.Uploading) {
+                        it.copy(status = RecentStatus.Uploading(fraction))
+                    } else {
+                        it
+                    }
+                }
+            }
+            is RecordingUploadEvent.Completed -> {
+                if (recent.any { it.jobId == event.job.id }) completions.remove(event.job.id)
+                else completions[event.job.id] = CompletedUpload(event.job.durationSeconds)
+                update(event.job.id) { it.copy(status = RecentStatus.Ready) }
+                publish(event.job, LivePhase.Done)
+                session?.refreshLibraries()
+            }
+            is RecordingUploadEvent.Failed -> {
+                links.remove(event.job.id)
+                update(event.job.id) { it.copy(status = RecentStatus.Failed(event.message)) }
+                publish(event.job, LivePhase.Failed, event.message)
+                activeModel?.uploadFailed(event.job.id)
+                if (!isRecorderVisible) {
+                    session?.toasts?.show(event.message, R.drawable.ic_warning, Toast.Style.Error)
+                }
+                if (event.job.id != afterJobId) discardFailed(event.job.id)
+            }
+            is RecordingUploadEvent.Discarded -> {
+                if (event.job.phase == RecordingJob.Phase.FAILED) return
+                links.remove(event.jobId)
+                completions.remove(event.jobId)
+                recent = recent.filterNot { it.jobId == event.jobId }
+                if (afterJobId == event.jobId) afterJobId = null
+                val capId = event.job.capId ?: return
+                uploadUpdates.trySend(RecordingUploadUpdate(capId, event.job.title, null))
+            }
+        }
+    }
+
+    private fun publish(job: RecordingJob, phase: LivePhase, message: String? = null) {
+        val capId = job.capId ?: return
+        val fraction =
+            if (job.totalBytes > 0) job.uploadedBytes.toDouble() / job.totalBytes else 0.0
+        val item = recent.firstOrNull { it.jobId == job.id }
+        uploadUpdates.trySend(
+            RecordingUploadUpdate(
+                capId,
+                job.title,
+                LiveState(
+                    phase,
+                    fraction,
+                    message,
+                    capId,
+                    shareUrl = item?.shareUrl ?: links[job.id]?.second,
+                    linkCopied = item?.linkCopied == true,
+                ),
+            )
+        )
+    }
+
+    private fun update(jobId: String, change: (RecentRecording) -> RecentRecording) {
+        recent = recent.map { if (it.jobId == jobId) change(it) else it }
+    }
+
+    private fun insert(item: RecentRecording) {
+        recent = (listOf(item) + recent).take(KEPT)
+    }
+
+    private fun copyLinkIfNewest(jobId: String) {
+        val item = recent.firstOrNull() ?: return
+        if (item.jobId != jobId || item.linkCopied || item.shareUrl == null) return
+        copyLink(item)
+        if (!isRecorderVisible) session?.toasts?.show("Link copied", R.drawable.ic_link)
+    }
+
+    companion object {
+        const val KEPT = 6
+        const val SHOWN = 3
+    }
+}
