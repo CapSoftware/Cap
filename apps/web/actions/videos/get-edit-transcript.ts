@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
-import { videoEdits, videos } from "@cap/database/schema";
+import { videos } from "@cap/database/schema";
 import { userIsPro } from "@cap/utils";
 import { Storage } from "@cap/web-backend";
 import type { Video } from "@cap/web-domain";
@@ -14,11 +14,8 @@ import {
 	type EditTranscript,
 	type EditTranscriptBackfillStatus,
 	getEditTranscriptBackfillStatus,
-	getEditTranscriptObjectKey,
-	parseEditTranscript,
-	remapEditTranscriptThroughSpec,
 } from "@/lib/edit-transcript";
-import { decryptEditTranscriptObject } from "@/lib/edit-transcript-storage";
+import { readCurrentEditTranscript } from "@/lib/edit-transcript-current";
 import { runPromise } from "@/lib/server";
 import { decodeStorageVideo } from "@/lib/video-storage";
 import { backfillEditTranscriptWorkflow } from "@/workflows/transcribe";
@@ -100,43 +97,13 @@ function isFreshProcessingStatus(status: EditTranscriptBackfillStatus) {
 	);
 }
 
-function isDurationCurrent(durationMs: number, expectedSeconds: number) {
-	return Math.abs(durationMs - Math.round(expectedSeconds * 1000)) <= 250;
-}
-
-/**
- * Reads the stored word transcript. Stored words always describe the ORIGINAL
- * media, so for edited videos they are checked against the edit spec's source
- * duration and remapped onto the current output timeline before being returned.
- */
-async function readCurrentEditTranscript(
+function readCurrentEditTranscriptFromBucket(
 	bucket: Awaited<ReturnType<typeof loadEditableTranscriptVideo>>["bucket"],
 	video: typeof videos.$inferSelect,
 ): Promise<EditTranscript | null> {
-	const content = await getOptionalObject(
-		bucket,
-		getEditTranscriptObjectKey(video.ownerId, video.id),
+	return readCurrentEditTranscript(video, (key) =>
+		getOptionalObject(bucket, key),
 	);
-	const decrypted = content
-		? decryptEditTranscriptObject(content, video.ownerId, video.id)
-		: null;
-	const transcript = decrypted ? parseEditTranscript(decrypted) : null;
-	if (!transcript) return null;
-
-	const [edit] = await db()
-		.select({ editSpec: videoEdits.editSpec })
-		.from(videoEdits)
-		.where(eq(videoEdits.videoId, video.id));
-
-	if (!edit?.editSpec) {
-		return isDurationCurrent(transcript.durationMs, video.duration ?? 0)
-			? transcript
-			: null;
-	}
-
-	return isDurationCurrent(transcript.durationMs, edit.editSpec.sourceDuration)
-		? remapEditTranscriptThroughSpec(transcript, edit.editSpec)
-		: null;
 }
 
 export async function getEditTranscript(
@@ -144,7 +111,7 @@ export async function getEditTranscript(
 ): Promise<EditTranscriptResponse> {
 	try {
 		const { video, bucket } = await loadEditableTranscriptVideo(videoId);
-		const transcript = await readCurrentEditTranscript(bucket, video);
+		const transcript = await readCurrentEditTranscriptFromBucket(bucket, video);
 
 		if (transcript) {
 			return { status: "ready", transcript };
@@ -260,7 +227,7 @@ export async function requestEditTranscript(
 ): Promise<EditTranscriptResponse> {
 	try {
 		const { user, video, bucket } = await loadEditableTranscriptVideo(videoId);
-		const transcript = await readCurrentEditTranscript(bucket, video);
+		const transcript = await readCurrentEditTranscriptFromBucket(bucket, video);
 		if (transcript) {
 			return { status: "ready", transcript };
 		}
@@ -270,7 +237,10 @@ export async function requestEditTranscript(
 			return { status: "processing" };
 		}
 
-		const transcriptAfterClaim = await readCurrentEditTranscript(bucket, video);
+		const transcriptAfterClaim = await readCurrentEditTranscriptFromBucket(
+			bucket,
+			video,
+		);
 		if (transcriptAfterClaim) {
 			await clearEditTranscriptBackfill(videoId, claim.requestId);
 			return { status: "ready", transcript: transcriptAfterClaim };

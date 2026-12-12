@@ -47,6 +47,12 @@ export const ASSEMBLYAI_SUPPORTED_LANGUAGES = [
 	"he",
 ] as const satisfies readonly AiGenerationLanguageCode[];
 
+// Only for transcribing a whole recording in one pass. Live chunks are
+// transcribed separately, and their speaker labels would not agree across chunks.
+export const ASSEMBLYAI_RECORDING_SPEAKER_OPTIONS = {
+	speaker_labels: true,
+} as const;
+
 export function getAssemblyAITranscriptionOptions(
 	language: AiGenerationLanguage,
 ) {

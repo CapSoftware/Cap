@@ -3,6 +3,7 @@ export interface AssemblyAIWord {
 	start: number;
 	end: number;
 	confidence?: number;
+	speaker?: string | null;
 }
 
 export interface AssemblyAIResult {
@@ -47,6 +48,7 @@ export function formatToWebVTT(result: AssemblyAIResult): string {
 		const shouldBreak =
 			/[,.!?;:]$/.test(word.text) ||
 			(nextWord && nextWord.start - word.end > 500) ||
+			(nextWord && (nextWord.speaker ?? null) !== (word.speaker ?? null)) ||
 			wordCount === 8;
 
 		if (shouldBreak) {

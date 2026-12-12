@@ -22,6 +22,7 @@ import { Either, Option, Schema } from "effect";
 import { FatalError } from "workflow";
 import { start } from "workflow/api";
 import {
+	ASSEMBLYAI_RECORDING_SPEAKER_OPTIONS,
 	createAssemblyAIClient,
 	getAssemblyAITranscriptionOptions,
 } from "@/lib/assemblyai";
@@ -790,6 +791,7 @@ async function transcribeWithAssemblyAI(
 	const transcript = await client.transcripts.transcribe({
 		audio: audioBuffer,
 		...getAssemblyAITranscriptionOptions(language),
+		...ASSEMBLYAI_RECORDING_SPEAKER_OPTIONS,
 		disfluencies: true,
 	});
 
@@ -840,6 +842,7 @@ async function transcribeEditTranscriptWithAssemblyAI(
 	const transcript = await client.transcripts.transcribe({
 		audio: audioBuffer,
 		...getAssemblyAITranscriptionOptions("auto"),
+		...ASSEMBLYAI_RECORDING_SPEAKER_OPTIONS,
 		disfluencies: true,
 	});
 
