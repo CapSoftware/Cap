@@ -12,6 +12,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.features.home.SheetField
 import so.cap.mobile.features.home.rememberSheetFocus
 
@@ -21,7 +23,8 @@ internal fun RenameDialog(title: String, onSave: (String) -> Unit, onDismiss: ()
     val save = { onSave(state.text.toString()) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.cap_rename_title)) },
+        containerColor = CapTheme.colors.canvas,
+        title = { Text(stringResource(R.string.cap_rename_title), style = CapType.panelHeading) },
         text = {
             val focus = rememberSheetFocus()
             SheetField(

@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
@@ -28,6 +29,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -174,7 +176,8 @@ class SettingsTest {
         tab("Settings").performClick()
 
         compose.onNode(hasText("Plan")).performScrollTo().assertIsDisplayed()
-        compose.onNode(hasText("Cap Pro")).assertIsDisplayed()
+        compose.onNode(hasText("Cap Pro")).performScrollTo().assertIsDisplayed()
+        row("Open dashboard").assertIsEnabled()
         compose.onNode(hasText("Upgrade to Cap Pro")).assertDoesNotExist()
     }
 
@@ -184,8 +187,8 @@ class SettingsTest {
         tab("Settings").performClick()
 
         compose.onNode(hasText("Plan")).performScrollTo().assertIsDisplayed()
-        compose.onNode(hasText("Free")).assertIsDisplayed()
-        compose.onNode(hasText("Folders")).performScrollTo()
+        compose.onNode(hasText("Free")).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText("New folder")).performScrollTo()
         compose.onNode(hasText("Upgrade to Cap Pro")).assertDoesNotExist()
     }
 
@@ -198,12 +201,14 @@ class SettingsTest {
         compose.onNode(hasText("Plan")).performScrollTo().assertIsDisplayed()
         val retry = compose.onNode(hasText("Retry") and hasClickAction())
         retry.performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText("Unavailable")).assertIsDisplayed()
+        compose.onNode(hasText("Free")).assertDoesNotExist()
         relay.planStatus = null
         relay.planBody = plan(upgraded = false)
         retry.performClick()
 
         compose.waitUntil(10_000) { session?.plan?.upgraded == false }
-        compose.onNode(hasText("Free")).assertIsDisplayed()
+        compose.onNode(hasText("Free")).performScrollTo().assertIsDisplayed()
         compose.onNode(hasText("Retry") and hasClickAction()).assertDoesNotExist()
     }
 
@@ -212,14 +217,14 @@ class SettingsTest {
         launch(session = empty)
         tab("Settings").performClick()
         compose.onNode(hasText("Plan")).performScrollTo().assertIsDisplayed()
-        compose.onNode(hasText("Free")).assertIsDisplayed()
+        compose.onNode(hasText("Free")).performScrollTo().assertIsDisplayed()
 
         relay.planBody = plan(upgraded = true)
         scenario.moveToState(Lifecycle.State.CREATED)
         scenario.moveToState(Lifecycle.State.RESUMED)
 
         compose.waitUntil(10_000) { session?.plan?.upgraded == true }
-        compose.onNode(hasText("Cap Pro")).assertIsDisplayed()
+        compose.onNode(hasText("Cap Pro")).performScrollTo().assertIsDisplayed()
         compose.onNode(hasText("Upgrade to Cap Pro")).assertDoesNotExist()
     }
 
@@ -227,11 +232,12 @@ class SettingsTest {
     fun notificationSwitchesSaveAndStayAfterARelaunch() {
         launch()
         openNotifications()
+        row("Android notification settings").performScrollTo().assertIsEnabled()
         switch("Views").assertIsOn()
         switch("Reactions").assertIsOn()
 
-        switch("Views").performClick()
-        switch("Reactions").performClick()
+        switch("Views").scrollToAndClick()
+        switch("Reactions").scrollToAndClick()
         awaitSaves(2)
 
         switch("Views").assertIsOff()
@@ -245,8 +251,8 @@ class SettingsTest {
         switch("Views").assertIsOff()
         switch("Reactions").assertIsOff()
 
-        switch("Views").performClick()
-        switch("Reactions").performClick()
+        switch("Views").scrollToAndClick()
+        switch("Reactions").scrollToAndClick()
         awaitSaves(4)
 
         switch("Views").assertIsOn()
@@ -261,18 +267,31 @@ class SettingsTest {
         launch()
         tab("Settings").performClick()
         row("Delete account").scrollToAndClick()
-        val request = compose.onNode(hasText("Request account deletion") and hasClickAction())
-        val field = compose.onNode(hasContentDescription("Type DELETE to confirm"))
+        val request = row("Continue")
+        val field = compose.onNode(hasContentDescription("Type DELETE to continue"))
         request.assertIsNotEnabled()
 
         field.performTextInput("delete")
+        request.assertIsNotEnabled()
+        field.performTextReplacement("DELETE ")
         request.assertIsNotEnabled()
         field.performTextReplacement("DELETE")
         request.assertIsEnabled()
 
         request.performScrollTo().performClick()
         compose.onNode(hasText("Delete your Cap account?")).assertIsDisplayed()
-        compose.onNode(hasText("You'll be signed out on this device.")).assertIsDisplayed()
+        compose
+            .onNode(
+                hasText(
+                    "Request permanent deletion for richie@cap.so? You'll be signed out on this device. This can't be undone."
+                )
+            )
+            .assertIsDisplayed()
+        row("Request deletion").assertIsEnabled()
+        row("Keep account").performClick()
+        compose.onNode(hasText("Delete your Cap account?")).assertDoesNotExist()
+        field.assertIsNotFocused()
+        request.scrollToAndClick()
         compose.onNode(hasText("Cancel")).performClick()
         compose.onNode(hasText("Delete your Cap account?")).assertDoesNotExist()
         field.assertIsNotFocused()
@@ -280,19 +299,59 @@ class SettingsTest {
     }
 
     @Test
+    fun profileUsesTheSignedInAccountAndOffersNoRemovalWithoutAPhoto() {
+        launch()
+        tab("Settings").performClick()
+        row("richie@cap.so").scrollToAndClick()
+        compose
+            .onNode(hasContentDescription("First name") and hasText("Richie"))
+            .assertIsDisplayed()
+        compose
+            .onNode(hasContentDescription("Last name (optional)") and hasText("McIlroy"))
+            .assertIsDisplayed()
+        row("Save changes").assertIsNotEnabled()
+        row("Change photo").scrollToAndClick()
+        compose.onNode(hasText("Profile picture")).assertIsDisplayed()
+        row("Choose a photo").assertIsEnabled()
+        compose.onNode(hasText("Remove photo")).assertDoesNotExist()
+        row("Cancel").performClick()
+        compose.onNode(hasContentDescription("First name")).performTextReplacement("Edited")
+        row("Save changes").performScrollTo().assertIsEnabled()
+        compose.onNode(hasContentDescription("Back")).performClick()
+        row("richie@cap.so").performScrollTo().assertIsDisplayed()
+        assertFalse(relay.requests.any { it.startsWith("PATCH /api/mobile/user/profile") })
+    }
+
+    @Test
+    fun usageSharingRequiresAChoiceAndPersistsOnThisDevice() {
+        launch()
+        tab("Settings").performClick()
+        val consent = switch("Share usage analytics")
+        consent.performScrollTo().assertIsOff()
+        consent.performClick()
+        await { runBlocking { app.services.settings.shareUsageAnalytics.first() } }
+        relaunch()
+        tab("Settings").performClick()
+        switch("Share usage analytics").performScrollTo().assertIsOn().performClick()
+        await { runBlocking { !app.services.settings.shareUsageAnalytics.first() } }
+        switch("Share usage analytics").assertIsOff()
+    }
+
+    @Test
     fun recordingDefaultsCanBeChangedAndStayAfterARelaunch() {
         launch()
         tab("Settings").performClick()
-        row("Quality").scrollToAndClick()
-
-        compose.onNode(hasText("1440") and isSelectable()).performClick()
-        compose.onNode(hasText("30") and isSelectable()).performClick()
-        compose.onNode(hasText("10") and isSelectable()).performClick()
-        compose.onNode(hasContentDescription("Start with the microphone on")).performClick()
+        row("Recording defaults").scrollToAndClick()
+        val quality = 1440
+        val choice = hasText("${quality}p") and isSelectable()
+        compose.onNode(choice).scrollToAndClick()
+        compose.onNode(hasText("30") and isSelectable()).scrollToAndClick()
+        compose.onNode(hasText("10 s") and isSelectable()).scrollToAndClick()
+        switch("Microphone").scrollToAndClick()
         await {
             kotlinx.coroutines.runBlocking {
                 val defaults = app.services.settings.recordingDefaults()
-                defaults.quality == 1440 &&
+                defaults.quality == quality &&
                     defaults.framesPerSecond == 30 &&
                     defaults.countdownSeconds == 10 &&
                     !defaults.microphoneOn
@@ -301,28 +360,29 @@ class SettingsTest {
 
         relaunch()
         tab("Settings").performClick()
-        compose.onNode(hasText("1440p")).assertIsDisplayed()
-        compose.onNode(hasText("30")).assertIsDisplayed()
-        compose.onNode(hasText("10 s")).assertIsDisplayed()
-
-        row("Quality").scrollToAndClick()
-        compose.onNode(hasText("1440") and isSelectable()).assertIsSelected()
-        compose.onNode(hasText("30") and isSelectable()).assertIsSelected()
-        compose.onNode(hasText("10") and isSelectable()).assertIsSelected()
-        compose.onNode(hasContentDescription("Start with the microphone on")).assertIsOff()
+        row("Recording defaults").scrollToAndClick()
+        compose.onNode(choice).performScrollTo().assertIsDisplayed().assertIsSelected()
+        compose
+            .onNode(hasText("30") and isSelectable())
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertIsSelected()
+        compose
+            .onNode(hasText("10 s") and isSelectable())
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertIsSelected()
+        switch("Microphone").assertIsOff()
     }
 
     @Test
     fun noCameraDefaultIsOfferedWhileNoRecordingCanUseIt() {
         launch()
         tab("Settings").performClick()
-        compose.onNode(hasText("Microphone on")).assertExists()
-        compose.onNode(hasText("Camera on")).assertDoesNotExist()
-
-        row("Quality").scrollToAndClick()
-
-        compose.onNode(hasText("Start with the microphone on")).assertIsDisplayed()
-        compose.onNode(hasText("Start with the camera on")).assertDoesNotExist()
+        compose.onNode(hasText("Camera")).assertDoesNotExist()
+        row("Recording defaults").scrollToAndClick()
+        switch("Microphone").performScrollTo().assertIsDisplayed()
+        switch("Camera").assertDoesNotExist()
     }
 
     @Test
@@ -333,9 +393,18 @@ class SettingsTest {
 
         compose.onNode(hasText("Cap") and isSelectable()).assertIsSelected()
         compose.onNode(hasText("Acme Studio") and isSelectable()).performClick()
+        row("Stay in Cap").performClick()
+        compose.onNode(hasText("Acme Studio") and isSelectable()).assertIsNotSelected()
+        assertEquals("org_cap", session?.organizationId)
+        compose.onNode(hasText("Acme Studio") and isSelectable()).performClick()
+        row("Switch to Acme Studio").performClick()
         await { session?.organizationId == "org_acme" }
         compose.onNode(hasText("Acme Studio") and isSelectable()).assertIsSelected()
-        compose.onNode(hasText("Create or join an organisation at cap.so.")).assertIsDisplayed()
+        row("View Acme Studio settings").performScrollTo().assertIsDisplayed()
+        compose
+            .onNode(hasText("Create or join an organisation at cap.so."))
+            .performScrollTo()
+            .assertIsDisplayed()
     }
 
     @Test
@@ -349,7 +418,7 @@ class SettingsTest {
         }
         tab("Settings").performClick()
 
-        row("Folders").scrollToAndClick()
+        row("New folder").scrollToAndClick()
 
         compose.onNode(hasText("New folder") and isHeading()).assertIsDisplayed()
     }
@@ -361,12 +430,13 @@ class SettingsTest {
 
         listOf(
                 "Plan",
-                "Folders",
+                "New folder",
                 "Import from Loom",
-                "View the Cap dashboard",
-                "Help & Support",
-                "Privacy Policy",
-                "Terms of Service",
+                "Open dashboard",
+                "App permissions",
+                "Help",
+                "Privacy policy",
+                "Terms of service",
                 "Delete account",
             )
             .forEach { label ->
