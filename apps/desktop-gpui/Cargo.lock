@@ -1239,19 +1239,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "build-time"
-version = "0.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1219c19fc29b7bfd74b7968b420aff5bc951cf517800176e795d6b2300dd382"
-dependencies = [
- "chrono",
- "once_cell",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "built"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1403,7 +1390,6 @@ dependencies = [
  "serde",
  "serde_json",
  "specta",
- "thiserror 1.0.69",
  "tokio",
  "tracing",
  "uuid",
@@ -1472,7 +1458,6 @@ dependencies = [
  "cidre",
  "libc",
  "libloading 0.9.0",
- "ndarray 0.16.1",
  "ort",
  "tracing",
  "wgpu 25.0.2",
@@ -1734,8 +1719,6 @@ dependencies = [
  "cap-media-info",
  "cidre",
  "ffmpeg-next",
- "serde",
- "serde_json",
  "thiserror 1.0.69",
  "tracing",
  "workspace-hack",
@@ -1766,7 +1749,6 @@ dependencies = [
  "imgref",
  "rgb",
  "thiserror 1.0.69",
- "tracing",
  "workspace-hack",
 ]
 
@@ -1776,7 +1758,6 @@ version = "0.1.0"
 dependencies = [
  "cap-d3d-adapter",
  "cap-media-info",
- "futures",
  "scap-direct3d",
  "thiserror 1.0.69",
  "tracing",
@@ -1794,7 +1775,6 @@ dependencies = [
  "cap-editor",
  "cap-enc-ffmpeg",
  "cap-enc-gif",
- "cap-flags",
  "cap-media",
  "cap-media-info",
  "cap-project",
@@ -1827,20 +1807,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "cap-flags"
-version = "0.1.0"
-dependencies = [
- "serde",
- "specta",
- "workspace-hack",
-]
-
-[[package]]
 name = "cap-frame-converter"
 version = "0.1.0"
 dependencies = [
- "cap-media-info",
- "crossbeam-channel",
  "ffmpeg-next",
  "flume 0.11.1",
  "parking_lot",
@@ -1906,14 +1875,10 @@ dependencies = [
 name = "cap-mediafoundation-ffmpeg"
 version = "0.1.0"
 dependencies = [
- "cap-media-info",
  "cap-mediafoundation-utils",
  "ffmpeg-next",
- "flume 0.11.1",
- "thiserror 1.0.69",
  "tracing",
  "windows 0.60.0",
- "windows-numerics 0.2.0",
  "workspace-hack",
 ]
 
@@ -1922,7 +1887,6 @@ name = "cap-mediafoundation-utils"
 version = "0.1.0"
 dependencies = [
  "windows 0.60.0",
- "windows-core 0.60.1",
  "workspace-hack",
 ]
 
@@ -2003,7 +1967,6 @@ dependencies = [
  "bincode",
  "cap-cursor-info",
  "either",
- "log",
  "relative-path",
  "serde",
  "serde_json",
@@ -2032,7 +1995,6 @@ dependencies = [
  "cap-enc-ffmpeg",
  "cap-enc-mediafoundation",
  "cap-fail",
- "cap-flags",
  "cap-frame-converter",
  "cap-media",
  "cap-media-info",
@@ -2071,8 +2033,6 @@ dependencies = [
  "pipewire",
  "relative-path",
  "replace_with",
- "retry",
- "ringbuf",
  "scap-cpal",
  "scap-direct3d",
  "scap-ffmpeg",
@@ -2102,12 +2062,10 @@ dependencies = [
  "anyhow",
  "ash",
  "bezier_easing",
- "build-time",
  "bytemuck",
  "cap-camera-effects",
  "cap-cursor-info",
  "cap-enc-ffmpeg",
- "cap-flags",
  "cap-project",
  "cap-video-decode",
  "cidre",
@@ -2135,7 +2093,6 @@ dependencies = [
  "tokio",
  "tracing",
  "wgpu 25.0.2",
- "wgpu-core 25.0.2",
  "wgpu-hal 25.0.2",
  "windows 0.58.0",
  "windows 0.60.0",
@@ -2169,14 +2126,11 @@ dependencies = [
  "flume 0.11.1",
  "futures",
  "libc",
- "nix 0.29.0",
  "serde",
  "serde_json",
  "tokio",
  "tracing",
- "uuid",
  "windows 0.58.0",
- "windows-sys 0.52.0",
  "workspace-hack",
  "zbus",
 ]
@@ -7063,21 +7017,6 @@ checksum = "308d96db8debc727c3fd9744aac51751243420e46edf401010908da7f8d5e57c"
 
 [[package]]
 name = "ndarray"
-version = "0.16.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "882ed72dce9365842bf196bdeedf5055305f11fc8c03dee7bb0194a6cad34841"
-dependencies = [
- "matrixmultiply",
- "num-complex",
- "num-integer",
- "num-traits",
- "portable-atomic",
- "portable-atomic-util",
- "rawpointer",
-]
-
-[[package]]
-name = "ndarray"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "520080814a7a6b4a6e9070823bb24b4531daac8c4627e08ba5de8c5ef2f2752d"
@@ -7142,18 +7081,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47b6b097ecb1cbfed438542d16e84fd7ad9b0c76c8a65b7f9039212a3d14dc7f"
 dependencies = [
  "unicode-segmentation",
-]
-
-[[package]]
-name = "nix"
-version = "0.29.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "71e2746dc3a24dd78b3cfcb7be93368c6de9963d30f43a6a73998a9cf4b17b46"
-dependencies = [
- "bitflags 2.13.1",
- "cfg-if",
- "cfg_aliases",
- "libc",
 ]
 
 [[package]]
@@ -8098,7 +8025,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d7de3af33d24a745ffb8fab904b13478438d1cd52868e6f17735ef6e1f8bf133"
 dependencies = [
  "libloading 0.9.0",
- "ndarray 0.17.2",
+ "ndarray",
  "ort-sys",
  "smallvec",
  "tracing",
@@ -8124,7 +8051,7 @@ checksum = "9cf20a545b305cf1da722b236b5155c9bb35f1d5ceb28c048bd96ca842f41b5b"
 dependencies = [
  "android_system_properties",
  "log",
- "nix 0.31.3",
+ "nix",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "objc2-ui-kit",
@@ -8165,7 +8092,7 @@ checksum = "ac2c29bb70e3b63ddfa9af7cbb66f87a200550a5f6a5ac82fabf527b270c6615"
 dependencies = [
  "eyre",
  "hound",
- "ndarray 0.17.2",
+ "ndarray",
  "ort",
  "realfft",
  "serde",
@@ -9606,15 +9533,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "retry"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1cab9bd343c737660e523ee69f788018f3db686d537d2fd0f99c9f747c1bda4f"
-dependencies = [
- "rand 0.9.5",
-]
-
-[[package]]
 name = "rfd"
 version = "0.15.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9941,7 +9859,6 @@ name = "scap-screencapturekit"
 version = "0.1.0"
 dependencies = [
  "cidre",
- "futures",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -9962,7 +9879,6 @@ dependencies = [
  "rustix 1.1.4",
  "serde",
  "specta",
- "tokio",
  "tracing",
  "uuid",
  "wayland-client",
@@ -14070,7 +13986,7 @@ dependencies = [
  "log",
  "memchr",
  "miniz_oxide",
- "ndarray 0.17.2",
+ "ndarray",
  "nom 7.1.3",
  "num-complex",
  "num-integer",
