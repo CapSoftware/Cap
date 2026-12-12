@@ -70,6 +70,7 @@ sealed interface Route : NavKey {
 
 @Composable
 fun MainShell(session: SessionModel, settings: @Composable () -> Unit) {
+    SystemBarIcons()
     var tab by rememberSaveable { mutableStateOf(AppTab.Caps) }
     var recorderOpen by rememberSaveable { mutableStateOf(false) }
     val capsStack = rememberNavBackStack(Route.Caps)
@@ -92,9 +93,9 @@ fun MainShell(session: SessionModel, settings: @Composable () -> Unit) {
     }
     if (linkSheetOpen) {
         OpenLinkSheet(
-            onOpen = { id ->
+            onOpen = { target ->
                 linkSheetOpen = false
-                capsStack.add(Route.Cap(id.rawValue))
+                capsStack.add(Route.Cap(target.id.rawValue))
             },
             onCancel = { linkSheetOpen = false },
         )

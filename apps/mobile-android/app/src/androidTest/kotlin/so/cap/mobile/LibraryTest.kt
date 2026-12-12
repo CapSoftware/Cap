@@ -1,9 +1,11 @@
 package so.cap.mobile
 
 import android.content.Intent
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -20,6 +22,7 @@ import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
@@ -27,6 +30,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
@@ -158,6 +162,28 @@ class LibraryTest {
 
     private fun chip(title: String) = compose.onNode(hasText(title) and isSelectable())
 
+    private fun assertWholeLabel(title: String) {
+        val node =
+            compose
+                .onNode(hasText(title), useUnmergedTree = true)
+                .assertIsDisplayed()
+                .fetchSemanticsNode()
+        val layouts = mutableListOf<TextLayoutResult>()
+        node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+        val layout = layouts.single()
+        assertEquals("$title split across lines", 1, layout.lineCount)
+        assertFalse("$title was truncated", layout.isLineEllipsized(0))
+    }
+
+    private fun scopeChoice(title: String): SemanticsNodeInteraction {
+        val picker = hasContentDescription("Choose space")
+        if (compose.onAllNodes(picker).fetchSemanticsNodes().isNotEmpty()) {
+            compose.onNode(picker).performClick()
+            return chip(title).performScrollTo()
+        }
+        return chip(title)
+    }
+
     private fun sent(part: String) = relay.requests.any { part in it }
 
     private fun isPublic(title: String) =
@@ -193,6 +219,76 @@ class LibraryTest {
         compose.onNode(hasText(relay.capTitles.size.toString())).assertIsDisplayed()
         compose.onNode(card(relay.capTitles.first())).assertIsDisplayed()
         assertTrue(sent("GET /api/mobile/caps?"))
+    }
+
+    @Test
+    fun aSearchStaysInTheListUntilAnotherPageIsRequested() {
+        relay.pageSize = 14
+        relay.refusesLaterPages = true
+        launch()
+        val title = relay.capTitles.last()
+        compose.onNode(hasContentDescription("Search this list")).performClick()
+        field().assertIsFocused().performTextInput(title.take(6))
+        field().performImeAction()
+        compose.onNode(hasText("No matches yet")).assertIsDisplayed()
+        compose.onNode(hasText("My Caps · Titles and folders loaded so far")).assertIsDisplayed()
+        assertFalse(sent("page=2"))
+
+        compose.onNode(hasText("Load more")).performClick()
+        val retry = compose.onNode(hasText("Couldn't load more. Tap to retry.")).assertIsDisplayed()
+        relay.refusesLaterPages = false
+        retry.performClick()
+        compose.onNode(card(title)).assertIsDisplayed()
+        assertEquals(2, relay.requests.count { "page=2&" in it })
+        assertFalse(sent("page=3"))
+
+        compose.onNode(hasContentDescription("Clear search")).performClick()
+        field().assertIsFocused().performTextInput("does not exist")
+        compose.onNode(hasText("No matches")).assertIsDisplayed()
+        field().performImeAction()
+        scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        chip("My Caps").assertIsDisplayed()
+        field().assertDoesNotExist()
+    }
+
+    @Test
+    fun theSelectedResultStaysInViewAfterOpeningACap() {
+        launch()
+        val title = relay.capTitles.last { it.contains("e", ignoreCase = true) }
+        compose.onNode(hasContentDescription("Search this list")).performClick()
+        field().performTextInput("e")
+        field().performImeAction()
+        compose.onNode(list).performScrollToNode(card(title))
+        compose.onNode(card(title)).performClick()
+        compose.onNode(hasContentDescription("Back")).performClick()
+        compose.onNode(hasText("e") and hasSetTextAction()).assertIsDisplayed()
+        compose.onNode(card(title)).assertIsDisplayed()
+    }
+
+    @Test
+    fun openingAFolderKeepsTheParentSearchAndTheFolderGetsItsOwnSearch() {
+        launch()
+        compose.onNode(hasContentDescription("Search this list")).performClick()
+        field().performTextInput("LaUnCh")
+        field().performImeAction()
+        compose.onNode(hasContentDescription("Launch folder, 4 Caps")).performClick()
+        folder = LibraryKey("org_cap", LibraryScope.Personal, "folder_launch")
+        heading("Launch").assertIsDisplayed()
+        compose.onNode(hasContentDescription("Search this folder")).performClick()
+        field().performTextInput("no such title")
+        compose.onNode(hasText("No matches")).assertIsDisplayed()
+        compose.onNode(hasText("Launch · Titles in this folder")).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Close search")).performClick()
+        heading("Launch").assertIsDisplayed()
+
+        folder = null
+        compose.onNode(hasContentDescription("Back")).performClick()
+        compose.onNode(hasText("LaUnCh") and hasSetTextAction()).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Launch folder, 4 Caps")).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Close search")).performClick()
+        scopeChoice("Design").performClick()
+        compose.onNode(hasContentDescription("Search this list")).performClick()
+        compose.onNode(hasText("LaUnCh")).assertDoesNotExist()
     }
 
     @Test
@@ -239,14 +335,31 @@ class LibraryTest {
     fun choosingASpaceShowsItsCapsAndChoosingMyCapsComesBack() {
         launch()
 
-        chip("Design").performClick()
+        scopeChoice("Design").performClick()
         chip("Design").assertIsDisplayed()
         chip("Design").assertIsSelected()
         assertTrue(sent("spaceId=space_design"))
 
-        chip("My Caps").performClick()
+        scopeChoice("My Caps").performClick()
         chip("My Caps").assertIsDisplayed()
         chip("My Caps").assertIsSelected()
+    }
+
+    @Test
+    fun choosingTheLastSpaceKeepsSortAndSelectionIndependent() {
+        launch()
+        scopeChoice("Engineering").assertIsDisplayed().performClick()
+        chip("Engineering").assertIsDisplayed().assertIsSelected()
+        assertWholeLabel("Engineering")
+        assertTrue(sent("spaceId=space_eng"))
+        compose.onNode(hasContentDescription("Sort Caps")).performClick()
+        chip("Most viewed").performClick()
+        compose.onNode(hasText("Most viewed") and hasClickAction()).assertIsDisplayed()
+        chip("Engineering").assertIsDisplayed().assertIsSelected()
+        assertWholeLabel("Engineering")
+        assertWholeLabel("Most viewed")
+        scopeChoice("My Caps").performClick()
+        chip("My Caps").assertIsDisplayed().assertIsSelected()
     }
 
     @Test
@@ -254,11 +367,9 @@ class LibraryTest {
         relay.emptySpaceId = "space_design"
         launch()
 
-        chip("Design").performClick()
+        scopeChoice("Design").performClick()
         chip("Design").assertIsDisplayed().assertIsSelected()
-        chip("My Caps").assertIsDisplayed()
-
-        chip("My Caps").performClick()
+        scopeChoice("My Caps").assertIsDisplayed().performClick()
         compose.onNode(card(relay.capTitles.first())).assertIsDisplayed()
     }
 
@@ -269,17 +380,13 @@ class LibraryTest {
 
         val spaceRequests = { relay.requests.count { "spaceId=space_design" in it } }
         val before = spaceRequests()
-        chip("Design").performClick()
+        scopeChoice("Design").performClick()
         await { spaceRequests() > before }
 
         compose.onNode(list).performScrollToNode(hasText("No Caps yet."))
-        compose
-            .onNode(
-                hasText(
-                    "Press the shutter. Your first Cap lands here with its link already copied."
-                )
-            )
-            .assertIsDisplayed()
+        compose.onNode(hasText("Caps shared to this space will appear here.")).assertIsDisplayed()
+        chip("Design").assertIsSelected()
+        button("Add").assertIsDisplayed()
     }
 
     @Test
@@ -498,13 +605,11 @@ class LibraryTest {
         launch(nobody)
 
         compose.onNode(hasText("No Caps yet.")).assertIsDisplayed()
+        compose.onNode(hasText("Use Add to record or upload your first Cap.")).assertIsDisplayed()
+        button("Add").assertIsDisplayed().performClick()
         compose
-            .onNode(
-                hasText(
-                    "Press the shutter. Your first Cap lands here with its link already copied."
-                )
-            )
+            .onNode(hasText("Record") and hasClickAction() and !isSelectable())
             .assertIsDisplayed()
-        button("Add").assertIsDisplayed()
+        compose.onNode(hasText("Upload from Files")).assertIsDisplayed()
     }
 }
