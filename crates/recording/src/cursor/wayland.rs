@@ -8,8 +8,8 @@
 
 use super::{
     CURSOR_FLUSH_INTERVAL_SECS, CursorActor, CursorActorResponse, CursorData, CursorFileWriter,
-    Cursors, FlushedEvents, IncrementalCaptureOutputs, IncrementalFiles, cursor_id_for_image,
-    input_epoch, still_shape_confirmation,
+    Cursors, FlushedEvents, IncrementalCaptureOutputs, IncrementalFiles,
+    MAX_IN_MEMORY_CURSOR_MOVES, cursor_id_for_image, input_epoch, still_shape_confirmation_pair,
 };
 use crate::RecordingStartGate;
 use cap_project::{CursorMoveEvent, XY};
@@ -312,8 +312,11 @@ pub fn spawn_wayland_cursor_recorder(
                 break;
             }
             drain(&mut response, &mut track);
-            if has_incremental_outputs && last_flush.elapsed() >= flush_interval {
-                let delta = flushed.take(&incremental_outputs, &response);
+            let cursor_buffer_full = response.moves.len() >= MAX_IN_MEMORY_CURSOR_MOVES;
+            if has_incremental_outputs
+                && (last_flush.elapsed() >= flush_interval || cursor_buffer_full)
+            {
+                let delta = flushed.take(&incremental_outputs, &mut response);
                 match &writer {
                     Some(writer) => writer.flush(delta),
                     None => inline_files.flush(delta),
@@ -335,28 +338,42 @@ pub fn spawn_wayland_cursor_recorder(
 
         let stopped_at = Instant::now();
         if let Some(epoch) = input_epoch(start_gate.as_ref(), start_time)
-            && let Some(confirmation) = still_shape_confirmation(
-                &response.moves,
+            && let Some((previous, last)) = flushed.trailing_move_pair(&response.moves)
+            && let Some(confirmation) = still_shape_confirmation_pair(
+                previous,
+                last,
                 stopped_at.saturating_duration_since(epoch).as_secs_f64() * 1000.0,
             )
         {
             response.moves.push(confirmation);
         }
 
-        let delta = has_incremental_outputs.then(|| flushed.take(&incremental_outputs, &response));
-        match writer {
+        let delta =
+            has_incremental_outputs.then(|| flushed.take(&incremental_outputs, &mut response));
+        let unpersisted = match writer {
             Some(writer) => {
+                let unpersisted = writer.unpersisted.clone();
                 let unsaved = writer.finish(delta);
                 response.cursors.retain(|_, cursor| {
                     !unsaved.iter().any(|path| path.ends_with(&cursor.file_name))
                 });
+                unpersisted
+                    .lock()
+                    .map(|mut guard| std::mem::take(&mut *guard))
+                    .unwrap_or_default()
             }
             None => {
                 if let Some(delta) = delta {
                     inline_files.flush(delta);
                 }
+                inline_files.take_unpersisted()
             }
-        }
+        };
+        response.moves.extend(unpersisted.moves);
+        response.clicks.extend(unpersisted.clicks);
+        response
+            .keyboard_presses
+            .extend(unpersisted.keyboard_presses);
 
         let _ = tx.send(response);
     });
@@ -622,16 +639,17 @@ mod tests {
         std::thread::sleep(Duration::from_millis(40));
         actor.stop();
         let response = futures::executor::block_on(actor.rx.clone()).unwrap();
+        // Incremental output drains the track to disk instead of keeping a
+        // second copy in memory, and the sidecar keeps that file as is.
+        assert!(response.moves.is_empty());
+        assert!(response.clicks.is_empty());
+        let written = cap_project::CursorEvents::load_from_file(&cursor_file).unwrap();
         // The first sample came after the start, so a hidden move at time
         // zero comes before it.
-        let points: Vec<_> = response.moves.iter().map(|m| (m.x, m.y)).collect();
+        let points: Vec<_> = written.moves.iter().map(|m| (m.x, m.y)).collect();
         assert_eq!(points, vec![(0.2, 0.3), (0.2, 0.3), (0.6, 0.7)]);
-        assert_eq!(response.moves[0].time_ms, 0.0);
-        assert!(response.moves[2].time_ms >= response.moves[1].time_ms);
-        assert!(response.clicks.is_empty());
-        let written: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&cursor_file).unwrap()).unwrap();
-        assert_eq!(written["moves"].as_array().unwrap().len(), 3);
-        assert_eq!(written["clicks"].as_array().unwrap().len(), 0);
+        assert_eq!(written.moves[0].time_ms, 0.0);
+        assert!(written.moves[2].time_ms >= written.moves[1].time_ms);
+        assert!(written.clicks.is_empty());
     }
 }
