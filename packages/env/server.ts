@@ -38,6 +38,13 @@ function createServerEnv() {
 			APNS_TEAM_ID: z.string().optional(),
 			APNS_PRIVATE_KEY: z.string().optional(),
 
+			CAP_ANDROID_SHA256_CERT_FINGERPRINTS: z
+				.string()
+				.optional()
+				.describe(
+					"Comma-separated SHA-256 fingerprints of the certificates that sign the Android app, served at /.well-known/assetlinks.json for Android App Links. The file is a 404 when unset",
+				),
+
 			// Cap uses Resend for email sending, including sending login code emails
 			RESEND_API_KEY: z.string().optional(),
 			RESEND_FROM_DOMAIN: z.string().optional(),
