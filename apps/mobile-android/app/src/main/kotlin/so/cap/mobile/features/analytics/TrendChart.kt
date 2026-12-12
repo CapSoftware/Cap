@@ -15,13 +15,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -33,21 +32,23 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.drawText
-import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import java.text.NumberFormat
 import java.time.Instant
@@ -58,12 +59,13 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.log10
 import kotlin.math.pow
-import kotlin.math.sqrt
+import kotlin.math.roundToInt
+import so.cap.kit.AnalyticsCounts
 import so.cap.kit.AnalyticsPoint
 import so.cap.kit.AnalyticsRange
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
-import so.cap.mobile.designsystem.capCardBackground
 import so.cap.mobile.designsystem.monospacedDigit
 
 internal enum class TrendMetric(@StringRes val title: Int) {
@@ -125,63 +127,104 @@ internal fun TrendCard(
     points: List<AnalyticsPoint>,
     range: AnalyticsRange,
     modifier: Modifier = Modifier,
+    counts: AnalyticsCounts? = null,
 ) {
     var metric by rememberSaveable { mutableStateOf(TrendMetric.Views) }
     val trend = remember(points, metric) { trendPoints(points, metric) }
-    var selected by remember(trend) { mutableStateOf<Int?>(null) }
+    var selectedIndex by remember(trend, metric, range) { mutableStateOf<Int?>(null) }
+    val active = selectedIndex?.let(trend::getOrNull)
+    val total =
+        when (metric) {
+            TrendMetric.Views -> counts?.views
+            TrendMetric.Comments -> counts?.comments
+            TrendMetric.Reactions -> counts?.reactions
+        }
     val haptics = LocalHapticFeedback.current
     val title = stringResource(metric.title)
-    val subtitleFormat = remember(range) { bucketFormatter(range, "jm") }
-    Column(
-        modifier = modifier.fillMaxWidth().capCardBackground().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
+    val format = remember(range) { bucketFormatter(range, "jm") }
+    val pointLabel = active?.let {
+        stringResource(
+            R.string.analytics_point,
+            NumberFormat.getIntegerInstance().format(it.value),
+            format.format(it.date),
+        )
+    }
+    val colors = CapTheme.colors
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, style = CapType.headline)
-                val point = selected?.let(trend::getOrNull)
-                Text(
-                    text =
-                        if (point == null) {
-                            stringResource(R.string.analytics_over_time)
-                        } else {
-                            stringResource(
-                                R.string.analytics_point,
-                                NumberFormat.getIntegerInstance().format(point.value),
-                                subtitleFormat.format(point.date),
-                            )
-                        },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = CapType.subheadline.monospacedDigit(),
-                )
-            }
+            val value = active?.value ?: total
+            if (value != null) MetricTile(title, value, Modifier.weight(1f))
+            else Text(title, modifier = Modifier.weight(1f), style = CapType.panelHeading)
             MetricPicker(metric, onSelect = { metric = it })
         }
         if (trend.isEmpty()) {
-            Box(Modifier.fillMaxWidth().heightIn(min = 180.dp), Alignment.Center) {
+            Box(Modifier.fillMaxWidth().heightIn(min = 160.dp), Alignment.Center) {
                 Text(
-                    text = stringResource(R.string.analytics_no_activity),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = CapType.subheadline,
+                    stringResource(R.string.analytics_no_activity),
+                    color = colors.onCanvasSecondary,
+                    style = CapType.bodyText,
                 )
             }
         } else {
             val label = stringResource(R.string.analytics_chart_label, title)
+            val pointState = pointLabel ?: stringResource(R.string.analytics_over_time)
             TrendChart(
-                points = trend,
-                range = range,
-                selected = selected,
+                trend,
+                selectedIndex,
                 onSelect = { index ->
-                    if (index != selected) {
-                        selected = index
-                        if (index != null) {
+                    if (index != selectedIndex) {
+                        selectedIndex = index
+                        if (index != null)
                             haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                        }
                     }
                 },
                 modifier =
-                    Modifier.fillMaxWidth().height(200.dp).semantics { contentDescription = label },
+                    Modifier.align(Alignment.CenterHorizontally)
+                        .widthIn(max = 440.dp)
+                        .fillMaxWidth()
+                        .height(146.dp)
+                        .semantics {
+                            contentDescription = label
+                            stateDescription = pointState
+                            if (trend.size > 1) {
+                                progressBarRangeInfo =
+                                    ProgressBarRangeInfo(
+                                        (selectedIndex ?: 0).toFloat(),
+                                        0f..trend.lastIndex.toFloat(),
+                                        steps = trend.size - 2,
+                                    )
+                                setProgress { target ->
+                                    if (!target.isFinite()) return@setProgress false
+                                    selectedIndex = target.roundToInt().coerceIn(trend.indices)
+                                    true
+                                }
+                            }
+                        },
             )
+            Row(
+                Modifier.align(Alignment.CenterHorizontally).widthIn(max = 440.dp).fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                val indices = labelIndices(trend.size)
+                val endpoints = listOf(indices.first(), indices.last()).distinct()
+                endpoints.forEach { index ->
+                    Text(
+                        format.format(trend[index].date),
+                        style = CapType.secondary.monospacedDigit(),
+                        color = colors.onCanvasSecondary,
+                    )
+                }
+            }
+            if (pointLabel != null) {
+                TextButton(modifier = Modifier.fillMaxWidth(), onClick = { selectedIndex = null }) {
+                    Text(
+                        pointLabel,
+                        style = CapType.control,
+                        color = colors.link,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
         }
     }
 }
@@ -191,7 +234,11 @@ private fun MetricPicker(metric: TrendMetric, onSelect: (TrendMetric) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         TextButton(onClick = { expanded = true }) {
-            Text(stringResource(metric.title))
+            Text(
+                stringResource(metric.title),
+                style = CapType.control,
+                color = CapTheme.colors.link,
+            )
             Spacer(Modifier.width(4.dp))
             Icon(
                 painterResource(R.drawable.ic_cap_chevron_down),
@@ -203,6 +250,7 @@ private fun MetricPicker(metric: TrendMetric, onSelect: (TrendMetric) -> Unit) {
             TrendMetric.entries.forEach { option ->
                 DropdownMenuItem(
                     text = { Text(stringResource(option.title)) },
+                    modifier = Modifier.semantics { selected = option == metric },
                     onClick = {
                         expanded = false
                         onSelect(option)
@@ -221,163 +269,80 @@ private fun MetricPicker(metric: TrendMetric, onSelect: (TrendMetric) -> Unit) {
 @Composable
 private fun TrendChart(
     points: List<TrendPoint>,
-    range: AnalyticsRange,
     selected: Int?,
     onSelect: (Int?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val measurer = rememberTextMeasurer()
-    val accent = MaterialTheme.colorScheme.primary
-    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
-    val labelStyle = CapType.caption2.copy(color = secondary).monospacedDigit()
-    val axis = remember(points) { TrendAxis.of(points.maxOf { it.value }) }
-    val axisFormat = remember(range) { bucketFormatter(range, "j") }
-    val numbers = remember { NumberFormat.getIntegerInstance() }
+    val colors = CapTheme.colors
     val select by rememberUpdatedState(onSelect)
-    val start = points.first().date.toEpochMilli()
-    val span = points.last().date.toEpochMilli() - start
-    fun xs(left: Float, right: Float): List<Float> = points.map {
-        if (span == 0L) (left + right) / 2
-        else left + (right - left) * (it.date.toEpochMilli() - start) / span
-    }
+    val chosen by rememberUpdatedState(selected)
+    val top = remember(points) { TrendAxis.of(points.maxOf { it.value }).top.coerceAtLeast(1) }
+    val positions =
+        remember(points) {
+            val first = points.first().date.toEpochMilli()
+            val span = points.last().date.toEpochMilli() - first
+            val inset = 0.5f / points.size
+            points.map { point ->
+                if (span == 0L) 0.5f
+                else inset + (1 - 2 * inset) * (point.date.toEpochMilli() - first) / span
+            }
+        }
+    val width =
+        remember(positions) {
+            positions.zipWithNext { a, b -> b - a }.minOrNull() ?: 1f
+        }
     Canvas(
         modifier.pointerInput(points) {
             awaitEachGesture {
-                val positions = xs(CHART_LEFT.toPx(), size.width - CHART_RIGHT.toPx())
                 val down = awaitFirstDown()
-                select(nearestIndex(positions, down.position.x))
+                fun index(x: Float) = nearestIndex(positions, x / size.width.coerceAtLeast(1))
                 val drag =
                     awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
-                        select(nearestIndex(positions, change.position.x))
+                        select(index(change.position.x))
                         change.consume()
                     }
                 if (drag != null) {
                     horizontalDrag(drag.id) { change ->
-                        select(nearestIndex(positions, change.position.x))
+                        select(index(change.position.x))
                         change.consume()
                     }
+                } else if (
+                    currentEvent.changes.any { it.id == down.id && !it.pressed && !it.isConsumed }
+                ) {
+                    select(index(down.position.x).takeUnless { it == chosen })
                 }
-                select(null)
             }
         }
     ) {
-        val left = CHART_LEFT.toPx()
-        val right = size.width - CHART_RIGHT.toPx()
-        val top = CHART_TOP.toPx()
-        val bottom = size.height - CHART_BOTTOM.toPx()
-        fun y(value: Int) = bottom - (bottom - top) * value / axis.top
-        val dash = PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 3.dp.toPx()))
-        axis.ticks.forEach { tick ->
-            val lineY = y(tick)
+        val accent = colors.action
+        val barWidth = (size.width * width * 0.72f).coerceIn(1f, 28.dp.toPx())
+        for (line in 0..3) {
+            val y = size.height * line / 3
+            drawLine(colors.hairline, Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
+        }
+        points.forEachIndexed { index, point ->
+            val h = size.height * point.value / top
+            if (h <= 0) return@forEachIndexed
+            val x = size.width * positions[index]
+            val radius = minOf(barWidth / 4, h / 2, 4.dp.toPx())
+            drawRoundRect(
+                color =
+                    if (selected == null || selected == index) accent
+                    else accent.copy(alpha = 0.36f),
+                topLeft = Offset(x - barWidth / 2, size.height - h),
+                size = Size(barWidth, h),
+                cornerRadius = CornerRadius(radius),
+            )
+        }
+        selected?.let {
+            val x = positions[it] * size.width
             drawLine(
-                color = secondary.copy(alpha = 0.3f),
-                start = Offset(left, lineY),
-                end = Offset(right, lineY),
-                strokeWidth = 0.5.dp.toPx(),
-                pathEffect = dash,
-            )
-            val text = measurer.measure(numbers.format(tick), labelStyle)
-            drawText(
-                text,
-                topLeft =
-                    Offset(
-                        left - 6.dp.toPx() - text.size.width,
-                        lineY - text.size.height / 2f,
-                    ),
+                colors.link,
+                Offset(x, 0f),
+                Offset(x, size.height),
+                1.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx())),
             )
         }
-        val positions = xs(left, right)
-        val offsets = points.mapIndexed { index, point -> Offset(positions[index], y(point.value)) }
-        if (offsets.size == 1) {
-            drawCircle(accent, radius = 4.dp.toPx(), center = offsets.first())
-        } else {
-            val line = monotonePath(offsets)
-            val area =
-                monotonePath(offsets).apply {
-                    lineTo(offsets.last().x, bottom)
-                    lineTo(offsets.first().x, bottom)
-                    close()
-                }
-            drawPath(
-                area,
-                Brush.verticalGradient(
-                    listOf(accent.copy(alpha = 0.35f), accent.copy(alpha = 0.02f)),
-                    startY = top,
-                    endY = bottom,
-                ),
-            )
-            drawPath(line, accent, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round))
-        }
-        labelIndices(points.size).forEach { index ->
-            val text = measurer.measure(axisFormat.format(points[index].date), labelStyle)
-            val x =
-                (positions[index] - text.size.width / 2f).coerceIn(
-                    0f,
-                    (size.width - text.size.width).coerceAtLeast(0f),
-                )
-            drawText(text, topLeft = Offset(x, bottom + 4.dp.toPx()))
-        }
-        val chosen = selected?.let(offsets::getOrNull) ?: return@Canvas
-        drawLine(
-            color = secondary.copy(alpha = 0.5f),
-            start = Offset(chosen.x, top),
-            end = Offset(chosen.x, bottom),
-            strokeWidth = 1.dp.toPx(),
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx())),
-        )
-        drawCircle(accent, radius = 5.dp.toPx(), center = chosen)
     }
-}
-
-private val CHART_LEFT = 36.dp
-private val CHART_TOP = 8.dp
-private val CHART_RIGHT = 4.dp
-private val CHART_BOTTOM = 20.dp
-
-private fun monotonePath(points: List<Offset>): Path {
-    val path = Path()
-    path.moveTo(points.first().x, points.first().y)
-    val count = points.size
-    val widths = FloatArray(count - 1) { points[it + 1].x - points[it].x }
-    val slopes = FloatArray(count - 1) { (points[it + 1].y - points[it].y) / widths[it] }
-    val tangents =
-        FloatArray(count) { index ->
-            when (index) {
-                0 -> slopes[0]
-                count - 1 -> slopes[count - 2]
-                else ->
-                    if (slopes[index - 1] * slopes[index] <= 0f) 0f
-                    else (slopes[index - 1] + slopes[index]) / 2
-            }
-        }
-    for (index in 0 until count - 1) {
-        val slope = slopes[index]
-        if (slope == 0f) {
-            tangents[index] = 0f
-            tangents[index + 1] = 0f
-            continue
-        }
-        val a = tangents[index] / slope
-        val b = tangents[index + 1] / slope
-        val length = a * a + b * b
-        if (length > 9f) {
-            val scale = 3f / sqrt(length)
-            tangents[index] = scale * a * slope
-            tangents[index + 1] = scale * b * slope
-        }
-    }
-    for (index in 0 until count - 1) {
-        val from = points[index]
-        val to = points[index + 1]
-        val third = widths[index] / 3
-        path.cubicTo(
-            from.x + third,
-            from.y + tangents[index] * third,
-            to.x - third,
-            to.y - tangents[index + 1] * third,
-            to.x,
-            to.y,
-        )
-    }
-    return path
 }

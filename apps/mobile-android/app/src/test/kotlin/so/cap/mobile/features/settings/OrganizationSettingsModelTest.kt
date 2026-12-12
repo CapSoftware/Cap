@@ -86,6 +86,42 @@ class OrganizationSettingsModelTest {
         }
 
     @Test
+    fun aWorkspaceFromAnotherAccountContextCannotPopulateTheForm() = runBlocking {
+        val session = session { request ->
+            if (request.path == "/api/mobile/organization/settings") {
+                json(organization("org_acme", "Acme Studio"))
+            } else null
+        }
+        val model = session.organizationModel()
+        assertNull(model.settings)
+        assertTrue(model.name.text.isEmpty())
+        assertFalse(model.canManage)
+        model.name.setTextAndPlaceCursorAtEnd("Renamed")
+        assertNull(model.save("Saved"))
+        assertNull(model.changeIcon({ error("not sent") }, "Removed"))
+        assertTrue(saves().isEmpty())
+    }
+
+    @Test
+    fun aReadOnlyWorkspaceRejectsNameAndIconChanges() = runBlocking {
+        val session = session { request ->
+            if (request.path == "/api/mobile/organization/settings") {
+                json(
+                    organization("org_cap", "Cap")
+                        .replace("\"canManage\":true", "\"canManage\":false")
+                )
+            } else null
+        }
+        val model = session.organizationModel()
+        assertEquals("Cap", model.settings?.name)
+        model.name.setTextAndPlaceCursorAtEnd("Renamed")
+        assertFalse(model.canSave)
+        assertNull(model.save("Saved"))
+        assertNull(model.changeIcon({ error("not sent") }, "Removed"))
+        assertTrue(saves().isEmpty())
+    }
+
+    @Test
     fun aSaveReachesTheAppEvenAfterTheScreenIsGone() = runBlocking {
         val held = HeldReply(json(organization("org_cap", "Renamed")))
         val session = session { request ->

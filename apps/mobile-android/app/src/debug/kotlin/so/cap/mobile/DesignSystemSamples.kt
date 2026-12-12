@@ -1,5 +1,6 @@
 package so.cap.mobile
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,6 +49,32 @@ import so.cap.mobile.designsystem.ScreenTitleBlock
 
 @Composable
 fun FoundationSamples() {
+    val colors = CapTheme.colors
+    Column(
+        Modifier.fillMaxWidth().background(colors.canvas).padding(CapTheme.compactMargin),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Image(painterResource(CapTheme.lockup), "Cap", Modifier.padding(10.dp))
+        Text("Right here.", style = CapType.opening, color = colors.onCanvas)
+        Text("“Which click?”", style = CapType.quote, color = colors.onCanvas)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(painterResource(R.drawable.ic_cap_time_marker), null, tint = colors.playhead)
+            Text("0:08", style = CapType.timeLink, color = colors.link)
+        }
+        Text("Body text", style = CapType.reading, color = colors.onCanvasSecondary)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            TokenChip("Panel", colors.panel)
+            TokenChip("Action", colors.action)
+            TokenChip("Focus", colors.focus)
+            TokenChip("Viewer", colors.viewer)
+        }
+    }
     ScreenTitleBlock(
         title = "Screen title",
         description = "15/22 body copy in the secondary colour.",
