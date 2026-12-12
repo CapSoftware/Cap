@@ -75,7 +75,6 @@ export const howToScreenRecordOnWindowsContent = {
             <p>Choose a whole display, a single window or an area of the screen you select, then start recording.</p>
             <ul>
               <li>Cap can blur your camera background or remove it entirely. In the Studio editor, scenes switch the layout between your screen and camera, including camera only, split screen and hidden camera.</li>
-              <li>The teleprompter window stays hidden from your recording.</li>
               <li>Cap records in fragments that can be recovered if your PC crashes or loses power, and this is on by default.</li>
             </ul>
           `,
