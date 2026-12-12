@@ -1,0 +1,42 @@
+package so.cap.mobile.features.home
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import so.cap.mobile.app.Samples
+import so.cap.mobile.features.home.CapAction.CopyLink
+import so.cap.mobile.features.home.CapAction.Delete
+import so.cap.mobile.features.home.CapAction.MakePrivate
+import so.cap.mobile.features.home.CapAction.MakePublic
+import so.cap.mobile.features.home.CapAction.Share
+
+class CapActionTest {
+    private val cap = Samples.decodedCap("a")
+
+    @Test
+    fun theOwnerOfAPublicCapCanMakeItPrivateAndDeleteIt() {
+        assertEquals(
+            listOf(CopyLink, Share, MakePrivate, Delete),
+            CapAction.available(cap, owned = true),
+        )
+    }
+
+    @Test
+    fun theOwnerOfAPrivateCapCanMakeItPublic() {
+        assertEquals(
+            listOf(CopyLink, Share, MakePublic, Delete),
+            CapAction.available(cap.copy(isPublic = false), owned = true),
+        )
+    }
+
+    @Test
+    fun someoneElseCanOnlyCopyAndShare() {
+        assertEquals(listOf(CopyLink, Share), CapAction.available(cap, owned = false))
+    }
+
+    @Test
+    fun aCapWhoseLinkIsNotAnHttpsLinkIsNotShared() {
+        val odd = cap.copy(shareUrl = "http://cap.so/s/a")
+
+        assertEquals(listOf(CopyLink), CapAction.available(odd, owned = false))
+    }
+}
