@@ -58,6 +58,8 @@ vi.mock("@/app/utils/analytics", () => ({ trackEvent: vi.fn() }));
 vi.mock("@/utils/public-env", () => ({
 	usePublicEnv: () => ({
 		googleAuthAvailable: true,
+		emailAuthAvailable: true,
+		passkeyAuthAvailable: true,
 		workosAuthAvailable: false,
 	}),
 }));

@@ -127,6 +127,21 @@ CAP_VIDEOS_DEFAULT_PUBLIC=false
 - Neither setting adds users to an organization. Unless WorkOS SSO adds them to its organization, new users who weren't invited start in their own organization.
 - `CAP_VIDEOS_DEFAULT_PUBLIC` defaults to `true`. An organization whose default video visibility is set to private keeps new videos private either way.
 
+## Choosing Sign-In Methods
+
+Email codes and passkeys are on by default. To sign in only with Google, OIDC or WorkOS SSO, turn them off:
+
+```bash
+# Hide email-code sign-in and sign-up, and refuse to send codes
+CAP_DISABLE_EMAIL_AUTH=true
+
+# Hide the passkey button and refuse passkey sign-in
+CAP_DISABLE_PASSKEY_AUTH=true
+```
+
+- Set up at least one other provider first (`GOOGLE_CLIENT_ID`, `OIDC_*` or `WORKOS_*`), or nobody can sign in.
+- With email turned off, the login, sign-up and share-page sign-in screens show only the remaining providers.
+
 ## Email Configuration
 
 Email is optional. Without it, login codes are printed to the cap-web logs, the verify screen shows "Email (Resend) is not configured", and invite or notification emails are skipped (invite links still work). Cap only sends email when **both** variables below are set; if Resend rejects a message, the error is logged and the sign-in fails instead of claiming a code was sent. To send emails:

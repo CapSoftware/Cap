@@ -360,6 +360,7 @@ export const authOptions = (
 					name: "Passkey",
 					credentials: {},
 					async authorize(credentials) {
+						if (serverEnv().CAP_DISABLE_PASSKEY_AUTH) return null;
 						const user = await verifyPasskeySignIn(
 							(credentials as Record<string, unknown> | undefined)?.response,
 						).catch((error: unknown) => {
@@ -392,6 +393,9 @@ export const authOptions = (
 						return crypto.randomInt(100000, 1000000).toString();
 					},
 					async sendVerificationRequest({ identifier, token }) {
+						if (serverEnv().CAP_DISABLE_EMAIL_AUTH) {
+							throw new Error("Email sign-in is disabled on this server.");
+						}
 						const emailStatus = getEmailDeliveryStatus();
 						if (!emailStatus.configured) {
 							if (

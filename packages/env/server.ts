@@ -133,6 +133,12 @@ function createServerEnv() {
 				),
 
 			/// Settings
+			CAP_DISABLE_EMAIL_AUTH: boolString(false).describe(
+				"Hide email-code sign-in and sign-up and refuse to send sign-in codes. For deployments that sign in only with Google, OIDC or SSO",
+			),
+			CAP_DISABLE_PASSKEY_AUTH: boolString(false).describe(
+				"Hide the passkey sign-in button and refuse passkey sign-in",
+			),
 			CAP_VIDEOS_DEFAULT_PUBLIC: boolString(true).describe(
 				"Should videos be public or private by default",
 			),
