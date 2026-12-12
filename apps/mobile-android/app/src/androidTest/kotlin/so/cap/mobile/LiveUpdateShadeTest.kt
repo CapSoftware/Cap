@@ -1,0 +1,201 @@
+package so.cap.mobile
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.service.notification.StatusBarNotification
+import androidx.compose.ui.test.IdlingResource
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import java.io.File
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import so.cap.mobile.app.LiveKind
+import so.cap.mobile.app.LivePhase
+import so.cap.mobile.app.LiveState
+import so.cap.mobile.app.SessionHolder
+import so.cap.mobile.app.UploadPhase
+import so.cap.mobile.app.UploadSource
+
+@RunWith(AndroidJUnit4::class)
+class LiveUpdateShadeTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
+    @get:Rule val compose = createEmptyComposeRule()
+
+    private val app = ApplicationProvider.getApplicationContext<CapApplication>()
+    private val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+    private val relay =
+        FixtureRelay(
+            InstrumentationRegistry.getArguments().getString("capFixtureUrl")
+                ?: "http://localhost:4310"
+        )
+    private val richie = "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie"
+    private val picked = File(app.cacheDir, "Whiteboard.png")
+
+    private var scenario: ActivityScenario<MainActivity>? = null
+    private lateinit var sessions: SessionHolder
+
+    @Before
+    fun forgetEverything() {
+        app.services.vault.clear()
+        app.services.pendingUploads.removeAll()
+        runBlocking { app.services.cache.removeAll() }
+        app.getSystemService(NotificationManager::class.java).cancelAll()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            InstrumentationRegistry.getInstrumentation()
+                .uiAutomation
+                .grantRuntimePermission(app.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val image = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888)
+        picked.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        image.recycle()
+    }
+
+    @After
+    fun closeTheApp() {
+        device.pressBack()
+        scenario?.close()
+        relay.close()
+        picked.delete()
+        app.services.vault.clear()
+        app.services.pendingUploads.removeAll()
+        runBlocking { app.services.cache.removeAll() }
+    }
+
+    private fun await(signal: () -> Boolean) {
+        val resource =
+            object : IdlingResource {
+                override val isIdleNow: Boolean
+                    get() = signal()
+            }
+        compose.registerIdlingResource(resource)
+        try {
+            compose.waitForIdle()
+        } finally {
+            compose.unregisterIdlingResource(resource)
+        }
+    }
+
+    private fun posted(tag: String): StatusBarNotification {
+        val notifications = app.getSystemService(NotificationManager::class.java)
+        // NotificationManager.notify only queues the post on the notification service's own
+        // thread, so the notification can be missing from activeNotifications straight after it.
+        await { notifications.activeNotifications.any { it.tag == tag } }
+        return notifications.activeNotifications.single { it.tag == tag }
+    }
+
+    @Test
+    fun aFinishedUploadSaysReadyToShareInTheShade() {
+        scenario =
+            ActivityScenario.launch<MainActivity>(
+                    Intent(Intent.ACTION_MAIN)
+                        .setClass(app, MainActivity::class.java)
+                        .putExtra(LaunchArguments.API_BASE_URL, relay.origin)
+                        .putExtra(LaunchArguments.DEBUG_SESSION, richie)
+                )
+                .onActivity { sessions = ViewModelProvider(it)[SessionHolder::class.java] }
+        await { sessions.session != null }
+        compose.waitForIdle()
+        val uploads = app.services.uploadCenter
+        checkNotNull(scenario).onActivity {
+            uploads.enqueue(Uri.fromFile(picked), UploadSource.Files, folderId = null)
+        }
+
+        await { uploads.visibleJob?.phase is UploadPhase.Done }
+
+        val capId = checkNotNull(uploads.visibleJob?.capId)
+        val posted = posted(capId)
+        val extras = posted.notification.extras
+        assertEquals("Whiteboard", extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("Ready to share", extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        device.openNotification()
+        assertNotNull(device.wait(Until.findObject(By.text("Ready to share")), SHADE_OPENS))
+        assertNotNull(device.findObject(By.text("Whiteboard")))
+    }
+
+    @Test
+    fun anActiveCopiedUploadShowsItsPercentBodyAndActionsInTheShade() {
+        val capId = "cap_uploading"
+        app.services.notifications.post(
+            capId,
+            app.services.notifications.upload(
+                "Checkout bug repro",
+                LiveKind.Recording,
+                LiveState(
+                    LivePhase.Uploading,
+                    0.64,
+                    capId = capId,
+                    shareUrl = "https://cap.so/s/$capId",
+                    linkCopied = true,
+                ),
+                stale = false,
+            ),
+        )
+
+        val posted = posted(capId)
+        assertEquals("64%", posted.notification.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals(
+            "Uploading Checkout bug repro. The link is already copied.",
+            posted.notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString(),
+        )
+        assertEquals(
+            listOf("Share", "Cancel upload"),
+            posted.notification.actions?.map { it.title.toString() },
+        )
+
+        device.openNotification()
+        assertNotNull(device.wait(Until.findObject(By.text("64%")), SHADE_OPENS))
+        val body = "Uploading Checkout bug repro. The link is already copied."
+        if (device.findObject(By.text(body)) == null) {
+            device
+                .findObject(By.res(NOTIFICATION_ROW).hasDescendant(By.text("64%")))
+                ?.findObject(By.res(EXPAND_BUTTON))
+                ?.click()
+        }
+        assertNotNull(device.wait(Until.findObject(By.text(body)), SHADE_OPENS))
+        assertNotNull(device.wait(Until.findObject(By.text("Share")), SHADE_OPENS))
+        assertNotNull(device.wait(Until.findObject(By.text("Cancel upload")), SHADE_OPENS))
+    }
+
+    @Test
+    fun aLoomImportOffersShareButNoCancelItCannotKeep() {
+        val capId = "cap_importing"
+        val notification =
+            app.services.notifications.upload(
+                "Demo",
+                LiveKind.Loom,
+                LiveState(
+                    LivePhase.Importing,
+                    0.4,
+                    capId = capId,
+                    shareUrl = "https://cap.so/s/$capId",
+                ),
+                stale = false,
+            )
+
+        assertEquals(listOf("Share"), notification.actions?.map { it.title.toString() })
+    }
+
+    private companion object {
+        const val SHADE_OPENS = 5_000L
+        const val NOTIFICATION_ROW = "com.android.systemui:id/expandableNotificationRow"
+        const val EXPAND_BUTTON = "android:id/expand_button"
+    }
+}

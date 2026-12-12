@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="analytics_browsers">Browsers</string>
+    <string name="analytics_cap_title">Cap analytics</string>
+    <string name="analytics_caps">Caps</string>
+    <string name="analytics_chart_label">%1$s over time</string>
+    <string name="analytics_cities">Cities</string>
+    <string name="analytics_comments">Comments</string>
+    <string name="analytics_countries">Countries</string>
+    <string name="analytics_devices">Devices</string>
+    <string name="analytics_filter">Filter</string>
+    <string name="analytics_loading">Loading analytics</string>
+    <string name="analytics_locations">Locations</string>
+    <string name="analytics_no_activity">No activity in this period.</string>
+    <string name="analytics_no_data">No data yet.</string>
+    <string name="analytics_os">OS</string>
+    <string name="analytics_over_time">Over time</string>
+    <string name="analytics_point">%1$s on %2$s</string>
+    <string name="analytics_pro_message">See who watched, where they watched from and how your Caps perform over time with Cap Pro.</string>
+    <string name="analytics_pro_title">Analytics is a Cap Pro feature</string>
+    <string name="analytics_reactions">Reactions</string>
+    <string name="analytics_technology">Technology</string>
+    <string name="analytics_top_caps">Top Caps</string>
+    <plurals name="analytics_top_cap">
+        <item quantity="one">%1$d. %2$s, %3$s view</item>
+        <item quantity="other">%1$d. %2$s, %3$s views</item>
+    </plurals>
+    <string name="analytics_unavailable">Analytics unavailable</string>
+    <string name="analytics_unknown">Unknown</string>
+    <string name="analytics_views">Views</string>
+    <string name="analytics_whole_organization">Whole organization</string>
+</resources>

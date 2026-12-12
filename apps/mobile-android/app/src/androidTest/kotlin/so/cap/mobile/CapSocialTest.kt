@@ -1,0 +1,264 @@
+package so.cap.mobile
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.ui.test.IdlingResource
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.espresso.Espresso
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.util.UUID
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import so.cap.mobile.app.SessionHolder
+import so.cap.mobile.features.cap.CapDetailModel
+import so.cap.mobile.features.cap.CapDetailModels
+
+@RunWith(AndroidJUnit4::class)
+class CapSocialTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
+    @get:Rule val compose = createEmptyComposeRule()
+
+    private val app = ApplicationProvider.getApplicationContext<CapApplication>()
+    private val relay =
+        FixtureRelay(
+            InstrumentationRegistry.getArguments().getString("capFixtureUrl")
+                ?: "http://localhost:4310"
+        )
+    private val richie = "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie"
+
+    private var scenario: ActivityScenario<MainActivity>? = null
+    private lateinit var models: CapDetailModels
+    private lateinit var sessions: SessionHolder
+
+    @Before
+    fun forgetEverything() {
+        app.services.vault.clear()
+        runBlocking { app.services.cache.removeAll() }
+    }
+
+    @After
+    fun closeTheApp() {
+        scenario?.close()
+        relay.close()
+        app.services.vault.clear()
+        runBlocking { app.services.cache.removeAll() }
+    }
+
+    private fun open(id: String): CapDetailModel {
+        scenario =
+            ActivityScenario.launch<MainActivity>(
+                    Intent(Intent.ACTION_VIEW, Uri.parse("cap://s/$id"))
+                        .setClass(app, MainActivity::class.java)
+                        .putExtra(LaunchArguments.API_BASE_URL, relay.origin)
+                        .putExtra(LaunchArguments.DEBUG_SESSION, richie)
+                )
+                .onActivity {
+                    models = ViewModelProvider(it)[CapDetailModels::class.java]
+                    sessions = ViewModelProvider(it)[SessionHolder::class.java]
+                }
+        await { sessions.session != null }
+        lateinit var model: CapDetailModel
+        checkNotNull(scenario).onActivity {
+            model = models.model(Route.Cap(id), checkNotNull(sessions.session))
+        }
+        await { model.detail != null }
+        return model
+    }
+
+    private fun await(signal: () -> Boolean) {
+        val resource =
+            object : IdlingResource {
+                override val isIdleNow: Boolean
+                    get() = signal()
+            }
+        compose.registerIdlingResource(resource)
+        try {
+            compose.waitForIdle()
+        } finally {
+            compose.unregisterIdlingResource(resource)
+        }
+    }
+
+    private fun reveal(matcher: SemanticsMatcher) {
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(matcher)
+    }
+
+    private fun newestFirst() {
+        reveal(hasContentDescription("Sort comments, Oldest first"))
+        compose.onNode(hasContentDescription("Sort comments, Oldest first")).performClick()
+        compose.onNode(hasText("Newest first")).performClick()
+    }
+
+    private fun send(text: String) {
+        compose.onNode(hasSetTextAction()).performTextInput(text)
+        Espresso.closeSoftKeyboard()
+        compose.onNode(hasContentDescription("Send comment")).performClick()
+    }
+
+    @Test
+    fun aPostedCommentShowsAsSendingUntilTheServerHasIt() {
+        val hold = FixtureRelay.Hold()
+        relay.commentHold = hold
+        val model = open("cap_london")
+        newestFirst()
+        val text = "Posted from the device test ${UUID.randomUUID()}"
+
+        send(text)
+        await { hold.isHolding }
+        reveal(hasText(text) and hasText("Sending…"))
+        compose.onNode(hasText(text) and hasText("Sending…")).assertIsDisplayed()
+
+        hold.release()
+        await { model.pendingCommentIds.isEmpty() && !model.isSendingComment }
+        reveal(hasText(text) and hasText("Just now"))
+        compose.onNode(hasText(text) and hasText("Just now")).assertIsDisplayed()
+        assertTrue(relay.bodies.values.any { text in it })
+    }
+
+    @Test
+    fun aReplyJoinsTheThreadItAnswers() {
+        val model = open("cap_london")
+        val text = "Reply from the device test ${UUID.randomUUID()}"
+
+        reveal(hasContentDescription("Reply to Ana Ortiz"))
+        compose.onNode(hasContentDescription("Reply to Ana Ortiz")).performClick()
+        compose.onNode(hasText("Replying to Ana Ortiz")).assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextInput(text)
+        Espresso.closeSoftKeyboard()
+        compose.onNode(hasContentDescription("Send reply")).performClick()
+        await { model.pendingCommentIds.isEmpty() && !model.isSendingComment }
+
+        val thread = model.threads.single { it.id == "c3" }
+        assertTrue(thread.replies.any { it.content == text })
+        assertTrue(relay.bodies.values.any { text in it && "\"parentCommentId\":\"c3\"" in it })
+        val more = compose.onAllNodes(hasText("more repl", substring = true)).fetchSemanticsNodes()
+        if (more.isNotEmpty()) {
+            reveal(hasText("more repl", substring = true))
+            compose.onNode(hasText("more repl", substring = true)).performClick()
+        }
+        reveal(hasText(text))
+        compose.onNode(hasText(text)).assertIsDisplayed()
+    }
+
+    @Test
+    fun aLinkToALateReplyShowsItAndKeepsItsThreadOpen() {
+        relay.extraReplies = mapOf("c3" to 8)
+        val model = open("cap_london")
+        await { model.threads.single { it.id == "c3" }.replies.any { it.id == "relay_reply_8" } }
+
+        checkNotNull(scenario).onActivity { model.highlightedCommentId = "relay_reply_8" }
+        compose.mainClock.advanceTimeUntil(HIGHLIGHT_TIMEOUT_MILLIS) {
+            model.highlightedCommentId == null
+        }
+
+        compose.onNode(hasText("Relay reply 8")).assertIsDisplayed()
+    }
+
+    @Test
+    fun deletingYourCommentAsksFirst() {
+        val model = open("cap_london")
+        newestFirst()
+        val text = "Delete me ${UUID.randomUUID()}"
+        send(text)
+        await { model.pendingCommentIds.isEmpty() && !model.isSendingComment }
+
+        reveal(hasText(text))
+        compose.onNode(hasText(text)).performTouchInput { longClick() }
+        compose.onNode(hasText("Delete")).performClick()
+        compose.onNode(hasText("Delete this comment?")).assertIsDisplayed()
+        compose.onNode(hasText("Replies to it will be hidden too.")).assertIsDisplayed()
+        compose.onNode(hasText("Delete") and hasClickAction()).performClick()
+        await { model.threads.none { it.root.content == text } }
+
+        compose.onNode(hasText(text)).assertDoesNotExist()
+        assertTrue(relay.requests.any { it.startsWith("DELETE /api/mobile/comments/") })
+    }
+
+    @Test
+    fun reactingSendsTheReactionAndShowsItAtOnce() {
+        val model = open("cap_london")
+        val before = model.reactionCounts.firstOrNull { it.emoji == "😮" }?.count ?: 0
+
+        reveal(hasContentDescription("React with 😮"))
+        compose.onNode(hasContentDescription("React with 😮")).performClick()
+        await { model.pendingCommentIds.isEmpty() }
+
+        assertEquals(before + 1, model.reactionCounts.single { it.emoji == "😮" }.count)
+        assertTrue(
+            relay.requests.any { it.startsWith("POST /api/mobile/caps/cap_london/reactions") }
+        )
+        assertTrue(relay.bodies.values.any { "😮" in it })
+    }
+
+    @Test
+    fun searchingTheTranscriptKeepsOnlyMatchingLines() {
+        val model = open("cap_london")
+
+        reveal(hasText("Transcript") and hasClickAction())
+        compose.onNode(hasText("Transcript") and hasClickAction()).performClick()
+        await { model.transcript is CapDetailModel.Transcript.Loaded }
+        reveal(hasText("The first thing you'll notice is the timeline."))
+        compose.onNode(hasSetTextAction()).performTextInput("ZOOM handles")
+        Espresso.closeSoftKeyboard()
+
+        reveal(hasText("Next up are the new zoom handles."))
+        compose.onNode(hasText("Next up are the new zoom handles.")).assertIsDisplayed()
+        compose
+            .onNode(hasText("The first thing you'll notice is the timeline."))
+            .assertDoesNotExist()
+    }
+
+    @Test
+    fun tappingAChapterPlaysFromIt() {
+        open("cap_stress")
+        val route = Route.Cap("cap_stress")
+        await { models.player(route)?.duration != null }
+        val player = checkNotNull(models.player(route))
+
+        reveal(hasText("Summary") and hasClickAction())
+        compose.onNode(hasText("Summary") and hasClickAction()).performClick()
+        reveal(hasContentDescription("Billing, at 0:48"))
+        compose.onNode(hasContentDescription("Billing, at 0:48")).performClick()
+
+        await { player.currentTime >= 48.0 }
+        assertTrue(player.currentTime < 50.0)
+    }
+
+    @Test
+    fun aFailedSendPutsTheDraftBack() {
+        relay.refusesComments = true
+        val model = open("cap_london")
+        val text = "Never sent ${UUID.randomUUID()}"
+
+        send(text)
+        await { !model.isSendingComment }
+
+        assertEquals(text, model.draft)
+        assertTrue(model.pendingCommentIds.isEmpty())
+        compose.onNode(hasSetTextAction() and hasText(text)).assertIsDisplayed()
+    }
+}
+
+private const val HIGHLIGHT_TIMEOUT_MILLIS = 10_000L
