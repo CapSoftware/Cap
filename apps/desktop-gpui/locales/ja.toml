@@ -3839,6 +3839,7 @@ restart_now = "今すぐ再起動"
 title = "Capをアップデート"
 
 [message.recording]
+microphone_unavailable = "選択したマイクを使用できませんでした。サウンド設定を確認するか、別のマイクを選んでください。"
 task_failed = "録画タスクが失敗しました。"
 startup_failed = "録画を開始できませんでした"
 ended_unexpectedly = "録画が予期せず終了しました。"

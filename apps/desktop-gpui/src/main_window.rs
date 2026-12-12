@@ -1185,6 +1185,12 @@ fn complete_format_request(
     if !still_owned {
         return None;
     }
+    if let Err(error) = &result
+        && matches!(pending.format, DeviceFormat::Microphone(_))
+        && crate::recording::is_missing_microphone(error)
+    {
+        return Some(Err(tr::message::recording::microphone_unavailable().into()));
+    }
     Some(result.and_then(|()| {
         if save(&pending.target, pending.format) {
             Ok(pending.format)
@@ -6274,6 +6280,11 @@ impl MainWindow {
     fn render_idle_error(&self, error: String, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let copied = self.copied_error.as_deref() == Some(error.as_str());
+        let title = if error == crate::recording::MICROPHONE_UNAVAILABLE {
+            tr::message::recording::startup_failed()
+        } else {
+            tr::main::error::title()
+        };
         let shown = crate::i18n::messages::localize(&error);
         let copy_text = shown.clone();
 
@@ -6346,7 +6357,7 @@ impl MainWindow {
         self.render_modal(
             "recording-error-panel",
             ("icons/triangle-alert.svg", theme.red_3, theme.red_9),
-            tr::main::error::title(),
+            title,
             Self::dismiss_idle_error,
             body,
             cx,
@@ -10984,6 +10995,21 @@ mod device_format_tests {
                 assert!(completion.is_none());
             }
         }
+    }
+
+    #[test]
+    fn missing_microphone_during_format_change_explains_how_to_recover() {
+        let mut request = pending();
+        let error = complete_format_request(
+            &mut request,
+            Some(Err("DeviceNotFound".into())),
+            true,
+            |_, _| panic!("a missing microphone cannot save its format"),
+        )
+        .unwrap()
+        .unwrap_err();
+        assert_eq!(error, tr::message::recording::microphone_unavailable());
+        assert!(request.is_none());
     }
 
     #[test]

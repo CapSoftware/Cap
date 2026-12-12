@@ -3479,6 +3479,20 @@ fn records_desktop(
     }
 }
 
+pub(crate) const MICROPHONE_UNAVAILABLE: &str = "Cap couldn't open the selected microphone. Check your sound settings or choose another microphone.";
+
+pub(crate) fn is_missing_microphone(error: &str) -> bool {
+    error == "DeviceNotFound"
+}
+
+fn microphone_start_error(error: anyhow::Error) -> anyhow::Error {
+    if !is_missing_microphone(&error.root_cause().to_string()) {
+        return error;
+    }
+    tracing::warn!("Selected microphone unavailable: {error:#}");
+    anyhow!(MICROPHONE_UNAVAILABLE)
+}
+
 async fn start_attempt_with_upload(
     mut config: StartConfig,
     project_dir: PathBuf,
@@ -3513,7 +3527,10 @@ async fn start_attempt_with_upload(
     if config.microphone.is_some()
         && let Some(ready) = &config.input_readiness.microphone
     {
-        ready.clone().await.map_err(anyhow::Error::msg)?;
+        ready
+            .clone()
+            .await
+            .map_err(|error| microphone_start_error(anyhow::Error::msg(error)))?;
     }
 
     let (mic_feed, mic_lock, mic_errors) = match (&config.mic_feed, &config.microphone) {
@@ -3534,7 +3551,8 @@ async fn start_attempt_with_upload(
                     config.mic_meter.clone(),
                 )
                 .await
-                .with_context(|| format!("Selected microphone '{label}' is unavailable"))?;
+                .with_context(|| format!("Selected microphone '{label}' is unavailable"))
+                .map_err(microphone_start_error)?;
                 (Some(feed), Some(lock), Some(error_rx))
             }
         },
@@ -3545,7 +3563,8 @@ async fn start_attempt_with_upload(
                 config.mic_meter.clone(),
             )
             .await
-            .with_context(|| format!("Selected microphone '{label}' is unavailable"))?;
+            .with_context(|| format!("Selected microphone '{label}' is unavailable"))
+            .map_err(microphone_start_error)?;
             (Some(feed), Some(lock), Some(error_rx))
         }
         _ => (None, None, None),
@@ -3974,7 +3993,7 @@ async fn setup_microphone(
         })
         .await
         .map_err(|e| anyhow!("setup: {e}"))?;
-    ready.await.map_err(|e| anyhow!("init: {e}"))?;
+    ready.await.context("init")?;
     let lock = feed
         .ask(microphone::Lock)
         .await
@@ -6931,6 +6950,40 @@ mod windows_studio_stop_tests {
             .await;
         assert!(acknowledged);
         assert_eq!(result.unwrap(), PathBuf::from("preserved.cap"));
+    }
+}
+
+#[cfg(test)]
+mod microphone_start_error_tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_microphone_has_the_same_message_for_preview_and_fresh_feeds() {
+        let ready = anyhow::Error::msg(microphone::SetInputError::DeviceNotFound.to_string());
+        let fresh = anyhow::Error::new(microphone::SetInputError::DeviceNotFound)
+            .context("init")
+            .context("Selected microphone 'default' is unavailable");
+        for error in [ready, fresh] {
+            assert_eq!(
+                format!("{:#}", microphone_start_error(error)),
+                MICROPHONE_UNAVAILABLE
+            );
+        }
+    }
+
+    #[test]
+    fn other_microphone_errors_keep_their_details() {
+        for reason in [
+            "Microphone permission denied",
+            "Device selection changed before it was ready",
+            "BuildStream: DeviceNotFound",
+        ] {
+            let error = anyhow::Error::msg(reason).context("init");
+            assert_eq!(
+                format!("{:#}", microphone_start_error(error)),
+                format!("init: {reason}")
+            );
+        }
     }
 }
 

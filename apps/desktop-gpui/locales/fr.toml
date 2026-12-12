@@ -3839,6 +3839,7 @@ restart_now = "Redémarrer maintenant"
 title = "Mettre à jour Cap"
 
 [message.recording]
+microphone_unavailable = "Cap n’a pas pu accéder au microphone sélectionné. Vérifiez vos réglages audio ou choisissez un autre microphone."
 task_failed = "La tâche d'enregistrement a échoué."
 startup_failed = "Le démarrage de l'enregistrement a échoué"
 ended_unexpectedly = "L'enregistrement s'est arrêté de façon inattendue."
