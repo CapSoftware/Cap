@@ -3,36 +3,41 @@ package so.cap.mobile.features.studio
 import android.content.res.Resources
 import android.text.format.Formatter
 import androidx.annotation.StringRes
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import kotlin.math.roundToInt
 import so.cap.kit.CapFormat
-import so.cap.kit.CaptionPage
 import so.cap.kit.CaptionStyle
 import so.cap.kit.CaptionTrack
 import so.cap.kit.Cut
@@ -43,7 +48,6 @@ import so.cap.kit.Transcript
 import so.cap.mobile.R
 import so.cap.mobile.app.SpeechModelStatus
 import so.cap.mobile.designsystem.CapPanelScaffold
-import so.cap.mobile.designsystem.CapSwitch
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
@@ -99,7 +103,7 @@ fun CaptionsPanel(
                 Text(
                     stringResource(R.string.captions_no_transcript),
                     color = CapTheme.colors.textSecondary,
-                    style = CapType.body,
+                    style = CapType.bodyText,
                     modifier = Modifier.padding(vertical = 12.dp),
                 )
             }
@@ -111,15 +115,21 @@ fun CaptionsPanel(
                 onChange = {
                     model.change(project.copy(captions = project.captions.copy(enabled = it)))
                 },
-                bottomBorder = true,
                 modifier = Modifier.testTag("studio-captions-enabled-row"),
             )
             CaptionStyleChoices(model)
+            EditorAction(
+                stringResource(R.string.captions_cleanup),
+                { model.choose(StudioEditorModel.Tool.CLEANUP) },
+                Modifier.fillMaxWidth(),
+                icon = R.drawable.ic_content_cut,
+                foreground = CapTheme.colors.link,
+            )
             TranscriptLines(model, transcript)
             Text(
                 stringResource(R.string.captions_transcript_hint),
                 color = CapTheme.colors.textSecondary,
-                style = CapType.metadata,
+                style = CapType.secondary,
                 modifier = Modifier.padding(top = 10.dp),
             )
             if (state != StudioSpeech.State.Idle || modelStatus != SpeechModelStatus.Ready) {
@@ -140,33 +150,19 @@ fun CaptionsPanel(
 
 @Composable
 private fun CaptionStyleChoices(model: StudioEditorModel) {
-    val hairline = CapTheme.colors.editorHairline
-    Column(
-        Modifier.fillMaxWidth().drawBehind {
-            drawLine(hairline, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx())
-            drawLine(
-                hairline,
-                Offset(0f, size.height),
-                Offset(size.width, size.height),
-                1.dp.toPx(),
-            )
-        }
-    ) {
-        PanelTextChoices(
-            options = CaptionStyleChoice.entries.map { it to stringResource(it.label) },
-            selected = model.project.captions.style.choice(),
-            modifier = Modifier.heightIn(min = 52.dp),
-            onSelect = { choice ->
-                val project = model.project
-                model.change(
-                    project.copy(
-                        captions = project.captions.copy(enabled = true, style = choice.style())
-                    )
+    PanelTextChoices(
+        options = CaptionStyleChoice.entries.map { it to stringResource(it.label) },
+        selected = model.project.captions.style.choice(),
+        onSelect = { choice ->
+            val project = model.project
+            model.change(
+                project.copy(
+                    captions = project.captions.copy(enabled = true, style = choice.style())
                 )
-            },
-            tag = "studio-captions-style",
-        )
-    }
+            )
+        },
+        tag = "studio-captions-style",
+    )
 }
 
 @Composable
@@ -178,57 +174,29 @@ private fun TranscriptLines(model: StudioEditorModel, transcript: Transcript) {
         }
     track.pages.forEachIndexed { index, page ->
         val active = model.outputTime >= page.start && model.outputTime < page.end
-        TranscriptLine(
-            page = page,
-            active = active,
-            bottomBorder = index == track.pages.lastIndex,
-            onClick = { model.seek(page.start) },
-            modifier = Modifier.testTag("transcript-line-$index"),
-        )
-    }
-}
-
-@Composable
-private fun TranscriptLine(
-    page: CaptionPage,
-    active: Boolean,
-    bottomBorder: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val hairline = CapTheme.colors.editorHairline
-    val color = if (active) CapTheme.colors.editorText else CapTheme.colors.textSecondary
-    Row(
-        modifier
-            .fillMaxWidth()
-            .drawBehind {
-                drawLine(hairline, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx())
-                if (bottomBorder) {
-                    drawLine(
-                        hairline,
-                        Offset(0f, size.height),
-                        Offset(size.width, size.height),
-                        1.dp.toPx(),
-                    )
-                }
-            }
-            .clickable(onClick = onClick)
-            .padding(top = 12.dp, bottom = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(
-            CapFormat.timestamp(page.start),
-            color = color,
-            style = CapType.body.monospacedDigit(),
-            modifier = Modifier.widthIn(min = 40.dp),
-            maxLines = 1,
-        )
-        Text(
-            page.words.joinToString(" ") { it.text },
-            color = color,
-            style = CapType.body,
-            modifier = Modifier.weight(1f),
-        )
+        Row(
+            Modifier.fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (active) CapTheme.colors.selectedTray else Color.Transparent)
+                .testTag("transcript-line-$index")
+                .clickable(role = Role.Button) { model.seek(page.start) }
+                .padding(horizontal = 6.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                CapFormat.timestamp(page.start),
+                style = CapType.timeLink,
+                color = CapTheme.colors.link,
+            )
+            Text(
+                page.words.joinToString(" ") { it.text },
+                Modifier.weight(1f),
+                style = CapType.bodyText,
+                color = Color.White,
+            )
+        }
     }
 }
 
@@ -246,196 +214,126 @@ internal fun SpeechSetup(
 ) {
     when (state) {
         StudioSpeech.State.Listening,
-        is StudioSpeech.State.Transcribing -> SpeechProgressRow(state, onCancel)
-        is StudioSpeech.State.Failed ->
-            Text(
-                stringResource(state.message),
-                color = CapTheme.colors.warning,
-                style = CapType.body,
-                modifier = Modifier.padding(vertical = 12.dp),
-            )
-        StudioSpeech.State.Idle -> Unit
-    }
-    if (modelStatus != SpeechModelStatus.Ready) {
-        if (pausesWithoutModel && !state.working) {
-            TranscribeRow(
-                title = stringResource(R.string.cuts_pauses),
-                detail = stringResource(R.string.cuts_pauses_without_model),
-                label = stringResource(R.string.cuts_find_pauses),
-                onClick = onTranscribe,
-            )
-        }
-        SpeechModelRows(modelStatus, modelBytes, onDownloadModel, onUseMobileData)
-    } else if (!state.working) {
-        TranscribeRow(
-            title = stringResource(R.string.captions_show),
-            detail = stringResource(R.string.captions_on_device),
-            label =
-                stringResource(
-                    if (transcribeAgain) R.string.captions_transcribe_again
-                    else R.string.captions_transcribe
-                ),
-            onClick = onTranscribe,
-        )
-    }
-}
-
-private val StudioSpeech.State.working: Boolean
-    get() = this == StudioSpeech.State.Listening || this is StudioSpeech.State.Transcribing
-
-@Composable
-private fun SpeechProgressRow(state: StudioSpeech.State, onCancel: () -> Unit) {
-    val hairline = CapTheme.colors.editorHairline
-    Row(
-        Modifier.fillMaxWidth()
-            .heightIn(min = 68.dp)
-            .drawBehind { drawLine(hairline, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) }
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        CircularProgressIndicator(
-            Modifier.size(20.dp),
-            color = CapTheme.colors.editorText,
-            strokeWidth = 2.dp,
-        )
-        Column(Modifier.weight(1f)) {
-            Text(
-                if (state is StudioSpeech.State.Transcribing) {
-                    stringResource(R.string.captions_transcribing, state.percent)
-                } else {
-                    stringResource(R.string.captions_listening)
-                },
-                color = CapTheme.colors.editorText,
-                style = CapType.body,
-            )
+        is StudioSpeech.State.Transcribing -> {
             if (state is StudioSpeech.State.Transcribing) {
-                Text(
+                EditorMessage(
+                    stringResource(R.string.captions_transcribing, state.percent),
                     timeLeft(LocalResources.current, state.remaining),
-                    color = CapTheme.colors.textSecondary,
-                    style = CapType.metadata,
+                )
+                EditorProgress(state.percent / 100f)
+            } else {
+                EditorMessage(stringResource(R.string.captions_listening))
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                    color = CapTheme.colors.link,
+                    trackColor = CapTheme.colors.selectedTray,
                 )
             }
+            EditorAction(
+                stringResource(R.string.captions_cancel),
+                onCancel,
+                Modifier.fillMaxWidth().testTag("studio-captions-cancel"),
+                background = CapTheme.colors.selectedTray,
+            )
+            return
         }
-        PanelTextButton(
-            text = stringResource(R.string.captions_cancel),
-            onClick = onCancel,
-            tag = "studio-captions-cancel",
-        )
-    }
-}
-
-@Composable
-private fun TranscribeRow(title: String, detail: String, label: String, onClick: () -> Unit) {
-    val hairline = CapTheme.colors.editorHairline
-    Row(
-        Modifier.fillMaxWidth()
-            .heightIn(min = 68.dp)
-            .drawBehind { drawLine(hairline, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) }
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, color = CapTheme.colors.editorText, style = CapType.rowTitle)
-            Text(detail, color = CapTheme.colors.textSecondary, style = CapType.metadata)
+        is StudioSpeech.State.Failed -> {
+            EditorMessage(stringResource(R.string.captions_stopped), stringResource(state.message))
+            if (
+                state.message == R.string.captions_no_audio ||
+                    state.message == R.string.captions_too_long
+            )
+                return
         }
-        PanelTextButton(label, onClick, tag = "studio-transcribe")
+        StudioSpeech.State.Idle -> Unit
     }
-}
-
-@Composable
-private fun SpeechModelRows(
-    status: SpeechModelStatus,
-    bytes: Long,
-    onDownload: () -> Unit,
-    onUseMobileData: () -> Unit,
-) {
-    if (status == SpeechModelStatus.Unsupported) {
-        Text(
-            stringResource(R.string.captions_unsupported),
-            color = CapTheme.colors.textSecondary,
-            style = CapType.body,
-            modifier = Modifier.padding(vertical = 12.dp),
+    if (modelStatus == SpeechModelStatus.Ready) {
+        if (state == StudioSpeech.State.Idle) {
+            EditorMessage(
+                stringResource(R.string.captions_ready),
+                stringResource(R.string.captions_on_device),
+            )
+        }
+        EditorAction(
+            stringResource(
+                when {
+                    state is StudioSpeech.State.Failed -> R.string.captions_try_again
+                    transcribeAgain -> R.string.captions_transcribe_again
+                    else -> R.string.captions_transcribe
+                }
+            ),
+            onTranscribe,
+            Modifier.fillMaxWidth().testTag("studio-transcribe"),
+            background = CapTheme.colors.selectedTray,
         )
         return
     }
-    val context = LocalContext.current
-    val size = Formatter.formatShortFileSize(context, bytes)
-    when (status) {
-        SpeechModelStatus.Waiting ->
-            SpeechModelRow(
-                title = stringResource(R.string.captions_model_waiting),
-                subtitle = stringResource(R.string.captions_model_needed, size),
-                action = stringResource(R.string.captions_model_use_mobile_data),
-                onClick = onUseMobileData,
-                warning = false,
-            )
-        is SpeechModelStatus.Downloading ->
-            SpeechModelRow(
-                title =
-                    stringResource(
-                        R.string.captions_model_downloading,
-                        (status.received * 100 / status.total).toInt(),
-                    ),
-                subtitle = stringResource(R.string.captions_model_needed, size),
-                action = null,
-                onClick = {},
-                warning = false,
-            )
-        is SpeechModelStatus.Failed ->
-            SpeechModelRow(
-                title =
-                    stringResource(
-                        if (status.failure == ModelFailure.HASH)
-                            R.string.captions_model_failed_check
-                        else R.string.captions_model_failed
-                    ),
-                subtitle = stringResource(R.string.captions_model_needed, size),
-                action = stringResource(R.string.captions_try_again),
-                onClick = onDownload,
-                warning = true,
-            )
-        else ->
-            SpeechModelRow(
-                title = stringResource(R.string.settings_captions_model),
-                subtitle = stringResource(R.string.captions_model_needed, size),
-                action = stringResource(R.string.captions_model_download),
-                onClick = onDownload,
-                warning = false,
-            )
+    if (pausesWithoutModel) {
+        EditorMessage(
+            stringResource(R.string.cuts_pauses),
+            stringResource(R.string.cuts_pauses_without_model),
+        )
+        EditorAction(
+            stringResource(R.string.cuts_find_pauses),
+            onTranscribe,
+            Modifier.fillMaxWidth().testTag("studio-transcribe"),
+            background = CapTheme.colors.action,
+        )
     }
-}
-
-@Composable
-private fun SpeechModelRow(
-    title: String,
-    subtitle: String,
-    action: String?,
-    onClick: () -> Unit,
-    warning: Boolean,
-) {
-    val hairline = CapTheme.colors.editorHairline
-    Column(
-        Modifier.fillMaxWidth()
-            .drawBehind { drawLine(hairline, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) }
-            .padding(top = 12.dp, bottom = if (action == null) 12.dp else 0.dp)
-    ) {
-        Text(
-            title,
-            color = if (warning) CapTheme.colors.warning else CapTheme.colors.editorText,
-            style = CapType.rowTitle,
-        )
-        Text(
-            subtitle,
-            color = CapTheme.colors.textSecondary,
-            style = CapType.metadata,
-            modifier = Modifier.padding(top = 2.dp),
-        )
-        if (action != null) {
-            Row(Modifier.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
-                PanelTextButton(action, onClick, tag = "studio-speech-model-action")
-            }
+    val size = Formatter.formatShortFileSize(LocalContext.current, modelBytes)
+    val detail = stringResource(R.string.captions_model_needed, size)
+    val button = Modifier.fillMaxWidth().testTag("studio-speech-model-action")
+    when (modelStatus) {
+        SpeechModelStatus.Unsupported ->
+            EditorMessage(
+                stringResource(R.string.captions_unavailable),
+                stringResource(R.string.captions_unsupported),
+            )
+        SpeechModelStatus.Waiting -> {
+            EditorMessage(stringResource(R.string.captions_model_waiting), detail)
+            EditorAction(
+                stringResource(R.string.captions_model_use_mobile_data),
+                onUseMobileData,
+                button,
+                background = CapTheme.colors.selectedTray,
+            )
+        }
+        is SpeechModelStatus.Downloading -> {
+            val progress =
+                (modelStatus.received.toFloat() / modelStatus.total.coerceAtLeast(1)).coerceIn(
+                    0f,
+                    1f,
+                )
+            EditorMessage(
+                stringResource(R.string.captions_model_downloading, (progress * 100).toInt()),
+                detail,
+            )
+            EditorProgress(progress)
+        }
+        is SpeechModelStatus.Failed -> {
+            EditorMessage(
+                stringResource(
+                    if (modelStatus.failure == ModelFailure.HASH)
+                        R.string.captions_model_failed_check
+                    else R.string.captions_model_failed
+                ),
+                detail,
+            )
+            EditorAction(
+                stringResource(R.string.captions_try_again),
+                onDownloadModel,
+                button,
+                background = CapTheme.colors.selectedTray,
+            )
+        }
+        else -> {
+            EditorMessage(stringResource(R.string.settings_captions_model), detail)
+            EditorAction(
+                stringResource(R.string.captions_model_download),
+                onDownloadModel,
+                button,
+                background = CapTheme.colors.selectedTray,
+            )
         }
     }
 }
@@ -455,159 +353,154 @@ fun CleanupPanel(
     onApply: (List<Cut>) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    previewing: Boolean = false,
+    onStopPreview: () -> Unit = {},
 ) {
     val selection = remember(cuts) { CutSelection(cuts.orEmpty()) }
     CapPanelScaffold(
         title = stringResource(R.string.studio_tool_cleanup),
-        onDone = {
-            onApply(selection.applied)
-            onClose()
-        },
+        onDone = onClose,
         modifier = modifier.testTag("studio-cleanup"),
     ) {
         when {
             cuts == null ->
                 SpeechSetup(
-                    state = state,
-                    modelStatus = modelStatus,
-                    modelBytes = modelBytes,
-                    transcribeAgain = false,
-                    onTranscribe = onTranscribe,
-                    onCancel = onCancel,
-                    onDownloadModel = onDownloadModel,
-                    onUseMobileData = onUseMobileData,
+                    state,
+                    modelStatus,
+                    modelBytes,
+                    false,
+                    onTranscribe,
+                    onCancel,
+                    onDownloadModel,
+                    onUseMobileData,
                     pausesWithoutModel = true,
                 )
-            cuts.isEmpty() ->
-                Text(
-                    stringResource(R.string.cuts_none),
-                    color = CapTheme.colors.textSecondary,
-                    style = CapType.body,
-                    modifier = Modifier.padding(vertical = 12.dp),
+            cuts.isEmpty() -> {
+                EditorMessage(stringResource(R.string.cuts_none))
+                EditorAction(
+                    stringResource(R.string.cap_done),
+                    onClose,
+                    Modifier.fillMaxWidth(),
+                    foreground = CapTheme.colors.link,
                 )
+            }
             else -> {
                 if (fillersUnavailable) {
                     Text(
                         stringResource(R.string.captions_fillers_unavailable),
-                        color = CapTheme.colors.textSecondary,
-                        style = CapType.metadata,
-                        modifier = Modifier.padding(bottom = 10.dp),
+                        color = CapTheme.colors.onCanvasSecondary,
+                        style = CapType.secondary,
                     )
                 }
-                CleanupSummary(cuts, selection)
                 cuts.forEachIndexed { index, cut ->
-                    CleanupRow(
-                        cut = cut,
-                        chosen = selection.isChosen(index),
-                        onChoose = { selection.choose(index, it) },
-                        onPlay = { onPlay(cut) },
-                        bottomBorder = index == cuts.lastIndex,
-                        modifier = Modifier.testTag("cleanup-cut-$index"),
+                    val time = CapFormat.timestamp(cut.start)
+                    val chosen = selection.isChosen(index)
+                    val play = stringResource(R.string.cuts_play, time)
+                    val remove =
+                        if (cut.kind == CutKind.SILENCE)
+                            stringResource(R.string.cuts_remove_silence, time)
+                        else stringResource(R.string.cuts_remove_filler, time, fillerWord(cut))
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("cleanup-cut-$index"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            time,
+                            Modifier.widthIn(min = 48.dp)
+                                .heightIn(min = 48.dp)
+                                .semantics { contentDescription = play }
+                                .clickable(role = Role.Button) { onPlay(cut) }
+                                .wrapContentSize(Alignment.CenterStart),
+                            color = CapTheme.colors.link,
+                            style = CapType.timeLink,
+                        )
+                        Text(
+                            cutLabel(cut, chosen),
+                            Modifier.weight(1f),
+                            color =
+                                if (cut.uncertain) CapTheme.colors.onCanvasSecondary
+                                else Color.White,
+                            style = CapType.bodyText,
+                        )
+                        if (cut.kind == CutKind.FILLER) {
+                            Text(
+                                secondsText(LocalResources.current, cut.end - cut.start),
+                                style = CapType.secondary,
+                                color = CapTheme.colors.onCanvasSecondary,
+                            )
+                        }
+                        Checkbox(
+                            checked = chosen,
+                            onCheckedChange = { selection.choose(index, it) },
+                            enabled = !cut.uncertain,
+                            modifier = Modifier.semantics { contentDescription = remove },
+                            colors =
+                                CheckboxDefaults.colors(
+                                    checkedColor = CapTheme.colors.link,
+                                    checkmarkColor = CapTheme.colors.viewer,
+                                    uncheckedColor = CapTheme.colors.onCanvasSecondary,
+                                ),
+                        )
+                    }
+                }
+                val applied = selection.applied
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    EditorAction(
+                        stringResource(
+                            if (previewing) R.string.cuts_stop_preview else R.string.cuts_preview
+                        ),
+                        { if (previewing) onStopPreview() else applied.firstOrNull()?.let(onPlay) },
+                        enabled = previewing || applied.isNotEmpty(),
+                        foreground = CapTheme.colors.link,
+                    )
+                    EditorAction(
+                        stringResource(R.string.cuts_remove_selected),
+                        {
+                            onStopPreview()
+                            onApply(applied)
+                        },
+                        Modifier.testTag("cleanup-apply"),
+                        enabled = applied.isNotEmpty(),
+                        background = CapTheme.colors.action,
+                    )
+                }
+                FlowRow(
+                    Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        cuts.count { !it.uncertain }.toString(),
+                        color = Color.White,
+                        style = CapType.secondary,
+                    )
+                    Text(
+                        stringResource(R.string.cuts_ums_and_silences),
+                        color = CapTheme.colors.onCanvasSecondary,
+                        style = CapType.secondary,
+                    )
+                    Text(
+                        CapFormat.timestamp(selection.removedSeconds + 0.5),
+                        color = Color.White,
+                        style = CapType.secondary.monospacedDigit(),
+                    )
+                    Text(
+                        stringResource(R.string.cuts_shorter),
+                        color = CapTheme.colors.onCanvasSecondary,
+                        style = CapType.secondary,
                     )
                 }
                 Text(
                     stringResource(R.string.cuts_footer),
-                    color = CapTheme.colors.textSecondary,
-                    style = CapType.metadata,
-                    modifier = Modifier.padding(top = 10.dp),
+                    color = CapTheme.colors.onCanvasSecondary,
+                    style = CapType.secondary,
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun CleanupSummary(cuts: List<Cut>, selection: CutSelection) {
-    Row(
-        Modifier.fillMaxWidth().padding(bottom = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(36.dp),
-    ) {
-        CleanupMetric(
-            cuts.count { !it.uncertain }.toString(),
-            stringResource(R.string.cuts_ums_and_silences),
-        )
-        CleanupMetric(
-            CapFormat.timestamp(selection.removedSeconds + 0.5),
-            stringResource(R.string.cuts_shorter),
-        )
-    }
-}
-
-@Composable
-private fun CleanupMetric(value: String, label: String) {
-    Column {
-        Text(
-            value,
-            color = CapTheme.colors.editorText,
-            style = CapType.largeMetric.monospacedDigit(),
-        )
-        Text(label, color = CapTheme.colors.textSecondary, style = CapType.metadata)
-    }
-}
-
-@Composable
-private fun CleanupRow(
-    cut: Cut,
-    chosen: Boolean,
-    onChoose: (Boolean) -> Unit,
-    onPlay: () -> Unit,
-    bottomBorder: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val hairline = CapTheme.colors.editorHairline
-    val enabled = !cut.uncertain
-    val foreground =
-        if (chosen && enabled) CapTheme.colors.editorText else CapTheme.colors.textSecondary
-    val time = CapFormat.timestamp(cut.start)
-    Row(
-        modifier
-            .fillMaxWidth()
-            .heightIn(min = 52.dp)
-            .drawBehind {
-                drawLine(hairline, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx())
-                if (bottomBorder) {
-                    drawLine(
-                        hairline,
-                        Offset(0f, size.height),
-                        Offset(size.width, size.height),
-                        1.dp.toPx(),
-                    )
-                }
-            }
-            .alpha(if (enabled) 1f else 0.55f),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(
-            time,
-            color = foreground,
-            style = CapType.body.monospacedDigit(),
-            modifier = Modifier.widthIn(min = 40.dp),
-            maxLines = 1,
-        )
-        Text(
-            cutLabel(cut, chosen),
-            Modifier.weight(1f),
-            color = foreground,
-            style = CapType.body,
-        )
-        Icon(
-            painter = painterResource(R.drawable.ic_cap_play),
-            contentDescription = stringResource(R.string.cuts_play, time),
-            tint = foreground,
-            modifier = Modifier.size(44.dp).clickable(onClick = onPlay).padding(12.dp).size(20.dp),
-        )
-        CapSwitch(
-            checked = chosen,
-            onCheckedChange = onChoose,
-            enabled = enabled,
-            contentDescription =
-                if (cut.kind == CutKind.SILENCE) {
-                    stringResource(R.string.cuts_remove_silence, time)
-                } else {
-                    stringResource(R.string.cuts_remove_filler, time, fillerWord(cut))
-                },
-        )
     }
 }
 

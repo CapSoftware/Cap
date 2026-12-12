@@ -126,14 +126,14 @@ object ShareLinkParser {
         return CapId.parse(segments[1])
     }
 
-    fun capIdFromUserInput(input: String): CapId? {
+    fun capIdFromUserInput(input: String): CapId? = targetFromUserInput(input)?.id
+
+    fun targetFromUserInput(input: String): ShareTarget? {
         val trimmed = input.trim()
-        if (trimmed.isEmpty()) return null
-        if (UrlParts.parse(trimmed)?.scheme != null) {
-            return (DeepLink.parse(trimmed) as? DeepLink.Share)?.target?.id
-        }
-        if ('/' in trimmed) return UrlParts.parse("https://$trimmed")?.let(::capId)
-        return CapId.parse(trimmed)
+        if ('/' !in trimmed) return CapId.parse(trimmed)?.let { ShareTarget(it) }
+        val parts = UrlParts.parse(trimmed) ?: return null
+        val url = if (parts.scheme == null) "https://$trimmed" else trimmed
+        return (DeepLink.parse(url) as? DeepLink.Share)?.target
     }
 }
 

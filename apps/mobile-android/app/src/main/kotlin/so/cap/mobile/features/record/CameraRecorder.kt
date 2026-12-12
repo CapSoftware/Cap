@@ -59,7 +59,7 @@ class CameraRecorder(
 
     fun release() {
         released = true
-        cancel()
+        if (model.phase == RecordPhase.Finishing) stop() else cancel()
         camera?.close()
         camera = null
         settle()

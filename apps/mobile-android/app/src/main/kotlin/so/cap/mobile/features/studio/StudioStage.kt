@@ -41,6 +41,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -71,6 +72,11 @@ import so.cap.kit.StudioZoom
 import so.cap.kit.ZoomSegment
 import so.cap.mobile.R
 
+internal fun fitStudioPreview(base: StudioSize, bounds: Size): StudioSize {
+    val fit = minOf(bounds.width / base.width, bounds.height / base.height)
+    return StudioSize(base.width * fit, base.height * fit)
+}
+
 @Composable
 fun StudioStage(
     project: StudioProject,
@@ -92,8 +98,7 @@ fun StudioStage(
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         val density = LocalDensity.current
         val bounds = with(density) { Size(maxWidth.toPx(), maxHeight.toPx()) }
-        val fit = minOf(bounds.width / base.width.toFloat(), bounds.height / base.height.toFloat())
-        val output = StudioSize(base.width * fit, base.height * fit)
+        val output = fitStudioPreview(base, bounds)
         val frame = StudioLayout.frame(project, output, zoom)
         val sizeDp =
             with(density) { IntSize(output.width.roundToInt(), output.height.roundToInt()) }
@@ -103,6 +108,7 @@ fun StudioStage(
                     with(density) { sizeDp.height.toDp() },
                 )
                 .clipToBounds()
+                .testTag("studio-output")
         ) {
             val left = zoom.left(output, frame.display).toFloat()
             val top = zoom.top(output, frame.display).toFloat()

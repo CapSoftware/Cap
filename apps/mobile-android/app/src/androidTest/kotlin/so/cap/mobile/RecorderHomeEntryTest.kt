@@ -10,8 +10,11 @@ import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -65,8 +68,17 @@ class RecorderHomeEntryTest {
     fun aCameraBubbleWithoutFramesNeverDrawsAFace() {
         show(darkTheme = true, latestCap = null, saved = false)
 
+        val toggle = hasContentDescription("Camera preview. Tap to turn the camera off")
+        compose.onAllNodes(toggle and hasClickAction(), useUnmergedTree = true).assertCountEquals(1)
+        compose
+            .onAllNodes(hasAnyAncestor(toggle) and hasClickAction(), useUnmergedTree = true)
+            .assertCountEquals(0)
         assertNoMockArtwork("recorder-camera")
-        val pixels = compose.onNodeWithTag("recorder-camera").captureToImage().toPixelMap()
+        val pixels =
+            compose
+                .onNodeWithTag("recorder-camera", useUnmergedTree = true)
+                .captureToImage()
+                .toPixelMap()
         val centre = pixels[pixels.width / 2, pixels.height / 4]
         assertTrue(
             "the bubble shows the quiet fill until the camera's first frame, not $centre",
@@ -86,7 +98,8 @@ class RecorderHomeEntryTest {
     }
 
     private fun assertNoMockArtwork(tag: String) {
-        val pixels = compose.onNodeWithTag(tag).captureToImage().toPixelMap()
+        val pixels =
+            compose.onNodeWithTag(tag, useUnmergedTree = true).captureToImage().toPixelMap()
         val mock = listOf(BarChartSlate, BarChartTile, PlaceholderFace)
         for (x in 0 until pixels.width) {
             for (y in 0 until pixels.height) {
@@ -150,7 +163,6 @@ class RecorderHomeEntryTest {
             onLibrary = {},
             onSettings = {},
             accountName = "Richie McIlroy",
-            accountImageUrl = null,
         )
     }
 

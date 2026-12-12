@@ -33,8 +33,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import so.cap.kit.CapId
 import so.cap.kit.ShareLinkParser
+import so.cap.kit.ShareTarget
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -44,13 +44,13 @@ private const val PASTE_LIMIT = 2048
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun OpenLinkSheet(onOpen: (CapId) -> Unit, onCancel: () -> Unit) {
+fun OpenLinkSheet(onOpen: (ShareTarget) -> Unit, onCancel: () -> Unit) {
     val context = LocalContext.current
     val link = rememberTextFieldState()
     var notALink by rememberSaveable { mutableStateOf(false) }
     val open = {
-        val id = ShareLinkParser.capIdFromUserInput(link.text.toString())
-        if (id == null) notALink = true else onOpen(id)
+        val target = ShareLinkParser.targetFromUserInput(link.text.toString())
+        if (target == null) notALink = true else onOpen(target)
     }
     ModalBottomSheet(
         onDismissRequest = onCancel,

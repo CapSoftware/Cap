@@ -3,7 +3,8 @@
     android:description="@string/widget_ready"
     android:initialLayout="@layout/widget_recorder"
     android:minWidth="250dp"
-    android:minHeight="352dp"
+    android:minHeight="152dp"
+    android:minResizeHeight="80dp"
     android:resizeMode="horizontal|vertical"
     android:updatePeriodMillis="0"
     android:widgetCategory="home_screen" />

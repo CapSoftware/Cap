@@ -7,25 +7,26 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.annotation.OptIn
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.requiredSize
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.media3.common.util.UnstableApi
@@ -43,6 +44,7 @@ import okhttp3.OkHttpClient
 import so.cap.kit.CaptionTrack
 import so.cap.kit.SpeechCatalogue
 import so.cap.kit.StudioProject
+import so.cap.kit.UndoHistory
 import so.cap.kit.ZoomSegment
 import so.cap.mobile.R
 import so.cap.mobile.app.SpeechModelStatus
@@ -52,6 +54,7 @@ import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.app.UploadSource
+import so.cap.mobile.designsystem.CapPanelScaffold
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.edit.EditorPreview
 
@@ -72,22 +75,23 @@ fun StudioRoute(
     onClose: () -> Unit,
 ) {
     val project by
-        produceState<StudioProject?>(null, projectId) {
+        produceState<EditorLoad<StudioProject>>(EditorLoad.Loading, projectId) {
             val found = withContext(Dispatchers.IO) { projects.load(projectId) }
-            if (found == null) onClose() else value = found
+            value = if (found == null) EditorLoad.Missing else EditorLoad.Ready(found)
         }
-    val loaded = project
-    if (loaded == null) {
-        CapTheme(darkTheme = true) {
-            Box(
-                Modifier.fillMaxSize().background(Color.Black),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator(color = Color.White)
-            }
-        }
+    val state = project
+    if (state !is EditorLoad.Ready) {
+        val missing = state == EditorLoad.Missing
+        EditorOpening(
+            stringResource(R.string.recorder_mode_studio_short),
+            stringResource(if (missing) R.string.studio_missing else R.string.studio_opening),
+            missing,
+            onClose,
+        )
         return
     }
+    val loaded = state.item
+
     StudioSession(loaded, projects, client, uploads, toasts, speechModels, onClose)
 }
 
@@ -105,17 +109,20 @@ private fun StudioSession(
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
-    val model = remember {
-        StudioEditorModel(initial, scope) { next ->
-            projects.saveLater(next) {
-                toasts.show(
-                    resources.getString(R.string.studio_save_failed),
-                    R.drawable.ic_warning,
-                    Toast.Style.Error,
-                )
+    var saveFailed by remember { mutableStateOf(false) }
+    var latest by remember { mutableStateOf(initial) }
+    fun save(next: StudioProject) {
+        latest = next
+        saveFailed = false
+        projects.saveLater(next) {
+            scope.launch {
+                if (latest == next) saveFailed = true
             }
         }
     }
+    val model = remember { StudioEditorModel(initial, scope, ::save) }
+    var exportFailure by remember { mutableStateOf<String?>(null) }
+
     val speech = remember {
         StudioSpeech(initial.id, projects, WorkManager.getInstance(context.applicationContext))
     }
@@ -167,6 +174,7 @@ private fun StudioSession(
         onDispose { exports.cancel() }
     }
     val beginExport = {
+        exportFailure = null
         exports.start { aspects ->
             val project = model.project
             startStudioBatch(
@@ -183,6 +191,7 @@ private fun StudioSession(
                 onFinished = { result ->
                     when (result) {
                         is StudioBatchResult.Failed -> {
+                            exportFailure = resources.getString(result.message)
                             exports.failed()
                             toasts.show(
                                 resources.getString(result.message),
@@ -238,13 +247,21 @@ private fun StudioSession(
         model = model,
         onClose = onClose,
         onSuggestZooms = suggest,
-        onExport = exports::open,
+        onRetrySave =
+            if (saveFailed) {
+                { save(latest) }
+            } else null,
+        onExport = {
+            exportFailure = null
+            exports.open()
+        },
         export = exports,
         exportContent = { modifier ->
             StudioExportContent(
                 exports = exports,
                 duration = formatDuration(model.timeline.outputDuration),
                 onExport = beginExport,
+                failure = exportFailure,
                 onUpload = { deliverExport(ExportAction.UPLOAD) },
                 onShare = { deliverExport(ExportAction.SHARE) },
                 onSave = { deliverExport(ExportAction.SAVE) },
@@ -303,23 +320,55 @@ private fun StudioSession(
                 remember(analysis, cutTimeline.sourceDuration, cutTimeline.clips) {
                     analysis?.let { cleanupCuts(it, cutTimeline) }
                 }
-            CleanupPanel(
-                cuts = cuts,
-                fillersUnavailable =
-                    analysis?.transcript?.let { !SpeechCatalogue.findsFillers(it.model) }
-                        ?: !speechModels.findsFillers,
-                state = speech.state,
-                modelStatus = modelStatus,
-                modelBytes = speechModels.model.bytes,
-                onTranscribe = speech::analyse,
-                onCancel = speech::cancel,
-                onDownloadModel = { scope.launch { speechModels.download() } },
-                onUseMobileData = { speechModels.allowMobileData(true) },
-                onPlay = { model.playSource(it.start, it.end) },
-                onApply = model::applyCuts,
-                onClose = model::closePanel,
-                modifier = modifier,
-            )
+            var applied by remember {
+                mutableStateOf<Pair<UndoHistory<StudioProject>, Double>?>(null)
+            }
+            val result = applied?.takeIf { it.first === model.history }
+            if (result != null) {
+                CapPanelScaffold(
+                    stringResource(R.string.studio_tool_cleanup),
+                    model::closePanel,
+                    modifier,
+                ) {
+                    EditorMessage(
+                        stringResource(R.string.cuts_applied),
+                        stringResource(R.string.cuts_applied_detail, formatDuration(result.second)),
+                    )
+                    EditorAction(
+                        stringResource(R.string.studio_undo),
+                        model::undo,
+                        Modifier.fillMaxWidth(),
+                        foreground = CapTheme.colors.link,
+                    )
+                }
+            } else
+                CleanupPanel(
+                    cuts = cuts,
+                    fillersUnavailable =
+                        analysis?.transcript?.let { !SpeechCatalogue.findsFillers(it.model) }
+                            ?: !speechModels.findsFillers,
+                    state = speech.state,
+                    modelStatus = modelStatus,
+                    modelBytes = speechModels.model.bytes,
+                    onTranscribe = speech::analyse,
+                    onCancel = speech::cancel,
+                    onDownloadModel = { scope.launch { speechModels.download() } },
+                    onUseMobileData = { speechModels.allowMobileData(true) },
+                    onPlay = { model.playSource(it.start, it.end) },
+                    onApply = { selected ->
+                        val before = model.timeline.outputDuration
+                        model.applyCuts(selected)
+                        val removed = before - model.timeline.outputDuration
+                        if (removed > 0) applied = model.history to removed
+                    },
+                    previewing = model.isPlaying,
+                    onStopPreview = model::pause,
+                    onClose = {
+                        model.pause()
+                        model.closePanel()
+                    },
+                    modifier = modifier,
+                )
         },
         screen = { modifier ->
             Box(modifier) {

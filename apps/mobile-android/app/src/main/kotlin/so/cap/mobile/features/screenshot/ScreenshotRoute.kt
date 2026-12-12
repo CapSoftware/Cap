@@ -14,8 +14,8 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -26,9 +26,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.core.content.FileProvider
 import java.io.File
@@ -47,6 +47,10 @@ import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.app.UploadSource
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.features.studio.EditorAction
+import so.cap.mobile.features.studio.EditorLoad
+import so.cap.mobile.features.studio.EditorMessage
+import so.cap.mobile.features.studio.EditorOpening
 
 private class Opened(val project: ScreenshotProject, val images: ScreenshotImages)
 
@@ -61,7 +65,7 @@ fun ScreenshotRoute(
     onClose: () -> Unit,
 ) {
     val opened by
-        produceState<Opened?>(null, id) {
+        produceState<EditorLoad<Opened>>(EditorLoad.Loading, id) {
             val found =
                 withContext(Dispatchers.IO) {
                     val project = projects.load(id) ?: return@withContext null
@@ -70,20 +74,23 @@ fun ScreenshotRoute(
                             ?: return@withContext null
                     Opened(project, ScreenshotImages.of(source))
                 }
-            if (found == null) onClose() else value = found
+            value = if (found == null) EditorLoad.Missing else EditorLoad.Ready(found)
         }
-    val loaded = opened
-    if (loaded == null) {
-        CapTheme(darkTheme = true) {
-            Box(
-                Modifier.fillMaxSize().background(Color.Black),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator(color = Color.White)
-            }
-        }
+    val state = opened
+    if (state !is EditorLoad.Ready) {
+        val missing = state == EditorLoad.Missing
+        EditorOpening(
+            stringResource(R.string.screenshot_title),
+            stringResource(
+                if (missing) R.string.screenshot_missing else R.string.screenshot_loading
+            ),
+            missing,
+            onClose,
+        )
         return
     }
+    val loaded = state.item
+
     ScreenshotSession(loaded, projects, uploads, toasts, onClose)
 }
 
@@ -116,89 +123,123 @@ private fun ScreenshotSession(
     }
     var rendering by remember { mutableStateOf(false) }
     var rendered by remember { mutableStateOf<Rendered?>(null) }
-    val sheet = rendered
+    var showOutput by remember { mutableStateOf(false) }
+    val prepare: () -> Unit = {
+        if (!rendering) {
+            rendering = true
+            rendered = null
+            showOutput = true
+            scope.launch {
+                val project = model.project
+                val file = projects.export(project.id)
+                val result =
+                    withContext(Dispatchers.Default) {
+                        val bitmap = renderScreenshot(context, project, opened.images)
+                        try {
+                            file.outputStream().use {
+                                bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+                            }
+                            Rendered(file, bitmap.width, bitmap.height)
+                        } catch (_: IOException) {
+                            null
+                        }
+                    }
+                rendering = false
+                if (showOutput) rendered = result
+            }
+        }
+    }
+    val current = rendered
     ScreenshotEditorScreen(
         model = model,
         images = opened.images,
         onClose = onClose,
-        onDone = {
-            if (!rendering) {
-                rendering = true
-                scope.launch {
-                    val project = model.project
-                    val file = projects.export(project.id)
-                    val result =
-                        withContext(Dispatchers.Default) {
-                            val bitmap = renderScreenshot(context, project, opened.images)
-                            try {
-                                file.outputStream().use {
-                                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
-                                }
-                                Rendered(file, bitmap.width, bitmap.height)
-                            } catch (_: IOException) {
-                                null
-                            }
-                        }
-                    rendering = false
-                    if (result == null) {
-                        toasts.show(
-                            resources.getString(R.string.screenshot_export_failed),
-                            R.drawable.ic_warning,
-                            Toast.Style.Error,
-                        )
-                    }
-                    rendered = result
-                }
-            }
-        },
+        onDone = prepare,
         sharePanel =
-            sheet?.let { current ->
+            if (!showOutput) null
+            else {
                 {
-                    val uri =
-                        FileProvider.getUriForFile(
-                            context,
-                            context.packageName + ".files",
-                            current.file,
-                        )
-                    ScreenshotShareContent(
-                        width = current.width,
-                        height = current.height,
-                        onCopy = { copy(context, uri, toasts) },
-                        onShare = { share(context, uri) },
-                        onSave = {
-                            scope.launch {
-                                val saved =
-                                    withContext(Dispatchers.IO) {
-                                        saveToPictures(context, current.file)
-                                    }
-                                if (saved) {
-                                    toasts.show(resources.getString(R.string.screenshot_saved))
-                                } else {
-                                    toasts.show(
-                                        resources.getString(R.string.screenshot_save_failed),
-                                        R.drawable.ic_warning,
-                                        Toast.Style.Error,
-                                    )
-                                }
+                    when {
+                        rendering ->
+                            Column(
+                                Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                CircularProgressIndicator(color = CapTheme.colors.link)
+                                EditorMessage(stringResource(R.string.screenshot_preparing))
                             }
-                        },
-                        onUpload = {
-                            uploads.enqueue(
-                                uri,
-                                UploadSource.Files,
-                                null,
-                                copyShareLink = true,
+                        current == null ->
+                            Column(Modifier.fillMaxWidth()) {
+                                EditorMessage(stringResource(R.string.screenshot_export_failed))
+                                EditorAction(
+                                    stringResource(R.string.editor_retry),
+                                    prepare,
+                                    Modifier.fillMaxWidth(),
+                                    background = CapTheme.colors.action,
+                                )
+                                EditorAction(
+                                    stringResource(R.string.screenshot_back_to_editor),
+                                    { showOutput = false },
+                                    Modifier.fillMaxWidth(),
+                                    foreground = CapTheme.colors.link,
+                                )
+                            }
+                        else -> {
+                            val uri =
+                                FileProvider.getUriForFile(
+                                    context,
+                                    context.packageName + ".files",
+                                    current.file,
+                                )
+                            ScreenshotShareContent(
+                                width = current.width,
+                                height = current.height,
+                                onCopy = { copy(context, uri, toasts) },
+                                onShare = { share(context, uri) },
+                                onSave = {
+                                    scope.launch {
+                                        val saved =
+                                            withContext(Dispatchers.IO) {
+                                                saveToPictures(context, current.file)
+                                            }
+                                        if (saved) {
+                                            toasts.show(
+                                                resources.getString(R.string.screenshot_saved)
+                                            )
+                                        } else {
+                                            toasts.show(
+                                                resources.getString(
+                                                    R.string.screenshot_save_failed
+                                                ),
+                                                R.drawable.ic_warning,
+                                                Toast.Style.Error,
+                                            )
+                                        }
+                                    }
+                                },
+                                onUpload = {
+                                    uploads.enqueue(
+                                        uri,
+                                        UploadSource.Files,
+                                        null,
+                                        copyShareLink = true,
+                                    )
+                                    toasts.show(
+                                        resources.getString(R.string.screenshot_uploading),
+                                        R.drawable.ic_arrow_upward,
+                                    )
+                                    showOutput = false
+                                    rendered = null
+                                },
                             )
-                            toasts.show(
-                                resources.getString(R.string.screenshot_uploading),
-                                R.drawable.ic_arrow_upward,
-                            )
-                            rendered = null
-                        },
-                    )
+                        }
+                    }
                 }
             },
-        onKeepEditing = { rendered = null },
+        onKeepEditing = {
+            showOutput = false
+            rendered = null
+        },
     )
 }
 

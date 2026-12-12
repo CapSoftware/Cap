@@ -70,6 +70,9 @@ class SignInModel(
     var errorMessage: String? by mutableStateOf(null)
         private set
 
+    var providerCancelled by mutableStateOf(false)
+        private set
+
     var config: AuthConfig by mutableStateOf(AuthConfig.FALLBACK)
         private set
 
@@ -79,7 +82,7 @@ class SignInModel(
     var codeNotice: CodeNotice? by mutableStateOf(null)
         private set
 
-    private var rejectedCode: String? by mutableStateOf(null)
+    private var submittedCode: String? by mutableStateOf(null)
     private var cooldown: Job? = null
 
     private var pendingState: String? = pending?.state
@@ -91,30 +94,38 @@ class SignInModel(
         get() =
             VerificationCode.isComplete(code.text.toString()) &&
                 activity == null &&
-                code.text.toString() != rejectedCode
+                code.text.toString() != submittedCode
 
     val isWrongCodeError: Boolean
         get() = errorMessage == WRONG_CODE
 
     fun showEmail() {
         if (activity != null) return
+        providerCancelled = false
         step = Step.Email
         errorMessage = null
         codeNotice = null
-        rejectedCode = null
+        submittedCode = null
     }
 
     fun showSignInOptions() {
         if (activity != null) return
+        providerCancelled = false
         step = Step.Start
         errorMessage = null
         codeNotice = null
-        rejectedCode = null
+        submittedCode = null
     }
 
     fun noteCodeEdited() {
-        rejectedCode = null
+        submittedCode = null
         codeNotice = null
+        errorMessage = null
+    }
+
+    fun noteEmailEdited() {
+        providerCancelled = false
+        errorMessage = null
     }
 
     fun loadConfig(): Job = scope.launch {
@@ -125,6 +136,7 @@ class SignInModel(
 
     fun sendCode(): Job? {
         if (activity != null) return null
+        providerCancelled = false
         val typed = email.text.toString()
         if (!EmailValidator.isValid(typed)) {
             errorMessage = INVALID_EMAIL
@@ -134,7 +146,7 @@ class SignInModel(
         return run(Activity.Email, Context.REQUEST) {
             api.requestEmailCode(normalized)
             code.clearText()
-            rejectedCode = null
+            submittedCode = null
             codeNotice = null
             startCooldown()
             step = Step.Code(normalized)
@@ -147,7 +159,7 @@ class SignInModel(
         return run(Activity.Resending, Context.REQUEST) {
             api.requestEmailCode(current.email)
             code.clearText()
-            rejectedCode = null
+            submittedCode = null
             codeNotice = CodeNotice.Resent
             startCooldown()
         }
@@ -157,17 +169,17 @@ class SignInModel(
         val current = step as? Step.Code ?: return null
         if (!canVerify) return null
         val typed = code.text.toString()
+        submittedCode = typed
         return run(
             Activity.Verifying,
             Context.VERIFY,
             onFailure = { error ->
                 if (
-                    error == CapApiError.Forbidden ||
-                        error == CapApiError.BadRequest ||
-                        error == CapApiError.NotFound
+                    error != CapApiError.Forbidden &&
+                        error != CapApiError.BadRequest &&
+                        error != CapApiError.NotFound
                 ) {
-                    rejectedCode = typed
-                } else {
+                    submittedCode = null
                     code.clearText()
                 }
                 codeNotice = null
@@ -178,6 +190,7 @@ class SignInModel(
             try {
                 onSession(session)
             } catch (_: IOException) {
+                stopCooldown()
                 errorMessage = SESSION_NOT_SAVED
             }
         }
@@ -186,13 +199,14 @@ class SignInModel(
     fun useDifferentEmail() {
         step = Step.Email
         code.clearText()
-        rejectedCode = null
+        submittedCode = null
         codeNotice = null
         errorMessage = null
     }
 
     fun startProvider(provider: String): String? {
         if (activity != null) return null
+        providerCancelled = false
         val state = AuthCallback.newState()
         activity = Activity.Provider(provider)
         pendingState = state
@@ -237,6 +251,7 @@ class SignInModel(
 
     fun cancelProvider() {
         if (activity !is Activity.Provider) return
+        providerCancelled = true
         activity = null
         pendingState = null
         onProviderPending(null)

@@ -5,11 +5,14 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -22,12 +25,15 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -48,54 +54,49 @@ import so.cap.kit.EditTimeline
 import so.cap.kit.TrimEdge
 import so.cap.kit.TrimTrack
 import so.cap.mobile.R
-import so.cap.mobile.designsystem.CapColorTokens
+import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.features.edit.seconds
 
-private val ClipFill = Color(0xFF222222)
-private val ClipStripe = Color(0xFF2F2F2F)
-private val CutFill = Color(0xFF181818)
-private val ZoomMarker = CapColorTokens.Blue
-private val Foreground = CapColorTokens.TextDark
-private val QuietLabel = CapColorTokens.SecondaryTextDark
-private val ClipRadius = 12.dp
+private val ClipStripe = Color.White.copy(alpha = 0.055f)
+private val ClipRadius = 9.dp
 private val ClipGap = 3.dp
-private val StripeSpacing = 26.dp
+private val StripeSpacing = 13.dp
 private val StripeWidth = 1.dp
-private val LabelStart = 10.dp
-private val SelectedLabelStart = 12.dp
-private val LabelBaseline = 10.5.dp
-private val HandleWidth = 3.dp
-private val HandleHeight = 20.dp
-private val HandleInset = 6.dp
+private val HandleWidth = 14.dp
 private val SelectedBorder = 2.dp
 private val PlayheadWidth = 2.dp
-private val PlayheadReach = 6.dp
 private val MarkerHeight = 2.dp
-private val MarkerRise = 7.dp
-private val MinMarkerWidth = 8.dp
-private const val EDGE_REACH = 22.0
-private const val ACCESSIBILITY_STEP = 0.5
+private const val EDGE_REACH = 48.0
 
 private sealed interface StudioDrag {
     data object Scrub : StudioDrag
 
-    data class Trim(val clip: Int, val edge: TrimEdge) : StudioDrag
+    data class Trim(val clip: Int, val edge: TrimEdge, val grabOffset: Double) : StudioDrag
 }
 
-private class Block(val range: EditRange, val clip: Int?, val left: Float, val right: Float)
+private class Block(val clip: Int?, val left: Float, val right: Float)
 
 @Composable
-fun StudioTimeline(model: StudioEditorModel, big: Boolean, modifier: Modifier = Modifier) {
+fun StudioTimeline(
+    model: StudioEditorModel,
+    big: Boolean,
+    modifier: Modifier = Modifier,
+    interactive: Boolean = true,
+) {
     val measurer = rememberTextMeasurer()
-    val labelStyle = CapType.smallStrong.monospacedDigit()
-    BoxWithConstraints(modifier) {
+    val labelStyle = CapType.secondary.monospacedDigit()
+    val colors = CapTheme.colors
+    val marker = painterResource(R.drawable.ic_cap_time_marker)
+    BoxWithConstraints(if (interactive) modifier else modifier.clearAndSetSemantics {}) {
         val width = maxWidth.value
         val shown = model.displayedTimeline
         val track = TrimTrack(shown.sourceDuration, width.toDouble())
         val timelineLabel = stringResource(R.string.editor_timeline)
-        val selected = model.selectedClip?.takeIf { it in shown.clips.indices }
+        val selected = model.activeClip.takeIf { model.tool == null }
+        val laneHeight = if (big) 50.dp else 48.dp
+        val laneTop = minOf(if (big) 31.dp else 24.dp, maxHeight - laneHeight)
         val zooms =
             if (model.tool == StudioEditorModel.Tool.ZOOM) {
                 model.project.zoomSegments.map { zoom ->
@@ -117,11 +118,11 @@ fun StudioTimeline(model: StudioEditorModel, big: Boolean, modifier: Modifier = 
                 }
             }
         val labels =
-            if (big) {
+            remember(shown.clips, measurer, labelStyle) {
                 shown.clips.map { clip ->
                     measurer.measure(CapFormat.timestamp(clip.duration), labelStyle, maxLines = 1)
                 }
-            } else emptyList()
+            }
         Box(
             Modifier.fillMaxSize()
                 .testTag("studio-timeline")
@@ -138,23 +139,74 @@ fun StudioTimeline(model: StudioEditorModel, big: Boolean, modifier: Modifier = 
                         true
                     }
                 }
-                .pointerInput(model, width) { studioGestures(model, track) }
+                .then(
+                    if (interactive)
+                        Modifier.pointerInput(model, width, track.duration, laneTop) {
+                            studioGestures(model, track, laneTop.toPx())
+                        }
+                    else Modifier
+                )
                 .drawBehind {
+                    val top = laneTop.toPx()
+                    val lane = laneHeight.toPx()
+                    val x = playhead?.dp?.toPx()
+                    val steps = (size.width / 9.dp.toPx()).toInt().coerceAtLeast(1)
+                    for (i in 0..steps) {
+                        val tick = size.width * i / steps
+                        val major = i % 5 == 0
+                        drawLine(
+                            colors.onCanvasSecondary.copy(alpha = if (major) 1f else 0.6f),
+                            Offset(tick, 6.dp.toPx()),
+                            Offset(tick, (if (major) 17.dp else 11.dp).toPx()),
+                            1.dp.toPx(),
+                        )
+                    }
                     val blocks = blocks(shown, track)
-                    blocks.forEach { block ->
-                        if (block.clip == null) drawCut(block) else drawClip(block)
+                    translate(top = top) {
+                        blocks.forEach { block ->
+                            val clip = block.clip
+                            val active = clip != null && clip == selected
+                            val fill =
+                                when {
+                                    clip == null -> colors.tray
+                                    active -> colors.action
+                                    else -> colors.selectedTray
+                                }
+                            drawClip(block, lane, fill, active)
+                            if (clip != null) drawLabel(block, labels[clip], lane, active, x)
+                        }
                     }
-                    blocks.forEach { block ->
-                        val clip = block.clip ?: return@forEach
-                        if (clip == selected) drawSelection(block)
-                        labels.getOrNull(clip)?.let { drawLabel(block, it, clip == selected) }
+                    zooms.forEach { (start, end) ->
+                        drawRoundRect(
+                            colors.link,
+                            Offset(start.dp.toPx(), top - 6.dp.toPx()),
+                            Size((end - start).dp.toPx(), MarkerHeight.toPx()),
+                            CornerRadius(1.dp.toPx()),
+                        )
                     }
-                    if (zooms.isNotEmpty()) drawZooms(zooms)
-                    playhead?.let { drawPlayhead(it, rising = zooms.isNotEmpty()) }
-                }
+                    if (x != null) {
+                        drawLine(
+                            colors.playhead,
+                            Offset(x, 16.dp.toPx()),
+                            Offset(x, minOf(size.height, top + lane + 9.dp.toPx())),
+                            PlayheadWidth.toPx(),
+                        )
+                        translate(left = x - 7.dp.toPx()) {
+                            with(marker) { draw(Size(14.dp.toPx(), 36.dp.toPx())) }
+                        }
+                    }
+                },
+            contentAlignment = AbsoluteAlignment.TopLeft,
         ) {
-            shown.clips.forEachIndexed { index, clip ->
-                ClipSemantics(model, track, index, clip, index == selected)
+            if (model.tool == null) {
+                Box(
+                    Modifier.absoluteOffset(y = laneTop).height(laneHeight).fillMaxSize(),
+                    contentAlignment = AbsoluteAlignment.TopLeft,
+                ) {
+                    shown.clips.forEachIndexed { index, clip ->
+                        ClipSemantics(model, track, index, clip, index == selected)
+                    }
+                }
             }
             if (playhead != null) PlayheadSemantics(model, playhead)
         }
@@ -173,91 +225,58 @@ private fun DrawScope.blocks(timeline: EditTimeline, track: TrimTrack): List<Blo
         val right =
             track.position(range.end).toFloat() * points -
                 if (index < ranges.lastIndex) half else 0f
-        if (right - left < 1f) null else Block(range, clip, left, right)
+        if (right - left < 1f) null else Block(clip, left, right)
     }
 }
 
-private fun DrawScope.shape(block: Block): RoundRect {
-    val radius = min(ClipRadius.toPx(), min(block.right - block.left, size.height) / 2)
-    return RoundRect(block.left, 0f, block.right, size.height, CornerRadius(radius))
-}
-
-private fun DrawScope.drawCut(block: Block) {
-    drawPath(Path().apply { addRoundRect(shape(block)) }, CutFill)
-}
-
-private fun DrawScope.drawClip(block: Block) {
-    val outline = Path().apply { addRoundRect(shape(block)) }
-    drawPath(outline, ClipFill)
+private fun DrawScope.drawClip(block: Block, lane: Float, fill: Color, selected: Boolean) {
+    val width = block.right - block.left
+    val radius = min(ClipRadius.toPx(), width / 2)
+    val outline =
+        Path().apply {
+            addRoundRect(RoundRect(block.left, 0f, block.right, lane, CornerRadius(radius)))
+        }
+    drawPath(outline, fill)
+    if (block.clip == null) return
     clipPath(outline) {
         val spacing = StripeSpacing.toPx()
         val stripe = StripeWidth.toPx()
         var x = block.left + spacing
         while (x < block.right) {
-            drawRect(ClipStripe, Offset(x, 0f), Size(stripe, size.height))
+            drawRect(ClipStripe, Offset(x, 0f), Size(stripe, lane))
             x += spacing
+        }
+        if (selected) {
+            drawPath(outline, Color.White, style = Stroke(SelectedBorder.toPx() * 2))
+            val handle = minOf(HandleWidth.toPx(), width / 3)
+            for (left in listOf(block.left, block.right - handle)) {
+                drawRect(Color.White, Offset(left, 0f), Size(handle, lane))
+                if (handle >= 6.dp.toPx()) {
+                    drawRoundRect(
+                        fill,
+                        Offset(left + handle / 2 - 1.5.dp.toPx(), lane / 2 - 8.dp.toPx()),
+                        Size(3.dp.toPx(), 16.dp.toPx()),
+                        CornerRadius(1.5.dp.toPx()),
+                    )
+                }
+            }
         }
     }
 }
 
-private fun DrawScope.drawSelection(block: Block) {
-    val border = SelectedBorder.toPx()
-    val outer = shape(block)
-    val inset =
-        RoundRect(
-            outer.left + border / 2,
-            outer.top + border / 2,
-            outer.right - border / 2,
-            outer.bottom - border / 2,
-            CornerRadius((outer.topLeftCornerRadius.x - border / 2).coerceAtLeast(0f)),
-        )
-    drawPath(Path().apply { addRoundRect(inset) }, Foreground, style = Stroke(border))
-    val handle = Size(HandleWidth.toPx(), min(HandleHeight.toPx(), size.height - border * 4))
-    val top = (size.height - handle.height) / 2
-    val corner = CornerRadius(handle.width / 2)
-    val reach = HandleInset.toPx()
-    if (block.right - block.left < reach * 2 + handle.width * 2) return
-    drawRoundRect(Foreground, Offset(block.left + reach, top), handle, corner)
-    drawRoundRect(Foreground, Offset(block.right - reach - handle.width, top), handle, corner)
-}
-
-private fun DrawScope.drawLabel(block: Block, label: TextLayoutResult, selected: Boolean) {
-    val start = (if (selected) SelectedLabelStart else LabelStart).toPx()
-    if (start * 2 + label.size.width > block.right - block.left) return
-    val baseline = size.height - LabelBaseline.toPx()
-    if (baseline - label.firstBaseline < 0f) return
-    drawText(
-        label,
-        color = if (selected) Foreground else QuietLabel,
-        topLeft = Offset(block.left + start, baseline - label.firstBaseline),
-    )
-}
-
-private fun DrawScope.drawZooms(zooms: List<Pair<Float, Float>>) {
-    val points = 1.dp.toPx()
-    val height = MarkerHeight.toPx()
-    val top = -MarkerRise.toPx()
-    zooms.forEach { (start, end) ->
-        val width = ((end - start) * points).coerceAtLeast(MinMarkerWidth.toPx())
-        drawRoundRect(
-            ZoomMarker,
-            Offset(start * points, top),
-            Size(width, height),
-            CornerRadius(height / 2),
-        )
-    }
-}
-
-private fun DrawScope.drawPlayhead(centre: Float, rising: Boolean) {
-    val width = PlayheadWidth.toPx()
-    val top = -(if (rising) MarkerRise else PlayheadReach).toPx()
-    val bottom = size.height + PlayheadReach.toPx()
-    drawRoundRect(
-        Foreground,
-        Offset(centre * 1.dp.toPx() - width / 2, top),
-        Size(width, bottom - top),
-        CornerRadius(width / 2),
-    )
+private fun DrawScope.drawLabel(
+    block: Block,
+    label: TextLayoutResult,
+    lane: Float,
+    selected: Boolean,
+    playhead: Float?,
+) {
+    val inset = (if (selected) 18.dp else 5.dp).toPx()
+    val width = label.size.width
+    val left = (block.left + block.right - width) / 2
+    if (left < block.left + inset || label.size.height > lane) return
+    if (playhead != null && playhead in (left - 4.dp.toPx())..(left + width + 4.dp.toPx())) return
+    drawText(label, color = Color.White, topLeft = Offset(left, (lane - label.size.height) / 2))
 }
 
 @Composable
@@ -273,7 +292,7 @@ private fun BoxScope.ClipSemantics(
     val label =
         stringResource(R.string.editor_clip_label, index + 1, CapFormat.timestamp(clip.duration))
     Box(
-        Modifier.offset(x = start.dp)
+        Modifier.absoluteOffset(x = start.dp)
             .width((end - start).coerceAtLeast(1f).dp)
             .fillMaxHeight()
             .semantics {
@@ -281,14 +300,29 @@ private fun BoxScope.ClipSemantics(
                 role = Role.Button
                 this.selected = selected
                 onClick {
+                    if (model.isPlaying) model.pause()
                     model.select(index)
+                    if (model.timeline.locate(model.outputTime)?.index != index)
+                        model.seek(model.timeline.outputStarts[index])
                     true
                 }
             }
     ) {
         if (selected) {
-            TrimHandleSemantics(model, track, index, clip, TrimEdge.START, Alignment.CenterStart)
-            TrimHandleSemantics(model, track, index, clip, TrimEdge.END, Alignment.CenterEnd)
+            TrimHandleSemantics(
+                model,
+                index,
+                clip,
+                TrimEdge.START,
+                AbsoluteAlignment.CenterLeft,
+            )
+            TrimHandleSemantics(
+                model,
+                index,
+                clip,
+                TrimEdge.END,
+                AbsoluteAlignment.CenterRight,
+            )
         }
     }
 }
@@ -296,7 +330,6 @@ private fun BoxScope.ClipSemantics(
 @Composable
 private fun BoxScope.TrimHandleSemantics(
     model: StudioEditorModel,
-    track: TrimTrack,
     index: Int,
     clip: EditRange,
     edge: TrimEdge,
@@ -307,16 +340,25 @@ private fun BoxScope.TrimHandleSemantics(
         stringResource(
             if (edge == TrimEdge.START) R.string.editor_trim_start else R.string.editor_trim_end
         )
+    val allowed =
+        if (edge == TrimEdge.START) {
+            model.timeline.earliestStart(index).toFloat()..(clip.end - EditTimeline.MINIMUM_CLIP)
+                    .coerceAtLeast(clip.start)
+                    .toFloat()
+        } else {
+            (clip.start + EditTimeline.MINIMUM_CLIP).coerceAtMost(clip.end).toFloat()..model
+                    .timeline
+                    .latestEnd(index)
+                    .toFloat()
+        }
     Box(
         Modifier.align(alignment).width(EDGE_REACH.dp).fillMaxHeight().semantics {
             contentDescription = label
             stateDescription = seconds(time)
-            progressBarRangeInfo =
-                ProgressBarRangeInfo(time.toFloat(), 0f..track.duration.toFloat())
+            progressBarRangeInfo = ProgressBarRangeInfo(time.toFloat(), allowed)
             setProgress { target ->
-                val step = if (target > time) ACCESSIBILITY_STEP else -ACCESSIBILITY_STEP
                 model.beginTrim()
-                model.trim(index, edge, time + step)
+                model.trim(index, edge, target.toDouble())
                 model.endTrim(index, edge)
                 true
             }
@@ -328,10 +370,13 @@ private fun BoxScope.TrimHandleSemantics(
 private fun PlayheadSemantics(model: StudioEditorModel, centre: Float) {
     val label = stringResource(R.string.editor_playhead)
     Box(
-        Modifier.offset(x = (centre - 1f).dp).width(PlayheadWidth).fillMaxHeight().semantics {
-            contentDescription = label
-            stateDescription = seconds(model.playheadSource)
-        }
+        Modifier.absoluteOffset(x = (centre - 1f).dp)
+            .width(PlayheadWidth)
+            .fillMaxHeight()
+            .semantics {
+                contentDescription = label
+                stateDescription = seconds(model.playheadSource)
+            }
     )
 }
 
@@ -344,40 +389,49 @@ internal fun playheadCentre(raw: Float, start: Float, end: Float): Float {
 private suspend fun PointerInputScope.studioGestures(
     model: StudioEditorModel,
     track: TrimTrack,
+    laneTop: Float,
 ) {
     val threshold = TrimTrack.DRAG_THRESHOLD.dp.toPx()
     awaitEachGesture {
         val down = awaitFirstDown()
-        val origin = down.position.x / density
+        val origin = (down.position.x / density).toDouble()
+        val inLane = down.position.y >= laneTop && model.tool == null
         var drag: StudioDrag? = null
-        while (true) {
-            val event = awaitPointerEvent()
-            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-            val position = change.position.x / density
-            if (!change.pressed) {
-                if (drag == null) tapTimeline(model, track, origin.toDouble())
-                break
+        try {
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (change.isConsumed || event.changes.size != 1) break
+                val position = (change.position.x / density).toDouble()
+                if (drag == null && abs(change.position.x - down.position.x) < threshold) {
+                    if (!change.pressed) {
+                        val time = track.time(origin).coerceIn(0.0, track.duration)
+                        if (model.isPlaying) model.pause()
+                        if (inLane) model.select(model.timeline.clipIndex(time))
+                        model.seekSource(time)
+                        break
+                    }
+                    continue
+                }
+                val current = drag ?: beginDrag(model, track, origin, inLane).also { drag = it }
+                change.consume()
+                when (current) {
+                    StudioDrag.Scrub -> model.scrubSource(track.time(position))
+                    is StudioDrag.Trim ->
+                        model.trim(
+                            current.clip,
+                            current.edge,
+                            track.time(position + current.grabOffset),
+                        )
+                }
+                if (!change.pressed) break
             }
-            if (drag == null && abs(change.position.x - down.position.x) < threshold) continue
-            if (drag == null) {
-                drag = beginDrag(model, track, origin.toDouble())
-                if (drag == null) break
-            }
-            change.consume()
+        } finally {
             when (val current = drag) {
-                StudioDrag.Scrub -> model.scrubSource(track.time(position.toDouble()))
-                is StudioDrag.Trim ->
-                    model.trim(
-                        current.clip,
-                        current.edge,
-                        track.time(track.edge(current.edge, position.toDouble())),
-                    )
+                StudioDrag.Scrub -> model.endScrub()
+                is StudioDrag.Trim -> model.endTrim(current.clip, current.edge)
+                null -> Unit
             }
-        }
-        when (val current = drag) {
-            StudioDrag.Scrub -> model.endScrub()
-            is StudioDrag.Trim -> model.endTrim(current.clip, current.edge)
-            null -> {}
         }
     }
 }
@@ -386,29 +440,29 @@ private fun beginDrag(
     model: StudioEditorModel,
     track: TrimTrack,
     origin: Double,
-): StudioDrag? {
-    val index = model.selectedClip?.takeIf { it in model.timeline.clips.indices }
+    inLane: Boolean,
+): StudioDrag {
+    val index = model.activeClip?.takeIf { inLane }
     if (index != null) {
         val clip = model.timeline.clips[index]
         val start = track.position(clip.start)
         val end = track.position(clip.end)
         val startDistance = abs(origin - start)
         val endDistance = abs(origin - end)
-        if (minOf(startDistance, endDistance) <= EDGE_REACH) {
+        val touched = model.timeline.clipIndex(track.time(origin))
+        val distance = minOf(startDistance, endDistance)
+        val onPlayhead = abs(track.position(model.playheadSource) - origin) < 12.0
+        if (
+            (touched == null || touched == index || origin in start..end) &&
+                distance <= EDGE_REACH &&
+                (!onPlayhead || distance <= HandleWidth.value)
+        ) {
             model.beginTrim()
-            return StudioDrag.Trim(
-                index,
-                if (startDistance <= endDistance) TrimEdge.START else TrimEdge.END,
-            )
+            return if (startDistance <= endDistance)
+                StudioDrag.Trim(index, TrimEdge.START, start - origin)
+            else StudioDrag.Trim(index, TrimEdge.END, end - origin)
         }
     }
     model.beginScrub()
     return StudioDrag.Scrub
-}
-
-private fun tapTimeline(model: StudioEditorModel, track: TrimTrack, position: Double) {
-    val shown = model.displayedTimeline
-    val time = track.time(position).coerceIn(0.0, shown.sourceDuration)
-    if (model.tool == null) shown.clipIndex(time)?.let(model::select)
-    model.seekSource(time)
 }

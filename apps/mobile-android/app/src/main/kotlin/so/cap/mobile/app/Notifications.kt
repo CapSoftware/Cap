@@ -182,6 +182,7 @@ class Notifications(private val context: Context) {
 
     fun screenshotReady(id: String): Notification =
         builder(RECORDING, context.getString(R.string.screenshot_ready), null)
+            .setGroup(RECORDING)
             .setSmallIcon(R.drawable.ic_check_circle)
             .setContentText(context.getString(R.string.screenshot_ready_detail))
             .setContentIntent(

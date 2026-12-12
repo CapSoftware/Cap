@@ -10,6 +10,7 @@ import kotlin.math.abs
 import so.cap.kit.Annotation
 import so.cap.kit.AnnotationPoint
 import so.cap.kit.AnnotationType
+import so.cap.kit.DeviceStyle
 import so.cap.kit.MaskType
 import so.cap.kit.Rgb
 import so.cap.kit.ScreenshotProject
@@ -367,6 +368,25 @@ class ScreenshotEditorModel(
     }
 
     fun resetCrop() = change(project.cropping(null))
+
+    val canCleanStatusBar: Boolean
+        get() {
+            val current = project
+            val insets = current.insets ?: return false
+            if (insets.statusBar !in 1 until insets.height) return false
+            val bar = current.statusBar?.bar ?: return false
+            val crop = current.visible
+            return bar.right > crop.x &&
+                bar.x < crop.x + crop.width &&
+                bar.bottom > crop.y &&
+                bar.y < crop.y + crop.height
+        }
+
+    fun changeDevice(device: DeviceStyle) {
+        val background = project.background
+        if (device.cleanStatusBar != background.device.cleanStatusBar && !canCleanStatusBar) return
+        change(project.copy(background = background.copy(device = device)))
+    }
 
     fun change(next: ScreenshotProject) {
         draft = null

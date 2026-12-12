@@ -14,8 +14,10 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import kotlin.math.abs
 import kotlin.math.max
@@ -33,6 +35,7 @@ import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import so.cap.kit.EditRange
 import so.cap.kit.EditTimeline
+import so.cap.mobile.features.cap.FailedDecoderTracker
 
 @OptIn(UnstableApi::class)
 class EditorPreview(
@@ -50,12 +53,12 @@ class EditorPreview(
             DefaultDataSource.Factory(context, OkHttpDataSource.Factory(client))
         )
 
-    val player: ExoPlayer = ExoPlayer.Builder(context).setMediaSourceFactory(factory).build()
+    val player: ExoPlayer = previewPlayer(context, listener::previewFailed)
 
-    val sourcePlayer: ExoPlayer = ExoPlayer.Builder(context).setMediaSourceFactory(factory).build()
+    val sourcePlayer: ExoPlayer = previewPlayer(context)
 
     val cameraPlayer: ExoPlayer? = cameraUrl?.let {
-        ExoPlayer.Builder(context).setMediaSourceFactory(factory).build().apply { volume = 0f }
+        previewPlayer(context).apply { volume = 0f }
     }
 
     var videoAspect by mutableFloatStateOf(9f / 16f)
@@ -102,10 +105,6 @@ class EditorPreview(
                     listener.previewShown()
                 }
 
-                override fun onPlayerError(error: PlaybackException) {
-                    listener.previewFailed()
-                }
-
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
                     if (videoSize.width <= 0 || videoSize.height <= 0) return
                     videoAspect =
@@ -116,6 +115,34 @@ class EditorPreview(
         )
         sourcePlayer.setMediaItem(MediaItem.fromUri(url))
         sourcePlayer.prepare()
+    }
+
+    private fun previewPlayer(context: Context, onFailure: () -> Unit = {}): ExoPlayer {
+        val failed = FailedDecoderTracker()
+        val renderers =
+            DefaultRenderersFactory(context).setEnableDecoderFallback(true).setMediaCodecSelector {
+                mime,
+                secure,
+                tunnelling ->
+                failed.filter(MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunnelling))
+            }
+        val preview = ExoPlayer.Builder(context, renderers).setMediaSourceFactory(factory).build()
+        preview.addListener(
+            object : Player.Listener {
+                override fun onPlayerError(error: PlaybackException) {
+                    if (
+                        error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED &&
+                            failed.excludeFailedDecoder(error)
+                    ) {
+                        val clip = preview.currentMediaItemIndex
+                        val position = preview.currentPosition
+                        preview.prepare()
+                        preview.seekTo(clip, position)
+                    } else onFailure()
+                }
+            }
+        )
+        return preview
     }
 
     val position: Double

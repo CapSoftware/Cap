@@ -4,6 +4,8 @@ import android.content.Intent
 import androidx.activity.compose.setContent
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -57,6 +59,22 @@ class ZoomPanelTest {
     }
 
     @Test
+    fun amountIsOnlyAvailableOnTheSelectedZoomAtItsTime() {
+        showing {
+            compose.onNodeWithTag("studio-zoom-amount").assertDoesNotExist()
+            compose.onNodeWithTag("studio-zoom-add").assertExists()
+            compose.onNodeWithText("0:01").performClick()
+            compose.onNodeWithTag("studio-zoom-amount").assertExists()
+            compose.runOnIdle {
+                assertEquals(1.0, model.outputTime, 0.001)
+                model.seek(8.0)
+            }
+            compose.onNodeWithTag("studio-zoom-amount").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Keep the suggested zoom at 0:05").assertExists()
+        }
+    }
+
+    @Test
     fun keepingOneSuggestionKeepsItAndLeavesTheOtherSuggested() {
         showing {
             compose.onNodeWithContentDescription("Keep the suggested zoom at 0:01").performClick()
@@ -76,11 +94,17 @@ class ZoomPanelTest {
     }
 
     @Test
-    fun switchingAZoomOffRemovesIt() {
+    fun deletingAZoomRemovesItAndUndoRestoresIt() {
         showing {
-            compose.onNodeWithContentDescription("Use the zoom at 0:05").performClick()
+            compose.onNodeWithContentDescription("Delete zoom at 0:05").performClick()
 
-            compose.runOnIdle { assertEquals(listOf(tap), model.project.zoomSegments) }
+            compose.runOnIdle {
+                assertEquals(listOf(tap), model.project.zoomSegments)
+                assertEquals(model.project, saved.last())
+                model.undo()
+                assertEquals(listOf(tap, activity), model.project.zoomSegments)
+            }
+            compose.onNodeWithContentDescription("Delete zoom at 0:05").assertExists()
         }
     }
 }

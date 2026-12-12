@@ -88,6 +88,11 @@ class StudioExportSheetTest {
             compose.onNodeWithText("Rendering 0:42 at 1080p. Keep Cap open.").assertExists()
             compose.onNodeWithTag("export-progress").assertExists()
             compose.onNodeWithText("Cancel").performClick()
+            compose.runOnIdle { assertEquals(StudioExportModel.Stage.EXPORTING, exports.stage) }
+            compose.onNodeWithTag("export-continue").performClick()
+            compose.runOnIdle { assertEquals(StudioExportModel.Stage.EXPORTING, exports.stage) }
+            compose.onNodeWithTag("export-cancel").assertIsDisplayed().performClick()
+            compose.onNodeWithTag("export-confirm-cancel").performClick()
             compose.runOnIdle { assertEquals(StudioExportModel.Stage.CHOOSING, exports.stage) }
         }
     }
@@ -113,6 +118,11 @@ class StudioExportSheetTest {
         exports.progressed(1, 0.4f)
         showing(height = 240.dp) {
             compose.onNodeWithTag("export-cancel").assertIsDisplayed().performClick()
+            compose.runOnIdle { assertEquals(StudioExportModel.Stage.EXPORTING, exports.stage) }
+            compose.onNodeWithTag("export-continue").performClick()
+            compose.runOnIdle { assertEquals(StudioExportModel.Stage.EXPORTING, exports.stage) }
+            compose.onNodeWithTag("export-cancel").assertIsDisplayed().performClick()
+            compose.onNodeWithTag("export-confirm-cancel").performClick()
             compose.runOnIdle { assertEquals(StudioExportModel.Stage.CHOOSING, exports.stage) }
         }
     }
@@ -124,7 +134,9 @@ class StudioExportSheetTest {
         exports.finished(listOf(File(app.cacheDir, "done.mp4")))
         showing {
             compose.onNodeWithText("0:42").assertExists()
-            compose.onNodeWithText("Rendered and saved on this phone.").assertExists()
+            compose
+                .onNodeWithText("Rendered on this phone. Save to gallery to keep a copy.")
+                .assertExists()
             compose.onNodeWithText("Upload to Cap and copy the link").assertExists()
             compose.onNodeWithText("Share").assertExists()
             compose.onNodeWithText("Save to gallery").assertExists()

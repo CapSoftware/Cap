@@ -65,7 +65,7 @@ class StudioCaptionsPanelTest {
     }
 
     @Test
-    fun cleanupSwitchesUpdateTheSavingAndDoneAppliesTheChosenCuts() {
+    fun cleanupSelectionChangesTheSavingAndRemoveAppliesOnlyTheChosenCuts() {
         val filler = Cut(4.0, 5.0, CutKind.FILLER, "um", remove = true)
         val silence = Cut(11.0, 17.0, CutKind.SILENCE, "", remove = true)
         val kept = Cut(19.0, 20.0, CutKind.FILLER, "uh", remove = false)
@@ -98,9 +98,16 @@ class StudioCaptionsPanelTest {
         compose.onNode(hasContentDescription("Play the cut at 0:11")).performClick()
         compose.runOnIdle { assertEquals(silence, played) }
 
-        compose.onNode(hasText("Done")).performClick()
+        compose.runOnIdle { assertTrue(applied.isEmpty()) }
+        compose.onNodeWithTag("cleanup-apply").performClick()
         compose.runOnIdle {
             assertEquals(listOf(filler), applied)
+            assertTrue(!closed)
+            applied = emptyList()
+        }
+        compose.onNode(hasText("Done")).performClick()
+        compose.runOnIdle {
+            assertTrue(applied.isEmpty())
             assertTrue(closed)
         }
     }

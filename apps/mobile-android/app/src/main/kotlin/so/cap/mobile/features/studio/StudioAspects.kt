@@ -31,7 +31,8 @@ fun ExportFormatChoices(
     onSelect: (ExportFormat) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    PanelTextChoices(
+    EditorPicker(
+        title = stringResource(R.string.export_format),
         options = ExportFormat.entries.map { it to stringResource(it.label) },
         selected = selected,
         onSelect = onSelect,
