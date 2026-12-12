@@ -42,8 +42,8 @@ impl Default for AsyncCameraMuxerConfig {
     fn default() -> Self {
         Self {
             worker_count: 4,
-            input_capacity: 120,
-            output_capacity: 90,
+            input_capacity: 16,
+            output_capacity: 16,
         }
     }
 }
@@ -247,6 +247,8 @@ impl VideoMuxer for AsyncCameraMp4Muxer {
                     self.last_pts = Some(pts);
                     encoded_this_call += 1;
                     self.frames_encoded += 1;
+                } else {
+                    pool.return_frame(converted.frame);
                 }
             }
 
@@ -265,6 +267,8 @@ impl VideoMuxer for AsyncCameraMp4Muxer {
                     )?;
                     self.last_pts = Some(pts);
                     self.frames_encoded += 1;
+                } else {
+                    pool.return_frame(converted.frame);
                 }
             }
 
