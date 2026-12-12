@@ -2,7 +2,7 @@
 """List the proof rows a change must run, from scripts/proof/impact-map.json.
 
     impact.py --pr N                 a pull request's files (gh)
-    impact.py --base REF --head REF  files changed between two commits (git, three-dot)
+    impact.py --base REF --head REF  files that differ between two commits (git)
     impact.py --files FILE           one path per line ('-' for stdin)
     [--json]                         machine-readable output for kit.py
 
@@ -93,10 +93,15 @@ class ImpactMap:
 
 def changed_files(args):
     if args.pr:
-        out = subprocess.run(
-            ["gh", "api", "--paginate", "repos/{}/pulls/{}/files".format(GH_REPO, args.pr),
-             "--jq", ".[] | .filename, (.previous_filename // empty)"],
-            check=True, stdout=subprocess.PIPE, text=True).stdout
+        # Against the merge base with main, as the kit proves it: a stacked
+        # pull request includes the changes below it.
+        head = subprocess.run(["gh", "api", "repos/{}/pulls/{}".format(GH_REPO, args.pr), "--jq", ".head.sha"],
+                              check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+        subprocess.run(["git", "-C", args.repo, "fetch", "--quiet", "--filter=blob:none", "origin", head, "main"], check=True)
+        base = subprocess.run(["git", "-C", args.repo, "merge-base", head, "origin/main"],
+                              check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+        out = subprocess.run(["git", "-C", args.repo, "diff", "-z", "--name-only", "--no-renames", base, head],
+                             check=True, stdout=subprocess.PIPE, text=True).stdout.replace("\0", "\n")
     elif args.base and args.head:
         # NUL-separated: git quotes non-ASCII paths otherwise, and a quoted path
         # matches no rule. Two commits, compared directly, as the kit does.

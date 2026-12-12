@@ -349,7 +349,9 @@ def judge(row, base_summary, head_vals, control_reps, base_runs, expect, machine
             # whatever the noise.
             now_change = None
             if control:
-                now_change = stats.verdict_perf(kind, statistics.median(control), head_values, base["envelope_pct"])[1]
+                # The best main rep, so one slow (cold) rep cannot widen the room.
+                best = min(control) if kind == "lower" else max(control)
+                now_change = stats.verdict_perf(kind, best, head_values, base["envelope_pct"])[1]
                 note = "; vs main now {:+.1f}%".format(now_change) if now_change is not None else ""
             # Main measured on this runner now is the truer reference when
             # there is one; stored main otherwise.

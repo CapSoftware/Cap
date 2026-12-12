@@ -253,6 +253,35 @@ class StageAndVerifyTest(unittest.TestCase):
         self.assertFalse(fetch_binaries.run_trusted(mine, {}, build))
         self.assertTrue(fetch_binaries.run_trusted(mine, pr, build))
         self.assertFalse(fetch_binaries.run_trusted(mine, pr, build, allow_pr=False))
+        on_main = dict(push, head_branch="main")
+        on_branch = dict(push, head_branch="proof-kit/x")
+        self.assertTrue(fetch_binaries.run_trusted(mine, on_main, build, branches=("main",)))
+        self.assertFalse(fetch_binaries.run_trusted(mine, on_branch, build, branches=("main",)))
+
+    def test_a_copy_from_any_run_is_not_a_main_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertFalse(fetch_binaries.built_on_main(tmp))
+            Path(tmp, ".from-main").write_text("no\n")
+            self.assertFalse(fetch_binaries.built_on_main(tmp))
+            Path(tmp, ".from-main").write_text("yes\n")
+            self.assertTrue(fetch_binaries.built_on_main(tmp))
+
+    def test_a_commit_on_main_needs_a_main_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            git(repo, "init", "-q", "-b", "main")
+
+            def head():
+                return subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True,
+                                      stdout=subprocess.PIPE, text=True).stdout.strip()
+            write(repo, "a.txt", "1")
+            commit(repo, "one")
+            on_main = head()
+            git(repo, "update-ref", "refs/remotes/origin/main", on_main)
+            write(repo, "a.txt", "2")
+            commit(repo, "two")
+            self.assertTrue(fetch_binaries.is_main_commit(repo, on_main))
+            self.assertFalse(fetch_binaries.is_main_commit(repo, head()))
 
     def test_missing_binary_fails_staging(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -10,13 +10,15 @@ name: Prebuilt binaries
 # Builds run only on request, so other pull requests and main pushes start
 # nothing here:
 #   - a pull request with the proof-kit or prebuilt-all-targets label builds
-#     its head and its merge base with main (each skipped when already built),
-#     and its head again on each push while the label stays;
+#     its head (skipped when already built), again on each push while the label
+#     stays;
+#   - a dispatch on main builds a commit that is already on main (sha input):
+#     the only builds a commit on main is fetched from, since such a run runs
+#     main's own workflow and tools on main's code;
 #   - a push to prebuilt/<name> builds that commit (fetch_binaries.py
-#     --build-if-missing pushes any commit there with the tools on top, and the
-#     result keys the same as the commit itself).
+#     --build-if-missing pushes a commit that is not on main there with the
+#     tools on top, and the result keys the same as the commit itself).
 # macOS arm64 by default; the prebuilt-all-targets label adds Windows and Linux.
-# There is no dispatch: nothing here runs in the default branch's context.
 
 on:
   # No paths filter: a build request is often a commit whose tree matches
@@ -25,6 +27,11 @@ on:
   push:
     branches:
       - "prebuilt/**"
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "A commit on main to build (full sha)"
+        required: true
   pull_request:
     types: [opened, synchronize, reopened, labeled]
     paths:
@@ -52,7 +59,7 @@ on:
 
 # Adding an unrelated label lands in its own group, so it never cancels a build.
 concurrency:
-  group: prebuilt-binaries-${{ github.event.pull_request.number || github.sha }}-${{ github.event.action == 'labeled' && !contains(fromJSON('["proof-kit", "prebuilt-all-targets"]'), github.event.label.name) && github.event.label.name || 'build' }}
+  group: prebuilt-binaries-${{ github.event.pull_request.number || inputs.sha || github.sha }}-${{ github.event.action == 'labeled' && !contains(fromJSON('["proof-kit", "prebuilt-all-targets"]'), github.event.label.name) && github.event.label.name || 'build' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -63,7 +70,8 @@ jobs:
   plan:
     name: Plan
     if: >-
-      github.event_name != 'pull_request' ||
+      (github.event_name == 'push') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
        (contains(github.event.pull_request.labels.*.name, 'proof-kit') || contains(github.event.pull_request.labels.*.name, 'prebuilt-all-targets')) &&
        (github.event.action != 'labeled' || github.event.label.name == 'proof-kit' || github.event.label.name == 'prebuilt-all-targets'))
@@ -79,11 +87,11 @@ jobs:
       - name: Checkout the commit to build
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ inputs.sha || github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           path: src
-          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
-          filter: ${{ github.event_name == 'pull_request' && 'blob:none' || '' }}
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '1' }}
+          filter: ${{ github.event_name == 'workflow_dispatch' && 'blob:none' || '' }}
 
       - name: Checkout the proof tools
         uses: actions/checkout@v4
@@ -102,26 +110,22 @@ jobs:
         if: ${{ !startsWith(github.ref, 'refs/heads/prebuilt/') }}
         run: python3 tools/scripts/proof/build_key.py check --repo src
 
-      # A pull request also builds its merge base with main, the base a proof
-      # compares against (stacked pull requests too: proofs are against main).
+      # A dispatch builds only a commit already on main.
       - name: Inputs key
         id: key
         env:
           EVENT: ${{ github.event_name }}
+          WANTED: ${{ inputs.sha }}
         run: |
           set -euo pipefail
-          key="$(python3 tools/scripts/proof/build_key.py key --repo src --verbose HEAD)"
           sha="$(git -C src rev-parse HEAD)"
+          if [[ "$EVENT" == workflow_dispatch ]]; then
+            [[ "$WANTED" =~ ^[0-9a-f]{40}$ && "$sha" == "$WANTED" ]] || { echo "::error::sha must be a full commit sha"; exit 1; }
+            git -C src merge-base --is-ancestor "$sha" origin/main || { echo "::error::$sha is not on main"; exit 1; }
+          fi
+          key="$(python3 tools/scripts/proof/build_key.py key --repo src --verbose HEAD)"
           commits="$(jq -nc --arg s "$sha" --arg k "$key" '[{sha: $s, key: $k}]')"
           echo "Commit \`${sha:0:10}\`, inputs key \`$key\`" >> "$GITHUB_STEP_SUMMARY"
-          if [[ "$EVENT" == pull_request ]]; then
-            base="$(git -C src merge-base HEAD origin/main)"
-            base_key="$(python3 tools/scripts/proof/build_key.py key --repo src "$base")"
-            echo "Merge base \`${base:0:10}\`, inputs key \`$base_key\`" >> "$GITHUB_STEP_SUMMARY"
-            if [[ "$base_key" != "$key" ]]; then
-              commits="$(jq -c --arg s "$base" --arg k "$base_key" '. + [{sha: $s, key: $k}]' <<< "$commits")"
-            fi
-          fi
           echo "key=$key" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "commits=$commits" >> "$GITHUB_OUTPUT"
@@ -131,6 +135,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           COMMITS: ${{ steps.key.outputs.commits }}
+          # A main build counts only another main build as already done.
+          FIND_FLAGS: ${{ github.event_name == 'workflow_dispatch' && '--no-pr --main-only' || '' }}
           ALL_TARGETS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'prebuilt-all-targets') }}
         run: |
           set -euo pipefail
@@ -157,10 +163,13 @@ jobs:
                 *) echo "::error::unknown target $name"; exit 1 ;;
               esac
               artifact="cap-bin-$KEY-$target"
-              existing="$(python3 tools/scripts/proof/fetch_binaries.py --find "$artifact")"
+              # shellcheck disable=SC2086
+              existing="$(python3 tools/scripts/proof/fetch_binaries.py --find "$artifact" $FIND_FLAGS)"
               # Waiting is only safe on a build that is already under way for
               # this target and key; otherwise building twice is the safe side.
               running=""
+              # A main build never waits on another run: only its own counts.
+              [[ -n "$FIND_FLAGS" ]] && : > "$RUNNER_TEMP/earlier-runs"
               for id in $(cat "$RUNNER_TEMP/earlier-runs"); do
                 if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" \
                     --jq '.jobs[] | select(.conclusion != "failure" and .conclusion != "cancelled") | .name' \
@@ -212,9 +221,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NAME: cap-bin-${{ matrix.settings.key }}-${{ matrix.settings.target }}
+          FIND_FLAGS: ${{ github.event_name == 'workflow_dispatch' && '--no-pr --main-only' || '' }}
         run: |
           py=python3; command -v python3 >/dev/null || py=python
-          if [[ -n "$("$py" .proof-tools/scripts/proof/fetch_binaries.py --find "$NAME")" ]]; then
+          # shellcheck disable=SC2086
+          if [[ -n "$("$py" .proof-tools/scripts/proof/fetch_binaries.py --find "$NAME" $FIND_FLAGS)" ]]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "\`$NAME\` was built by another run while this one waited" >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -311,7 +322,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           KEY: ${{ needs.plan.outputs.key }}
-        run: python3 scripts/proof/fetch_binaries.py --await-keys "$KEY" --target macos --wait-min 45
+          MAIN_KEYS: ${{ github.event_name == 'workflow_dispatch' && needs.plan.outputs.key || '' }}
+        run: |
+          # shellcheck disable=SC2086
+          python3 scripts/proof/fetch_binaries.py --await-keys "$KEY" --main-keys $MAIN_KEYS --target macos --wait-min 45
 
   verify:
     name: Fetch and verify (macOS)
@@ -320,12 +334,14 @@ jobs:
     runs-on: blacksmith-6vcpu-macos-15
     timeout-minutes: 15
     steps:
+      # Full history: fetch_binaries tells a commit on main from any other.
       - name: Checkout the commit
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ inputs.sha || github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-          fetch-depth: 1
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Checkout the proof tools
         uses: actions/checkout@v4
