@@ -263,6 +263,40 @@ pub enum ExportRequest {
     },
 }
 
+fn unaligned_capture_pixels(
+    source: &DecodedFrame,
+    config: &ProjectConfiguration,
+    limit: u32,
+) -> Option<crate::screenshot_export::RawFrame> {
+    let width = source.width();
+    let height = source.height();
+    if (width.is_multiple_of(4) && height.is_multiple_of(2))
+        || width == 0
+        || height == 0
+        || width.max(height) > limit
+        || source.format() != cap_rendering::PixelFormat::Rgba
+        || !config.annotations.is_empty()
+        || !crate::screenshot_output::is_unstyled(config)
+    {
+        return None;
+    }
+    let stride = width.checked_mul(4)?;
+    if source.y_stride() != stride
+        || source.data().len() != (stride as usize).checked_mul(height as usize)?
+    {
+        return None;
+    }
+    // Centring an odd capture on the video renderer's aligned canvas samples
+    // between pixels. The still source already contains any applied canvas edits.
+    Some(crate::screenshot_export::RawFrame {
+        rgba: source.data().to_vec(),
+        width,
+        height,
+        base_width: width,
+        base_height: height,
+    })
+}
+
 /// The render loop, on the tokio runtime: build the GPU constants, then
 /// re-render the still whenever the config changes and serve export requests
 /// on the same device. Ends when the window goes away (both senders drop).
@@ -343,6 +377,14 @@ pub async fn run_still_renderer(
                 let Some(ExportRequest::Render { config, reply }) = request else {
                     break;
                 };
+                if let Some(raw) = unaligned_capture_pixels(
+                    &decoded,
+                    &config,
+                    constants.device.limits().max_texture_dimension_2d,
+                ) {
+                    let _ = reply.send(Ok(raw));
+                    continue;
+                }
                 let result = render_export_rgba(
                     &constants,
                     &mut frame_renderer,
@@ -5189,6 +5231,28 @@ pub(crate) async fn run_renderer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_odd_capture_keeps_exact_pixels_without_bypassing_edits() {
+        let pixels: Vec<u8> = (0..60).collect();
+        let source = DecodedFrame::new(pixels.clone(), 5, 3);
+        let plain = crate::screenshot_output::capture_config();
+        let raw = unaligned_capture_pixels(&source, &plain, 8192).unwrap();
+        let out = crate::screenshot_export::composite(&raw, &plain);
+        assert_eq!((out.width, out.height), (5, 3));
+        assert_eq!(out.rgba, pixels);
+        assert!(unaligned_capture_pixels(&source, &plain, 4).is_none());
+
+        let mut styled = plain.clone();
+        styled.background.padding = 4.;
+        assert!(unaligned_capture_pixels(&source, &styled, 8192).is_none());
+        let mut redacted = plain;
+        let mut mask = arrow("redaction", 4.);
+        mask.annotation_type = cap_project::AnnotationType::Mask;
+        mask.mask_type = Some(cap_project::MaskType::Pixelate);
+        redacted.annotations.push(mask);
+        assert!(unaligned_capture_pixels(&source, &redacted, 8192).is_none());
+    }
 
     /// A padded canvas whose export wanted 36104 x 28880 (past the 8192 px
     /// texture limit) is saved scaled down to fit, aspect kept; a normal one

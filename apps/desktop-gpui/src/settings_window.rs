@@ -4766,6 +4766,19 @@ impl SettingsWindow {
                             .into_any_element(),
                         ),
                     ];
+                    #[cfg(target_os = "linux")]
+                    if let Some(backend) = crate::app_windows::floating::configured() {
+                        let enabled = backend.preference() != Some(false);
+                        let label = tr::main::clean_capture::controls();
+                        rows.push(self.setting_row(
+                            label,
+                            Some(tr::main::clean_capture::setting()),
+                            self.toggle("floating-recording-controls", label, enabled, cx, move |_,cx| {
+                                backend.remember(if enabled {Some(false)} else {None});
+                                cx.notify();
+                            }).into_any_element(),
+                        ));
+                    }
                     if shows_main_window_start_row() {
                         rows.push(self.setting_row(
                             tr::settings::general::recording::main_window_start::label(),

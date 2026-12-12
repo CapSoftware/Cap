@@ -2724,6 +2724,24 @@ impl CameraWindow {
         let generations = self.size_generation.clone();
 
         let bounds = window.bounds();
+        #[cfg(target_os = "linux")]
+        if window.wayland_surface().is_some()
+            && crate::linux_portal_id::is_gnome_session()
+            && (width > f32::from(bounds.size.width) || height > f32::from(bounds.size.height))
+        {
+            let pending = generations.clone();
+            gpui_tokio::Tokio::spawn(cx, async move {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                if pending.load(Ordering::Acquire) == generation {
+                    crate::linux_controls_gnome::fit_camera(
+                        width.round() as u32,
+                        height.round() as u32,
+                    )
+                    .await;
+                }
+            })
+            .detach();
+        }
         let (x, y) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
         let (mut new_x, mut new_y) = (x, y);
         if let Some(display_bounds) = window.display(cx).map(|display| display.bounds()) {

@@ -863,7 +863,11 @@ pub fn spawn_cursor_recorder(
         };
         #[cfg(not(target_os = "linux"))]
         let held_keys = || Some(held_keys());
-        let mut last_mouse_state = device_state.get_mouse();
+        #[cfg(target_os = "linux")]
+        let mut read_mouse = crate::screen_capture::xfwm::mouse_reader(&device_state);
+        #[cfg(not(target_os = "linux"))]
+        let read_mouse = || device_state.get_mouse();
+        let mut last_mouse_state = read_mouse();
         let mut last_keys = held_keys().unwrap_or_default();
 
         let mut last_position =
@@ -922,7 +926,7 @@ pub fn spawn_cursor_recorder(
             }
 
             let Some(epoch) = input_epoch(start_gate.as_ref(), start_time) else {
-                last_mouse_state = device_state.get_mouse();
+                last_mouse_state = read_mouse();
                 last_position =
                     cap_cursor_capture::RawCursorPosition::from_coords(last_mouse_state.coords);
                 last_keys = held_keys().unwrap_or_default();
@@ -932,7 +936,7 @@ pub fn spawn_cursor_recorder(
             let elapsed = tick.saturating_duration_since(epoch).as_secs_f64() * 1000.0;
             #[cfg(not(windows))]
             let elapsed = epoch.elapsed().as_secs_f64() * 1000.0;
-            let mouse_state = device_state.get_mouse();
+            let mouse_state = read_mouse();
 
             let position = cap_cursor_capture::RawCursorPosition::from_coords(mouse_state.coords);
             // The first sample after the gate opens is always recorded so the

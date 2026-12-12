@@ -3059,6 +3059,10 @@ impl Stack {
         hovered: bool,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(target_os = "linux")]
+        if crate::app_windows::uses_wayland() {
+            return;
+        }
         if hovered {
             self.hide_tip(cx);
             self.tip_owner = Some(key.clone());
@@ -3098,6 +3102,7 @@ impl Stack {
             move |_, cx| cx.new(|_| tip).into(),
             false,
             bounds,
+            placed.work_area,
             placed.display_id,
             due,
             cx,
@@ -3153,6 +3158,7 @@ impl Stack {
             },
             align_end,
             bounds,
+            placed.work_area,
             placed.display_id,
             due,
             cx,

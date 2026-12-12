@@ -596,6 +596,10 @@ pub fn auto_open_from_env(cx: &mut App) {
 
 fn placement(cx: &App) -> (gpui::Bounds<gpui::Pixels>, Option<gpui::DisplayId>) {
     let preferred = size(px(style::DEFAULT_WIDTH), px(style::DEFAULT_HEIGHT));
+    #[cfg(target_os = "linux")]
+    if crate::app_windows::uses_wayland() {
+        return crate::app_windows::fitted_editor_placement(preferred, 0.5, cx);
+    }
     let target = scap_targets::Display::get_containing_cursor();
     let display_id = crate::app_windows::gpui_display_id(target.as_ref(), cx);
     let bounds = match crate::app_windows::display_work_area(target.as_ref(), cx) {
@@ -621,11 +625,20 @@ fn placement(cx: &App) -> (gpui::Bounds<gpui::Pixels>, Option<gpui::DisplayId>) 
 fn open_new(cx: &mut App) -> bool {
     let opened_at = Instant::now();
     let (bounds, display_id) = placement(cx);
+    let window_bounds = WindowBounds::Windowed(bounds);
+    #[cfg(target_os = "linux")]
+    let window_bounds = if crate::app_windows::uses_wayland()
+        && (bounds.size.width < px(style::MIN_WIDTH) || bounds.size.height < px(style::MIN_HEIGHT))
+    {
+        WindowBounds::Maximized(bounds)
+    } else {
+        window_bounds
+    };
     let handle = cx.open_window(
         WindowOptions {
             #[cfg(target_os = "linux")]
             app_id: Some(crate::app_windows::app_id().into()),
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(window_bounds),
             display_id,
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some(TITLE.into()),

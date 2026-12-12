@@ -400,6 +400,15 @@ fn a_still_under_a_live_picker_is_grabbed_only_where_something_reads_it() {
 #[cfg(target_os = "linux")]
 #[test]
 fn gnome_picker_backdrop_follows_the_session_version_and_display_count() {
+    for mode in [TargetType::Area, TargetType::Display] {
+        assert_eq!(gnome_backdrop(mode, false, || panic!()), None);
+        assert_eq!(gnome_backdrop(mode, true, || false), None);
+        assert_eq!(
+            gnome_backdrop(mode, true, || true),
+            Some(OpeningGrab::Backdrop)
+        );
+    }
+    assert_eq!(gnome_backdrop(TargetType::Window, true, || true), None);
     for version in ["46", "46.0", "46.2-1ubuntu0.24.04.16"] {
         assert!(gnome_picker_needs_still(true, Some(version), || 1));
     }

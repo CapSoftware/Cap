@@ -521,8 +521,23 @@ fn compact_header_controls(viewport_width: f32, windows: bool, captions: bool) -
     viewport_width < actions_width * 2. + 144. + caption_controls_width
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn prefer_maximized(width: f32, height: f32) -> bool {
+    height < MIN_PLAYER_HEIGHT + MIN_TIMELINE_HEIGHT + HEADER_HEIGHT + 16.
+        || compact_header_controls(width, false, true)
+}
+
+fn overlay_side_panel(viewport_width: f32) -> bool {
+    viewport_width < 16. + SIDEBAR_WIDTH + crate::editor_side_panel::PANEL_GAP + 480.
+}
+
 fn editor_player_width(viewport_width: f32, panel_width: f32) -> f32 {
-    (viewport_width - panel_width - crate::editor_side_panel::PANEL_GAP - 16. - 2.).max(0.)
+    let reserved = if overlay_side_panel(viewport_width) {
+        0.
+    } else {
+        panel_width + crate::editor_side_panel::PANEL_GAP
+    };
+    (viewport_width - reserved - 16. - 2.).max(0.)
 }
 
 // ---------------------------------------------------------------------------
@@ -2386,6 +2401,7 @@ pub struct EditorWindow {
     transcript_view: Entity<EditorSectionView>,
     /// The right-hand panel's shared width and its grip drag.
     pub(crate) panel: crate::editor_side_panel::PanelState,
+    panel_overlay_open: bool,
     pub(crate) panel_fade: Entity<crate::editor_side_panel::PanelFade>,
     pub(crate) panel_switcher_view: Entity<EditorSectionView>,
 }
@@ -3116,6 +3132,7 @@ impl EditorWindow {
             transcript: crate::transcript::TranscriptState::new(cx.focus_handle()),
             transcript_view,
             panel: crate::editor_side_panel::PanelState::load(window.window_handle()),
+            panel_overlay_open: false,
             panel_fade: cx.new(|_| crate::editor_side_panel::PanelFade::default()),
             panel_switcher_view,
         }
@@ -5463,6 +5480,14 @@ impl EditorWindow {
                     self.close_camera3d_picker(cx);
                     return;
                 }
+                if self.panel_overlay_open
+                    && overlay_side_panel(window.viewport_size().width.into())
+                {
+                    self.panel_overlay_open = false;
+                    self.focus_root(window, cx);
+                    cx.notify();
+                    return;
+                }
                 if self.marker_escape(window, cx) {
                     window.refresh();
                     return;
@@ -6817,7 +6842,7 @@ impl EditorWindow {
         match kind {
             TrackKind::Image => self.import_image_for_lane(lane, time, window, cx),
             TrackKind::Style => self.add_style_at(lane, time, window, cx),
-            TrackKind::Audio => self.open_audio_picker(lane, time, cx),
+            TrackKind::Audio => self.open_audio_picker(lane, time, window, cx),
             TrackKind::Caption => {
                 let length = (1.0_f64).max(secs_per_pixel * 80.);
                 if self.add_caption_at(time, length, true, window, cx) {
@@ -7740,7 +7765,22 @@ impl EditorWindow {
         true
     }
 
-    pub(crate) fn open_audio_picker(&mut self, lane: u32, at: f64, cx: &mut Context<Self>) {
+    fn reveal_style_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if overlay_side_panel(window.viewport_size().width.into()) {
+            self.panel_overlay_open = true;
+            cx.notify();
+        }
+        self.switch_panel_tab(crate::editor_side_panel::PanelTab::Style, window, cx);
+    }
+
+    fn open_audio_picker(
+        &mut self,
+        lane: u32,
+        at: f64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_panel_tab(crate::editor_side_panel::PanelTab::Style, window, cx);
         self.audio_picker_generation = self.audio_picker_generation.wrapping_add(1);
         self.audio_picker = Some(crate::editor_audio::AudioPicker::Add { lane });
         self.audio_picker_request = AudioImportRequest::new(
@@ -8219,6 +8259,9 @@ impl EditorWindow {
             return;
         }
         self.set_selection(Some(Selection::single(kind, index)), cx);
+        if kind == TrackKind::Text {
+            self.reveal_style_panel(window, cx);
+        }
         let target = match reveal {
             Some((animation_in, animation_out)) => {
                 crate::editor_shapes::reveal_time(time, start, end, animation_in, animation_out)
@@ -8286,6 +8329,7 @@ impl EditorWindow {
         });
         if let Some(index) = index {
             self.set_selection(Some(Selection::single(TrackKind::Caption, index)), cx);
+            self.reveal_style_panel(window, cx);
         }
         self.note_edit("add-caption", Some(TrackKind::Caption));
         true
@@ -10575,7 +10619,7 @@ impl EditorWindow {
                     .unwrap_or(lane_count);
                 self.tracks.audio = lane_count.max(lane + 1);
                 self.rebuild_timeline();
-                self.open_audio_picker(lane, self.playhead, cx);
+                self.open_audio_picker(lane, self.playhead, window, cx);
             }
             TrackKind::Text | TrackKind::Mask => {
                 self.add_overlay_segment(kind, window, cx);
@@ -10768,6 +10812,9 @@ impl EditorWindow {
             _ => 0,
         };
         self.set_selection(Some(Selection::single(kind, index)), cx);
+        if kind == TrackKind::Text {
+            self.reveal_style_panel(window, cx);
+        }
         let target = match reveal {
             Some((animation_in, animation_out)) => {
                 crate::editor_shapes::reveal_time(time, start, end, animation_in, animation_out)
@@ -11578,6 +11625,7 @@ impl EditorWindow {
 
     fn open_clip_voice_eq(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.clip_speed = None;
+        self.reveal_style_panel(window, cx);
         if self.sidebar.tab != crate::editor_sidebar::SidebarTab::Audio
             && let Some(position) = crate::editor_sidebar::SidebarTab::ALL
                 .iter()
@@ -13163,6 +13211,7 @@ impl EditorWindow {
     fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let name_focused = self.name_input.read(cx).focus_handle().is_focused(window);
+        let overlay = overlay_side_panel(window.viewport_size().width.into());
         let compact = compact_header_controls(
             f32::from(window.viewport_size().width),
             cfg!(target_os = "windows"),
@@ -13202,9 +13251,10 @@ impl EditorWindow {
                 header.window_control_area(gpui::WindowControlArea::Drag)
             })
             // The macOS spacer for the inset traffic lights.
-            .when(!cfg!(target_os = "windows"), |header| {
-                header.child(div().h_full().w(px(82.)).flex_none())
-            })
+            .when(
+                cfg!(target_os = "macos") || (!cfg!(target_os = "windows") && !overlay),
+                |header| header.child(div().h_full().w(px(82.)).flex_none()),
+            )
             // The name field plus its literal `.cap` suffix, editable. The
             // Solid version is an `<input>` overlaying a measuring `<span>`;
             // here the field paints its own text, so the span is not needed and
@@ -13316,6 +13366,19 @@ impl EditorWindow {
                     .gap(px(2.))
                     .flex_none()
                     .when(cfg!(target_os = "windows"), |group| group.occlude())
+                    .when(overlay && !self.blank_start_shown(), |group| {
+                        group.child(
+                            ui::EditorButton::plain(&theme, "editor-toggle-side-panel")
+                                .left_icon("icons/panel-right.svg")
+                                .tooltip(&theme, tr::documents::toolbar::toggle_sidebar())
+                                .pressed(self.panel_overlay_open)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.panel_overlay_open = !this.panel_overlay_open;
+                                    this.focus_root(window, cx);
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(self.history_button("editor-undo", "icons/undo.svg", true, cx))
                     .child(self.history_button("editor-redo", "icons/redo.svg", false, cx))
                     .child(self.header_divider())
@@ -13582,8 +13645,9 @@ impl EditorWindow {
     /// preview-resolution control on the right.
     fn render_player_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        let narrow = self.player_width(f32::from(window.viewport_size().width)) < 560.;
+        let narrow = self.player_width(f32::from(window.viewport_size().width)) < 820.;
         div()
+            .id("editor-preview-toolbar")
             .w_full()
             .h_full()
             .flex()
@@ -13593,7 +13657,7 @@ impl EditorWindow {
             .gap(px(8.))
             .px(px(12.))
             .flex_none()
-            .overflow_hidden()
+            .overflow_x_scroll()
             .child(self.render_player_actions(narrow, cx))
             .child(
                 div()
@@ -13642,6 +13706,7 @@ impl EditorWindow {
             .flex_row()
             .items_center()
             .gap(px(2.))
+            .flex_none()
             .child(
                 ui::EditorButton::plain(&theme, "aspect-ratio")
                     .text(&theme)
@@ -14012,8 +14077,10 @@ impl EditorWindow {
             .justify_between()
             .gap(px(8.))
             .px(px(14.))
+            .when(player_width < 540., |row| row.gap(px(4.)).px(px(6.)))
             .flex_none()
-            .overflow_hidden()
+            .id("editor-transport-row")
+            .overflow_x_scroll()
             // Wide, the clock and the right-hand buttons split the room either
             // side of the transport evenly, which keeps it centred; when the
             // buttons need more than their half, the transport moves over
@@ -14067,7 +14134,7 @@ impl EditorWindow {
                             .flex_row()
                             .items_center()
                             .justify_center()
-                            .gap(px(14.))
+                            .gap(px(if player_width < 540. { 6. } else { 14. }))
                             .when(!live, |this| this.opacity(0.5))
                             .when(!narrow, |this| {
                                 this.child(div().w(px(PREVIEW_SPEED_BUTTON_WIDTH)).flex_none())
@@ -15743,6 +15810,7 @@ impl Render for EditorWindow {
                                     .min_h_0()
                                     .px(px(8.))
                                     .min_h(px(layout.player_min_height))
+                                    .relative()
                                     // The player card.
                                     .child(
                                         div()
@@ -16504,6 +16572,28 @@ mod tests {
             assert_eq!(jump.get(), None);
             editor.read_with(cx, |editor, _| {
                 assert!(!Rc::ptr_eq(&jump, &editor.sidebar.caption_style_top));
+            });
+        }
+
+        #[gpui::test]
+        fn responsive_editor_reveals_explicit_tools_in_a_tiled_window(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let (editor, cx) = fixture(cx);
+            cx.simulate_resize(gpui::size(px(512.), px(584.)));
+            switch(&editor, PanelTab::Clips, cx);
+            editor.update_in(cx, |editor, window, cx| {
+                editor.open_clip_voice_eq(0, window, cx);
+                assert!(editor.panel_overlay_open);
+                assert_eq!(editor.panel_tab(), PanelTab::Style);
+                assert_eq!(editor.sidebar.tab, crate::editor_sidebar::SidebarTab::Audio);
+                editor.panel_overlay_open = false;
+            });
+            switch(&editor, PanelTab::Clips, cx);
+            editor.update_in(cx, |editor, window, cx| {
+                editor.open_audio_picker(0, 0., window, cx);
+                assert_eq!(editor.panel_tab(), PanelTab::Style);
+                assert!(editor.audio_picker.is_some());
             });
         }
 
@@ -18392,6 +18482,16 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_maximizes_only_below_the_full_editor_layout() {
+        assert!(prefer_maximized(768., 343.));
+        assert!(prefer_maximized(1275., 627.));
+        assert!(prefer_maximized(975., 800.));
+        assert!(!prefer_maximized(976., 628.));
+        assert!(!prefer_maximized(1275., 788.));
+    }
+
     #[test]
     fn responsive_editor_fits_the_intel_visible_workarea() {
         let layout = EditorVerticalLayout::new(652., DEFAULT_TIMELINE_HEIGHT);
@@ -18480,7 +18580,16 @@ mod tests {
         assert!(!compact_header_controls(992., false, true));
         assert!(compact_header_controls(800., true, false));
         assert!(compact_header_controls(800., false, true));
-        assert_eq!(editor_player_width(800., SIDEBAR_WIDTH), 358.);
+        assert_eq!(editor_player_width(800., SIDEBAR_WIDTH), 782.);
+    }
+
+    #[test]
+    fn responsive_editor_keeps_the_preview_at_tiled_window_widths() {
+        assert!(overlay_side_panel(512.));
+        assert_eq!(editor_player_width(512., SIDEBAR_WIDTH), 494.);
+        assert!(overlay_side_panel(919.));
+        assert!(!overlay_side_panel(920.));
+        assert_eq!(editor_player_width(1024., SIDEBAR_WIDTH), 582.);
     }
 
     fn open_sidebar_menu_for_test(

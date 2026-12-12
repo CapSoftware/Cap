@@ -1124,6 +1124,24 @@ delete_recording_confirm = "¿Seguro que quieres eliminar esta grabación?"
 delete_screenshot_confirm = "¿Seguro que quieres eliminar esta captura de pantalla?"
 
 [main.clean_capture]
+strip_title = "Dejar espacio para los controles"
+strip_body = "Recorta la parte inferior de la pantalla para que la barra no salga en el vídeo."
+visible_title = "¿Grabar con la barra visible?"
+visible_body = "No hay atajo de teclado ni icono en la bandeja para detener la grabación. La barra aparecerá en el vídeo."
+visible_action = "Grabar con la barra"
+controls = "Controles flotantes"
+checking = "Comprobando los controles…"
+kde = "Usa el script de KWin de Cap para pausar y detener la grabación. KDE ocultará la barra en las grabaciones."
+gnome = "Instala y activa la extensión de Cap para GNOME Shell para pausar y detener la grabación sin que se vea la barra en el vídeo. Puede que tengas que cerrar sesión una vez."
+xfce = "Pausa y detén la grabación sin que se vea la barra en el vídeo. Cap usará el compositor integrado de Xfce."
+enable = "Activar controles"
+fallback = "Otros controles"
+login_title = "Termina de configurar la barra"
+login = "Cierra la sesión de GNOME y vuelve a iniciarla para usar la barra. Puedes grabar ahora sin ella."
+failed_title = "Controles no disponibles"
+failed = "Cap no pudo ocultar la barra en la grabación. Puedes usar los controles habituales."
+lost = "Cap perdió la conexión con los controles y detuvo la grabación."
+setting = "Muestra la barra en escritorios compatibles. Cap te pedirá permiso antes de activar una extensión."
 title = "Mantén limpia tu captura"
 
 [main.clip]
@@ -1386,10 +1404,10 @@ paused_for_sleep = "La grabación se pausó porque tu Mac entró en reposo. Rean
 
 [controls.confirm]
 delete = "Eliminar"
-delete_message = "¿Seguro que quieres eliminar la grabación?"
+delete_message = "¿Eliminar esta grabación?"
 delete_title = "Confirmar eliminación"
 restart = "Reiniciar"
-restart_message = "¿Seguro que quieres reiniciar la grabación? Se descartará la grabación actual."
+restart_message = "Se descartará la grabación actual."
 restart_title = "Confirmar reinicio"
 
 [controls.pause]
@@ -1400,6 +1418,7 @@ resuming = "Reanudando grabación…"
 unconfirmed = "No se ha confirmado el estado de la captura. Usa Detener."
 
 [controls.stop]
+cancelling = "Cancelar…"
 error = "Error"
 paused = "En pausa"
 pausing = "Pausa…"

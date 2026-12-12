@@ -735,18 +735,22 @@ fn snapshot(cx: &mut App) -> StatusItemState {
         );
     }
     tray.actions = actions;
+    status_item(mode, state, meeting.as_deref(), menu)
+}
+
+fn status_item(
+    mode: Mode,
+    state: IconState,
+    meeting: Option<&str>,
+    menu: Vec<MenuRow>,
+) -> StatusItemState {
     StatusItemState {
         title: "Cap".into(),
-        tooltip_title: tooltip(mode, state, meeting.as_deref()),
+        tooltip_title: tooltip(mode, state, meeting),
         tooltip_body: String::new(),
         icon: icons(state),
-        status: if state == IconState::Idle {
-            ItemStatus::Active
-        } else {
-            // Plasma keeps an item that needs attention out of the overflow,
-            // so the recording control stays one click away.
-            ItemStatus::NeedsAttention
-        },
+        // Plasma pulses NeedsAttention for the entire recording, even while paused.
+        status: ItemStatus::Active,
         item_is_menu: true,
         menu,
     }
@@ -1323,9 +1327,12 @@ mod tests {
     }
 
     #[test]
-    fn every_icon_state_has_every_size() {
+    fn recording_badges_change_without_requesting_attention() {
         for state in [IconState::Idle, IconState::Recording, IconState::Paused] {
-            assert_eq!(icons(state).len(), ICON_SIZES.len());
+            let item = status_item(Mode::Studio, state, None, Vec::new());
+            assert_eq!(item.status, ItemStatus::Active);
+            assert_eq!(item.icon.len(), ICON_SIZES.len());
+            assert_eq!(item.icon, icons(state));
         }
     }
 }

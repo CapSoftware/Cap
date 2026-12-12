@@ -588,6 +588,26 @@ pub struct CardView {
     _observe: Subscription,
 }
 
+fn card_tip(
+    control: gpui::Stateful<gpui::Div>,
+    theme: Theme,
+    label: &'static str,
+    chips: &'static [&'static str],
+) -> gpui::Stateful<gpui::Div> {
+    #[cfg(target_os = "linux")]
+    if crate::app_windows::uses_wayland() {
+        return control
+            .tooltip(move |_, cx| {
+                ui::Tooltip::new(&theme, super::tooltip_text(label, chips))
+                    .style(ui::TooltipStyle::Light)
+                    .view(cx)
+            })
+            .tooltip_show_delay(anim::TOOLTIP_DELAY);
+    }
+    let _ = (theme, label, chips);
+    control
+}
+
 impl CardView {
     pub fn new(model: Entity<Stack>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::theme::bind_window(window, cx);
@@ -1162,6 +1182,7 @@ impl CardView {
                 let pressed = self.control_pressed.clone();
                 move |_, _, _| pressed.set(true)
             })
+            .map(|control| card_tip(control, theme, label, chips))
             .on_hover({
                 let model = self.model.clone();
                 move |hovered: &bool, _, cx| {
@@ -1235,6 +1256,7 @@ impl CardView {
                     this.child(control_icon("icon", &owner, icon, STRIP_ICON, ink))
                 }
             })
+            .map(|control| card_tip(control, theme, tooltip, chips))
             .on_hover({
                 let model = self.model.clone();
                 move |hovered: &bool, _, cx| {
@@ -1354,6 +1376,7 @@ impl CardView {
                         STRIP_ICON + 2.,
                         theme.gray_11,
                     ))
+                    .map(|control| card_tip(control, theme, tr::screenshot_card::more(), &[]))
                     .on_hover({
                         let model = self.model.clone();
                         move |hovered: &bool, _, cx| {

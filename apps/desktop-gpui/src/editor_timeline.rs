@@ -2241,6 +2241,18 @@ pub fn track_tile(theme: &Theme, kind: TrackKind) -> gpui::Div {
 
 /// `TimelineMarkings` (`TL/index.tsx:1554-1606`).
 ///
+fn ruler_labels(transform: Transform, secs_per_pixel: f64, resolution: f64) -> (f64, f64) {
+    let width = format_time(transform.position + transform.zoom).len() as f64 * 7.;
+    let major = if resolution.fract() == 0. {
+        resolution
+    } else {
+        resolution * 2.
+    };
+    // The origin is left-aligned, so it needs another half label before the next centre.
+    let step = ((width * 1.5 + 4.) * secs_per_pixel / major).ceil().max(1.);
+    (width, step * major)
+}
+
 /// The tick ladder walks from `position - (position % resolution)`, so the
 /// marks are absolute times on the resolution grid rather than offsets from
 /// the viewport -- panning slides them, zooming re-resolves them. Labels appear
@@ -2250,9 +2262,8 @@ pub fn render_ruler(theme: &Theme, view: TimelineView, viewport_width: f32) -> A
     let transform = view.transform;
     let resolution = marking_resolution(transform.zoom);
     let secs_per_pixel = transform.secs_per_pixel(content_width(viewport_width));
-    // The body is `flex-1` *after* `margin-left: 112px`, so the drawable
-    // strip is the header less the gutter.
-    let strip_width = (ruler_width(viewport_width) - TRACK_GUTTER) as f64;
+    let strip_width = f64::from(ruler_width(viewport_width));
+    let (label_width, label_interval) = ruler_labels(transform, secs_per_pixel, resolution);
 
     let count = (2. + (transform.zoom + 5.) / resolution).ceil().max(0.) as usize;
     let offset = transform.position % resolution;
@@ -2273,6 +2284,14 @@ pub fn render_ruler(theme: &Theme, view: TimelineView, viewport_width: f32) -> A
             break;
         }
         let major = second % 1. == 0.;
+        let label_left = if second == 0. {
+            x
+        } else {
+            x - label_width / 2.
+        };
+        let show_label = second % label_interval == 0.
+            && label_left >= 0.
+            && label_left + label_width <= strip_width;
         body = body.child(
             div()
                 .absolute()
@@ -2285,20 +2304,13 @@ pub fn render_ruler(theme: &Theme, view: TimelineView, viewport_width: f32) -> A
                     RULER_MINOR_TICK
                 }))
                 .bg(tick)
-                .when(major, |this| {
+                .when(show_label, |this| {
                     this.child(
                         div()
                             .absolute()
                             .bottom(px(10.))
-                            // `-translate-x-1/2` on every label but the
-                            // origin's, which is left-anchored so it does not
-                            // overhang into the icon gutter
-                            // (`TL/index.tsx:1591-1594`). gpui has no
-                            // transform, so the label sits in a fixed box wide
-                            // enough for `M:SS`, or `H:MM:SS` below ten hours,
-                            // and is centred inside it.
-                            .when(second != 0., |this| this.left(px(-22.)))
-                            .w(px(44.))
+                            .left(px((label_left - x) as f32))
+                            .w(px(label_width as f32))
                             .flex()
                             .when(second != 0., |this| this.justify_center())
                             .text_size(px(11.))
@@ -5035,6 +5047,34 @@ mod tests {
         // Degenerate zooms must not panic or pick something absurd.
         assert_eq!(marking_resolution(0.0), 0.5);
         assert_eq!(marking_resolution(f64::INFINITY), 3_600.0);
+    }
+
+    #[test]
+    fn ruler_labels_follow_window_width_without_changing_the_tick_grid() {
+        for zoom in [5., 17.705, 44., 100., 650., 3_600., 52_000.] {
+            for position in [0., 7.4, 3599.9, 36_000.] {
+                let transform = Transform { zoom, position };
+                let grid = marking_resolution(zoom);
+                for viewport in [512., 800., 1024., 1536.] {
+                    let scale = transform.secs_per_pixel(content_width(viewport));
+                    let (width, interval) = ruler_labels(transform, scale, grid);
+                    assert_eq!(interval.fract(), 0.);
+                    assert_eq!(interval % grid, 0.);
+                    assert!(interval / scale >= 1.5 * width + 4.);
+                }
+            }
+        }
+        let transform = Transform::initial(17.705);
+        let interval = |viewport| {
+            ruler_labels(
+                transform,
+                transform.secs_per_pixel(content_width(viewport)),
+                1.,
+            )
+            .1
+        };
+        assert_eq!(interval(512.), 3.);
+        assert_eq!(interval(1024.), 1.);
     }
 
     #[test]

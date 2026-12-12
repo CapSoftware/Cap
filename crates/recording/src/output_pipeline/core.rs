@@ -5138,6 +5138,7 @@ impl PreparedAudioSources {
                 }
 
                 if let Some(target_elapsed) = cancellation_target_elapsed
+                    && start_gate.allows_audio_padding()
                     && !audio_degraded
                     && audio_error.is_none()
                     && (!instant_audio_stop || source_error.is_none())
@@ -5347,6 +5348,10 @@ struct StartGateState {
 }
 
 impl StartGateState {
+    fn allows_audio_padding(&self) -> bool {
+        self.admitted || self.gate.as_ref().is_none_or(RecordingStartGate::is_armed)
+    }
+
     fn new(gate: Option<RecordingStartGate>) -> Self {
         Self {
             gate,
@@ -15561,6 +15566,20 @@ mod build_scope_tests {
 #[cfg(test)]
 mod lifetime_scope_tests {
     use super::*;
+
+    #[test]
+    fn cancelled_countdown_cannot_create_an_audio_track_from_silence() {
+        let gate = RecordingStartGate::new();
+        gate.hold_failsafe();
+        let mut state = StartGateState::new(Some(gate.clone()));
+        assert!(!state.allows_audio_padding());
+        assert!(StartGateState::new(None).allows_audio_padding());
+        state.admitted = true;
+        assert!(state.allows_audio_padding());
+        state.admitted = false;
+        assert!(gate.arm());
+        assert!(state.allows_audio_padding());
+    }
 
     #[test]
     fn healthy_stop_remains_eligible_for_audio_tail_padding() {
