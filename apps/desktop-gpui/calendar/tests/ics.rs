@@ -959,3 +959,17 @@ fn durations_follow_rfc_5545_across_dst() {
         assert_eq!(e.end - e.start, Duration::days(2), "{}", e.id);
     }
 }
+
+#[test]
+fn daylight_saving_applies_to_offset_prefixed_zone_names() {
+    let ics = event(
+        "UID:summer\r\nSUMMARY:Review\r\nDTSTART;TZID=\"(UTC-08:00) Pacific Standard Time\":20260708T120000\r\nEND:VEVENT\r\n",
+    );
+    let (_, events) = run(
+        &ics,
+        Tz::UTC,
+        window("2026-07-08T00:00:00Z", "2026-07-09T00:00:00Z"),
+        "",
+    );
+    assert_eq!(one(&events, "Review").start, utc("2026-07-08T19:00:00Z"));
+}
