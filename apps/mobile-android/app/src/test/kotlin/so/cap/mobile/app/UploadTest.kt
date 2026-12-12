@@ -1,0 +1,96 @@
+package so.cap.mobile.app
+
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TestTimeSource
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import so.cap.kit.PendingUpload
+import so.cap.mobile.features.home.loomImportUrl
+import so.cap.mobile.services.ProgressThrottle
+import so.cap.mobile.services.uploadNotificationCopy
+
+class UploadTest {
+    @Test
+    fun namesUploadsAfterTheFileOrTheFallback() {
+        assertEquals("Holiday.mp4", uploadFileName(" Holiday ", "mp4", fallback = "Video"))
+        assertEquals("Video.mov", uploadFileName("  ", "mov", fallback = "Video"))
+        assertEquals("Photo.jpg", uploadFileName(null, "jpg", fallback = "Photo"))
+        assertEquals("a".repeat(120) + ".jpg", uploadFileName("a".repeat(200), "jpg", "Photo"))
+    }
+
+    @Test
+    fun uploadNotificationCopyOnlySaysTheLinkIsCopiedWhenItIs() {
+        assertEquals(
+            "Uploading Clip. The link is already copied.",
+            uploadNotificationCopy("Clip", linkCopied = true),
+        )
+        assertEquals("Uploading Clip.", uploadNotificationCopy("Clip", linkCopied = false))
+    }
+
+    @Test
+    fun serverProgressIsReportedAtMostEveryFiveSecondsAndAlwaysAtTheEnd() {
+        val clock = TestTimeSource()
+        val throttle = ProgressThrottle(5.seconds, clock)
+
+        assertTrue(throttle.shouldReport(finished = false))
+        clock += 4.seconds
+        assertFalse(throttle.shouldReport(finished = false))
+        assertTrue(throttle.shouldReport(finished = true))
+        clock += 4.seconds
+        assertFalse(throttle.shouldReport(finished = false))
+        clock += 1.seconds
+        assertTrue(throttle.shouldReport(finished = false))
+    }
+
+    @Test
+    fun anUploadLeftWithoutItsWorkIsFinishedOrFailedOnRelaunch() {
+        val sending =
+            PendingUpload(
+                capId = "cap_a",
+                shareUrl = "https://cap.so/s/cap_a",
+                rawFileKey = "u/cap_a/raw-upload.mp4",
+                contentLength = 5,
+                title = "Clip",
+                userId = "user_1",
+                isImage = false,
+                sourceFile = "clip.mov",
+                temporaryBody = null,
+            )
+        val sent = sending.copy(state = PendingUpload.State.UPLOADED)
+
+        assertEquals(RestoredUpload.Follow, restoredUpload(sending, hasWork = true))
+        assertEquals(RestoredUpload.Follow, restoredUpload(sent, hasWork = true))
+        assertEquals(RestoredUpload.Fail, restoredUpload(sending, hasWork = false))
+        assertEquals(RestoredUpload.Finish, restoredUpload(sent, hasWork = false))
+    }
+
+    @Test
+    fun aPickedFileThatCannotBeReadIsRefusedAsUnreadable() {
+        for (error in listOf(SecurityException("revoked"), IllegalArgumentException("gone"))) {
+            val refused =
+                assertThrows(UploadPreparationException::class.java) {
+                    readPicked<Unit> { throw error }
+                }
+            assertEquals(UploadPreparationException.UNREADABLE, refused.message)
+        }
+        assertEquals("Clip", readPicked { "Clip" })
+    }
+
+    @Test
+    fun loomImportsTakeOnlyHttpsLoomLinks() {
+        assertEquals(
+            "https://www.loom.com/share/abc",
+            loomImportUrl("  https://www.loom.com/share/abc "),
+        )
+        assertEquals("https://loom.com/share/abc", loomImportUrl("https://LOOM.com/share/abc"))
+        assertNull(loomImportUrl("http://www.loom.com/share/abc"))
+        assertNull(loomImportUrl("https://loom.com.evil.example/share/abc"))
+        assertNull(loomImportUrl("https://notloom.com/share/abc"))
+        assertNull(loomImportUrl("www.loom.com/share/abc"))
+        assertNull(loomImportUrl(""))
+    }
+}
