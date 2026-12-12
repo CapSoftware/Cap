@@ -27,6 +27,7 @@ import {
 import { transcribeVideo } from "@/lib/transcribe";
 import { decodeStorageVideo } from "@/lib/video-storage";
 import { runWorkflowPromise } from "@/lib/workflow-runtime";
+import { queueShareHlsLadder } from "./share-hls-ladder";
 import {
 	type ProcessedVideoMetadata,
 	VideoProcessingFailedError,
@@ -113,6 +114,7 @@ export async function processVideoWorkflow(
 		}
 
 		await queueProcessedVideoTranscription(videoId);
+		await queueShareHlsLadder(videoId, userId);
 
 		if (prefetchToken) {
 			for (let check = 0; check < PREFETCH_SETTLE_CHECKS; check++) {

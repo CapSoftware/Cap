@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
 	reserveBudget: vi.fn(),
 	storage: vi.fn(),
 	multipartCreate: vi.fn(),
+	queueShareHlsLadder: vi.fn(),
 	// Plain calls stand in for a step's last try; retry tests lower the attempt.
 	stepMetadata: vi.fn(() => ({ stepId: "step_test", attempt: 4 })),
 }));
@@ -98,6 +99,9 @@ vi.mock("@/lib/google-drive-storage-quota-cache", () => ({
 	invalidateGoogleDriveStorageQuotaCache: vi.fn(),
 }));
 vi.mock("@/lib/transcribe", () => ({ transcribeVideo: mocks.transcribe }));
+vi.mock("@/workflows/share-hls-ladder", () => ({
+	queueShareHlsLadder: mocks.queueShareHlsLadder,
+}));
 vi.mock("@/lib/video-storage", () => ({ decodeStorageVideo: () => ({}) }));
 vi.mock("@/lib/workflow-runtime", async () => ({
 	runWorkflowPromise: (await import("effect")).Effect.runPromise,
@@ -172,6 +176,7 @@ function withCurrent(update: Partial<DesktopRecordingJob>) {
 }
 
 beforeEach(() => {
+	mocks.queueShareHlsLadder.mockReset().mockResolvedValue(undefined);
 	mocks.stepMetadata.mockReturnValue({ stepId: "step_test", attempt: 4 });
 	mocks.preverifiedRunUrls.mockResolvedValue([]);
 	mocks.reserveBudget.mockResolvedValue(100_000_000);
@@ -294,6 +299,30 @@ beforeEach(() => {
 	vi.stubGlobal("fetch", mocks.fetch);
 });
 
+describe("desktop completion polling", () => {
+	it("backs off from fast completion polling to the steady interval", async () => {
+		let polls = 0;
+		withCurrent({ leaseExpiresAt: null });
+		mocks.observe.mockImplementation(async () => {
+			polls++;
+			if (polls < 3) return { status: "active", delivered: false };
+			withCurrent({ state: "verified" });
+			return { status: "terminal", delivered: true };
+		});
+		const result = await finalizeDesktopRecordingWorkflow({
+			videoId,
+			userId,
+			generation: fixture.generation,
+		});
+		expect(result).toMatchObject({ success: true, jobId: "remote-job" });
+		expect(mocks.sleep.mock.calls).toEqual([[2_000], [5_000], [15_000]]);
+		expect(mocks.queueShareHlsLadder).toHaveBeenCalledExactlyOnceWith(
+			videoId,
+			userId,
+		);
+	});
+});
+
 describe("durable post-publication transcription enqueue", () => {
 	it.each(["returned failure", "thrown failure"])(
 		"retries %s without creating another media attempt",
@@ -317,7 +346,7 @@ describe("durable post-publication transcription enqueue", () => {
 			expect(mocks.claim).toHaveBeenCalledOnce();
 			expect(mocks.retry).not.toHaveBeenCalled();
 			expect(current?.state).toBe("verified");
-			expect(mocks.sleep.mock.calls).toEqual([[15_000], [15_000]]);
+			expect(mocks.sleep.mock.calls).toEqual([[2_000], [15_000]]);
 		},
 	);
 
@@ -1573,5 +1602,6 @@ describe("workflow retry lifetime", () => {
 		expect(current?.source).toEqual(source);
 		expect(current?.state).not.toBe("verified");
 		expect(mocks.fetch).not.toHaveBeenCalled();
+		expect(mocks.queueShareHlsLadder).not.toHaveBeenCalled();
 	});
 });

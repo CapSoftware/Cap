@@ -100,6 +100,7 @@ let video: {
 		previewKey?: string;
 		audioLevelOutputKey?: string;
 		audioLevelSourceKey?: string;
+		hlsMasterKey?: string;
 	};
 	metadata: Record<string, unknown>;
 };
@@ -499,13 +500,15 @@ describe("desktop reupload publication", () => {
 
 describe("edited recording publication", () => {
 	it.each(["reprocess", "replace"])(
-		"clears a browser audio derivative after %s",
+		"clears a browser audio derivative and share ladder after %s",
 		async (operation) => {
 			video.source = {
 				type: "webMP4",
 				audioLevelSourceKey: "user/video/result.mp4",
 				audioLevelOutputKey:
 					"user/video/.recording/outputs/audio-quality-v3/test.mp4",
+				hlsMasterKey:
+					"user/video/.recording/outputs/share-hls/0123456789abcdef01234567/master.m3u8",
 			};
 			if (operation === "reprocess")
 				await saveMetadataAndComplete("video", metadata);
@@ -514,7 +517,7 @@ describe("edited recording publication", () => {
 		},
 	);
 	it.each(["desktopMP4", "webMP4"])(
-		"clears the previous audio derivative when publishing a %s edit",
+		"clears the previous audio derivative and share ladder when publishing a %s edit",
 		async (type) => {
 			video.source = {
 				type,
@@ -529,6 +532,8 @@ describe("edited recording publication", () => {
 						: "user/video/result.mp4",
 				audioLevelOutputKey:
 					"user/video/.recording/outputs/audio-quality-v3/test.mp4",
+				hlsMasterKey:
+					"user/video/.recording/outputs/share-hls/0123456789abcdef01234567/master.m3u8",
 			};
 			video.metadata.editProcessing = {
 				...operation,

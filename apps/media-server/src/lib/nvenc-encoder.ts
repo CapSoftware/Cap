@@ -5,7 +5,7 @@ const DEFAULT_PRESET = "p1";
 const DEFAULT_CQ_OFFSET = 8;
 const DEFAULT_LOOKAHEAD = 0;
 const MAX_LOOKAHEAD = 32;
-const GOP_LENGTH = "250";
+const FALLBACK_FPS = 30;
 const NVENC_PRESETS = new Set(["p1", "p2", "p3", "p4", "p5", "p6", "p7"]);
 const NVDEC_CODECS = new Set(["h264", "hevc", "vp9", "av1"]);
 // H.264 and VP9 decode faster on the host CPU than on L4 NVDEC; HEVC and AV1 do not.
@@ -107,9 +107,16 @@ export function nvencCq(crf: number, cqOffset: number): string {
 	return String(Math.round(cq * 1000) / 1000);
 }
 
+export function keyframeIntervalForFps(fps: number | undefined): number {
+	const frameRate =
+		fps !== undefined && Number.isFinite(fps) && fps > 0 ? fps : FALLBACK_FPS;
+	return Math.max(1, Math.round(frameRate * 2));
+}
+
 export function buildNvencEncodeArgs(
 	options: NvencOptions,
 	crf: number,
+	fps?: number,
 ): string[] {
 	return [
 		"-c:v",
@@ -131,9 +138,9 @@ export function buildNvencEncodeArgs(
 			: []),
 		"-profile:v",
 		"high",
-		// h264_nvenc otherwise inherits the preset's GOP; pin libx264's default keyint.
+		// h264_nvenc otherwise inherits the preset GOP; pin a two-second keyframe interval.
 		"-g",
-		GOP_LENGTH,
+		String(keyframeIntervalForFps(fps)),
 	];
 }
 
