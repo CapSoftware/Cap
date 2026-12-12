@@ -176,7 +176,9 @@ fn persist_segment_input_events(
     keyboard_path: Option<&Path>,
     failure: &mut Option<anyhow::Error>,
 ) -> (Cursors, u32) {
-    if let Some(path) = cursor_path {
+    if let Some(path) = cursor_path
+        && !response.persisted.cursor
+    {
         let result = serde_json::to_string_pretty(&CursorEvents {
             clicks: response.clicks,
             moves: response.moves,
@@ -190,6 +192,7 @@ fn persist_segment_input_events(
     }
 
     if !response.keyboard_presses.is_empty()
+        && !response.persisted.keyboard
         && let Some(path) = keyboard_path
     {
         let result = KeyboardEvents {
@@ -742,7 +745,7 @@ impl Actor {
         let segment_stop_time = current_time_f64();
 
         let cursor_result = if let Some(cursor) = pipeline.cursor.as_mut() {
-            match cursor.actor.rx.clone().await {
+            match (&mut cursor.actor.rx).await {
                 Ok(result) => Some((cursor, result)),
                 Err(_error) => {
                     #[cfg(windows)]
@@ -5052,6 +5055,7 @@ mod tests {
                 time_ms: 125.0,
                 down: true,
             }],
+            persisted: Default::default(),
         }
     }
 
@@ -5146,6 +5150,36 @@ mod tests {
             std::fs::read(keyboard).unwrap(),
             std::fs::read(expected_keyboard).unwrap()
         );
+    }
+
+    #[test]
+    fn sidecars_the_writer_already_persisted_are_not_written_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let cursor = temp.path().join("cursor.json");
+        let keyboard = temp.path().join("keyboard.bin");
+        std::fs::write(&cursor, b"incremental cursor").unwrap();
+        std::fs::write(&keyboard, b"incremental keyboard").unwrap();
+        let mut response = sidecar_response();
+        response.persisted = crate::cursor::PersistedInputFiles {
+            cursor: true,
+            keyboard: true,
+        };
+        let mut failure = None;
+        let (cursors, next_id) =
+            persist_segment_input_events(response, Some(&cursor), Some(&keyboard), &mut failure);
+        assert!(failure.is_none());
+        assert_eq!(std::fs::read(&cursor).unwrap(), b"incremental cursor");
+        assert_eq!(std::fs::read(&keyboard).unwrap(), b"incremental keyboard");
+        assert_eq!(cursors.get(&42).unwrap().id, 7);
+        assert_eq!(next_id, 8);
+
+        let mut response = sidecar_response();
+        response.persisted.keyboard = true;
+        persist_segment_input_events(response, Some(&cursor), Some(&keyboard), &mut failure);
+        assert!(failure.is_none());
+        let saved: CursorEvents = serde_json::from_slice(&std::fs::read(&cursor).unwrap()).unwrap();
+        assert!(saved.clicks.is_empty() && saved.moves.is_empty());
+        assert_eq!(std::fs::read(&keyboard).unwrap(), b"incremental keyboard");
     }
 
     #[test]
