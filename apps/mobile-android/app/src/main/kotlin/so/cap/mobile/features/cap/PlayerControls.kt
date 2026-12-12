@@ -92,6 +92,7 @@ import so.cap.kit.CapViewer
 import so.cap.kit.Chapter
 import so.cap.kit.TranscriptCue
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
 
@@ -150,18 +151,21 @@ fun CapPlayerSurface(
     captions: List<TranscriptCue>? = null,
     surfaceColor: Color = Color.Black,
     compactInlineControls: Boolean = false,
+    isPresented: Boolean = true,
     overlay: @Composable () -> Unit = {},
 ) {
     val pictureInPicture = LocalPictureInPicture.current
-    DisposableEffect(player, isFullscreen, pictureInPicture) {
-        player.presented()
-        pictureInPicture?.shown(player)
-        onDispose {
-            pictureInPicture?.hidden(player)
-            player.dismissed()
+    if (isPresented) {
+        DisposableEffect(player, isFullscreen, pictureInPicture) {
+            player.presented()
+            pictureInPicture?.shown(player)
+            onDispose {
+                pictureInPicture?.hidden(player)
+                player.dismissed()
+            }
         }
     }
-    val playing = player.isPlaying
+    val playing = isPresented && player.isPlaying
     val label = stringResource(R.string.player_label)
     Box(
         modifier
@@ -170,7 +174,7 @@ fun CapPlayerSurface(
             .then(if (playing) Modifier.keepScreenOn() else Modifier)
             .semantics { contentDescription = label }
             .onGloballyPositioned { coordinates ->
-                if (isFullscreen) return@onGloballyPositioned
+                if (!isPresented || isFullscreen) return@onGloballyPositioned
                 val bounds = coordinates.boundsInWindow()
                 pictureInPicture?.placed(
                     player,
@@ -188,6 +192,7 @@ fun CapPlayerSurface(
             player = player.player,
             modifier = Modifier.aspectRatio(player.videoAspect).clearAndSetSemantics {},
         )
+        if (!isPresented) return@Box
         if (captions != null) {
             val raised = isFullscreen && (player.controls.visible || !player.isPlaying)
             CaptionOverlay(player, captions, raised)
@@ -321,6 +326,12 @@ private fun PlayerControls(
     compactInlineControls: Boolean = false,
 ) {
     val controls = player.controls
+    if (compactInlineControls && !isFullscreen) {
+        if (player.isBuffering && !controls.isScrubbing) {
+            CircularProgressIndicator(color = Color.White)
+        }
+        return
+    }
     val visible = controls.visible || !player.isPlaying || rememberTouchExploration()
     val alpha by animateFloatAsState(if (visible) 1f else 0f, tween(200))
     if (alpha == 0f) return
@@ -342,7 +353,7 @@ private fun PlayerControls(
     ) {
         if (player.isBuffering && !controls.isScrubbing) {
             CircularProgressIndicator(color = Color.White)
-        } else if (!compactInlineControls || isFullscreen) {
+        } else {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(28.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -411,40 +422,11 @@ private fun PlayerControls(
                 }
             }
             Spacer(Modifier.weight(1f))
-            if (captionsAvailable) {
-                TopBarButton(
-                    if (player.captionsEnabled) R.drawable.ic_closed_caption
-                    else R.drawable.ic_closed_caption_disabled,
-                    stringResource(
-                        if (player.captionsEnabled) R.string.player_hide_captions
-                        else R.string.player_show_captions
-                    ),
-                    enabled = visible,
-                    onClick = player::toggleCaptions,
-                )
-            }
-            if (!compactInlineControls || isFullscreen) SpeedMenu(player, enabled = visible)
-            val pictureInPicture = LocalPictureInPicture.current
-            if (!isFullscreen && pictureInPicture?.isSupported == true) {
-                TopBarButton(
-                    R.drawable.ic_picture_in_picture_alt,
-                    stringResource(R.string.player_picture_in_picture),
-                    enabled = visible,
-                ) {
-                    pictureInPicture.enter()
-                }
-            }
-            if (!isFullscreen) {
-                TopBarButton(
-                    R.drawable.ic_fullscreen,
-                    stringResource(R.string.player_fullscreen),
-                    enabled = visible,
-                ) {
-                    player.isFullscreen = true
-                }
-            }
+            SpeedMenu(player, enabled = visible)
+            if (captionsAvailable) CaptionButton(player, enabled = visible)
+            if (!isFullscreen) ScreenModeButtons(player, enabled = visible)
         }
-        if (isFullscreen) {
+        if (isFullscreen && (player.duration ?: 0.0) > 0) {
             PlayerTimeline(
                 player = player,
                 chapters = chapters,
@@ -460,6 +442,41 @@ private fun PlayerControls(
 }
 
 @Composable
+internal fun CaptionButton(player: CapPlayer, enabled: Boolean) {
+    TopBarButton(
+        if (player.captionsEnabled) R.drawable.ic_closed_caption
+        else R.drawable.ic_closed_caption_disabled,
+        stringResource(
+            if (player.captionsEnabled) R.string.player_hide_captions
+            else R.string.player_show_captions
+        ),
+        enabled = enabled,
+        onClick = player::toggleCaptions,
+    )
+}
+
+@Composable
+internal fun ScreenModeButtons(player: CapPlayer, enabled: Boolean) {
+    val pictureInPicture = LocalPictureInPicture.current
+    if (pictureInPicture?.isSupported == true) {
+        TopBarButton(
+            R.drawable.ic_picture_in_picture_alt,
+            stringResource(R.string.player_picture_in_picture),
+            enabled = enabled,
+        ) {
+            pictureInPicture.enter()
+        }
+    }
+    TopBarButton(
+        R.drawable.ic_fullscreen,
+        stringResource(R.string.player_fullscreen),
+        enabled = enabled,
+    ) {
+        player.isFullscreen = true
+    }
+}
+
+@Composable
 internal fun TopBarButton(
     @DrawableRes icon: Int,
     label: String,
@@ -469,7 +486,7 @@ internal fun TopBarButton(
     IconButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.size(40.dp),
+        modifier = Modifier.size(CapTheme.touchTarget),
         colors =
             IconButtonDefaults.iconButtonColors(
                 contentColor = Color.White,
@@ -493,10 +510,15 @@ internal fun SpeedMenu(
     val label = stringResource(R.string.player_speed_label, name)
     Box {
         TextButton(
-            onClick = { open = true },
+            onClick = {
+                player.controls.show(autoHide = false)
+                open = true
+            },
             enabled = enabled,
             modifier =
-                Modifier.defaultMinSize(40.dp, 40.dp).semantics { contentDescription = label },
+                Modifier.defaultMinSize(CapTheme.touchTarget, CapTheme.touchTarget).semantics {
+                    contentDescription = label
+                },
             colors =
                 ButtonDefaults.textButtonColors(
                     contentColor = contentColor,
@@ -509,7 +531,13 @@ internal fun SpeedMenu(
                 style = textStyle,
             )
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = {
+                open = false
+                player.controls.show()
+            },
+        ) {
             for (speed in CapViewer.PLAYBACK_SPEEDS) {
                 val selected = speed == player.rate
                 DropdownMenuItem(
@@ -588,4 +616,4 @@ private const val LANDSCAPE_ASPECT = 1.05f
 private val DISMISS_DRAG = 120.dp
 private val FEEDBACK_SHOWN = 650.milliseconds
 private val PLAY_BUTTON = 66.dp
-private val SKIP_BUTTON = 46.dp
+private val SKIP_BUTTON = 48.dp

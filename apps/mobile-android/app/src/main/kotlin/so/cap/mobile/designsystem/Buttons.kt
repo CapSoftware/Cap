@@ -59,30 +59,29 @@ fun CapPrimaryButton(
             targetValue = if (pressed) CapMotion.PRESSED_SCALE else 1f,
             animationSpec = CapMotion.press(),
         )
-    val ink = MaterialTheme.colorScheme.onSurface
-    val paper = MaterialTheme.colorScheme.surface
+    val colors = CapTheme.colors
     Button(
         onClick = onClick,
         modifier =
-            modifier.defaultMinSize(minHeight = height).graphicsLayer {
+            modifier.defaultMinSize(minHeight = maxOf(height, CapTheme.touchTarget)).graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             },
         enabled = enabled,
-        shape = RoundedCornerShape(CapTheme.controlRadius),
+        shape = RoundedCornerShape(CapTheme.actionRadius),
         colors =
             ButtonDefaults.buttonColors(
-                containerColor = ink,
-                contentColor = paper,
-                disabledContainerColor = CapTheme.colors.quietFill,
-                disabledContentColor = CapTheme.colors.textSecondary,
+                containerColor = colors.action,
+                contentColor = colors.onAction,
+                disabledContainerColor = colors.panel,
+                disabledContentColor = colors.onCanvasSecondary,
             ),
-        contentPadding = PaddingValues(horizontal = 16.dp),
+        contentPadding = PaddingValues(horizontal = CapTheme.spacing, vertical = 8.dp),
         interactionSource = interactionSource,
     ) {
-        ProvideTextStyle(CapType.rowTitle) {
+        ProvideTextStyle(CapType.control) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 content = content,
             )
@@ -111,21 +110,21 @@ fun CapSecondaryButton(
     val outline = MaterialTheme.colorScheme.outline
     OutlinedButton(
         onClick = onClick,
-        modifier = modifier.defaultMinSize(minHeight = height),
+        modifier = modifier.defaultMinSize(minHeight = maxOf(height, CapTheme.touchTarget)),
         enabled = enabled,
         shape = RoundedCornerShape(CapTheme.controlRadius),
         colors =
             ButtonDefaults.outlinedButtonColors(
                 contentColor = MaterialTheme.colorScheme.onSurface,
-                disabledContentColor = CapTheme.colors.textSecondary,
+                disabledContentColor = CapTheme.colors.onCanvasSecondary,
             ),
         border =
             BorderStroke(CapTheme.hairline, if (enabled) outline else CapTheme.colors.hairline),
-        contentPadding = PaddingValues(horizontal = 16.dp),
+        contentPadding = PaddingValues(horizontal = CapTheme.spacing, vertical = 8.dp),
     ) {
-        ProvideTextStyle(CapType.rowTitle) {
+        ProvideTextStyle(CapType.control) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 content = content,
             )
@@ -198,7 +197,7 @@ fun ProviderButton(
                 modifier =
                     if (isLoading) Modifier.semantics { contentDescription = loadingLabel }
                     else Modifier,
-                style = CapType.rowTitle,
+                style = CapType.control,
             )
         }
     }

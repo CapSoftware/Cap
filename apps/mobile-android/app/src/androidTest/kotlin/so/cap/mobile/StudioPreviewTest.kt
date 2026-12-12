@@ -71,6 +71,26 @@ class StudioPreviewTest {
     }
 
     @Test
+    fun playingTheEditShowsTheNextScreenColourAndKeepsTheCameraVisible() {
+        openProject(
+            screen =
+                solidVideo(
+                    app,
+                    "screen",
+                    360,
+                    640,
+                    listOf(Color.MAGENTA to 2_000L, Color.YELLOW to 2_000L),
+                ),
+            camera = solidVideo(app, "camera", 360, 360, listOf(Color.GREEN to 4_000L)),
+        )
+        awaitPreview("before playback", Color.MAGENTA)
+
+        compose.onNode(hasContentDescription(app.getString(R.string.player_play))).performClick()
+
+        awaitPreview("during playback", Color.YELLOW)
+    }
+
+    @Test
     fun thePausedEditorAlwaysShowsTheCurrentScreenAndCameraFrames() {
         openProject(
             screen =

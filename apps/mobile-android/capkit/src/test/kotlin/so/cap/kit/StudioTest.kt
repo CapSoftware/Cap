@@ -110,6 +110,25 @@ class StudioTest {
     }
 
     @Test
+    fun splittingWhileAnalysisRunsKeepsTheWholeZoom() {
+        val split = project.editing(project.timeline.splitting(5.0)!!)
+        val moment = ZoomSegment(4.0, 6.0, 2.0, 0.3, 0.4, suggested = true, cause = ZoomCause.TAP)
+
+        assertEquals(listOf(moment), split.suggestingZooms(listOf(moment)).zoomSegments)
+    }
+
+    @Test
+    fun suggestingAfterACutKeepsBothSidesOfTheMoment() {
+        val cut = project.copy(clips = listOf(EditRange(0.0, 5.0), EditRange(6.0, 20.0)))
+        val moment = ZoomSegment(4.0, 8.0, 2.0, 0.3, 0.4, suggested = true)
+
+        assertEquals(
+            listOf(moment.copy(end = 7.0)),
+            cut.suggestingZooms(listOf(moment)).zoomSegments,
+        )
+    }
+
+    @Test
     fun suggestingAgainReplacesOnlySuggestionsThatWereNotKept() {
         val edited =
             project.copy(

@@ -35,6 +35,7 @@ kotlin {
 }
 
 dependencies {
+    implementation(libs.media3.muxer)
     implementation(libs.kotlinx.coroutines.android)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

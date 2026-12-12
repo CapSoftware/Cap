@@ -160,9 +160,9 @@ class OverlayTest {
             frame("segments/video/init.mp4", "segments/video/segment_004.m4s") {
                 relay.stored.getValue(it)
             }
-        File(app.getExternalFilesDir(null), "frame-instant-${Build.VERSION.SDK_INT}.png")
-            .outputStream()
-            .use { frame.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        File(app.cacheDir, "frame-instant-${Build.VERSION.SDK_INT}.png").outputStream().use {
+            frame.compress(Bitmap.CompressFormat.PNG, 100, it)
+        }
         val scale = frame.width.toFloat() / device.displayWidth
         val ring =
             frame.getPixel(
@@ -231,9 +231,9 @@ class OverlayTest {
         val segments = studioSegments()
         await { File(segments, "video_000004.m4s").exists() }
         val frame = frame("video_init.mp4", "video_000004.m4s") { File(segments, it).readBytes() }
-        File(app.getExternalFilesDir(null), "frame-studio-${Build.VERSION.SDK_INT}.png")
-            .outputStream()
-            .use { frame.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        File(app.cacheDir, "frame-studio-${Build.VERSION.SDK_INT}.png").outputStream().use {
+            frame.compress(Bitmap.CompressFormat.PNG, 100, it)
+        }
     }
 
     @Test
@@ -316,9 +316,42 @@ class OverlayTest {
         val camera = trackDuration(projects.camera(saved.projectId))
         val drift = screen - offset - camera
         val measured = "screen $screen s, camera $camera s, offset $offset s, drift $drift s"
-        File(app.getExternalFilesDir(null), "studio-pauses-${Build.VERSION.SDK_INT}.txt")
-            .writeText(measured)
+        File(app.cacheDir, "studio-pauses-${Build.VERSION.SDK_INT}.txt").writeText(measured)
         assertTrue(measured, abs(drift) < PAUSE_DRIFT_SECONDS)
+    }
+
+    @Test
+    fun draggingTheControlsKeepsPauseResumeAndStopReachable() {
+        overlay(allowed = true)
+        startInstant()
+        device.pressHome()
+        val grip = device.wait(Until.findObject(By.desc("Move recording controls")), WAIT_MILLIS)
+        assertNotNull(grip)
+        val before = grip.visibleBounds
+        grip.drag(Point(device.displayWidth / 2, 0), DRAG_SPEED)
+        val moved =
+            checkNotNull(
+                device.wait({ frame(CONTROLS_WINDOW)?.takeUnless { it.isEmpty } }, WAIT_MILLIS)
+            )
+        assertTrue(moved.top < before.top)
+        assertTrue(moved.top >= 0)
+        val bubble = checkNotNull(device.findObject(By.desc(BUBBLE)))
+        assertFalse(Rect.intersects(moved, bubble.visibleBounds))
+        val pause = checkNotNull(device.findObject(By.desc(PAUSE))).visibleBounds
+        val stop = checkNotNull(device.findObject(By.desc(STOP))).visibleBounds
+        save("controls-live")
+
+        tap(PAUSE)
+        val resume = device.wait(Until.findObject(By.desc(RESUME)), WAIT_MILLIS)
+        assertNotNull(resume)
+        assertEquals(pause, resume.visibleBounds)
+        assertEquals(stop, device.findObject(By.desc(STOP)).visibleBounds)
+        save("controls-paused")
+        tap(RESUME)
+        assertNotNull(device.wait(Until.findObject(By.desc(PAUSE)), WAIT_MILLIS))
+        tap(STOP)
+        waitFor { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
+        assertTrue(device.wait(Until.gone(By.desc(BUBBLE)), WAIT_MILLIS))
     }
 
     @Test
@@ -438,7 +471,8 @@ class OverlayTest {
     fun withoutThePermissionCapExplainsAndNotNowRecordsAsBefore() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Screen")).performClick()
+        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasText(OFF)).assertExists()
         save("overlay-off-chip")
         compose.onNode(hasContentDescription("Start recording")).performClick()
@@ -464,7 +498,8 @@ class OverlayTest {
         app.services.capture.setOverlayDeclined(true)
         waitFor { app.services.capture.overlayDeclined.first { it } }
         openRecorderScreen()
-        compose.onNode(hasText("Screen")).performClick()
+        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
 
         acceptCaptureConsent()
@@ -478,7 +513,8 @@ class OverlayTest {
     fun continuingOpensSettingsAndRecordingStartsWithTheOverlayOnReturn() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Screen")).performClick()
+        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         compose.onNode(hasText("Continue")).performClick()
 
@@ -498,7 +534,8 @@ class OverlayTest {
     fun comingBackFromSettingsWithoutThePermissionRecordsWithoutTheOverlay() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Screen")).performClick()
+        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         compose.onNode(hasText("Continue")).performClick()
 
@@ -616,7 +653,8 @@ class OverlayTest {
     fun backingOutOfTheSheetStartsNothingAndAsksAgainNextTime() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Screen")).performClick()
+        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         compose.onNode(hasText(SHEET_TITLE)).assertExists()
 
@@ -639,7 +677,8 @@ class OverlayTest {
     fun returningFromTheOverlaySettingsStartsTheRecordingWithTheOverlay() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Screen")).performClick()
+        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         compose.onNode(hasText("Continue")).performClick()
         assertTrue(device.wait(Until.hasObject(By.pkg(SETTINGS)), WAIT_MILLIS))
@@ -804,7 +843,8 @@ class OverlayTest {
     }
 
     private fun beginInstant() {
-        compose.onNode(hasText("Screen")).performClick()
+        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
         waitFor {
@@ -942,9 +982,7 @@ class OverlayTest {
     }
 
     private fun save(name: String) {
-        device.takeScreenshot(
-            File(app.getExternalFilesDir(null), "$name-${Build.VERSION.SDK_INT}.png")
-        )
+        assertTrue(device.takeScreenshot(File(app.cacheDir, "$name-${Build.VERSION.SDK_INT}.png")))
     }
 
     private fun acceptCaptureConsent() {

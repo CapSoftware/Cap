@@ -14,38 +14,41 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import so.cap.mobile.R
 import so.cap.mobile.app.FirstRunPreferences
+import so.cap.mobile.designsystem.CapPrimaryButton
+import so.cap.mobile.designsystem.CapTextAction
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
-import so.cap.mobile.designsystem.InkButton
 
 private const val POST_NOTIFICATIONS_PERMISSION = "android.permission.POST_NOTIFICATIONS"
 
@@ -200,7 +203,7 @@ class RuntimePermissionRequester(
         }
     }
 
-    private fun permanentlyDenied(permission: RuntimeAppPermission): Boolean =
+    internal fun permanentlyDenied(permission: RuntimeAppPermission): Boolean =
         (!permission.required() && !isGranted(permission)) ||
             (preferences.permissionAsked(permission.manifestPermission) &&
                 !isGranted(permission) &&
@@ -250,12 +253,47 @@ fun rememberRuntimePermissionRequester(
     return requester
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RuntimePermissionPrimeSheet(requester: RuntimePermissionRequester) {
     val prime = requester.prime ?: return
+    PermissionContextSheet(
+        title =
+            stringResource(
+                if (prime.permanentlyDenied) prime.permission.settingsTitle
+                else prime.permission.title
+            ),
+        detail =
+            stringResource(
+                if (prime.permanentlyDenied) R.string.permission_settings_message
+                else prime.permission.message
+            ),
+        action =
+            stringResource(
+                if (prime.permanentlyDenied) R.string.permission_open_settings
+                else prime.permission.allow
+            ),
+        onAllow = requester::allow,
+        onNotNow = requester::notNow,
+        onDismiss = requester::dismiss,
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun PermissionContextSheet(
+    title: String,
+    detail: String,
+    action: String,
+    onAllow: () -> Unit,
+    onNotNow: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     ModalBottomSheet(
-        onDismissRequest = requester::dismiss,
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = CapTheme.colors.canvas,
+        contentColor = CapTheme.colors.onCanvas,
+        dragHandle = null,
         sheetState =
             rememberBottomSheetState(
                 SheetValue.Hidden,
@@ -265,37 +303,37 @@ fun RuntimePermissionPrimeSheet(requester: RuntimePermissionRequester) {
         Column(
             Modifier.fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 24.dp, top = 4.dp, end = 24.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = CapTheme.compactMargin)
+                .padding(top = 10.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            val stacked = LocalDensity.current.fontScale >= 1.5f
+            val close = stringResource(R.string.permission_close)
+            if (stacked) CapTextAction(close, onDismiss, Modifier.align(Alignment.End))
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = CapTheme.touchTarget),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    title,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                    style = CapType.panelHeading,
+                )
+                if (!stacked) CapTextAction(close, onDismiss)
+            }
             Text(
-                stringResource(
-                    if (prime.permanentlyDenied) prime.permission.settingsTitle
-                    else prime.permission.title
-                ),
-                modifier = Modifier.semantics { heading() },
-                style = CapType.detailTitle,
-            )
-            Text(
-                stringResource(
-                    if (prime.permanentlyDenied) R.string.permission_settings_message
-                    else prime.permission.message
-                ),
-                color = CapTheme.colors.textSecondary,
-                style = CapType.rowTitle.copy(fontWeight = FontWeight.Normal, lineHeight = 24.sp),
+                detail,
+                color = CapTheme.colors.onCanvasSecondary,
+                style = CapType.bodyText,
                 modifier = Modifier.padding(bottom = 8.dp),
             )
-            InkButton(onClick = requester::allow) {
-                Text(
-                    stringResource(
-                        if (prime.permanentlyDenied) R.string.permission_open_settings
-                        else prime.permission.allow
-                    )
-                )
-            }
-            TextButton(onClick = requester::notNow, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.permission_not_now), style = CapType.bodyStrong)
-            }
+            CapPrimaryButton(action, onAllow, Modifier.fillMaxWidth())
+            CapTextAction(
+                stringResource(R.string.permission_not_now),
+                onNotNow,
+                Modifier.fillMaxWidth(),
+            )
         }
     }
 }

@@ -179,13 +179,9 @@ data class StudioProject(
         val timeline = timeline
         val placed = zoomSegments.filterNot { it.suggested }.toMutableList()
         for (zoom in found) {
-            val piece =
-                timeline.clips
-                    .map { clip -> maxOf(zoom.start, clip.start) to minOf(zoom.end, clip.end) }
-                    .filter { (start, end) -> end - start >= Studio.MIN_ZOOM }
-                    .maxByOrNull { (start, end) -> end - start } ?: continue
-            val start = timeline.outputTime(piece.first)
-            val end = timeline.outputTime(piece.second)
+            val start = timeline.outputTime(zoom.start)
+            val end = timeline.outputTime(zoom.end)
+            if (end - start < Studio.MIN_ZOOM) continue
             if (placed.any { start < it.end && it.start < end }) continue
             placed += zoom.copy(start = start, end = end, suggested = true)
         }
