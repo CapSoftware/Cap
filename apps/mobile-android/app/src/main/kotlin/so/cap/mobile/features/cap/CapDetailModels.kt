@@ -61,8 +61,9 @@ class CapDetailModels(
                 this.session = null
             }
         }
-        entries[route]?.let {
-            return it.model
+        entries[route]?.let { entry ->
+            if (entry.attaching == null) reloadPlayer(entry, route.startTime)
+            return entry.model
         }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val target =
@@ -116,15 +117,22 @@ class CapDetailModels(
     }
 
     fun newVersion(route: Route.Cap) {
-        val entry = entries[route] ?: return
-        entry.attaching?.cancel()
-        entry.player?.let { player ->
-            nowPlaying.detach(player)
-            player.release()
+        for ((key, entry) in entries) {
+            if (key.id != route.id) continue
+            entry.attaching?.cancel()
+            entry.attaching = null
+            entry.player?.let { player ->
+                nowPlaying.detach(player)
+                player.release()
+            }
+            entry.player = null
         }
-        entry.player = null
+        entries[route]?.let { reloadPlayer(it, start = null) }
+    }
+
+    private fun reloadPlayer(entry: Entry, start: Double?) {
         entry.model.prepareForNewVersion()
-        attachPlayer(entry, start = null)
+        attachPlayer(entry, start)
     }
 
     fun player(route: Route.Cap): CapPlayer? = entries[route]?.player

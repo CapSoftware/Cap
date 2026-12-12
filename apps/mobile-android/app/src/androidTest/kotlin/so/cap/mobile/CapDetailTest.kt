@@ -24,6 +24,9 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -228,6 +231,29 @@ class CapDetailTest {
         compose.onNode(hasContentDescription("Play")).performClick()
         await { checkNotNull(models.player(route)).isPlaying }
         compose.onNode(hasText("This video can't play right now.")).assertDoesNotExist()
+    }
+
+    @Test
+    fun aNewVersionReplacesPlaybackOnEveryRetainedLinkToTheCap() {
+        val current = Route.Cap("cap_london")
+        val linked = current.copy(startTime = 8.0)
+        open("cap://s/cap_london")
+        val original = player(current)
+        val linkedPage = model(linked)
+        checkNotNull(scenario).onActivity {
+            linkedPage.draft = "Keep this comment"
+            linkedPage.load()
+        }
+        val previous = player(linked)
+
+        checkNotNull(scenario).onActivity { models.newVersion(current) }
+
+        assertNull(models.player(linked))
+        val edited = player(current)
+        assertNotSame(original, edited)
+        assertSame(edited, app.nowPlaying.player)
+        assertEquals("Keep this comment", model(linked).draft)
+        assertNotSame(previous, player(linked))
     }
 
     @Test

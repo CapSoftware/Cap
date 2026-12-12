@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,7 +18,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -32,14 +30,15 @@ fun CapPanelScaffold(
 ) {
     Column(modifier) {
         Row(
-            modifier = Modifier.fillMaxWidth().height(48.dp),
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = CapTheme.touchTarget),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = title,
+                modifier = Modifier.weight(1f),
                 color = MaterialTheme.colorScheme.onSurface,
-                style = CapType.panelTitle,
+                style = CapType.panelHeading,
             )
             CapTextAction(text = doneLabel, onClick = onDone)
         }
@@ -57,8 +56,7 @@ fun CapEditorToolItem(
     Box(
         modifier =
             modifier
-                .defaultMinSize(minWidth = CapTheme.touchTarget)
-                .height(CapTheme.touchTarget)
+                .defaultMinSize(minWidth = CapTheme.touchTarget, minHeight = CapTheme.touchTarget)
                 .selectable(selected = selected, onClick = onClick, role = Role.Tab),
         contentAlignment = Alignment.Center,
     ) {
@@ -66,11 +64,8 @@ fun CapEditorToolItem(
             text = label,
             color =
                 if (selected) MaterialTheme.colorScheme.onSurface
-                else CapTheme.colors.textSecondary,
-            style =
-                CapType.body.copy(
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                ),
+                else CapTheme.colors.onCanvasSecondary,
+            style = if (selected) CapType.control else CapType.bodyText,
         )
     }
 }
@@ -100,8 +95,9 @@ fun CapSheetScaffold(
             ) {
                 Text(
                     text = title,
+                    modifier = Modifier.weight(1f),
                     color = MaterialTheme.colorScheme.onSurface,
-                    style = CapType.detailTitle,
+                    style = CapType.panelHeading,
                 )
                 CapTextAction(text = doneLabel, onClick = onDone)
             }
@@ -115,11 +111,10 @@ fun CapTextAction(text: String, onClick: () -> Unit, modifier: Modifier = Modifi
     Box(
         modifier =
             modifier
-                .defaultMinSize(minWidth = CapTheme.touchTarget)
-                .height(CapTheme.touchTarget)
-                .clickable(onClick = onClick),
+                .defaultMinSize(minWidth = CapTheme.touchTarget, minHeight = CapTheme.touchTarget)
+                .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text = text, color = MaterialTheme.colorScheme.onSurface, style = CapType.bodyStrong)
+        Text(text = text, color = CapTheme.colors.link, style = CapType.control)
     }
 }

@@ -76,12 +76,13 @@ private class CapPressNode(
             drawContent()
         }
         if (focused) {
-            val stroke = FOCUS_STROKE.toPx()
+            val stroke = CapTheme.focusStroke.toPx()
+            val outset = CapTheme.focusGap.toPx() + stroke / 2
             drawRoundRect(
                 color = focusColor,
-                topLeft = Offset(stroke / 2, stroke / 2),
-                size = Size(size.width - stroke, size.height - stroke),
-                cornerRadius = CornerRadius(CapTheme.controlRadius.toPx()),
+                topLeft = Offset(-outset, -outset),
+                size = Size(size.width + 2 * outset, size.height + 2 * outset),
+                cornerRadius = CornerRadius(CapTheme.controlRadius.toPx() + outset),
                 style = Stroke(stroke),
             )
         }
@@ -89,6 +90,5 @@ private class CapPressNode(
 
     private companion object {
         val LAYER_OVERFLOW = 16.dp
-        val FOCUS_STROKE = 2.dp
     }
 }

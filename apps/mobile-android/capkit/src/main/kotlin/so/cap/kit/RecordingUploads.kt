@@ -72,12 +72,16 @@ class RecordingUploads(
         pump(job.id)
     }
 
+    private val RecordingJob.isDrainingAfterFailure: Boolean
+        get() = phase == RecordingJob.Phase.FAILED && durationSeconds == null && isActive(id)
+
     fun add(segment: RecordedSegment, jobId: String) {
         synchronized(lock) {
             val job = saved[jobId] ?: return
             if (
                 job.phase != RecordingJob.Phase.RECORDING &&
-                    job.phase != RecordingJob.Phase.UPLOADING
+                    job.phase != RecordingJob.Phase.UPLOADING &&
+                    !job.isDrainingAfterFailure
             ) {
                 return
             }
@@ -90,9 +94,17 @@ class RecordingUploads(
 
     fun finish(jobId: String, durationSeconds: Double) {
         synchronized(lock) {
-            val job = saved[jobId]?.takeIf { it.phase == RecordingJob.Phase.RECORDING } ?: return
+            val job = saved[jobId] ?: return
             saved[jobId] =
-                job.copy(phase = RecordingJob.Phase.UPLOADING, durationSeconds = durationSeconds)
+                when {
+                    job.isDrainingAfterFailure -> job.copy(durationSeconds = durationSeconds)
+                    job.phase == RecordingJob.Phase.RECORDING ->
+                        job.copy(
+                            phase = RecordingJob.Phase.UPLOADING,
+                            durationSeconds = durationSeconds,
+                        )
+                    else -> return
+                }
         }
         persistNow(jobId)
         pump(jobId)
