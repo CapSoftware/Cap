@@ -270,6 +270,7 @@ impl MP4Encoder {
             av::FileType::mp4(),
         )
         .map_err(InitError::AssetWriterCreate)?;
+        asset_writer.set_should_optimize_for_network_use(true);
 
         let video_input = {
             let assistant = av::OutputSettingsAssistant::with_preset(
@@ -318,6 +319,10 @@ impl MP4Encoder {
             );
 
             let keyframe_interval = keyframe_interval_for_fps(fps);
+            let data_rate_limit = ns::Array::from_slice_retained(&[
+                ns::Number::with_u64(data_rate_limit_bytes(bitrate)),
+                ns::Number::with_f64(1.0),
+            ]);
 
             let allow_frame_reordering = ultra_quality && !instant_mode;
 
@@ -329,12 +334,14 @@ impl MP4Encoder {
                         unsafe { AVVideoAllowFrameReorderingKey },
                         unsafe { AVVideoExpectedSourceFrameRateKey },
                         unsafe { AVVideoMaxKeyFrameIntervalKey },
+                        vt::compression_properties::keys::data_rate_limits().as_ns(),
                     ],
                     &[
                         ns::Number::with_f32(bitrate).as_id_ref(),
                         ns::Number::with_bool(allow_frame_reordering).as_id_ref(),
                         ns::Number::with_f32(fps).as_id_ref(),
                         ns::Number::with_i32(keyframe_interval).as_id_ref(),
+                        data_rate_limit.as_id_ref(),
                     ],
                 )
                 .as_id_ref(),
@@ -1172,6 +1179,10 @@ fn keyframe_interval_for_fps(fps: f32) -> i32 {
     (fps * 0.75).floor().max(1.0) as i32
 }
 
+fn data_rate_limit_bytes(bitrate: f32) -> u64 {
+    ((bitrate as f64 * 1.25) / 8.0).ceil().max(1.0) as u64
+}
+
 #[cfg(test)]
 #[allow(clippy::items_after_test_module)]
 mod tests {
@@ -1187,6 +1198,13 @@ mod tests {
         assert_eq!(keyframe_interval_for_fps(30.0), 22);
         assert_eq!(keyframe_interval_for_fps(60.0), 45);
         assert_eq!(keyframe_interval_for_fps(1.0), 1);
+    }
+
+    #[test]
+    fn data_rate_limit_caps_peaks_above_the_average_bitrate() {
+        assert_eq!(data_rate_limit_bytes(8_000_000.0), 1_250_000);
+        assert_eq!(data_rate_limit_bytes(3_500_000.0), 546_875);
+        assert_eq!(data_rate_limit_bytes(0.0), 1);
     }
 
     #[test]
@@ -4514,6 +4532,31 @@ mod tests {
         }
     }
 
+    fn top_level_box_types(bytes: &[u8]) -> Vec<[u8; 4]> {
+        let mut boxes = Vec::new();
+        let mut offset = 0usize;
+        while offset + 8 <= bytes.len() {
+            let size32 = u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap());
+            let box_type = bytes[offset + 4..offset + 8].try_into().unwrap();
+            let (size, header) = match size32 {
+                0 => (bytes.len() - offset, 8),
+                1 if offset + 16 <= bytes.len() => {
+                    let large =
+                        u64::from_be_bytes(bytes[offset + 8..offset + 16].try_into().unwrap())
+                            as usize;
+                    (large, 16)
+                }
+                size => (size as usize, 8),
+            };
+            if size < header || offset + size > bytes.len() {
+                break;
+            }
+            boxes.push(box_type);
+            offset += size;
+        }
+        boxes
+    }
+
     #[test]
     fn finish_after_a_single_frame_writes_a_playable_file() {
         let output = test_output_path("finish_after_a_single_frame");
@@ -4535,8 +4578,12 @@ mod tests {
             .packets()
             .filter(|(stream, _)| stream.index() == index)
             .count();
+        let boxes = top_level_box_types(&std::fs::read(&output).unwrap());
+        let moov = boxes.iter().position(|kind| kind == b"moov").unwrap();
+        let mdat = boxes.iter().position(|kind| kind == b"mdat").unwrap();
         let _ = std::fs::remove_file(&output);
         assert_eq!(packets, 1);
+        assert!(moov < mdat, "moov at {moov}, mdat at {mdat}: {boxes:?}");
     }
 }
 

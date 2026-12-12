@@ -2268,6 +2268,69 @@ mod tests {
         assert!(leftover_temporary_outputs(&directory).is_empty());
     }
 
+    fn top_level_box_types(bytes: &[u8]) -> Vec<[u8; 4]> {
+        let mut boxes = Vec::new();
+        let mut offset = 0usize;
+        while offset + 8 <= bytes.len() {
+            let size32 = u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap());
+            let box_type = bytes[offset + 4..offset + 8].try_into().unwrap();
+            let (size, header) = match size32 {
+                0 => (bytes.len() - offset, 8),
+                1 if offset + 16 <= bytes.len() => {
+                    let large =
+                        u64::from_be_bytes(bytes[offset + 8..offset + 16].try_into().unwrap())
+                            as usize;
+                    (large, 16)
+                }
+                size => (size as usize, 8),
+            };
+            if size < header || offset + size > bytes.len() {
+                break;
+            }
+            boxes.push(box_type);
+            offset += size;
+        }
+        boxes
+    }
+
+    #[test]
+    fn mp4_export_encoder_writes_faststart_atom_order() {
+        ffmpeg::init().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("faststart.mp4");
+        let mut video_info = VideoInfo::from_raw(RawVideoFormat::Nv12, 64, 64, 30);
+        video_info.time_base = ffmpeg::Rational(1, 30);
+        let mut file = MP4File::init(
+            "output",
+            output.clone(),
+            true,
+            |o| {
+                H264Encoder::builder(video_info)
+                    .with_bpp(ExportCompression::Web.bits_per_pixel())
+                    .with_export_settings()
+                    .with_encoder_priority_override(&["libx264"])
+                    .build(o)
+            },
+            |_| None,
+        )
+        .unwrap();
+
+        for index in 0..3u64 {
+            let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, 64, 64);
+            frame.data_mut(0).fill(16 + index as u8);
+            frame.data_mut(1).fill(128);
+            file.queue_video_frame(frame, Duration::from_millis(index * 33))
+                .unwrap();
+        }
+        let result = file.finish().unwrap();
+        assert!(result.video_finish.is_ok());
+
+        let boxes = top_level_box_types(&std::fs::read(&output).unwrap());
+        let moov = boxes.iter().position(|kind| kind == b"moov").unwrap();
+        let mdat = boxes.iter().position(|kind| kind == b"mdat").unwrap();
+        assert!(moov < mdat, "moov at {moov}, mdat at {mdat}: {boxes:?}");
+    }
+
     #[test]
     fn silent_audio_frame_matches_renderer_format() {
         ffmpeg::init().unwrap();
