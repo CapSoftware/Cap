@@ -1,0 +1,310 @@
+name: Release check (signed 0.7.0 packages)
+
+# Temporary: tests the signed packages retained by publish run 49026837911
+# (commit 7a3df7b39094dce01fe170ceb883ea61ce4e97ac). Lives only on a
+# release-check/** branch.
+on:
+  push:
+    branches:
+      - "release-check/**"
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  RUN_ID: "49026837911"
+  SHA: 7a3df7b39094dce01fe170ceb883ea61ce4e97ac
+  UPDATER_PUBKEY: dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEUyOTAzOTdFNzJFQkRFOTMKUldTVDN1dHlmam1RNHFXb1VYTXlrQk1iMFFkcjN0YitqZlA5WnZNY0ZtQ1dvM1dxK211M3VIYUQK
+
+jobs:
+  linux-packages:
+    name: Linux packages install on 4 distros + updater signatures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-release-x86_64-unknown-linux-gnu-${{ env.SHA }}
+          path: pkgs
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+      - name: List and hash
+        run: find pkgs -type f -exec ls -la {} \; -exec sha256sum {} \;
+      - name: Updater signatures (minisign, app public key)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq minisign >/dev/null
+          echo "$UPDATER_PUBKEY" | base64 -d > pub.key
+          n=0
+          while IFS= read -r sig; do
+            base64 -d "$sig" > "$RUNNER_TEMP/s.minisig"
+            minisign -V -p pub.key -m "${sig%.sig}" -x "$RUNNER_TEMP/s.minisig"
+            n=$((n+1))
+          done < <(find pkgs -name '*.sig')
+          echo "verified $n signatures"; test "$n" -ge 3
+      - name: Install and link on Ubuntu 22.04, Ubuntu 24.04, Fedora, Arch
+        run: |
+          set -uo pipefail
+          deb=$(find pkgs -name '*.deb'); rpm=$(find pkgs -name '*.rpm'); arch=$(find pkgs -name '*.pkg.tar.zst')
+          echo "deb=$deb rpm=$rpm arch=$arch"
+          fail=0
+          check='bin=$(command -v Cap || ls /usr/bin/[Cc]ap* | head -1); echo "binary: $bin"; ldd "$bin" | tee /tmp/ldd; ! grep -q "not found" /tmp/ldd; for f in /usr/lib/Cap/* /usr/lib/cap*/*; do [ -f "$f" ] && file "$f" | grep -q ELF && { ldd "$f" | grep "not found" && exit 1; }; done; true'
+          for img in ubuntu:22.04 ubuntu:24.04; do
+            echo "::group::$img deb"
+            docker run --rm -v "$PWD/pkgs:/pkgs:ro" $img bash -c "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq file /$deb >/dev/null && dpkg-deb -f /$deb Package Version && $check" || { echo "::error::$img deb failed"; fail=1; }
+            echo "::endgroup::"
+          done
+          echo "::group::fedora rpm"
+          docker run --rm -v "$PWD/pkgs:/pkgs:ro" fedora:latest bash -c "dnf install -y -q file /$rpm && rpm -qi \$(rpm -qp /$rpm) | head -3 && $check" || { echo "::error::fedora rpm failed"; fail=1; }
+          echo "::endgroup::"
+          echo "::group::arch pkg"
+          docker run --rm -v "$PWD/pkgs:/pkgs:ro" archlinux:latest bash -c "pacman -Syu --noconfirm -q file >/dev/null && pacman -U --noconfirm /$arch >/dev/null && pacman -Qip /$arch | head -3 && $check" || { echo "::error::arch pkg failed"; fail=1; }
+          echo "::endgroup::"
+          exit $fail
+
+  linux-gnome:
+    name: Linux .deb on GNOME 50 (record, export, screenshot, relaunch)
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-release-x86_64-unknown-linux-gnu-${{ env.SHA }}
+          path: ${{ runner.temp }}/pkgs
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+      - name: Locate the release .deb
+        run: echo "DEB=$(find "$RUNNER_TEMP/pkgs" -name '*.deb')" >> "$GITHUB_ENV"
+      - name: Record start/stop (shortcut approval, share dialog)
+        run: |
+          sudo -E bash scripts/linux-desktop-harness/run-desktop.sh gnome "$DEB" "$RUNNER_TEMP/out/gnome" LAUNCH=dock APPROVE_SHORTCUT_AFTER=6
+          cat "$RUNNER_TEMP/out/gnome/result.txt"
+          bash scripts/linux-desktop-harness/check-results.sh "$RUNNER_TEMP/out/gnome"
+      - name: Editor export to MP4 and GIF
+        if: always()
+        env:
+          SCENARIO: export
+        run: |
+          sudo -E bash scripts/linux-desktop-harness/run-desktop.sh gnome "$DEB" "$RUNNER_TEMP/out/gnome-export" LAUNCH=dock APPROVE_SHORTCUT_AFTER=6
+          cat "$RUNNER_TEMP/out/gnome-export/result.txt"
+          for line in recorded=yes mp4_exported=yes mp4_has_video=yes mp4_cap_alive=yes gif_exported=yes gif_has_video=yes gif_cap_alive=yes panics=0; do
+            grep -qx "$line" "$RUNNER_TEMP/out/gnome-export/result.txt" || { echo "::error::export missing $line"; exit 1; }
+          done
+      - name: Screenshot (portal permission)
+        if: always()
+        env:
+          SCENARIO: screenshot
+        run: |
+          sudo -E bash scripts/linux-desktop-harness/run-desktop.sh gnome "$DEB" "$RUNNER_TEMP/out/gnome-screenshot" LAUNCH=dock GNOME_UNSAFE=1
+          cat "$RUNNER_TEMP/out/gnome-screenshot/result.txt"
+          for line in screenshot_taken=yes screenshot_size=yes capture_failed=0 cap_alive=yes panics=0; do
+            grep -qx "$line" "$RUNNER_TEMP/out/gnome-screenshot/result.txt" || { echo "::error::screenshot missing $line"; exit 1; }
+          done
+      - name: Relaunch from the app grid reaches the running Cap
+        if: always()
+        env:
+          SCENARIO: reopen
+        run: |
+          sudo -E bash scripts/linux-desktop-harness/run-desktop.sh gnome "$DEB" "$RUNNER_TEMP/out/gnome-reopen"
+          cat "$RUNNER_TEMP/out/gnome-reopen/result.txt"
+          grep -qx reopen_forwarded=yes "$RUNNER_TEMP/out/gnome-reopen/result.txt"
+          grep -qx panics=0 "$RUNNER_TEMP/out/gnome-reopen/result.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-check-gnome
+          path: ${{ runner.temp }}/out
+          if-no-files-found: ignore
+
+  linux-hyprland:
+    name: Linux AppImage on Hyprland (record start/stop)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-release-x86_64-unknown-linux-gnu-${{ env.SHA }}
+          path: ${{ runner.temp }}/pkgs
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+      - name: Virtual display devices
+        run: |
+          if ! sudo modprobe vkms 2>/dev/null; then
+            APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh "linux-modules-extra-$(uname -r)"
+            sudo modprobe vkms
+          fi
+          ls -la /dev/dri
+      - name: Arch Linux base image
+        run: sudo bash scripts/linux-desktop-harness/pull-arch-base.sh
+      - name: Record start/stop with the release AppImage
+        run: |
+          app=$(find "$RUNNER_TEMP/pkgs" -name '*.AppImage')
+          sudo -E bash scripts/linux-desktop-harness/run-desktop.sh hyprland "$app" "$RUNNER_TEMP/out/hyprland" LAUNCH=dock
+          cat "$RUNNER_TEMP/out/hyprland/result.txt"
+          bash scripts/linux-desktop-harness/check-results.sh "$RUNNER_TEMP/out/hyprland"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-check-hyprland
+          path: ${{ runner.temp }}/out
+          if-no-files-found: ignore
+
+  windows:
+    name: Windows signed installer (Authenticode, install, record, export)
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/release-check
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-release-x86_64-pc-windows-msvc-${{ env.SHA }}
+          path: pkgs
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+      - name: Installer Authenticode and updater signature files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-ChildItem -Recurse pkgs | Format-Table FullName, Length
+          $exe = Get-ChildItem -Recurse pkgs -Filter *.exe | Select-Object -First 1
+          $sig = Get-AuthenticodeSignature $exe.FullName
+          "$($exe.Name): $($sig.Status) / $($sig.SignerCertificate.Subject) / TS: $($sig.TimeStamperCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') { throw "installer signature $($sig.Status)" }
+          if (-not (Test-Path "$($exe.FullName).sig")) { throw "no updater .sig" }
+          "INSTALLER=$($exe.FullName)" | Out-File -Append $env:GITHUB_ENV
+      - name: Silent install and installed binaries' signatures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $p = Start-Process $env:INSTALLER -ArgumentList '/S' -Wait -PassThru
+          "installer exit: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "installer failed" }
+          $cap = Get-ChildItem -Recurse -ErrorAction SilentlyContinue -Path "$env:LOCALAPPDATA","$env:ProgramFiles" -Filter Cap.exe | Select-Object -First 1
+          if (-not $cap) { throw "Cap.exe not found after install" }
+          "installed at $($cap.DirectoryName)"
+          $bad = 0
+          Get-ChildItem $cap.DirectoryName -Include *.exe,*.dll -Recurse | ForEach-Object {
+            $s = Get-AuthenticodeSignature $_.FullName
+            "{0,-40} {1,-12} {2}" -f $_.Name, $s.Status, $s.SignerCertificate.Subject
+            if ($_.Extension -eq '.exe' -and $s.Status -ne 'Valid') { $bad++ }
+          }
+          if ($bad) { throw "$bad installed executables are not validly signed" }
+          (Get-Item $cap.FullName).VersionInfo | Format-List ProductVersion, FileVersion, ProductName
+          "CAP_EXE=$($cap.FullName)" | Out-File -Append $env:GITHUB_ENV
+      - name: ffmpeg for checks
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress | Out-Null
+          ffprobe -version | Select-Object -First 1
+      - name: Editor plays and exports two clips (installed app)
+        run: python -I -u .github/release-check/release_editor_export.py "$env:CAP_EXE" "$env:RUNNER_TEMP\editor" 2
+      - name: Real screen recording, then editor export of it
+        if: always()
+        run: python -I -u .github/release-check/release_record.py "$env:CAP_EXE" "$env:RUNNER_TEMP\record" 6
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-check-windows
+          path: |
+            ${{ runner.temp }}/editor/**/*.log
+            ${{ runner.temp }}/record/**/*.log
+            ${{ runner.temp }}/record/export.mp4
+          if-no-files-found: ignore
+
+  macos-arm-record:
+    name: macOS Apple Silicon signed app (real recording + export)
+    runs-on: blacksmith-6vcpu-macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/release-check
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-release-aarch64-apple-darwin-${{ env.SHA }}
+          path: pkgs
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+      - name: Gatekeeper and updater signature, copy the app out of the DMG
+        run: |
+          set -euo pipefail
+          brew install minisign ffmpeg >/dev/null
+          dmg=$(find pkgs -name '*.dmg'); tgz=$(find pkgs -name '*.app.tar.gz')
+          spctl -a -t open --context context:primary-signature -vv "$dmg"
+          xcrun stapler validate "$dmg"
+          echo "$UPDATER_PUBKEY" | base64 -d > pub.key; base64 -d "$tgz.sig" > s.minisig
+          minisign -V -p pub.key -m "$tgz" -x s.minisig
+          mnt=$(hdiutil attach -nobrowse -readonly "$dmg" | awk -F'\t' '/Volumes/{print $NF}')
+          ditto "$mnt/Cap.app" "$RUNNER_TEMP/Cap.app"; hdiutil detach "$mnt"
+          spctl -a -t exec -vv "$RUNNER_TEMP/Cap.app"
+          codesign --verify --deep --strict "$RUNNER_TEMP/Cap.app"
+      - name: Grant Screen Recording, wake the display
+        run: |
+          set -euo pipefail
+          sudo pmset -a displaysleep 0 sleep 0 disksleep 0
+          caffeinate -u -t 2; nohup caffeinate -dimsu >/dev/null 2>&1 &
+          bin="$RUNNER_TEMP/Cap.app/Contents/MacOS/Cap"
+          { echo "$bin"; command -v python3; readlink -f "$(command -v python3)"; p=$$; while [ "$p" -gt 1 ]; do ps -o comm= -p "$p"; p=$(ps -o ppid= -p "$p" | tr -d ' '); done; } | sort -u | grep '^/' > clients
+          db="/Library/Application Support/com.apple.TCC/TCC.db"; user_db="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          approvals="$HOME/Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist"
+          mkdir -p "$(dirname "$approvals")"; now=$(date +%s); until=$(date -u -v+1y '+%a %b %d %H:%M:%S GMT %Y')
+          row="INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('kTCCServiceScreenCapture','so.cap.desktop',0,2,4,1,'UNUSED',0,$now);"
+          sudo sqlite3 "$db" "$row"; sqlite3 "$user_db" "$row" || true
+          while read -r client; do
+            row="INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('kTCCServiceScreenCapture','$client',1,2,4,1,'UNUSED',0,$now);"
+            sudo sqlite3 "$db" "$row"; sqlite3 "$user_db" "$row" || true
+            /usr/libexec/PlistBuddy -c "Add :$client date $until" "$approvals" >/dev/null 2>&1 || true
+            echo "granted $client"
+          done < clients
+          killall tccd || true; sudo killall tccd || true
+      - name: Real screen recording, then editor export of it
+        run: python3 -I -u .github/release-check/release_record.py "$RUNNER_TEMP/Cap.app/Contents/MacOS/Cap" "$RUNNER_TEMP/record" 6
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-check-macos-arm
+          path: |
+            ${{ runner.temp }}/record/**/*.log
+            ${{ runner.temp }}/record/export.mp4
+          if-no-files-found: ignore
+
+  macos-intel:
+    name: macOS Intel signed app (Gatekeeper, editor play + export)
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/release-check
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-release-x86_64-apple-darwin-${{ env.SHA }}
+          path: pkgs
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+      - name: Gatekeeper and updater signature, copy the app out of the DMG
+        run: |
+          set -euo pipefail
+          brew install minisign ffmpeg >/dev/null
+          dmg=$(find pkgs -name '*.dmg'); tgz=$(find pkgs -name '*.app.tar.gz')
+          spctl -a -t open --context context:primary-signature -vv "$dmg"
+          xcrun stapler validate "$dmg"
+          echo "$UPDATER_PUBKEY" | base64 -d > pub.key; base64 -d "$tgz.sig" > s.minisig
+          minisign -V -p pub.key -m "$tgz" -x s.minisig
+          mnt=$(hdiutil attach -nobrowse -readonly "$dmg" | awk -F'\t' '/Volumes/{print $NF}')
+          ditto "$mnt/Cap.app" "$RUNNER_TEMP/Cap.app"; hdiutil detach "$mnt"
+          spctl -a -t exec -vv "$RUNNER_TEMP/Cap.app"
+          file "$RUNNER_TEMP/Cap.app/Contents/MacOS/Cap"
+      - name: Editor plays and exports two clips
+        run: python3 -I -u .github/release-check/release_editor_export.py "$RUNNER_TEMP/Cap.app/Contents/MacOS/Cap" "$RUNNER_TEMP/editor" 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-check-macos-intel
+          path: ${{ runner.temp }}/editor/**/*.log
+          if-no-files-found: ignore
