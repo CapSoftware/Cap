@@ -4437,13 +4437,24 @@ impl ProjectUniforms {
     }
 
     fn even_base_size(crop: &Crop, aspect: Option<f64>, ratio: f64) -> (u32, u32) {
+        let (width, height) = Self::even_base_extent(crop, aspect, ratio);
+        if aspect.is_none() {
+            return (
+                (width as u32).saturating_add(1) & !1,
+                (height as u32).saturating_add(1) & !1,
+            );
+        }
+        (
+            Self::round_even_base_dimension(width),
+            Self::round_even_base_dimension(height),
+        )
+    }
+
+    fn even_base_extent(crop: &Crop, aspect: Option<f64>, ratio: f64) -> (f64, f64) {
         let crop_size = XY::new(f64::from(crop.size.x), f64::from(crop.size.y));
         let Some(target_aspect) = aspect else {
             let margin = crop_size.x.min(crop_size.y) * ratio;
-            return (
-                ((crop_size.x + 2.0 * margin) as u32).saturating_add(1) & !1,
-                ((crop_size.y + 2.0 * margin) as u32).saturating_add(1) & !1,
-            );
+            return (crop_size.x + 2.0 * margin, crop_size.y + 2.0 * margin);
         };
         // Smallest canvas of the target aspect whose area, inset on every
         // edge by `even_canvas_inset` of its shorter side, holds the crop at
@@ -4455,15 +4466,11 @@ impl ProjectUniforms {
         let width_share = target_aspect.recip().min(1.0);
         let height = crop_size.y * grow / (grow - 2.0 * ratio * height_share);
         let width = crop_size.x * grow / (grow - 2.0 * ratio * width_share);
-        let (width, height) = if width / target_aspect > height {
+        if width / target_aspect > height {
             (width, width / target_aspect)
         } else {
             (height * target_aspect, height)
-        };
-        (
-            Self::round_even_base_dimension(width),
-            Self::round_even_base_dimension(height),
-        )
+        }
     }
 
     /// `round_base_dimension` with float noise from the inset divisions
@@ -4517,23 +4524,27 @@ impl ProjectUniforms {
     }
 
     fn fixed_aspect_base_size(crop: &Crop, target_aspect: f64, padding_factor: f64) -> (u32, u32) {
+        let (width, height) = Self::fixed_aspect_base_extent(crop, target_aspect, padding_factor);
+        (
+            Self::round_base_dimension(width),
+            Self::round_base_dimension(height),
+        )
+    }
+
+    fn fixed_aspect_base_extent(
+        crop: &Crop,
+        target_aspect: f64,
+        padding_factor: f64,
+    ) -> (f64, f64) {
         let crop_aspect = crop.aspect_ratio() as f64;
         let padding = f64::from(u32::max(crop.size.x, crop.size.y)) * padding_factor * 2.0;
 
         if crop_aspect > target_aspect {
             let width = crop.size.x as f64 + padding;
-            let height = width / target_aspect;
-            (
-                Self::round_base_dimension(width),
-                Self::round_base_dimension(height),
-            )
+            (width, width / target_aspect)
         } else {
             let height = crop.size.y as f64 + padding;
-            let width = height * target_aspect;
-            (
-                Self::round_base_dimension(width),
-                Self::round_base_dimension(height),
-            )
+            (height * target_aspect, height)
         }
     }
 
@@ -4597,6 +4608,41 @@ impl ProjectUniforms {
         }
     }
 
+    /// `get_base_size` before it rounds to whole, even pixels: what a still
+    /// export sizes itself from, so a 961x381 capture stays 961x381.
+    pub fn get_unrounded_base_size(
+        options: &RenderOptions,
+        project: &ProjectConfiguration,
+    ) -> (f64, f64) {
+        let crop = Self::get_crop(options, project);
+        let aspect = project.aspect_ratio.as_ref().map(Self::aspect_ratio_value);
+        if let Some(ratio) = Self::even_padding_ratio(project) {
+            return Self::even_base_extent(&crop, aspect, ratio);
+        }
+        let padding_factor = Self::auto_padding_factor(project);
+        match aspect {
+            None => {
+                let scale = 1.0 + padding_factor * 2.0;
+                (crop.size.x as f64 * scale, crop.size.y as f64 * scale)
+            }
+            Some(aspect) => Self::fixed_aspect_base_extent(&crop, aspect, padding_factor),
+        }
+    }
+
+    /// An exact output size kept inside the texture limit, aspect kept.
+    fn fit_exact_output(size: XY<u32>) -> (u32, u32) {
+        let (width, height) = (size.x.max(1), size.y.max(1));
+        let limit_scale = (MAX_OUTPUT_DIMENSION as f64 / width as f64)
+            .min(MAX_OUTPUT_DIMENSION as f64 / height as f64);
+        if limit_scale >= 1.0 {
+            return (width, height);
+        }
+        (
+            ((width as f64 * limit_scale) as u32).clamp(1, MAX_OUTPUT_DIMENSION),
+            ((height as f64 * limit_scale) as u32).clamp(1, MAX_OUTPUT_DIMENSION),
+        )
+    }
+
     pub fn get_output_size(
         options: &RenderOptions,
         project: &ProjectConfiguration,
@@ -4646,9 +4692,18 @@ impl ProjectUniforms {
         resolution_base: XY<u32>,
         source_size: XY<u32>,
     ) -> DisplayLayout {
-        let aspect = Self::display_source_aspect(options, project, source_size);
-        let base = Self::display_base_offset(options, project, resolution_base, aspect).coord;
         let output_size = Self::get_output_size(options, project, resolution_base);
+        Self::display_layout_at(options, project, output_size, source_size)
+    }
+
+    fn display_layout_at(
+        options: &RenderOptions,
+        project: &ProjectConfiguration,
+        output_size: (u32, u32),
+        source_size: XY<u32>,
+    ) -> DisplayLayout {
+        let aspect = Self::display_source_aspect(options, project, source_size);
+        let base = Self::display_base_offset_at(options, project, output_size, aspect).coord;
         Self::display_layout_in_box(project, output_size, base, aspect)
     }
 
@@ -4765,6 +4820,15 @@ impl ProjectUniforms {
         cropped_aspect: f64,
     ) -> Coord<FrameSpace> {
         let output_size = Self::get_output_size(options, project, resolution_base);
+        Self::display_base_offset_at(options, project, output_size, cropped_aspect)
+    }
+
+    fn display_base_offset_at(
+        options: &RenderOptions,
+        project: &ProjectConfiguration,
+        output_size: (u32, u32),
+        cropped_aspect: f64,
+    ) -> Coord<FrameSpace> {
         let output_size = XY::new(output_size.0 as f64, output_size.1 as f64);
         let crop = Self::get_crop(options, project);
 
@@ -5112,6 +5176,39 @@ impl ProjectUniforms {
             zoom_timeline,
             &cursor_interp_fn,
             cursor_event_order,
+            None,
+        )
+    }
+
+    /// A still image's uniforms at exactly `output_size` pixels (inside the
+    /// texture limit), instead of the encoder's width-of-4, even-height size,
+    /// with the screen's edges drawn pixel exact. A screenshot hand-out
+    /// renders through this so an unpadded capture comes back at its own
+    /// size, pixel for pixel.
+    pub fn new_exact_still(
+        constants: &RenderVideoConstants,
+        project: &Arc<ProjectConfiguration>,
+        output_size: XY<u32>,
+        cursor_events: &CursorEvents,
+        segment_frames: &DecodedSegmentFrames,
+        zoom_timeline: &ZoomTransformTimeline,
+    ) -> Self {
+        let (width, height) = Self::fit_exact_output(output_size);
+        let output_size = XY::new(width, height);
+        let cursor_event_order = CursorEventOrder::default();
+        Self::new_inner(
+            constants,
+            project,
+            0,
+            30,
+            output_size,
+            cursor_events,
+            segment_frames,
+            0.0,
+            zoom_timeline,
+            &|time| cursor_event_order.interpolate_raw(cursor_events, time),
+            cursor_event_order,
+            Some(output_size),
         )
     }
 
@@ -5179,6 +5276,7 @@ impl ProjectUniforms {
             zoom_timeline,
             &cursor_interp_fn,
             precomputed_cursor.event_order(),
+            None,
         )
     }
 
@@ -5195,6 +5293,7 @@ impl ProjectUniforms {
         zoom_timeline: &ZoomTransformTimeline,
         cursor_interp_fn: &dyn Fn(f32) -> Option<InterpolatedCursorPosition>,
         cursor_event_order: CursorEventOrder,
+        exact_output: Option<XY<u32>>,
     ) -> Self {
         let project = shared_project.as_ref();
         let options = &constants.options;
@@ -5226,7 +5325,10 @@ impl ProjectUniforms {
                     .map_or(size, |frame| XY::new(frame.width(), frame.height()))
             }),
         };
-        let output_size = Self::get_output_size(options, project, resolution_base);
+        let output_size = match exact_output {
+            Some(size) => (size.x, size.y),
+            None => Self::get_output_size(options, project, resolution_base),
+        };
         let source_size = segment_frames
             .screen_frame
             .as_ref()
@@ -5244,14 +5346,19 @@ impl ProjectUniforms {
         let styled_project = constants
             .project_styles
             .resolve(shared_project, timeline_time);
-        let display_layout = Self::styled_or_base_display_layout(
-            options,
-            project,
-            styled_project.as_ref(),
-            output_size,
-            resolution_base,
-            source_size,
-        );
+        let display_layout = match exact_output {
+            Some(_) => {
+                Self::display_layout_at(options, styled_project.as_ref(), output_size, source_size)
+            }
+            None => Self::styled_or_base_display_layout(
+                options,
+                project,
+                styled_project.as_ref(),
+                output_size,
+                resolution_base,
+                source_size,
+            ),
+        };
         let project = styled_project.as_ref();
         let prev_frame_time = if frame_number == 0 {
             0.0
@@ -5807,7 +5914,8 @@ impl ProjectUniforms {
                         border_width: project.background.border.as_ref().map_or(5.0, |b| b.width),
                         preserve_source_alpha: 1.0,
                         motion_blur_kernel,
-                        _padding1: [0.0; 2],
+                        pixel_exact: 0.0,
+                        _padding1: 0.0,
                         border_color,
                         corner_radii: [1.0; 4],
                         // Chrome is decoration, not video: never graded.
@@ -5878,7 +5986,8 @@ impl ProjectUniforms {
                             border_enabled: 0.0,
                             border_width: 0.0,
                             motion_blur_kernel: 0.0,
-                            _padding1: [0.0; 2],
+                            pixel_exact: 0.0,
+                            _padding1: 0.0,
                             border_color: [0.0; 4],
                             frame_size: [1.0, 1.0],
                             crop_bounds: [0.0, 0.0, 1.0, 1.0],
@@ -5943,7 +6052,8 @@ impl ProjectUniforms {
                         0.0
                     },
                     motion_blur_kernel,
-                    _padding1: [0.0; 2],
+                    pixel_exact: if exact_output.is_some() { 1.0 } else { 0.0 },
+                    _padding1: 0.0,
                     border_color,
                     corner_radii: display_corner_radii,
                     color_adjust_a: screen_color_grade.color_adjust_a,
@@ -6175,7 +6285,8 @@ impl ProjectUniforms {
                     border_width: 0.0,
                     preserve_source_alpha: 0.0,
                     motion_blur_kernel,
-                    _padding1: [0.0; 2],
+                    pixel_exact: 0.0,
+                    _padding1: 0.0,
                     border_color: [0.0, 0.0, 0.0, 0.0],
                     corner_radii: [1.0; 4],
                     color_adjust_a: camera_color_grade.color_adjust_a,
@@ -6305,7 +6416,8 @@ impl ProjectUniforms {
                     border_width: 0.0,
                     preserve_source_alpha: 0.0,
                     motion_blur_kernel,
-                    _padding1: [0.0; 2],
+                    pixel_exact: 0.0,
+                    _padding1: 0.0,
                     border_color: [0.0, 0.0, 0.0, 0.0],
                     corner_radii: [1.0; 4],
                     color_adjust_a: camera_color_grade.color_adjust_a,

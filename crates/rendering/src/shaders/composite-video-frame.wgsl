@@ -22,7 +22,9 @@ struct Uniforms {
     // the previous frame, with equal weights and the card's shadow trailing
     // too. 0 keeps the fixed 21-tap kernels.
     motion_blur_kernel: f32,
-    _padding1b: f32,
+    // 1 for a still drawn at its own size: one pixel of edge coverage and the
+    // crop's outer texels sampled as they are.
+    pixel_exact: f32,
     _padding1c: f32,
     border_color: vec4<f32>,
     // Per-corner multipliers on rounding_px: (tl, tr, bl, br). All 1s keeps
@@ -224,6 +226,14 @@ fn coverage_from_distance(distance: f32, anti_alias_width: f32) -> f32 {
 fn rounded_rect_coverage(p: vec2<f32>, b: vec2<f32>, r: f32, rounding_type: f32) -> f32 {
     let distance = sdf_rounded_rect(p, b, r, rounding_type);
     let anti_alias_width = max(fwidth(distance), 1.0);
+
+    // The band below is two pixels wide and centred on the edge, so the
+    // outermost pixel inside a pixel-aligned card (distance -0.5) only got
+    // about 0.82 coverage: a half-transparent ring round every still. One
+    // pixel, in the SDF's own pixel units, keeps that pixel whole.
+    if uniforms.pixel_exact > 0.5 {
+        return clamp(0.5 - distance, 0.0, 1.0);
+    }
 
     if distance <= -anti_alias_width {
         return 1.0;
@@ -638,7 +648,10 @@ fn sample_frame(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
         let crop_size = crop_bounds_uv.zw - crop_bounds_uv.xy;
         var cropped_uv = sample_uv * crop_size + crop_bounds_uv.xy;
 
-        let texel_offset = 1.0 / uniforms.frame_size;
+        // A full texel in blends the crop's outer row with the next one; a
+        // still at its own size needs that row as it is, and half a texel
+        // in is its centre, which never reaches outside the crop.
+        let texel_offset = select(1.0, 0.5, uniforms.pixel_exact > 0.5) / uniforms.frame_size;
         let safe_min = crop_bounds_uv.xy + texel_offset;
         let safe_max = crop_bounds_uv.zw - texel_offset;
         cropped_uv = clamp(cropped_uv, safe_min, safe_max);

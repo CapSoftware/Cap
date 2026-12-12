@@ -402,15 +402,15 @@ pub async fn run_still_renderer(
 /// One `render_immediate` of the still -- the body of the Tauri loop
 /// (`screenshot_editor.rs:385-430` over there): frame 0 at 30fps, empty
 /// cursor events, a zoom timeline precomputed to one frame. The preview
-/// renders at the config's base size; an export passes the upscaled
-/// `resolution_base`.
+/// renders at the config's base size; an export passes the exact size it
+/// wants back.
 async fn render_still(
     constants: &RenderVideoConstants,
     frame_renderer: &mut FrameRenderer<'_>,
     layers: &mut RendererLayers,
     source: &DecodedFrame,
     config: &ProjectConfiguration,
-    resolution_base: Option<cap_project::XY<u32>>,
+    export_size: Option<cap_project::XY<u32>>,
 ) -> Result<RenderedFrame, String> {
     // The source becomes one texture: past the device's limit wgpu fails the
     // allocation and the frame's readback panics, so refuse it here instead.
@@ -432,10 +432,6 @@ async fn render_still(
         display_placeholder: false,
     };
 
-    let resolution_base = resolution_base.unwrap_or_else(|| {
-        let (base_w, base_h) = ProjectUniforms::get_base_size(&constants.options, config);
-        cap_project::XY::new(base_w, base_h)
-    });
     let cursor_events = cap_project::CursorEvents::default();
     let mut zoom_timeline = ZoomTransformTimeline::from_project(
         config,
@@ -445,17 +441,31 @@ async fn render_still(
     );
     zoom_timeline.ensure_precomputed_until(1.0 / 30.0);
 
-    let uniforms = ProjectUniforms::new(
-        constants,
-        &Arc::new(config.clone()),
-        0,
-        30,
-        resolution_base,
-        &cursor_events,
-        &segment_frames,
-        0.0,
-        &zoom_timeline,
-    );
+    let config = Arc::new(config.clone());
+    let uniforms = match export_size {
+        Some(size) => ProjectUniforms::new_exact_still(
+            constants,
+            &config,
+            size,
+            &cursor_events,
+            &segment_frames,
+            &zoom_timeline,
+        ),
+        None => {
+            let (base_w, base_h) = ProjectUniforms::get_base_size(&constants.options, &config);
+            ProjectUniforms::new(
+                constants,
+                &config,
+                0,
+                30,
+                cap_project::XY::new(base_w, base_h),
+                &cursor_events,
+                &segment_frames,
+                0.0,
+                &zoom_timeline,
+            )
+        }
+    };
 
     frame_renderer
         .render_immediate(segment_frames, uniforms, &cursor_events, true, layers)
@@ -465,10 +475,10 @@ async fn render_still(
 
 /// The export render -- `render_screenshot_png`'s upscale + unpad
 /// (`screenshot_editor.rs:1618-1742` over there): scale the output so a crop
-/// is not downsampled, align the dimensions the way the exporter does, and
-/// strip the wgpu row padding into tight straight-alpha RGBA. The preview's
-/// own dimensions for the same config ride along, because that is the space
-/// the annotations live in and the compositor's scale denominator.
+/// is not downsampled, render at exactly that size, and strip the wgpu row
+/// padding into tight straight-alpha RGBA. The preview's own dimensions for
+/// the same config ride along, because that is the space the annotations
+/// live in and the compositor's scale denominator.
 pub(crate) async fn render_export_rgba(
     constants: &RenderVideoConstants,
     frame_renderer: &mut FrameRenderer<'_>,
@@ -493,11 +503,10 @@ pub(crate) async fn render_export_rgba(
     );
 
     let (width, height) = export_resolution(
-        (base_width, base_height),
+        ProjectUniforms::get_unrounded_base_size(&constants.options, config),
         export_scale,
         constants.device.limits().max_texture_dimension_2d,
     );
-    let resolution_base = cap_project::XY::new(width, height);
 
     let frame = render_still(
         constants,
@@ -505,7 +514,7 @@ pub(crate) async fn render_export_rgba(
         layers,
         source,
         config,
-        Some(resolution_base),
+        Some(cap_project::XY::new(width, height)),
     )
     .await?;
 
@@ -543,17 +552,19 @@ pub(crate) async fn render_export_rgba(
     })
 }
 
-/// The export's render size: the base size at `export_scale`, aligned the
-/// way the exporter aligns it, and scaled down (aspect kept) to fit the
-/// device's texture limit rather than failing the save.
-fn export_resolution(base: (u32, u32), export_scale: f64, limit: u32) -> (u32, u32) {
-    let (base_width, base_height) = (f64::from(base.0.max(1)), f64::from(base.1.max(1)));
-    let fit = f64::from(limit & !3) / base_width;
-    let fit = fit.min(f64::from(limit & !1) / base_height);
-    let scale = export_scale.min(fit);
+/// The export's render size: the unrounded base size at `export_scale`, to
+/// the nearest pixel, scaled down (aspect kept) to fit the device's texture
+/// limit rather than failing the save. No encoder alignment: a still has no
+/// encoder, and rounding a 961 px capture up to 964 stretched every pixel.
+fn export_resolution(base: (f64, f64), export_scale: f64, limit: u32) -> (u32, u32) {
+    let (base_width, base_height) = (base.0.max(1.), base.1.max(1.));
+    let limit = limit.max(1);
+    let scale = export_scale
+        .min(f64::from(limit) / base_width)
+        .min(f64::from(limit) / base_height);
     (
-        ((((base_width * scale).ceil() as u32) + 3) & !3).clamp(4, (limit & !3).max(4)),
-        ((((base_height * scale).ceil() as u32) + 1) & !1).clamp(2, (limit & !1).max(2)),
+        ((base_width * scale).round() as u32).clamp(1, limit),
+        ((base_height * scale).round() as u32).clamp(1, limit),
     )
 }
 
@@ -5256,21 +5267,40 @@ mod tests {
 
     /// A padded canvas whose export wanted 36104 x 28880 (past the 8192 px
     /// texture limit) is saved scaled down to fit, aspect kept; a normal one
-    /// keeps the size it always had.
+    /// keeps its exact size, odd or not.
     #[test]
     fn the_export_size_fits_the_texture_limit() {
-        let (width, height) = export_resolution((9026, 7220), 4.0, 8192);
+        let (width, height) = export_resolution((9026., 7220.), 4.0, 8192);
         assert!(width <= 8192 && height <= 8192, "{width}x{height}");
         assert_eq!(width, 8192);
         let aspect = f64::from(width) / f64::from(height);
         assert!((aspect - 9026. / 7220.).abs() < 0.01, "aspect {aspect}");
 
-        let (width, height) = export_resolution((4152, 11024), 1.0, 8192);
+        let (width, height) = export_resolution((4152., 11024.), 1.0, 8192);
         assert_eq!(height, 8192);
-        assert!(width <= 8192 && width % 4 == 0, "{width}");
+        assert!(width <= 8192, "{width}");
 
-        assert_eq!(export_resolution((3024, 1964), 1.0, 8192), (3024, 1964));
-        assert_eq!(export_resolution((3026, 1965), 1.5, 8192), (4540, 2948));
+        assert_eq!(export_resolution((3024., 1964.), 1.0, 8192), (3024, 1964));
+        assert_eq!(export_resolution((961., 381.), 1.0, 8192), (961, 381));
+        assert_eq!(export_resolution((3026., 1965.), 1.5, 8192), (4539, 2948));
+    }
+
+    /// An unpadded capture exports at its own size: no width-of-4 or
+    /// even-height rounding on the way out, odd sizes included.
+    #[test]
+    fn an_unpadded_capture_keeps_its_own_size() {
+        let config = ProjectConfiguration::default();
+        for (width, height) in [(961, 381), (960, 380), (1, 1), (3023, 1965)] {
+            let options = cap_rendering::RenderOptions {
+                camera_size: None,
+                screen_size: cap_project::XY::new(width, height),
+                preserve_screen_alpha: true,
+            };
+            let mut unpadded = config.clone();
+            unpadded.background.padding = 0.;
+            let base = ProjectUniforms::get_unrounded_base_size(&options, &unpadded);
+            assert_eq!(export_resolution(base, 1.0, 8192), (width, height));
+        }
     }
 
     /// A pinch over the notice zooms the image only in the normal editor and
