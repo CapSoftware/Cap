@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_close">Close settings</string>
+    <string name="settings_title">Settings</string>
+    <string name="settings_recording_defaults">Recording defaults</string>
+    <string name="settings_quality">Quality</string>
+    <string name="settings_frames_a_second">Frames a second</string>
+    <string name="settings_countdown">Countdown</string>
+    <string name="settings_countdown_seconds">%1$d s</string>
+    <string name="settings_microphone_on">Microphone on</string>
+    <string name="settings_appearance">Appearance</string>
+    <string name="settings_appearance_system">System</string>
+    <string name="settings_appearance_light">Light</string>
+    <string name="settings_appearance_dark">Dark</string>
+    <string name="settings_appearance_footer">Recording, the editor and screenshots stay dark so your screen is the brightest thing.</string>
+    <string name="settings_privacy_section">Privacy</string>
+    <string name="settings_share_usage_analytics">Share usage analytics</string>
+    <string name="settings_share_usage_analytics_detail">Never includes your recordings.</string>
+    <string name="settings_version_footer">Cap for Android %1$s. Open source, and your recordings are yours.</string>
+    <string name="settings_more">More</string>
+    <string name="settings_folders">Folders</string>
+    <string name="settings_folders_action">create a folder in your library</string>
+    <string name="settings_import_loom">Import from Loom</string>
+    <string name="settings_import_loom_action">import a Loom video into your library</string>
+
+    <string name="recording_defaults_title">Recording defaults</string>
+    <string name="recording_defaults_subtitle">What the shutter does when you haven\'t said otherwise.</string>
+    <string name="recording_defaults_countdown_label">Countdown, in seconds</string>
+    <string name="recording_defaults_microphone">Start with the microphone on</string>
+
+    <string name="organisation_title">Organisation</string>
+    <string name="organisation_subtitle">Team and Shared in your library follow the one you pick.</string>
+    <string name="organisation_footer">Create or join an organisation at cap.so.</string>
+    <string name="organisation_manage">Organisation settings</string>
+</resources>
