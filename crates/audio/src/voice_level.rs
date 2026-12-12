@@ -40,14 +40,14 @@ impl<T: AudioSampleSource> AudioSampleSource for ProfileSource<'_, T> {
 }
 
 impl VoiceProfile {
-    pub fn analyze(source: &impl AudioSampleSource) -> Self {
+    pub fn analyze(source: &(impl AudioSampleSource + Sync)) -> Self {
         Self::try_analyze(source).unwrap_or_else(|error| {
             tracing::warn!(%error, "Could not estimate Studio Sound voice level");
             Self::default()
         })
     }
 
-    fn try_analyze(source: &impl AudioSampleSource) -> Result<Self, ffmpeg::Error> {
+    fn try_analyze(source: &(impl AudioSampleSource + Sync)) -> Result<Self, ffmpeg::Error> {
         let channels = source.channels().clamp(1, 2);
         let frames = source.sample_count().min(VOICE_PROFILE_SAMPLES);
         let source = ProfileSource {
@@ -60,19 +60,16 @@ impl VoiceProfile {
             return Ok(Self::default());
         }
         let windows = (frames / window).clamp(1, 8);
-        let mut samples = Vec::with_capacity(windows * window * usize::from(channels));
-        let mut speech_frames = 0;
-        for index in 0..windows {
-            let start = if windows == 1 {
-                0
-            } else {
-                (frames - window) * index / (windows - 1)
-            };
-            let mut enhancer = VoiceEnhancer::new(channels);
-            let audio = enhancer.render(&source, start, window);
-            speech_frames += enhancer.speech_frames();
-            samples.extend_from_slice(audio.samples());
-        }
+        let starts = (0..windows)
+            .map(|index| {
+                if windows == 1 {
+                    0
+                } else {
+                    (frames - window) * index / (windows - 1)
+                }
+            })
+            .collect::<Vec<_>>();
+        let (samples, speech_frames) = render_windows(&source, &starts, window);
         if speech_frames < 20 {
             return Ok(Self::default());
         }
@@ -99,6 +96,60 @@ impl VoiceProfile {
             self.makeup_db,
         )
     }
+}
+
+/// Denoises each window with its own fresh enhancer, spread across threads, and
+/// joins the results in window order, so the output does not depend on how
+/// many threads ran.
+fn render_windows<T: AudioSampleSource + Sync>(
+    source: &T,
+    starts: &[usize],
+    window: usize,
+) -> (Vec<f32>, usize) {
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    render_windows_with_workers(source, starts, window, workers)
+}
+
+fn render_windows_with_workers<T: AudioSampleSource + Sync>(
+    source: &T,
+    starts: &[usize],
+    window: usize,
+    workers: usize,
+) -> (Vec<f32>, usize) {
+    let channels = source.channels();
+    let per_thread = starts.len().div_ceil(workers.max(1)).max(1);
+    let rendered = std::thread::scope(|scope| {
+        let workers = starts
+            .chunks(per_thread)
+            .map(|starts| {
+                scope.spawn(move || {
+                    starts
+                        .iter()
+                        .map(|start| {
+                            let mut enhancer = VoiceEnhancer::new(channels);
+                            let audio = enhancer.render(source, *start, window);
+                            (audio, enhancer.speech_frames())
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect::<Vec<_>>();
+        workers
+            .into_iter()
+            .flat_map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect::<Vec<_>>()
+    });
+    let mut samples = Vec::with_capacity(starts.len() * window * usize::from(channels));
+    let mut speech_frames = 0;
+    for (audio, speech) in rendered {
+        speech_frames += speech;
+        samples.extend_from_slice(audio.samples());
+    }
+    (samples, speech_frames)
 }
 
 fn measure(samples: &[f32], channels: u16, processing: &str) -> Result<Option<f32>, ffmpeg::Error> {
@@ -212,5 +263,97 @@ impl VoiceFilter {
             let bytes = &frame.data(0)[..frame.samples() * channels * 4];
             output.extend(unsafe { cast_bytes_to_f32_slice(bytes) });
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Samples {
+        data: Vec<f32>,
+        channels: u16,
+    }
+
+    impl AudioSampleSource for Samples {
+        fn channels(&self) -> u16 {
+            self.channels
+        }
+        fn sample_count(&self) -> usize {
+            self.data.len() / usize::from(self.channels)
+        }
+        fn sample(&self, index: usize) -> Option<&f32> {
+            self.data.get(index)
+        }
+    }
+
+    fn voiced(frames: usize, channels: u16) -> Samples {
+        let mut seed = 7_u32;
+        Samples {
+            channels,
+            data: (0..frames * usize::from(channels))
+                .map(|index| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let time = (index / usize::from(channels)) as f32 / 48_000.0;
+                    let syllable = (time * 3.0 * std::f32::consts::PI).sin().max(0.0);
+                    let voice = (1..6)
+                        .map(|harmonic| {
+                            (std::f32::consts::TAU * 140.0 * harmonic as f32 * time).sin()
+                                / harmonic as f32
+                        })
+                        .sum::<f32>();
+                    voice * syllable * 0.2 + (seed as f32 / u32::MAX as f32 - 0.5) * 0.01
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn threaded_windows_match_rendering_each_window_in_order() {
+        ffmpeg::init().unwrap();
+        for (frames, channels, silent) in [
+            (VOICE_PROFILE_SAMPLES + 48_000, 1, false),
+            (VOICE_PROFILE_SAMPLES + 48_000, 2, false),
+            (5 * 48_000, 2, false),
+            (20_000, 1, false),
+            (VOICE_PROFILE_SAMPLES, 2, true),
+        ] {
+            let mut source = voiced(frames, channels);
+            if silent {
+                source.data.fill(0.0);
+            }
+            let frames = frames.min(VOICE_PROFILE_SAMPLES);
+            let window = frames.min(24_000);
+            let windows = (frames / window).clamp(1, 8);
+            let starts = (0..windows)
+                .map(|index| {
+                    if windows == 1 {
+                        0
+                    } else {
+                        (frames - window) * index / (windows - 1)
+                    }
+                })
+                .collect::<Vec<_>>();
+            let mut expected = Vec::new();
+            let mut expected_speech = 0;
+            for start in &starts {
+                let mut enhancer = VoiceEnhancer::new(channels);
+                expected.extend_from_slice(enhancer.render(&source, *start, window).samples());
+                expected_speech += enhancer.speech_frames();
+            }
+            for workers in [1, 2, 3, 4, 8, 16] {
+                let (samples, speech_frames) =
+                    render_windows_with_workers(&source, &starts, window, workers);
+                assert_eq!(speech_frames, expected_speech, "{workers} workers");
+                assert_eq!(samples.len(), expected.len(), "{workers} workers");
+                assert!(
+                    samples
+                        .iter()
+                        .zip(&expected)
+                        .all(|(a, b)| a.to_bits() == b.to_bits()),
+                    "{workers} workers"
+                );
+            }
+        }
     }
 }
