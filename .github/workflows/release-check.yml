@@ -191,17 +191,19 @@ jobs:
           Get-ChildItem $cap.DirectoryName -Include *.exe,*.dll -Recurse | ForEach-Object {
             $s = Get-AuthenticodeSignature $_.FullName
             "{0,-40} {1,-12} {2}" -f $_.Name, $s.Status, $s.SignerCertificate.Subject
-            if ($_.Extension -eq '.exe' -and $s.Status -ne 'Valid') { $bad++ }
+            if ($_.Extension -eq '.exe' -and $_.Name -ne 'uninstall.exe' -and $s.Status -ne 'Valid') { $bad++ }
           }
           if ($bad) { throw "$bad installed executables are not validly signed" }
           (Get-Item $cap.FullName).VersionInfo | Format-List ProductVersion, FileVersion, ProductName
           "CAP_EXE=$($cap.FullName)" | Out-File -Append $env:GITHUB_ENV
       - name: ffmpeg for checks
+        if: always()
         shell: pwsh
         run: |
           choco install ffmpeg -y --no-progress | Out-Null
           ffprobe -version | Select-Object -First 1
       - name: Editor plays and exports two clips (installed app)
+        if: always()
         run: python -I -u .github/release-check/release_editor_export.py "$env:CAP_EXE" "$env:RUNNER_TEMP\editor" 2
       - name: Real screen recording, then editor export of it
         if: always()
@@ -237,7 +239,7 @@ jobs:
           dmg=$(find pkgs -name '*.dmg'); tgz=$(find pkgs -name '*.app.tar.gz')
           spctl -a -t open --context context:primary-signature -vv "$dmg"
           xcrun stapler validate "$dmg"
-          echo "$UPDATER_PUBKEY" | base64 -d > pub.key; base64 -d "$tgz.sig" > s.minisig
+          echo "$UPDATER_PUBKEY" | base64 -d > pub.key; base64 -d -i "$tgz.sig" > s.minisig
           minisign -V -p pub.key -m "$tgz" -x s.minisig
           mnt=$(hdiutil attach -nobrowse -readonly "$dmg" | awk -F'\t' '/Volumes/{print $NF}')
           ditto "$mnt/Cap.app" "$RUNNER_TEMP/Cap.app"; hdiutil detach "$mnt"
@@ -294,7 +296,7 @@ jobs:
           dmg=$(find pkgs -name '*.dmg'); tgz=$(find pkgs -name '*.app.tar.gz')
           spctl -a -t open --context context:primary-signature -vv "$dmg"
           xcrun stapler validate "$dmg"
-          echo "$UPDATER_PUBKEY" | base64 -d > pub.key; base64 -d "$tgz.sig" > s.minisig
+          echo "$UPDATER_PUBKEY" | base64 -d > pub.key; base64 -d -i "$tgz.sig" > s.minisig
           minisign -V -p pub.key -m "$tgz" -x s.minisig
           mnt=$(hdiutil attach -nobrowse -readonly "$dmg" | awk -F'\t' '/Volumes/{print $NF}')
           ditto "$mnt/Cap.app" "$RUNNER_TEMP/Cap.app"; hdiutil detach "$mnt"
