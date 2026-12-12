@@ -63,6 +63,11 @@ const faqs = [
 		answer: "Yes. Cap's AVI to MP4 converter is free to use.",
 	},
 	{
+		question: "Why convert AVI to MP4?",
+		answer:
+			"AVI is an older video format from Microsoft, and many phones, tablets, smart TVs and web browsers cannot play it. MP4 with H.264 video plays on almost every device and browser, and video sites such as YouTube, Vimeo and Google Drive accept it. Converting an AVI file to MP4 makes it easier to watch, share by email or chat, and upload.",
+	},
+	{
 		question: "What video format does the MP4 file use?",
 		answer:
 			"MP4 files made by Cap's converter use H.264 video. The video is re-encoded during the conversion.",
