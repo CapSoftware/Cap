@@ -635,6 +635,10 @@ export const folders = mysqlTable(
 	}),
 );
 
+export const VIDEOS_FOLDER_LIST_INDEX = "org_owner_folder_effective_idx";
+export const VIDEOS_KIND_LIST_INDEX =
+	"org_owner_folder_archived_kind_effective_idx";
+
 export const videos = mysqlTable(
 	"videos",
 	{
@@ -707,6 +711,7 @@ export const videos = mysqlTable(
 		xStreamInfo: text("xStreamInfo"),
 		firstViewEmailSentAt: timestamp("firstViewEmailSentAt"),
 		isScreenshot: boolean("isScreenshot").notNull().default(false),
+		isNote: boolean("isNote").notNull().default(false),
 		archivedAt: timestamp("archivedAt"),
 		// DEPRECATED
 		awsRegion: varchar("awsRegion", { length: 255 }),
@@ -728,7 +733,7 @@ export const videos = mysqlTable(
 			table.ownerId,
 			table.folderId,
 		),
-		index("org_owner_folder_effective_idx").on(
+		index(VIDEOS_FOLDER_LIST_INDEX).on(
 			table.orgId,
 			table.ownerId,
 			table.folderId,
@@ -750,6 +755,45 @@ export const videos = mysqlTable(
 			table.transcriptionStatus,
 			table.createdAt,
 		),
+		index(VIDEOS_KIND_LIST_INDEX).on(
+			table.orgId,
+			table.ownerId,
+			table.folderId,
+			table.archivedAt,
+			table.isNote,
+			table.isScreenshot,
+			table.effectiveCreatedAt,
+		),
+	],
+);
+
+export type VideoNoteTranscriptTurn = {
+	speaker: string;
+	startMs: number;
+	text: string;
+};
+
+export const videoNotes = mysqlTable(
+	"video_notes",
+	{
+		videoId: nanoId("videoId")
+			.notNull()
+			.primaryKey()
+			.$type<Video.VideoId>()
+			.references(() => videos.id, { onDelete: "cascade" }),
+		ownerId: nanoId("ownerId").notNull().$type<User.UserId>(),
+		documentId: varchar("documentId", { length: 64 }).notNull(),
+		excerpt: varchar("excerpt", { length: 512 }).notNull().default(""),
+		summaryMarkdown: mediumtext("summaryMarkdown"),
+		notesMarkdown: mediumtext("notesMarkdown"),
+		transcript: json("transcript").$type<VideoNoteTranscriptTurn[]>(),
+		participants: json("participants").$type<string[]>(),
+		meetingStartedAt: timestamp("meetingStartedAt"),
+		createdAt: timestamp("createdAt").notNull().defaultNow(),
+		updatedAt: timestamp("updatedAt").notNull().defaultNow().onUpdateNow(),
+	},
+	(table) => [
+		uniqueIndex("owner_document_idx").on(table.ownerId, table.documentId),
 	],
 );
 

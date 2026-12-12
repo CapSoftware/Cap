@@ -22,6 +22,7 @@ export type PublicShareVideoCandidate = {
 	allowedEmailDomain: string | null;
 	linkOpenToAnyone: boolean;
 	isScreenshot: boolean;
+	isNote: boolean;
 	hasActiveUpload: boolean;
 	sourceType:
 		| "MediaConvert"
@@ -44,6 +45,7 @@ export type PublicShareVideo = Omit<
 	| "hasInheritedPassword"
 	| "allowedEmailDomain"
 	| "linkOpenToAnyone"
+	| "isNote"
 	| "hasActiveUpload"
 	| "jobStatus"
 	| "skipProcessing"
@@ -57,6 +59,7 @@ export const isPublicShareVideoCandidateEligible = (
 	!video.hasInheritedPassword &&
 	((video.allowedEmailDomain?.trim().length ?? 0) === 0 ||
 		video.linkOpenToAnyone) &&
+	!video.isNote &&
 	// Web screenshot uploads never move their upload row past "uploading", and
 	// the share page already ignores that row for screenshots.
 	(!video.hasActiveUpload || video.isScreenshot) &&
@@ -81,6 +84,7 @@ export async function getPublicShareVideo(
 			videoSettings: videos.settings,
 			organizationSettings: organizations.settings,
 			isScreenshot: videos.isScreenshot,
+			isNote: videos.isNote,
 			hasActiveUpload:
 				sql<boolean>`${videoUploads.videoId} IS NOT NULL AND ${videoUploads.phase} <> 'complete'`.mapWith(
 					Boolean,

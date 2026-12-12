@@ -874,3 +874,80 @@ describe("raw recording completion integrity", () => {
 		},
 	);
 });
+
+describe("multipart uploads on a note", () => {
+	const note = {
+		id: Video.VideoId.make("note"),
+		ownerId: User.UserId.make("owner"),
+		source: { type: "local" },
+		bucketId: Option.none(),
+		storageIntegrationId: Option.none(),
+		isNote: true,
+	};
+	const post = (path: string, body: Record<string, unknown>) =>
+		app.request(path, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ videoId: "note", ...body }),
+		});
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		mocks.getOwnedById.mockReturnValue(Effect.succeed(Option.some([note])));
+		mocks.database.mockReturnValue({
+			insert: () => ({
+				values: () => ({ onDuplicateKeyUpdate: async () => {} }),
+			}),
+			update: () => ({ set: () => ({ where: async () => {} }) }),
+			delete: () => ({ where: async () => {} }),
+		});
+		mocks.complete.mockReturnValue(Effect.succeed({ ETag: '"e"' }));
+		mocks.head.mockReturnValue(
+			Effect.succeed({ ETag: '"e"', ContentLength: 1 }),
+		);
+		mocks.storage.mockReturnValue(
+			Effect.succeed([
+				{
+					provider: "s3",
+					multipart: {
+						create: mocks.create,
+						complete: mocks.complete,
+						getPresignedUploadPartUrl: mocks.sign,
+					},
+					headObject: mocks.head,
+				},
+			]),
+		);
+	});
+
+	it.each([
+		["/initiate", { subpath: "raw-upload.webm", contentType: "video/webm" }],
+		["/presign-part", { uploadId: "upload", partNumber: 1 }],
+		[
+			"/complete",
+			{
+				uploadId: "upload",
+				subpath: "raw-upload.webm",
+				durationInSecs: 1,
+				parts: [{ partNumber: 1, etag: '"e"', size: 1 }],
+			},
+		],
+		[
+			"/complete",
+			{
+				uploadId: "upload",
+				parts: [{ partNumber: 1, etag: '"e"', size: 1 }],
+			},
+		],
+	])("%s refuses a note before touching storage", async (path, body) => {
+		const response = await post(path, body);
+		expect(response.status).toBe(404);
+		expect(mocks.storage).not.toHaveBeenCalled();
+		expect(mocks.complete).not.toHaveBeenCalled();
+		const { startVideoProcessingWorkflow } = await import(
+			"@/lib/video-processing"
+		);
+		expect(startVideoProcessingWorkflow).not.toHaveBeenCalled();
+		expect(mocks.queueTranscription).not.toHaveBeenCalled();
+	});
+});

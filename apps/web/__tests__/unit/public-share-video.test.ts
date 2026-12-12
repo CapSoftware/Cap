@@ -16,6 +16,7 @@ const candidate = (
 	allowedEmailDomain: null,
 	linkOpenToAnyone: false,
 	isScreenshot: false,
+	isNote: false,
 	hasActiveUpload: false,
 	sourceType: "desktopMP4",
 	jobStatus: "COMPLETE",
@@ -36,6 +37,7 @@ describe("public share video eligibility", () => {
 		{ hasPassword: true },
 		{ hasInheritedPassword: true },
 		{ allowedEmailDomain: "@cap.so" },
+		{ isNote: true },
 		{ hasActiveUpload: true },
 	])("rejects restricted candidates", (override) => {
 		expect(isPublicShareVideoCandidateEligible(candidate(override))).toBe(

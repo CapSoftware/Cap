@@ -8,6 +8,7 @@ import { forwardRef, Suspense, useState } from "react";
 import type { OrganizationSettings } from "@/app/(org)/dashboard/dashboard-data";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
 import type { VideoData } from "../types";
+import { shareTabPrefetch } from "./share-tab-prefetch";
 import { Activity } from "./tabs/Activity";
 import type { SummaryEditingState } from "./tabs/SummaryEditor";
 
@@ -23,11 +24,6 @@ const Transcript = dynamic(() => importTranscript().then((m) => m.Transcript));
 const Settings = dynamic(() =>
 	import("./tabs/Settings").then((m) => m.Settings),
 );
-
-const prefetchTab = (tabId: string) => {
-	if (tabId === "summary") void importSummary();
-	else if (tabId === "transcript") void importTranscript();
-};
 
 type TabType = "activity" | "transcript" | "summary" | "settings";
 
@@ -63,6 +59,9 @@ interface SidebarProps {
 	} | null;
 	aiGenerationEnabled?: boolean;
 	isScreenshot?: boolean;
+	isNote?: boolean;
+	noteTranscript?: React.ReactNode;
+	onPrefetchNoteTranscript?: () => void;
 	/** The owner just stopped this recording and landed here from the desktop
 	 * app — surface the transcript, which is the thing appearing live. */
 	recordingStopped?: boolean;
@@ -113,6 +112,9 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 			aiData,
 			aiGenerationEnabled = false,
 			isScreenshot = false,
+			isNote = false,
+			noteTranscript = null,
+			onPrefetchNoteTranscript,
 			recordingStopped = false,
 			canRecordMedia = false,
 			onCollapse,
@@ -129,10 +131,16 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 		const transcriptDisabled =
 			videoSettings?.disableTranscript ?? data.orgSettings?.disableTranscript;
 
-		const defaultTab =
-			// Landing right after stopping a recording: the transcript is what's
-			// appearing within seconds — show it instead of empty comments.
-			recordingStopped && !isScreenshot && !transcriptDisabled
+		const commentsDisabled =
+			videoSettings?.disableComments ?? data.orgSettings?.disableComments;
+
+		const defaultTab = isNote
+			? commentsDisabled && noteTranscript && !transcriptDisabled
+				? "transcript"
+				: "activity"
+			: // Landing right after stopping a recording: the transcript is what's
+				// appearing within seconds — show it instead of empty comments.
+				recordingStopped && !isScreenshot && !transcriptDisabled
 				? "transcript"
 				: isScreenshot ||
 						!(
@@ -165,22 +173,32 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 			},
 			...(isScreenshot
 				? []
-				: [
-						{
-							id: "summary",
-							label: "Summary",
-							disabled:
-								videoSettings?.disableSummary ??
-								data.orgSettings?.disableSummary,
-						},
-						{
-							id: "transcript",
-							label: "Transcript",
-							disabled:
-								videoSettings?.disableTranscript ??
-								data.orgSettings?.disableTranscript,
-						},
-					]),
+				: isNote
+					? noteTranscript
+						? [
+								{
+									id: "transcript",
+									label: "Transcript",
+									disabled: transcriptDisabled,
+								},
+							]
+						: []
+					: [
+							{
+								id: "summary",
+								label: "Summary",
+								disabled:
+									videoSettings?.disableSummary ??
+									data.orgSettings?.disableSummary,
+							},
+							{
+								id: "transcript",
+								label: "Transcript",
+								disabled:
+									videoSettings?.disableTranscript ??
+									data.orgSettings?.disableTranscript,
+							},
+						]),
 		];
 
 		const paginate = (tabId: TabType) => {
@@ -191,6 +209,13 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 
 			setPage([page + direction, direction]);
 			setActiveTab(tabId);
+		};
+
+		const prefetchTab = (tabId: string) => {
+			const target = shareTabPrefetch(tabId, isNote);
+			if (target === "summary") void importSummary();
+			else if (target === "transcript") void importTranscript();
+			else if (target === "noteTranscript") onPrefetchNoteTranscript?.();
 		};
 
 		const renderTabContent = () => {
@@ -215,6 +240,7 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 								handleCommentSuccess={handleCommentSuccess}
 								isOwnerOrMember={isOwnerOrMember}
 								onSeek={onSeek}
+								hideTimestamps={isNote}
 								videoId={data.id}
 								ownerName={data.owner.name}
 								canRecordMedia={canRecordMedia && !isScreenshot}
@@ -241,7 +267,11 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 						/>
 					);
 				case "transcript":
-					return <Transcript data={data} onSeek={onSeek} />;
+					return isNote ? (
+						noteTranscript
+					) : (
+						<Transcript data={data} onSeek={onSeek} />
+					);
 				case "settings":
 					return <Settings />;
 				default:

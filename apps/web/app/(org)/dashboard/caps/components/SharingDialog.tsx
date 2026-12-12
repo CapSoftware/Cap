@@ -73,6 +73,7 @@ interface SharingDialogProps {
 	user?: CurrentUser | null;
 	onUpgradeRequest?: (open: boolean) => void;
 	shareUrl?: string;
+	isNote?: boolean;
 }
 
 export const SharingDialog: React.FC<SharingDialogProps> = ({
@@ -93,6 +94,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 	user: propUser,
 	onUpgradeRequest: propOnUpgradeRequest,
 	shareUrl: propShareUrl,
+	isNote = false,
 }) => {
 	const {
 		spacesData: contextSpacesData,
@@ -426,8 +428,9 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 
 	return (
 		<Dialog open={isOpen} onOpenChange={onClose}>
-			<DialogContent className="p-0 w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl border bg-gray-2 border-gray-4">
+			<DialogContent className="flex overflow-hidden flex-col p-0 w-full max-w-md max-h-[90vh] rounded-xl border bg-gray-2 border-gray-4">
 				<DialogHeader
+					className="shrink-0"
 					icon={<FontAwesomeIcon icon={faShareNodes} className="size-3.5" />}
 					description={
 						activeTab === "Share"
@@ -440,7 +443,12 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 					</DialogTitle>
 				</DialogHeader>
 
-				<div className="flex w-full h-12 border-b bg-gray-1 border-gray-4">
+				<div
+					className={clsx(
+						"flex w-full h-12 border-b shrink-0 bg-gray-1 border-gray-4",
+						isNote && "hidden",
+					)}
+				>
 					{tabs.map((tab) => (
 						<button
 							type="button"
@@ -467,7 +475,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 					))}
 				</div>
 
-				<div className="p-5">
+				<div className="overflow-y-auto flex-1 p-5 min-h-0">
 					{activeTab === "Share" ? (
 						<>
 							{/* Public sharing toggle */}
@@ -687,8 +695,9 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 									<div className="min-w-0">
 										<p className="text-sm font-medium text-gray-12">Spaces</p>
 										<p className="text-xs text-gray-10 text-pretty">
-											Members of a space can watch it there. It also stays in My
-											Caps. To file it in a folder, use Move.
+											Members of a space can {isNote ? "read" : "watch"} it
+											there. It also stays in My Caps. To file it in a folder,
+											use Move.
 										</p>
 									</div>
 								</div>
@@ -749,7 +758,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 					)}
 				</div>
 
-				<DialogFooter className="p-5 border-t border-gray-4">
+				<DialogFooter className="p-5 border-t shrink-0 border-gray-4">
 					{activeTab === "Share" ? (
 						<>
 							<Button size="sm" variant="gray" onClick={onClose}>

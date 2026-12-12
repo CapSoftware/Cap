@@ -147,7 +147,7 @@ app.post(
 				const policy = yield* VideosPolicy;
 				const db = yield* Database;
 				const owned = yield* policy.getOwnedById(videoId);
-				if (Option.isNone(owned))
+				if (Option.isNone(owned) || owned.value[0].isNote)
 					return c.json({ error: "Video not found" }, 404);
 				const [video] = owned.value;
 				const [bucket] = yield* Storage.getAccessForVideo(video, {
@@ -214,7 +214,8 @@ app.post(
 			const db = yield* Database;
 
 			const video = yield* policy.getOwnedById(videoId);
-			if (Option.isNone(video)) return yield* new Video.NotFoundError();
+			if (Option.isNone(video) || video.value[0].isNote)
+				return yield* new Video.NotFoundError();
 
 			yield* db.use((db) =>
 				db
@@ -419,7 +420,7 @@ app.post(
 					const videoId = Video.VideoId.make(videoIdRaw);
 					const policy = yield* VideosPolicy;
 					const maybeVideo = yield* policy.getOwnedById(videoId);
-					if (Option.isNone(maybeVideo)) {
+					if (Option.isNone(maybeVideo) || maybeVideo.value[0].isNote) {
 						return yield* new Video.NotFoundError();
 					}
 					const [video] = maybeVideo.value;
@@ -551,7 +552,7 @@ app.post(
 			const videoId = Video.VideoId.make(videoIdRaw);
 
 			const maybeVideo = yield* policy.getOwnedById(videoId);
-			if (Option.isNone(maybeVideo)) {
+			if (Option.isNone(maybeVideo) || maybeVideo.value[0].isNote) {
 				c.status(404);
 				return c.text(`Video '${encodeURIComponent(videoId)}' not found`);
 			}

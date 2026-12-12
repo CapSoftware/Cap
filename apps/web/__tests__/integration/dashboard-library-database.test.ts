@@ -233,6 +233,71 @@ describe.runIf(Boolean(databaseUrl))(
 			).toEqual({ [unshared]: [], [shared]: [orgId] });
 		});
 
+		it("lists and counts each kind of Cap on its own, newest first", async () => {
+			const { CapsPageView } = await import(
+				"@/app/(org)/dashboard/caps/caps-page-data"
+			);
+			const { listCapIdsInView } = await import("@/actions/caps/list-view-ids");
+			const { orgId, ownerId } = await createOrg();
+			const otherId = await addMember(orgId);
+			const at = (minute: number) => ({
+				createdAt: new Date(Date.UTC(2026, 0, 1, 0, minute)),
+			});
+			const videoIds = [
+				await createVideo(ownerId, orgId, at(1)),
+				await createVideo(ownerId, orgId, at(4)),
+			];
+			const imageIds = [
+				await createVideo(ownerId, orgId, { ...at(2), isScreenshot: true }),
+			];
+			const noteIds = [
+				await createVideo(ownerId, orgId, { ...at(3), isNote: true }),
+				await createVideo(ownerId, orgId, { ...at(5), isNote: true }),
+			];
+			await createVideo(ownerId, orgId, {
+				...at(6),
+				archivedAt: new Date(),
+			});
+			await createVideo(ownerId, orgId, {
+				...at(7),
+				isNote: true,
+				folderId: id() as never,
+			});
+			await createVideo(otherId, orgId, { ...at(8), isNote: true });
+			fixture.sessionUserId = ownerId;
+			const expected = {
+				videos: videoIds.toReversed(),
+				images: imageIds,
+				notes: noteIds.toReversed(),
+			};
+
+			for (const kind of ["videos", "images", "notes"] as const) {
+				const page = await CapsPageView({
+					searchParams: {},
+					view: "library",
+					kind,
+				});
+				expect(
+					page.props.data.map((cap: { id: string }) => cap.id),
+					kind,
+				).toEqual(expected[kind]);
+				expect(page.props.count, kind).toBe(expected[kind].length);
+				expect(
+					(await listCapIdsInView({ type: "personal", kind })).ids,
+				).toEqual(expected[kind]);
+			}
+
+			const overview = await CapsPageView({
+				searchParams: {},
+				view: "library",
+			});
+			expect(
+				overview.props.data.map((cap: { id: string }) => cap.id).sort(),
+			).toEqual([...videoIds, ...imageIds, ...noteIds].sort());
+			expect(overview.props.counts).toEqual({ videos: 2, images: 1, notes: 2 });
+			expect(overview.props.archivedCount).toBe(1);
+		});
+
 		it("counts comments and lists each shared organization once on My Caps", async () => {
 			const { CapsPageView } = await import(
 				"@/app/(org)/dashboard/caps/caps-page-data"
