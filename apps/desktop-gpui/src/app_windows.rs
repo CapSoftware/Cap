@@ -59,6 +59,7 @@ const TARGET_CONTROLS_OFFSET_Y: f64 = 48.;
 mod editor_placement;
 #[cfg(target_os = "linux")]
 pub(crate) mod floating;
+mod keyboard_initialization;
 
 pub(crate) fn display_work_area(
     target: Option<&scap_targets::Display>,
@@ -9120,14 +9121,19 @@ fn load_editor_project_candidate(
         };
 
         tracing::info!(path = %path.display(), "editor instance ready");
-        let (total, config) = {
-            let config = instance.project_config.1.borrow().clone();
-            let total = config
-                .timeline
-                .as_ref()
-                .map_or(0.0, |timeline| timeline.duration());
-            (total, config)
-        };
+        let mut config = instance.project_config.1.borrow().clone();
+        let meta = instance.meta().clone();
+        let (config, keyboard_initialized) = cx
+            .background_executor()
+            .spawn(async move {
+                let initialized = keyboard_initialization::initialize(&meta, &mut config);
+                (config, initialized)
+            })
+            .await;
+        let total = config
+            .timeline
+            .as_ref()
+            .map_or(0.0, |timeline| timeline.duration());
         let has_camera = instance
             .recordings
             .segments
@@ -9148,6 +9154,15 @@ fn load_editor_project_candidate(
                 view.set_summary(summary, window, cx);
                 view.set_project(config, window, cx);
                 view.set_instance(instance.clone());
+                match keyboard_initialized {
+                    Ok(true) => view.project_changed(window, cx),
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::error!(%error, "keyboard initialization failed");
+                        view.keyboard_generation_message = Some(error);
+                        cx.notify();
+                    }
+                }
                 view.apply_pending_auto_zoom(window, cx);
                 view.refine_caption_timings(window, cx);
             })
