@@ -17,11 +17,8 @@ use cap_enc_ffmpeg::mp3::Mp3Encoder;
 use cap_project::ProjectConfiguration;
 
 use crate::{
-    mp4::audio_frame_budget,
-    tracks::{
-        PreparedTimeline, StagedFiles, TrackExportError, TrackProgress, export_token,
-        prepare_timeline, publish, run_blocking,
-    },
+    mp4::{audio_frame_budget, temporary_export_output},
+    tracks::{PreparedTimeline, TrackExportError, TrackProgress, prepare_timeline, run_blocking},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -221,23 +218,14 @@ pub async fn export_audio(
         return Err(TrackExportError::Cancelled);
     }
 
-    let token = export_token();
-    let file_name = output_path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| format!("audio.{}", format.extension()));
-    let staged = parent.join(format!(
-        ".{file_name}.{token}.partial.{}",
-        format.extension()
-    ));
-    let mut cleanup = StagedFiles(vec![staged.clone()]);
+    let staged = temporary_export_output(&output_path)?;
 
     let steps = crate::tracks::total_frames(duration, RENDER_STEPS_PER_SECOND);
     let total = u64::from(steps);
     on_progress(TrackProgress { done: 0, total });
 
     run_blocking(|| {
-        let mut sink = AudioSink::create(format, &staged)?;
+        let mut sink = AudioSink::create(format, staged.as_ref())?;
         let sample_rate = u64::from(AudioRenderer::SAMPLE_RATE);
         let steps_per_second = u64::from(RENDER_STEPS_PER_SECOND);
         let total_samples = (duration * f64::from(AudioRenderer::SAMPLE_RATE)).ceil() as u64;
@@ -267,8 +255,9 @@ pub async fn export_audio(
     if cancel.load(Ordering::Relaxed) {
         return Err(TrackExportError::Cancelled);
     }
-    publish(&[(staged, output_path.clone())], &token)?;
-    cleanup.0.clear();
+    staged
+        .persist_replace(&output_path)
+        .map_err(|error| error.to_string())?;
     Ok(output_path)
 }
 
