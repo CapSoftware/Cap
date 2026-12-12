@@ -194,7 +194,7 @@ impl EncoderSettings {
             .with_encoder_priority_override(&["libx264"])
             .with_software_tuning(self.tuning);
         if self.optimize_filesize {
-            builder.with_crf(self.crf)
+            builder.with_filesize_crf(self.crf)
         } else {
             builder
         }
@@ -1090,6 +1090,42 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optimize_filesize_encoder_resolves_to_medium_without_libx264() {
+        let video_info = VideoInfo::from_raw(RawVideoFormat::Nv12, 1920, 1080, 60);
+        let filesize = EncoderSettings {
+            video_info,
+            bpp: 0.3,
+            optimize_filesize: true,
+            crf: 24,
+            tuning: SoftwareEncoderTuning {
+                threads: 2,
+                capped_crf: None,
+            },
+        }
+        .builder();
+        assert_eq!(filesize.crf_libx264_preset(), Some("medium"));
+        assert_eq!(
+            filesize.crf_libx264_preset(),
+            H264Encoder::builder(video_info)
+                .with_filesize_crf(24)
+                .crf_libx264_preset()
+        );
+
+        let capped = EncoderSettings {
+            video_info,
+            bpp: 0.3,
+            optimize_filesize: false,
+            crf: 24,
+            tuning: SoftwareEncoderTuning {
+                threads: 2,
+                capped_crf: Some(15),
+            },
+        }
+        .builder();
+        assert_eq!(capped.crf_libx264_preset(), None);
+    }
 
     #[test]
     fn plans_cover_every_frame_in_order() {

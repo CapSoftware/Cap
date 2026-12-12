@@ -202,6 +202,27 @@ impl Mp4ExportSettings {
     }
 }
 
+fn export_h264_builder(
+    video_info: VideoInfo,
+    bpp: f32,
+    optimize_filesize: bool,
+    crf: u8,
+    software_encoder: bool,
+) -> cap_enc_ffmpeg::h264::H264EncoderBuilder {
+    let builder = H264Encoder::builder(video_info)
+        .with_bpp(bpp)
+        .with_export_priority()
+        .with_export_settings()
+        .with_external_conversion();
+    if optimize_filesize {
+        builder.with_filesize_crf(crf)
+    } else if software_encoder {
+        builder.with_encoder_priority_override(&["libx264"])
+    } else {
+        builder
+    }
+}
+
 impl Mp4ExportSettings {
     pub fn export_prepared(
         self,
@@ -585,19 +606,14 @@ impl Mp4ExportSettings {
                         }
                     }
 
-                    let builder = H264Encoder::builder(video_info)
-                        .with_bpp(self.effective_bpp())
-                        .with_export_priority()
-                        .with_export_settings()
-                        .with_external_conversion();
-                    let builder = if self.optimize_filesize {
-                        builder.with_crf(self.compression.crf_value())
-                    } else if software_encoder {
-                        builder.with_encoder_priority_override(&["libx264"])
-                    } else {
-                        builder
-                    };
-                    builder.build(o)
+                    export_h264_builder(
+                        video_info,
+                        self.effective_bpp(),
+                        self.optimize_filesize,
+                        self.compression.crf_value(),
+                        software_encoder,
+                    )
+                    .build(o)
                 },
                 |o| {
                     if !has_audio {
@@ -1873,6 +1889,24 @@ async fn export_render_to_channel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optimize_filesize_export_resolves_to_medium_without_libx264() {
+        let info = VideoInfo::from_raw(RawVideoFormat::Nv12, 1920, 1080, 30);
+        let filesize = export_h264_builder(info, 0.3, true, 24, false);
+        assert_eq!(filesize.crf_libx264_preset(), Some("medium"));
+        assert_eq!(
+            filesize.crf_libx264_preset(),
+            H264Encoder::builder(info)
+                .with_filesize_crf(24)
+                .crf_libx264_preset()
+        );
+
+        let abr = export_h264_builder(info, 0.3, false, 24, false);
+        assert_eq!(abr.crf_libx264_preset(), None);
+        let software = export_h264_builder(info, 0.3, false, 24, true);
+        assert_eq!(software.crf_libx264_preset(), None);
+    }
 
     #[test]
     fn hardware_encoder_errors_restart_on_software() {
