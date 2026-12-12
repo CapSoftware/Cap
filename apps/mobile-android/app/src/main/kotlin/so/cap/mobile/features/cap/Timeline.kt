@@ -1,10 +1,15 @@
 package so.cap.mobile.features.cap
 
+import android.icu.text.MeasureFormat
+import android.icu.util.Measure
+import android.icu.util.MeasureUnit
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -26,16 +31,27 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalLocale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
@@ -47,6 +63,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import so.cap.kit.CapFormat
 import so.cap.kit.Chapter
@@ -68,6 +85,22 @@ internal fun chapterAt(chapters: List<Chapter>, time: Double): String? =
     chapters.lastOrNull { it.start <= time }?.title
 
 @Composable
+internal fun spokenTime(time: Double): String {
+    val locale = LocalLocale.current.platformLocale
+    val formatter =
+        remember(locale) { MeasureFormat.getInstance(locale, MeasureFormat.FormatWidth.WIDE) }
+    val seconds = time.toLong().coerceAtLeast(0)
+    return remember(seconds, formatter) {
+        val measures = buildList {
+            if (seconds >= 3600) add(Measure(seconds / 3600, MeasureUnit.HOUR))
+            if (seconds / 60 % 60 != 0L) add(Measure(seconds / 60 % 60, MeasureUnit.MINUTE))
+            if (seconds == 0L || seconds % 60 != 0L) add(Measure(seconds % 60, MeasureUnit.SECOND))
+        }
+        formatter.formatMeasures(*measures.toTypedArray())
+    }
+}
+
+@Composable
 fun PlayerTimeline(
     player: CapPlayer,
     chapters: List<Chapter>,
@@ -80,50 +113,82 @@ fun PlayerTimeline(
     val progress = if (duration > 0) (time / duration).coerceIn(0.0, 1.0).toFloat() else 0f
     val dragging = player.isScrubbing
     val haptics = LocalHapticFeedback.current
-    val accent = MaterialTheme.colorScheme.primary
+    val accent = CapTheme.colors.viewerFocus
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    var focused by remember { mutableStateOf(false) }
     val trackHeight by animateDpAsState(if (dragging) 8.dp else 5.dp, tween(150))
     val thumb by animateDpAsState(if (dragging) 18.dp else 12.dp, tween(150))
     val positionLabel = stringResource(R.string.player_position)
     val positionValue =
         stringResource(
             R.string.player_position_value,
-            CapFormat.timestamp(time),
-            CapFormat.timestamp(duration),
+            spokenTime(time),
+            spokenTime(duration),
         )
     Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         BoxWithConstraints(
             Modifier.fillMaxWidth()
-                .height(if (light) 28.dp else 36.dp)
+                .height(CapTheme.touchTarget)
+                .then(
+                    if (focused) Modifier.border(3.dp, accent, RoundedCornerShape(8.dp))
+                    else Modifier
+                )
                 .semantics {
                     contentDescription = positionLabel
                     stateDescription = positionValue
+                    if (duration <= 0.0) return@semantics
                     progressBarRangeInfo =
                         ProgressBarRangeInfo(
-                            time.toFloat(),
-                            0f..duration.toFloat().coerceAtLeast(0f),
+                            time.coerceIn(0.0, duration).toFloat(),
+                            0f..duration.toFloat(),
                         )
                     setProgress { target ->
-                        player.skip(if (target >= time) SKIP_SECONDS else -SKIP_SECONDS)
+                        if (!target.isFinite()) return@setProgress false
+                        player.seek(target.toDouble(), play = player.isPlaying)
+                        player.controls.show()
                         true
                     }
                 }
-                .pointerInput(player) {
+                .onFocusChanged { focused = it.isFocused }
+                .onKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown || duration <= 0.0)
+                        return@onKeyEvent false
+                    val direction = if (rtl) -1 else 1
+                    when (event.key) {
+                        Key.DirectionLeft -> player.skip(-SKIP_SECONDS * direction)
+                        Key.DirectionRight -> player.skip(SKIP_SECONDS * direction)
+                        else -> return@onKeyEvent false
+                    }
+                    true
+                }
+                .focusable(enabled = duration > 0.0)
+                .pointerInput(player, rtl) {
                     awaitEachGesture {
                         val down = awaitFirstDown()
                         val total = player.duration ?: return@awaitEachGesture
                         if (total <= 0 || size.width <= 0) return@awaitEachGesture
-                        fun fraction(x: Float) = (x / size.width).coerceIn(0f, 1f) * total
-                        if (!player.beginScrub()) return@awaitEachGesture
-                        haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                        player.updateScrub(fraction(down.position.x))
-                        down.consume()
-                        while (true) {
-                            val change = awaitPointerEvent().changes.first()
-                            if (!change.pressed) break
-                            player.updateScrub(fraction(change.position.x))
-                            change.consume()
+                        fun position(x: Float): Double {
+                            val distance = if (rtl) size.width - x else x
+                            return (distance.toDouble() / size.width).coerceIn(0.0, 1.0) * total
                         }
-                        player.endScrub()
+                        if (!player.beginScrub()) return@awaitEachGesture
+                        try {
+                            player.updateScrub(position(down.position.x))
+                            down.consume()
+                            while (true) {
+                                val change =
+                                    awaitPointerEvent().changes.firstOrNull { it.id == down.id }
+                                        ?: break
+                                if (change.isConsumed) break
+                                if (change.position.x != change.previousPosition.x) {
+                                    player.updateScrub(position(change.position.x))
+                                }
+                                change.consume()
+                                if (!change.pressed) break
+                            }
+                        } finally {
+                            player.endScrub()
+                        }
                         haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                     }
                 },
@@ -164,44 +229,46 @@ fun PlayerTimeline(
                         .border(2.dp, accent, CircleShape)
                 )
             } else {
-                val inactive = CapTheme.colors.dialKnurl
-                val active = MaterialTheme.colorScheme.onSurface
-                val chapterGap = MaterialTheme.colorScheme.background
+                val inactive = Color.White.copy(alpha = 0.28f)
+                val active = Color.White
+                val chapterGap = CapTheme.colors.viewer
                 Canvas(
                     Modifier.fillMaxWidth().height(36.dp).semantics { hideFromAccessibility() }
                 ) {
-                    val spacing = 7.dp.toPx()
-                    val tickWidth = 1.dp.toPx()
-                    val tickHeight = 12.dp.toPx()
-                    val baseline = size.height
-                    val progressX = size.width * progress
-                    var x = 0f
-                    while (x <= size.width) {
+                    fun at(fraction: Float) = size.width * (if (rtl) 1f - fraction else fraction)
+                    val track = 11.dp.toPx()
+                    val ticks = 5 * (size.width / 46.dp.toPx()).toInt().coerceAtLeast(1)
+                    drawLine(inactive, Offset(0f, track), Offset(size.width, track), 2.dp.toPx())
+                    drawLine(
+                        active,
+                        Offset(at(0f), track),
+                        Offset(at(progress), track),
+                        2.dp.toPx(),
+                    )
+                    for (index in 0..ticks) {
+                        val major = index % 5 == 0
+                        val x = at(index.toFloat() / ticks)
                         drawLine(
-                            color = if (x <= progressX) active else inactive,
-                            start = Offset(x, baseline - tickHeight),
-                            end = Offset(x, baseline),
-                            strokeWidth = tickWidth,
+                            color = active.copy(alpha = if (major) 0.72f else 0.4f),
+                            start = Offset(x, 18.dp.toPx()),
+                            end = Offset(x, if (major) 34.dp.toPx() else 26.dp.toPx()),
+                            strokeWidth = if (major) 1.5.dp.toPx() else 1.dp.toPx(),
                         )
-                        x += spacing
                     }
                     for (position in chapterGaps(chapters, duration)) {
-                        val gapX = size.width * position.toFloat()
+                        val gapX = at(position.toFloat())
                         drawRect(
                             color = chapterGap,
-                            topLeft = Offset(gapX - 1.dp.toPx(), baseline - tickHeight),
-                            size = Size(2.dp.toPx(), tickHeight),
+                            topLeft = Offset(gapX - 1.dp.toPx(), track - 1.dp.toPx()),
+                            size = Size(2.dp.toPx(), 2.dp.toPx()),
                         )
                     }
-                    val indexWidth = 2.dp.toPx()
-                    val centre = progressX.coerceIn(indexWidth / 2, size.width - indexWidth / 2)
-                    drawRoundRect(
-                        color = active,
-                        topLeft = Offset(centre - indexWidth / 2, baseline - 22.dp.toPx()),
-                        size = Size(indexWidth, 22.dp.toPx()),
-                        cornerRadius = CornerRadius(indexWidth / 2),
-                    )
                 }
+                Image(
+                    painterResource(R.drawable.ic_cap_time_marker),
+                    contentDescription = null,
+                    modifier = Modifier.offset(x = width * progress - 7.dp).size(14.dp, 36.dp),
+                )
             }
             val scrub = player.scrubTime
             if (dragging && scrub != null) {

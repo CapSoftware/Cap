@@ -13,7 +13,9 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Before
 import org.junit.Rule
@@ -57,6 +59,24 @@ class RecorderFolderTest {
         relay.close()
         runBlocking { app.services.discardUnfinishedRecordings() }
         app.services.vault.clear()
+    }
+
+    @Test
+    fun aCameraRecordingFromAFolderUsesThatFolder() {
+        awaitShutter()
+        compose.onNode(hasContentDescription("Open the library")).performClick()
+        compose.onNode(hasContentDescription("Launch folder, 4 Caps")).performClick()
+        compose.onNode(hasContentDescription("Add")).performClick()
+        compose.onNode(hasText("Record")).performClick()
+        awaitShutter()
+
+        compose.onNode(shutter).performClick()
+        compose.waitUntil(UI_TIMEOUT) { relay.bodies.containsKey(CREATE) }
+
+        assertEquals(
+            "folder_launch",
+            JSONObject(relay.bodies.getValue(CREATE)).optString("folderId"),
+        )
     }
 
     @Test

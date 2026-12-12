@@ -85,12 +85,16 @@ class RecordingUploads(
         pump(job.id)
     }
 
+    private val RecordingJob.isDrainingAfterFailure: Boolean
+        get() = phase == RecordingJob.Phase.FAILED && durationSeconds == null && isActive(id)
+
     fun add(segment: RecordedSegment, jobId: String) {
         synchronized(lock) {
             val job = saved[jobId] ?: return
             if (
                 job.phase != RecordingJob.Phase.RECORDING &&
-                    job.phase != RecordingJob.Phase.UPLOADING
+                    job.phase != RecordingJob.Phase.UPLOADING &&
+                    !job.isDrainingAfterFailure
             ) {
                 return
             }
@@ -103,17 +107,28 @@ class RecordingUploads(
 
     fun finish(jobId: String, durationSeconds: Double) {
         synchronized(lock) {
-            val job = saved[jobId]?.takeIf { it.phase == RecordingJob.Phase.RECORDING } ?: return
+            val job = saved[jobId] ?: return
             saved[jobId] =
-                job.copy(phase = RecordingJob.Phase.UPLOADING, durationSeconds = durationSeconds)
+                when {
+                    job.isDrainingAfterFailure -> job.copy(durationSeconds = durationSeconds)
+                    job.phase == RecordingJob.Phase.RECORDING ->
+                        job.copy(
+                            phase = RecordingJob.Phase.UPLOADING,
+                            durationSeconds = durationSeconds,
+                        )
+                    else -> return
+                }
         }
         persistNow(jobId)
         pump(jobId)
     }
 
-    fun discard(jobId: String): String? {
+    fun discard(jobId: String): String? = discard(jobId, failedFor = null)
+
+    private fun discard(jobId: String, failedFor: String?): String? {
         val (job, transfer) =
             synchronized(lock) {
+                if (failedFor != null && !canRecover(jobId, failedFor)) return null
                 inFlight.remove(jobId)
                 targets.remove(jobId)
                 uploadedFiles.remove(jobId)
@@ -139,16 +154,25 @@ class RecordingUploads(
         }
     }
 
-    fun dismissFailed(jobId: String) {
-        if (job(jobId)?.phase == RecordingJob.Phase.FAILED) discard(jobId)
+    private fun canRecover(jobId: String, owner: String): Boolean {
+        val job = saved[jobId] ?: return false
+        return job.userId == owner && job.phase == RecordingJob.Phase.FAILED && !isActive(jobId)
     }
 
-    fun retry(jobId: String) {
+    fun dismissFailed(jobId: String): String? {
+        val owner = currentUserId() ?: return null
+        return discard(jobId, failedFor = owner)
+    }
+
+    fun retry(jobId: String): Boolean {
+        val owner = currentUserId() ?: return false
         val abandoned =
             synchronized(lock) {
-                val job = saved[jobId]?.takeIf { it.phase == RecordingJob.Phase.FAILED } ?: return
+                if (!canRecover(jobId, owner)) return false
+                val job = saved.getValue(jobId)
                 failures[jobId] = 0
                 inFlight.remove(jobId)
+                targets.remove(jobId)
                 val segments =
                     job.segments.map {
                         if (it.state == RecordedSegment.State.UPLOADED) {
@@ -160,6 +184,7 @@ class RecordingUploads(
                 saved[jobId] =
                     job.copy(
                         phase = RecordingJob.Phase.UPLOADING,
+                        durationSeconds = job.durationSeconds ?: job.recordedDuration,
                         failure = null,
                         segments = segments,
                     )
@@ -168,6 +193,7 @@ class RecordingUploads(
         abandoned?.cancel()
         persistNow(jobId)
         scope.launch { pump(jobId) }
+        return true
     }
 
     val jobs: List<RecordingJob>
@@ -626,7 +652,7 @@ class RecordingUploads(
             synchronized(active) { if (isActive) active += jobId else active -= jobId }
         }
 
-        private fun isActive(jobId: String): Boolean = synchronized(active) { jobId in active }
+        fun isActive(jobId: String): Boolean = synchronized(active) { jobId in active }
 
         internal fun retryDelay(failures: Int): kotlin.time.Duration =
             minOf(30.0, 0.5 * 2.0.pow(minOf(failures, 7) - 1)).seconds

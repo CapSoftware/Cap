@@ -9,13 +9,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicSecureTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
@@ -24,7 +25,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,11 +39,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -51,9 +52,62 @@ import androidx.compose.ui.unit.dp
 import so.cap.kit.CapApiError
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapMotion
+import so.cap.mobile.designsystem.CapPrimaryButton
+import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
-import so.cap.mobile.designsystem.ErrorText
-import so.cap.mobile.designsystem.InkButton
+
+@Composable
+internal fun ViewerMessage(
+    icon: Int,
+    title: String,
+    description: String? = null,
+    actions: @Composable () -> Unit = {},
+) {
+    Column(
+        Modifier.fillMaxSize()
+            .background(CapTheme.colors.viewer)
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = CapTheme.compactMargin, vertical = 36.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterVertically),
+    ) {
+        Box(
+            Modifier.size(66.dp)
+                .background(CapTheme.colors.selectedTray, RoundedCornerShape(22.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painterResource(icon),
+                contentDescription = null,
+                modifier = Modifier.size(28.dp),
+                tint = CapTheme.colors.viewerFocus,
+            )
+        }
+        Column(
+            modifier = Modifier.widthIn(max = 440.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(title, style = CapType.section, color = Color.White, textAlign = TextAlign.Center)
+            if (description != null) {
+                Text(
+                    description,
+                    style = CapType.bodyText,
+                    textAlign = TextAlign.Center,
+                    color = Color.White.copy(alpha = 0.76f),
+                )
+            }
+        }
+        Column(
+            Modifier.widthIn(max = 440.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            actions()
+        }
+    }
+}
 
 @Composable
 internal fun PasswordGate(model: CapDetailModel) {
@@ -61,72 +115,47 @@ internal fun PasswordGate(model: CapDetailModel) {
     val focus = remember { FocusRequester() }
     val canSubmit = password.text.isNotBlank() && !model.isUnlocking
     LaunchedEffect(Unit) { focus.requestFocus() }
-    Column(
-        modifier =
-            Modifier.fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .imePadding()
-                .padding(24.dp)
-                .padding(top = 40.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    ViewerMessage(
+        R.drawable.ic_lock,
+        stringResource(R.string.cap_password_title),
+        stringResource(R.string.cap_password_message),
     ) {
-        Column(
-            modifier = Modifier.widthIn(max = 440.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+        PasswordField(
+            password = password,
+            label = stringResource(R.string.cap_password_label),
+            contentType = ContentType.Password,
+            imeAction = ImeAction.Go,
+            modifier = Modifier.focusRequester(focus),
+            onViewer = true,
+            onSubmit = { if (canSubmit) model.unlock(password.text.toString()) },
+        )
+        model.unlockError?.let {
+            val message = unlockMessage(it)
+            val label = stringResource(R.string.error_text_label, message)
+            Text(
+                message,
+                color = Color.White,
+                style = CapType.bodyText,
+                modifier =
+                    Modifier.fillMaxWidth().clearAndSetSemantics {
+                        contentDescription = label
+                        liveRegion = LiveRegionMode.Polite
+                    },
+            )
+        }
+        CapPrimaryButton(
+            onClick = { model.unlock(password.text.toString()) },
+            enabled = canSubmit,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Box(
-                Modifier.size(76.dp)
-                    .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
-                    .clearAndSetSemantics {},
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    painterResource(R.drawable.ic_lock),
-                    contentDescription = null,
-                    modifier = Modifier.size(30.dp),
-                    tint = MaterialTheme.colorScheme.primary,
+            if (model.isUnlocking) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp).clearAndSetSemantics {},
+                    color = LocalContentColor.current,
+                    strokeWidth = 2.dp,
                 )
             }
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    stringResource(R.string.cap_password_title),
-                    modifier = Modifier.fillMaxWidth(),
-                    style = CapType.title2.copy(fontWeight = FontWeight.Bold),
-                    textAlign = TextAlign.Center,
-                )
-                Text(
-                    stringResource(R.string.cap_password_message),
-                    modifier = Modifier.fillMaxWidth(),
-                    style = CapType.body,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                PasswordField(
-                    password = password,
-                    label = stringResource(R.string.cap_password_label),
-                    contentType = ContentType.Password,
-                    imeAction = ImeAction.Go,
-                    modifier = Modifier.focusRequester(focus),
-                    onSubmit = { model.unlock(password.text.toString()) },
-                )
-                model.unlockError?.let { ErrorText(unlockMessage(it)) }
-                InkButton(
-                    onClick = { model.unlock(password.text.toString()) },
-                    enabled = canSubmit,
-                ) {
-                    if (model.isUnlocking) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp).clearAndSetSemantics {},
-                            color = LocalContentColor.current,
-                            strokeWidth = 2.dp,
-                        )
-                    }
-                    Text(stringResource(R.string.cap_password_watch))
-                }
-            }
+            Text(stringResource(R.string.cap_password_watch), style = CapType.control)
         }
     }
 }
@@ -146,14 +175,17 @@ internal fun PasswordField(
     contentType: ContentType,
     imeAction: ImeAction,
     modifier: Modifier,
+    onViewer: Boolean = false,
     onSubmit: () -> Unit,
 ) {
     val interactions = remember { MutableInteractionSource() }
     val focused by interactions.collectIsFocusedAsState()
-    val ink = MaterialTheme.colorScheme.onSurface
+    val ink = if (onViewer) Color.White else CapTheme.colors.onCanvas
+    val focus = if (onViewer) CapTheme.colors.viewerFocus else CapTheme.colors.focus
+    val shape = RoundedCornerShape(12.dp)
     val ring by
         animateColorAsState(
-            targetValue = if (focused) ink.copy(alpha = 0.25f) else Color.Transparent,
+            targetValue = if (focused) focus else ink.copy(alpha = 0.18f),
             animationSpec = CapMotion.focus(),
         )
     BasicSecureTextField(
@@ -163,26 +195,29 @@ internal fun PasswordField(
                 contentDescription = label
                 this.contentType = contentType
             },
-        textStyle = CapType.body.copy(color = ink),
+        textStyle = CapType.bodyText.copy(color = ink),
         keyboardOptions =
             KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = imeAction),
         onKeyboardAction = { onSubmit() },
         interactionSource = interactions,
-        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        cursorBrush = SolidColor(focus),
         decorator = { field ->
             Box(
                 modifier =
-                    Modifier.defaultMinSize(minHeight = 52.dp)
-                        .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
-                        .border(1.dp, ring, CircleShape)
+                    Modifier.defaultMinSize(minHeight = 58.dp)
+                        .background(
+                            if (onViewer) CapTheme.colors.tray else CapTheme.colors.panel,
+                            shape,
+                        )
+                        .border(if (focused) 2.dp else 1.dp, ring, shape)
                         .padding(horizontal = 18.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (password.text.isEmpty()) {
                     Text(
                         text = label,
-                        color = MaterialTheme.colorScheme.outline,
-                        style = CapType.body,
+                        color = ink.copy(alpha = 0.75f),
+                        style = CapType.bodyText,
                     )
                 }
                 field()

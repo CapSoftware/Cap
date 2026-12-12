@@ -1,5 +1,6 @@
 package so.cap.mobile.designsystem
 
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FiniteAnimationSpec
@@ -25,11 +26,16 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import so.cap.mobile.R
 
 object CapTheme {
     val spacing = 16.dp
     val pageMargin = 24.dp
-    val touchTarget = 44.dp
+    val compactMargin = 20.dp
+    val touchTarget = 48.dp
+    val focusStroke = 3.dp
+    val focusGap = 4.dp
+    val actionRadius = 16.dp
     val hairline = 1.dp
     val cardRadius = 12.dp
     val thumbnailRadius = 12.dp
@@ -43,6 +49,15 @@ object CapTheme {
 
     val colors: CapColors
         @Composable @ReadOnlyComposable get() = LocalCapColors.current
+
+    val isDark: Boolean
+        @Composable @ReadOnlyComposable get() = colors === DarkCapColors
+
+    @get:DrawableRes
+    val lockup: Int
+        @Composable
+        @ReadOnlyComposable
+        get() = if (isDark) R.drawable.cap_lockup_reversed else R.drawable.cap_lockup_positive
 }
 
 object CapEasing {
@@ -129,7 +144,7 @@ fun CapTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable ()
             typography = CapMaterialTypography,
             shapes = CapShapes,
         ) {
-            val indication = remember(colors.blue) { CapPressIndication(colors.blue) }
+            val indication = remember(colors.focus) { CapPressIndication(colors.focus) }
             CompositionLocalProvider(LocalIndication provides indication, content = content)
         }
     }

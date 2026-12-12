@@ -287,14 +287,19 @@ class RecordModel(
     }
 
     fun uploadFailed(jobId: String) {
-        if (jobId == this.jobId && isRecording) discard()
+        if (jobId == this.jobId) stop()
     }
 
     fun recordingFinished(result: Result<Double>) {
         val jobId = jobId ?: return
         if (phase != RecordPhase.Finishing) return
-        val duration = result.getOrElse { recordings.job(jobId)?.recordedDuration ?: 0.0 }
-        if (duration < MINIMUM_DURATION) {
+        val job = recordings.job(jobId)
+        val duration = result.getOrElse { job?.recordedDuration ?: 0.0 }
+        if (
+            duration < MINIMUM_DURATION ||
+                job == null ||
+                (job.phase == RecordingJob.Phase.FAILED && job.recordedDuration == null)
+        ) {
             RecordingUploads.markActive(jobId, false)
             session.toasts.show(
                 "Recording was too short",

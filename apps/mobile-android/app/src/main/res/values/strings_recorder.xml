@@ -15,7 +15,7 @@
     <string name="recorder_camera_preview_on">Camera is off. Tap to turn it on</string>
     <string name="recorder_open_library">Open the library</string>
     <string name="recorder_latest_cap">Latest Cap: %1$s</string>
-    <string name="recorder_instant_caption">Uploads while you record. The link is ready when you stop.</string>
+    <string name="recorder_instant_caption">Uploads as you record.</string>
     <string name="recorder_countdown_caption">Tap the shutter to cancel.</string>
     <string name="recorder_free_limit_caption">Recording stops automatically at 5:00.</string>
     <string name="recorder_stopped_instant_caption">Stopped. Saving your recording.</string>
@@ -26,7 +26,7 @@
     <string name="recorder_recording">Recording</string>
     <string name="recorder_camera_unavailable">Camera unavailable</string>
     <string name="recorder_camera_denied_title">Cap needs your camera</string>
-    <string name="recorder_camera_denied_message">Cap records the bubble in the corner. Nothing is filmed until you press the shutter.</string>
+    <string name="recorder_camera_denied_message">The camera records you, not your screen.</string>
     <string name="recorder_discard_title">Discard this recording?</string>
     <string name="recorder_discard_message">It will be deleted and its link will stop working.</string>
     <string name="recorder_discard">Discard</string>

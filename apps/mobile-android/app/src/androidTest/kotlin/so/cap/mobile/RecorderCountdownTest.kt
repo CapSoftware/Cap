@@ -2,10 +2,13 @@ package so.cap.mobile
 
 import android.Manifest
 import android.content.Intent
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -61,13 +64,21 @@ class RecorderCountdownTest {
         compose.waitUntil(UI_TIMEOUT) {
             compose.onAllNodes(shutter).fetchSemanticsNodes().isNotEmpty()
         }
+        val account = hasContentDescription("Account and settings")
+        val library = hasContentDescription("Open the library")
+        val accountPosition = compose.onNode(account).fetchSemanticsNode().boundsInRoot.center
+        val libraryPosition = compose.onNode(library).fetchSemanticsNode().boundsInRoot.center
         compose.onNode(shutter).performClick()
         compose.waitUntil(UI_TIMEOUT) {
             compose.onAllNodes(hasContentDescription("Cancel")).fetchSemanticsNodes().isNotEmpty()
         }
 
-        compose.onNode(hasContentDescription("Account and settings")).performClick()
-        compose.onNode(hasContentDescription("Open the library")).performClick()
+        compose.onNode(account).assertDoesNotExist()
+        compose.onNode(library).assertDoesNotExist()
+        compose.onRoot().performTouchInput {
+            click(accountPosition)
+            click(libraryPosition)
+        }
 
         compose.waitUntil(UI_TIMEOUT) { relay.bodies.containsKey(CREATE) }
         compose.waitUntil(UI_TIMEOUT) { app.services.recordingUploads.jobs.isNotEmpty() }

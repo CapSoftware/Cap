@@ -3,7 +3,6 @@ package so.cap.mobile.features.record
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.AlertDialog
@@ -40,11 +39,13 @@ import so.cap.media.CameraCapture.Facing
 import so.cap.media.VideoEncoderCapabilities
 import so.cap.mobile.R
 import so.cap.mobile.app.FirstRunPreferences
+import so.cap.mobile.app.RecentRecording
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.RecordingDefaults
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.SettingsPreferences
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.features.permissions.PermissionContextSheet
 import so.cap.mobile.features.permissions.PermissionOutcome
 import so.cap.mobile.features.permissions.RuntimeAppPermission
 import so.cap.mobile.features.permissions.RuntimePermissionPrimeSheet
@@ -61,6 +62,8 @@ fun RecordScreen(
     onOpenSettings: () -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenCap: (String) -> Unit,
+    failedRecordings: List<RecentRecording>,
+    onOpenFailedRecording: (jobId: String) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -125,20 +128,7 @@ fun RecordScreen(
     val activity = LocalActivity.current
     val recording = model.isRecording
     val countingDown = countdown.remaining != null
-    val recorderDark = isSystemInDarkTheme() || countingDown || recording
-    DisposableEffect(activity, recorderDark) {
-        val insets =
-            activity?.window?.let { WindowCompat.getInsetsController(it, it.decorView) }
-                ?: return@DisposableEffect onDispose {}
-        val lightStatusBars = insets.isAppearanceLightStatusBars
-        val lightNavigationBars = insets.isAppearanceLightNavigationBars
-        insets.isAppearanceLightStatusBars = !recorderDark
-        insets.isAppearanceLightNavigationBars = !recorderDark
-        onDispose {
-            insets.isAppearanceLightStatusBars = lightStatusBars
-            insets.isAppearanceLightNavigationBars = lightNavigationBars
-        }
-    }
+    val recorderDark = CapTheme.isDark || countingDown || recording
     DisposableEffect(recording) {
         val insets = activity?.window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         if (recording) {
@@ -207,7 +197,7 @@ fun RecordScreen(
             Controls(
                 model,
                 coordinator,
-                onOpenCap,
+                close,
                 onOpenSettings,
                 onOpenLibrary,
                 session,
@@ -216,10 +206,27 @@ fun RecordScreen(
                 startCameraRecording,
                 permissions,
                 refreshPermissions,
+                uploadRecovery = {
+                    if (model.phase != RecordPhase.Finishing && coordinator.afterItem() == null) {
+                        FailedRecordingsButton(failedRecordings, onOpenFailedRecording)
+                    }
+                },
                 cameraPreview = { modifier -> Viewfinder(recorder, modifier) },
             )
         }
-        RuntimePermissionPrimeSheet(permissions)
+        val prime = permissions.prime
+        if (prime?.permission == RuntimeAppPermission.Camera && !prime.permanentlyDenied) {
+            PermissionContextSheet(
+                title = stringResource(R.string.permission_camera_title),
+                detail = stringResource(R.string.recorder_camera_denied_message),
+                action = stringResource(R.string.permission_camera_allow),
+                onAllow = permissions::allow,
+                onNotNow = permissions::notNow,
+                onDismiss = permissions::dismiss,
+            )
+        } else {
+            RuntimePermissionPrimeSheet(permissions)
+        }
     }
 }
 
@@ -232,7 +239,7 @@ private const val FREE_LIMIT_WARNING_SECONDS = 30L
 private fun Controls(
     model: RecordModel,
     coordinator: RecordingCoordinator,
-    onOpenCap: (String) -> Unit,
+    onConfirmCameraDiscard: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenLibrary: () -> Unit,
     session: SessionModel,
@@ -241,6 +248,7 @@ private fun Controls(
     startCameraRecording: () -> Unit,
     permissions: so.cap.mobile.features.permissions.RuntimePermissionRequester,
     refreshPermissions: () -> Unit,
+    uploadRecovery: @Composable () -> Unit,
     cameraPreview: @Composable (Modifier) -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
@@ -281,14 +289,19 @@ private fun Controls(
     val clock = recordingClock(liveSeconds)
     val limitSeconds = if (cameraRecording != null) model.limit?.inWholeSeconds else null
     val remainingSeconds = limitSeconds?.let { (it - liveSeconds).coerceAtLeast(0) }
+    val dialSeconds =
+        when (visualPhase) {
+            RecorderVisualPhase.Countdown -> (countdown.remaining ?: countdownSeconds).toLong()
+            RecorderVisualPhase.Saved -> savedCapture?.seconds ?: liveSeconds
+            else -> liveSeconds
+        }
     val readout =
         when (visualPhase) {
-            RecorderVisualPhase.Countdown -> (countdown.remaining ?: countdownSeconds).toString()
-            RecorderVisualPhase.Saved -> recordingClock(savedCapture?.seconds ?: liveSeconds)
+            RecorderVisualPhase.Countdown -> dialSeconds.toString()
             RecorderVisualPhase.Live,
             RecorderVisualPhase.Paused ->
                 if (limitSeconds != null) "$clock/${recordingClock(limitSeconds)}" else clock
-            else -> recordingClock(0)
+            else -> recordingClock(dialSeconds)
         }
     val readoutWarning =
         remainingSeconds != null &&
@@ -300,6 +313,8 @@ private fun Controls(
         } else {
             stringResource(
                 when (visualPhase) {
+                    RecorderVisualPhase.Live -> R.string.recorder_recording
+                    RecorderVisualPhase.Paused -> R.string.record_paused
                     RecorderVisualPhase.Countdown -> R.string.recorder_countdown_caption
                     RecorderVisualPhase.Saved -> R.string.recorder_stopped_instant_caption
                     else -> R.string.recorder_instant_caption
@@ -348,29 +363,44 @@ private fun Controls(
         }
     }
     val notice =
-        when (val current = phase) {
-            RecordPhase.CameraDenied ->
-                RecorderNotice(
-                    title = stringResource(R.string.recorder_camera_denied_title),
-                    message = stringResource(R.string.recorder_camera_denied_message),
-                    primary =
-                        RecorderNoticeAction(stringResource(R.string.permission_camera_allow)) {
-                            permissions.ask(RuntimeAppPermission.Camera) { refreshPermissions() }
-                        },
-                )
-            is RecordPhase.Unavailable ->
-                RecorderNotice(
-                    title = stringResource(R.string.recorder_camera_unavailable),
-                    message = current.message,
-                )
-            else -> null
-        }
+        if (permissions.prime?.permission == RuntimeAppPermission.Camera) null
+        else
+            when (val current = phase) {
+                RecordPhase.CameraDenied ->
+                    RecorderNotice(
+                        title = stringResource(R.string.recorder_camera_denied_title),
+                        message = stringResource(R.string.recorder_camera_denied_message),
+                        primary =
+                            RecorderNoticeAction(stringResource(R.string.permission_camera_allow)) {
+                                permissions.ask(RuntimeAppPermission.Camera) {
+                                    refreshPermissions()
+                                }
+                            },
+                    )
+                is RecordPhase.Unavailable ->
+                    RecorderNotice(
+                        title = stringResource(R.string.recorder_camera_unavailable),
+                        message = current.message,
+                        primary =
+                            RecorderNoticeAction(
+                                stringResource(R.string.after_try_again),
+                                refreshPermissions,
+                            ),
+                    )
+                else -> null
+            }
     RecorderHome(
         modes = modes,
         mode = "INSTANT",
         onMode = {},
         phase = visualPhase,
         readout = readout,
+        dialSeconds = dialSeconds,
+        shutterTitle =
+            stringResource(
+                if (phase == RecordPhase.Finishing) R.string.record_saving
+                else R.string.record_from_camera
+            ),
         caption = caption,
         clock = clock,
         microphoneOn = model.microphoneOn && model.hasMicrophone,
@@ -384,6 +414,7 @@ private fun Controls(
         saved = savedCapture != null,
         latestCap = rememberLatestCap(session),
         onShutter = shutter,
+        onConfirmCameraDiscard = if (model.isRecording) onConfirmCameraDiscard else null,
         onPause = model::toggleRecordingPause,
         onMicrophone = {
             if (model.hasMicrophone) {
@@ -402,8 +433,8 @@ private fun Controls(
         onCamera = {},
         onLibrary = onOpenLibrary,
         onSettings = onOpenSettings,
+        uploadRecovery = uploadRecovery,
         accountName = session.bootstrap?.user?.displayName.orEmpty(),
-        accountImageUrl = session.bootstrap?.user?.imageUrl,
         notice = notice,
         preparing = phase == RecordPhase.Preparing,
         cameraPreview = cameraPreview,

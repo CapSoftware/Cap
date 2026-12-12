@@ -81,9 +81,7 @@ class RecorderTest {
         compose.onNode(hasContentDescription("Instant Mode")).assertIsSelected()
         compose.onNode(hasText("Studio")).assertIsDisplayed()
         compose.onNode(hasText("Screenshot")).assertIsDisplayed()
-        compose
-            .onNode(hasText("Uploads while you record. The link is ready when you stop."))
-            .assertIsDisplayed()
+        compose.onNode(hasText("Uploads as you record.")).assertIsDisplayed()
         assertTrue(cameraFlipVisible())
         compose.onNode(hasContentDescription("Camera preview")).assertIsDisplayed()
         compose

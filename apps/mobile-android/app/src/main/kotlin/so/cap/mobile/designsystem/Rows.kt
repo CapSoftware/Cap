@@ -1,20 +1,27 @@
 package so.cap.mobile.designsystem
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,12 +30,64 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import so.cap.mobile.R
+
+@Composable
+fun CapIconButton(
+    @DrawableRes icon: Int,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    tint: Color = LocalContentColor.current,
+) {
+    Box(
+        modifier =
+            modifier
+                .defaultMinSize(minWidth = CapTheme.touchTarget, minHeight = CapTheme.touchTarget)
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painter = painterResource(icon),
+            contentDescription = label,
+            modifier = Modifier.size(24.dp),
+            tint = if (enabled) tint else tint.copy(alpha = 0.38f),
+        )
+    }
+}
+
+@Composable
+fun CapTopBar(
+    modifier: Modifier = Modifier,
+    title: String? = null,
+    navigation: @Composable () -> Unit = {},
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    Row(
+        modifier.fillMaxWidth().defaultMinSize(minHeight = 64.dp).padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        navigation()
+        if (title == null) {
+            Spacer(Modifier.weight(1f))
+        } else {
+            Text(
+                text = title,
+                modifier = Modifier.weight(1f).padding(horizontal = 6.dp).semantics { heading() },
+                style = CapType.panelHeading,
+            )
+        }
+        actions()
+    }
+}
 
 @Composable
 fun CapHairline(modifier: Modifier = Modifier) {
@@ -45,10 +104,14 @@ fun ScreenTitleBlock(
         Text(
             text = title,
             color = MaterialTheme.colorScheme.onBackground,
-            style = CapType.screenTitle,
+            style = CapType.panelHeading,
         )
         if (description != null) {
-            Text(text = description, color = CapTheme.colors.textSecondary, style = CapType.body)
+            Text(
+                text = description,
+                color = CapTheme.colors.onCanvasSecondary,
+                style = CapType.bodyText,
+            )
         }
     }
 }
@@ -91,7 +154,7 @@ fun CapRadioRow(
         modifier =
             modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = if (subtitle == null) 48.dp else 76.dp)
+                .defaultMinSize(minHeight = if (subtitle == null) CapTheme.touchTarget else 76.dp)
                 .selectable(selected = selected, onClick = onClick, role = Role.RadioButton),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
@@ -101,14 +164,14 @@ fun CapRadioRow(
                 text = title,
                 color =
                     if (selected || subtitle != null) MaterialTheme.colorScheme.onSurface
-                    else CapTheme.colors.textSecondary,
-                style = if (subtitle == null) CapType.rowTitle else CapType.panelTitle,
+                    else CapTheme.colors.onCanvasSecondary,
+                style = CapType.control,
             )
             if (subtitle != null) {
                 Text(
                     text = subtitle,
-                    color = CapTheme.colors.textSecondary,
-                    style = CapType.metadata,
+                    color = CapTheme.colors.onCanvasSecondary,
+                    style = CapType.secondary,
                 )
             }
         }
@@ -117,7 +180,7 @@ fun CapRadioRow(
                 painter = painterResource(R.drawable.ic_cap_check),
                 contentDescription = null,
                 modifier = Modifier.size(if (subtitle == null) 20.dp else 22.dp),
-                tint = CapTheme.colors.blue,
+                tint = CapTheme.colors.link,
             )
         }
     }
@@ -132,21 +195,27 @@ fun CapScopeSegmentedControl(
     modifier: Modifier = Modifier,
     trailing: @Composable () -> Unit = {},
 ) {
-    Box(modifier.fillMaxWidth().height(45.dp)) {
+    Box(modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(22.dp)) {
-                val underline = MaterialTheme.colorScheme.onSurface
+            Row(
+                modifier =
+                    Modifier.weight(1f).horizontalScroll(rememberScrollState()).selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(22.dp),
+            ) {
+                val underline = CapTheme.colors.focus
                 options.forEachIndexed { index, label ->
                     val selected = index == selectedIndex
                     Text(
                         text = label,
                         modifier =
-                            Modifier.defaultMinSize(minWidth = CapTheme.touchTarget)
-                                .height(CapTheme.touchTarget)
+                            Modifier.defaultMinSize(
+                                    minWidth = CapTheme.touchTarget,
+                                    minHeight = CapTheme.touchTarget,
+                                )
                                 .selectable(
                                     selected = selected,
                                     onClick = { onSelected(index) },
@@ -156,20 +225,16 @@ fun CapScopeSegmentedControl(
                                     if (selected) {
                                         drawRect(
                                             color = underline,
-                                            topLeft = Offset(0f, size.height - 2.dp.toPx()),
-                                            size = Size(size.width, 2.dp.toPx()),
+                                            topLeft = Offset(0f, size.height - 3.dp.toPx()),
+                                            size = Size(size.width, 3.dp.toPx()),
                                         )
                                     }
                                 }
                                 .wrapContentSize(Alignment.Center),
                         color =
                             if (selected) MaterialTheme.colorScheme.onSurface
-                            else CapTheme.colors.textSecondary,
-                        style =
-                            CapType.body.copy(
-                                fontWeight =
-                                    if (selected) FontWeight.SemiBold else FontWeight.Medium
-                            ),
+                            else CapTheme.colors.onCanvasSecondary,
+                        style = if (selected) CapType.control else CapType.bodyText,
                     )
                 }
             }
