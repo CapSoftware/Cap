@@ -3681,3 +3681,104 @@ mod non_linux_stop_tests {
         actor.wait_for_stop().await;
     }
 }
+
+/// The real actor on a real stream whose stop is never sent, so it is never
+/// acknowledged and keeps delivering. Needs Screen Recording permission; run
+/// with `--ignored --test-threads=1`.
+#[cfg(all(test, target_os = "macos"))]
+mod unacknowledged_stream_stop {
+    use super::*;
+    use crate::sources::screen_capture::stop_stall;
+    use std::{
+        path::Path,
+        time::{Duration, Instant},
+    };
+
+    const RECORD_FOR: Duration = Duration::from_secs(3);
+    /// A stop or pause that returns at all returns within this of the
+    /// acknowledgement limit: generous, so a runner that stalls for seconds
+    /// cannot fail a test that the missing acknowledgement did not.
+    const STALLED_RUNNER: Duration = Duration::from_secs(30);
+    const TRACK_TOLERANCE: Duration = Duration::from_secs(1);
+
+    fn manifest_is_complete(track: &Path) -> bool {
+        let manifest: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(track.join("manifest.json")).unwrap())
+                .unwrap();
+        manifest["is_complete"].as_bool().unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "records the real screen"]
+    async fn stop_with_system_audio_saves_the_recording() {
+        let _serial = stop_stall::SERIAL.lock().await;
+        ::ffmpeg::init().unwrap();
+        let (log, _guard) = stop_stall::CapturedLog::start();
+        let content: SendableShareableContent = cidre::sc::ShareableContent::current()
+            .await
+            .expect("Screen Recording permission is required")
+            .into();
+        let temp = tempfile::TempDir::new().unwrap();
+        let dir = temp.path().join("stalled-stop.cap");
+        let before_start = Instant::now();
+        let handle = Actor::builder(
+            dir.clone(),
+            ScreenCaptureTarget::Display {
+                id: scap_targets::Display::primary().id(),
+            },
+        )
+        .with_system_audio(true)
+        .build(Some(content))
+        .await
+        .unwrap();
+        tokio::time::sleep(RECORD_FOR).await;
+
+        let releases = stop_stall::releases();
+        let armed = stop_stall::arm();
+        let recorded = before_start.elapsed();
+        let asked = Instant::now();
+        let stopped =
+            tokio::time::timeout(stop_stall::ACK_LIMIT + STALLED_RUNNER, handle.stop()).await;
+        let took = asked.elapsed();
+        let released = stop_stall::releases().saturating_sub(releases);
+        drop(armed);
+        eprintln!(
+            "stop took {took:?}, streams released {released}, warn lines {}",
+            log.count(stop_stall::UNACKNOWLEDGED)
+        );
+        for line in log.lines(stop_stall::UNACKNOWLEDGED) {
+            eprintln!("{line}");
+        }
+
+        let completed = stopped
+            .expect("Stop must return")
+            .expect("a stream stop that is not acknowledged still saves the recording");
+        assert!(
+            matches!(completed.meta, InstantRecordingMeta::Complete { .. }),
+            "meta {:?}",
+            completed.meta
+        );
+        assert_eq!(released, 1);
+        assert_eq!(log.count(stop_stall::UNACKNOWLEDGED), 1);
+
+        let display = dir.join("content/display");
+        assert!(manifest_is_complete(&display));
+        let display = stop_stall::track_duration(&display);
+        eprintln!("recorded {recorded:?}, display track {display:?}");
+        assert!(display + Duration::from_secs(2) > RECORD_FOR);
+        assert!(
+            display <= recorded + stop_stall::ACK_LIMIT + TRACK_TOLERANCE,
+            "display track {display:?} for {recorded:?} recorded"
+        );
+
+        let audio = dir.join("content/audio");
+        assert!(manifest_is_complete(&audio));
+        let audio = stop_stall::track_duration(&audio);
+        eprintln!("audio track {audio:?}");
+        assert!(audio + Duration::from_secs(2) > RECORD_FOR);
+        assert!(
+            audio <= recorded + stop_stall::ACK_LIMIT + TRACK_TOLERANCE,
+            "audio track {audio:?} for {recorded:?} recorded"
+        );
+    }
+}

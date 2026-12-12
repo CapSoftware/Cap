@@ -8200,6 +8200,250 @@ mod tests {
         let _ = screen.stop().await;
     }
 
+    /// The real actor on a real stream whose stop is never sent, so it is
+    /// never acknowledged and keeps delivering. Needs Screen Recording
+    /// permission; run with `--ignored --test-threads=1`.
+    #[cfg(target_os = "macos")]
+    mod unacknowledged_stream_stop {
+        use super::*;
+        use crate::feeds::microphone::{self, MicrophoneFeed};
+        use crate::sources::screen_capture::stop_stall;
+
+        const RECORD_FOR: Duration = Duration::from_secs(3);
+        /// A stop or pause that returns at all returns within this of the
+        /// acknowledgement limit: generous, so a runner that stalls for seconds
+        /// cannot fail a test that the missing acknowledgement did not.
+        const STALLED_RUNNER: Duration = Duration::from_secs(30);
+        const TRACK_TOLERANCE: Duration = Duration::from_secs(1);
+
+        struct Mic {
+            lock: Arc<MicrophoneFeedLock>,
+            _feed: ActorRef<MicrophoneFeed>,
+            _errors: flume::Receiver<cpal::StreamError>,
+        }
+
+        async fn default_microphone() -> Option<Mic> {
+            let (label, _, _) = MicrophoneFeed::default_device()?;
+            let (error_tx, errors) = flume::unbounded();
+            let feed = MicrophoneFeed::spawn(MicrophoneFeed::new(error_tx));
+            let ready = feed
+                .ask(microphone::SetInput {
+                    settings: None,
+                    label,
+                })
+                .await
+                .ok()?;
+            ready.await.ok()?;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let lock = feed.ask(microphone::Lock).await.ok()?;
+            Some(Mic {
+                lock: Arc::new(lock),
+                _feed: feed,
+                _errors: errors,
+            })
+        }
+
+        async fn start(dir: &Path, system_audio: bool, mic: Option<&Mic>) -> ActorHandle {
+            let content: SendableShareableContent = cidre::sc::ShareableContent::current()
+                .await
+                .expect("Screen Recording permission is required")
+                .into();
+            let mut builder = Actor::builder(
+                dir.to_path_buf(),
+                screen_capture::ScreenCaptureTarget::Display {
+                    id: scap_targets::Display::primary().id(),
+                },
+            )
+            .with_system_audio(system_audio)
+            .with_max_fps(30)
+            .with_keyboard_capture(false);
+            if let Some(mic) = mic {
+                builder = builder.with_mic_feed(mic.lock.clone());
+            }
+            builder.build(Some(content)).await.unwrap()
+        }
+
+        fn segments(completed: &CompletedRecording) -> &[MultipleSegment] {
+            let StudioRecordingMeta::MultipleSegments { inner } = &completed.meta else {
+                panic!("expected a segmented recording");
+            };
+            &inner.segments
+        }
+
+        fn assert_saved(completed: &CompletedRecording) {
+            let status = completed.meta.status();
+            assert!(
+                matches!(
+                    status,
+                    StudioRecordingStatus::Complete | StudioRecordingStatus::NeedsRemux
+                ),
+                "status {status:?}"
+            );
+        }
+
+        async fn stalled_stop(system_audio: bool, with_microphone: bool) {
+            let _serial = stop_stall::SERIAL.lock().await;
+            ::ffmpeg::init().unwrap();
+            let (log, _guard) = stop_stall::CapturedLog::start();
+            let mic = if with_microphone {
+                let Some(mic) = default_microphone().await else {
+                    eprintln!("NOT RUN: this machine has no microphone");
+                    return;
+                };
+                Some(mic)
+            } else {
+                None
+            };
+            let temp = tempfile::TempDir::new().unwrap();
+            let dir = temp.path().join("stalled-stop.cap");
+            let before_start = Instant::now();
+            let handle = start(&dir, system_audio, mic.as_ref()).await;
+            tokio::time::sleep(RECORD_FOR).await;
+
+            let releases = stop_stall::releases();
+            let armed = stop_stall::arm();
+            let recorded = before_start.elapsed();
+            let asked = Instant::now();
+            let stopped =
+                tokio::time::timeout(stop_stall::ACK_LIMIT + STALLED_RUNNER, handle.stop()).await;
+            let took = asked.elapsed();
+            let released = stop_stall::releases().saturating_sub(releases);
+            drop(armed);
+            eprintln!(
+                "stop took {took:?}, streams released {released}, warn lines {}",
+                log.count(stop_stall::UNACKNOWLEDGED)
+            );
+            for line in log.lines(stop_stall::UNACKNOWLEDGED) {
+                eprintln!("{line}");
+            }
+
+            let completed = stopped
+                .expect("Stop must return")
+                .expect("a stream stop that is not acknowledged still saves the recording");
+            assert_saved(&completed);
+            assert_eq!(released, 1);
+            assert_eq!(log.count(stop_stall::UNACKNOWLEDGED), 1);
+
+            let frames = completed.screen_frames.expect("screen frame totals");
+            eprintln!("screen frames {frames:?}");
+            assert!(frames.written > 0);
+            assert_eq!(frames.written, frames.delivered, "{frames:?}");
+
+            let segments = segments(&completed);
+            assert_eq!(segments.len(), 1);
+            let display = stop_stall::track_duration(&segments[0].display.path.to_path(&dir));
+            eprintln!("recorded {recorded:?}, display track {display:?}");
+            assert!(display + Duration::from_secs(2) > RECORD_FOR);
+            assert!(
+                display <= recorded + stop_stall::ACK_LIMIT + TRACK_TOLERANCE,
+                "display track {display:?} for {recorded:?} recorded"
+            );
+
+            if system_audio {
+                let audio = segments[0]
+                    .system_audio
+                    .as_ref()
+                    .expect("system audio track is listed")
+                    .path
+                    .to_path(&dir);
+                let length = stop_stall::track_duration(&audio);
+                eprintln!("system audio track {length:?}");
+                assert!(stop_stall::packets_to_the_end(&audio) > 0);
+                assert!(length + Duration::from_secs(2) > RECORD_FOR);
+                assert!(
+                    length <= recorded + TRACK_TOLERANCE,
+                    "system audio track {length:?} for {recorded:?} recorded"
+                );
+            }
+            if with_microphone {
+                let mic = segments[0]
+                    .mic
+                    .as_ref()
+                    .expect("microphone track is listed")
+                    .path
+                    .to_path(&dir);
+                assert!(stop_stall::packets_to_the_end(&mic) > 0);
+            }
+        }
+
+        #[tokio::test]
+        #[ignore = "records the real screen"]
+        async fn stop_with_system_audio_saves_the_recording() {
+            stalled_stop(true, false).await;
+        }
+
+        #[tokio::test]
+        #[ignore = "records the real screen"]
+        async fn stop_without_system_audio_saves_the_recording() {
+            stalled_stop(false, false).await;
+        }
+
+        #[tokio::test]
+        #[ignore = "records the real screen"]
+        async fn stop_with_a_microphone_saves_the_recording() {
+            stalled_stop(true, true).await;
+        }
+
+        #[tokio::test]
+        #[ignore = "records the real screen"]
+        async fn pause_resumes_and_saves_the_recording() {
+            let _serial = stop_stall::SERIAL.lock().await;
+            ::ffmpeg::init().unwrap();
+            let (log, _guard) = stop_stall::CapturedLog::start();
+            let temp = tempfile::TempDir::new().unwrap();
+            let dir = temp.path().join("stalled-pause.cap");
+            let handle = start(&dir, true, None).await;
+            tokio::time::sleep(RECORD_FOR).await;
+
+            let releases = stop_stall::releases();
+            let armed = stop_stall::arm();
+            let asked = Instant::now();
+            let paused =
+                tokio::time::timeout(stop_stall::ACK_LIMIT + STALLED_RUNNER, handle.pause()).await;
+            let took = asked.elapsed();
+            let released = stop_stall::releases().saturating_sub(releases);
+            drop(armed);
+            eprintln!("pause took {took:?}, streams released {released}");
+            for line in log.lines(stop_stall::UNACKNOWLEDGED) {
+                eprintln!("{line}");
+            }
+
+            paused.expect("Pause must return").unwrap();
+            assert_eq!(released, 1);
+            assert_eq!(log.count(stop_stall::UNACKNOWLEDGED), 1);
+
+            handle.resume().await.unwrap();
+            tokio::time::sleep(RECORD_FOR).await;
+            let asked = Instant::now();
+            let completed =
+                tokio::time::timeout(stop_stall::ACK_LIMIT + STALLED_RUNNER, handle.stop())
+                    .await
+                    .expect("Stop must return")
+                    .unwrap();
+            eprintln!("stop took {:?}", asked.elapsed());
+            for line in log.lines(stop_stall::UNACKNOWLEDGED).iter().skip(1) {
+                eprintln!("{line}");
+            }
+
+            // The final stop is sent to a live system, which can also fail to
+            // acknowledge it in time; the recording is saved either way.
+            assert_saved(&completed);
+            let segments = segments(&completed);
+            assert_eq!(segments.len(), 2);
+            for segment in segments {
+                let display = stop_stall::track_duration(&segment.display.path.to_path(&dir));
+                assert!(display + Duration::from_secs(2) > RECORD_FOR);
+                let audio = segment
+                    .system_audio
+                    .as_ref()
+                    .expect("system audio track is listed")
+                    .path
+                    .to_path(&dir);
+                assert!(stop_stall::packets_to_the_end(&audio) > 0);
+            }
+        }
+    }
+
     fn test_video_info() -> VideoInfo {
         VideoInfo::from_raw(cap_media_info::RawVideoFormat::Bgra, 16, 16, 30)
     }
