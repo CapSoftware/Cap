@@ -16,14 +16,19 @@ test("nightly builds retain DEB and AppImage without passing invalid hyphenated 
 	assert.deepEqual(supportedLinuxBundles("0.6.0-rc.1"), ["deb", "appimage"]);
 });
 
-test("all Linux formats map the exact native library sonames from the app directory", () => {
+test("Linux packages keep the required media libraries and omit unused libheif", () => {
 	const config = createLinuxBundleConfig([
 		"libonnxruntime.so",
 		"libavcodec.so.61",
 		"libonnxruntime.so.1",
+		"libheif.so.1",
+		"libpostproc.so.58",
 	]);
 
 	for (const format of ["deb", "rpm", "appimage"]) {
+		const files = config.bundle.linux[format].files;
+		assert.equal(files["/usr/lib/cap/libheif.so.1"], undefined);
+		assert.ok(files["/usr/lib/cap/libpostproc.so.58"]);
 		assert.equal(
 			config.bundle.linux[format].files["/usr/lib/cap/libavcodec.so.61"],
 			"../../target/native-deps/cap-deb-libs/libavcodec.so.61",
