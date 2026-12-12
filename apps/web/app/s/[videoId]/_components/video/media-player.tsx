@@ -118,10 +118,55 @@ type RenditionInfo = {
 	readonly selected?: boolean;
 };
 
+type QualityLevelId = string | number;
+type QualityLevelSelection = QualityLevelId | "auto";
+
+interface MediaPlayerQualityLevel {
+	id: QualityLevelId;
+	label?: string;
+	width?: number;
+	height?: number;
+	bitrate?: number;
+	active?: boolean;
+}
+
+const AUTO_QUALITY_LEVEL = "auto" as const;
+
+// Level ids are often hls.js indices, so 0 is a real level, not "unset".
+function isAutoQualityLevel(
+	level: QualityLevelSelection | null | undefined,
+): boolean {
+	return level === null || level === undefined || level === AUTO_QUALITY_LEVEL;
+}
+
+function formatQualityLevel(level: MediaPlayerQualityLevel) {
+	if (level.label) return level.label;
+	if (level.height) return `${level.height}p`;
+	if (level.width) return `${level.width}p`;
+	if (level.bitrate) return `${Math.round(level.bitrate / 1000)} kbps`;
+	return String(level.id);
+}
+
+/** Badge text for the Quality menu: "Auto (720p)" while ABR picks, else the locked level. */
+function getQualityLevelSelectionLabel(
+	qualityLevels: readonly MediaPlayerQualityLevel[],
+	currentQualityLevel: QualityLevelSelection | null | undefined,
+) {
+	if (isAutoQualityLevel(currentQualityLevel)) {
+		const active = qualityLevels.find((level) => level.active);
+		return active ? `Auto (${formatQualityLevel(active)})` : "Auto";
+	}
+	const current = qualityLevels.find(
+		(level) => level.id === currentQualityLevel,
+	);
+	return current ? formatQualityLevel(current) : "Auto";
+}
+
 const DEFAULT_CUES: readonly ChapterCue[] = [];
 const DEFAULT_SUBTITLES_LIST: readonly SubtitleTrack[] = [];
 const DEFAULT_SUBTITLES_SHOWING: readonly SubtitleTrack[] = [];
 const DEFAULT_RENDITION_LIST: readonly RenditionInfo[] = [];
+const DEFAULT_QUALITY_LEVELS: readonly MediaPlayerQualityLevel[] = [];
 
 type S = Partial<MediaState>;
 const selectPaused = (s: S) => s.mediaPaused ?? true;
@@ -3533,6 +3578,9 @@ interface MediaPlayerSettingsProps extends MediaPlayerPlaybackSpeedProps {
 	availableCaptions?: CaptionOption[];
 	isCaptionLoading?: boolean;
 	hasCaptions?: boolean;
+	qualityLevels?: readonly MediaPlayerQualityLevel[];
+	currentQualityLevel?: QualityLevelSelection | null;
+	onQualityLevelChange?: (qualityLevel: QualityLevelSelection) => void;
 }
 
 function MediaPlayerSettings(props: MediaPlayerSettingsProps) {
@@ -3554,6 +3602,9 @@ function MediaPlayerSettings(props: MediaPlayerSettingsProps) {
 		availableCaptions = [],
 		isCaptionLoading = false,
 		hasCaptions = false,
+		qualityLevels = DEFAULT_QUALITY_LEVELS,
+		currentQualityLevel = null,
+		onQualityLevelChange,
 		...settingsProps
 	} = props;
 
@@ -3632,6 +3683,36 @@ function MediaPlayerSettings(props: MediaPlayerSettingsProps) {
 		return currentRendition.id ?? "Auto";
 	}, [selectedRenditionId, mediaRenditionList]);
 
+	const hasQualityLevels =
+		qualityLevels.length > 0 && typeof onQualityLevelChange === "function";
+	const selectedQualityLabel = getQualityLevelSelectionLabel(
+		qualityLevels,
+		currentQualityLevel,
+	);
+	const qualityOptions = hasQualityLevels
+		? qualityLevels.map((level) => ({
+				id: level.id,
+				label: formatQualityLevel(level),
+				height: level.height ?? 0,
+				selected: level.id === currentQualityLevel,
+			}))
+		: mediaRenditionList.map((rendition) => ({
+				id: rendition.id ?? "",
+				label: rendition.height
+					? `${rendition.height}p`
+					: rendition.width
+						? `${rendition.width}p`
+						: (rendition.id ?? "Unknown"),
+				height: rendition.height ?? 0,
+				selected: rendition.id === selectedRenditionId,
+			}));
+	const autoQualitySelected = hasQualityLevels
+		? isAutoQualityLevel(currentQualityLevel)
+		: !selectedRenditionId;
+	const qualityBadgeLabel = hasQualityLevels
+		? selectedQualityLabel
+		: selectedRenditionLabel;
+
 	const onOpenChange = React.useCallback(
 		(open: boolean) => {
 			store.setState("menuOpen", open);
@@ -3707,52 +3788,47 @@ function MediaPlayerSettings(props: MediaPlayerSettingsProps) {
 						{enhancedAudioEnabled && <CheckIcon />}
 					</DropdownMenuItem>
 				)}
-				{context.isVideo && mediaRenditionList.length > 0 && (
-					<DropdownMenuSub>
-						<DropdownMenuSubTrigger>
-							<span className="flex-1">Quality</span>
-							<Badge variant="outline" className="rounded">
-								{selectedRenditionLabel}
-							</Badge>
-						</DropdownMenuSubTrigger>
-						<DropdownMenuSubContent>
-							<DropdownMenuItem
-								className="justify-between"
-								onSelect={() => onRenditionChange("auto")}
-							>
-								Auto
-								{!selectedRenditionId && <CheckIcon />}
-							</DropdownMenuItem>
-							{mediaRenditionList
-								.slice()
-								.sort((a, b) => {
-									const aHeight = a.height ?? 0;
-									const bHeight = b.height ?? 0;
-									return bHeight - aHeight;
-								})
-								.map((rendition) => {
-									const label = rendition.height
-										? `${rendition.height}p`
-										: rendition.width
-											? `${rendition.width}p`
-											: (rendition.id ?? "Unknown");
-
-									const selected = rendition.id === selectedRenditionId;
-
-									return (
+				{context.isVideo &&
+					(hasQualityLevels || mediaRenditionList.length > 0) && (
+						<DropdownMenuSub>
+							<DropdownMenuSubTrigger>
+								<span className="flex-1">Quality</span>
+								<Badge variant="outline" className="rounded">
+									{qualityBadgeLabel}
+								</Badge>
+							</DropdownMenuSubTrigger>
+							<DropdownMenuSubContent>
+								<DropdownMenuItem
+									className="justify-between"
+									onSelect={() =>
+										hasQualityLevels
+											? onQualityLevelChange?.(AUTO_QUALITY_LEVEL)
+											: onRenditionChange(AUTO_QUALITY_LEVEL)
+									}
+								>
+									Auto
+									{autoQualitySelected && <CheckIcon />}
+								</DropdownMenuItem>
+								{qualityOptions
+									.slice()
+									.sort((a, b) => b.height - a.height)
+									.map((quality) => (
 										<DropdownMenuItem
-											key={rendition.id}
+											key={quality.id}
 											className="justify-between"
-											onSelect={() => onRenditionChange(rendition.id ?? "")}
+											onSelect={() =>
+												hasQualityLevels
+													? onQualityLevelChange?.(quality.id)
+													: onRenditionChange(String(quality.id))
+											}
 										>
-											{label}
-											{selected && <CheckIcon />}
+											{quality.label}
+											{quality.selected && <CheckIcon />}
 										</DropdownMenuItem>
-									);
-								})}
-						</DropdownMenuSubContent>
-					</DropdownMenuSub>
-				)}
+									))}
+							</DropdownMenuSubContent>
+						</DropdownMenuSub>
+					)}
 				{hasCaptions && (
 					<DropdownMenuSub>
 						<DropdownMenuSubTrigger disabled={isCaptionLoading}>
@@ -3943,4 +4019,15 @@ export {
 	useStoreSelector as useMediaPlayerStore,
 };
 
-export type { CaptionOption, CaptionLanguage };
+export {
+	formatQualityLevel,
+	getQualityLevelSelectionLabel,
+	isAutoQualityLevel,
+};
+
+export type {
+	CaptionOption,
+	CaptionLanguage,
+	MediaPlayerQualityLevel,
+	QualityLevelSelection,
+};
