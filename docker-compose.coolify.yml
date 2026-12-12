@@ -6,8 +6,8 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
-      minio:
-        condition: service_healthy
+      minio-setup:
+        condition: service_completed_successfully
     environment:
       CAP_CHROME_EXTENSION_ID: ${CAP_CHROME_EXTENSION_ID:-}
       SERVICE_URL_CAP_WEB_3000: ''
@@ -78,14 +78,8 @@ services:
       - 'cap-mysql-data:/var/lib/mysql'
     healthcheck:
       test:
-        - CMD
-        - mysqladmin
-        - ping
-        - '-h'
-        - localhost
-        - '-u'
-        - cap
-        - '-p${SERVICE_PASSWORD_MYSQL}'
+        - CMD-SHELL
+        - MYSQL_PWD="$$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1 -u cap -D cap -N -e 'SELECT 1'
       interval: 10s
       timeout: 5s
       retries: 10
@@ -117,7 +111,12 @@ services:
     depends_on:
       minio:
         condition: service_healthy
-    entrypoint: "/bin/sh -c \" mc alias set capminio http://minio:9000 capadmin $${SERVICE_PASSWORD_MINIO}; mc mb capminio/cap --ignore-existing; exit 0; \"\n"
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        mc alias set capminio http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"
+        mc mb "capminio/$$S3_BUCKET" --ignore-existing
     environment:
       MINIO_ROOT_USER: capadmin
       MINIO_ROOT_PASSWORD: '${SERVICE_PASSWORD_MINIO}'

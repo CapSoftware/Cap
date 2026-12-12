@@ -11,6 +11,9 @@ on:
       - "docker-compose.coolify.yml"
       - "apps/media-server/**"
       - "apps/web/Dockerfile"
+      - "apps/web/instrumentation.node.ts"
+      - "scripts/setup-self-hosting.sh"
+      - "scripts/validate-self-hosting-secrets.sh"
       - ".github/workflows/test-self-hosting.yml"
   pull_request:
     paths:
@@ -18,6 +21,9 @@ on:
       - "docker-compose.coolify.yml"
       - "apps/media-server/**"
       - "apps/web/Dockerfile"
+      - "apps/web/instrumentation.node.ts"
+      - "scripts/setup-self-hosting.sh"
+      - "scripts/validate-self-hosting-secrets.sh"
       - ".github/workflows/test-self-hosting.yml"
 
 jobs:
@@ -57,6 +63,16 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      - name: Configure self-hosting credentials
+        shell: bash
+        run: |
+          if docker compose config --quiet 2>/dev/null; then
+            echo "Compose accepted an unconfigured installation."
+            exit 1
+          fi
+          sh scripts/setup-self-hosting.sh
+          docker compose config --format json | jq -e '[.services[].ports[]?.host_ip] | length == 3 and all(. == "127.0.0.1")' > /dev/null
+
       - name: Start Cap with Docker Compose
         run: |
           echo "Starting Cap..."
@@ -66,25 +82,25 @@ jobs:
       - name: Wait for MySQL to be healthy
         run: |
           echo "Waiting for MySQL..."
-          timeout 120 bash -c 'until docker inspect cap-mysql --format="{{.State.Health.Status}}" 2>/dev/null | grep -q "healthy"; do sleep 2; done'
+          timeout 120 bash -c 'until docker inspect cap-mysql --format="{{.State.Health.Status}}" 2>/dev/null | grep -qx "healthy"; do sleep 2; done'
           echo "MySQL is healthy"
 
       - name: Wait for MinIO to be healthy
         run: |
           echo "Waiting for MinIO..."
-          timeout 60 bash -c 'until docker inspect cap-minio --format="{{.State.Health.Status}}" 2>/dev/null | grep -q "healthy"; do sleep 2; done'
+          timeout 60 bash -c 'until docker inspect cap-minio --format="{{.State.Health.Status}}" 2>/dev/null | grep -qx "healthy"; do sleep 2; done'
           echo "MinIO is healthy"
 
       - name: Wait for Media Server to be healthy
         run: |
           echo "Waiting for Media Server..."
-          timeout 60 bash -c 'until docker inspect cap-media-server --format="{{.State.Health.Status}}" 2>/dev/null | grep -q "healthy"; do sleep 2; done'
+          timeout 60 bash -c 'until docker inspect cap-media-server --format="{{.State.Health.Status}}" 2>/dev/null | grep -qx "healthy"; do sleep 2; done'
           echo "Media Server is healthy"
 
       - name: Wait for Cap Web to be healthy
         run: |
           echo "Waiting for Cap Web..."
-          timeout 180 bash -c 'until docker inspect cap-web --format="{{.State.Health.Status}}" 2>/dev/null | grep -q "healthy"; do sleep 2; done'
+          timeout 180 bash -c 'until docker inspect cap-web --format="{{.State.Health.Status}}" 2>/dev/null | grep -qx "healthy"; do sleep 2; done'
           echo "Cap Web is healthy"
 
       - name: Show service status
@@ -126,7 +142,7 @@ jobs:
       - name: Test database has tables
         run: |
           echo "Testing database..."
-          tables=$(docker exec cap-mysql mysql -ucap -pcap-local-pwd-123 cap -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='cap';" -s -N 2>/dev/null)
+          tables=$(docker exec cap-mysql sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u cap cap -e "$1" -s -N' sh "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='cap';")
           if [ "$tables" -gt 0 ]; then
             echo "✓ Database has $tables tables (migrations ran successfully)"
           else
@@ -134,16 +150,17 @@ jobs:
             exit 1
           fi
 
-      - name: Test MinIO bucket exists
+      - name: Verify private MinIO storage
+        shell: bash
         run: |
-          echo "Testing MinIO bucket..."
-          if docker compose logs minio-setup 2>&1 | grep -q "Bucket created successfully\|already exists"; then
-            echo "✓ MinIO bucket is configured"
-          else
-            echo "✗ MinIO bucket setup failed"
-            docker compose logs minio-setup
-            exit 1
-          fi
+          stored=$(docker compose run --rm --no-deps -T --entrypoint /bin/sh minio-setup -ec '
+            mc alias set capminio http://minio:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null
+            printf "%s" cap-storage-check | mc pipe capminio/cap/self-hosting-smoke >/dev/null
+            mc cat capminio/cap/self-hosting-smoke
+          ')
+          test "$stored" = cap-storage-check
+          status=$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:9000/cap/self-hosting-smoke)
+          test "$status" = 403
 
       - name: Show Cap Web logs
         if: always()
