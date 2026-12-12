@@ -14,6 +14,8 @@ Cap Infra is Cap's usage-billed API for building video and speech into your own 
 
 - Overview and a copyable agent setup prompt: https://cap.so/infra (as Markdown: https://cap.so/infra.md)
 - Cap Infra docs index for agents: https://cap.so/infra/llms.txt, and every Cap Infra doc in one Markdown file: https://cap.so/infra/llms-full.txt
+- Fastest path, from a secret key to a playing video: `npx -y @cap.so/infra-mcp quickstart --json` with the key in `CAP_SECRET_KEY`. It uploads a sample clip (or a file path or https video link you pass), waits until it is ready and prints the share link, embed snippet and playback links as one JSON object. Guide: https://cap.so/docs/api/agent-quickstart
+- Next.js starter app with browser upload, processing state, the Cap player with captions and the `video.ready` webhook: https://github.com/CapSoftware/Cap/tree/main/examples/infra-nextjs (`npx create-next-app@latest my-video-app --example https://github.com/CapSoftware/Cap/tree/main/examples/infra-nextjs`)
 - Get started, from a new app to a playing video: https://cap.so/docs/api/get-started
 - REST reference: https://cap.so/docs/api/rest-api
 - OpenAPI 3.1 description (take every path and field name from it): https://cap.so/openapi.json
@@ -21,7 +23,7 @@ Cap Infra is Cap's usage-billed API for building video and speech into your own 
 - Webhooks: https://cap.so/docs/api/webhooks
 - Console, where an app and its keys are created: https://cap.so/dashboard/infra
 - Hosted MCP server for agents: `https://cap.so/api/developer/mcp` (Streamable HTTP, `Authorization: Bearer <csk_ key>`). Setup: https://cap.so/docs/api/get-started#10-use-with-agents-mcp. Server card: https://cap.so/.well-known/mcp/infra/server-card.json. It has no OAuth.
-- Local MCP server, which uploads a file from disk in one call: `npx -y @cap.so/infra-mcp` with the key in `CAP_SECRET_KEY`. https://www.npmjs.com/package/@cap.so/infra-mcp
+- Local MCP server (stdio), which uploads a file from disk in one call: `npx -y @cap.so/infra-mcp` with the key in `CAP_SECRET_KEY`. https://www.npmjs.com/package/@cap.so/infra-mcp
 - **Auth.** Send the app's secret key (`csk_`) as `Authorization: Bearer <key>`, from server code only. It never goes into browser code. For an upload from the browser, the server calls `POST /api/developer/v1/uploads` and gives the browser the short-lived upload token (`cut_`) it returns, which works for that one video. A public `cpk_` key cannot create or upload videos.
 - **Import from a URL.** For a video file already at a public https URL, send `POST /api/developer/v1/videos` with `{"url": "https://..."}` and Cap downloads and encodes it, with no upload. The answer is the video in status `uploading` with an `import` object; then poll as below. Private, non-https and dead links, web pages and files over 36 GB are refused on the request (`url_not_allowed`, `url_unreachable`, `unsupported_format`, `too_large`). The whole file must download within 10 minutes (about 8 MB/s for a 4.7 GB file), or the video ends `errored` with `download_timeout`; upload larger files instead. 2 imports per app at once, 30 per key per hour.
 - **Rate limits.** A secret key allows 300 requests a minute across the REST endpoints, and all the keys of one account together 1,200 a minute. Each upload token allows 1,200 a minute across the upload endpoints. Requests with a rejected key or token are limited to 30 a minute per address. On a `429`, wait for the `Retry-After` seconds, then retry.
@@ -107,6 +109,7 @@ For Loom imports, `--space` takes one Cap space name rather than a folder path. 
 - Sharing: https://cap.so/docs/sharing/share-a-cap
 - Self-hosting: https://cap.so/docs/self-hosting
 - Cap Infra: https://cap.so/infra
+- Cap Infra agent quickstart: https://cap.so/docs/api/agent-quickstart
 - Cap Infra get started: https://cap.so/docs/api/get-started
 - Cap Infra REST API: https://cap.so/docs/api/rest-api
 - Cap Infra OpenAPI description: https://cap.so/openapi.json

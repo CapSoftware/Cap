@@ -324,7 +324,7 @@
     },
     "packages/infra-mcp": {
       "name": "@cap/infra-mcp",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "bin": {
         "cap-infra-mcp": "./dist/bin.js",
       },
