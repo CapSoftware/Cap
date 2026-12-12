@@ -54,6 +54,8 @@ use crate::{
 mod window_shot_picker;
 
 mod all_in_one_hud;
+#[cfg(target_os = "linux")]
+mod control_strip;
 mod display_icon;
 
 #[cfg(target_os = "linux")]
@@ -1775,6 +1777,8 @@ pub struct OverlayWindow {
     refresh_rate: f64,
     focus: gpui::FocusHandle,
     crop: Option<AreaRect>,
+    #[cfg(target_os = "linux")]
+    control_strip: control_strip::Choice,
     drag: Option<AreaDrag>,
     snap_guides: Vec<SnapGuide>,
     /// The aspect ratio a drawn or resized area keeps, `None` for free.
@@ -2050,6 +2054,8 @@ impl OverlayWindow {
             refresh_rate: display.refresh_rate(),
             focus: cx.focus_handle(),
             crop: locked_area,
+            #[cfg(target_os = "linux")]
+            control_strip: control_strip::Choice::Unavailable,
             drag: None,
             snap_guides: Vec::new(),
             area_ratio: stored_area_ratio(),
@@ -2104,6 +2110,10 @@ impl OverlayWindow {
             _main_subscription: main_subscription,
         };
         overlay.seed_all_in_one(cx);
+        #[cfg(target_os = "linux")]
+        if overlay.select.read(cx).mode == Some(TargetType::Display) {
+            Self::check_control_strip(cx);
+        }
         overlay
     }
 
@@ -2190,6 +2200,18 @@ impl OverlayWindow {
         }
         let select = self.select.read(cx);
         let min = area_min_size(select.recording_mode);
+        #[cfg(target_os = "linux")]
+        if select.mode == Some(TargetType::Display)
+            && select.recording_mode == Mode::Studio
+            && self.control_strip == control_strip::Choice::Selected
+        {
+            return self
+                .control_strip_option(cx)
+                .map(|area| ScreenCaptureTarget::Area {
+                    screen: self.display_id.clone(),
+                    bounds: area.scaled(self.capture_scale).to_bounds(),
+                });
+        }
         match select.mode? {
             TargetType::Display => Some(ScreenCaptureTarget::Display {
                 id: self.display_id.clone(),
@@ -3237,11 +3259,23 @@ impl OverlayWindow {
 
     fn render_display_variant(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let over = self.is_active_display(window, cx);
-        let resolution = self
-            .physical_size
-            .map(|(width, height)| display_details(width, height, self.refresh_rate));
+        #[cfg(target_os = "linux")]
+        let strip = self.control_strip_option(cx);
+        #[cfg(not(target_os = "linux"))]
+        let strip: Option<AreaRect> = None;
+        #[cfg(target_os = "linux")]
+        let crop = strip.filter(|_| self.control_strip == control_strip::Choice::Selected);
+        #[cfg(not(target_os = "linux"))]
+        let crop: Option<AreaRect> = None;
+        let resolution = self.physical_size.map(|(width, height)| {
+            #[cfg(target_os = "linux")]
+            let (width, height) = crop.map_or((width, height), |area| {
+                control_strip::recorded_size((width, height), self.display_size.1, area.height)
+            });
+            display_details(width, height, self.refresh_rate)
+        });
 
-        div()
+        let display = div()
             .size_full()
             .relative()
             .flex()
@@ -3259,8 +3293,14 @@ impl OverlayWindow {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(Theme::with_alpha(rgb(Theme::TARGET_HIGHLIGHT), HIGHLIGHT_WASH))
+                        .bg(Theme::with_alpha(
+                            rgb(Theme::TARGET_HIGHLIGHT),
+                            HIGHLIGHT_WASH,
+                        ))
                         .border_2()
+                        .when_some(crop, |view, area| {
+                            view.bottom(px(self.display_size.1 - area.height))
+                        })
                         .border_color(Theme::with_alpha(rgb(Theme::TARGET_HIGHLIGHT), 0.9)),
                 )
             })
@@ -3270,6 +3310,13 @@ impl OverlayWindow {
                     .flex()
                     .flex_col()
                     .items_center()
+                    .when_some(strip, |view, area| {
+                        if area.height < 560. {
+                            view.pb(px(self.display_size.1 - area.height))
+                        } else {
+                            view
+                        }
+                    })
                     .child(self.display_icon.image(self.display_size).mb(px(12.)))
                     .child(
                         plate_heading(SharedString::from(self.display_name.clone()))
@@ -3284,7 +3331,12 @@ impl OverlayWindow {
                             })),
                     )
                     .child(self.render_controls_cluster(self.target(cx), false, cx)),
-            )
+            );
+        #[cfg(target_os = "linux")]
+        let display = display.when_some(strip, |view, area| {
+            view.child(self.render_control_strip(area, cx))
+        });
+        display
     }
 
     /// The dimmed screen with the hovered window's rectangle rimmed in blue,
@@ -3396,6 +3448,11 @@ impl OverlayWindow {
     /// A click on the window picker takes the window under the pointer, or
     /// the display over the desktop.
     fn pick_window(&mut self, modifiers: gpui::Modifiers, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if app_windows::uses_wayland() {
+            cx.defer(crate::screenshot::take_wayland_window_screenshot);
+            return;
+        }
         let listed = self.window_stack_loaded && cfg!(target_os = "macos");
         let picked = if listed {
             self.window_hover.clone()
@@ -7111,10 +7168,9 @@ impl OverlayWindow {
 
     /// See `capture_overlay::stills_under_gnome_picker`.
     fn still_under_gnome_picker(&self, cx: &App) -> Option<Arc<gpui::RenderImage>> {
-        if self.select.read(cx).recording_mode != Mode::Screenshot
-            || !crate::capture_overlay::stills_under_gnome_picker(|| {
-                cx.global::<app_windows::AppWindows>().overlays.len()
-            })
+        if !crate::capture_overlay::stills_under_gnome_picker(|| {
+            cx.global::<app_windows::AppWindows>().overlays.len()
+        })
         {
             return None;
         }

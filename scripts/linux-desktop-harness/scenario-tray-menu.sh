@@ -21,6 +21,7 @@ count() { sed 's/\x1b\[[0-9;]*m//g' "$log" 2>/dev/null | grep -c -- "$1" || true
 mkdir -p "$out/profile"
 cat >"$out/profile/store" <<'JSON'
 {
+  "linuxRecordingControls": { "gnome": false, "kwin": false, "xfwm": false },
   "general_settings": {
     "hasCompletedOnboarding": true,
     "didAskAboutUrlSchemeApi": true,

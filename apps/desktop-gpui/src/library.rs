@@ -1093,6 +1093,116 @@ pub(crate) fn delete_recording_directory_for_automation(path: &Path) -> Result<(
     )
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn delete_cancelled_countdown(
+    project: &Path,
+    original: &std::fs::File,
+) -> Result<(), String> {
+    delete_recording_after_check(&known_recordings_dirs(), project, |path| {
+        check_cancelled_countdown(path, original).map_err(|error| error.to_string())
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn empty_countdown_audio(path: &Path) -> anyhow::Result<bool> {
+    use std::io::Read as _;
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 || meta.len() > 8192 {
+        return Ok(false);
+    }
+    let mut bytes = Vec::new();
+    file.take(8193).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != meta.len() {
+        return Ok(false);
+    }
+    let mut remaining = bytes.as_slice();
+    for kind in [b"ftyp", b"moov"] {
+        let Some(header) = remaining.get(..8) else {
+            return Ok(false);
+        };
+        let size = u32::from_be_bytes(header[..4].try_into()?) as usize;
+        if &header[4..] != kind || size < 8 || size > remaining.len() {
+            return Ok(false);
+        }
+        remaining = &remaining[size..];
+    }
+    Ok(remaining.is_empty())
+}
+
+#[cfg(target_os = "linux")]
+fn check_cancelled_countdown(path: &Path, original: &std::fs::File) -> anyhow::Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    let expected = original.metadata()?;
+    let current = path.symlink_metadata()?;
+    anyhow::ensure!(
+        current.is_dir() && current.dev() == expected.dev() && current.ino() == expected.ino(),
+        "The countdown project changed"
+    );
+    let mut pending = vec![PathBuf::new()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(path.join(&dir))? {
+            let entry = entry?;
+            let relative = dir.join(entry.file_name());
+            let kind = entry.file_type()?;
+            let name = relative.to_str().unwrap_or_default();
+            if kind.is_dir()
+                && matches!(
+                    name,
+                    "content"
+                        | "content/cursors"
+                        | "content/segments"
+                        | "content/empty-segments"
+                        | "content/empty-segments/segment-0-0"
+                        | "content/empty-segments/segment-0-0/display"
+                        | "content/empty-segments/segment-0-0/camera"
+                )
+            {
+                pending.push(relative);
+                continue;
+            }
+            if kind.is_file()
+                && matches!(
+                    name,
+                    "content/empty-segments/segment-0-0/audio-input.m4a"
+                        | "content/empty-segments/segment-0-0/system_audio.m4a"
+                )
+                && empty_countdown_audio(&entry.path())?
+            {
+                continue;
+            }
+            let cursor = name
+                .strip_prefix("content/cursors/cursor_")
+                .and_then(|name| name.strip_suffix(".png"))
+                .is_some_and(|id| id.parse::<u32>().is_ok());
+            anyhow::ensure!(
+                kind.is_file()
+                    && (cursor
+                        || matches!(
+                            name,
+                            ".recovery.lock"
+                                | "recording-meta.json"
+                                | "content/empty-segments/segment-0-0/cursor.json"
+                        )),
+                "The countdown project contains unexpected files"
+            );
+        }
+    }
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path.join("recording-meta.json"))?)?;
+    anyhow::ensure!(
+        metadata["segments"].as_array().is_some_and(Vec::is_empty)
+            && metadata["status"]["status"] == "Failed",
+        "The countdown project is not empty"
+    );
+    Ok(())
+}
+
 fn delete_recording_after_check(
     dirs: &[PathBuf],
     path: &Path,
@@ -2476,6 +2586,56 @@ mod tests {
     /// sleep can leave two bundles tied and sorted in directory order.
     fn next_timestamp() {
         std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cancelled_countdown_requires_the_original_empty_failed_project() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("countdown.cap");
+        let segment = project.join("content/empty-segments/segment-0-0");
+        let display = segment.join("display");
+        std::fs::create_dir_all(&display).unwrap();
+        std::fs::write(segment.join("cursor.json"), "{}").unwrap();
+        let original = std::fs::File::open(&project).unwrap();
+        let metadata = project.join("recording-meta.json");
+        std::fs::write(&metadata, r#"{"segments":[],"status":{"status":"Failed"}}"#).unwrap();
+        check_cancelled_countdown(&project, &original).unwrap();
+        let camera = segment.join("camera");
+        std::fs::create_dir(&camera).unwrap();
+        check_cancelled_countdown(&project, &original).unwrap();
+        for track in ["audio-input.m4a", "system_audio.m4a"] {
+            let path = segment.join(track);
+            let header = b"\0\0\0\x0cftypM4A \0\0\0\x08moov";
+            std::fs::write(&path, header).unwrap();
+            check_cancelled_countdown(&project, &original).unwrap();
+            std::fs::write(&path, [header.as_slice(), b"\0\0\0\x0cmdatkeep"].concat()).unwrap();
+            assert!(check_cancelled_countdown(&project, &original).is_err());
+            std::fs::write(&path, &header[..header.len() - 1]).unwrap();
+            assert!(check_cancelled_countdown(&project, &original).is_err());
+            std::fs::remove_file(path).unwrap();
+        }
+        let frame = camera.join("frame.m4s");
+        std::fs::write(&frame, b"keep").unwrap();
+        assert!(check_cancelled_countdown(&project, &original).is_err());
+        std::fs::remove_file(frame).unwrap();
+        let unexpected = display.join("video.m4s");
+        std::fs::write(&unexpected, b"keep").unwrap();
+        assert!(check_cancelled_countdown(&project, &original).is_err());
+        std::fs::remove_file(&unexpected).unwrap();
+        std::os::unix::fs::symlink(&metadata, project.join(".recovery.lock")).unwrap();
+        assert!(check_cancelled_countdown(&project, &original).is_err());
+        std::fs::remove_file(project.join(".recovery.lock")).unwrap();
+        std::fs::write(
+            &metadata,
+            r#"{"segments":[{}],"status":{"status":"Failed"}}"#,
+        )
+        .unwrap();
+        assert!(check_cancelled_countdown(&project, &original).is_err());
+        std::fs::rename(&project, root.path().join("old.cap")).unwrap();
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(&metadata, r#"{"segments":[],"status":{"status":"Failed"}}"#).unwrap();
+        assert!(check_cancelled_countdown(&project, &original).is_err());
     }
 
     #[test]

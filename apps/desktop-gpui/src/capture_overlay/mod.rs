@@ -779,6 +779,16 @@ pub fn opening_grab(mode: TargetType, recording_mode: Mode, freeze: bool) -> Opt
     }
 }
 
+#[cfg(target_os = "linux")]
+fn gnome_backdrop(
+    mode: TargetType,
+    allowed: bool,
+    needs_still: impl FnOnce() -> bool,
+) -> Option<OpeningGrab> {
+    (allowed && matches!(mode, TargetType::Display | TargetType::Area) && needs_still())
+        .then_some(OpeningGrab::Backdrop)
+}
+
 pub fn opening_grab_needed(grab: OpeningGrab, magnifier: bool) -> bool {
     grab == OpeningGrab::Freeze
         || crate::overlay_backdrop::SUPPORTED
@@ -868,7 +878,14 @@ pub fn freeze_first(
     let first = armed_timer(cx).is_none()
         && cx.global::<crate::app_windows::AppWindows>().overlays.is_empty();
     let settings = CaptureSettings::load();
-    let Some(grab) = opening_grab(mode, recording_mode, settings.freeze_enabled())
+    let grab = opening_grab(mode, recording_mode, settings.freeze_enabled());
+    #[cfg(target_os = "linux")]
+    let grab = grab.or_else(|| {
+        gnome_backdrop(mode, crate::screenshot::can_grab_picker_backdrop(), || {
+            stills_under_gnome_picker(|| scap_targets::Display::list().len())
+        })
+    });
+    let Some(grab) = grab
         .filter(|_| first)
         .filter(|grab| opening_grab_needed(*grab, settings.magnifier_enabled()))
     else {
@@ -968,7 +985,7 @@ pub fn freeze_first(
             }
             reopen(cx);
             #[cfg(target_os = "linux")]
-            if grabbed_nothing {
+            if grabbed_nothing && recording_mode == Mode::Screenshot {
                 crate::screenshot::ask_for_wayland_screenshots_with_picker(cx);
             }
         });

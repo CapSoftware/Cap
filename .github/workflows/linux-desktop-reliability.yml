@@ -558,7 +558,8 @@ jobs:
             exit 1
           fi
           for line in timer_fired=yes timer_click_reached_window=yes timer_ring_cancel=yes timer_cancel_took_nothing=yes \
-            pin_locked_click_through=1 pin_hidden_unlocked_click_through=2 copy_pixels=0 copy_clipboard=image; do
+            pin_locked_click_through=1 pin_hidden_unlocked_click_through=2 scroll_editor=visible-and-fitted \
+            copy_pixels=0 copy_clipboard=image; do
             grep -qx "$line" "$result"
           done
           grep -Eq '^magnifier=loupe=[1-9]' "$result"
@@ -879,8 +880,8 @@ jobs:
     name: Record on niri
     needs: build
     # niri 26.04 shares screencasts only as DMA-BUFs with a mandatory
-    # modifier (GitHub #2941). It refuses software rendering, so this builds
-    # the release with only that check removed and runs it on vkms.
+    # modifier (GitHub #2941). The vkms fixture enables software rendering
+    # and waits for frames when software EGL cannot export a fence.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

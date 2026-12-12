@@ -101,6 +101,26 @@ wait_log() {
   return 1
 }
 
+confirm_visible_controls() {
+  [[ ${DESKTOP:-gnome} == gnome && ${GNOME_TRAY:-1} == 0 && $pid =~ ^[0-9]+$ ]] || return 1
+  local button=""
+  gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+    --method org.gnome.Shell.Eval 'Main.overview.hide()' >/dev/null 2>&1
+  sleep 1
+  button=$(gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+    --method org.gnome.Shell.Eval "(() => {
+      const windows = global.display.list_all_windows().filter(w =>
+        w.get_pid() === $pid && /^(Cap|so\.cap\.Cap)$/.test(w.get_wm_class() || '') &&
+        w.showing_on_its_workspace() && w.get_frame_rect().width === 360);
+      if (windows.length !== 1) return '';
+      const r = windows[0].get_frame_rect();
+      return [r.x + 180, r.y + Math.round(r.height / 2) + 28].join(' ');
+    })()" 2>/dev/null | sed -n "s/^(true, '\\(.*\\)')$/\\1/p" | tr -d '"')
+  [[ $button =~ ^[0-9]+[[:space:]][0-9]+$ ]] || return 1
+  point "$button"
+  wait_log "recording with Cap's controls visible" 5
+}
+
 attempt() {
   local n=$1 started_before finished_before restored_before control=none began=$SECONDS
   started_before=$(count "recording started")
@@ -119,7 +139,10 @@ attempt() {
       if grep "recording Stop control ready" "$log" | tail -1 | grep -q "tray icon"; then control=tray; else control=shortcut; fi
       break
     fi
-    if [[ $(count "recording with Cap's controls visible") -gt 0 ]]; then control=visible; break; fi
+    if [[ $(count "waiting for consent to include recording controls") -gt 0 ]]; then
+      if confirm_visible_controls; then control=visible; fi
+      break
+    fi
     if [[ $(tray_items) -gt 0 ]]; then control=tray; break; fi
     if [[ -n "${PRESS_AFTER:-}" && $((SECONDS - began)) -ge $PRESS_AFTER ]]; then control=shortcut; break; fi
   done

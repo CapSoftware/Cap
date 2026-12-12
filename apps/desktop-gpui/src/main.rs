@@ -84,6 +84,12 @@ mod linux_display;
 #[cfg(target_os = "linux")]
 mod linux_controls_place;
 #[cfg(target_os = "linux")]
+mod linux_controls_gnome;
+#[cfg(target_os = "linux")]
+mod linux_controls_kwin;
+#[cfg(target_os = "linux")]
+mod linux_controls_x11;
+#[cfg(target_os = "linux")]
 mod linux_hand_off;
 #[cfg(target_os = "linux")]
 mod linux_input;

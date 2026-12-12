@@ -1124,6 +1124,24 @@ delete_recording_confirm = "确定要删除这段录制吗？"
 delete_screenshot_confirm = "确定要删除这张截图吗？"
 
 [main.clean_capture]
+strip_title = "为控制栏预留空间"
+strip_body = "裁掉屏幕底部，避免控制栏出现在视频中。"
+visible_title = "录制时显示控制栏？"
+visible_body = "没有可用于停止录制的快捷键或托盘图标。控制栏将出现在视频中。"
+visible_action = "连同控制栏一起录制"
+controls = "悬浮录制控制栏"
+checking = "正在检查录制控制栏…"
+kde = "使用 Cap 的 KWin 脚本在屏幕上暂停和停止录制。KDE 会在录制时隐藏控制栏。"
+gnome = "安装并启用 Cap 的 GNOME Shell 扩展，即可在屏幕上暂停和停止录制，且不会录入控制栏。你可能需要注销一次。"
+xfce = "直接在屏幕上暂停和停止录制，且不会录入控制栏。Cap 将使用 Xfce 自带的合成器。"
+enable = "启用控制栏"
+fallback = "其他控制方式"
+login_title = "完成设置"
+login = "注销 GNOME 并重新登录后即可使用控制栏。你也可以先不使用控制栏，立即录制。"
+failed_title = "控制栏不可用"
+failed = "Cap 无法在录制时隐藏控制栏。你可以继续使用常规控制方式。"
+lost = "Cap 与控制栏的连接已断开，录制已停止。"
+setting = "在支持的桌面上显示控制栏。Cap 会在启用扩展前征得你的同意。"
 title = "保持画面整洁"
 
 [main.clip]
@@ -1386,10 +1404,10 @@ paused_for_sleep = "由于你的 Mac 进入睡眠，录制已暂停。准备好�
 
 [controls.confirm]
 delete = "删除"
-delete_message = "确定要删除这段录制吗？"
+delete_message = "要删除这段录制吗？"
 delete_title = "确认删除"
 restart = "重新开始"
-restart_message = "确定要重新开始录制吗？当前录制将被丢弃。"
+restart_message = "当前录制将被丢弃。"
 restart_title = "确认重新开始"
 
 [controls.pause]
@@ -1400,6 +1418,7 @@ resuming = "正在继续录制…"
 unconfirmed = "无法确认录制状态。请使用“停止”。"
 
 [controls.stop]
+cancelling = "正在取消…"
 error = "错误"
 paused = "已暂停"
 pausing = "暂停中…"

@@ -19,6 +19,7 @@ mkdir -p "$profile/recordings" "$profile/logs"
 if [[ ! -f "$profile/store" ]]; then
   cat >"$profile/store" <<'JSON'
 {
+  "linuxRecordingControls": { "gnome": false, "kwin": false, "xfwm": false },
   "general_settings": {
     "hasCompletedOnboarding": true,
     "didAskAboutUrlSchemeApi": true,
@@ -34,6 +35,7 @@ if [[ ! -f "$profile/store" ]]; then
 JSON
 fi
 cap_profile_guard "$profile" || exit 1
+read -r -a launcher <<< "${CAP_LAUNCH_PREFIX:-}"
 env \
   CAP_GPUI_APP_DATA_DIR="$profile" \
   CAP_GPUI_RECORDINGS_DIR="$profile/recordings" \
@@ -41,6 +43,6 @@ env \
   CAP_GPUI_AUTO_NO_MIC=1 \
   RUST_LOG="${RUST_LOG:-info}" \
   "$@" \
-  ${CAP_LAUNCH_PREFIX:-} "$CAP_BIN" ${CAP_ARGS:+"$CAP_ARGS"} >"$HARNESS_OUT/$name.log" 2>&1 &
+  "${launcher[@]}" "$CAP_BIN" ${CAP_ARGS:+"$CAP_ARGS"} >"$HARNESS_OUT/$name.log" 2>&1 &
 echo $! >"$XDG_RUNTIME_DIR/$name.pid"
 echo $!

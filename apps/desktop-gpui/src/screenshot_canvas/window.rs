@@ -217,9 +217,20 @@ pub(crate) fn panel_growth(window: &Window) -> Option<(crate::platform::NativeWi
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn grow_for_panel(window: &mut Window) {
     let size = window.bounds().size;
-    if f32::from(size.height) < PANEL_WINDOW_HEIGHT {
-        window.resize(gpui::size(size.width, gpui::px(PANEL_WINDOW_HEIGHT)));
+    #[cfg(target_os = "linux")]
+    let wayland = window.wayland_surface().is_some();
+    #[cfg(not(target_os = "linux"))]
+    let wayland = false;
+    if let Some(height) = panel_resize_height(f32::from(size.height), wayland) {
+        window.resize(gpui::size(size.width, gpui::px(height)));
     }
+}
+
+// Wayland cannot tell us how much room is below the editor or move it up.
+// Keep the fitted size and let the background panel scroll.
+#[cfg(not(target_os = "macos"))]
+fn panel_resize_height(height: f32, wayland: bool) -> Option<f32> {
+    (!wayland && height < PANEL_WINDOW_HEIGHT).then_some(PANEL_WINDOW_HEIGHT)
 }
 
 /// The grown window in AppKit coordinates (origin at the bottom): the top
@@ -309,6 +320,17 @@ mod tests {
         // A capture from a 2x display keeps its points.
         info(2.);
         assert_eq!(size(), (1060., 743.));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn opening_background_preserves_the_fitted_wayland_height() {
+        for height in [503., 788., 875., 1080.] {
+            assert_eq!(super::panel_resize_height(height, true), None);
+        }
+        assert_eq!(super::panel_resize_height(788., false), Some(875.));
+        assert_eq!(super::panel_resize_height(875., false), None);
+        assert_eq!(super::panel_resize_height(1080., false), None);
     }
 
     #[test]

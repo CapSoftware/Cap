@@ -1126,6 +1126,24 @@ delete_recording_confirm = "Are you sure you want to delete this recording?"
 delete_screenshot_confirm = "Are you sure you want to delete this screenshot?"
 
 [main.clean_capture]
+strip_title = "Leave room for controls"
+strip_body = "Crop the bottom of the screen to keep the bar out of the video."
+visible_title = "Record with the bar visible?"
+visible_body = "No shortcut or tray icon is available to stop this recording. The controls will appear in your video."
+visible_action = "Record with the bar"
+controls = "Floating recording controls"
+checking = "Checking recording controls…"
+kde = "Use Cap’s KWin script to pause and stop on screen. KDE will keep the bar out of recordings."
+gnome = "Install and enable Cap’s GNOME Shell extension to pause and stop on screen without recording the bar. You may need to sign out once."
+xfce = "Pause and stop on screen without recording the bar. Cap will use Xfce’s built-in compositor."
+enable = "Enable controls"
+fallback = "Use other controls"
+login_title = "Finish setup after sign-in"
+login = "Sign out of GNOME and back in to use the bar. You can still record now without it."
+failed_title = "Controls unavailable"
+failed = "Cap couldn’t keep the bar out of the recording. You can continue with the usual controls."
+lost = "Cap lost the recording controls and stopped recording."
+setting = "Show the bar on supported desktops. Cap will ask before enabling an extension."
 title = "Keep your capture clean"
 
 [main.clip]
@@ -1388,10 +1406,10 @@ paused_for_sleep = "Recording paused because your Mac went to sleep. Resume when
 
 [controls.confirm]
 delete = "Delete"
-delete_message = "Are you sure you want to delete the recording?"
+delete_message = "Delete this recording?"
 delete_title = "Confirm delete"
 restart = "Restart"
-restart_message = "Are you sure you want to restart the recording? The current recording will be discarded."
+restart_message = "This will discard the current recording."
 restart_title = "Confirm restart"
 
 [controls.pause]
@@ -1402,6 +1420,7 @@ resuming = "Resuming recording…"
 unconfirmed = "Capture state is unconfirmed. Use Stop."
 
 [controls.stop]
+cancelling = { text = "Cancelling", max_px = 73, size = 14 }
 error = { text = "Error", max_px = 73, size = 14 }
 paused = { text = "Paused", max_px = 73, size = 14 }
 pausing = { text = "Pausing…", max_px = 73, size = 14 }

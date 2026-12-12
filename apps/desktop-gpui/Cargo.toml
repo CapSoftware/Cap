@@ -274,6 +274,7 @@ windows-sys = { version = "0.59", features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.11", default-features = false, features = ["tokio"] }
+zbus = { version = "5", default-features = false }
 # SIGTERM at logout and shutdown (`src/linux_session_end.rs`).
 tokio = { version = "1", features = ["signal"] }
 # Notes' reader-free capture: a PipeWire input stream of Cap's own. Already in
@@ -292,17 +293,16 @@ moxcms = "0.8"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # tests/accesskit_registry.rs drives AccessKit's Linux adapter against private
-# D-Bus daemons. All three are already in the tree through gpui.
+# D-Bus daemons. Both are already in the tree through gpui.
 accesskit = "0.24"
 accesskit_unix = "0.21"
-zbus = { version = "5", default-features = false }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 raw-window-handle = "0.6"
 # XTEST types back a Space a screenshot card took (`screenshot_card::typing`)
 # and Auto-Scroll's wheel clicks; SHAPE cuts click-through and see-through
 # parts out of X11 overlays. XFIXES reads the pointer drawn into screenshots.
-x11rb = { version = "0.13", features = ["shape", "xfixes", "xtest"] }
+x11rb = { version = "0.13", features = ["render", "shape", "xfixes", "xtest"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 # QR codes in Capture Text where the system recogniser reads text only

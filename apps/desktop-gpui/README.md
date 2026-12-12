@@ -745,6 +745,38 @@ drawn (synthetic drags are dropped without Accessibility). The area variant
 was verified end to end: a seeded 800×500 crop recorded a 1600×1000 (2×)
 display track.
 
+### Floating recording controls on Linux
+
+Choose **Display** or **Area** and click **Start Recording**. If the controls would be in
+the picture, Cap checks whether your desktop can keep them out of the video.
+Choose **Enable controls** to see the timer, pause, resume and stop with the
+mouse. Cap remembers your choice for that desktop. You can change it in
+**Settings → General → Recording**.
+
+- **KDE Plasma on Wayland** uses a temporary KWin script on KWin 6.6 or later
+  in the 6.x series. Other screenshot tools may include the bar even when
+  the video leaves it out.
+- **GNOME 46–50 on Wayland** uses the bundled Cap Recording Controls extension.
+  The first time you enable it, you may need to sign out of GNOME and back in.
+  You can disable the extension in the GNOME Extensions app.
+- **Xfce on X11** uses Xfwm4’s built-in compositor on a single display.
+  You can keep the bar visible even when your selection fills the screen.
+
+On a single display, Studio may offer **Leave room for controls** in the
+**Display** picker. This works on Hyprland and niri. Turn it on to crop the
+bottom of the screen. The blue outline and dimensions show what Cap will
+record. The bar sits below the outline. Each new selection starts with the
+whole display.
+
+On Wayland, choose the screen in the sharing dialog. The countdown in the
+bar starts after you share. If the dialog offers to remember your choice,
+you can select that option to avoid another prompt when you resume.
+
+If you choose **Use other controls**, or your desktop can’t hide the bar,
+follow the tray or shortcut instructions in Cap. When neither is available,
+Cap asks before recording the bar in your video. If the desktop stops hiding
+the floating controls during a recording, Cap stops to save your work.
+
 ### Stop links on Linux
 
 When you record a display or area, Cap keeps Stop requests off the screen.

@@ -399,6 +399,72 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (tr::main::sign_in::not_now(), "Not now"),
         (tr::main::sign_in::waiting(), "Waiting for your browser"),
         (tr::main::sign_in::title(), "Sign in to use Instant mode"),
+        (
+            tr::main::clean_capture::visible_title(),
+            "Record with the bar visible?",
+        ),
+        (
+            tr::main::clean_capture::visible_body(),
+            "No shortcut or tray icon is available to stop this recording. The controls will appear in your video.",
+        ),
+        (
+            tr::main::clean_capture::visible_action(),
+            "Record with the bar",
+        ),
+        (
+            tr::main::clean_capture::controls(),
+            "Floating recording controls",
+        ),
+        (
+            tr::main::clean_capture::strip_title(),
+            "Leave room for controls",
+        ),
+        (
+            tr::main::clean_capture::strip_body(),
+            "Crop the bottom of the screen to keep the bar out of the video.",
+        ),
+        (
+            tr::main::clean_capture::checking(),
+            "Checking recording controls…",
+        ),
+        (
+            tr::main::clean_capture::kde(),
+            "Use Cap’s KWin script to pause and stop on screen. KDE will keep the bar out of recordings.",
+        ),
+        (
+            tr::main::clean_capture::gnome(),
+            "Install and enable Cap’s GNOME Shell extension to pause and stop on screen without recording the bar. You may need to sign out once.",
+        ),
+        (
+            tr::main::clean_capture::xfce(),
+            "Pause and stop on screen without recording the bar. Cap will use Xfce’s built-in compositor.",
+        ),
+        (tr::main::clean_capture::enable(), "Enable controls"),
+        (tr::main::clean_capture::fallback(), "Use other controls"),
+        (
+            tr::main::clean_capture::login_title(),
+            "Finish setup after sign-in",
+        ),
+        (
+            tr::main::clean_capture::login(),
+            "Sign out of GNOME and back in to use the bar. You can still record now without it.",
+        ),
+        (
+            tr::main::clean_capture::failed_title(),
+            "Controls unavailable",
+        ),
+        (
+            tr::main::clean_capture::failed(),
+            "Cap couldn’t keep the bar out of the recording. You can continue with the usual controls.",
+        ),
+        (
+            tr::main::clean_capture::lost(),
+            "Cap lost the recording controls and stopped recording.",
+        ),
+        (
+            tr::main::clean_capture::setting(),
+            "Show the bar on supported desktops. Cap will ask before enabling an extension.",
+        ),
         (tr::main::clean_capture::title(), "Keep your capture clean"),
         (tr::main::recovery::title(), "Incomplete recording"),
         (tr::main::recovery::recover(), "Recover"),
@@ -449,6 +515,7 @@ fn main_surfaces_match_the_literals_they_replaced() {
         ),
         (tr::main::device::access::allow_access(), "Allow access"),
         (tr::controls::stop::starting(), "Starting"),
+        (tr::controls::stop::cancelling(), "Cancelling"),
         (tr::controls::stop::saving(), "Saving…"),
         (tr::controls::stop::resuming(), "Resuming…"),
         (tr::controls::stop::pausing(), "Pausing…"),
@@ -476,13 +543,13 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (tr::controls::confirm::restart_title(), "Confirm restart"),
         (
             tr::controls::confirm::restart_message(),
-            "Are you sure you want to restart the recording? The current recording will be discarded.",
+            "This will discard the current recording.",
         ),
         (tr::controls::confirm::restart(), "Restart"),
         (tr::controls::confirm::delete_title(), "Confirm delete"),
         (
             tr::controls::confirm::delete_message(),
-            "Are you sure you want to delete the recording?",
+            "Delete this recording?",
         ),
         (tr::controls::confirm::delete(), "Delete"),
         (
