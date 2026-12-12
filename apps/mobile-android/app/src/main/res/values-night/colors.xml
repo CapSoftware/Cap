@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="window_background">#111111</color>
+    <color name="widget_surface">#111111</color>
+    <color name="widget_text">#FCFCFC</color>
+    <color name="widget_text_secondary">#A9A9A9</color>
+    <color name="widget_action_instant">#FCFCFC</color>
+    <color name="widget_action_instant_text">#111111</color>
+    <color name="widget_action_screenshot">#2A2A2A</color>
+    <color name="widget_action_screenshot_text">#FCFCFC</color>
+    <color name="widget_ring_outer">#2A2A2A</color>
+    <color name="widget_ring_inner">#333333</color>
+</resources>
