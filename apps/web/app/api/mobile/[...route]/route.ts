@@ -1356,6 +1356,7 @@ const getOrganizationSettings = Effect.fn("Mobile.getOrganizationSettings")(
 					memberRole: Db.organizationMembers.role,
 					iconUrl: Db.organizations.iconUrl,
 					allowedEmailDomain: Db.organizations.allowedEmailDomain,
+					organizationSettings: Db.organizations.settings,
 					customDomain: Db.organizations.customDomain,
 					domainVerified: Db.organizations.domainVerified,
 				})
@@ -1395,6 +1396,8 @@ const getOrganizationSettings = Effect.fn("Mobile.getOrganizationSettings")(
 			canManage: role === "owner" || role === "admin",
 			iconUrl,
 			allowedEmailDomain: row.allowedEmailDomain || null,
+			allowPublicLinkOverride:
+				row.organizationSettings?.allowPublicLinkOverride === true,
 			customDomain: row.customDomain,
 			domainVerified: Boolean(row.domainVerified),
 		};
@@ -3831,9 +3834,15 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 										return yield* Effect.fail(new HttpApiError.BadRequest());
 									}
 
-									redirectUrl.searchParams.set("api_key", session.apiKey);
-									redirectUrl.searchParams.set("user_id", user.value.id);
-									return HttpServerResponse.redirect(redirectUrl.toString());
+									const callbackUrl = Mobile.createMobileAuthCallbackUrl(
+										redirectUrl,
+										{
+											apiKey: session.apiKey,
+											userId: user.value.id,
+											state: urlParams.state,
+										},
+									);
+									return HttpServerResponse.redirect(callbackUrl.toString());
 								}
 
 								return session;
@@ -3979,6 +3988,26 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 								);
 							}),
 						).pipe(withMobileVideoAccess(request, path.id)),
+					)
+					.handle("getCapSharingAudience", ({ path }) =>
+						withMappedErrors(
+							Effect.gen(function* () {
+								yield* assertMobileVideoOwner(path.id);
+								const state = yield* getLinkAccessState(path.id);
+								if (!state)
+									return yield* Effect.fail(new HttpApiError.NotFound());
+								const hasOrganizationRestriction = Boolean(
+									state.allowedEmailDomain?.trim(),
+								);
+								return {
+									hasOrganizationRestriction,
+									canOpenToAnyone:
+										hasOrganizationRestriction &&
+										state.organizationSettings?.allowPublicLinkOverride ===
+											true,
+								};
+							}),
+						),
 					)
 					.handle("updateCapSharing", ({ path, payload, request }) =>
 						withMappedErrors(

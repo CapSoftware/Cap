@@ -1,0 +1,718 @@
+package so.cap.mobile.services
+
+import android.Manifest
+import android.app.Activity
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.provider.Settings
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import so.cap.kit.RecordedSegment
+import so.cap.kit.RecordingClock
+import so.cap.kit.RecordingJob
+import so.cap.kit.RecordingTrack
+import so.cap.kit.RecordingUploads
+import so.cap.media.CaptureClock
+import so.cap.media.MicrophoneCapture
+import so.cap.media.ScreenCapture
+import so.cap.media.ScreenSize
+import so.cap.media.Segment
+import so.cap.media.SegmentTrack
+import so.cap.media.SegmentWriter
+import so.cap.media.SegmentWriterException
+import so.cap.media.VideoEncoderCapabilities
+import so.cap.media.VideoFormat
+import so.cap.mobile.CapApplication
+import so.cap.mobile.R
+import so.cap.mobile.features.record.RecordingVideoFormats
+
+class ScreenCaptureConsent : ActivityResultContract<Unit, Intent?>() {
+    override fun createIntent(context: Context, input: Unit): Intent =
+        context.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent()
+
+    override fun parseResult(resultCode: Int, intent: Intent?): Intent? = intent.takeIf {
+        resultCode == Activity.RESULT_OK
+    }
+}
+
+sealed interface ScreenRecordingState {
+    data object Idle : ScreenRecordingState
+
+    data class Counting(val recordingAt: Long) : ScreenRecordingState
+
+    data class Recording(
+        override val startedAt: Long,
+        override val pausedAt: Long? = null,
+        val limit: Duration? = null,
+    ) : ScreenRecordingState, TimedRecordingState {
+        override val paused: Boolean
+            get() = pausedAt != null
+
+        override fun elapsed(nowMillis: Long): Long = (pausedAt ?: nowMillis) - startedAt
+    }
+
+    data object Saving : ScreenRecordingState
+}
+
+class ScreenRecordingService : Service() {
+    private class Recording(
+        val job: RecordingJob,
+        val writer: SegmentWriter,
+        val capture: ScreenCapture,
+        val audio: MicrophoneCapture?,
+        val stops: ScreenRecordingStops,
+    )
+
+    private val services
+        get() = (application as CapApplication).services
+
+    private val main = Handler(Looper.getMainLooper())
+    private val scope = MainScope()
+    private val notifications
+        get() = services.notifications
+
+    private var startedAt = 0L
+    private var projection: MediaProjection? = null
+    private var failedStarts = 0
+    private var recording: Recording? = null
+    private var uploadFailure: String? = null
+    private var clock = RecordingClock(0)
+    private var bubble = false
+    private var types = 0
+    private var overlay: RecordingOverlay? = null
+    private var countdown: Job? = null
+    private var microphoneControl: ScreenMicrophoneControl? = null
+
+    private val projectionStopped =
+        object : MediaProjection.Callback() {
+            override fun onStop() = stop(ScreenRecordingStop.SYSTEM)
+        }
+
+    private val screenOff =
+        object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) =
+                stop(ScreenRecordingStop.LOCKED)
+        }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_START -> start(intent)
+            ACTION_STOP -> stop(ScreenRecordingStop.APP)
+            ACTION_STOP_FROM_NOTIFICATION -> stop(ScreenRecordingStop.NOTIFICATION)
+            ACTION_UPLOAD_FAILED -> uploadFailed(intent)
+            ACTION_DISCARD -> discard()
+            ACTION_CANCEL_COUNTDOWN -> cancelCountdown()
+            ACTION_TOGGLE_PAUSE -> togglePause()
+            ACTION_TOGGLE_MICROPHONE -> toggleMicrophone()
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        dismissOverlay()
+        clearCountdownRequest()
+        if (state.value is ScreenRecordingState.Counting) state.value = ScreenRecordingState.Idle
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    private fun start(intent: Intent) {
+        if (projection != null || state.value is ScreenRecordingState.Counting) return
+        val countdownSeconds = intent.getIntExtra(EXTRA_COUNTDOWN, 0)
+        if (countdownSeconds <= 0) {
+            begin(intent)
+            return
+        }
+        val microphone =
+            intent.getBooleanExtra(EXTRA_MICROPHONE, false) &&
+                checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
+        val types =
+            if (microphone && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            }
+        val countdownMillis = countdownSeconds * 1000L
+        val recordingAt = System.currentTimeMillis() + countdownMillis
+        startForeground(
+            NOTIFICATION_ID,
+            notifications.recordingCountdown(recordingAt),
+            types,
+        )
+        state.value = ScreenRecordingState.Counting(recordingAt)
+        countdown = scope.launch {
+            delay(countdownMillis)
+            if (state.value !is ScreenRecordingState.Counting) return@launch
+            countdown = null
+            clearCountdownRequest()
+            begin(intent)
+        }
+    }
+
+    private fun begin(intent: Intent) {
+        if (projection != null) return
+        val consent = IntentCompat.getParcelableExtra(intent, EXTRA_CONSENT, Intent::class.java)
+        val microphone =
+            intent.getBooleanExtra(EXTRA_MICROPHONE, false) &&
+                checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
+        val withOverlay =
+            intent.getBooleanExtra(EXTRA_OVERLAY, false) && Settings.canDrawOverlays(this)
+        bubble =
+            withOverlay &&
+                intent.getBooleanExtra(EXTRA_CAMERA, false) &&
+                checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        uploadFailure = null
+        startedAt = System.currentTimeMillis()
+        clock = RecordingClock(startedAt)
+        types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (microphone) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            if (bubble) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        }
+        startForeground(
+            NOTIFICATION_ID,
+            notifications.recording(startedAt, withCamera = bubble, stopping = false),
+            types,
+        )
+        val started =
+            try {
+                consent?.let {
+                    getSystemService(MediaProjectionManager::class.java)
+                        .getMediaProjection(Activity.RESULT_OK, it)
+                }
+            } catch (_: SecurityException) {
+                null
+            } ?: return fail(R.string.screen_recording_start_failed)
+        started.registerCallback(projectionStopped, main)
+        projection = started
+        val userId =
+            services.vault.credentials?.userId ?: return fail(R.string.screen_recording_sign_in)
+        val quality = intent.getIntExtra(EXTRA_QUALITY, 1080)
+        val framesPerSecond = intent.getIntExtra(EXTRA_FPS, 60)
+        val display = ScreenSize.of(this)
+        val format =
+            screenRecordingFormat(
+                display.width,
+                display.height,
+                quality,
+                framesPerSecond,
+                VideoEncoderCapabilities::capFrameRate,
+            )
+        val size = ScreenSize(format.width, format.height)
+        val job =
+            RecordingJob(
+                userId = userId,
+                title =
+                    "Screen Recording " +
+                        LocalDateTime.now()
+                            .format(
+                                DateTimeFormatter.ofLocalizedDateTime(
+                                    FormatStyle.MEDIUM,
+                                    FormatStyle.SHORT,
+                                )
+                            ),
+                format = format,
+                organizationId = null,
+                folderId = null,
+                hasAudio = true,
+            )
+        val uploads = services.recordingUploads
+        val writer =
+            try {
+                SegmentWriter(
+                    uploads.directory(job.id),
+                    VideoFormat(
+                        format.width,
+                        format.height,
+                        format.fps,
+                        VideoFormat.screenBitrate(format.width, format.height),
+                    ),
+                    audio = true,
+                    onSegment = { uploads.add(it.recorded(), job.id) },
+                    onFailure = { main.post { stop(ScreenRecordingStop.FAILED) } },
+                )
+            } catch (_: SegmentWriterException) {
+                uploads.discard(job.id)
+                return fail(R.string.screen_recording_start_failed)
+            }
+        RecordingUploads.markActive(job.id, true)
+        uploads.begin(job)
+        val capture =
+            try {
+                ScreenCapture(
+                    started,
+                    size,
+                    resources.configuration.densityDpi,
+                    format.fps,
+                    writer.inputSurface,
+                ) {
+                    main.post { stop(ScreenRecordingStop.FAILED) }
+                }
+            } catch (_: IllegalStateException) {
+                writer.cancel {
+                    main.post {
+                        releaseProjection()
+                        state.value = ScreenRecordingState.Idle
+                        microphoneOn.value = true
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        notifications.post(
+                            SAVED_NOTIFICATION_ID,
+                            notifications.recordingFailed(
+                                getString(R.string.screen_recording_start_failed)
+                            ),
+                        )
+                        failedStarts++
+                        scope.launch {
+                            try {
+                                concludeScreenRecording(uploads, services.api, job.id, 0.0)
+                            } finally {
+                                failedStarts--
+                                if (
+                                    projection == null && state.value == ScreenRecordingState.Idle
+                                ) {
+                                    stopWhenDone()
+                                }
+                            }
+                        }
+                    }
+                }
+                return
+            }
+        val microphoneControl = ScreenMicrophoneControl(microphone)
+        this.microphoneControl = microphoneControl
+        microphoneOn.value = microphoneControl.on
+        val audioSink: (ByteArray, Long) -> Unit = { pcm, timeUs ->
+            microphoneControl.process(pcm)
+            writer.appendAudio(pcm, timeUs)
+        }
+        val audio =
+            if (microphone) MicrophoneCapture(audioSink)
+            else ScreenCapture.appAudio(started, audioSink)
+        val stops = ScreenRecordingStops(scope, ScreenRecordingStops.FREE_LIMIT, onStop = ::finish)
+        recording = Recording(job, writer, capture, audio.takeIf { it.start() }, stops)
+        ContextCompat.registerReceiver(
+            this,
+            screenOff,
+            IntentFilter(Intent.ACTION_SCREEN_OFF),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        state.value = ScreenRecordingState.Recording(startedAt, limit = stops.limit)
+        if (withOverlay) {
+            overlay =
+                RecordingOverlay(
+                        this,
+                        services.capture,
+                        scope,
+                        clock,
+                        onPauseToggle = ::togglePause,
+                        onStop = { stop(ScreenRecordingStop.OVERLAY) },
+                        onCameraGone = ::cameraGone,
+                    )
+                    .takeIf { it.show(withCamera = bubble) }
+        }
+        scope.launch {
+            val unlimited =
+                screenRecordingIsUnlimited(services.api) {
+                    services.recordingCoordinator.session?.plan
+                }
+            if (unlimited) {
+                stops.lift()
+                state.update { (it as? ScreenRecordingState.Recording)?.copy(limit = null) ?: it }
+            }
+        }
+    }
+
+    private fun togglePause() {
+        val current = recording ?: return
+        val now = System.currentTimeMillis()
+        val nowUs = CaptureClock.nowUs()
+        if (clock.isPaused) {
+            clock.resume(now)
+            current.writer.resume(nowUs)
+            current.stops.resume()
+        } else {
+            clock.pause(now)
+            current.writer.pause(nowUs)
+            current.stops.pause()
+        }
+        state.value =
+            ScreenRecordingState.Recording(clock.startedAt, clock.pausedAt, current.stops.limit)
+        notifications.post(
+            NOTIFICATION_ID,
+            notifications.recording(
+                clock.startedAt,
+                withCamera = bubble,
+                stopping = false,
+                paused = clock.isPaused,
+            ),
+        )
+        overlay?.update()
+    }
+
+    private fun toggleMicrophone() {
+        if (recording == null) return
+        val control = microphoneControl ?: return
+        control.toggle()
+        microphoneOn.value = control.on
+        overlay?.update()
+    }
+
+    private fun cameraGone() {
+        if (!bubble || recording == null) return
+        bubble = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            types = types and ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA.inv()
+        }
+        startForeground(
+            NOTIFICATION_ID,
+            notifications.recording(
+                clock.startedAt,
+                withCamera = false,
+                stopping = false,
+                paused = clock.isPaused,
+            ),
+            types,
+        )
+    }
+
+    private fun dismissOverlay() {
+        overlay?.dismiss()
+        overlay = null
+    }
+
+    private fun uploadFailed(intent: Intent) {
+        if (recording?.job?.id != intent.getStringExtra(EXTRA_JOB)) return
+        uploadFailure = intent.getStringExtra(EXTRA_MESSAGE)
+        stop(ScreenRecordingStop.FAILED)
+    }
+
+    private fun stop(reason: ScreenRecordingStop) {
+        if (state.value is ScreenRecordingState.Counting) {
+            cancelCountdown()
+            return
+        }
+        val current = recording
+        if (current != null) {
+            current.stops.stop(reason)
+        } else if (state.value == ScreenRecordingState.Idle) {
+            stopWhenDone()
+        }
+    }
+
+    private fun cancelCountdown() {
+        clearCountdownRequest()
+        countdown?.cancel()
+        countdown = null
+        if (state.value !is ScreenRecordingState.Counting) {
+            if (recording == null && projection == null) stopSelf()
+            return
+        }
+        state.value = ScreenRecordingState.Idle
+        microphoneOn.value = true
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun discard() {
+        val current = recording ?: return stop(ScreenRecordingStop.APP)
+        recording = null
+        dismissOverlay()
+        current.stops.lift()
+        unregisterReceiver(screenOff)
+        current.audio?.stop()
+        current.capture.stop {
+            current.writer.cancel {
+                main.post {
+                    RecordingUploads.markActive(current.job.id, false)
+                    end()
+                }
+            }
+        }
+        releaseProjection()
+    }
+
+    private fun finish(reason: ScreenRecordingStop) {
+        val current = recording ?: return
+        recording = null
+        dismissOverlay()
+        state.value = ScreenRecordingState.Saving
+        unregisterReceiver(screenOff)
+        notifications.post(
+            NOTIFICATION_ID,
+            notifications.recording(clock.startedAt, withCamera = bubble, stopping = true),
+        )
+        current.audio?.stop()
+        val stopUs = CaptureClock.nowUs()
+        current.capture.stop {
+            current.writer.finish(stopUs) { result ->
+                main.post { conclude(current.job, reason, result) }
+            }
+        }
+        releaseProjection()
+    }
+
+    private fun conclude(job: RecordingJob, reason: ScreenRecordingStop, result: Result<Double>) {
+        val uploads = services.recordingUploads
+        val duration = result.getOrElse { uploads.job(job.id)?.recordedDuration ?: 0.0 }
+        scope.launch {
+            val kept = concludeScreenRecording(uploads, services.api, job.id, duration)
+            val failure = uploadFailure
+            if (failure != null) {
+                notifications.post(SAVED_NOTIFICATION_ID, notifications.recordingFailed(failure))
+            } else if (kept) {
+                services.recordingCoordinator.screenRecordingStopped(job.id)
+                val unfinished =
+                    (result.exceptionOrNull() as? SegmentWriterException)?.reason ==
+                        SegmentWriterException.Reason.UNFINISHED
+                saved(uploads.job(job.id), reason, duration.takeIf { unfinished })
+            } else if (
+                reason == ScreenRecordingStop.APP || reason == ScreenRecordingStop.NOTIFICATION
+            ) {
+                services.recordingCoordinator.screenRecordingTooShort()
+            } else if (reason == ScreenRecordingStop.OVERLAY) {
+                notifications.post(
+                    SAVED_NOTIFICATION_ID,
+                    notifications.recordingFailed(getString(R.string.screen_recording_too_short)),
+                )
+            } else if (reason == ScreenRecordingStop.FAILED) {
+                notifications.post(
+                    SAVED_NOTIFICATION_ID,
+                    notifications.recordingFailed(
+                        getString(R.string.screen_recording_start_failed)
+                    ),
+                )
+            }
+            end()
+        }
+    }
+
+    private fun saved(job: RecordingJob?, reason: ScreenRecordingStop, unfinished: Double?) {
+        if (unfinished != null) {
+            val text = getString(R.string.screen_recording_unfinished, unfinished.toInt())
+            notifications.post(
+                SAVED_NOTIFICATION_ID,
+                notifications.recordingSaved(job?.capId, text),
+            )
+            return
+        }
+        if (reason == ScreenRecordingStop.APP) return
+        val text =
+            getString(
+                when {
+                    reason == ScreenRecordingStop.LIMIT -> R.string.screen_recording_limit
+                    reason == ScreenRecordingStop.FAILED -> R.string.screen_recording_write_failed
+                    job?.shareUrl != null -> R.string.screen_recording_saved_link
+                    else -> R.string.screen_recording_saved_uploading
+                }
+            )
+        notifications.post(SAVED_NOTIFICATION_ID, notifications.recordingSaved(job?.capId, text))
+    }
+
+    private fun fail(message: Int) {
+        notifications.post(SAVED_NOTIFICATION_ID, notifications.recordingFailed(getString(message)))
+        end()
+    }
+
+    private fun releaseProjection() {
+        projection?.let {
+            it.unregisterCallback(projectionStopped)
+            it.stop()
+        }
+        projection = null
+    }
+
+    private fun end() {
+        releaseProjection()
+        state.value = ScreenRecordingState.Idle
+        microphoneOn.value = true
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopWhenDone()
+    }
+
+    private fun stopWhenDone() {
+        if (failedStarts == 0) stopSelf()
+    }
+
+    companion object {
+        val microphoneOn = MutableStateFlow(true)
+
+        private const val ACTION_TOGGLE_PAUSE = "so.cap.mobile.screen-recording.toggle-pause"
+        private const val ACTION_TOGGLE_MICROPHONE =
+            "so.cap.mobile.screen-recording.toggle-microphone"
+        private const val ACTION_START = "so.cap.mobile.screen-recording.start"
+        private const val ACTION_STOP = "so.cap.mobile.screen-recording.stop"
+        private const val ACTION_STOP_FROM_NOTIFICATION =
+            "so.cap.mobile.screen-recording.stop-from-notification"
+        private const val EXTRA_CONSENT = "consent"
+        private const val EXTRA_MICROPHONE = "microphone"
+        private const val EXTRA_CAMERA = "camera"
+        private const val EXTRA_OVERLAY = "overlay"
+        private const val EXTRA_QUALITY = "quality"
+        private const val EXTRA_FPS = "fps"
+        private const val ACTION_UPLOAD_FAILED = "so.cap.mobile.screen-recording.upload-failed"
+        private const val ACTION_DISCARD = "so.cap.mobile.screen-recording.discard"
+        private const val ACTION_CANCEL_COUNTDOWN =
+            "so.cap.mobile.screen-recording.cancel-countdown"
+        private const val EXTRA_COUNTDOWN = "countdown"
+        private const val EXTRA_JOB = "job"
+        private const val EXTRA_MESSAGE = "message"
+        private const val NOTIFICATION_ID = 3
+        private const val SAVED_NOTIFICATION_ID = 4
+
+        private val state = MutableStateFlow<ScreenRecordingState>(ScreenRecordingState.Idle)
+        val current: StateFlow<ScreenRecordingState> = state.asStateFlow()
+        private val countdownRequested = AtomicBoolean(false)
+
+        fun start(
+            context: Context,
+            consent: Intent,
+            microphone: Boolean,
+            camera: Boolean,
+            overlay: Boolean,
+            quality: Int,
+            framesPerSecond: Int,
+            countdownSeconds: Int,
+        ) {
+            if (countdownSeconds > 0) countdownRequested.set(true)
+            context.startForegroundService(
+                Intent(context, ScreenRecordingService::class.java)
+                    .setAction(ACTION_START)
+                    .putExtra(EXTRA_CONSENT, consent)
+                    .putExtra(EXTRA_MICROPHONE, microphone)
+                    .putExtra(EXTRA_CAMERA, camera)
+                    .putExtra(EXTRA_OVERLAY, overlay)
+                    .putExtra(EXTRA_QUALITY, quality)
+                    .putExtra(EXTRA_FPS, framesPerSecond)
+                    .putExtra(EXTRA_COUNTDOWN, countdownSeconds)
+            )
+        }
+
+        fun cancelCountdown(context: Context) {
+            if (!countdownRequested.getAndSet(false)) return
+            context.startService(
+                Intent(context, ScreenRecordingService::class.java)
+                    .setAction(ACTION_CANCEL_COUNTDOWN)
+            )
+        }
+
+        private fun clearCountdownRequest() {
+            countdownRequested.set(false)
+        }
+
+        fun togglePause(context: Context) {
+            if (state.value !is ScreenRecordingState.Recording) return
+            context.startService(
+                Intent(context, ScreenRecordingService::class.java).setAction(ACTION_TOGGLE_PAUSE)
+            )
+        }
+
+        fun toggleMicrophone(context: Context) {
+            if (state.value !is ScreenRecordingState.Recording) return
+            context.startService(
+                Intent(context, ScreenRecordingService::class.java)
+                    .setAction(ACTION_TOGGLE_MICROPHONE)
+            )
+        }
+
+        fun stop(context: Context) {
+            if (state.value == ScreenRecordingState.Idle) return
+            context.startService(
+                Intent(context, ScreenRecordingService::class.java).setAction(ACTION_STOP)
+            )
+        }
+
+        suspend fun discard(context: Context) {
+            if (state.value == ScreenRecordingState.Idle) return
+            context.startService(
+                Intent(context, ScreenRecordingService::class.java).setAction(ACTION_DISCARD)
+            )
+            state.first { it == ScreenRecordingState.Idle }
+        }
+
+        fun togglePauseFromNotification(context: Context): PendingIntent =
+            PendingIntent.getService(
+                context,
+                1,
+                Intent(context, ScreenRecordingService::class.java).setAction(ACTION_TOGGLE_PAUSE),
+                PendingIntent.FLAG_IMMUTABLE,
+            )
+
+        fun stopFromNotification(context: Context): PendingIntent =
+            PendingIntent.getService(
+                context,
+                0,
+                Intent(context, ScreenRecordingService::class.java)
+                    .setAction(ACTION_STOP_FROM_NOTIFICATION),
+                PendingIntent.FLAG_IMMUTABLE,
+            )
+
+        fun uploadFailed(context: Context, jobId: String, message: String) {
+            if (state.value == ScreenRecordingState.Idle) return
+            context.startService(
+                Intent(context, ScreenRecordingService::class.java)
+                    .setAction(ACTION_UPLOAD_FAILED)
+                    .putExtra(EXTRA_JOB, jobId)
+                    .putExtra(EXTRA_MESSAGE, message)
+            )
+        }
+    }
+}
+
+internal fun screenRecordingFormat(
+    displayWidth: Int,
+    displayHeight: Int,
+    quality: Int,
+    framesPerSecond: Int,
+    capFrameRate: (Int, Int, Int) -> Int?,
+) =
+    RecordingVideoFormats.screen(
+        displayWidth,
+        displayHeight,
+        quality,
+        framesPerSecond,
+        capFrameRate,
+    )
+
+private fun Segment.recorded() =
+    RecordedSegment(
+        when (track) {
+            SegmentTrack.VIDEO -> RecordingTrack.VIDEO
+            SegmentTrack.AUDIO -> RecordingTrack.AUDIO
+        },
+        index,
+        duration,
+        bytes,
+    )
