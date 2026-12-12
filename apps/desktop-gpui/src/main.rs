@@ -538,14 +538,23 @@ fn main() {
 
     #[cfg(target_os = "macos")]
     platform::install_appkit_exception_guards();
+    // A bundle's Info.plist icon is already its dock tile, and
+    // `setApplicationIconImage:` redraws it on the main thread (about 30 ms)
+    // before the first window, so only a bare dev binary sets one.
     #[cfg(target_os = "macos")]
     let dock_icon = (!platform::has_bundle_dock_icon()).then(|| {
         let (loaded, dock_icon) = flume::bounded(1);
-        std::thread::spawn(move || {
-            let _ = loaded.send(platform::load_dock_icon(include_bytes!(
-                "../assets/dock-icon.png"
-            )));
+        let bundled = std::env::current_exe().is_ok_and(|exe| {
+            exe.ancestors()
+                .any(|path| path.extension().is_some_and(|extension| extension == "app"))
         });
+        if !bundled {
+            std::thread::spawn(move || {
+                let _ = loaded.send(platform::load_dock_icon(include_bytes!(
+                    "../assets/dock-icon.png"
+                )));
+            });
+        }
         dock_icon
     });
     platform::install_url_scheme_handler();
