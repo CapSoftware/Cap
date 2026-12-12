@@ -20,8 +20,19 @@ const freePlan = vi.hoisted(() => ({
 }));
 
 const schema = {
-	organizations: { table: "organizations" },
-	organizationMembers: { table: "organizationMembers" },
+	organizations: {
+		table: "organizations",
+		id: "organizations.id",
+		name: "organizations.name",
+		createdAt: "organizations.createdAt",
+		ownerId: "organizations.ownerId",
+		tombstoneAt: "organizations.tombstoneAt",
+	},
+	organizationMembers: {
+		table: "organizationMembers",
+		organizationId: "organizationMembers.organizationId",
+		userId: "organizationMembers.userId",
+	},
 	users: { table: "users" },
 	videos: { table: "videos" },
 	videoUploads: { table: "videoUploads" },
@@ -162,6 +173,7 @@ vi.mock("drizzle-orm", () => ({
 	and: vi.fn((...args: unknown[]) => args),
 	eq: vi.fn((field: unknown, value: unknown) => ({ field, value })),
 	inArray: vi.fn((field: unknown, values: unknown) => ({ field, values })),
+	isNull: vi.fn((field: unknown) => ({ isNull: field })),
 	count: vi.fn(() => "count()"),
 	lte: vi.fn(() => "lte()"),
 }));
@@ -1276,5 +1288,77 @@ describe("GET /create", () => {
 		expect(response.status).toBe(400);
 		expect(await response.json()).toEqual({ error: "invalid_video_id" });
 		expect(mockDb.insert).not.toHaveBeenCalled();
+	});
+
+	it("excludes tombstoned organizations when resolving the upload organization", async () => {
+		mockGetCurrentUser.mockResolvedValue({
+			id: "user-1",
+			email: "someone@cap.test",
+			defaultOrgId: "org-stale",
+			activeOrganizationId: "org-live",
+		});
+		const ownedRows = [
+			{
+				id: "org-deleted",
+				name: "Deleted Org",
+				createdAt: new Date("2025-01-01T00:00:00.000Z"),
+				tombstoneAt: new Date("2026-01-01T00:00:00.000Z"),
+			},
+			{
+				id: "org-live",
+				name: "Live Org",
+				createdAt: new Date("2026-02-01T00:00:00.000Z"),
+				tombstoneAt: null,
+			},
+		];
+		const memberRows = [
+			{
+				id: "org-member-deleted",
+				name: "Deleted Member Org",
+				createdAt: new Date("2025-02-01T00:00:00.000Z"),
+				tombstoneAt: new Date("2026-01-02T00:00:00.000Z"),
+			},
+		];
+		const hasTombstoneFilter = (clause: unknown): boolean =>
+			Array.isArray(clause)
+				? clause.some(hasTombstoneFilter)
+				: typeof clause === "object" &&
+					clause !== null &&
+					"isNull" in clause &&
+					(clause as { isNull: unknown }).isNull ===
+						schema.organizations.tombstoneAt;
+
+		mockDb.where
+			.mockImplementationOnce((clause: unknown) =>
+				Promise.resolve(
+					hasTombstoneFilter(clause)
+						? ownedRows.filter((org) => org.tombstoneAt === null)
+						: ownedRows,
+				),
+			)
+			.mockImplementationOnce((clause: unknown) =>
+				Promise.resolve(
+					hasTombstoneFilter(clause)
+						? memberRows.filter((org) => org.tombstoneAt === null)
+						: memberRows,
+				),
+			)
+			.mockResolvedValueOnce([]);
+		defaultSharing.getNewVideoPublic.mockImplementation(
+			async (orgId: string) => {
+				if (orgId === "org-deleted" || orgId === "org-member-deleted") {
+					throw new Error("Organization not found");
+				}
+				return true;
+			},
+		);
+
+		const response = await app.request(
+			"https://cap.test/create?orgId=org-deleted&recordingMode=desktopMP4",
+		);
+
+		expect(response.status).toBe(200);
+		expect(insertedValues(schema.videos)).toMatchObject({ orgId: "org-live" });
+		expect(mockDb.set).toHaveBeenCalledWith({ defaultOrgId: "org-live" });
 	});
 });

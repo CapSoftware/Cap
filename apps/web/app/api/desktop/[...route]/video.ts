@@ -17,7 +17,7 @@ import { serverEnv } from "@cap/env";
 import { userIsPro } from "@cap/utils";
 import { makeCurrentUserLayer, Storage, Videos } from "@cap/web-backend";
 import { Organisation, Video } from "@cap/web-domain";
-import { and, count, eq, lte } from "drizzle-orm";
+import { and, count, eq, isNull, lte } from "drizzle-orm";
 import { Effect, Option } from "effect";
 import { Hono } from "hono";
 import { after } from "next/server";
@@ -213,7 +213,12 @@ app.get(
 						createdAt: organizations.createdAt,
 					})
 					.from(organizations)
-					.where(eq(organizations.ownerId, user.id)),
+					.where(
+						and(
+							eq(organizations.ownerId, user.id),
+							isNull(organizations.tombstoneAt),
+						),
+					),
 				db()
 					.select({
 						id: organizations.id,
@@ -225,7 +230,12 @@ app.get(
 						organizations,
 						eq(organizations.id, organizationMembers.organizationId),
 					)
-					.where(eq(organizationMembers.userId, user.id)),
+					.where(
+						and(
+							eq(organizationMembers.userId, user.id),
+							isNull(organizations.tombstoneAt),
+						),
+					),
 			]);
 			const userOrganizations = mergeUserOrganizationSelections(
 				ownedOrganizations,
