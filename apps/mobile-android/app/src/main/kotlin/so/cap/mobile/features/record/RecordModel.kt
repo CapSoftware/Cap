@@ -95,6 +95,7 @@ class RecordModel(
     private val now: () -> LocalDateTime = LocalDateTime::now,
     private val defaults: RecordingDefaults = RecordingDefaults(),
     private val capVideoFrameRate: (Int, Int, Int) -> Int? = { _, _, fps -> fps },
+    initialScreen: ScreenRecordingState = ScreenRecordingState.Idle,
 ) {
     private val channel = Channel<RecorderCommand>(Channel.UNLIMITED)
 
@@ -104,10 +105,13 @@ class RecordModel(
 
     val screenCommands: Flow<ScreenCommand> = screenChannel.receiveAsFlow()
 
-    var mode by mutableStateOf(RecordMode.CAMERA)
+    var mode by
+        mutableStateOf(
+            if (initialScreen == ScreenRecordingState.Idle) RecordMode.CAMERA else RecordMode.SCREEN
+        )
         private set
 
-    var screen: ScreenRecordingState by mutableStateOf(ScreenRecordingState.Idle)
+    var screen by mutableStateOf(initialScreen)
         private set
 
     var screenMicrophone by mutableStateOf(defaults.microphoneOn)
@@ -303,14 +307,19 @@ class RecordModel(
     }
 
     fun uploadFailed(jobId: String) {
-        if (jobId == this.jobId && isRecording) discard()
+        if (jobId == this.jobId) stop()
     }
 
     fun recordingFinished(result: Result<Double>) {
         val jobId = jobId ?: return
         if (phase != RecordPhase.Finishing) return
-        val duration = result.getOrElse { recordings.job(jobId)?.recordedDuration ?: 0.0 }
-        if (duration < MINIMUM_DURATION) {
+        val job = recordings.job(jobId)
+        val duration = result.getOrElse { job?.recordedDuration ?: 0.0 }
+        if (
+            duration < MINIMUM_DURATION ||
+                job == null ||
+                (job.phase == RecordingJob.Phase.FAILED && job.recordedDuration == null)
+        ) {
             RecordingUploads.markActive(jobId, false)
             session.toasts.show(
                 "Recording was too short",

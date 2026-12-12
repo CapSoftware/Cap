@@ -8,17 +8,17 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,7 +27,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
@@ -40,12 +39,15 @@ import so.cap.kit.ShareTarget
 import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.FirstRunPreferences
 import so.cap.mobile.app.LibraryScope
+import so.cap.mobile.app.RecentStatus
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.SettingsPreferences
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.app.UploadSource
+import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.CapTopBar
 import so.cap.mobile.designsystem.ToastHost
 import so.cap.mobile.features.analytics.AnalyticsScope
 import so.cap.mobile.features.analytics.AnalyticsScreen
@@ -72,10 +74,14 @@ import so.cap.mobile.features.settings.ProfileScreen
 import so.cap.mobile.features.settings.RecordingDefaultsScreen
 import so.cap.mobile.features.settings.SettingsDestination
 import so.cap.mobile.features.settings.SettingsScreen
+import so.cap.mobile.services.ScreenRecordingService
+import so.cap.mobile.services.ScreenRecordingState
 
 @Serializable
 sealed interface Route : NavKey {
     @Serializable data object Main : Route
+
+    @Serializable data class Record(val folderId: String?) : Route
 
     @Serializable data object Caps : Route
 
@@ -114,8 +120,9 @@ fun MainShell(
     signingOut: Boolean,
     onSignOut: () -> Unit,
 ) {
-    var recorderFolderId by rememberSaveable { mutableStateOf<String?>(null) }
     val backStack = rememberNavBackStack(Route.Main)
+    val top = backStack.lastOrNull()
+    val editing = top.isEditor()
 
     LaunchedEffect(uploads, session) { uploads.attach(session) }
 
@@ -129,15 +136,30 @@ fun MainShell(
             .collect(capModels::keepEditors)
     }
 
-    LaunchedEffect(shareLink) {
-        val link = shareLink ?: return@LaunchedEffect
-        onShareLinkOpened()
-        backStack.removeAll { it != Route.Main }
-        backStack.add(Route.Cap(link.id.rawValue, link.startTime, link.commentId))
-    }
-
+    val afterItem = recordings.afterItem()
     var linkSheetOpen by rememberSaveable { mutableStateOf(false) }
     var loomSheetOpen by rememberSaveable { mutableStateOf(false) }
+    val waitingForInput = loomSheetOpen || session.folderDraft != null
+    val screen by ScreenRecordingService.current.collectAsState()
+    val capturing =
+        recordings.activeModel?.isRecording == true ||
+            screen is ScreenRecordingState.Counting ||
+            screen is ScreenRecordingState.Recording
+    val darkBars =
+        CapTheme.isDark ||
+            editing ||
+            (afterItem == null && capturing && (top == Route.Main || top is Route.Record))
+    SystemBarIcons(
+        darkStatusBar = darkBars || (top is Route.Cap && afterItem == null),
+        darkNavigationBar = darkBars,
+    )
+    val deferShare = editing || waitingForInput || afterItem != null || capturing
+    LaunchedEffect(shareLink, deferShare) {
+        val link = shareLink ?: return@LaunchedEffect
+        linkSheetOpen = false
+        if (!deferShare && backStack.openShareLink(link)) onShareLinkOpened()
+    }
+
     val context = androidx.compose.ui.platform.LocalContext.current
     val notificationPermissions = rememberRuntimePermissionRequester(firstRun)
     val askForNotifications = {
@@ -146,7 +168,7 @@ fun MainShell(
         }
     }
     val leaveHome = {
-        if (recordings.recent.isNotEmpty()) askForNotifications()
+        if (recordings.recent.any { it.status !is RecentStatus.Failed }) askForNotifications()
     }
     if (loomSheetOpen) {
         LoomImportSheet(
@@ -178,8 +200,7 @@ fun MainShell(
         { action ->
             when (action) {
                 AddAction.Record -> {
-                    recorderFolderId = folderId
-                    backStack.removeAll { it != Route.Main }
+                    backStack.openRecorder(folderId)
                 }
                 AddAction.OpenLink -> linkSheetOpen = true
                 AddAction.UploadPhotos -> {
@@ -200,11 +221,13 @@ fun MainShell(
         }
     }
     val add = addIn(null)
-    if (linkSheetOpen) {
+    if (linkSheetOpen && shareLink == null) {
         OpenLinkSheet(
-            onOpen = { id ->
-                linkSheetOpen = false
-                backStack.add(Route.Cap(id.rawValue))
+            onOpen = { target ->
+                if (linkSheetOpen) {
+                    linkSheetOpen = false
+                    backStack.openShareLink(target)
+                }
             },
             onCancel = { linkSheetOpen = false },
         )
@@ -214,32 +237,34 @@ fun MainShell(
         NavDisplay(
             backStack = backStack,
             modifier = Modifier.fillMaxSize(),
-            onBack = { backStack.removeLastOrNull() },
+            onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
             entryProvider =
                 entryProvider {
-                    entry<Route.Main> {
+                    val recorder: @Composable (Route) -> Unit = { route ->
                         RecordScreen(
                             session = session,
                             coordinator = recordings,
-                            folderId = recorderFolderId,
+                            folderId = (route as? Route.Record)?.folderId,
                             settings = settings,
                             firstRun = firstRun,
                             onOpenSettings = {
-                                if (backStack.lastOrNull() == Route.Main) {
-                                    recorderFolderId = null
+                                if (backStack.lastOrNull() == route) {
                                     backStack.add(Route.Settings)
                                 }
                             },
                             onOpenLibrary = {
-                                leaveHome()
-                                if (backStack.lastOrNull() == Route.Main) {
-                                    recorderFolderId = null
-                                    backStack.add(Route.Caps)
+                                if (backStack.lastOrNull() == route) {
+                                    leaveHome()
+                                    backStack.openLibrary()
                                 }
                             },
                             onOpenCap = { id -> backStack.add(Route.Cap(id)) },
+                            failedRecordings = recordings.failedRecordings,
+                            onOpenFailedRecording = recordings::openAfter,
                         )
                     }
+                    entry<Route.Main> { recorder(it) }
+                    entry<Route.Record> { recorder(it) }
                     entry<Route.Caps> {
                         HomeScreen(
                             session = session,
@@ -283,7 +308,7 @@ fun MainShell(
                             model = model,
                             player = capModels.player(route),
                             session = session,
-                            onBack = { backStack.removeLastOrNull() },
+                            onBack = { backStack.popCurrent(route) },
                             onEdit = { state ->
                                 if (backStack.lastOrNull() == route) {
                                     backStack.add(
@@ -368,7 +393,7 @@ fun MainShell(
                             version = version,
                             signingOut = signingOut,
                             onSignOut = onSignOut,
-                            onClose = { backStack.removeLastOrNull() },
+                            onClose = { backStack.popCurrent(Route.Settings) },
                             onOpenFolders = {
                                 session.beginFolder()
                                 backStack.removeAll { it != Route.Main }
@@ -386,10 +411,7 @@ fun MainShell(
                         )
                     }
                     entry<Route.SettingsPage> { route ->
-                        val back = {
-                            backStack.removeLastOrNull()
-                            Unit
-                        }
+                        val back = { backStack.popCurrent(route) }
                         when (route.destination) {
                             SettingsDestination.Profile -> ProfileScreen(session) { back() }
                             SettingsDestination.Organization ->
@@ -425,28 +447,27 @@ fun MainShell(
                     }
                 },
         )
-        val afterItem = recordings.afterItem()
+        val dismissAfter = {
+            recordings.dismissAfter()
+            if (afterItem != null && afterItem.status !is RecentStatus.Failed) askForNotifications()
+        }
         AnimatedVisibility(
-            visible = afterItem != null,
+            visible = afterItem != null && !editing,
             enter = slideInVertically { it },
             exit = slideOutVertically { it },
         ) {
             AfterScreen(
                 coordinator = recordings,
-                onClose = {
-                    recordings.dismissAfter()
-                    askForNotifications()
-                },
+                onClose = dismissAfter,
                 onOpenCap = { id ->
-                    recordings.dismissAfter()
-                    askForNotifications()
+                    dismissAfter()
                     backStack.add(Route.Cap(id))
                 },
                 onRecordAnother = {
-                    backStack.removeAll { it != Route.Main }
-                    recordings.dismissAfter()
-                    askForNotifications()
+                    dismissAfter()
+                    backStack.openRecorder()
                 },
+                onDiscardFailedRecording = recordings::discardFailed,
             )
         }
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -456,20 +477,49 @@ fun MainShell(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+internal fun ShareTarget.toCapRoute() = Route.Cap(id.rawValue, startTime, commentId)
+
+private fun MutableList<NavKey>.popCurrent(route: Route) {
+    if (size > 1 && lastOrNull() == route) removeAt(lastIndex)
+}
+
+private fun NavKey?.isEditor() = this is Route.Edit
+
+internal fun MutableList<NavKey>.openShareLink(target: ShareTarget): Boolean {
+    if (lastOrNull().isEditor()) return false
+    val route = target.toCapRoute()
+    if (lastOrNull() is Route.Cap) this[lastIndex] = route else add(route)
+    return true
+}
+
+internal fun MutableList<NavKey>.openRecorder(folderId: String? = null): Boolean {
+    if (lastOrNull().isEditor()) return false
+    val recorder = indexOfLast { it is Route.Record }
+    when {
+        recorder >= 0 -> subList(recorder + 1, size).clear()
+        Route.Caps in this -> add(Route.Record(folderId))
+        else -> subList(1, size).clear()
+    }
+    return true
+}
+
+internal fun MutableList<NavKey>.openLibrary() {
+    val library = indexOf(Route.Caps)
+    if (library < 0) add(Route.Caps) else subList(library + 1, size).clear()
+}
+
 @Composable
 private fun BackPlaceholder(title: String, body: String?, onBack: () -> Unit) {
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column {
-            TopAppBar(
-                title = { Text(title) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            painterResource(R.drawable.ic_arrow_back),
-                            contentDescription = stringResource(R.string.navigate_back),
-                        )
-                    }
+        Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
+            CapTopBar(
+                title = title,
+                navigation = {
+                    CapIconButton(
+                        R.drawable.ic_arrow_back,
+                        stringResource(R.string.navigate_back),
+                        onBack,
+                    )
                 },
             )
             if (body != null) Text(text = body, modifier = Modifier.padding(CapTheme.spacing))

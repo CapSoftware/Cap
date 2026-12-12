@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -35,7 +35,6 @@ import so.cap.kit.CapFormat
 import so.cap.kit.Folder
 import so.cap.kit.FolderColor
 import so.cap.mobile.R
-import so.cap.mobile.designsystem.CapHairline
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 
@@ -109,45 +108,58 @@ fun LibraryFolderRow(
     folder: Folder,
     onOpen: (Folder) -> Unit,
     modifier: Modifier = Modifier,
-    bottomHairline: Boolean = true,
 ) {
     val count =
         pluralStringResource(R.plurals.folder_cap_count, folder.videoCount, folder.videoCount)
     val label = stringResource(R.string.folder_label, folder.name, count)
-    Column(modifier.fillMaxWidth()) {
+    Column(
+        modifier.fillMaxWidth().padding(horizontal = CapTheme.compactMargin).padding(top = 12.dp)
+    ) {
         Row(
             modifier =
                 Modifier.fillMaxWidth()
-                    .height(52.dp)
+                    .heightIn(min = 58.dp)
+                    .clip(RoundedCornerShape(CapTheme.cardRadius))
+                    .background(CapTheme.colors.panel)
                     .clickable(role = Role.Button, onClick = { onOpen(folder) })
-                    .padding(horizontal = CapTheme.pageMargin)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
                     .clearAndSetSemantics { contentDescription = label },
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 painter = painterResource(R.drawable.ic_cap_folder),
                 contentDescription = null,
-                modifier = Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(24.dp),
+                tint = CapTheme.colors.link,
             )
             Text(
                 text = folder.name,
                 modifier = Modifier.weight(1f),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                color = CapTheme.colors.onCanvas,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                style = CapType.rowTitle.copy(fontWeight = FontWeight.Medium),
+                style = CapType.control,
             )
             Text(
                 text = CapFormat.count(folder.videoCount),
-                color = MaterialTheme.colorScheme.onSurface,
+                color = CapTheme.colors.onCanvasSecondary,
                 maxLines = 1,
-                style = CapType.detailTitle,
+                style = CapType.bodyText,
             )
+            LibraryChevron()
         }
-        if (bottomHairline) CapHairline(Modifier.padding(start = CapTheme.pageMargin + 36.dp))
     }
+}
+
+@Composable
+internal fun LibraryChevron() {
+    Icon(
+        painterResource(R.drawable.ic_cap_chevron_right),
+        contentDescription = null,
+        modifier = Modifier.size(16.dp),
+        tint = CapTheme.colors.onCanvasSecondary,
+    )
 }
 
 private val FOLDER_RADIUS = 16.dp

@@ -16,6 +16,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -139,6 +141,24 @@ class RecordingCoordinatorTest {
     }
 
     @Test
+    fun closingAfterDoesNotDeleteAFailedRecordingOrItsCap() {
+        val coordinator = coordinator()
+        val job = job()
+        coordinator.recordings.begin(job)
+        coordinator.cameraRecordingStopped(job.id)
+        runBlocking { copied.await() }
+        coordinator.recordings.add(RecordedSegment(RecordingTrack.VIDEO, 0, 0.0, 8), job.id)
+        awaitPhase(coordinator, LivePhase.Failed)
+
+        coordinator.dismissAfter()
+
+        assertNull(coordinator.afterItem())
+        assertEquals(RecordingJob.Phase.FAILED, coordinator.recordings.job(job.id)?.phase)
+        assertTrue(File(coordinator.recordings.root, "${job.id}/job.json").isFile)
+        assertFalse(deleted.isCompleted)
+    }
+
+    @Test
     fun aRecordingThatFailsToUploadShowsWhyAndDeletesItsCap() {
         val coordinator = coordinator()
         val job = job()
@@ -167,6 +187,9 @@ class RecordingCoordinatorTest {
         }
 
         coordinator.dismissAfter()
+        assertEquals(job.id, coordinator.failedRecordings.single().jobId)
+        assertFalse(deleted.isCompleted)
+        coordinator.discardFailed(job.id)
 
         assertEquals("/api/mobile/caps/cap_rec", runBlocking { deleted.await() })
     }
@@ -230,9 +253,13 @@ class RecordingCoordinatorTest {
         assertEquals(message, updates.last().state?.message)
         assertEquals("cap_rec", updates.last().state?.capId)
 
-        coordinator.dismissAfter()
+        coordinator.discardFailed(job.id)
 
         assertEquals("/api/mobile/caps/cap_rec", runBlocking { deleted.await() })
+        val cleared = runBlocking { coordinator.updates().first { it.state == null } }
+        assertEquals("cap_rec", cleared.capId)
+        assertNull(coordinator.afterItem())
+        assertTrue(coordinator.failedRecordings.isEmpty())
     }
 
     @Test
@@ -280,6 +307,11 @@ class RecordingCoordinatorTest {
                 checkNotNull(coordinator.session).toasts.current.first { it?.message == message }
             }
         }
+        assertFalse(deleted.isCompleted)
+        assertNull(coordinator.afterItem())
+        coordinator.openAfter(job.id)
+        assertEquals(RecentStatus.Failed(message), coordinator.afterItem()?.status)
+        coordinator.discardFailed(job.id)
         assertEquals("/api/mobile/caps/cap_rec", runBlocking { deleted.await() })
     }
 
@@ -420,6 +452,95 @@ class RecordingCoordinatorTest {
     }
 
     @Test
+    fun aFailureAfterClosingCanBeReopenedAndRetriedWithoutAnotherCap() {
+        val held = HeldReply(json("{}", status = 403))
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        val coordinator =
+            coordinator(
+                completion = {
+                    if (attempts.getAndIncrement() == 0) held.answer()
+                    else json("""{"success":true}""")
+                }
+            )
+        val job = job()
+        coordinator.recordings.begin(job)
+        coordinator.cameraRecordingStopped(job.id)
+        for (index in 0..1) {
+            val segment = RecordedSegment(RecordingTrack.VIDEO, index, index * 2.0, 8)
+            File(coordinator.recordings.directory(job.id), segment.fileName)
+                .writeBytes(ByteArray(8))
+            coordinator.recordings.add(segment, job.id)
+        }
+        coordinator.recordings.finish(job.id, 2.0)
+        runBlocking { held.arrived.await() }
+        coordinator.dismissAfter()
+        held.release.complete(Unit)
+        awaitPhase(coordinator, LivePhase.Failed)
+
+        assertNull(coordinator.afterItem())
+        val failed = coordinator.failedRecordings.single()
+        assertEquals(job.id, failed.jobId)
+        assertEquals(job.createdAt, failed.createdAt)
+        assertEquals(job.title, failed.title)
+        assertEquals(2.0, failed.durationSeconds)
+        repeat(RecordingCoordinator.KEPT) {
+            coordinator.cameraRecordingStopped(UUID.randomUUID().toString())
+        }
+        coordinator.openAfter(job.id)
+        coordinator.retryAfter()
+        coordinator.retryAfter()
+        coordinator.discardFailed(job.id)
+        awaitPhase(coordinator, LivePhase.Done)
+
+        assertEquals(RecentStatus.Ready, coordinator.afterItem()?.status)
+        assertEquals(1, checkNotNull(server).count("POST", "/api/mobile/recordings"))
+        assertEquals(2, checkNotNull(server).requests.count { it.method == "PUT" })
+        assertEquals(2, attempts.get())
+        assertFalse(deleted.isCompleted)
+        assertTrue(coordinator.failedRecordings.isEmpty())
+    }
+
+    @Test
+    fun aRelaunchRestoresOnlyTheSignedInUsersFailuresEvenWithoutACapId() {
+        val first = coordinator()
+        val session = checkNotNull(first.session)
+        val failed = job().copy(phase = RecordingJob.Phase.FAILED, failure = "Not uploaded")
+        val other = failed.copy(id = UUID.randomUUID().toString(), userId = "another")
+        first.recordings.begin(failed)
+        first.recordings.begin(other)
+        val restored =
+            RecordingCoordinator(
+                RecordingUploads(
+                    first.recordings.root,
+                    session.api,
+                    UploadEngine(session.api.environment),
+                    currentUserId = { session.credentials.userId },
+                    scope = uploadScope,
+                ),
+                session.api,
+                clock.scope,
+                clipboard = {},
+                startUploads = {},
+                stopScreenRecording = { _, _ -> },
+            )
+        restored.start()
+        assertTrue(restored.failedRecordings.isEmpty())
+        restored.session = session
+        assertEquals(failed.id, restored.failedRecordings.single().jobId)
+        restored.openAfter(other.id)
+        restored.discardFailed(other.id)
+        assertNull(restored.afterItem())
+        assertTrue(restored.recordings.job(other.id) != null)
+        restored.openAfter(failed.id)
+        assertEquals(RecentStatus.Failed("Not uploaded"), restored.afterItem()?.status)
+        restored.dismissAfter()
+        restored.discardFailed(failed.id)
+        assertTrue(restored.failedRecordings.isEmpty())
+        assertFalse(File(first.recordings.root, failed.id).exists())
+        assertTrue(checkNotNull(server).requests.isEmpty())
+    }
+
+    @Test
     fun dismissingAFailedRowDiscardsItsRecording() {
         val coordinator = coordinator()
         val job = job()
@@ -442,6 +563,9 @@ class RecordingCoordinatorTest {
         coordinator.dismiss(coordinator.recent.single())
 
         assertTrue(coordinator.recent.isEmpty())
+        coordinator.discardFailed(job.id)
+        assertNull(coordinator.recordings.job(job.id))
+        assertEquals("/api/mobile/caps/cap_rec", runBlocking { deleted.await() })
     }
 
     @Test

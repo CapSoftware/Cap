@@ -99,11 +99,12 @@ class AppModel(
     }
 
     private fun handleUnauthorized(snapshot: CredentialSnapshot) {
-        if (!vault.clear(ifMatching = snapshot)) return
+        if (isSigningOut || !vault.clear(ifMatching = snapshot)) return
         finishSignOut(notice = SESSION_EXPIRED)
     }
 
     private fun finishSignOut(notice: String?) {
+        api.clearVideoAccess()
         state.value = signedOut(notice)
         scope.launch { removeLocalData() }
     }

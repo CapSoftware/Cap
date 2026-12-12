@@ -10,10 +10,12 @@ import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.ViewModelProvider
@@ -27,6 +29,9 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -226,6 +231,11 @@ class CapDetailTest {
         await { player.isPlaying }
 
         Espresso.pressBack()
+        compose.waitUntil(RECORDER_TIMEOUT) {
+            compose.onAllNodes(hasText("Source")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(hasText("Source")).performScrollTo().performClick()
+        compose.onNode(hasTestTag("source-CAMERA")).performClick()
         val start = hasContentDescription("Start recording") and isEnabled()
         compose.waitUntil(RECORDER_TIMEOUT) {
             compose.onAllNodes(start).fetchSemanticsNodes().isNotEmpty()
@@ -256,6 +266,29 @@ class CapDetailTest {
         compose.onNode(hasContentDescription("Play")).performClick()
         await { checkNotNull(models.player(route)).isPlaying }
         compose.onNode(hasText("This video can't play right now.")).assertDoesNotExist()
+    }
+
+    @Test
+    fun aNewVersionReplacesPlaybackOnEveryRetainedLinkToTheCap() {
+        val current = Route.Cap("cap_london")
+        val linked = current.copy(startTime = 8.0)
+        open("cap://s/cap_london")
+        val original = player(current)
+        val linkedPage = model(linked)
+        checkNotNull(scenario).onActivity {
+            linkedPage.draft = "Keep this comment"
+            linkedPage.load()
+        }
+        val previous = player(linked)
+
+        checkNotNull(scenario).onActivity { models.newVersion(current) }
+
+        assertNull(models.player(linked))
+        val edited = player(current)
+        assertNotSame(original, edited)
+        assertSame(edited, app.nowPlaying.player)
+        assertEquals("Keep this comment", model(linked).draft)
+        assertNotSame(previous, player(linked))
     }
 
     @Test

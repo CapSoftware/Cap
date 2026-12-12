@@ -16,6 +16,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
@@ -68,6 +69,11 @@ class RecorderTest {
                         "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie",
                     )
             )
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(hasText("Source")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(hasText("Source")).performScrollTo().performClick()
+        compose.onNode(hasTestTag("source-CAMERA")).performClick()
         awaitCamera()
     }
 
@@ -96,11 +102,11 @@ class RecorderTest {
         compose.onNode(hasContentDescription("Instant Mode")).assertIsSelected()
         compose.onNode(hasText("Studio")).assertIsDisplayed()
         compose.onNode(hasText("Screenshot")).assertIsDisplayed()
-        compose
-            .onNode(hasText("Uploads while you record. The link is ready when you stop."))
-            .assertIsDisplayed()
-        compose.onNode(hasText("Camera")).assertIsSelected()
-        compose.onNode(hasText("Screen")).assertIsNotSelected()
+        compose.onNode(hasText("Uploads as you record.")).assertIsDisplayed()
+        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasText("Camera") and hasTestTag("source-CAMERA")).assertIsSelected()
+        compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).assertIsNotSelected()
+        compose.onNode(hasTestTag("source-CAMERA")).performClick()
         assertTrue(cameraFlipVisible())
         compose.onNode(hasContentDescription("Camera preview")).assertIsDisplayed()
         compose
@@ -156,16 +162,18 @@ class RecorderTest {
 
     @Test
     fun screenModeUsesTheSameInstantRecorder() {
-        compose.onNode(hasText("Screen")).performClick()
+        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
 
-        compose.onNode(hasText("Screen")).assertIsSelected()
+        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).assertIsSelected()
+        compose.onNode(hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).assertIsDisplayed()
-        compose
-            .onNode(hasText("Uploads while you record. The link is ready when you stop."))
-            .assertIsDisplayed()
+        compose.onNode(hasText("Uploads as you record.")).assertIsDisplayed()
         assertFalse(cameraFlipVisible())
 
-        compose.onNode(hasText("Camera")).performClick()
+        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasText("Camera") and hasTestTag("source-CAMERA")).performClick()
         awaitCamera()
         assertTrue(cameraFlipVisible())
     }

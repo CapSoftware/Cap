@@ -27,6 +27,7 @@ import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
 import so.cap.kit.CapEnvironment
+import so.cap.kit.CapId
 import so.cap.kit.CapJson
 import so.cap.kit.CredentialSnapshot
 import so.cap.kit.RecordingJob
@@ -459,6 +460,52 @@ class AppModelTest {
 
         assertNull((model.phase.value as Phase.SignedOut).notice)
         assertNull(files.store().load())
+    }
+
+    @Test
+    fun anExpiredSessionForgetsUnlockedCapsBeforeSigningInAgain() = runBlocking {
+        val files = SessionFiles(folder.root)
+        files.store().save(credentials)
+        val vault = files.vault()
+        val environment = serve {
+            json("""{"accessToken":"sealed-token","expiresAt":"2099-01-01T00:00:00Z"}""")
+        }
+        val api = api(vault, environment)
+        val model = model(vault, api)
+        val id = checkNotNull(CapId.parse("cap_a"))
+        api.unlockCap(id, "password")
+        assertTrue(api.hasVideoAccess(id))
+
+        rejectedSessions.trySend(credentials)
+        model.completeSignIn(session)
+
+        assertFalse(api.hasVideoAccess(id))
+    }
+
+    @Test
+    fun anExpiredSessionDuringSignOutCannotStartAnotherSignInUntilRevokeFinishes() = runBlocking {
+        val arrived = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val (model, _) =
+            signedIn {
+                arrived.complete(Unit)
+                runBlocking { release.await() }
+                json("{}", status = 401)
+            }
+
+        val signingOut = checkNotNull(model.signOut())
+        try {
+            arrived.await()
+            rejectedSessions.send(credentials)
+            assertTrue(model.phase.value is Phase.SignedIn)
+        } finally {
+            release.complete(Unit)
+            signingOut.join()
+        }
+
+        removed.await()
+        assertNull((model.phase.value as Phase.SignedOut).notice)
+        assertEquals(1, removals)
     }
 
     @Test
