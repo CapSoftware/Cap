@@ -532,6 +532,142 @@ class StudioTest {
         assertTrue("$quiet", quiet < 0.02)
     }
 
+    private fun interiorHoldsProject(): StudioProject {
+        scenario.close()
+        val projects = app.services.studioProjects
+        val id = projects.create()
+        val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        assets.open("studio/interior-holds.mp4").use { input ->
+            projects.screen(id).outputStream().use { input.copyTo(it) }
+        }
+        return StudioProject(
+            id = id,
+            title = "Interior holds",
+            createdAt = 0,
+            recording = StudioRecording(3.0, StudioTrack(192, 320), microphone = true),
+            clips = listOf(EditRange(0.0, 3.0)),
+            background = BackgroundConfiguration(BackgroundSource.Color(Rgb(30, 30, 30))),
+            captions = CaptionSettings(enabled = true, style = CaptionStyle.CLEAN),
+        )
+    }
+
+    @Test
+    fun aPlainExportPreservesInteriorHoldsAndEverySourceFrame() {
+        val project = interiorHoldsProject()
+        val expected = (0..6).toList() + listOf(30, 60) + (69..89)
+
+        fun verify(file: File) {
+            val times = videoSampleTimes(file)
+            assertEquals("${file.name}: $times", expected.size, times.size)
+            assertEquals(3.0, trackDuration(file, "video"), 0.0001)
+            assertEquals(3.0, trackDuration(file, "audio"), 1024.0 / 48000)
+            MediaMetadataRetriever().use { reader ->
+                reader.setDataSource(file.path)
+                val frames = reader.getFramesAtIndex(0, times.size)
+                assertEquals(expected.size, frames.size)
+                for ((index, id) in expected.withIndex()) {
+                    val frame = frames[index]
+                    val tag = "${file.name} at ${times[index]} us"
+                    assertTrue(tag, abs(times[index] * 30 - id * 1_000_000L) <= 12L * 30)
+                    var decoded = 0
+                    for (bit in 0..6) {
+                        val x = frame.width / 2 + (bit - 3) * 20
+                        val upper = Color.red(frame.getPixel(x, frame.height / 2 - 12))
+                        val lower = Color.red(frame.getPixel(x, frame.height / 2 + 12))
+                        assertTrue(tag, abs(upper - lower) > 120)
+                        if (upper > lower) decoded = decoded or (1 shl bit)
+                    }
+                    assertEquals(tag, id, decoded)
+                }
+            }
+        }
+
+        verify(app.services.studioProjects.screen(project.id))
+        verify(export(project, "interior-plain.mp4"))
+    }
+
+    @Test
+    fun captionsAdvanceAndClearInsideScreenHolds() {
+        val project = interiorHoldsProject()
+        val track =
+            CaptionTrack(
+                listOf(
+                    SpokenWord("Cap", 0.25, 0.75, 1.0),
+                    SpokenWord("Cap", 0.75, 1.25, 1.0),
+                    SpokenWord("Cap", 1.25, 1.75, 1.0),
+                ),
+                project.timeline,
+            )
+        val file = export(project, "interior-captions.mp4", captions = track)
+        val times = videoSampleTimes(file)
+        assertEquals(3.0, trackDuration(file, "video"), 0.0001)
+        assertEquals(3.0, trackDuration(file, "audio"), 1024.0 / 48000)
+        MediaMetadataRetriever().use { reader ->
+            reader.setDataSource(file.path)
+            fun litPixelsAt(timeUs: Long): Int {
+                val index = times.indexOfLast { it <= timeUs }
+                val frame = checkNotNull(reader.getFrameAtIndex(index))
+                var count = 0
+                for (y in frame.height * 78 / 100 until frame.height * 90 / 100) {
+                    for (x in frame.width / 4 until frame.width * 3 / 4) {
+                        val rgb = frame.getPixel(x, y)
+                        if (minOf(Color.red(rgb), Color.green(rgb), Color.blue(rgb)) > 210) count++
+                    }
+                }
+                return count
+            }
+
+            val counts =
+                listOf(200_000L, 300_000L, 800_000L, 1_300_000L, 2_100_000L, 2_200_000L)
+                    .map(::litPixelsAt)
+            val sample = "White pixels $counts at presentation times $times"
+            assertEquals(sample, 0, counts[0])
+            assertTrue(sample, counts[1] > 0)
+            assertTrue(sample, counts[2] > counts[1] * 1.5)
+            assertTrue(sample, counts[3] > counts[2] * 1.25)
+            assertTrue(sample, counts[4] > 0)
+            assertEquals(sample, 0, counts[5])
+        }
+    }
+
+    @Test
+    fun editedHeldScreenReleasesAcrossTheCutWithAndWithoutCamera() {
+        val project =
+            interiorHoldsProject().copy(clips = listOf(EditRange(0.0, 1.0), EditRange(2.0, 3.0)))
+        val camera = app.services.studioProjects.camera(project.id)
+        solidVideo(app, "cadence-camera", 192, 192, listOf(Color.GREEN to 3_000L)).copyTo(camera)
+        val track =
+            CaptionTrack(
+                listOf(
+                    SpokenWord("Cap", 0.25, 0.75, 1.0),
+                    SpokenWord("Cap", 0.75, 1.0, 1.0),
+                    SpokenWord("Cap", 2.10, 2.35, 1.0),
+                ),
+                project.timeline,
+            )
+        val withCamera =
+            project.copy(
+                recording =
+                    project.recording.copy(camera = StudioTrack(192, 192), cameraDuration = 3.0)
+            )
+        for ((name, edit) in listOf("cut" to project, "camera" to withCamera)) {
+            val plain = export(edit, "$name-plain.mp4")
+            val burned = export(edit, "$name-captions.mp4", captions = track)
+            val original = videoSampleTimes(plain)
+            val extra = listOf(250_000L, 750_000L, 1_100_000L, 1_750_000L)
+            val expected = (original + extra).distinct().sorted()
+            val actual = videoSampleTimes(burned)
+            assertEquals("$name $actual", expected.size, actual.size)
+            expected.zip(actual).forEach { (at, observed) ->
+                assertTrue("$name $at vs $observed", abs(at - observed) <= 12L)
+            }
+            assertEquals(2.0, trackDuration(plain, "video"), 0.0001)
+            assertEquals(2.0, trackDuration(burned, "video"), 0.0001)
+            assertEquals(trackDuration(plain, "audio"), trackDuration(burned, "audio"), 0.025)
+            assertFalse(app.cacheDir.walk().any { it.name.startsWith("camera-hold") })
+        }
+    }
+
     @Test
     fun anExportWithAPhoneFrameDrawsTheBezelTheCameraHoleAndEachStretchsOwnCleanBar() {
         val recorded = record()

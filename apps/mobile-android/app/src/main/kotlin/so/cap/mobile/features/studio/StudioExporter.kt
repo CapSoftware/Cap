@@ -65,6 +65,7 @@ import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultAssetLoaderFactory
 import androidx.media3.transformer.DefaultDecoderFactory
 import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.DefaultMuxer
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
@@ -149,6 +150,12 @@ fun startStudioExport(
     val output = StudioSize(width.toDouble(), height.toDouble())
     val frame = StudioLayout.frame(project, output)
     val cameraRect = frame.camera.takeIf { camera != null && project.showsCamera }
+    val captionTiming =
+        captions
+            ?.takeIf { it.pages.isNotEmpty() }
+            ?.let {
+                CaptionTiming(it, project, composited = cameraRect != null)
+            }
     val hold =
         camera
             ?.takeIf { cameraRect != null }
@@ -175,11 +182,12 @@ fun startStudioExport(
                 if (sequences.size > 1) {
                     setVideoCompositorSettings(CameraPlacement(project, output, cameraRect, holdMs))
                 }
-                if (captions != null) {
+                if (captions != null && captionTiming != null) {
                     setEffects(
                         Effects(
                             emptyList(),
                             listOf(
+                                captionTiming,
                                 OverlayEffect(
                                     listOf<TextureOverlay>(
                                         CaptionOverlay(
@@ -189,7 +197,7 @@ fun startStudioExport(
                                             height,
                                         )
                                     )
-                                )
+                                ),
                             ),
                         )
                     )
@@ -207,6 +215,13 @@ fun startStudioExport(
             .setVideoMimeType(MimeTypes.VIDEO_H264)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .setPortraitEncodingEnabled(true)
+            .apply {
+                if (captionTiming != null) {
+                    setMuxerFactory(
+                        DefaultMuxer.Factory().setVideoDurationUs(captionTiming.durationUs)
+                    )
+                }
+            }
             .setAssetLoaderFactory(
                 DefaultAssetLoaderFactory(
                     context,
