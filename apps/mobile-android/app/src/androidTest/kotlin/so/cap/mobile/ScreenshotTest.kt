@@ -1,0 +1,533 @@
+package so.cap.mobile
+
+import android.Manifest
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.hardware.display.DisplayManager
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import android.view.Display
+import android.view.Surface
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.core.content.FileProvider
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.get
+import androidx.core.graphics.set
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import java.io.File
+import java.io.FileNotFoundException
+import java.util.regex.Pattern
+import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import so.cap.kit.Annotation
+import so.cap.kit.AnnotationType
+import so.cap.kit.BackgroundConfiguration
+import so.cap.kit.BackgroundSource
+import so.cap.kit.MaskType
+import so.cap.kit.Rgb
+import so.cap.kit.ScreenshotProject
+import so.cap.kit.StudioLayout
+import so.cap.kit.StudioSize
+import so.cap.mobile.features.screenshot.ScreenshotGeometry
+import so.cap.mobile.features.screenshot.ScreenshotImages
+import so.cap.mobile.features.screenshot.importScreenshot
+import so.cap.mobile.features.screenshot.renderScreenshot
+import so.cap.mobile.services.ScreenshotService
+import so.cap.mobile.services.ScreenshotState
+
+@RunWith(AndroidJUnit4::class)
+class ScreenshotTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
+    @get:Rule val compose = createEmptyComposeRule()
+
+    private val app = ApplicationProvider.getApplicationContext<CapApplication>()
+    private val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+    private val relay =
+        FixtureRelay(
+            InstrumentationRegistry.getArguments().getString("capFixtureUrl")
+                ?: "http://localhost:4310"
+        )
+    private val shots = File(app.noBackupFilesDir, "screenshots")
+    private lateinit var scenario: ActivityScenario<MainActivity>
+
+    @Before
+    fun openScreenshotMode() {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        automation.grantRuntimePermission(app.packageName, Manifest.permission.CAMERA)
+        automation.grantRuntimePermission(app.packageName, Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            automation.grantRuntimePermission(
+                app.packageName,
+                Manifest.permission.POST_NOTIFICATIONS,
+            )
+        }
+        app.getSystemService(NotificationManager::class.java).cancelAll()
+        app.services.screenshotProjects.removeAll()
+        scenario =
+            ActivityScenario.launch(
+                Intent(app, MainActivity::class.java)
+                    .putExtra(LaunchArguments.API_BASE_URL, relay.origin)
+                    .putExtra(
+                        LaunchArguments.DEBUG_SESSION,
+                        "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie",
+                    )
+            )
+        compose.onNode(hasContentDescription("Screenshot Mode")).performClick()
+    }
+
+    @After
+    fun signOut() {
+        app.services.capture.setMode("INSTANT")
+        scenario.close()
+        relay.close()
+        app.services.vault.clear()
+        app.services.screenshotProjects.removeAll()
+    }
+
+    @Test
+    fun aScreenshotTakenAfterTheDelayOpensTheEditorAndUploadsItsExport() {
+        compose.onNode(hasContentDescription("Take a screenshot")).performClick()
+        acceptCaptureConsent()
+        runBlocking {
+            val counting =
+                ScreenshotService.current.first { it is ScreenshotState.Counting }
+                    as ScreenshotState.Counting
+            assertTrue(counting.captureAt - System.currentTimeMillis() > 500)
+            ScreenshotService.current.first {
+                it !is ScreenshotState.Counting && it !is ScreenshotState.Capturing
+            }
+        }
+        val folder = checkNotNull(shots.listFiles()).single()
+        val source = checkNotNull(BitmapFactory.decodeFile(File(folder, "source.png").path))
+        assertEquals(screenSize(), source.width to source.height)
+        assertTrue(colours(source) > 1)
+
+        device.openNotification()
+        val ready = device.wait(Until.findObject(By.text("Your screenshot is ready")), WAIT_MILLIS)
+        assertNotNull(ready)
+        ready.click()
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(hasTestTag("screenshot-editor")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(hasTestTag("screenshot-done")).performClick()
+        compose.waitUntil(WAIT_MILLIS) {
+            compose
+                .onAllNodes(hasText("Upload to Cap and copy the link"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        val export =
+            File(app.cacheDir, "exports/screenshots/${folder.name}").walk().single { it.isFile }
+        val rendered = checkNotNull(BitmapFactory.decodeFile(export.path))
+        assertTrue(rendered.width > source.width && rendered.height > source.height)
+        compose.onNode(hasText("Upload to Cap and copy the link")).performClick()
+        compose.waitUntil(UPLOAD_MILLIS) { "POST /api/mobile/uploads" in relay.requests }
+
+        val created = checkNotNull(relay.bodies["POST /api/mobile/uploads"])
+        assertTrue(created, "image/jpeg" in created)
+        compose.waitUntil(UPLOAD_MILLIS) {
+            app.getSystemService(ClipboardManager::class.java)
+                .primaryClip
+                ?.getItemAt(0)
+                ?.text
+                ?.startsWith("https://cap.so/s/cap_up") == true
+        }
+    }
+
+    @Test
+    fun theDesignedEditingFlowStylesMovesAndSharesAnArrow() {
+        compose.onNode(hasContentDescription("Take a screenshot")).performClick()
+        acceptCaptureConsent()
+        awaitCapture()
+        returnToCap()
+        awaitEditor()
+        val id = checkNotNull(shots.listFiles()).single().name
+
+        compose.onNode(hasTestTag("screenshot-tool-arrow")).performClick()
+        swipeCanvas(0.2f, 0.25f, 0.7f, 0.5f)
+        compose.onNode(hasContentDescription("Orange")).performClick()
+        compose.onNode(hasTestTag("screenshot-width-slider")).performTouchInput {
+            down(Offset(width * 0.3f, height * 0.85f))
+            moveTo(Offset(width * 0.8f, height * 0.85f))
+            up()
+        }
+        compose.onNode(hasText("20")).assertExists()
+        swipeCanvas(0.45f, 0.38f, 0.55f, 0.5f)
+        device.pressBack()
+
+        compose.onNode(hasTestTag("screenshot-tool-row")).performTouchInput {
+            down(Offset(width * 0.9f, height / 2f))
+            moveTo(Offset(width * 0.1f, height / 2f))
+            up()
+        }
+        compose.onNode(hasTestTag("screenshot-tool-style")).performClick()
+        compose.onNode(hasContentDescription("Dusk")).performClick()
+        device.pressBack()
+
+        compose.onNode(hasTestTag("screenshot-done")).performClick()
+        compose.waitUntil(WAIT_MILLIS) {
+            compose
+                .onAllNodes(hasText("Upload to Cap and copy the link"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        compose.onNode(hasText("Upload to Cap and copy the link")).performClick()
+        compose.waitUntil(UPLOAD_MILLIS) { "POST /api/mobile/uploads" in relay.requests }
+
+        val project = checkNotNull(app.services.screenshotProjects.load(id))
+        val arrow = checkNotNull(project.annotations.singleOrNull())
+        assertEquals(AnnotationType.ARROW, arrow.type)
+        assertEquals(Rgb(0xFF, 0x8A, 0x00), arrow.strokeColor)
+        assertTrue(arrow.strokeWidth > 10.0)
+        assertEquals(BackgroundSource.Wallpaper("design/dusk"), project.background.source)
+    }
+
+    @Test
+    fun anExportFramesTheScreenshotDrawsItsMarksAndHidesWhatIsMasked() {
+        val stripes = createBitmap(400, 800)
+        for (y in 0 until 800) for (x in 0 until 400) {
+            stripes[x, y] = if (x % 2 == 0) Color.BLACK else Color.WHITE
+        }
+        val red = Rgb(0xFF, 0x00, 0x00)
+        val project =
+            ScreenshotProject(
+                "render",
+                400,
+                800,
+                background =
+                    BackgroundConfiguration(
+                        source = BackgroundSource.Color(Rgb(0x00, 0x00, 0xFF)),
+                        padding = 10.0,
+                        rounding = 0.0,
+                        shadow = 0.0,
+                    ),
+                annotations =
+                    listOf(
+                        Annotation(
+                            "mask",
+                            AnnotationType.MASK,
+                            0.0,
+                            0.0,
+                            200.0,
+                            400.0,
+                            maskType = MaskType.BLUR,
+                        ),
+                        Annotation(
+                            "box",
+                            AnnotationType.RECTANGLE,
+                            220.0,
+                            600.0,
+                            160.0,
+                            160.0,
+                            strokeColor = red,
+                            strokeWidth = 12.0,
+                        ),
+                    ),
+            )
+
+        val output = renderScreenshot(app, project, ScreenshotImages.of(stripes))
+
+        val base =
+            StudioLayout.baseSize(project.visibleTrack, project.background, project.aspectRatio)
+        assertEquals(
+            base.width.roundToInt() to base.height.roundToInt(),
+            output.width to output.height,
+        )
+        val geometry =
+            ScreenshotGeometry.of(
+                project,
+                StudioSize(output.width.toDouble(), output.height.toDouble()),
+            )
+        fun at(x: Double, y: Double): Int =
+            geometry.toCanvas(x, y).let { output[it.x.roundToInt(), it.y.roundToInt()] }
+        assertEquals(Color.BLUE, output[2, 2])
+        assertTrue(Color.red(at(100.0, 200.0)) in 40..215)
+        assertEquals(setOf(Color.BLACK, Color.WHITE), setOf(at(300.0, 200.0), at(301.0, 200.0)))
+        val edge = at(220.0, 680.0)
+        assertTrue(Color.red(edge) > 200 && Color.green(edge) < 60 && Color.blue(edge) < 60)
+    }
+
+    @Test
+    fun anImportedImageIsKeptAtMostFourThousandPixelsLong() {
+        val file = File(app.cacheDir, "import.png")
+        file.outputStream().use {
+            createBitmap(5000, 1000).compress(Bitmap.CompressFormat.PNG, 100, it)
+        }
+
+        val id =
+            importScreenshot(
+                app.contentResolver,
+                app.services.screenshotProjects,
+                Uri.fromFile(file),
+                app.services.screenshotProjects.session(),
+            )
+
+        val project = checkNotNull(app.services.screenshotProjects.load(checkNotNull(id)))
+        assertEquals(4096 to 819, project.width to project.height)
+        file.writeText("not an image")
+        assertNull(
+            importScreenshot(
+                app.contentResolver,
+                app.services.screenshotProjects,
+                Uri.fromFile(file),
+                app.services.screenshotProjects.session(),
+            )
+        )
+        assertNotEquals(null, app.services.screenshotProjects.load(id))
+        file.delete()
+    }
+
+    @Test
+    fun signingOutDeletesTheScreenshotItsExportAndWhatWasCopiedFromIt() {
+        val published = publicImages()
+        val external = externalFiles()
+        compose.onNode(hasContentDescription("Take a screenshot")).performClick()
+        acceptCaptureConsent()
+        awaitCapture()
+        returnToCap()
+        awaitEditor()
+        compose.onNode(hasTestTag("screenshot-done")).performClick()
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(hasText("Copy image")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(hasText("Copy image")).performClick()
+        val exports = File(app.cacheDir, "exports/screenshots")
+        val export = exports.walk().single { it.isFile }
+        val shared = FileProvider.getUriForFile(app, app.packageName + ".files", export)
+        val copied =
+            app.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.uri
+        assertEquals(shared, copied)
+        assertNotNull(app.contentResolver.openInputStream(shared)?.use { it.read() })
+        assertEquals(published, publicImages())
+        assertEquals(external, externalFiles())
+
+        runBlocking { app.services.removeLocalData() }
+
+        assertFalse(shots.exists())
+        assertFalse(exports.exists())
+        assertThrows(FileNotFoundException::class.java) {
+            app.contentResolver.openInputStream(shared)?.close()
+        }
+        assertEquals(published, publicImages())
+    }
+
+    @Test
+    fun closingTheEditorStillCopiesTheUploadedLink() {
+        compose.onNode(hasContentDescription("Take a screenshot")).performClick()
+        acceptCaptureConsent()
+        awaitCapture()
+        returnToCap()
+        awaitEditor()
+        compose.onNode(hasTestTag("screenshot-done")).performClick()
+        compose.waitUntil(WAIT_MILLIS) {
+            compose
+                .onAllNodes(hasText("Upload to Cap and copy the link"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        val clipboard = app.getSystemService(ClipboardManager::class.java)
+        clipboard.setPrimaryClip(ClipData.newPlainText("test", ""))
+        val hold = FixtureRelay.Hold()
+        relay.uploadHold = hold
+        try {
+            compose.onNode(hasText("Upload to Cap and copy the link")).performClick()
+            compose.waitUntil(WAIT_MILLIS) { hold.arrived }
+
+            closeEditor()
+
+            hold.release()
+            compose.waitUntil(UPLOAD_MILLIS) {
+                clipboard.primaryClip?.getItemAt(0)?.text?.startsWith("https://cap.so/s/cap_up") ==
+                    true
+            }
+        } finally {
+            hold.release()
+            relay.uploadHold = null
+        }
+    }
+
+    @Test
+    fun theReadyNotificationReopensTheScreenshotAfterTheEditorWasClosed() {
+        captureAndCloseTheEditor()
+
+        tapTheReadyNotification()
+
+        awaitEditor()
+    }
+
+    @Test
+    fun theReadyNotificationKeepsItsScreenshotWhenPlaybackPointsAtCap() {
+        captureAndCloseTheEditor()
+        PendingIntent.getActivity(
+            app,
+            0,
+            Intent(app, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+        tapTheReadyNotification()
+
+        awaitEditor()
+    }
+
+    private fun captureAndCloseTheEditor() {
+        compose.onNode(hasContentDescription("Take a screenshot")).performClick()
+        acceptCaptureConsent()
+        awaitCapture()
+        returnToCap()
+        awaitEditor()
+        closeEditor()
+        assertEquals(ScreenshotState.Idle, ScreenshotService.current.value)
+    }
+
+    private fun closeEditor() {
+        compose
+            .onNode(
+                hasContentDescription("Close") and hasAnyAncestor(hasTestTag("screenshot-editor"))
+            )
+            .performClick()
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(hasTestTag("screenshot-editor")).fetchSemanticsNodes().isEmpty()
+        }
+    }
+
+    private fun tapTheReadyNotification() {
+        device.openNotification()
+        val ready = device.wait(Until.findObject(By.text("Your screenshot is ready")), WAIT_MILLIS)
+        assertNotNull(ready)
+        ready.click()
+    }
+
+    private fun awaitCapture() {
+        runBlocking {
+            ScreenshotService.current.first { it is ScreenshotState.Counting }
+            ScreenshotService.current.first {
+                it !is ScreenshotState.Counting && it !is ScreenshotState.Capturing
+            }
+        }
+    }
+
+    private fun returnToCap() {
+        app.startActivity(
+            checkNotNull(app.packageManager.getLaunchIntentForPackage(app.packageName))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+
+    private fun awaitEditor() {
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(hasTestTag("screenshot-editor")).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun publicImages(): Int =
+        checkNotNull(
+                app.contentResolver.query(
+                    MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL),
+                    arrayOf(MediaStore.MediaColumns._ID),
+                    "${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ?",
+                    arrayOf(app.packageName),
+                    null,
+                )
+            )
+            .use { it.count }
+
+    private fun externalFiles(): Set<File> =
+        (app.getExternalFilesDirs(null) + app.externalCacheDirs)
+            .filterNotNull()
+            .flatMap { root -> root.walk().filter { it.isFile }.toList() }
+            .toSet()
+
+    private fun swipeCanvas(
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+    ) {
+        val bounds =
+            compose.onNode(hasTestTag("screenshot-canvas")).fetchSemanticsNode().boundsInRoot
+        device.swipe(
+            (bounds.left + bounds.width * startX).roundToInt(),
+            (bounds.top + bounds.height * startY).roundToInt(),
+            (bounds.left + bounds.width * endX).roundToInt(),
+            (bounds.top + bounds.height * endY).roundToInt(),
+            20,
+        )
+        compose.waitForIdle()
+    }
+
+    private fun screenSize(): Pair<Int, Int> {
+        val display =
+            app.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+        val mode = display.mode
+        val turned =
+            display.rotation == Surface.ROTATION_90 || display.rotation == Surface.ROTATION_270
+        return if (turned) mode.physicalHeight to mode.physicalWidth
+        else mode.physicalWidth to mode.physicalHeight
+    }
+
+    private fun colours(bitmap: Bitmap): Int {
+        val seen = mutableSetOf<Int>()
+        for (y in 0 until bitmap.height step 40) for (x in 0 until bitmap.width step 40) {
+            seen += bitmap[x, y]
+        }
+        return seen.size
+    }
+
+    private fun acceptCaptureConsent() {
+        val entireScreen = By.text(ENTIRE_SCREEN)
+        val singleApp = device.wait(Until.findObject(By.text(SINGLE_APP)), CHOICE_MILLIS)
+        if (singleApp != null) {
+            singleApp.click()
+            device.wait(Until.findObject(entireScreen), WAIT_MILLIS)?.click()
+        }
+        val start = device.wait(Until.findObject(By.text(START)), WAIT_MILLIS)
+        assertNotNull(start)
+        start.click()
+    }
+
+    private companion object {
+        const val WAIT_MILLIS = 10_000L
+        const val UPLOAD_MILLIS = 30_000L
+        const val CHOICE_MILLIS = 3_000L
+        val SINGLE_APP: Pattern =
+            Pattern.compile("A single app|Share one app", Pattern.CASE_INSENSITIVE)
+        val ENTIRE_SCREEN: Pattern =
+            Pattern.compile("(Share )?(Entire|Full) screen", Pattern.CASE_INSENSITIVE)
+        val START: Pattern =
+            Pattern.compile("Start( now| recording)?|Share screen", Pattern.CASE_INSENSITIVE)
+    }
+}

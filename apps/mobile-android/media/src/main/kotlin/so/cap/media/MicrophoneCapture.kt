@@ -1,0 +1,166 @@
+package so.cap.media
+
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.AudioTimestamp
+import android.media.MediaRecorder
+import android.os.Process
+import kotlin.concurrent.thread
+import kotlin.math.max
+
+class MicrophoneCapture
+internal constructor(
+    private val onAudio: (pcm: ByteArray, timeUs: Long) -> Unit,
+    private val source: (rate: Int, mask: Int, bufferBytes: Int) -> AudioRecord?,
+) {
+    constructor(onAudio: (pcm: ByteArray, timeUs: Long) -> Unit) : this(onAudio, ::microphone)
+
+    private var record: AudioRecord? = null
+    private var reader: Thread? = null
+    @Volatile private var running = false
+
+    @Synchronized
+    fun start(): Boolean {
+        if (record != null) return true
+        val opened = open() ?: return false
+        opened.startRecording()
+        if (opened.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+            opened.release()
+            return false
+        }
+        record = opened
+        running = true
+        reader = thread(name = "so.cap.media.MicrophoneCapture") { read(opened) }
+        return true
+    }
+
+    @Synchronized
+    fun stop() {
+        val opened = record ?: return
+        running = false
+        try {
+            opened.stop()
+        } catch (_: IllegalStateException) {}
+        reader?.join()
+        opened.release()
+        record = null
+        reader = null
+    }
+
+    private fun open(): AudioRecord? {
+        for ((rate, mask) in FORMATS) {
+            val minimum = AudioRecord.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT)
+            if (minimum <= 0) continue
+            val candidate =
+                try {
+                    source(rate, mask, max(minimum, rate / 2)) ?: return null
+                } catch (_: IllegalArgumentException) {
+                    continue
+                } catch (_: UnsupportedOperationException) {
+                    continue
+                }
+            if (candidate.state == AudioRecord.STATE_INITIALIZED) return candidate
+            candidate.release()
+        }
+        return null
+    }
+
+    private fun read(record: AudioRecord) {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+        val rate = record.sampleRate
+        val channels = record.channelCount
+        val converter = PcmConverter(rate, channels)
+        val frameBytes = channels * AudioEncoder.BYTES_PER_FRAME
+        val buffer = ByteArray(rate / BUFFERS_PER_SECOND * frameBytes)
+        val anchor = AudioTimestamp()
+        var position = 0L
+        while (running) {
+            val read = record.read(buffer, 0, buffer.size)
+            if (read < frameBytes) return
+            val frames = read / frameBytes
+            val anchored =
+                record.getTimestamp(anchor, AudioTimestamp.TIMEBASE_BOOTTIME) == AudioRecord.SUCCESS
+            val timeNs =
+                if (anchored) audioTimeNs(position, anchor.framePosition, anchor.nanoTime, rate)
+                else audioTimeNs(0, frames.toLong(), CaptureClock.nowNs(), rate)
+            position += frames
+            val pcm = converter.convert(buffer, frames)
+            if (pcm.isNotEmpty()) onAudio(pcm, timeNs / 1_000)
+        }
+    }
+
+    private companion object {
+        const val BUFFERS_PER_SECOND = 50
+        val FORMATS =
+            listOf(
+                48_000 to AudioFormat.CHANNEL_IN_MONO,
+                44_100 to AudioFormat.CHANNEL_IN_MONO,
+                48_000 to AudioFormat.CHANNEL_IN_STEREO,
+                44_100 to AudioFormat.CHANNEL_IN_STEREO,
+            )
+    }
+}
+
+private fun microphone(rate: Int, mask: Int, bufferBytes: Int): AudioRecord? =
+    try {
+        AudioRecord(
+            MediaRecorder.AudioSource.MIC,
+            rate,
+            mask,
+            AudioFormat.ENCODING_PCM_16BIT,
+            bufferBytes,
+        )
+    } catch (_: SecurityException) {
+        null
+    }
+
+internal fun audioTimeNs(frame: Long, anchorFrame: Long, anchorNs: Long, sampleRate: Int): Long =
+    anchorNs + (frame - anchorFrame) * 1_000_000_000 / sampleRate
+
+internal class PcmConverter(private val sampleRate: Int, private val channels: Int) {
+    private var previous = 0
+    private var consumed = 0L
+    private var produced = 0L
+
+    fun convert(pcm: ByteArray, frames: Int): ByteArray {
+        if (sampleRate == AudioEncoder.SAMPLE_RATE && channels == 1) {
+            return pcm.copyOf(frames * AudioEncoder.BYTES_PER_FRAME)
+        }
+        val mono =
+            IntArray(frames) { frame ->
+                var sum = 0
+                for (channel in 0 until channels) {
+                    val at = (frame * channels + channel) * AudioEncoder.BYTES_PER_FRAME
+                    sum += (pcm[at].toInt() and 0xFF) or (pcm[at + 1].toInt() shl 8)
+                }
+                sum / channels
+            }
+        val converted = if (sampleRate == AudioEncoder.SAMPLE_RATE) mono else resample(mono)
+        val out = ByteArray(converted.size * AudioEncoder.BYTES_PER_FRAME)
+        for ((index, value) in converted.withIndex()) {
+            out[index * 2] = value.toByte()
+            out[index * 2 + 1] = (value shr 8).toByte()
+        }
+        return out
+    }
+
+    private fun resample(mono: IntArray): IntArray {
+        val newest = consumed + mono.size - 1
+        val sample = { index: Long ->
+            if (index < consumed) previous else mono[(index - consumed).toInt()]
+        }
+        val out = ArrayList<Int>(mono.size * AudioEncoder.SAMPLE_RATE / sampleRate + 2)
+        while (true) {
+            val position = produced * sampleRate
+            val index = position / AudioEncoder.SAMPLE_RATE
+            if (index + 1 > newest) break
+            val fraction = position % AudioEncoder.SAMPLE_RATE
+            val from = sample(index)
+            out += from + ((sample(index + 1) - from) * fraction / AudioEncoder.SAMPLE_RATE).toInt()
+            produced += 1
+        }
+        if (mono.isNotEmpty()) previous = mono.last()
+        consumed += mono.size
+        return out.toIntArray()
+    }
+}
