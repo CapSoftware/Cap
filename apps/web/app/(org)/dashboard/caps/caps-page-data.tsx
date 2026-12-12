@@ -329,11 +329,14 @@ export async function CapsPageView({
 	const sharedSpacesMap =
 		await getSharedSpacesForVideos(videoIds).pipe(runPromise);
 
+	const resolveImageUrl = await Effect.gen(function* () {
+		const imageUploads = yield* ImageUploads;
+		return yield* Effect.cachedFunction(imageUploads.resolveImageUrl);
+	}).pipe(runPromise);
+
 	const processedVideoData = await Effect.all(
 		videoData.map(
 			Effect.fn(function* (video) {
-				const imageUploads = yield* ImageUploads;
-
 				const { effectiveDate: _effectiveDate, ...videoWithoutEffectiveDate } =
 					video;
 				const sharedSpaces = sharedSpacesMap[video.id] ?? [];
@@ -359,7 +362,7 @@ export async function CapsPageView({
 									return {
 										...org,
 										iconUrl: org.iconUrl
-											? yield* imageUploads.resolveImageUrl(org.iconUrl)
+											? yield* resolveImageUrl(org.iconUrl)
 											: null,
 									};
 								}),
@@ -371,7 +374,7 @@ export async function CapsPageView({
 								return {
 									...space,
 									iconUrl: space.iconUrl
-										? yield* imageUploads.resolveImageUrl(space.iconUrl)
+										? yield* resolveImageUrl(space.iconUrl)
 										: null,
 								};
 							}),
