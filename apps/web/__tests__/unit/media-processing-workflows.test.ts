@@ -581,6 +581,22 @@ describe("media processing workflows", () => {
 			expect(body.importPriority).toBe("customer");
 		});
 
+		it("tells the importer how long Loom says the recording is", async () => {
+			mocks.loomSourceUrl = "https://luna.loom.com/id/x/playlist.m3u8";
+			mocks.rows = [[{ ...video, duration: 18 }], [], [metadata]];
+			mocks.sleep.mockImplementation(() => new Promise(() => undefined));
+			await importLoomVideoWorkflow(payload);
+			expect(dispatchedBody()?.expectedDurationSeconds).toBe(18);
+		});
+
+		it("leaves the length out when Loom did not report one", async () => {
+			mocks.loomSourceUrl = "https://luna.loom.com/id/x/playlist.m3u8";
+			mocks.rows = [[{ ...video, duration: null }], [], [metadata]];
+			mocks.sleep.mockImplementation(() => new Promise(() => undefined));
+			await importLoomVideoWorkflow(payload);
+			expect(dispatchedBody()).not.toHaveProperty("expectedDurationSeconds");
+		});
+
 		it("keeps operator redrives in the importer's bulk lane", async () => {
 			mocks.loomSourceUrl = "https://luna.loom.com/id/x/playlist.m3u8";
 			mocks.rows = [[video], [], [metadata]];
