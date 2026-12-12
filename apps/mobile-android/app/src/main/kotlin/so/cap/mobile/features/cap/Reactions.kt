@@ -11,13 +11,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,7 +36,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
@@ -45,6 +43,7 @@ import kotlinx.coroutines.delay
 import so.cap.kit.CapFormat
 import so.cap.kit.Reactions
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
 
@@ -52,14 +51,17 @@ import so.cap.mobile.designsystem.monospacedDigit
 internal fun ReactionBar(model: CapDetailModel, player: CapPlayer?, modifier: Modifier = Modifier) {
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(
+        modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+    ) {
         for (emoji in Reactions.emojis) {
             val label = stringResource(R.string.reaction_label, emoji)
+
             Box(
-                Modifier.weight(1f)
-                    .heightIn(min = 44.dp)
+                Modifier.defaultMinSize(CapTheme.touchTarget, CapTheme.touchTarget)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .background(CapTheme.colors.panel)
                     .clickable(role = Role.Button) {
                         haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
                         model.react(emoji, player?.currentTime ?: 0.0)
@@ -93,15 +95,20 @@ internal fun ReactionCounts(
             Text(
                 "${item.emoji} ${CapFormat.count(item.count)}",
                 modifier =
-                    Modifier.clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                        .clickable(role = Role.Button) { item.firstTime?.let { player?.seek(it) } }
-                        .clearAndSetSemantics {
-                            contentDescription = label
-                            role = Role.Button
-                        }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                style = CapType.subheadline.copy(fontWeight = FontWeight.Medium).monospacedDigit(),
+                    Modifier.defaultMinSize(CapTheme.touchTarget, CapTheme.touchTarget)
+                        .clip(CircleShape)
+                        .background(CapTheme.colors.panel)
+                        .then(
+                            if (player != null && item.firstTime != null) {
+                                Modifier.clickable(role = Role.Button) {
+                                    player.seek(item.firstTime)
+                                }
+                            } else Modifier
+                        )
+                        .clearAndSetSemantics { contentDescription = label }
+                        .padding(horizontal = 12.dp, vertical = 14.dp),
+                color = CapTheme.colors.onCanvas,
+                style = CapType.secondary.monospacedDigit(),
             )
         }
     }

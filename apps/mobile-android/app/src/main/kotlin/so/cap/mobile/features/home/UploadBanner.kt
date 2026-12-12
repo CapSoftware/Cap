@@ -1,140 +1,184 @@
 package so.cap.mobile.features.home
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
+import so.cap.kit.SafeUrl
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.app.UploadJob
 import so.cap.mobile.app.UploadPhase
+import so.cap.mobile.designsystem.CapHairline
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 
 @Composable
-fun UploadBanner(
+internal fun UploadBanner(
     job: UploadJob,
     uploads: UploadCenter,
     session: SessionModel,
+    destination: String?,
+    onChooseFile: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val phase = job.phase
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    val url = ((phase as? UploadPhase.Done)?.shareUrl ?: job.shareUrl)?.let(SafeUrl::web)
+    val status =
+        when (phase) {
+            UploadPhase.Preparing -> stringResource(R.string.library_preparing_upload)
+            is UploadPhase.Uploading -> stringResource(R.string.library_uploading)
+            UploadPhase.Finishing -> stringResource(R.string.upload_finishing)
+            is UploadPhase.Done -> stringResource(R.string.upload_done)
+            is UploadPhase.Failed -> stringResource(R.string.upload_failed)
+        }
+    Column(
+        modifier = modifier.fillMaxWidth().padding(top = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        Text(
+            stringResource(R.string.library_uploads),
+            modifier = Modifier.semantics { heading() },
+            style = CapType.secondary,
+            color = CapTheme.colors.onCanvasSecondary,
+        )
         Row(
-            modifier = Modifier.padding(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val (icon, tint) =
-                when (phase) {
-                    is UploadPhase.Failed -> R.drawable.ic_warning to CapTheme.colors.warning
-                    is UploadPhase.Done -> R.drawable.ic_check_circle to CapTheme.colors.success
-                    else -> R.drawable.ic_upload_file to MaterialTheme.colorScheme.primary
-                }
             Icon(
-                painterResource(icon),
+                painterResource(
+                    when (phase) {
+                        is UploadPhase.Failed -> R.drawable.ic_warning
+                        is UploadPhase.Done -> R.drawable.ic_check_circle
+                        else -> R.drawable.ic_upload_file
+                    }
+                ),
                 contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(36.dp),
+                tint =
+                    if (phase is UploadPhase.Failed) MaterialTheme.colorScheme.error
+                    else CapTheme.colors.link,
+                modifier = Modifier.size(32.dp),
             )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
+            Column(Modifier.weight(1f)) {
                 Text(
-                    text =
-                        when (phase) {
-                            UploadPhase.Preparing -> stringResource(R.string.upload_preparing)
-                            is UploadPhase.Uploading ->
-                                stringResource(R.string.upload_uploading, job.fileName)
-                            UploadPhase.Finishing -> stringResource(R.string.upload_finishing)
-                            is UploadPhase.Done -> stringResource(R.string.upload_done)
-                            is UploadPhase.Failed -> stringResource(R.string.upload_failed)
-                        },
-                    style = CapType.subheadline,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text =
-                        when (phase) {
-                            UploadPhase.Preparing ->
-                                stringResource(R.string.upload_preparing_detail)
-                            is UploadPhase.Uploading ->
-                                stringResource(
-                                    R.string.upload_uploading_detail,
-                                    (phase.fraction * 100).roundToInt(),
-                                )
-                            UploadPhase.Finishing ->
-                                stringResource(R.string.upload_finishing_detail)
-                            is UploadPhase.Done -> stringResource(R.string.upload_done_detail)
-                            is UploadPhase.Failed -> phase.message
-                        },
-                    style = CapType.footnote,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    job.fileName,
+                    style = CapType.control,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (job.isActive) {
-                    val fraction by
-                        animateFloatAsState(job.fraction.toFloat(), tween(200), label = "upload")
-                    LinearProgressIndicator(
-                        progress = { fraction },
-                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                Text(
+                    status,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    style = CapType.secondary,
+                    color =
+                        if (phase is UploadPhase.Failed) MaterialTheme.colorScheme.error
+                        else CapTheme.colors.onCanvasSecondary,
+                )
+            }
+        }
+        when (phase) {
+            UploadPhase.Preparing,
+            UploadPhase.Finishing ->
+                LinearProgressIndicator(Modifier.fillMaxWidth(), color = CapTheme.colors.action)
+            is UploadPhase.Uploading -> {
+                val fraction = phase.fraction.toFloat().coerceIn(0f, 1f)
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = CapTheme.colors.action,
+                )
+                Text(
+                    stringResource(R.string.upload_uploading_detail, (100 * fraction).roundToInt()),
+                    style = CapType.secondary,
+                    color = CapTheme.colors.onCanvasSecondary,
+                )
+            }
+            is UploadPhase.Failed -> {
+                Text(
+                    phase.message,
+                    style = CapType.secondary,
+                    color = CapTheme.colors.onCanvasSecondary,
+                )
+                if (destination != null) {
+                    Text(
+                        stringResource(R.string.library_upload_destination, destination),
+                        style = CapType.secondary,
                     )
                 }
             }
-            val shareUrl = (phase as? UploadPhase.Done)?.shareUrl ?: job.shareUrl
-            if (shareUrl != null && phase !is UploadPhase.Failed) {
-                IconButton(
-                    onClick = {
-                        copyLink(context, shareUrl, session.toasts)
-                        if (phase is UploadPhase.Done) uploads.dismiss(job)
+            is UploadPhase.Done -> Unit
+        }
+        if ((url != null && phase !is UploadPhase.Failed) || !job.isActive) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                if (phase is UploadPhase.Failed && destination != null) {
+                    TextButton(onClick = onChooseFile) {
+                        Text(
+                            stringResource(R.string.library_pick_again),
+                            color = CapTheme.colors.link,
+                            style = CapType.control,
+                        )
                     }
-                ) {
-                    Icon(
-                        painterResource(R.drawable.ic_link),
-                        contentDescription = stringResource(R.string.upload_copy_link),
-                    )
+                } else if (url != null && phase !is UploadPhase.Failed) {
+                    val copy = stringResource(R.string.upload_copy_link)
+                    TextButton(
+                        onClick = {
+                            copyLink(context, url, session.toasts)
+                            if (phase is UploadPhase.Done) uploads.dismiss(job)
+                        },
+                        modifier = Modifier.semantics { contentDescription = copy },
+                    ) {
+                        Icon(painterResource(R.drawable.ic_link), contentDescription = null)
+                        Text(
+                            copy,
+                            modifier = Modifier.padding(start = 8.dp),
+                            color = CapTheme.colors.link,
+                            style = CapType.control,
+                        )
+                    }
                 }
-            }
-            if (!job.isActive) {
-                IconButton(onClick = { uploads.dismiss(job) }) {
-                    Icon(
-                        painterResource(R.drawable.ic_close),
-                        contentDescription = stringResource(R.string.upload_dismiss),
-                    )
+                if (!job.isActive) {
+                    val dismiss = stringResource(R.string.upload_dismiss)
+                    TextButton(
+                        onClick = { uploads.dismiss(job) },
+                        modifier = Modifier.semantics { contentDescription = dismiss },
+                    ) {
+                        Text(
+                            dismiss,
+                            color = CapTheme.colors.onCanvasSecondary,
+                            style = CapType.control,
+                        )
+                    }
                 }
             }
         }
+        CapHairline()
     }
 }
