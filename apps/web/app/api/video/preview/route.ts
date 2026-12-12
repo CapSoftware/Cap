@@ -1,9 +1,10 @@
 import { provideOptionalAuth, Storage, Videos } from "@cap/web-backend";
-import { Video } from "@cap/web-domain";
+import { CurrentUser, Video } from "@cap/web-domain";
 import { Effect, Option } from "effect";
 import { type NextRequest, NextResponse } from "next/server";
 import { ensureLoomPreviewGif } from "@/lib/loom-preview-gif";
 import { runPromise } from "@/lib/server";
+import { windowedUrlValidity } from "@/lib/signed-url-validity";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -33,20 +34,25 @@ export async function GET(request: NextRequest) {
 	}
 
 	const videoId = Video.VideoId.make(rawVideoId);
-	let previewUrl: string | null;
+	let preview: { url: string; publiclyCacheable: boolean } | null;
 	try {
-		previewUrl = await Effect.gen(function* () {
+		preview = await Effect.gen(function* () {
 			const videos = yield* Videos;
 			const maybeVideo = yield* videos.getByIdForViewing(videoId);
 			if (Option.isNone(maybeVideo)) return null;
 
 			const [video] = maybeVideo.value;
+			const viewer = yield* Effect.serviceOption(CurrentUser);
 			const [bucket] = yield* Storage.getAccessForVideo(video);
-			const previewKey = getPreviewGifKey(video.ownerId, video.id);
-			const hasPreview = yield* bucket.headObject(previewKey).pipe(
-				Effect.as(true),
-				Effect.catchAll(() => Effect.succeed(false)),
-			);
+			const storedPreviewKey = video.source.previewKey;
+			const previewKey =
+				storedPreviewKey ?? getPreviewGifKey(video.ownerId, video.id);
+			const hasPreview = storedPreviewKey
+				? true
+				: yield* bucket.headObject(previewKey).pipe(
+						Effect.as(true),
+						Effect.catchAll(() => Effect.succeed(false)),
+					);
 
 			if (
 				!hasPreview &&
@@ -57,21 +63,38 @@ export async function GET(request: NextRequest) {
 			)
 				return null;
 
-			return yield* bucket.getSignedObjectUrl(previewKey, {
-				expiresIn: PREVIEW_GIF_EXPIRES_SECONDS,
-			});
+			const url = yield* bucket.getSignedObjectUrl(
+				previewKey,
+				windowedUrlValidity(
+					Date.now(),
+					PREVIEW_GIF_EXPIRES_SECONDS,
+					PREVIEW_GIF_EXPIRES_SECONDS,
+				),
+			);
+			return {
+				url,
+				publiclyCacheable:
+					video.public &&
+					Option.isNone(viewer) &&
+					!request.headers.get("cookie"),
+			};
 		}).pipe(provideOptionalAuth, runPromise);
 	} catch (error) {
 		console.warn("[video/preview] Failed to resolve preview GIF:", error);
 		return new NextResponse(null, { status: 404 });
 	}
 
-	if (!previewUrl) {
+	if (!preview) {
 		return getFallbackResponse(request, rawVideoId);
 	}
 
-	const response = NextResponse.redirect(previewUrl, 302);
-	response.headers.set("Cache-Control", "public, max-age=300");
+	const response = NextResponse.redirect(preview.url, 302);
+	response.headers.set(
+		"Cache-Control",
+		preview.publiclyCacheable
+			? "public, max-age=3600, s-maxage=3600"
+			: "private, max-age=300",
+	);
 	return response;
 }
 

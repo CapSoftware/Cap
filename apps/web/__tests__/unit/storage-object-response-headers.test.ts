@@ -54,7 +54,13 @@ vi.mock("@/lib/server", async () => {
 vi.mock("@/lib/shareable-link-quota", () => ({
 	isVideoLockedByShareableLinkLimit: async () => false,
 }));
-vi.mock("@/utils/helpers", () => ({ CACHE_CONTROL_HEADERS: {} }));
+vi.mock("@/utils/helpers", () => ({
+	CACHE_CONTROL_HEADERS: {},
+	cacheControlHeaders: (cacheControl: string) => ({
+		"Cache-Control": cacheControl,
+	}),
+	PRIVATE_MEDIA_CACHE_CONTROL: "private, max-age=3600",
+}));
 
 import { GET, HEAD } from "@/app/api/storage/object/route";
 
@@ -174,6 +180,7 @@ describe("storage object content headers", () => {
 		expect(response.headers.get("Content-Range")).toBe("bytes 0-3/100");
 		expect(response.headers.get("Content-Length")).toBe("4");
 		expect(response.headers.get("Accept-Ranges")).toBe("bytes");
+		expect(response.headers.get("Cache-Control")).toBe("private, max-age=3600");
 		expect(response.headers.get("Content-Type")).toBe("video/mp4");
 		expectContentHeaders(response);
 	});

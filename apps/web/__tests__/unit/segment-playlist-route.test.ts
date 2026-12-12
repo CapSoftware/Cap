@@ -98,6 +98,7 @@ vi.mock("@cap/web-backend", async (importOriginal) => {
 									{
 										id: "recording",
 										ownerId: "owner",
+										public: true,
 										source: mocks.source,
 									},
 								]),
@@ -193,7 +194,9 @@ describe("Instant playlist readiness API", () => {
 		mocks.manifest.is_complete = false;
 		expect((await request()).status).toBe(202);
 		expect((await request("segments-master")).status).toBe(404);
-		expect((await request("segments-master", "")).status).toBe(200);
+		const growing = await request("segments-master", "");
+		expect(growing.status).toBe(200);
+		expect(growing.headers.get("cache-control")).toContain("no-store");
 	});
 
 	it("keeps the regular playlists unchanged without early playback", async () => {
@@ -206,11 +209,18 @@ describe("Instant playlist readiness API", () => {
 		const complete = await (await request("segments-video", "")).text();
 		expect(complete).toContain("#EXT-X-PLAYLIST-TYPE:VOD");
 		expect(complete).not.toContain("#EXT-X-START");
-		const master = await (
-			await request("segments-master", "&requireComplete=1")
-		).text();
+		const masterResponse = await request(
+			"segments-master",
+			"&requireComplete=1",
+		);
+		const master = await masterResponse.text();
 		expect(master).not.toContain("earlyPlayback");
 		expect(master).not.toContain("#EXT-X-START");
+		expect(master).toContain('CODECS="avc1.640028,mp4a.40.2"');
+		expect(master).toContain("BANDWIDTH=2128000");
+		expect(masterResponse.headers.get("cache-control")).toBe(
+			"public, max-age=60, s-maxage=60, stale-while-revalidate=300",
+		);
 	});
 
 	describe("abandoned uploads", () => {
@@ -476,4 +486,75 @@ describe("Instant playlist readiness API", () => {
 			}
 		},
 	);
+
+	describe("short segment files", () => {
+		beforeEach(() => {
+			const segments = Array.from({ length: 1000 }, (_, index) => index + 1);
+			mocks.manifest.video_segments = segments;
+			mocks.manifest.audio_segments = segments;
+		});
+
+		it("lists and redirects segments past index 999", async () => {
+			const video = await (
+				await request("segments-video", "&segments=short")
+			).text();
+			expect(video).toContain(
+				`file=${encodeURIComponent("video/segment_1000.m4s")}`,
+			);
+			const response = await request(
+				"segments-file",
+				`&file=${encodeURIComponent("video/segment_1000.m4s")}`,
+			);
+			expect(response.status).toBe(302);
+			expect(response.headers.get("location")).toBe(
+				"https://media.example.com/owner/recording/segments/video/segment_1000.m4s",
+			);
+		});
+
+		it.each([
+			"video/segment_0001.m4s",
+			"video/segment_01.m4s",
+			"audio/segment_1001.m4s",
+		])("rejects %s", async (file) => {
+			const response = await request(
+				"segments-file",
+				`&file=${encodeURIComponent(file)}`,
+			);
+			expect(response.status).toBe(404);
+		});
+	});
+
+	describe("playlist compression", () => {
+		const withEncoding = (acceptEncoding: string) =>
+			GET(
+				new Request(
+					"https://cap.so/api/playlist?videoId=recording&videoType=segments-video",
+					{ headers: { "accept-encoding": acceptEncoding } },
+				),
+			);
+
+		beforeEach(() => {
+			const segments = Array.from({ length: 40 }, (_, index) => index + 1);
+			mocks.manifest.video_segments = segments;
+			mocks.manifest.audio_segments = segments;
+		});
+
+		it.each(["gzip", "br, gzip;q=0.5", "*"])(
+			"compresses when %s allows gzip",
+			async (acceptEncoding) => {
+				const response = await withEncoding(acceptEncoding);
+				expect(response.headers.get("content-encoding")).toBe("gzip");
+				expect(response.headers.get("vary")).toBe("Accept-Encoding");
+			},
+		);
+
+		it.each(["gzip;q=0", "gzip; q=0.0, br", "*;q=0", "identity", ""])(
+			"sends plain text when %s does not allow gzip",
+			async (acceptEncoding) => {
+				const response = await withEncoding(acceptEncoding);
+				expect(response.headers.get("content-encoding")).toBeNull();
+				expect(await response.text()).toContain("#EXTM3U");
+			},
+		);
+	});
 });

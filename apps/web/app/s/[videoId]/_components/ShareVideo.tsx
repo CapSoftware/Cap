@@ -383,6 +383,12 @@ export const ShareVideo = forwardRef<
 		const isMp4Source =
 			data.source.type === "desktopMP4" || data.source.type === "webMP4";
 		const isSegmentsSource = data.source.type === "desktopSegments";
+		const hlsMasterKey = (data.source as { hlsMasterKey?: unknown } | undefined)
+			?.hlsMasterKey;
+		const useLadderHls =
+			!isSegmentsSource &&
+			typeof hlsMasterKey === "string" &&
+			hlsMasterKey.length > 0;
 		const isOverShareLimit = data.ownerIsOverShareLimit === true;
 		const isOverDurationLimit = data.ownerIsOverDurationLimit === true;
 		const isPlaybackPending = data.playbackPending === true;
@@ -536,6 +542,8 @@ export const ShareVideo = forwardRef<
 					: "&requireComplete=1"
 				: "";
 			videoSrc = `/api/playlist?userId=${data.owner.id}&videoId=${data.id}&videoType=segments-master${stoppedMode}`;
+		} else if (useLadderHls) {
+			videoSrc = `/api/playlist?userId=${data.owner.id}&videoId=${data.id}&videoType=ladder-master`;
 		} else if (isMp4Source) {
 			videoSrc = `/api/playlist?userId=${data.owner.id}&videoId=${data.id}&videoType=mp4`;
 			enableCrossOrigin = true;
@@ -608,7 +616,7 @@ export const ShareVideo = forwardRef<
 							}}
 							className="h-full"
 						/>
-					) : isMp4Source ? (
+					) : isMp4Source && !useLadderHls ? (
 						<CapVideoPlayer
 							videoId={data.id}
 							mediaPlayerClassName={clsx(
