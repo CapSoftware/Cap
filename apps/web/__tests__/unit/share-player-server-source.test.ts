@@ -46,15 +46,16 @@ vi.mock("@/app/s/[videoId]/_components/CommentStamp", () => ({
 }));
 vi.mock("@/app/s/[videoId]/_components/VideoPreviewGif", () => ({
 	VideoPreviewGif: () => null,
+	VideoPoster: () => null,
 }));
 vi.mock("@/app/s/[videoId]/_components/caption-tracks", () => ({
 	bindCaptionTrackCueText: () => () => undefined,
 }));
 vi.mock("@/app/s/[videoId]/_components/mp4-level-patch", () => ({
-	AVC_LEVEL_IOS_HARDWARE_CEILING: 42,
 	createLevelPatchedMp4ObjectUrl: vi.fn(),
 	isIosSafari: () => false,
-	probeAvcLevelFromUrl: vi.fn(),
+	probeAvcFromUrl: vi.fn(),
+	shouldPatchAvcLevelForIos: vi.fn(() => false),
 }));
 vi.mock("@/app/s/[videoId]/_components/video-frame-thumbnail", () => ({
 	captureVideoFrameDataUrl: () => undefined,
@@ -275,6 +276,17 @@ describe("share MP4 source rendered on the server", () => {
 			.querySelector("video");
 		expect(video?.getAttribute("src")).toBe(SERVER_URL);
 		expect(video?.getAttribute("crossorigin")).toBe("anonymous");
+		expect(video?.getAttribute("preload")).toBe("auto");
+	});
+
+	it("puts the poster on the native video element", () => {
+		const posterUrl = "https://cdn.example.com/poster.jpg";
+		const { props } = playerProps({ posterUrl });
+		const html = renderToString(tree(newClient(), props));
+		const video = new DOMParser()
+			.parseFromString(html, "text/html")
+			.querySelector("video");
+		expect(video?.getAttribute("poster")).toBe(posterUrl);
 	});
 
 	it("renders no video on the server without a server URL", () => {
