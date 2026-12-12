@@ -10,7 +10,6 @@
     <string name="analytics_devices">Devices</string>
     <string name="analytics_filter">Filter</string>
     <string name="analytics_loading">Loading analytics</string>
-    <string name="analytics_locations">Locations</string>
     <string name="analytics_no_activity">No activity in this period.</string>
     <string name="analytics_no_data">No data yet.</string>
     <string name="analytics_os">OS</string>
@@ -19,7 +18,6 @@
     <string name="analytics_pro_message">See who watched, where they watched from and how your Caps perform over time with Cap Pro.</string>
     <string name="analytics_pro_title">Analytics is a Cap Pro feature</string>
     <string name="analytics_reactions">Reactions</string>
-    <string name="analytics_technology">Technology</string>
     <string name="analytics_top_caps">Top Caps</string>
     <plurals name="analytics_top_cap">
         <item quantity="one">%1$d. %2$s, %3$s view</item>

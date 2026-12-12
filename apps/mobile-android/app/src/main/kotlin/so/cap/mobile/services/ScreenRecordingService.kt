@@ -235,7 +235,7 @@ class ScreenRecordingService : Service() {
                             ),
                 format = format,
                 organizationId = null,
-                folderId = null,
+                folderId = intent.getStringExtra(EXTRA_FOLDER),
                 hasAudio = true,
             )
         val uploads = services.recordingUploads
@@ -438,15 +438,16 @@ class ScreenRecordingService : Service() {
         val duration = result.getOrElse { uploads.job(job.id)?.recordedDuration ?: 0.0 }
         scope.launch {
             val kept = concludeScreenRecording(uploads, services.api, job.id, duration)
-            val failure = uploadFailure
+            val finished = uploads.job(job.id)
+            if (kept) services.recordingCoordinator.screenRecordingStopped(job.id)
+            val failure = uploadFailure ?: finished?.failure
             if (failure != null) {
                 notifications.post(SAVED_NOTIFICATION_ID, notifications.recordingFailed(failure))
             } else if (kept) {
-                services.recordingCoordinator.screenRecordingStopped(job.id)
                 val unfinished =
                     (result.exceptionOrNull() as? SegmentWriterException)?.reason ==
                         SegmentWriterException.Reason.UNFINISHED
-                saved(uploads.job(job.id), reason, duration.takeIf { unfinished })
+                saved(finished, reason, duration.takeIf { unfinished })
             } else if (
                 reason == ScreenRecordingStop.APP || reason == ScreenRecordingStop.NOTIFICATION
             ) {
@@ -529,6 +530,7 @@ class ScreenRecordingService : Service() {
         private const val ACTION_CANCEL_COUNTDOWN =
             "so.cap.mobile.screen-recording.cancel-countdown"
         private const val EXTRA_COUNTDOWN = "countdown"
+        private const val EXTRA_FOLDER = "folder"
         private const val EXTRA_JOB = "job"
         private const val EXTRA_MESSAGE = "message"
         private const val NOTIFICATION_ID = 3
@@ -542,6 +544,7 @@ class ScreenRecordingService : Service() {
             context: Context,
             consent: Intent,
             microphone: Boolean,
+            folderId: String?,
             quality: Int,
             framesPerSecond: Int,
             countdownSeconds: Int,
@@ -552,6 +555,7 @@ class ScreenRecordingService : Service() {
                     .setAction(ACTION_START)
                     .putExtra(EXTRA_CONSENT, consent)
                     .putExtra(EXTRA_MICROPHONE, microphone)
+                    .putExtra(EXTRA_FOLDER, folderId)
                     .putExtra(EXTRA_QUALITY, quality)
                     .putExtra(EXTRA_FPS, framesPerSecond)
                     .putExtra(EXTRA_COUNTDOWN, countdownSeconds)

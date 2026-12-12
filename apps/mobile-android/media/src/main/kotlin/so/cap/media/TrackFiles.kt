@@ -4,6 +4,14 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.os.Build
+import androidx.annotation.OptIn
+import androidx.media3.common.util.MediaFormatUtil
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.muxer.BufferInfo
+import androidx.media3.muxer.Mp4Muxer
+import androidx.media3.muxer.MuxerException
+import androidx.media3.muxer.SeekableMuxerOutput
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -28,39 +36,100 @@ object TrackFiles {
         return true
     }
 
-    fun mux(inputs: List<File>, out: File) {
-        val extractors = inputs.map { input ->
-            MediaExtractor().apply { setDataSource(input.path) }
-        }
-        val muxer = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+    fun mux(inputs: List<File>, out: File, videoDuration: Double?) {
+        val extractors = inputs.map { MediaExtractor() }
         try {
-            val tracks = extractors.map { extractor ->
+            val formats = extractors.mapIndexed { index, extractor ->
+                extractor.setDataSource(inputs[index].path)
                 if (extractor.trackCount == 0) throw IOException("No track in input")
                 extractor.selectTrack(0)
-                muxer.addTrack(extractor.getTrackFormat(0))
+                extractor.getTrackFormat(0)
             }
-            muxer.start()
-            val buffer = ByteBuffer.allocate(BUFFER_BYTES)
-            val info = MediaCodec.BufferInfo()
-            while (true) {
-                val next =
-                    extractors.indices
-                        .filter { extractors[it].sampleTime >= 0 }
-                        .minByOrNull { extractors[it].sampleTime } ?: break
-                val extractor = extractors[next]
-                val size = extractor.readSampleData(buffer, 0)
-                if (size < 0) {
-                    extractor.advance()
-                    continue
-                }
-                info.set(0, size, extractor.sampleTime, sampleFlags(extractor.sampleFlags))
-                muxer.writeSampleData(tracks[next], buffer, info)
-                extractor.advance()
+            val videoEndUs = videoDuration?.let { (it * MICROS).toLong() }
+            if (
+                Build.VERSION.SDK_INT == Build.VERSION_CODES.Q &&
+                    videoEndUs != null &&
+                    videoEndUs > 0
+            ) {
+                muxWithExplicitEnd(out, formats, extractors, videoEndUs)
+                return
             }
-            muxer.stop()
+            val muxer = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            try {
+                val tracks = formats.map(muxer::addTrack)
+                muxer.start()
+                copySamples(extractors, tracks, videoEndUs, muxer::writeSampleData)
+                muxer.stop()
+            } finally {
+                muxer.release()
+            }
         } finally {
-            muxer.release()
             extractors.forEach { it.release() }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun muxWithExplicitEnd(
+        out: File,
+        formats: List<MediaFormat>,
+        extractors: List<MediaExtractor>,
+        videoEndUs: Long,
+    ) {
+        try {
+            Mp4Muxer.Builder(SeekableMuxerOutput.of(out.path)).build().use { muxer ->
+                val tracks = formats.map {
+                    muxer.addTrack(MediaFormatUtil.createFormatFromMediaFormat(it))
+                }
+                copySamples(extractors, tracks, videoEndUs) { track, data, info ->
+                    data.position(0).limit(info.size)
+                    muxer.writeSampleData(
+                        track,
+                        data,
+                        BufferInfo(info.presentationTimeUs, info.size, info.flags),
+                    )
+                }
+            }
+        } catch (error: MuxerException) {
+            throw IOException(error)
+        } catch (error: IllegalArgumentException) {
+            throw IOException(error)
+        }
+    }
+
+    private inline fun copySamples(
+        extractors: List<MediaExtractor>,
+        tracks: List<Int>,
+        videoEndUs: Long?,
+        write: (Int, ByteBuffer, MediaCodec.BufferInfo) -> Unit,
+    ) {
+        val buffer = ByteBuffer.allocate(BUFFER_BYTES)
+        val info = MediaCodec.BufferInfo()
+        while (true) {
+            val next =
+                extractors.indices
+                    .filter { extractors[it].sampleTime >= 0 }
+                    .minByOrNull { extractors[it].sampleTime } ?: break
+            val extractor = extractors[next]
+            buffer.clear()
+            val size = extractor.readSampleData(buffer, 0)
+            if (size < 0) {
+                extractor.advance()
+                continue
+            }
+            info.set(0, size, extractor.sampleTime, sampleFlags(extractor.sampleFlags))
+            write(tracks[next], buffer, info)
+            if (extractor.advance()) continue
+            if (
+                videoEndUs != null &&
+                    videoEndUs > info.presentationTimeUs &&
+                    extractor
+                        .getTrackFormat(0)
+                        .getString(MediaFormat.KEY_MIME)
+                        ?.startsWith("video/") == true
+            ) {
+                info.set(0, 0, videoEndUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                write(tracks[next], buffer, info)
+            }
         }
     }
 

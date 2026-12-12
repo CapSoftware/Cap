@@ -1,97 +1,84 @@
 package so.cap.mobile.features.record
 
 import androidx.annotation.DrawableRes
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import kotlin.math.cos
-import kotlin.math.pow
-import kotlin.math.sin
+import kotlin.math.abs
 import so.cap.kit.CapSummary
 import so.cap.mobile.R
-import so.cap.mobile.designsystem.Avatar
-import so.cap.mobile.designsystem.CapEasing
-import so.cap.mobile.designsystem.CapMotion
+import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapPrimaryButton
+import so.cap.mobile.designsystem.CapSwitchTrack
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.CapTopBar
 import so.cap.mobile.designsystem.CapType
-import so.cap.mobile.designsystem.capFloatingShadow
-import so.cap.mobile.designsystem.initials
-
-private val DialBottomSpace = 143.dp
-private val DialFaceRadius = 252.dp
-private val DialLabelRadius = 214.dp
-private val CrownRadius = 288.dp
-private val NoticeMinimumHeight = 72.dp
-private val DialAccessoryHeight = 48.dp
-private val LabelHeight = 46.dp
-private val AccountTop = 34.dp
 
 enum class RecorderVisualPhase {
     Idle,
@@ -143,292 +130,488 @@ fun RecorderHome(
     onLibrary: () -> Unit,
     onSettings: () -> Unit,
     accountName: String,
-    accountImageUrl: String?,
     modifier: Modifier = Modifier,
     notice: RecorderNotice? = null,
     preparing: Boolean = false,
     cameraPreview: (@Composable (Modifier) -> Unit)? = null,
     dialAccessory: (@Composable () -> Unit)? = null,
+    dialSeconds: Long = 0L,
+    onConfirmCameraDiscard: (() -> Unit)? = null,
+    source: (@Composable () -> Unit)? = null,
+    shutterTitle: String? = null,
+    uploadRecovery: (@Composable () -> Unit)? = null,
     accessory: (@Composable () -> Unit)? = null,
 ) {
     val open = phase == RecorderVisualPhase.Idle || phase == RecorderVisualPhase.Saved
     val colors = CapTheme.colors
-    val fontScale = LocalDensity.current.fontScale
-    val dialLabels = recorderDialLabelLayout(modes, fontScale)
-    val dialLabelStep = dialLabels.angleStep
-    val selected = modes.indexOfFirst { it.id == mode }.coerceAtLeast(0)
-    val dialRotation by
-        animateFloatAsState(
-            targetValue = (1 - selected) * dialLabelStep,
-            animationSpec = tween(CapMotion.PANEL_MILLIS, easing = CapEasing.springLike),
-            label = "recorder-dial-rotation",
-        )
-    val dialScale by
-        animateFloatAsState(
-            targetValue = if (open) 1f else 0.3f,
-            animationSpec = tween(CapMotion.PANEL_MILLIS, easing = CapEasing.emphasized),
-            label = "recorder-dial-scale",
-        )
-    val dialAlpha by
-        animateFloatAsState(
-            targetValue = if (open) 1f else 0f,
-            animationSpec = tween(if (open) 200 else 150, easing = CapEasing.linear),
-            label = "recorder-dial-alpha",
-        )
-    val dialAccessibilityScale = recorderDialAccessibilityScale(fontScale)
-    BoxWithConstraints(
-        modifier.fillMaxSize().background(colors.background).pointerInput(modes, selected, open) {
-            var total = 0f
-            detectHorizontalDragGestures(
-                onDragStart = { total = 0f },
-                onDragEnd = {
-                    if (open && kotlin.math.abs(total) >= 36f) {
-                        val next =
-                            (selected + if (total < 0) 1 else -1).coerceIn(
-                                0,
-                                modes.lastIndex,
-                            )
-                        if (next != selected && modes.getOrNull(next)?.enabled == true) {
-                            onMode(modes[next].id)
-                        }
-                    }
-                    total = 0f
-                },
-                onHorizontalDrag = { _, amount -> total += amount },
-            )
+    val active = phase == RecorderVisualPhase.Live || phase == RecorderVisualPhase.Paused
+    val stagePreview =
+        if (cameraVisible && cameraOn && !cameraInteractive && notice == null) cameraPreview
+        else null
+    val cameraStage = stagePreview != null
+    val haptics = LocalHapticFeedback.current
+    val select: (RecorderDialMode) -> Unit = { option ->
+        if (option.enabled && option.id != mode) {
+            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+            onMode(option.id)
         }
+    }
+    Box(
+        modifier
+            .fillMaxSize()
+            .background(colors.canvas)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical)),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        val width = maxWidth
-        val height = maxHeight
-        val centerX = width / 2
-        val centerY = height - DialBottomSpace
-        val visualDialScale = dialScale * dialAccessibilityScale
-        Box(
-            Modifier.fillMaxSize().graphicsLayer {
-                scaleX = visualDialScale
-                scaleY = visualDialScale
-                translationX = (1f - visualDialScale) * (centerX.toPx() - size.width / 2f)
-                translationY = (1f - visualDialScale) * (centerY.toPx() - size.height / 2f)
-                alpha = dialAlpha
-            }
-        ) {
-            DialRings(dialRotation, dialLabelStep, centerX, centerY)
-            Crown(microphoneOn, centerX, centerY)
-            Box(
-                Modifier.offset(x = centerX, y = centerY - (CrownRadius + 30.dp))
-                    .size(1.dp)
-                    .testTag("recorder-dial-clearance")
-            )
-            repeat(5) { index ->
-                val point = recorderCrownMaximumEnd(centerX, centerY, index)
-                Box(
-                    Modifier.offset(x = point.first, y = point.second)
-                        .size(1.dp)
-                        .testTag("recorder-crown-probe-$index")
-                )
-            }
-        }
-        val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        val topShift = (statusBarTop - AccountTop).coerceAtLeast(0.dp)
-        val upperMinTop = topShift + if (accessory != null && accessoryVisible) 146.dp else 92.dp
-        val cameraMakesRoom =
-            notice != null && centerY - 358.dp - 12.dp - upperMinTop < NoticeMinimumHeight
-        val cameraAffordanceVisible =
-            cameraVisible && (cameraOn || notice == null) && !cameraMakesRoom
-        val cameraObstructionTop = if (cameraAffordanceVisible) centerY - 358.dp else centerY
-        val crownObstructionTop = centerY - (CrownRadius + 30.dp) * dialAccessibilityScale
-        val upperMaxBottom = minOf(cameraObstructionTop, crownObstructionTop) - 12.dp
-        val labelObstructionTop = centerY - DialLabelRadius * visualDialScale - LabelHeight / 2
-        val noticeAboveLabels = minOf(cameraObstructionTop, labelObstructionTop) - 12.dp
-        val labelsMakeRoom = notice != null && noticeAboveLabels - upperMinTop < NoticeMinimumHeight
-        val shutterObstructionTop =
-            if (dialAccessory != null && accessoryVisible) {
-                centerY - 76.dp * dialAccessibilityScale - DialAccessoryHeight
-            } else {
-                centerY - 48.dp
-            }
-        val noticeMaxBottom =
-            if (labelsMakeRoom) {
-                minOf(cameraObstructionTop, shutterObstructionTop) - 12.dp
-            } else {
-                noticeAboveLabels
-            }
-        if (!labelsMakeRoom) {
-            Box(Modifier.fillMaxSize().alpha(dialAlpha)) {
-                DialLabels(
-                    modes,
-                    selected,
-                    dialRotation,
-                    centerX,
-                    centerY,
-                    visualDialScale,
-                    dialLabelStep,
-                    dialLabels,
-                    open,
-                    onMode,
-                )
-            }
-        }
-
-        val upperPreferredTop = if (height < 700.dp) height * 0.18f else 196.dp
-        UpperContent(
-            minimumTop = upperMinTop,
-            preferredTop = upperPreferredTop,
-            maxBottom = if (notice != null) noticeMaxBottom else upperMaxBottom,
-        ) {
-            when {
-                notice != null ->
-                    RecorderNoticeContent(
-                        notice,
-                        width = upperContentWidth(width, fontScale, 328.dp),
-                        maxHeight = (noticeMaxBottom - upperMinTop).coerceAtLeast(0.dp),
-                        modes =
-                            if (labelsMakeRoom) {
-                                { width -> NoticeModeTabs(modes, selected, open, width, onMode) }
-                            } else {
-                                null
+        Column(Modifier.widthIn(max = 560.dp).fillMaxSize()) {
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val scroll = rememberScrollState()
+                val pairedActions = maxWidth >= 400.dp && LocalDensity.current.fontScale <= 1.15f
+                LaunchedEffect(mode, open) { scroll.scrollTo(0) }
+                Layout(
+                    modifier =
+                        Modifier.fillMaxWidth()
+                            .verticalScroll(scroll)
+                            .heightIn(min = maxHeight)
+                            .pointerInput(modes, mode, open) {
+                                if (!open) return@pointerInput
+                                var drag = 0f
+                                detectHorizontalDragGestures(
+                                    onDragStart = { drag = 0f },
+                                    onDragEnd = {
+                                        if (abs(drag) >= 36.dp.toPx()) {
+                                            val next =
+                                                modes.indexOfFirst { it.id == mode } +
+                                                    if (drag < 0) 1 else -1
+                                            modes.getOrNull(next)?.let(select)
+                                        }
+                                    },
+                                    onHorizontalDrag = { _, amount -> drag += amount },
+                                )
                             },
-                    )
-                preparing -> CircularProgressIndicator(color = colors.text)
-                else ->
-                    TimerReadout(
-                        phase = phase,
-                        readout = readout,
-                        caption = caption,
-                        warning = readoutWarning,
-                        captionWidth = upperContentWidth(width, fontScale, 280.dp),
-                        readoutWidth = width,
-                    )
-            }
-        }
-
-        AccountButton(
-            name = accountName,
-            imageUrl = accountImageUrl,
-            enabled = open,
-            onClick = onSettings,
-            modifier =
-                Modifier.align(Alignment.TopEnd)
-                    .padding(end = 14.dp, top = AccountTop + topShift)
-                    .alpha(dialAlpha),
-        )
-
-        val cameraTop = centerY - 358.dp
-        val cameraStart = centerX - 174.dp
-        val cameraScale by
-            animateFloatAsState(
-                targetValue = if (cameraOn && cameraAffordanceVisible) 1f else 0f,
-                animationSpec = tween(CapMotion.PANEL_MILLIS, easing = CapEasing.springLike),
-                label = "recorder-camera-scale",
-            )
-        if (cameraOn && cameraAffordanceVisible) {
-            Box(
-                Modifier.offset(x = cameraStart, y = cameraTop)
-                    .size(88.dp)
-                    .testTag("recorder-camera")
-                    .graphicsLayer {
-                        scaleX = cameraScale
-                        scaleY = cameraScale
-                        alpha = cameraScale
-                    }
-                    .clip(CircleShape)
-                    .then(
-                        if (cameraInteractive) {
-                            Modifier.clickable(
-                                role = Role.Button,
-                                onClickLabel = stringResource(R.string.recorder_camera_preview_off),
-                                onClick = onCamera,
-                            )
-                        } else {
-                            Modifier
+                    content = {
+                        Column {
+                            if (open) {
+                                RecorderHeader(latestCap, saved, onLibrary, accountName, onSettings)
+                                ModeTabs(modes, mode, select)
+                            } else if (active && cameraStage) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(12.dp),
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        Modifier.size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (phase == RecorderVisualPhase.Live)
+                                                    colors.playhead
+                                                else colors.onCanvasSecondary
+                                            )
+                                    )
+                                    Text(
+                                        readout,
+                                        style = CapType.mediaTime,
+                                        color = colors.onCanvas,
+                                    )
+                                    Text(
+                                        caption,
+                                        style = CapType.secondary,
+                                        color = colors.onCanvasSecondary,
+                                    )
+                                }
+                            }
                         }
-                    )
-                    .semantics {
-                        contentDescription =
-                            if (cameraInteractive) "Camera preview. Tap to turn the camera off"
-                            else "Camera preview"
+                        when {
+                            notice != null -> RecorderNoticeContent(notice)
+                            stagePreview != null ->
+                                CameraStage(stagePreview, preparing, phase, readout, caption)
+                            phase == RecorderVisualPhase.Countdown ->
+                                CountdownFace(readout, caption)
+                            preparing ->
+                                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(color = colors.link)
+                                }
+                            else -> MinuteDial(readout, dialSeconds, caption, readoutWarning)
+                        }
+                        Column(
+                            Modifier.padding(horizontal = CapTheme.pageMargin)
+                                .heightIn(min = if (screenshot && open) 200.dp else 0.dp)
+                                .padding(bottom = 18.dp)
+                        ) {
+                            if (open && accessoryVisible) {
+                                source?.invoke()
+                                if (
+                                    dialAccessory != null &&
+                                        uploadRecovery != null &&
+                                        !screenshot &&
+                                        pairedActions
+                                ) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Column(Modifier.weight(1f)) { dialAccessory() }
+                                        Column(Modifier.weight(1f)) { uploadRecovery() }
+                                    }
+                                } else {
+                                    dialAccessory?.invoke()
+                                    uploadRecovery?.invoke()
+                                }
+                            }
+                            if (cameraStage && accessoryVisible) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    if (active && onConfirmCameraDiscard != null) {
+                                        TextButton(
+                                            onClick = onConfirmCameraDiscard,
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Text(
+                                                stringResource(R.string.discard_failed_recording),
+                                                style = CapType.control,
+                                            )
+                                        }
+                                    }
+                                    accessory?.invoke()
+                                }
+                            } else if (
+                                !cameraStage &&
+                                    cameraVisible &&
+                                    notice == null &&
+                                    (cameraInteractive || cameraOn)
+                            ) {
+                                CameraInput(cameraOn, cameraInteractive, onCamera, cameraPreview) {
+                                    if (accessoryVisible) accessory?.invoke()
+                                }
+                            }
+                            if (!screenshot && (open || active)) {
+                                val microphoneLabel = stringResource(R.string.recorder_microphone)
+                                InputSwitch(
+                                    label = microphoneLabel,
+                                    description =
+                                        if (active && microphoneOn)
+                                            stringResource(R.string.recorder_mute_microphone)
+                                        else microphoneLabel,
+                                    checked = microphoneOn,
+                                    onToggle = onMicrophone,
+                                ) {
+                                    RecorderIcon(
+                                        if (microphoneOn) R.drawable.ic_cap_mic
+                                        else R.drawable.ic_cap_mic_off
+                                    )
+                                }
+                            }
+                        }
                     },
-                contentAlignment = Alignment.Center,
-            ) {
-                CameraStarting()
-                cameraPreview?.invoke(Modifier.fillMaxSize())
+                ) { children, constraints ->
+                    val natural = constraints.copy(minHeight = 0)
+                    val header = children[0].measure(natural)
+                    val inputs = children[2].measure(natural)
+                    val available = constraints.minHeight - header.height - inputs.height
+                    val maxDial = if (cameraStage || !open) 640.dp else 382.dp
+                    val dialHeight = available.coerceIn(136.dp.roundToPx(), maxDial.roundToPx())
+                    val dial = children[1].measure(natural.copy(minHeight = dialHeight))
+                    val gap = (available - dial.height).coerceAtLeast(0)
+                    val height = header.height + gap + dial.height + inputs.height
+                    layout(constraints.maxWidth, height) {
+                        header.placeRelative(0, 0)
+                        dial.placeRelative(0, header.height + if (open) gap else gap / 2)
+                        inputs.placeRelative(0, height - inputs.height)
+                    }
+                }
             }
-        } else if (cameraAffordanceVisible && open) {
-            Box(
-                Modifier.offset(x = cameraStart + 22.dp, y = cameraTop + 22.dp)
-                    .size(44.dp)
-                    .testTag("recorder-camera")
-                    .clip(CircleShape)
-                    .border(1.dp, colors.dialRim, CircleShape)
-                    .clickable(
-                        role = Role.Button,
-                        onClickLabel = stringResource(R.string.recorder_camera_preview_on),
-                        onClick = onCamera,
-                    )
-                    .semantics {
-                        contentDescription = "Camera is off. Tap to turn it on"
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    painterResource(R.drawable.ic_cap_camera_off),
-                    contentDescription = null,
-                    modifier = Modifier.size(22.dp),
-                    tint = colors.textSecondary,
+            if (notice?.primary != null) {
+                NoticeActions(notice.primary, notice.secondary)
+            } else {
+                RecorderActions(
+                    phase,
+                    clock,
+                    shutterTitle,
+                    screenshot,
+                    shutterEnabled,
+                    onShutter,
+                    onPause,
                 )
             }
         }
+    }
+}
 
-        val accessoriesTop = centerY - 26.dp
-        RecorderLibraryTile(
-            latest = latestCap,
-            saved = saved,
-            enabled = open,
-            onClick = onLibrary,
-            modifier = Modifier.offset(x = centerX - 144.dp, y = accessoriesTop).alpha(dialAlpha),
-        )
-        MicrophoneButton(
-            on = microphoneOn,
-            color = if (microphoneOn) colors.text else colors.textSecondary,
-            onClick = onMicrophone,
-            modifier = Modifier.offset(x = centerX + 92.dp, y = accessoriesTop).alpha(dialAlpha),
-        )
-        if (accessory != null && accessoryVisible) {
-            Box(
-                Modifier.align(Alignment.TopCenter)
-                    .padding(top = topShift + 92.dp)
-                    .alpha(if (open) dialAlpha else 1f)
-            ) {
-                accessory()
+@Composable
+private fun RecorderHeader(
+    latest: CapSummary?,
+    saved: Boolean,
+    onLibrary: () -> Unit,
+    accountName: String,
+    onSettings: () -> Unit,
+) {
+    val colors = CapTheme.colors
+    val compact = LocalDensity.current.fontScale > 1.35f
+    CapTopBar(
+        modifier = Modifier.padding(top = 4.dp, bottom = 18.dp, end = 4.dp),
+        navigation = {
+            if (compact) {
+                RecorderLibraryTile(latest, saved, enabled = true, onClick = onLibrary)
+            } else {
+                Image(
+                    painterResource(CapTheme.lockup),
+                    "Cap",
+                    Modifier.padding(start = 12.dp, end = 10.dp).size(106.dp, 40.dp),
+                )
+            }
+        },
+        actions = {
+            if (!compact) RecorderLibraryTile(latest, saved, enabled = true, onClick = onLibrary)
+            CapIconButton(
+                icon = R.drawable.ic_recorder_settings,
+                label = stringResource(R.string.recorder_open_settings),
+                onClick = onSettings,
+                tint = colors.onCanvas,
+                modifier =
+                    Modifier.clip(CircleShape).semantics {
+                        if (accountName.isNotBlank()) stateDescription = accountName
+                    },
+            )
+        },
+    )
+}
+
+@Composable
+private fun ModeTabs(
+    modes: List<RecorderDialMode>,
+    mode: String,
+    onSelect: (RecorderDialMode) -> Unit,
+) {
+    val colors = CapTheme.colors
+    val style = CapType.control
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = CapTheme.compactMargin)) {
+        val tabWidth = (maxWidth - 8.dp) / modes.size
+        val stacked =
+            with(LocalDensity.current) {
+                modes.any { measurer.measure(it.label, style).size.width.toDp() + 8.dp > tabWidth }
+            }
+        val container =
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(colors.panel)
+                .border(CapTheme.hairline, colors.hairline, RoundedCornerShape(16.dp))
+                .padding(4.dp)
+                .selectableGroup()
+        if (stacked) {
+            var expanded by remember { mutableStateOf(false) }
+            val current = modes.first { it.id == mode }
+            Box {
+                Row(
+                    container
+                        .clickable(role = Role.Button) { expanded = true }
+                        .heightIn(min = CapTheme.touchTarget)
+                        .padding(horizontal = 12.dp)
+                        .semantics { contentDescription = current.title },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        current.label,
+                        style = CapType.control,
+                        color = colors.onCanvas,
+                        modifier = Modifier.weight(1f),
+                    )
+                    RecorderIcon(R.drawable.ic_cap_chevron_down)
+                }
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { expanded = false },
+                    containerColor = colors.canvas,
+                ) {
+                    modes.forEach { option ->
+                        ModeTab(
+                            option,
+                            option.id == mode,
+                            {
+                                expanded = false
+                                onSelect(it)
+                            },
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                        )
+                    }
+                }
+            }
+        } else {
+            Row(container) {
+                modes.forEach { ModeTab(it, it.id == mode, onSelect, Modifier.weight(1f)) }
             }
         }
-        if (dialAccessory != null && accessoryVisible) {
-            AccessoryContent(bottom = centerY - 76.dp * dialAccessibilityScale) {
-                dialAccessory()
-            }
-        }
+    }
+}
 
-        RecorderShutter(
-            phase = phase,
-            clock = clock,
-            microphoneOn = microphoneOn,
-            enabled = shutterEnabled,
-            screenshot = screenshot,
-            onShutter = onShutter,
-            onPause = onPause,
-            onMicrophone = onMicrophone,
-            modifier = Modifier.offset(x = centerX - 122.dp, y = centerY - 48.dp),
+@Composable
+private fun ModeTab(
+    item: RecorderDialMode,
+    selected: Boolean,
+    onSelect: (RecorderDialMode) -> Unit,
+    modifier: Modifier,
+) {
+    val colors = CapTheme.colors
+    val shape = RoundedCornerShape(12.dp)
+    val background = if (CapTheme.isDark) colors.selectedTray else colors.canvas
+    Box(
+        modifier
+            .heightIn(min = CapTheme.touchTarget)
+            .testTag("recorder-dial-label-${item.id}")
+            .then(
+                if (selected) Modifier.shadow(3.dp, shape).background(background, shape)
+                else Modifier
+            )
+            .clip(shape)
+            .selectable(selected, enabled = item.enabled, role = Role.Tab) { onSelect(item) }
+            .semantics {
+                contentDescription = item.title
+                if (!item.enabled) stateDescription = "Coming soon"
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            item.label,
+            style = CapType.control,
+            color = if (selected) colors.link else colors.onCanvasSecondary,
         )
     }
 }
 
 @Composable
-private fun AccessoryContent(bottom: Dp, content: @Composable () -> Unit) {
-    Layout(content = content, modifier = Modifier.fillMaxSize()) { measurables, constraints ->
-        val placeable = measurables.single().measure(constraints.copy(minWidth = 0, minHeight = 0))
-        val x = ((constraints.maxWidth - placeable.width) / 2).coerceAtLeast(0)
-        val y = bottom.roundToPx() - placeable.height
-        layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(x, y) }
+private fun CameraStage(
+    preview: @Composable (Modifier) -> Unit,
+    starting: Boolean,
+    phase: RecorderVisualPhase,
+    readout: String,
+    caption: String,
+) {
+    val colors = CapTheme.colors
+    val camera = stringResource(R.string.record_camera_preview)
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        val counting = phase == RecorderVisualPhase.Countdown
+        val showCaption = phase == RecorderVisualPhase.Idle || phase == RecorderVisualPhase.Saved
+        val height = (minHeight - if (showCaption) 52.dp else 20.dp).coerceAtLeast(120.dp)
+        val width = minOf(maxWidth - 48.dp, height * .75f).coerceAtLeast(1.dp)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                Modifier.width(width)
+                    .height(height)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(colors.panel)
+                    .then(
+                        if (counting) Modifier.alpha(0f)
+                        else
+                            Modifier.testTag("recorder-camera").semantics {
+                                contentDescription = camera
+                            }
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                preview(Modifier.fillMaxSize())
+            }
+            if (showCaption) {
+                Text(
+                    caption,
+                    style = CapType.bodyText,
+                    color = colors.onCanvasSecondary,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+        if (starting) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                CircularProgressIndicator(color = colors.link)
+                Text(
+                    stringResource(R.string.record_starting_camera),
+                    color = colors.onCanvas,
+                    style = CapType.control,
+                )
+            }
+        }
+        if (counting) CountdownFace(readout, caption)
+    }
+}
+
+@Composable
+private fun CountdownFace(readout: String, caption: String) {
+    val colors = CapTheme.colors
+    Column(
+        Modifier.fillMaxWidth()
+            .padding(horizontal = CapTheme.pageMargin)
+            .testTag("recorder-timer-caption"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+    ) {
+        Text(
+            stringResource(R.string.record_starts_in),
+            style = CapType.panelHeading,
+            color = colors.onCanvas,
+            textAlign = TextAlign.Center,
+        )
+        Text(readout, style = CapType.idleClock, color = colors.onCanvas)
+        Text(
+            caption,
+            style = CapType.bodyText,
+            color = colors.onCanvasSecondary,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun RecorderNoticeContent(notice: RecorderNotice) {
+    val colors = CapTheme.colors
+    Column(
+        Modifier.fillMaxWidth().padding(CapTheme.pageMargin).testTag("recorder-permission"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+    ) {
+        Text(
+            notice.title,
+            style = CapType.panelHeading,
+            color = colors.onCanvas,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.semantics { heading() },
+        )
+        Text(
+            notice.message,
+            style = CapType.bodyText,
+            color = colors.onCanvasSecondary,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun NoticeActions(primary: RecorderNoticeAction, secondary: RecorderNoticeAction?) {
+    Column(
+        Modifier.fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = CapTheme.compactMargin, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        CapPrimaryButton(
+            text = primary.label,
+            onClick = primary.onClick,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        secondary?.let {
+            TextButton(
+                onClick = it.onClick,
+                modifier = Modifier.fillMaxWidth().heightIn(min = CapTheme.touchTarget),
+            ) {
+                Text(it.label, style = CapType.control, color = CapTheme.colors.link)
+            }
+        }
     }
 }
 
@@ -466,667 +649,226 @@ fun RecorderCameraFlipButton(
             painterResource(R.drawable.ic_cameraswitch),
             contentDescription = null,
             modifier = Modifier.size(20.dp).graphicsLayer { rotationY = turn },
-            tint = CapTheme.colors.text,
+            tint = CapTheme.colors.onCanvas,
         )
     }
 }
 
-private data class RecorderDialLabelLayout(
-    val angleStep: Float,
-    val widths: List<Dp>,
-    val style: TextStyle,
-    val horizontalPadding: Dp,
-)
-
 @Composable
-private fun recorderDialLabelLayout(
-    modes: List<RecorderDialMode>,
-    fontScale: Float,
-): RecorderDialLabelLayout {
-    val density = LocalDensity.current
-    val measurer = rememberTextMeasurer()
-    val style = CapType.bodyStrong.capFontScale(fontScale, 1.15f)
-    val horizontalPadding = if (fontScale > 1.15f) 6.dp else 10.dp
-    val widths = modes.map { item ->
-        val textWidth = with(density) { measurer.measure(item.label, style).size.width.toDp() }
-        (textWidth + horizontalPadding * 2).coerceAtLeast(44.dp)
-    }
-    val radius = DialLabelRadius * recorderDialAccessibilityScale(fontScale)
-    val largestHalfPair =
-        widths.zipWithNext().maxOfOrNull { (left, right) ->
-            (left.value + right.value) / 2f + 12f
-        } ?: 0f
-    val angleStep =
-        maxOf(26f, Math.toDegrees((largestHalfPair / radius.value).toDouble()).toFloat())
-    return RecorderDialLabelLayout(angleStep, widths, style, horizontalPadding)
-}
-
-private fun recorderDialAccessibilityScale(fontScale: Float) =
-    if (fontScale <= 1.15f) {
-        1f
-    } else {
-        (1f - (fontScale - 1.15f) * 0.25f).coerceAtLeast(0.76f)
-    }
-
-private fun upperContentWidth(width: Dp, fontScale: Float, baseWidth: Dp): Dp {
-    val pageWidth = (width - 48.dp).coerceAtLeast(240.dp)
-    return if (fontScale > 1.3f) pageWidth else minOf(baseWidth, pageWidth)
+internal fun RecorderIcon(@DrawableRes resource: Int, color: Color = CapTheme.colors.onCanvas) {
+    Icon(painterResource(resource), null, Modifier.size(22.dp), tint = color)
 }
 
 @Composable
-private fun UpperContent(
-    minimumTop: Dp,
-    preferredTop: Dp,
-    maxBottom: Dp,
-    content: @Composable () -> Unit,
+internal fun RecorderRow(
+    label: String,
+    modifier: Modifier = Modifier,
+    color: Color = CapTheme.colors.onCanvas,
+    leading: @Composable () -> Unit,
+    trailing: @Composable () -> Unit,
 ) {
-    Layout(content = content, modifier = Modifier.fillMaxSize()) { measurables, constraints ->
-        val placeable = measurables.single().measure(constraints.copy(minWidth = 0, minHeight = 0))
-        val x = ((constraints.maxWidth - placeable.width) / 2).coerceAtLeast(0)
-        val lowestTop = maxBottom.roundToPx() - placeable.height
-        val y = minOf(preferredTop.roundToPx(), lowestTop).coerceAtLeast(minimumTop.roundToPx())
-        layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(x, y) }
-    }
-}
-
-private fun TextStyle.capFontScale(fontScale: Float, maximumScale: Float): TextStyle {
-    if (fontScale <= maximumScale) return this
-    val multiplier = maximumScale / fontScale
-    return copy(fontSize = fontSize * multiplier, lineHeight = lineHeight * multiplier)
-}
-
-@Composable
-private fun TimerReadout(
-    phase: RecorderVisualPhase,
-    readout: String,
-    caption: String,
-    warning: Boolean,
-    captionWidth: Dp,
-    readoutWidth: Dp,
-) {
-    val colors = CapTheme.colors
-    val counting = phase == RecorderVisualPhase.Countdown
-    val countScale by
-        animateFloatAsState(
-            targetValue = if (counting) 2.2f else 1f,
-            animationSpec = tween(CapMotion.PANEL_MILLIS, easing = CapEasing.emphasized),
-            label = "recorder-count-scale",
-        )
-    val size =
-        when {
-            readout.length > 5 -> 54
-            readout.length > 4 -> 124
-            else -> 152
-        }
-    val numericSize = recorderNumericSize(size)
-    val numericStyle =
-        fittedTextStyle(
-            text = readout,
-            style =
-                CapType.hugeNumeric.copy(
-                    fontSize = numericSize,
-                    lineHeight = numericSize * 1.2f,
-                ),
-            width = readoutWidth,
-            widthFraction = 0.96f,
-        )
-    Column(
-        modifier = Modifier.fillMaxWidth().testTag("recorder-timer-caption"),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 60.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            readout,
-            modifier =
-                Modifier.fillMaxWidth().graphicsLayer {
-                    scaleX = countScale
-                    scaleY = countScale
-                },
-            style = numericStyle,
-            color = if (warning) colors.warning else colors.text,
-            maxLines = 1,
-            softWrap = false,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(if (counting) 60.dp else 4.dp))
-        Text(
-            caption,
-            modifier = Modifier.width(captionWidth),
-            style = CapType.body,
-            color = colors.textSecondary,
-            textAlign = TextAlign.Center,
-        )
+        Box(Modifier.defaultMinSize(minWidth = 26.dp), contentAlignment = Alignment.Center) {
+            leading()
+        }
+        Text(label, style = CapType.control, color = color, modifier = Modifier.weight(1f))
+        trailing()
     }
 }
 
 @Composable
-private fun RecorderNoticeContent(
-    notice: RecorderNotice,
-    width: Dp,
-    maxHeight: Dp,
-    modes: (@Composable (Dp) -> Unit)?,
+private fun InputSwitch(
+    label: String,
+    description: String,
+    checked: Boolean,
+    onToggle: () -> Unit,
+    leading: @Composable () -> Unit,
 ) {
-    val colors = CapTheme.colors
-    val fontScale = LocalDensity.current.fontScale
-    Column(
+    RecorderRow(
+        label,
         modifier =
-            Modifier.width(width)
-                .heightIn(max = maxHeight)
-                .testTag("recorder-permission")
-                .verticalScroll(rememberScrollState()),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            Modifier.clip(RoundedCornerShape(12.dp))
+                .toggleable(checked, role = Role.Switch, onValueChange = { onToggle() })
+                .semantics { contentDescription = description },
+        leading = leading,
     ) {
-        modes?.invoke(width)
-        Text(
-            notice.title,
-            style = CapType.detailTitle.capFontScale(fontScale, 1.5f),
-            color = colors.text,
-            textAlign = TextAlign.Center,
-        )
-        Text(
-            notice.message,
-            style =
-                CapType.rowTitle
-                    .copy(fontWeight = FontWeight.Normal, lineHeight = 24.sp)
-                    .capFontScale(fontScale, 1.5f),
-            color = colors.textSecondary,
-            textAlign = TextAlign.Center,
-        )
-        if (notice.primary != null) {
-            CapPrimaryButton(
-                text = notice.primary.label,
-                onClick = notice.primary.onClick,
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-            )
-        }
-        if (notice.secondary != null) {
-            TextButton(
-                onClick = notice.secondary.onClick,
-                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
-            ) {
-                Text(
-                    notice.secondary.label,
-                    style = CapType.rowTitle,
-                    color = colors.text,
-                    textAlign = TextAlign.Center,
-                )
-            }
-        }
+        CapSwitchTrack(checked)
     }
 }
 
 @Composable
-private fun NoticeModeTabs(
-    modes: List<RecorderDialMode>,
-    selected: Int,
-    open: Boolean,
-    width: Dp,
-    onMode: (String) -> Unit,
-) {
-    val colors = CapTheme.colors
-    val fontScale = LocalDensity.current.fontScale
-    val tabWidth = width / modes.size
-    Row(Modifier.width(width).testTag("recorder-notice-modes")) {
-        modes.forEachIndexed { index, item ->
-            val chosen = index == selected
-            Box(
-                Modifier.width(tabWidth)
-                    .defaultMinSize(minHeight = 48.dp)
-                    .clickable(enabled = open && item.enabled, role = Role.Tab) {
-                        onMode(item.id)
-                    }
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = item.title
-                        this.selected = chosen
-                        if (!item.enabled) stateDescription = "Coming soon"
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    item.label,
-                    style =
-                        fittedTextStyle(
-                            item.label,
-                            CapType.rowTitle.capFontScale(fontScale, 1.5f),
-                            tabWidth - 8.dp,
-                        ),
-                    fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (chosen) colors.text else colors.textSecondary,
-                    maxLines = 1,
-                    softWrap = false,
-                    textAlign = TextAlign.Center,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun fittedTextStyle(
-    text: String,
-    style: TextStyle,
-    width: Dp,
-    widthFraction: Float = 1f,
-): TextStyle {
-    val measurer = rememberTextMeasurer()
-    val density = LocalDensity.current
-    val measured = measurer.measure(text, style, maxLines = 1, softWrap = false)
-    val available = with(density) { width.toPx() } * widthFraction
-    if (measured.size.width <= available) return style
-    val scale = available / measured.size.width
-    return style.copy(fontSize = style.fontSize * scale, lineHeight = style.lineHeight * scale)
-}
-
-@Composable
-private fun recorderNumericSize(size: Int) = with(LocalDensity.current) { size.dp.toSp() }
-
-@Composable
-private fun DialRings(rotation: Float, markStep: Float, centerX: Dp, centerY: Dp) {
-    val colors = CapTheme.colors
-    Canvas(Modifier.fillMaxSize()) {
-        val center = Offset(centerX.toPx(), centerY.toPx())
-        drawCircle(
-            colors.dialRing2,
-            radius = 702.dp.toPx(),
-            center = center,
-            style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()),
-        )
-        drawCircle(
-            colors.dialRing2,
-            radius = 522.dp.toPx(),
-            center = center,
-            style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()),
-        )
-        drawCircle(
-            colors.dialRing1,
-            radius = 342.dp.toPx(),
-            center = center,
-            style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()),
-        )
-        drawCircle(colors.dialFace, radius = DialFaceRadius.toPx(), center = center)
-        drawCircle(
-            colors.dialRim,
-            radius = DialFaceRadius.toPx(),
-            center = center,
-            style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()),
-        )
-        val inner = 239.dp.toPx()
-        val outer = 247.dp.toPx()
-        var degrees = 0f
-        while (degrees < 360f) {
-            val angle = Math.toRadians((degrees - 90f).toDouble())
-            val direction = Offset(cos(angle).toFloat(), sin(angle).toFloat())
-            drawLine(
-                colors.dialKnurl,
-                center + direction * inner,
-                center + direction * outer,
-                strokeWidth = 1.dp.toPx(),
-            )
-            degrees += 2f
-        }
-        for (mark in listOf(-markStep, 0f, markStep)) {
-            val angle = Math.toRadians((mark + rotation - 90f).toDouble())
-            val direction = Offset(cos(angle).toFloat(), sin(angle).toFloat())
-            drawLine(
-                colors.textSecondary,
-                center + direction * 232.dp.toPx(),
-                center + direction * 248.dp.toPx(),
-                strokeWidth = 1.5.dp.toPx(),
-            )
-        }
-    }
-}
-
-private fun recorderCrownMaximumEnd(centerX: Dp, centerY: Dp, index: Int): Pair<Dp, Dp> {
-    val arc = (index - 12) * 2f
-    val angle = Math.toRadians((arc - 90f).toDouble())
-    val envelope = cos(Math.PI * arc / 52.0).pow(2).toFloat().coerceAtLeast(0.07f)
-    val radius = CrownRadius - 30.dp + 30.dp * envelope
-    return centerX + (cos(angle).toFloat() * radius.value).dp to
-        centerY + (sin(angle).toFloat() * radius.value).dp
-}
-
-@Composable
-private fun Crown(microphoneOn: Boolean, centerX: Dp, centerY: Dp) {
-    val colors = CapTheme.colors
-    val transition = rememberInfiniteTransition(label = "recorder-crown")
-    val beat by
-        transition.animateFloat(
-            initialValue = 0f,
-            targetValue = (Math.PI * 2).toFloat(),
-            animationSpec = infiniteRepeatable(tween(2400, easing = CapEasing.linear)),
-            label = "recorder-crown-beat",
-        )
-    Canvas(Modifier.fillMaxSize()) {
-        val center = Offset(centerX.toPx(), centerY.toPx())
-        for (index in 0 until 25) {
-            val arc = (index - 12) * 2f
-            val angle = Math.toRadians((arc - 90f).toDouble())
-            val direction = Offset(cos(angle).toFloat(), sin(angle).toFloat())
-            val envelope = cos(Math.PI * arc / 52.0).pow(2).toFloat()
-            val wave =
-                if (microphoneOn) {
-                    0.35f +
-                        0.65f *
-                            kotlin.math.abs(
-                                sin(beat + index * 1.7f) * cos(beat * 0.37f + index * 0.6f)
-                            )
-                } else 0f
-            val scale = if (microphoneOn) (envelope * wave).coerceAtLeast(0.07f) else 0.07f
-            val height = 30.dp.toPx() * scale
-            val foot = center + direction * (CrownRadius - 30.dp).toPx()
-            drawLine(
-                color = if (microphoneOn) colors.blue else colors.mutedControl,
-                start = foot,
-                end = foot + direction * height,
-                strokeWidth = 2.dp.toPx(),
-                cap = androidx.compose.ui.graphics.StrokeCap.Round,
-            )
-        }
-    }
-}
-
-@Composable
-private fun DialLabels(
-    modes: List<RecorderDialMode>,
-    selected: Int,
-    rotation: Float,
-    centerX: Dp,
-    centerY: Dp,
-    radiusScale: Float,
-    angleStep: Float,
-    labels: RecorderDialLabelLayout,
-    open: Boolean,
-    onMode: (String) -> Unit,
-) {
-    val colors = CapTheme.colors
-    val fontScale = LocalDensity.current.fontScale
-    val labelRadius = DialLabelRadius * radiusScale
-    modes.forEachIndexed { index, item ->
-        val angle = (index - 1) * angleStep + rotation
-        val radians = Math.toRadians(angle.toDouble())
-        val labelWidth = labels.widths[index]
-        val x = centerX + (sin(radians) * labelRadius.value).dp - labelWidth / 2
-        val y = centerY - (cos(radians) * labelRadius.value).dp - LabelHeight / 2
-        val chosen = index == selected
-        Text(
-            item.label,
-            modifier =
-                Modifier.offset(x = x, y = y)
-                    .width(labelWidth)
-                    .height(LabelHeight)
-                    .testTag("recorder-dial-label-${item.id}")
-                    .rotate(angle)
-                    .clickable(enabled = open && item.enabled, role = Role.Tab) {
-                        onMode(item.id)
-                    }
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = item.title
-                        this.selected = chosen
-                        if (!item.enabled) stateDescription = "Coming soon"
-                    }
-                    .padding(
-                        horizontal = labels.horizontalPadding,
-                        vertical = if (fontScale > 1.15f) 9.dp else 14.dp,
-                    ),
-            style = labels.style,
-            fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (chosen) colors.text else colors.textSecondary,
-            maxLines = 1,
-            softWrap = false,
-            textAlign = TextAlign.Center,
-        )
-    }
-}
-
-@Composable
-private fun AccountButton(
-    name: String,
-    imageUrl: String?,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier,
-) {
-    val colors = CapTheme.colors
-    Box(
-        modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .clickable(
-                enabled = enabled,
-                role = Role.Button,
-                onClickLabel = stringResource(R.string.recorder_open_settings),
-                onClick = onClick,
-            )
-            .semantics { contentDescription = "Account and settings" },
-        contentAlignment = Alignment.Center,
-    ) {
-        val initials = initials(name)
-        if (imageUrl != null || initials.isEmpty()) {
-            Avatar(name = name, imageUrl = imageUrl, size = 32.dp)
-        } else {
-            Box(
-                Modifier.size(32.dp).clip(CircleShape).background(colors.quietFill),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    initials,
-                    color = colors.textSecondary,
-                    style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                    maxLines = 1,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun CameraStarting() {
-    val colors = CapTheme.colors
-    Box(Modifier.fillMaxSize().background(colors.quietFill), contentAlignment = Alignment.Center) {
-        Icon(
-            painterResource(R.drawable.ic_cap_camera),
-            contentDescription = null,
-            modifier = Modifier.size(26.dp),
-            tint = colors.textSecondary,
-        )
-    }
-}
-
-@Composable
-private fun MicrophoneButton(
+private fun CameraInput(
     on: Boolean,
-    color: Color,
-    onClick: () -> Unit,
-    modifier: Modifier,
+    interactive: Boolean,
+    onToggle: () -> Unit,
+    preview: (@Composable (Modifier) -> Unit)?,
+    flip: @Composable () -> Unit,
 ) {
-    Box(
-        modifier
-            .size(52.dp)
-            .clickable(
-                role = Role.Switch,
-                onClickLabel = stringResource(R.string.recorder_microphone),
-                onClick = onClick,
-            )
-            .semantics { contentDescription = "Microphone" },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            painterResource(if (on) R.drawable.ic_cap_mic else R.drawable.ic_cap_mic_off),
-            contentDescription = null,
-            modifier = Modifier.size(26.dp),
-            tint = color,
+    val label = stringResource(R.string.record_camera_label)
+    val description =
+        stringResource(
+            when {
+                !interactive -> R.string.record_camera_preview
+                on -> R.string.recorder_camera_preview_off
+                else -> R.string.recorder_camera_preview_on
+            }
+        )
+    val leading: @Composable () -> Unit = {
+        if (on) {
+            Box(
+                Modifier.size(68.dp)
+                    .clip(CircleShape)
+                    .testTag("recorder-camera")
+                    .background(CapTheme.colors.quietFill)
+                    .then(
+                        if (interactive) Modifier
+                        else Modifier.semantics { contentDescription = description }
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                RecorderIcon(R.drawable.ic_cap_camera, CapTheme.colors.onCanvasSecondary)
+                preview?.invoke(Modifier.fillMaxSize())
+            }
+        } else {
+            RecorderIcon(R.drawable.ic_cap_camera_off)
+        }
+    }
+    if (interactive) {
+        InputSwitch(label, description, on, onToggle, leading)
+    } else {
+        RecorderRow(
+            stringResource(R.string.record_preview_label),
+            leading = leading,
+            trailing = flip,
         )
     }
+    RecorderDivider()
 }
 
 @Composable
-private fun RecorderShutter(
+internal fun RecorderDivider() {
+    Box(Modifier.fillMaxWidth().height(CapTheme.hairline).background(CapTheme.colors.hairline))
+}
+
+@Composable
+private fun RecorderActions(
     phase: RecorderVisualPhase,
     clock: String,
-    microphoneOn: Boolean,
-    enabled: Boolean,
+    shutterTitle: String?,
     screenshot: Boolean,
+    enabled: Boolean,
     onShutter: () -> Unit,
     onPause: () -> Unit,
-    onMicrophone: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
-    val pill = phase == RecorderVisualPhase.Live || phase == RecorderVisualPhase.Paused
+    val colors = CapTheme.colors
+    val active = phase == RecorderVisualPhase.Live || phase == RecorderVisualPhase.Paused
     val counting = phase == RecorderVisualPhase.Countdown
-    val width by
-        animateDpAsState(
-            targetValue = if (pill) 244.dp else 96.dp,
-            animationSpec = tween(CapMotion.PANEL_MILLIS, easing = CapEasing.springLike),
-            label = "recorder-shutter-width",
-        )
-    val height by
-        animateDpAsState(
-            targetValue = if (pill) 60.dp else 96.dp,
-            animationSpec = tween(CapMotion.PANEL_MILLIS, easing = CapEasing.springLike),
-            label = "recorder-shutter-height",
-        )
-    val scale by
-        animateFloatAsState(
-            targetValue = if (counting) 0.9f else 1f,
-            animationSpec = tween(CapMotion.PANEL_MILLIS, easing = CapEasing.springLike),
-            label = "recorder-shutter-scale",
-        )
-    val shellColor by
-        animateColorAsState(
-            targetValue = if (pill) Color(0xFF191919) else CapTheme.colors.blue,
-            animationSpec = tween(CapMotion.COLOR_MILLIS, easing = CapEasing.linear),
-            label = "recorder-shutter-colour",
-        )
-    val discSize by
-        animateDpAsState(
-            targetValue = if (pill) 44.dp else 78.dp,
-            animationSpec = tween(CapMotion.PANEL_MILLIS, easing = CapEasing.springLike),
-            label = "recorder-disc-size",
-        )
-    val coreSize by
-        animateDpAsState(
-            targetValue = if (pill) 14.dp else 60.dp,
-            animationSpec = tween(CapMotion.PANEL_MILLIS, easing = CapEasing.springLike),
-            label = "recorder-core-size",
-        )
-    val discColor by
-        animateColorAsState(
-            targetValue =
-                when (phase) {
-                    RecorderVisualPhase.Live -> CapTheme.colors.record
-                    RecorderVisualPhase.Paused -> Color(0xFF6E6E6E)
-                    else -> CapTheme.colors.blueSoft
-                },
-            animationSpec = tween(CapMotion.COLOR_MILLIS, easing = CapEasing.linear),
-            label = "recorder-disc-colour",
-        )
     val label =
         stringResource(
             when {
-                pill -> R.string.recorder_stop
+                active -> R.string.recorder_stop
                 counting -> R.string.action_cancel
                 screenshot -> R.string.recorder_take_screenshot
                 else -> R.string.recorder_start
             }
         )
-    val shellShape = CircleShape
-    Box(
-        modifier.size(width = 244.dp, height = 96.dp),
-        contentAlignment = Alignment.Center,
+    val title =
+        when {
+            active -> stringResource(R.string.record_stop_short)
+            counting -> label
+            else -> shutterTitle ?: label
+        }
+    Row(
+        Modifier.fillMaxWidth()
+            .padding(horizontal = CapTheme.compactMargin)
+            .padding(top = 20.dp, bottom = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier.width(width)
-                .height(height)
-                .testTag("recorder-shutter")
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }
-                .capFloatingShadow(shellShape)
-                .clip(shellShape)
-                .background(shellColor)
-                .padding(if (pill) 7.dp else 9.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Box(
-                Modifier.size(discSize)
-                    .clip(CircleShape)
-                    .background(discColor)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        enabled = enabled,
-                        role = Role.Button,
-                        onClickLabel = label,
-                        onClick = onShutter,
-                    )
-                    .semantics { contentDescription = label },
-                contentAlignment = Alignment.Center,
+        if (active) {
+            val paused = phase == RecorderVisualPhase.Paused
+            val pause =
+                stringResource(if (paused) R.string.recorder_resume else R.string.recorder_pause)
+            val background = if (paused) colors.action else colors.panel
+            val foreground = if (paused) colors.onAction else colors.onCanvas
+            Row(
+                Modifier.weight(1f)
+                    .heightIn(min = 64.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(background)
+                    .clickable(role = Role.Button, onClick = onPause)
+                    .semantics { contentDescription = pause }
+                    .padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    Modifier.size(coreSize)
-                        .clip(if (pill) RoundedCornerShape(3.dp) else CircleShape)
-                        .background(Color.White)
+                RecorderIcon(
+                    if (paused) R.drawable.ic_cap_play else R.drawable.ic_cap_pause,
+                    foreground,
+                )
+                Text(
+                    stringResource(
+                        if (paused) R.string.record_resume_short else R.string.record_pause_short
+                    ),
+                    style = CapType.control,
+                    color = foreground,
+                    textAlign = TextAlign.Center,
                 )
             }
-            if (pill) {
-                Row(
-                    Modifier.padding(start = discSize).height(44.dp).width(182.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        clock,
-                        modifier = Modifier.padding(start = 14.dp).width(64.dp),
-                        style =
-                            fittedTextStyle(
-                                clock,
-                                CapType.detailTitle.copy(fontFeatureSettings = "tnum"),
-                                64.dp,
-                                0.94f,
-                            ),
-                        color =
-                            if (phase == RecorderVisualPhase.Paused) Color(0xFFB4B4B4)
-                            else Color(0xFFEEEEEE),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                    PillIcon(
-                        icon =
-                            if (phase == RecorderVisualPhase.Paused) R.drawable.ic_cap_play
-                            else R.drawable.ic_cap_pause,
-                        label =
-                            stringResource(
-                                if (phase == RecorderVisualPhase.Paused) R.string.recorder_resume
-                                else R.string.recorder_pause
-                            ),
-                        onClick = onPause,
-                    )
-                    PillIcon(
-                        icon =
-                            if (microphoneOn) R.drawable.ic_cap_mic else R.drawable.ic_cap_mic_off,
-                        label = stringResource(R.string.recorder_mute_microphone),
-                        onClick = onMicrophone,
-                    )
-                }
-            }
         }
-    }
-}
-
-@Composable
-private fun PillIcon(@DrawableRes icon: Int, label: String, onClick: () -> Unit) {
-    Box(
-        Modifier.size(44.dp)
-            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
-            .semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            painterResource(icon),
-            contentDescription = null,
-            modifier = Modifier.size(24.dp),
-            tint = Color(0xFFEEEEEE),
-        )
+        val ink = if (enabled && !active && !counting) colors.onAction else colors.onCanvas
+        val fill = if (enabled && !active && !counting) colors.action else colors.panel
+        val shape = RoundedCornerShape(16.dp)
+        Row(
+            Modifier.weight(1f)
+                .heightIn(min = 64.dp)
+                .shadow(
+                    if (active || counting || !enabled) 0.dp else 4.dp,
+                    shape,
+                    ambientColor = colors.action,
+                    spotColor = colors.action,
+                )
+                .clip(shape)
+                .background(fill)
+                .testTag("recorder-shutter")
+                .clickable(
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClickLabel = title,
+                    onClick = onShutter,
+                )
+                .semantics {
+                    contentDescription = label
+                    if (active) stateDescription = clock
+                }
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            when {
+                active ->
+                    Box(
+                        Modifier.size(16.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(colors.playhead)
+                    )
+                counting -> RecorderIcon(R.drawable.ic_cap_close, ink)
+                screenshot -> RecorderIcon(R.drawable.ic_photo_camera, ink)
+                else ->
+                    Canvas(Modifier.size(26.dp)) {
+                        drawCircle(
+                            ink,
+                            radius = size.width / 2f - 1.dp.toPx(),
+                            style = Stroke(2.dp.toPx()),
+                        )
+                        drawCircle(ink, radius = 7.dp.toPx())
+                    }
+            }
+            Text(title, style = CapType.control, color = ink, textAlign = TextAlign.Center)
+        }
     }
 }

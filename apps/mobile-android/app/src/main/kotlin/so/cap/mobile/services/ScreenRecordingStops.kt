@@ -109,8 +109,8 @@ suspend fun keepScreenRecording(
 ): Boolean {
     val job = uploads.job(jobId) ?: return false
     if (
-        job.phase != RecordingJob.Phase.FAILED &&
-            durationSeconds >= ScreenRecordingStops.MINIMUM_SECONDS
+        durationSeconds >= ScreenRecordingStops.MINIMUM_SECONDS &&
+            (job.phase != RecordingJob.Phase.FAILED || job.recordedDuration != null)
     ) {
         uploads.finish(jobId, durationSeconds)
         return true

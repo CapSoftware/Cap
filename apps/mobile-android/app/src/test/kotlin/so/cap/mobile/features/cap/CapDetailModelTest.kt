@@ -300,6 +300,50 @@ class CapDetailModelTest {
     }
 
     @Test
+    fun aPollThatFindsNoAudioStopsShowingTheTranscriptAsProcessing() = runBlocking {
+        val ready = AtomicBoolean(false)
+        val model =
+            model(
+                handler = { request ->
+                    val status = if (ready.get()) "NO_AUDIO" else "PROCESSING"
+                    serving(transcriptionStatus = status)(request)
+                }
+            )
+        model.load().join()
+        assertEquals(Transcript.Unavailable(R.string.transcript_processing), model.transcript)
+
+        val poll = checkNotNull(model.poll)
+        ready.set(true)
+        clock.advance(6.seconds)
+        poll.join()
+
+        assertEquals(Transcript.Unavailable(R.string.transcript_no_audio), model.transcript)
+        assertNull(model.poll)
+        assertEquals(1, requests("GET", "/api/mobile/caps/cap_a/playback"))
+    }
+
+    @Test
+    fun aFailedPlaybackRequestSettlesTheTranscriptUntilRefresh() = runBlocking {
+        val ready = AtomicBoolean(false)
+        val model =
+            model(
+                handler =
+                    serving(
+                        playbackUrl = { if (ready.get()) "$it/media/demo.mp4" else null },
+                        transcriptionStatus = "COMPLETE",
+                        transcript = { vtt() },
+                    )
+            )
+        model.load().join()
+        assertEquals(Transcript.Unavailable(R.string.transcript_failed), model.transcript)
+
+        ready.set(true)
+        model.refresh().join()
+
+        assertEquals(listOf("Hello there"), model.captions?.map { it.text })
+    }
+
+    @Test
     fun aCapWhoseTranscriptIsBeingWrittenIsPolledAndThenCaptioned() = runBlocking {
         val fetches = AtomicInteger()
         val model =

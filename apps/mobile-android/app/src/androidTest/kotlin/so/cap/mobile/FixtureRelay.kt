@@ -85,6 +85,8 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var refusesRecordings = false
 
+    @Volatile var recordingHold: Hold? = null
+
     @Volatile var listsFolders = true
 
     @Volatile var emptyFirstPage = false
@@ -193,6 +195,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
             return Reply(500, "text/plain", ByteArray(0))
         }
         if (method == "POST" && target == "/api/mobile/recordings") {
+            recordingHold?.await()
             if (refusesRecordings) return Reply(404, "application/json", "{}".toByteArray())
             if (createsRecordings) {
                 val created = """{"id":"cap_rec","shareUrl":"https://cap.so/s/cap_rec"}"""
