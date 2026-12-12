@@ -94,6 +94,8 @@ fn unknown_and_hostile_text_passes_through() {
     for message in [
         "",
         "encoder died",
+        "DeviceNotFound",
+        "camera init: DeviceNotFound",
         "Stop task failed: ",
         ". Cleanup is unconfirmed; retry Stop.",
     ] {
@@ -144,6 +146,10 @@ fn messages_follow_the_language() {
     }
 
     init(Some(Locale::Ja.code()));
+    assert_eq!(
+        localize(crate::recording::MICROPHONE_UNAVAILABLE),
+        "選択したマイクを使用できませんでした。サウンド設定を確認するか、別のマイクを選んでください。"
+    );
     assert_eq!(
         localize("Recording task failed."),
         "録画タスクが失敗しました。"

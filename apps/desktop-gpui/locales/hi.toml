@@ -3839,6 +3839,7 @@ restart_now = "अभी रीस्टार्ट करें"
 title = "Cap अपडेट करें"
 
 [message.recording]
+microphone_unavailable = "Cap चुने गए माइक्रोफ़ोन का इस्तेमाल नहीं कर सका। अपनी साउंड सेटिंग जाँचें या कोई दूसरा माइक्रोफ़ोन चुनें।"
 task_failed = "रिकॉर्डिंग का काम विफल हो गया।"
 startup_failed = "रिकॉर्डिंग शुरू नहीं हो सकी"
 ended_unexpectedly = "रिकॉर्डिंग अचानक बंद हो गई।"

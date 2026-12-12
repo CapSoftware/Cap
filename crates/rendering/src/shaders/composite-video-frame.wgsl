@@ -395,6 +395,21 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     let blur_mode = uniforms.motion_blur_params.x;
     let blur_strength = uniforms.motion_blur_params.y;
     let blur_active = blur_mode >= 0.5 && blur_strength >= 0.001;
+    // At native size the canvas edge is a whole texel. Neither the card's
+    // partial coverage nor the crop sampler's one-texel inset applies.
+    let canvas = vec4<f32>(0.0, 0.0, uniforms.output_size);
+    if uniforms.preserve_source_alpha > 0.5 && !blur_active &&
+        uniforms.rounding_px == 0.0 && uniforms.border_enabled == 0.0 &&
+        uniforms.mirror_x == 0.0 && uniforms.enhance_params.x == 0.0 &&
+        all(uniforms.frame_size == uniforms.output_size) &&
+        all(uniforms.crop_bounds == canvas) && all(uniforms.target_bounds == canvas) &&
+        all(textureDimensions(frame_texture) == vec2<u32>(uniforms.frame_size))
+    {
+        var pixel = textureLoad(frame_texture, vec2<i32>(p), 0);
+        pixel.a *= uniforms.opacity;
+        return composite_source_over(apply_color_grade(pixel, target_uv, p), shadow_color);
+    }
+
     let path_kernel = path_kernel_on(blur_active);
 
     if path_kernel && shadow_opacity > 0.0 {

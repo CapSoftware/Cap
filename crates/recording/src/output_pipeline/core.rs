@@ -975,40 +975,47 @@ pub(crate) struct InstantScreenOrigin {
 }
 
 #[cfg(any(windows, target_os = "macos", test))]
-struct InstantScreenMic {
+struct ScreenTiming {
     audio_origin: Option<Arc<InstantScreenOrigin>>,
 }
 
 #[cfg(any(windows, target_os = "macos", test))]
 tokio::task_local! {
-    static INSTANT_SCREEN_MIC: InstantScreenMic;
+    static SCREEN_TIMING: ScreenTiming;
+}
+
+#[cfg(any(windows, all(test, not(target_os = "linux"))))]
+pub(crate) fn with_studio_screen_clock<F: Future>(pipeline: F) -> impl Future<Output = F::Output> {
+    // An async wrapper would retain the large WGC setup future inline in every
+    // enclosing startup future and overflow the Windows caller's stack.
+    SCREEN_TIMING.scope(ScreenTiming { audio_origin: None }, Box::pin(pipeline))
+}
+
+#[cfg(any(windows, all(test, not(target_os = "linux"))))]
+fn video_clock() -> VideoRemap {
+    // WGC timestamps identify real display updates. Snapping a sparse
+    // update to a nominal slot can anchor the rest of the video early.
+    if SCREEN_TIMING.try_with(|_| ()).is_ok() {
+        SourceClockState::remap_screen
+    } else {
+        remap_video_timestamp
+    }
 }
 
 #[cfg(any(windows, target_os = "macos", test))]
 impl InstantScreenOrigin {
     pub(crate) async fn scope<F: Future>(has_start_gate: bool, future: F) -> F::Output {
-        let timing = InstantScreenMic {
+        let timing = ScreenTiming {
             audio_origin: (!has_start_gate).then(Arc::default),
         };
-        INSTANT_SCREEN_MIC.scope(timing, future).await
+        SCREEN_TIMING.scope(timing, future).await
     }
 
     pub(crate) fn current() -> Option<Arc<Self>> {
-        INSTANT_SCREEN_MIC
+        SCREEN_TIMING
             .try_with(|timing| timing.audio_origin.clone())
             .ok()
             .flatten()
-    }
-
-    #[cfg(any(windows, all(test, not(target_os = "linux"))))]
-    fn video_clock() -> VideoRemap {
-        // WGC timestamps identify real display updates. Snapping a sparse
-        // update to a nominal slot can anchor the rest of the video early.
-        if INSTANT_SCREEN_MIC.try_with(|_| ()).is_ok() {
-            SourceClockState::remap_screen
-        } else {
-            remap_video_timestamp
-        }
     }
 
     pub(crate) fn converted(&self, timestamp: Duration) {
@@ -4123,7 +4130,7 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
     #[cfg(any(windows, target_os = "macos", test))]
     let instant_origin = InstantScreenOrigin::current();
     #[cfg(windows)]
-    let remap_video_timestamp = InstantScreenOrigin::video_clock();
+    let remap_video_timestamp = video_clock();
     setup_ctx.tasks().spawn("mux-video", async move {
         use futures::StreamExt;
 
@@ -6584,6 +6591,49 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn studio_screen_clock_keeps_large_pipeline_setup_off_the_callers_stack() {
+            let small = with_studio_screen_clock(async { 7_u8 });
+            let state = [7_u8; 32 * 1024];
+            let large = with_studio_screen_clock(async move {
+                tokio::task::yield_now().await;
+                assert!(InstantScreenOrigin::current().is_none());
+                std::hint::black_box(&state)[0]
+            });
+            assert_eq!(size_of_val(&large), size_of_val(&small));
+            assert_eq!(large.await, small.await);
+        }
+
+        #[tokio::test]
+        async fn studio_screen_keeps_capture_timestamps_across_startup_and_later_drops() {
+            let frames = source_frames(420, &[(15, 2), (188, 3), (244, 7)]);
+            let run = |clock| {
+                mux_chain_with_clock(
+                    &frames,
+                    SourceClockState::new("video"),
+                    FRAME_NS,
+                    true,
+                    clock,
+                )
+            };
+            let camera = run(video_clock());
+            assert!((settled_offset_ms(&frames, &camera) + 33.333).abs() < 0.01);
+            let clock = with_studio_screen_clock(async {
+                assert!(InstantScreenOrigin::current().is_none());
+                video_clock()
+            })
+            .await;
+            let output = run(clock);
+            assert_eq!(output.len(), frames.len());
+            for (&capture, &saved) in frames.iter().zip(&output) {
+                assert!(
+                    saved.abs_diff(capture) <= Duration::from_micros(1),
+                    "{capture:?} became {saved:?}"
+                );
+            }
+            assert_eq!(run(video_clock()), camera);
+        }
+
+        #[tokio::test]
         async fn instant_screen_mic_keeps_slow_updates_on_capture_time() {
             for (refresh, first_tick) in [(60, 3), (64, 2), (64, 3), (120, 6)] {
                 let frames = std::iter::once(Duration::ZERO)
@@ -6605,7 +6655,7 @@ mod tests {
                 for gated in [false, true] {
                     let clock = InstantScreenOrigin::scope(gated, async {
                         assert_eq!(InstantScreenOrigin::current().is_none(), gated);
-                        InstantScreenOrigin::video_clock()
+                        video_clock()
                     })
                     .await;
                     let output = run(clock);
@@ -6618,7 +6668,7 @@ mod tests {
                             "{refresh} Hz starting on tick {first_tick}: {capture:?} became {saved:?}"
                         );
                     }
-                    assert_eq!(run(InstantScreenOrigin::video_clock()), legacy);
+                    assert_eq!(run(video_clock()), legacy);
                 }
             }
         }
@@ -6628,9 +6678,7 @@ mod tests {
             let frames = [0_u64, 115, 117, 119, 119, 123, 127, 131, 135, 139]
                 .map(|tick| Duration::from_nanos(tick * 1_000_000_000 / 60));
             for gated in [false, true] {
-                let clock =
-                    InstantScreenOrigin::scope(gated, async { InstantScreenOrigin::video_clock() })
-                        .await;
+                let clock = InstantScreenOrigin::scope(gated, async { video_clock() }).await;
                 let output = mux_chain_with_clock(
                     &frames,
                     SourceClockState::new("video"),
@@ -6717,10 +6765,7 @@ mod tests {
                 };
                 let legacy = run(remap_video_timestamp);
                 for gated in [false, true] {
-                    let clock = InstantScreenOrigin::scope(gated, async {
-                        InstantScreenOrigin::video_clock()
-                    })
-                    .await;
+                    let clock = InstantScreenOrigin::scope(gated, async { video_clock() }).await;
                     let output = run(clock);
                     assert_eq!(output.len(), legacy.len());
                     let ticks = |t: Duration| (t.as_nanos() * 90_000 + 500_000_000) / 1_000_000_000;

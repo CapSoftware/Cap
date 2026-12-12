@@ -3841,6 +3841,7 @@ restart_now = "Restart now"
 title = { text = "Update Cap", context = "Title of every update dialog." }
 
 [message.recording]
+microphone_unavailable = "Cap couldn't open the selected microphone. Check your sound settings or choose another microphone."
 task_failed = "Recording task failed."
 startup_failed = "Recording startup failed"
 ended_unexpectedly = "Recording ended unexpectedly."

@@ -3839,6 +3839,7 @@ restart_now = "立即重新启动"
 title = "更新 Cap"
 
 [message.recording]
+microphone_unavailable = "Cap 无法使用所选麦克风。请检查声音设置或选择其他麦克风。"
 task_failed = "录制任务失败。"
 startup_failed = "录制启动失败"
 ended_unexpectedly = "录制意外结束。"

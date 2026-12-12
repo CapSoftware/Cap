@@ -931,17 +931,21 @@ fn rebuild_lost_device(error: &SetInputError, present: impl FnOnce() -> bool) ->
 fn rebuild_found_no_device(error: &SetInputError) -> bool {
     match error {
         SetInputError::DeviceNotFound => true,
-        SetInputError::BuildStream(message) => [
-            // cpal's BuildStreamError::DeviceNotAvailable
-            "no longer available",
-            // ALSA: the PCM, or the sound server's target for it, is gone
-            "No such file or directory",
-            "No such device",
-        ]
-        .iter()
-        .any(|gone| message.contains(gone)),
+        SetInputError::BuildStream(message) => build_stream_lost_device(message),
         _ => false,
     }
+}
+
+pub fn build_stream_lost_device(message: &str) -> bool {
+    [
+        // cpal's BuildStreamError::DeviceNotAvailable
+        "no longer available",
+        // ALSA: the PCM, or the sound server's target for it, is gone
+        "No such file or directory",
+        "No such device",
+    ]
+    .iter()
+    .any(|gone| message.contains(gone))
 }
 
 #[cfg(target_os = "linux")]
