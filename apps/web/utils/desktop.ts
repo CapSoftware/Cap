@@ -12,7 +12,7 @@ export function isFromDesktopSemver(
 export const UPLOAD_PROGRESS_VERSION = [0, 3, 68] as const;
 // The first desktop app release that stops free recordings at the plan's
 // recording limit. Prerelease builds of it (nightlies) do not count.
-export const FREE_LIMIT_STOP_VERSION = [0, 6, 4] as const;
+export const FREE_LIMIT_STOP_VERSION = [0, 7, 0] as const;
 export const GOOGLE_DRIVE_UPLOAD_FEATURE = "googleDriveUpload";
 
 export function hasDesktopFeature(request: HonoRequest, feature: string) {
