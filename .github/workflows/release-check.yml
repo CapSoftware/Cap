@@ -19,6 +19,7 @@ env:
 
 jobs:
   linux-packages:
+    if: ${{ !contains(github.event.head_commit.message, '[windows-only]') }}
     name: Linux packages install on 4 distros + updater signatures
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -64,6 +65,7 @@ jobs:
           exit $fail
 
   linux-gnome:
+    if: ${{ !contains(github.event.head_commit.message, '[windows-only]') }}
     name: Linux .deb on GNOME 50 (record, export, screenshot, relaunch)
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 75
@@ -119,6 +121,7 @@ jobs:
           if-no-files-found: ignore
 
   linux-hyprland:
+    if: ${{ !contains(github.event.head_commit.message, '[windows-only]') }}
     name: Linux AppImage on Hyprland (record start/stop)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -208,6 +211,9 @@ jobs:
       - name: Real screen recording, then editor export of it
         if: always()
         run: python -I -u .github/release-check/release_record.py "$env:CAP_EXE" "$env:RUNNER_TEMP\record" 6
+      - name: Paused recording reopened in the editor, played and exported (3 rounds)
+        if: always()
+        run: python -I -u .github/release-check/release_record.py "$env:CAP_EXE" "$env:RUNNER_TEMP\paused" 9 pause 3
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -216,9 +222,12 @@ jobs:
             ${{ runner.temp }}/editor/**/*.log
             ${{ runner.temp }}/record/**/*.log
             ${{ runner.temp }}/record/export.mp4
+            ${{ runner.temp }}/paused/**/*.log
+            ${{ runner.temp }}/paused/**/recording-meta.json
           if-no-files-found: ignore
 
   macos-arm-record:
+    if: ${{ !contains(github.event.head_commit.message, '[windows-only]') }}
     name: macOS Apple Silicon signed app (real recording + export)
     runs-on: blacksmith-6vcpu-macos-26
     timeout-minutes: 40
@@ -276,6 +285,7 @@ jobs:
           if-no-files-found: ignore
 
   macos-intel:
+    if: ${{ !contains(github.event.head_commit.message, '[windows-only]') }}
     name: macOS Intel signed app (Gatekeeper, editor play + export)
     runs-on: macos-15-intel
     timeout-minutes: 40

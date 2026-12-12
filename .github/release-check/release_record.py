@@ -63,7 +63,7 @@ def run_until(exe, env, folder, log_name, done, deadline_secs):
             data = log.read_text(errors="replace")
             for extra in (folder / "logs").glob("cap-gpui.log*"):
                 data += extra.read_text(errors="replace")
-            bad = re.search(r"panicked at|recording failed to start.*|editor export failed.*", data)
+            bad = re.search(r"panicked at|recording failed to start.*|editor export failed.*|MediaFoundation read error:.*|decoder unhealthy.*|Stream error.*|DX12 with bundled DXC failed.*", data)
             require(not bad, f"Cap failed: {bad.group(0) if bad else ''}")
             match = re.search(done, data)
             if match:
@@ -83,22 +83,19 @@ def run_until(exe, env, folder, log_name, done, deadline_secs):
                 process.kill()
 
 
-def main():
-    exe = Path(sys.argv[1]).resolve(strict=True)
-    work = Path(sys.argv[2]).resolve()
-    seconds = int(sys.argv[3]) if len(sys.argv) > 3 else 6
-    require(FFPROBE, "ffprobe must be on PATH")
-
+def round_trip(exe, work, seconds, pause):
     rec = work / "record"
     env = sandbox(rec)
     env["CAP_GPUI_AUTO_RECORD"] = f"studio:{seconds}"
+    if pause:
+        env["CAP_GPUI_AUTO_PAUSE"] = "1"
     match, data = run_until(exe, env, rec, "record.log", r'recording finished dir=("?)([^\n"]+)\1', 120 + seconds)
     project = Path(match.group(2).strip())
     if not project.is_absolute() or not project.exists():
         project = next((rec / "recordings").glob("*.cap"))
-    print(f"Recorded {project}", flush=True)
+    print(f"Recorded {project} (pause={pause})", flush=True)
     meta = json.loads((project / "recording-meta.json").read_text())
-    print("recording-meta status:", json.dumps(meta.get("status")), flush=True)
+    print("recording-meta status:", json.dumps(meta.get("status")), "segments:", len(meta.get("segments", [])), flush=True)
     files = sorted(p for p in project.rglob("*") if p.is_file())
     for p in files:
         print(f"  {p.relative_to(project)}  {p.stat().st_size}", flush=True)
@@ -108,14 +105,31 @@ def main():
     env = sandbox(edit)
     output = work / "export.mp4"
     env.update(CAP_GPUI_AUTO_EDITOR=str(project), CAP_GPUI_AUTO_PLAYBACK="2", CAP_GPUI_AUTO_EXPORT=str(output))
-    run_until(exe, env, edit, "edit.log", r"editor export completed path=", 300)
+    _, data = run_until(exe, env, edit, "edit.log", r"editor export completed path=", 300)
+    for line in data.splitlines():
+        if re.search(r"timeline model|playback fps=", line):
+            print("  " + line[-200:], flush=True)
+    require(re.search(r"playback fps=[\d.]+ frames=[1-9]", data), "Editor did not play before export")
     raw = subprocess.check_output([FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries",
                                    "stream=width,height,avg_frame_rate,duration,nb_frames", "-of", "json", output])
     (stream,) = json.loads(raw)["streams"]
     print("export:", stream, flush=True)
     duration = float(stream["duration"])
-    require(abs(duration - seconds) <= 2.0, f"Export is {duration}s for a {seconds}s recording")
-    require(int(stream["nb_frames"]) >= 15 * seconds, "Too few exported frames")
+    expected = seconds * 2 / 3 if pause else seconds
+    require(abs(duration - expected) <= 2.0, f"Export is {duration}s, expected about {expected}s")
+    require(int(stream["nb_frames"]) >= 15 * duration, "Too few exported frames")
+
+
+def main():
+    exe = Path(sys.argv[1]).resolve(strict=True)
+    work = Path(sys.argv[2]).resolve()
+    seconds = int(sys.argv[3]) if len(sys.argv) > 3 else 6
+    pause = len(sys.argv) > 4 and sys.argv[4] == "pause"
+    rounds = int(sys.argv[5]) if len(sys.argv) > 5 else 1
+    require(FFPROBE, "ffprobe must be on PATH")
+    for index in range(rounds):
+        print(f"=== round {index + 1} of {rounds}", flush=True)
+        round_trip(exe, work / f"round-{index}", seconds, pause)
     print("RECORD AND EXPORT PASS", flush=True)
 
 
