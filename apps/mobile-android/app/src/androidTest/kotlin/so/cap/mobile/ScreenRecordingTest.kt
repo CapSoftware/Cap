@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.hardware.display.DisplayManager
+import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -12,7 +13,9 @@ import android.os.ParcelFileDescriptor
 import android.view.Display
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.Lifecycle
@@ -25,6 +28,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
+import java.io.File
 import java.util.regex.Pattern
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +40,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -48,7 +53,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.DeepLink
+import so.cap.kit.RecordingJob
+import so.cap.kit.RecordingTrack
 import so.cap.kit.RecordingUploadEvent
+import so.cap.kit.RecordingUploads
 import so.cap.mobile.app.AppModel
 import so.cap.mobile.app.LiveKind
 import so.cap.mobile.app.LivePhase
@@ -92,7 +100,8 @@ class ScreenRecordingTest {
                         "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie",
                     )
             )
-        compose.onNode(hasText("Screen")).performClick()
+        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
     }
 
     @After
@@ -165,6 +174,140 @@ class ScreenRecordingTest {
             }
         }
         assertNull(started)
+    }
+
+    @Test
+    fun aFailedScreenUploadStopsAndKeepsAPlayableRecording() {
+        failAnActiveRecording(screen = true)
+    }
+
+    @Test
+    fun aFailedCameraUploadStopsAndKeepsAPlayableRecording() {
+        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasText("Camera") and hasTestTag("source-CAMERA")).performClick()
+        failAnActiveRecording(screen = false)
+    }
+
+    private fun failAnActiveRecording(screen: Boolean) {
+        val uploads = app.services.recordingUploads
+        val existing = uploads.jobs.map { it.id }.toSet()
+        val hold = FixtureRelay.Hold()
+        relay.recordingHold = hold
+        relay.refusesRecordings = true
+        val jobId =
+            try {
+                compose.waitUntil(WAIT_MILLIS) {
+                    compose
+                        .onAllNodes(hasContentDescription("Start recording") and isEnabled())
+                        .fetchSemanticsNodes()
+                        .isNotEmpty()
+                }
+                compose.onNode(hasContentDescription("Start recording")).performClick()
+                if (screen) acceptCaptureConsent()
+                compose.waitUntil(WAIT_MILLIS) {
+                    hold.isHolding &&
+                        uploads.jobs.any {
+                            it.id !in existing && (it.recordedDuration ?: 0.0) >= 1.0
+                        }
+                }
+                uploads.jobs.single { it.id !in existing }.id
+            } finally {
+                hold.release()
+            }
+        compose.waitUntil(WAIT_MILLIS) { !RecordingUploads.isActive(jobId) }
+        val job = checkNotNull(uploads.job(jobId))
+        assertEquals(RecordingJob.Phase.FAILED, job.phase)
+        assertTrue(checkNotNull(job.durationSeconds) >= 1.0)
+        compose.waitUntil(WAIT_MILLIS) {
+            app.services.recordingCoordinator.afterItem()?.jobId == jobId
+        }
+        val clip = File.createTempFile("failed-recording", ".mp4", app.cacheDir)
+        try {
+            clip.outputStream().use { output ->
+                val video = job.segments.filter { it.track == RecordingTrack.VIDEO }
+                for (segment in video.sortedBy { it.index }) {
+                    File(uploads.directory(jobId), segment.fileName).inputStream().use {
+                        it.copyTo(output)
+                    }
+                }
+            }
+            MediaMetadataRetriever().use {
+                it.setDataSource(clip.path)
+                assertNotNull(it.getFrameAtTime(0))
+            }
+        } finally {
+            clip.delete()
+        }
+    }
+
+    @Test
+    fun aScreenRecordingUsesItsFolderButTheNextRootRecordingDoesNot() {
+        relay.createsRecordings = true
+        val create = "POST /api/mobile/recordings"
+        fun record(): JSONObject {
+            compose.onNode(hasText("Source")).performClick()
+            compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
+            compose.onNode(hasContentDescription("Start recording")).performClick()
+            acceptCaptureConsent()
+            compose.waitUntil(WAIT_MILLIS) { relay.bodies.containsKey(create) }
+            return JSONObject(relay.bodies.getValue(create))
+        }
+
+        compose.onNode(hasContentDescription("Open the library")).performClick()
+        compose.onNode(hasContentDescription("Launch folder, 4 Caps")).performClick()
+        compose.onNode(hasContentDescription("Add")).performClick()
+        compose.onNode(hasText("Record")).performClick()
+
+        assertEquals("folder_launch", record().optString("folderId"))
+        compose.waitUntil(WAIT_MILLIS) {
+            app.services.recordingUploads.jobs.any {
+                RecordingUploads.isActive(it.id) &&
+                    (it.recordedDuration ?: 0.0) >= ScreenRecordingStops.MINIMUM_SECONDS
+            }
+        }
+        ScreenRecordingService.stop(app)
+        compose.waitUntil(WAIT_MILLIS) {
+            compose
+                .onAllNodes(hasContentDescription("Record another"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        compose.onNode(hasContentDescription("Record another")).performClick()
+        compose.onNode(hasContentDescription("Open the library")).performClick()
+        compose.onNode(hasContentDescription("Launch folder, 4 Caps")).assertIsDisplayed()
+        scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        relay.bodies.remove(create)
+
+        assertFalse(record().has("folderId"))
+    }
+
+    @Test
+    fun theShutterStillStopsAPausedScreenRecordingAfterRecreation() {
+        relay.createsRecordings = true
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        compose.waitUntil(WAIT_MILLIS) {
+            ScreenRecordingService.current.value is ScreenRecordingState.Recording
+        }
+        compose.onNode(hasContentDescription("Pause recording")).performClick()
+        compose.waitUntil(WAIT_MILLIS) {
+            (ScreenRecordingService.current.value as? ScreenRecordingState.Recording)?.paused ==
+                true
+        }
+
+        scenario.recreate()
+        compose.waitUntil(WAIT_MILLIS) {
+            compose
+                .onAllNodes(hasContentDescription("Resume recording"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        compose.onNode(hasContentDescription("Camera preview")).assertDoesNotExist()
+        compose.onNode(hasContentDescription("Stop recording")).performClick()
+
+        compose.waitUntil(WAIT_MILLIS) {
+            ScreenRecordingService.current.value == ScreenRecordingState.Idle
+        }
     }
 
     @Test
@@ -356,7 +499,7 @@ class ScreenRecordingTest {
         compose.waitUntil(WAIT_MILLIS) {
             compose.onAllNodes(hasText("Ready")).fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNode(hasText("Ready. Anyone with the link can watch.")).assertIsDisplayed()
+        compose.onNode(hasText("Upload complete.")).assertIsDisplayed()
         compose.onNode(hasText("cap.so/s/cap_rec")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Record another")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Open Cap")).assertIsDisplayed()
@@ -401,7 +544,7 @@ class ScreenRecordingTest {
         compose.waitUntil(WAIT_MILLIS) {
             compose.onAllNodes(hasText("Ready")).fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNode(hasText("Ready. Anyone with the link can watch.")).assertIsDisplayed()
+        compose.onNode(hasText("Upload complete.")).assertIsDisplayed()
     }
 
     private fun shell(command: String): String =

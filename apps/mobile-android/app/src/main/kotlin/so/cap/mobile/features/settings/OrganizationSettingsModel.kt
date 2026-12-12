@@ -39,6 +39,17 @@ class OrganizationSettingsModel(private val session: SessionModel) {
     private val isCurrent: Boolean
         get() = !session.isSwitchingOrganization && loadedFor == session.organizationId
 
+    val canManage: Boolean
+        get() {
+            val current = settings ?: return false
+            return isCurrent &&
+                current.canManage &&
+                current.role.canManage &&
+                session.bootstrap?.organizations?.any {
+                    it.id == current.id && it.role.canManage
+                } == true
+        }
+
     val trimmedName: String
         get() = name.text.trim().toString()
 
@@ -55,7 +66,7 @@ class OrganizationSettingsModel(private val session: SessionModel) {
     val canSave: Boolean
         get() {
             val current = settings ?: return false
-            if (!isCurrent) return false
+            if (!canManage || trimmedName.length > 255) return false
             val changed =
                 trimmedName != current.name ||
                     normalizedDomain != normalizeRestriction(current.allowedEmailDomain)
@@ -80,6 +91,12 @@ class OrganizationSettingsModel(private val session: SessionModel) {
         try {
             val loaded = session.api.organizationSettings()
             if (organization != session.organizationId || seen != written) return
+            if (loaded.id != organization) {
+                settings = null
+                loadedFor = null
+                loadError = CapApiError.Forbidden
+                return
+            }
             val sameOrganization = loadedFor == organization
             loadedFor = organization
             apply(loaded, keepEdits = sameOrganization)
@@ -90,7 +107,13 @@ class OrganizationSettingsModel(private val session: SessionModel) {
     }
 
     fun save(done: String): Job? {
-        if (!isCurrent || trimmedName.isEmpty() || trimmedName.length > 255 || !domainIsValid) {
+        if (
+            !canManage ||
+                isSaving ||
+                trimmedName.isEmpty() ||
+                trimmedName.length > 255 ||
+                !domainIsValid
+        ) {
             return null
         }
         val organization = loadedFor
@@ -116,7 +139,7 @@ class OrganizationSettingsModel(private val session: SessionModel) {
     }
 
     fun changeIcon(change: suspend () -> OrganizationSettings, done: String): Job? {
-        if (!isCurrent) return null
+        if (!canManage || isUpdatingIcon) return null
         val organization = loadedFor
         isUpdatingIcon = true
         return session.scope.launch {

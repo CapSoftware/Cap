@@ -61,6 +61,9 @@ import so.cap.kit.Rgb
 import so.cap.kit.ScreenshotProject
 import so.cap.kit.StudioLayout
 import so.cap.kit.StudioSize
+import so.cap.mobile.app.LiveKind
+import so.cap.mobile.app.LivePhase
+import so.cap.mobile.app.LiveState
 import so.cap.mobile.features.screenshot.ScreenshotGeometry
 import so.cap.mobile.features.screenshot.ScreenshotImages
 import so.cap.mobile.features.screenshot.importScreenshot
@@ -381,6 +384,22 @@ class ScreenshotTest {
 
     @Test
     fun theReadyNotificationReopensTheScreenshotAfterTheEditorWasClosed() {
+        captureAndCloseTheEditor()
+
+        tapTheReadyNotification()
+
+        awaitEditor()
+    }
+
+    @Test
+    fun theReadyNotificationReopensTheScreenshotAlongsideUploadUpdates() {
+        val notifications = app.services.notifications
+        for (tag in listOf("other-1", "other-2", "other-3")) {
+            notifications.post(
+                tag,
+                notifications.upload(tag, LiveKind.Video, LiveState(LivePhase.Done), stale = false),
+            )
+        }
         captureAndCloseTheEditor()
 
         tapTheReadyNotification()

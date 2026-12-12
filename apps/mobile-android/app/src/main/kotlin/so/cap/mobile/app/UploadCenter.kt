@@ -287,6 +287,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
     ) {
         var prepared: PreparedUpload? = null
         var handedOff = false
+        val organizationId = session.organizationId
         try {
             val upload =
                 withContext(Dispatchers.IO) {
@@ -299,7 +300,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
             val created =
                 services.api.createUpload(
                     UploadRequest(
-                        organizationId = session.organizationId,
+                        organizationId = organizationId,
                         folderId = folderId,
                         fileName = upload.fileName,
                         contentType = upload.contentType,

@@ -1,5 +1,6 @@
 package so.cap.kit
 
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -92,6 +93,34 @@ object BubbleLayout {
         }
         return x.coerceIn(area.left, max(area.left, area.right - width)) to
             y.coerceIn(area.top, max(area.top, area.bottom - height))
+    }
+
+    fun toolbar(
+        bubble: OverlayPlacement?,
+        requested: Pair<Int, Int>?,
+        width: Int,
+        height: Int,
+        area: OverlayArea,
+    ): Pair<Int, Int> {
+        val lastX = max(area.left, area.right - width)
+        val lastY = max(area.top, area.bottom - height)
+        val x = (requested?.first ?: (area.left + lastX) / 2).coerceIn(area.left, lastX)
+        val y =
+            (requested?.second ?: lastY - min(px(104.0, area), area.height / 8)).coerceIn(
+                area.top,
+                lastY,
+            )
+        if (bubble == null) return x to y
+
+        val gap = px(GAP, area)
+        val above = bubble.y - gap - height
+        val below = bubble.y + bubble.size + gap
+        val left = bubble.x - gap - width
+        val right = bubble.x + bubble.size + gap
+        if (x <= left || x >= right || y <= above || y >= below) return x to y
+        return listOf(x to above, x to below, left to y, right to y)
+            .filter { (a, b) -> a in area.left..lastX && b in area.top..lastY }
+            .minByOrNull { (a, b) -> abs(x - a) + abs(y - b) } ?: (x to y)
     }
 
     fun legacyArea(

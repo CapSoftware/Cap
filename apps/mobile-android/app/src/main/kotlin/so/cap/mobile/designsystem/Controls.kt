@@ -83,7 +83,7 @@ fun CapSwitch(
         if (focused) {
             Box(
                 Modifier.requiredSize(SWITCH_FOCUS_WIDTH, SWITCH_FOCUS_HEIGHT)
-                    .border(SWITCH_FOCUS_STROKE, CapTheme.colors.blue, CircleShape)
+                    .border(CapTheme.focusStroke, CapTheme.colors.focus, CircleShape)
             )
         }
     }
@@ -93,7 +93,7 @@ fun CapSwitch(
 fun CapSwitchTrack(checked: Boolean, modifier: Modifier = Modifier, pressed: Boolean = false) {
     val trackColor by
         animateColorAsState(
-            if (checked) CapTheme.colors.blue else CapTheme.colors.switchOffTrack,
+            if (checked) CapTheme.colors.action else CapTheme.colors.switchOffTrack,
             animationSpec = CapMotion.colour(),
         )
     val knobWidth by
@@ -109,7 +109,7 @@ fun CapSwitchTrack(checked: Boolean, modifier: Modifier = Modifier, pressed: Boo
     Box(
         modifier =
             modifier
-                .size(width = 44.dp, height = 26.dp)
+                .size(width = SWITCH_WIDTH, height = SWITCH_HEIGHT)
                 .background(trackColor, CircleShape)
                 .padding(3.dp)
     ) {
@@ -123,12 +123,13 @@ fun CapSwitchTrack(checked: Boolean, modifier: Modifier = Modifier, pressed: Boo
     }
 }
 
-private val SWITCH_KNOB = 20.dp
+private val SWITCH_WIDTH = 48.dp
+private val SWITCH_HEIGHT = 28.dp
+private val SWITCH_KNOB = 22.dp
 private val SWITCH_KNOB_STRETCH = 5.dp
-private val SWITCH_TRAVEL = 18.dp
-private val SWITCH_FOCUS_STROKE = 2.dp
-private val SWITCH_FOCUS_WIDTH = 50.dp
-private val SWITCH_FOCUS_HEIGHT = 32.dp
+private val SWITCH_TRAVEL = SWITCH_WIDTH - SWITCH_HEIGHT
+private val SWITCH_FOCUS_WIDTH = SWITCH_WIDTH + (CapTheme.focusGap + CapTheme.focusStroke) * 2
+private val SWITCH_FOCUS_HEIGHT = SWITCH_HEIGHT + (CapTheme.focusGap + CapTheme.focusStroke) * 2
 
 @Composable
 fun CapTickSlider(
@@ -170,7 +171,7 @@ fun CapTickSlider(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.Bottom,
         ) {
-            Text(text = label, color = CapTheme.colors.textSecondary, style = CapType.body)
+            Text(text = label, color = CapTheme.colors.onCanvasSecondary, style = CapType.bodyText)
             Text(
                 text = value.toString(),
                 color = MaterialTheme.colorScheme.onSurface,
@@ -254,7 +255,7 @@ fun CapColorSwatch(
     borderColor: Color = Color.Unspecified,
 ) {
     val shape: Shape = RoundedCornerShape(CapTheme.controlRadius)
-    val outer = size.dp + 4.dp
+    val outer = maxOf(size.dp + 4.dp, CapTheme.touchTarget)
     Box(
         modifier =
             modifier

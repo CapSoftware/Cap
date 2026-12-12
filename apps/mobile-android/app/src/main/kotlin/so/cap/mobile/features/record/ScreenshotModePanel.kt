@@ -9,13 +9,19 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,16 +33,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapTheme
@@ -57,93 +60,80 @@ fun ScreenshotModePanel(
 ) {
     val haptics = LocalHapticFeedback.current
     val colors = CapTheme.colors
-    val textStyle = cappedAccessoryStyle()
-    Row(
-        modifier
-            .clip(CircleShape)
-            .background(colors.quietFill)
-            .border(1.dp, colors.hairline, CircleShape)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            painterResource(R.drawable.ic_timer),
-            contentDescription = null,
-            modifier = Modifier.padding(start = 7.dp, end = 3.dp).size(15.dp),
-            tint = colors.textSecondary,
-        )
-        ScreenshotDelay.entries.forEach { option ->
-            val chosen = option == delay
-            val label =
-                pluralStringResource(R.plurals.screenshot_delay, option.seconds, option.seconds)
-            Box(
-                Modifier.defaultMinSize(minWidth = 34.dp, minHeight = 38.dp)
-                    .clip(CircleShape)
-                    .background(if (chosen) colors.text else Color.Transparent)
-                    .clickable(role = Role.RadioButton) {
-                        if (!chosen) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                        onDelay(option)
-                    }
-                    .padding(horizontal = 8.dp)
-                    .semantics {
-                        contentDescription = label
-                        selected = chosen
-                    },
-                contentAlignment = Alignment.Center,
+    Column(modifier.fillMaxWidth()) {
+        FlowRow(
+            Modifier.fillMaxWidth().heightIn(min = 76.dp).padding(vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                Modifier.heightIn(min = 48.dp).padding(end = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) {
+                    RecorderIcon(R.drawable.ic_timer)
+                }
                 Text(
-                    stringResource(R.string.screenshot_delay_short, option.seconds),
-                    style = textStyle,
-                    color = if (chosen) colors.background else colors.text,
-                    maxLines = 1,
-                    softWrap = false,
+                    stringResource(R.string.record_delay),
+                    style = CapType.control,
+                    color = colors.onCanvas,
                 )
             }
+            FlowRow(
+                Modifier.selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ScreenshotDelay.entries.forEach { option ->
+                    val chosen = option == delay
+                    val label =
+                        pluralStringResource(
+                            R.plurals.screenshot_delay,
+                            option.seconds,
+                            option.seconds,
+                        )
+                    val shape = RoundedCornerShape(12.dp)
+                    Box(
+                        Modifier.defaultMinSize(minWidth = 56.dp, minHeight = 48.dp)
+                            .clip(shape)
+                            .background(
+                                if (chosen) colors.action.copy(alpha = .14f) else colors.panel
+                            )
+                            .then(
+                                if (chosen) Modifier.border(1.dp, colors.link, shape) else Modifier
+                            )
+                            .selectable(chosen, role = Role.RadioButton) {
+                                if (!chosen) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                    onDelay(option)
+                                }
+                            }
+                            .semantics { contentDescription = label }
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            stringResource(R.string.screenshot_delay_short, option.seconds),
+                            style = CapType.control,
+                            color = if (chosen) colors.link else colors.onCanvas,
+                        )
+                    }
+                }
+            }
         }
-        Box(
-            Modifier.padding(horizontal = 4.dp)
-                .width(1.dp)
-                .height(20.dp)
-                .background(colors.hairline)
-        )
+        RecorderDivider()
         val importLabel = stringResource(R.string.screenshot_import)
-        Row(
-            Modifier.defaultMinSize(minHeight = 38.dp)
-                .clip(CircleShape)
+        RecorderRow(
+            importLabel,
+            Modifier.clip(RoundedCornerShape(12.dp))
                 .clickable(role = Role.Button, onClick = onImport)
-                .padding(horizontal = 10.dp)
                 .semantics { contentDescription = importLabel },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(
-                painterResource(R.drawable.ic_add_photo_alternate),
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-                tint = colors.text,
-            )
-            Text(
-                stringResource(R.string.screenshot_import_short),
-                style = textStyle,
-                color = colors.text,
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
+            color = colors.link,
+            leading = { RecorderIcon(R.drawable.ic_add_photo_alternate, colors.link) },
+            trailing = { RecorderIcon(R.drawable.ic_cap_chevron_right, colors.link) },
+        )
     }
-}
-
-@Composable
-private fun cappedAccessoryStyle(): TextStyle {
-    val fontScale = LocalDensity.current.fontScale
-    val style = CapType.smallStrong
-    if (fontScale <= 1.3f) return style
-    val multiplier = 1.3f / fontScale
-    return style.copy(
-        fontSize = style.fontSize * multiplier,
-        lineHeight = style.lineHeight * multiplier,
-    )
 }
 
 @Composable
