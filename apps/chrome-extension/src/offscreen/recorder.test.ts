@@ -387,7 +387,11 @@ describe("recording microphone mute", () => {
 			expect(speakerStreams).toEqual(
 				mode === "tab" && systemAudio ? [main] : [],
 			);
-			expect(mixContextOptions).toEqual([{ sinkId: { type: "none" } }]);
+			expect(mixContextOptions).toEqual([undefined]);
+			const [recordedAudio] = capturedStream.getAudioTracks();
+			expect(capturedStream.getAudioTracks()).toHaveLength(1);
+			expect(recordedAudio).not.toBe(mic);
+			expect(recordedAudio).not.toBe(system);
 
 			const muted = await send({ type: "toggle-microphone-mute", muted: true });
 			expect(muted).toMatchObject({ ok: true });
