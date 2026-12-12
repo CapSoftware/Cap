@@ -119,7 +119,18 @@ vi.mock("@/app/s/[videoId]/_components/video/media-player", async () => {
 	};
 	return {
 		MediaPlayer,
-		MediaPlayerCaptions: Empty,
+		MediaPlayerCaptions: ({
+			toggleCaptions,
+			setToggleCaptions,
+		}: {
+			toggleCaptions?: boolean;
+			setToggleCaptions?: (toggleCaptions: boolean) => void;
+		}) =>
+			createElement("button", {
+				type: "button",
+				"data-testid": "captions-toggle",
+				onClick: () => setToggleCaptions?.(!toggleCaptions),
+			}),
 		MediaPlayerControls: WithChildren,
 		MediaPlayerControlsOverlay: Empty,
 		MediaPlayerError,
@@ -414,6 +425,69 @@ describe("share MP4 source rendered on the server", () => {
 			expect(player.container.textContent).not.toContain(
 				"Could not load a playable video source",
 			);
+		} finally {
+			await act(async () => player.root?.unmount());
+			player.client.clear();
+		}
+	});
+});
+
+describe("share MP4 player caption toggle", () => {
+	beforeAll(() => {
+		actEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
+	});
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		document.body.replaceChildren();
+	});
+
+	afterAll(() => {
+		delete actEnvironment.IS_REACT_ACT_ENVIRONMENT;
+	});
+
+	it("reports captions shown only once the viewer turns them on", async () => {
+		vi.stubGlobal("fetch", vi.fn<typeof fetch>());
+		const onCaptionsShown = vi.fn();
+		const { props } = playerProps({
+			captionsInitiallyOff: true,
+			onCaptionsShown,
+		});
+		const player = await hydratePlayer(props);
+		try {
+			expect(onCaptionsShown).not.toHaveBeenCalled();
+			const toggle = player.container.querySelector<HTMLButtonElement>(
+				'[data-testid="captions-toggle"]',
+			);
+			expect(toggle).not.toBeNull();
+			await act(async () => toggle?.click());
+			expect(onCaptionsShown).toHaveBeenCalledTimes(1);
+		} finally {
+			await act(async () => player.root?.unmount());
+			player.client.clear();
+		}
+	});
+
+	it("does not report captions shown when captions are disabled", async () => {
+		vi.stubGlobal("fetch", vi.fn<typeof fetch>());
+		const onCaptionsShown = vi.fn();
+		const { props } = playerProps({ disableCaptions: true, onCaptionsShown });
+		const player = await hydratePlayer(props);
+		try {
+			expect(onCaptionsShown).not.toHaveBeenCalled();
+		} finally {
+			await act(async () => player.root?.unmount());
+			player.client.clear();
+		}
+	});
+
+	it("reports captions shown immediately when they start on", async () => {
+		vi.stubGlobal("fetch", vi.fn<typeof fetch>());
+		const onCaptionsShown = vi.fn();
+		const { props } = playerProps({ onCaptionsShown });
+		const player = await hydratePlayer(props);
+		try {
+			expect(onCaptionsShown).toHaveBeenCalledTimes(1);
 		} finally {
 			await act(async () => player.root?.unmount());
 			player.client.clear();

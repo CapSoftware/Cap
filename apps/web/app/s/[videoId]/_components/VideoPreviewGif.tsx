@@ -3,7 +3,7 @@
 import type { Video } from "@cap/web-domain";
 import clsx from "clsx";
 import Image from "next/image";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 interface VideoPreviewGifProps {
 	videoId: Video.VideoId;
@@ -16,33 +16,26 @@ function getPreviewGifSrc(videoId: Video.VideoId) {
 	return `/api/video/preview?videoId=${encodeURIComponent(videoId)}&fallback=none`;
 }
 
-export function VideoPreviewGif({
-	videoId,
-	visible,
-	preload = visible,
-	className,
-}: VideoPreviewGifProps) {
-	if (!preload && !visible) return null;
-
-	return (
-		<PreviewGifImage
-			key={videoId}
-			videoId={videoId}
-			visible={visible}
-			className={className}
-		/>
-	);
+export function VideoPreviewGif(props: VideoPreviewGifProps) {
+	return <PreviewGifImage key={props.videoId} {...props} />;
 }
 
 function PreviewGifImage({
 	videoId,
 	visible,
+	preload = visible,
 	className,
 }: VideoPreviewGifProps) {
 	const [status, setStatus] = useState<"loading" | "loaded" | "error">(
 		"loading",
 	);
+	const [hasBeenVisible, setHasBeenVisible] = useState(visible);
 
+	useEffect(() => {
+		if (visible) setHasBeenVisible(true);
+	}, [visible]);
+
+	if (!visible && !(preload && hasBeenVisible)) return null;
 	if (status === "error") return null;
 
 	return (
@@ -53,8 +46,8 @@ function PreviewGifImage({
 			unoptimized
 			fill
 			sizes="(max-width: 768px) 100vw, 75vw"
-			loading="eager"
-			fetchPriority="high"
+			loading="lazy"
+			fetchPriority="low"
 			draggable={false}
 			className={clsx(
 				"object-contain absolute inset-0 z-[5] w-full h-full pointer-events-none transition-opacity duration-200",
