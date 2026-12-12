@@ -587,6 +587,54 @@ fn search_ranks_titles_notes_and_transcripts() {
 }
 
 #[test]
+fn transcript_search_folds_raw_and_escaped_lines_alike() {
+    let (_dir, library) = lib();
+    let lines = [
+        r#"{"op":"upsert","utterance":{"id":"u1","text":"Caf\u00e9 \"Q1\" ROADMAP","words":[{"text":"zebra"}]}}"#,
+        r#"{"op":"upsert","utterance":{"id":"u2","text":"STRASSE plan"}}"#,
+        "{\"op\":\"upsert\",\"utterance\":{\"id\":\"u3\",\"text\":\"Jose\u{301} and Straße\"}}",
+        r#"{"text":"Legacy hello"}"#,
+        r#"{"op":"delete","ids":["u9"]}"#,
+        r#"{"op":"upsert","utterance":{"id":"u5","text":"Caf\u00e9 menu"}}"#,
+    ];
+    let mut ids = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let meeting = library
+            .create(DocKind::Meeting, t(1, i as u32), i as u64 + 1)
+            .unwrap();
+        std::fs::write(
+            library.transcript_path(&meeting.id).unwrap(),
+            format!("{line}\n"),
+        )
+        .unwrap();
+        ids.push(meeting.id);
+    }
+    let found = |query: &str| -> Vec<usize> {
+        let mut found: Vec<usize> = library
+            .search(query, &SearchOptions::default())
+            .unwrap()
+            .iter()
+            .map(|hit| ids.iter().position(|id| *id == hit.id).unwrap())
+            .collect();
+        found.sort_unstable();
+        found
+    };
+    assert_eq!(found("cafe"), vec![0, 5]);
+    assert_eq!(found("café menu"), vec![5]);
+    assert_eq!(found("\"q1\""), vec![0]);
+    assert_eq!(found("roadmap"), vec![0]);
+    assert_eq!(found("zebra"), Vec::<usize>::new());
+    assert_eq!(found("strasse"), vec![1, 2]);
+    assert_eq!(found("straße"), vec![1, 2]);
+    assert_eq!(found("josé"), vec![2]);
+    assert_eq!(found("JOSE"), vec![2]);
+    assert_eq!(found("hello"), vec![3]);
+    assert_eq!(found("utterance"), Vec::<usize>::new());
+    assert_eq!(found("upsert"), Vec::<usize>::new());
+    assert_eq!(found("u9"), Vec::<usize>::new());
+}
+
+#[test]
 fn search_stays_fast_over_thousands() {
     let (_dir, library) = lib();
     for i in 0..2_000u64 {
