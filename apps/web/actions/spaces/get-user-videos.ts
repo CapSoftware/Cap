@@ -34,7 +34,7 @@ export async function getUserVideos(spaceId: Space.SpaceIdOrOrganisationId) {
 			createdAt: videos.createdAt,
 			metadata: videos.metadata,
 			isScreenshot: videos.isScreenshot,
-			totalComments: sql<number>`COUNT(DISTINCT CASE WHEN ${comments.type} = 'text' THEN ${comments.id} END)`,
+			totalComments: sql<number>`COUNT(DISTINCT CASE WHEN ${comments.type} <> 'emoji' THEN ${comments.id} END)`,
 			totalReactions: sql<number>`COUNT(DISTINCT CASE WHEN ${comments.type} = 'emoji' THEN ${comments.id} END)`,
 			ownerName: users.name,
 			folderName: folders.name,
