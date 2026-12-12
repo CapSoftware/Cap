@@ -7,12 +7,12 @@ import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -86,8 +86,13 @@ class CapPlayer(
     var currentTime by mutableDoubleStateOf(0.0)
         private set
 
-    var duration: Double? by mutableStateOf(knownDuration?.takeIf { it > 0 })
+    private val initialDuration = knownDuration?.takeIf { it > 0 }
+
+    internal var mediaDuration: Double? by mutableStateOf(null)
         private set
+
+    val duration: Double?
+        get() = mediaDuration ?: initialDuration
 
     var isPlaying by mutableStateOf(false)
         private set
@@ -118,6 +123,18 @@ class CapPlayer(
     init {
         player.addListener(
             object : Player.Listener {
+                private var waitingForSurface = true
+
+                override fun onSurfaceSizeChanged(width: Int, height: Int) {
+                    if (!waitingForSurface || released || width <= 0 || height <= 0) return
+                    waitingForSurface = false
+                    player.prepare()
+                }
+
+                override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                    updateDuration()
+                }
+
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     isBuffering = playbackState == Player.STATE_BUFFERING && player.playWhenReady
                     when (playbackState) {
@@ -175,19 +192,27 @@ class CapPlayer(
                 .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).build())
                 .build()
         )
-        player.prepare()
     }
 
     private fun ready() {
-        player.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.let { duration = it / 1000.0 }
+        updateDuration()
         val start = pendingStart ?: return
         pendingStart = null
         seek(start, play = presentations > 0)
     }
 
+    private fun updateDuration() {
+        val millis = player.duration
+        if (millis <= 0) return
+        val end = millis / 1000.0
+        mediaDuration = end
+        scrubTime = scrubTime?.coerceAtMost(end)
+        updateTime()
+    }
+
     private fun updateTime() {
-        if (isScrubbing) return
-        currentTime = player.currentPosition / 1000.0
+        val position = if (isScrubbing) currentTime else player.currentPosition / 1000.0
+        currentTime = position.coerceIn(0.0, mediaDuration ?: Double.MAX_VALUE)
     }
 
     fun seek(seconds: Double, play: Boolean = true) {

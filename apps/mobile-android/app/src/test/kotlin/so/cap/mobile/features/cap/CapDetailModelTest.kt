@@ -1,6 +1,7 @@
 package so.cap.mobile.features.cap
 
 import androidx.media3.common.MimeTypes
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration.Companion.milliseconds
@@ -295,6 +296,50 @@ class CapDetailModelTest {
         assertEquals("Ready", model.detail?.cap?.title)
         assertNull(model.poll)
         assertEquals(4, requests("GET", "/api/mobile/caps/cap_a"))
+    }
+
+    @Test
+    fun aPollThatFindsNoAudioStopsShowingTheTranscriptAsProcessing() = runBlocking {
+        val ready = AtomicBoolean(false)
+        val model =
+            model(
+                handler = { request ->
+                    val status = if (ready.get()) "NO_AUDIO" else "PROCESSING"
+                    serving(transcriptionStatus = status)(request)
+                }
+            )
+        model.load().join()
+        assertEquals(Transcript.Unavailable(R.string.transcript_processing), model.transcript)
+
+        val poll = checkNotNull(model.poll)
+        ready.set(true)
+        clock.advance(6.seconds)
+        poll.join()
+
+        assertEquals(Transcript.Unavailable(R.string.transcript_no_audio), model.transcript)
+        assertNull(model.poll)
+        assertEquals(1, requests("GET", "/api/mobile/caps/cap_a/playback"))
+    }
+
+    @Test
+    fun aFailedPlaybackRequestSettlesTheTranscriptUntilRefresh() = runBlocking {
+        val ready = AtomicBoolean(false)
+        val model =
+            model(
+                handler =
+                    serving(
+                        playbackUrl = { if (ready.get()) "$it/media/demo.mp4" else null },
+                        transcriptionStatus = "COMPLETE",
+                        transcript = { vtt() },
+                    )
+            )
+        model.load().join()
+        assertEquals(Transcript.Unavailable(R.string.transcript_failed), model.transcript)
+
+        ready.set(true)
+        model.refresh().join()
+
+        assertEquals(listOf("Hello there"), model.captions?.map { it.text })
     }
 
     @Test
