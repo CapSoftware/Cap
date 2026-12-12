@@ -900,12 +900,13 @@ pub fn synchronize_legacy_keyboard(
     events
         .presses
         .sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
-    let legacy = group_key_events(
+    let legacy = group_keys(
         &events,
         settings.grouping_threshold_ms,
         f64::from(settings.linger_duration) * 1000.0,
         settings.show_modifiers,
         settings.show_special_keys,
+        EditingShortcuts::Legacy,
     );
     let unchanged =
         takes.is_some() && legacy_keyboard_tracks_match(&legacy, &timeline.keyboard_segments);
@@ -1152,6 +1153,30 @@ pub fn group_key_events(
     show_modifiers: bool,
     show_special_keys: bool,
 ) -> Vec<KeyboardTrackSegment> {
+    group_keys(
+        events,
+        grouping_threshold_ms,
+        linger_duration_ms,
+        show_modifiers,
+        show_special_keys,
+        EditingShortcuts::Show,
+    )
+}
+
+#[derive(PartialEq)]
+enum EditingShortcuts {
+    Legacy,
+    Show,
+}
+
+fn group_keys(
+    events: &KeyboardEvents,
+    grouping_threshold_ms: f64,
+    linger_duration_ms: f64,
+    show_modifiers: bool,
+    show_special_keys: bool,
+    editing_shortcuts: EditingShortcuts,
+) -> Vec<KeyboardTrackSegment> {
     let mut segments: Vec<KeyboardTrackSegment> = Vec::new();
 
     let down_events: Vec<&KeyPressEvent> = events.presses.iter().filter(|e| e.down).collect();
@@ -1210,7 +1235,18 @@ pub fn group_key_events(
             continue;
         }
 
-        if event.key == "Space" {
+        let active_mods = active_modifiers_at(event.time_ms);
+        let command_combo = !is_modifier
+            && show_modifiers
+            && active_mods.iter().any(|m| {
+                matches!(
+                    m.as_str(),
+                    "LMeta" | "RMeta" | "Meta" | "Command" | "RCommand" | "LControl" | "RControl"
+                )
+            });
+
+        let typing_key = !command_combo || editing_shortcuts == EditingShortcuts::Legacy;
+        if event.key == "Space" && typing_key {
             let typing_active = current_group_start.is_some()
                 && !current_display.is_empty()
                 && (event.time_ms - last_key_time) <= grouping_threshold_ms;
@@ -1312,8 +1348,7 @@ pub fn group_key_events(
         }
 
         if is_modifier {
-            let modifiers = active_modifiers_at(event.time_ms);
-            let prefix = modifier_prefix(&modifiers);
+            let prefix = modifier_prefix(&active_mods);
             if !prefix.is_empty() {
                 current_group_start = Some(event.time_ms);
                 current_display = prefix;
@@ -1326,7 +1361,7 @@ pub fn group_key_events(
             continue;
         }
 
-        if event.key == "Backspace" && !current_display.is_empty() {
+        if event.key == "Backspace" && typing_key && !current_display.is_empty() {
             current_display.pop();
             let _ = current_keys.pop();
             if current_display.is_empty() {
@@ -1336,15 +1371,7 @@ pub fn group_key_events(
             continue;
         }
 
-        let active_mods = active_modifiers_at(event.time_ms);
-        let has_command_mod = active_mods.iter().any(|m| {
-            matches!(
-                m.as_str(),
-                "LMeta" | "RMeta" | "Meta" | "Command" | "RCommand" | "LControl" | "RControl"
-            )
-        });
-
-        if has_command_mod && show_modifiers {
+        if command_combo {
             let prefix = modifier_prefix(&active_mods);
             let key_display = display_char_for_key(&event.key).unwrap_or_else(|| event.key.clone());
             let combo = format!("{prefix}{}", key_display.to_uppercase());
@@ -2278,6 +2305,20 @@ mod tests {
     }
 
     #[test]
+    fn command_space_and_control_backspace_show_the_whole_shortcut() {
+        for (modifier, key, expected) in [("Meta", "Space", "⌘␣"), ("LControl", "Backspace", "⌃⌫")]
+        {
+            let events = KeyboardEvents {
+                presses: vec![key_down(modifier, 100.0), key_down(key, 150.0)],
+            };
+            let segments = group_key_events(&events, 300.0, 500.0, true, true);
+            assert_eq!(segments.len(), 1);
+            assert_eq!(segments[0].display_text, expected);
+            assert_eq!(segments[0].keys[0].key, key);
+        }
+    }
+
+    #[test]
     fn modifier_combos_uppercase_the_key() {
         let events = KeyboardEvents {
             presses: vec![
@@ -2568,7 +2609,7 @@ mod timing_tests {
     #[test]
     fn legacy_generated_tracks_already_rippled_by_a_cut_are_not_shifted_twice() {
         let directory = tempfile::tempdir().unwrap();
-        let captured = events(&[("a", 8.2)]);
+        let captured = events(&[("Meta", 8.1), ("Space", 8.2)]);
         captured
             .write_to_file(&directory.path().join("keyboard.bin"))
             .unwrap();
@@ -2588,7 +2629,11 @@ mod timing_tests {
             ]))),
             ..Default::default()
         };
-        let mut track = group_key_events(&captured, 500.0, 800.0, true, true).remove(0);
+        let mut track: KeyboardTrackSegment = serde_json::from_value(serde_json::json!({
+            "id":"kb-1","start":8.1,"end":9.0,"displayText":"⌘",
+            "keys":[{"key":"Meta","timeOffset":0.0}]
+        }))
+        .unwrap();
         track.start -= 1.0;
         track.end -= 1.0;
         track.color_override = Some("#123456".into());
@@ -2611,7 +2656,7 @@ mod timing_tests {
         let segment = &project.timeline.as_ref().unwrap().keyboard_segments[0];
         assert!((segment.start - 7.0).abs() < 1e-9);
         assert!((segment.end - 7.8).abs() < 1e-6);
-        assert_eq!(segment.display_text, "a");
+        assert_eq!(segment.display_text, "⌘␣");
         assert_eq!(segment.color_override.as_deref(), Some("#123456"));
         let saved = serde_json::to_string(&project).unwrap();
         synchronize_legacy_keyboard(&meta, &mut project);
