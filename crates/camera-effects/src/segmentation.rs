@@ -193,6 +193,16 @@ fn create_session() -> anyhow::Result<Session> {
         builder = try_register_directml(builder);
     }
 
+    #[cfg(target_os = "linux")]
+    {
+        // ONNX Runtime defaults to a thread per physical core. For this small
+        // graph that only adds synchronisation: one thread is as fast and
+        // uses less CPU per frame.
+        builder = builder
+            .with_intra_threads(1)
+            .map_err(|error| anyhow::anyhow!("Failed to limit segmentation threads: {error}"))?;
+    }
+
     let session = builder
         .commit_from_memory(MODEL_BYTES)
         .context("Failed to load selfie segmentation model")?;
