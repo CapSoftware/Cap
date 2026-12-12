@@ -2758,7 +2758,7 @@ function authorized(request: Request) {
 
 Bun.serve({
 	port: PORT,
-	hostname: "::",
+	hostname: TOKEN ? "::" : "127.0.0.1",
 	idleTimeout: 120,
 	async fetch(request) {
 		const url = new URL(request.url);
