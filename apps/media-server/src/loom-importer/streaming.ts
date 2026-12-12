@@ -277,8 +277,7 @@ export async function prefetchMaterializedHls(
 			try {
 				resources = listMediaPlaylistResources(content);
 			} catch (error) {
-				if (track.name === "audio" && error instanceof EmptyHlsPlaylistError)
-					return null;
+				if (error instanceof EmptyHlsPlaylistError) return null;
 				throw error;
 			}
 			const lines = content.split(/\r?\n/);
@@ -293,7 +292,12 @@ export async function prefetchMaterializedHls(
 		}),
 	);
 	const playlists = loaded.filter((playlist) => playlist !== null);
-	if (playlists.length < loaded.length)
+	if (playlists.length === 0)
+		throw new EmptyHlsPlaylistError("HLS playlist has no media segments");
+	if (
+		playlists.length < loaded.length &&
+		playlists.some((playlist) => playlist.name === "video")
+	)
 		selection = withoutAudioRendition(selection);
 	const downloads = playlists.flatMap((playlist) =>
 		playlist.resources.map((resource, index) => ({
