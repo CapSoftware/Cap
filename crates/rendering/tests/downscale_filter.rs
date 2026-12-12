@@ -272,6 +272,42 @@ fn one_to_one_draw_returns_the_source() {
 }
 
 #[test]
+fn native_screenshot_keeps_a_single_pixel_rim() {
+    let Some(gpu) = gpu() else { return };
+    let source = Source::from_fn(640, 360, |x, y| {
+        if x == 0 || y == 0 || x == 639 || y == 359 {
+            [255, (x * 37 + y * 19) as u8, (x * 11 + y * 53) as u8, 255]
+        } else {
+            [0, 128, 192, 255]
+        }
+    });
+    let mut draw = full_frame_draw(&source, [640, 360]);
+    draw.preserve_alpha = true;
+    let selected = gpu.pipeline.pipeline_for(&uniforms_for(&source, &draw));
+    for pipeline in [gpu.pipeline.render_pipeline(), selected] {
+        let pixels = render_with(&gpu, &source, &draw, pipeline);
+        for (index, (pixel, original)) in pixels
+            .chunks_exact(4)
+            .zip(source.rgba.chunks_exact(4))
+            .enumerate()
+        {
+            assert_eq!(pixel, original, "pixel {},{}", index % 640, index / 640);
+        }
+    }
+
+    let translucent = Source::from_fn(640, 360, |x, _| [0, 0, 0, if x == 0 { 128 } else { 255 }]);
+    assert_eq!(render(&gpu, &translucent, &draw)[3], 128);
+    draw.adjust = |uniforms| {
+        uniforms.rounding_px = 20.0;
+        uniforms.corner_radii = [1.0; 4];
+    };
+    assert_eq!(render(&gpu, &source, &draw)[3], 0);
+    draw.adjust = |_| {};
+    draw.target = [8.0, 8.0, 632.0, 352.0];
+    assert_eq!(render(&gpu, &source, &draw)[3], 0);
+}
+
+#[test]
 fn shrunk_one_pixel_stripes_average_instead_of_beating() {
     let Some(gpu) = gpu() else { return };
     let source = Source::from_fn(192, 96, |x, _| {
