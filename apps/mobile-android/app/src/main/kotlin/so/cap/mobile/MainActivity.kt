@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -20,12 +21,14 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.DEFAULT_ARGS_KEY
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.MutableCreationExtras
@@ -146,6 +149,19 @@ class MainActivity : ComponentActivity() {
 private const val PHASE_FADE_MILLIS = 300
 
 @Composable
+internal fun SystemBarIcons(
+    darkStatusBar: Boolean = CapTheme.isDark,
+    darkNavigationBar: Boolean = CapTheme.isDark,
+) {
+    val window = LocalActivity.current?.window ?: return
+    SideEffect {
+        val insets = WindowCompat.getInsetsController(window, window.decorView)
+        insets.isAppearanceLightStatusBars = !darkStatusBar
+        insets.isAppearanceLightNavigationBars = !darkNavigationBar
+    }
+}
+
+@Composable
 private fun Root(
     model: AppModel,
     version: AppVersion,
@@ -162,7 +178,10 @@ private fun Root(
         contentKey = { (it as? Phase.SignedIn)?.credentials?.apiKey },
     ) { current ->
         when (current) {
-            is Phase.SignedOut -> SignInScreen(current.signIn, current.notice, onProvider)
+            is Phase.SignedOut -> {
+                SystemBarIcons()
+                SignInScreen(current.signIn, current.notice, onProvider)
+            }
             is Phase.SignedIn -> {
                 var firstRunComplete by
                     remember(current.credentials) {
@@ -179,6 +198,7 @@ private fun Root(
                         }
                     )
                 } else {
+                    SystemBarIcons()
                     FirstRunScreen(firstRun) {
                         firstRun.setCompleted(true)
                         firstRunComplete = true

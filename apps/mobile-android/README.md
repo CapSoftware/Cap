@@ -98,6 +98,7 @@ Read from each artefact's published POM on 30 November 2026, and AndroidX Browse
 | Shipped in the app | The Google mark on "Continue with Google", the iOS app's `GoogleLogo` image as a vector drawable | From this repository; the mark is a trademark of Google |
 | Shipped in the app | Material Symbols icons (Rounded), copied from [google/material-design-icons](https://github.com/google/material-design-icons) as vector drawables in `app/src/main/res/drawable` | Apache 2.0, from that repository's LICENSE file |
 | Shipped in the app | Inter 4.1 Regular, Medium and SemiBold, copied unmodified from [rsms/inter](https://github.com/rsms/inter) into `app/src/main/res/font`; its licence is bundled in `app/src/main/assets/fonts/INTER_LICENSE.txt` | SIL Open Font License 1.1, from the release's LICENSE.txt |
+| Shipped in the app | [Instrument Sans](https://github.com/Instrument/instrument-sans) Medium, [Instrument Serif](https://github.com/Instrument/instrument-serif) Regular and [Geist](https://github.com/vercel/geist-font) Regular and Medium. Static TrueType instances of the Latin fonts in the *Right here.* kit, with Android fallback for other scripts. | SIL Open Font License 1.1, including all three notices in `app/src/main/assets/fonts/RIGHT_HERE_OFL.txt` |
 | `capkit` | kotlinx.serialization JSON 1.13.0 and the kotlinx-serialization-core it brings in | Apache 2.0 |
 | `capkit` | OkHttp 5.5.1 and the Okio 3.18.1 it brings in | Apache 2.0 |
 | `capkit` | kotlinx.coroutines core 1.11.0 and the JetBrains annotations 23.0.0 it brings in | Apache 2.0 |
