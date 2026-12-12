@@ -3483,6 +3483,9 @@ pub(crate) const MICROPHONE_UNAVAILABLE: &str = "Cap couldn't open the selected 
 
 pub(crate) fn is_missing_microphone(error: &str) -> bool {
     error == "DeviceNotFound"
+        || error
+            .strip_prefix("BuildStream: ")
+            .is_some_and(microphone::build_stream_lost_device)
 }
 
 fn microphone_start_error(error: anyhow::Error) -> anyhow::Error {
@@ -6959,15 +6962,24 @@ mod microphone_start_error_tests {
 
     #[test]
     fn unavailable_microphone_has_the_same_message_for_preview_and_fresh_feeds() {
-        let ready = anyhow::Error::msg(microphone::SetInputError::DeviceNotFound.to_string());
-        let fresh = anyhow::Error::new(microphone::SetInputError::DeviceNotFound)
-            .context("init")
-            .context("Selected microphone 'default' is unavailable");
-        for error in [ready, fresh] {
-            assert_eq!(
-                format!("{:#}", microphone_start_error(error)),
-                MICROPHONE_UNAVAILABLE
-            );
+        use microphone::SetInputError::{BuildStream, DeviceNotFound};
+
+        for cause in [
+            DeviceNotFound,
+            BuildStream(cpal::BuildStreamError::DeviceNotAvailable.to_string()),
+            BuildStream("ALSA: No such device (19)".into()),
+            BuildStream("ALSA: No such file or directory (2)".into()),
+        ] {
+            let ready = anyhow::Error::msg(cause.to_string());
+            let fresh = anyhow::Error::new(cause)
+                .context("init")
+                .context("Selected microphone 'default' is unavailable");
+            for error in [ready, fresh] {
+                assert_eq!(
+                    format!("{:#}", microphone_start_error(error)),
+                    MICROPHONE_UNAVAILABLE
+                );
+            }
         }
     }
 
@@ -6977,6 +6989,11 @@ mod microphone_start_error_tests {
             "Microphone permission denied",
             "Device selection changed before it was ready",
             "BuildStream: DeviceNotFound",
+            "BuildStream: Device or resource busy",
+            "BuildStream: Permission denied",
+            "BuildStream: The requested stream configuration is not supported by the device.",
+            "PlayStream: No such device",
+            "No such file or directory",
         ] {
             let error = anyhow::Error::msg(reason).context("init");
             assert_eq!(

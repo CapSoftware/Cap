@@ -10999,17 +10999,34 @@ mod device_format_tests {
 
     #[test]
     fn missing_microphone_during_format_change_explains_how_to_recover() {
-        let mut request = pending();
-        let error = complete_format_request(
-            &mut request,
-            Some(Err("DeviceNotFound".into())),
-            true,
-            |_, _| panic!("a missing microphone cannot save its format"),
-        )
-        .unwrap()
-        .unwrap_err();
-        assert_eq!(error, tr::message::recording::microphone_unavailable());
-        assert!(request.is_none());
+        use cap_recording::feeds::microphone::SetInputError::{BuildStream, DeviceNotFound};
+
+        for (cause, expected) in [
+            (
+                DeviceNotFound,
+                tr::message::recording::microphone_unavailable(),
+            ),
+            (
+                BuildStream("ALSA: No such device (19)".into()),
+                tr::message::recording::microphone_unavailable(),
+            ),
+            (
+                BuildStream("Invalid argument".into()),
+                "BuildStream: Invalid argument",
+            ),
+        ] {
+            let mut request = pending();
+            let error = complete_format_request(
+                &mut request,
+                Some(Err(cause.to_string())),
+                true,
+                |_, _| panic!("a failed microphone cannot save its format"),
+            )
+            .unwrap()
+            .unwrap_err();
+            assert_eq!(error, expected);
+            assert!(request.is_none());
+        }
     }
 
     #[test]
