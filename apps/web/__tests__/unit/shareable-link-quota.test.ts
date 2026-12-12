@@ -1,4 +1,4 @@
-import { Video } from "@cap/web-domain";
+import { User, Video } from "@cap/web-domain";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ query: vi.fn() }));
@@ -21,7 +21,7 @@ let imported: number | string | bigint;
 let predatesPause: boolean;
 
 beforeEach(() => {
-	videoRow = ["user-owner", "2026-10-20 12:00:00", 0, "canceled", null];
+	videoRow = [VIDEO, "user-owner", "2026-10-20 12:00:00", 0, "canceled", null];
 	earlierVideos = Video.FREE_PLAN_SHAREABLE_LINKS_PER_MONTH;
 	imported = 0;
 	predatesPause = false;
@@ -32,8 +32,18 @@ beforeEach(() => {
 		if (query.includes("left join `users`")) {
 			return { rows: videoRow ? [videoRow] : [] };
 		}
+		if (query.includes("from `users`")) {
+			return { rows: videoRow ? [videoRow.slice(4)] : [] };
+		}
 		if (query.includes("count(")) {
-			return { rows: [[earlierVideos, imported]] };
+			return {
+				rows: [
+					[
+						Math.min(earlierVideos, Video.FREE_PLAN_SHAREABLE_LINKS_PER_MONTH),
+						imported,
+					],
+				],
+			};
 		}
 		throw new Error(`unexpected query: ${query}`);
 	});
@@ -52,19 +62,26 @@ describe("isVideoLockedByShareableLinkLimit", () => {
 	});
 
 	it("never locks a Pro owner's video and skips the count", async () => {
-		videoRow = ["user-owner", "2026-10-20 12:00:00", 0, "active", null];
+		videoRow = [VIDEO, "user-owner", "2026-10-20 12:00:00", 0, "active", null];
 		expect(await isVideoLockedByShareableLinkLimit(VIDEO)).toBe(false);
 
-		videoRow = ["user-owner", "2026-10-20 12:00:00", 0, null, "sub_third"];
+		videoRow = [
+			VIDEO,
+			"user-owner",
+			"2026-10-20 12:00:00",
+			0,
+			null,
+			"sub_third",
+		];
 		expect(await isVideoLockedByShareableLinkLimit(VIDEO)).toBe(false);
 		expect(countQueries()).toBe(0);
 	});
 
 	it("never locks screenshots or videos from before enforcement", async () => {
-		videoRow = ["user-owner", "2026-10-20 12:00:00", 1, null, null];
+		videoRow = [VIDEO, "user-owner", "2026-10-20 12:00:00", 1, null, null];
 		expect(await isVideoLockedByShareableLinkLimit(VIDEO)).toBe(false);
 
-		videoRow = ["user-owner", "2026-08-01 12:00:00", 0, null, null];
+		videoRow = [VIDEO, "user-owner", "2026-08-01 12:00:00", 0, null, null];
 		expect(await isVideoLockedByShareableLinkLimit(VIDEO)).toBe(false);
 		expect(countQueries()).toBe(0);
 	});
@@ -98,6 +115,8 @@ describe("isVideoLockedByShareableLinkLimit", () => {
 		expect(query).toContain(
 			"not exists (select `id` from `imported_videos` where `imported_videos`.`id` = `videos`.`id`)",
 		);
+		expect(query).toContain("limit ?");
+		expect(params.at(-1)).toBe(Video.FREE_PLAN_SHAREABLE_LINKS_PER_MONTH);
 	});
 
 	it("keeps a paused owner's video made before the pause shareable", async () => {
@@ -130,5 +149,51 @@ describe("isVideoLockedByShareableLinkLimit", () => {
 	it("treats a missing video as unlocked", async () => {
 		videoRow = undefined;
 		expect(await isVideoLockedByShareableLinkLimit(VIDEO)).toBe(false);
+	});
+
+	it("uses an already loaded video without re-reading it", async () => {
+		mocks.query.mockClear();
+		expect(
+			await isVideoLockedByShareableLinkLimit({
+				id: VIDEO,
+				ownerId: User.UserId.make("user-owner"),
+				createdAt: new Date("2026-10-20T12:00:00Z"),
+				isScreenshot: false,
+				stripeSubscriptionStatus: "canceled",
+				thirdPartyStripeSubscriptionId: null,
+			}),
+		).toBe(true);
+		expect(
+			mocks.query.mock.calls.some(([query]) =>
+				String(query).includes("left join `users`"),
+			),
+		).toBe(false);
+	});
+
+	it("looks billing up when a loaded video carries only part of it", async () => {
+		videoRow = [
+			VIDEO,
+			"user-owner",
+			"2026-10-20 12:00:00",
+			0,
+			null,
+			"sub_third",
+		];
+		mocks.query.mockClear();
+		expect(
+			await isVideoLockedByShareableLinkLimit({
+				id: VIDEO,
+				ownerId: User.UserId.make("user-owner"),
+				createdAt: new Date("2026-10-20T12:00:00Z"),
+				isScreenshot: false,
+				stripeSubscriptionStatus: null,
+			}),
+		).toBe(false);
+		expect(
+			mocks.query.mock.calls.some(([query]) =>
+				String(query).includes("from `users`"),
+			),
+		).toBe(true);
+		expect(countQueries()).toBe(0);
 	});
 });

@@ -234,4 +234,23 @@ describe("starting playback from the HTML", () => {
 	] as const)("%s: %s", (_name, userAgent, expected) => {
 		expect(canStartPlaybackInHtml(userAgent)).toBe(expected);
 	});
+
+	it.each([
+		[1920, 1080, true],
+		[3840, 2160, true],
+		[4096, 2160, true],
+		[5120, 2880, false],
+		[null, 1080, false],
+		[1920, null, false],
+	] as const)(
+		"desktop Safari HTML playback with size %sx%s: %s",
+		(width, height, expected) => {
+			expect(
+				canStartPlaybackInHtml(
+					"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+					{ width, height },
+				),
+			).toBe(expected);
+		},
+	);
 });

@@ -98,10 +98,7 @@ const nextConfig = {
 		return [
 			{
 				source: "/(.*)",
-				headers: [
-					{ key: "X-Content-Type-Options", value: "nosniff" },
-					{ key: "X-DNS-Prefetch-Control", value: "off" },
-				],
+				headers: [{ key: "X-Content-Type-Options", value: "nosniff" }],
 			},
 			{
 				source: "/((?!api/auth/).*)",

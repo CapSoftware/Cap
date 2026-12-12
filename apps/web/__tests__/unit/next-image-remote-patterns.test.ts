@@ -18,11 +18,19 @@ type RemotePattern = {
 	pathname?: string;
 };
 
-async function loadRemotePatterns(): Promise<RemotePattern[]> {
+async function loadNextConfig() {
 	const configUrl = pathToFileURL(join(process.cwd(), "next.config.mjs")).href;
 	const { default: nextConfig } = await import(configUrl);
-	return (nextConfig as { images: { remotePatterns: RemotePattern[] } }).images
-		.remotePatterns;
+	return nextConfig as {
+		images: { remotePatterns: RemotePattern[] };
+		headers?: () => Promise<
+			{ source: string; headers: { key: string; value: string }[] }[]
+		>;
+	};
+}
+
+async function loadRemotePatterns(): Promise<RemotePattern[]> {
+	return (await loadNextConfig()).images.remotePatterns;
 }
 
 describe("next/image remote patterns", () => {
@@ -39,5 +47,17 @@ describe("next/image remote patterns", () => {
 		expect(patterns).toContainEqual(
 			expect.objectContaining({ protocol: "https", hostname: "l.cap.so" }),
 		);
+	});
+
+	it("does not disable DNS prefetching", async () => {
+		const config = await loadNextConfig();
+		const headerGroups = (await config.headers?.()) ?? [];
+		expect(
+			headerGroups
+				.flatMap((group) => group.headers)
+				.filter(
+					(header) => header.key.toLowerCase() === "x-dns-prefetch-control",
+				),
+		).toEqual([]);
 	});
 });
