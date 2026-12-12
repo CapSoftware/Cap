@@ -34,7 +34,7 @@ import { faVideo } from "@fortawesome/free-solid-svg-icons/faVideo";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Effect, Option } from "effect";
-import { FolderInput } from "lucide-react";
+import { Building2, FolderInput } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -75,6 +75,11 @@ import { CapCardContent } from "./CapCardContent";
 
 const CustomThumbnailDialog = dynamic(
 	() => import("@/components/custom-thumbnail/CustomThumbnailDialog"),
+	{ ssr: false },
+);
+const MoveCapToOrganizationDialog = dynamic(
+	() =>
+		import("@/components/move-cap-to-organization/MoveCapToOrganizationDialog"),
 	{ ssr: false },
 );
 
@@ -195,7 +200,7 @@ export const CapCard = ({
 	onArchiveToggle,
 	reorder,
 }: CapCardProps) => {
-	const { activeOrganization } = useDashboardContext();
+	const { activeOrganization, organizationData } = useDashboardContext();
 
 	const [isSharingDialogOpen, setIsSharingDialogOpen] = useState(false);
 	const [isPasswordDialogOpen, setIsPasswordDialogOpen] = useState(false);
@@ -213,6 +218,10 @@ export const CapCard = ({
 	const [isMoveDialogOpen, setIsMoveDialogOpen] = useState(false);
 	const [thumbnailDialogMounted, setThumbnailDialogMounted] = useState(false);
 	const [isThumbnailDialogOpen, setIsThumbnailDialogOpen] = useState(false);
+	const [moveOrganizationDialogMounted, setMoveOrganizationDialogMounted] =
+		useState(false);
+	const [moveOrganizationDialogOpen, setMoveOrganizationDialogOpen] =
+		useState(false);
 	const { user, setUpgradeModalOpen } = useDashboardContext();
 	const [editUpgradeModalOpen, setEditUpgradeModalOpen] = useState(false);
 
@@ -265,6 +274,8 @@ export const CapCard = ({
 	};
 
 	const isOwner = userId === cap.ownerId;
+	const canMoveToOrganization =
+		isOwner && !sharedCapCard && (organizationData?.length ?? 0) > 1;
 	const customThumbnail = getCustomThumbnailMetadata(cap.metadata);
 	const moveEnabled = Boolean(canMove && moveLocation && moveRootLabel);
 	// A drag carries at most MAX_MOVE_ITEMS ids; larger selections ("Select
@@ -599,6 +610,19 @@ export const CapCard = ({
 									<p className="text-sm text-gray-12">Move</p>
 								</DropdownMenuItem>
 							)}
+							{canMoveToOrganization && (
+								<DropdownMenuItem
+									onClick={(event) => {
+										event.stopPropagation();
+										setMoveOrganizationDialogMounted(true);
+										setMoveOrganizationDialogOpen(true);
+									}}
+									className="flex gap-2 items-center rounded-lg"
+								>
+									<Building2 className="size-3" />
+									<p className="text-sm text-gray-12">Move to organization</p>
+								</DropdownMenuItem>
+							)}
 							{reorder?.onMoveToStart && (
 								<DropdownMenuItem
 									onClick={(event) => {
@@ -748,6 +772,15 @@ export const CapCard = ({
 									cap.source?.type === "webMP4")
 							}
 							initialFrameTime={customThumbnail?.time ?? null}
+						/>
+					)}
+					{moveOrganizationDialogMounted && (
+						<MoveCapToOrganizationDialog
+							open={moveOrganizationDialogOpen}
+							onOpenChange={setMoveOrganizationDialogOpen}
+							videoId={cap.id}
+							hasInheritedPassword={Boolean(cap.hasInheritedPassword)}
+							onMoved={() => router.refresh()}
 						/>
 					)}
 					<ConfirmationDialog
