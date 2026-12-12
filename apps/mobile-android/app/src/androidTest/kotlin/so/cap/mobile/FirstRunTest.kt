@@ -2,6 +2,7 @@ package so.cap.mobile
 
 import android.content.Intent
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
@@ -54,21 +55,27 @@ class FirstRunTest {
         compose.waitForIdle()
     }
 
-    @Test
-    fun thePermissionCentreIsShownOnceAfterSigningIn() {
+    private fun showPermissionCentre() {
         launch()
         assertTrue(app.services.firstRun.completed())
         app.services.firstRun.setCompleted(false)
         scenario.recreate()
         compose.waitForIdle()
+    }
 
-        compose.onNode(hasText("Allow what you'll use.")).assertIsDisplayed()
+    @Test
+    fun thePermissionCentreIsShownOnceAfterSigningIn() {
+        showPermissionCentre()
+
+        compose.onNode(hasText("Choose what to allow.")).assertIsDisplayed()
+        compose.onNode(hasText("You can change these later in Settings.")).assertIsDisplayed()
         compose.onNode(hasText("Show over other apps")).assertDoesNotExist()
         compose.onNode(hasText("Microphone")).performScrollTo().assertIsDisplayed()
         compose.onNode(hasText("Camera")).performScrollTo().assertIsDisplayed()
         compose.onNode(hasText("Notifications")).performScrollTo().assertIsDisplayed()
         compose.onNode(hasText("Screen capture")).performScrollTo().assertIsDisplayed()
         compose.onNode(hasText("Each time")).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Allow Screen capture")).assertDoesNotExist()
 
         compose.onNode(hasText("Continue")).performScrollTo().performClick()
 
@@ -79,25 +86,21 @@ class FirstRunTest {
         compose.waitForIdle()
 
         compose.onNode(hasContentDescription("Account and settings")).assertIsDisplayed()
-        compose.onNode(hasText("Allow what you'll use.")).assertDoesNotExist()
+        compose.onNode(hasText("Choose what to allow.")).assertDoesNotExist()
     }
 
     @Test
     fun askingForTheMicrophoneShowsTheContextSheet() {
-        launch()
-        assertTrue(app.services.firstRun.completed())
-        app.services.firstRun.setCompleted(false)
-        scenario.recreate()
-        compose.waitForIdle()
+        showPermissionCentre()
 
         compose.onNode(hasText("Microphone")).performScrollTo()
         compose.onNode(hasContentDescription("Allow Microphone")).performScrollTo().performClick()
 
-        compose.onNode(hasText("Turn on the microphone?")).assertIsDisplayed()
+        compose.onNode(hasText("Use your microphone?")).assertIsDisplayed()
         compose
             .onNode(
                 hasText(
-                    "Cap records your voice with the screen. Nothing is heard until you press the shutter."
+                    "Cap records your voice with the screen. You can turn the microphone off before recording."
                 )
             )
             .assertIsDisplayed()
@@ -106,7 +109,35 @@ class FirstRunTest {
 
         compose.onNode(hasText("Not now")).performClick()
 
-        compose.onNode(hasText("Turn on the microphone?")).assertDoesNotExist()
+        compose.onNode(hasText("Use your microphone?")).assertDoesNotExist()
+        compose.onNode(hasContentDescription("Allow Microphone")).assertIsEnabled()
+        assertFalse(app.services.firstRun.completed())
         assertFalse(app.services.firstRun.permissionAsked(android.Manifest.permission.RECORD_AUDIO))
+    }
+
+    @Test
+    fun notNowContinuesWithoutRequestingAccess() {
+        showPermissionCentre()
+        compose.onNode(hasText("Not now")).performScrollTo().performClick()
+        compose.onNode(hasContentDescription("Account and settings")).assertIsDisplayed()
+        assertTrue(app.services.firstRun.completed())
+        for (permission in RuntimeAppPermission.entries) {
+            assertFalse(app.services.firstRun.permissionAsked(permission.manifestPermission))
+        }
+    }
+
+    @Test
+    fun aBlockedMicrophoneExplainsSettingsAndCanBeDismissed() {
+        app.services.firstRun.setPermissionAsked(android.Manifest.permission.RECORD_AUDIO)
+        showPermissionCentre()
+        val settings = hasContentDescription("Open Settings for Microphone")
+        compose.onNode(settings).performScrollTo().performClick()
+        compose.onNode(hasText("Microphone is blocked")).assertIsDisplayed()
+        compose.onNode(hasText("Open Settings")).assertIsEnabled()
+        compose.onNode(hasText("Allow microphone")).assertDoesNotExist()
+        compose.onNode(hasText("Close")).performClick()
+        compose.onNode(hasText("Microphone is blocked")).assertDoesNotExist()
+        compose.onNode(settings).assertIsEnabled()
+        assertFalse(app.services.firstRun.completed())
     }
 }

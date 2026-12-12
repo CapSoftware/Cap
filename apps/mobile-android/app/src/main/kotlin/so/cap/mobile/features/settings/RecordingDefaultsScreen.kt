@@ -1,23 +1,14 @@
 package so.cap.mobile.features.settings
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -25,118 +16,89 @@ import so.cap.media.VideoEncoderCapabilities
 import so.cap.mobile.R
 import so.cap.mobile.app.RecordingDefaults
 import so.cap.mobile.app.SettingsPreferences
-import so.cap.mobile.designsystem.CapHairline
-import so.cap.mobile.designsystem.CapTheme
-import so.cap.mobile.designsystem.CapType
 
 @Composable
 fun RecordingDefaultsScreen(settings: SettingsPreferences, onBack: () -> Unit) {
     val defaults by settings.recordingDefaults.collectAsState(initial = RecordingDefaults())
-    val sustainedFrameRate by
-        produceState<Int?>(null, defaults.quality, defaults.framesPerSecond) {
+    val rates by
+        produceState<Map<Int, Int?>?>(null) {
             value =
                 withContext(Dispatchers.Default) {
-                    VideoEncoderCapabilities.bestFrameRate(
-                        width = defaults.quality,
-                        height = defaults.quality * 16 / 9,
-                        framesPerSecond = defaults.framesPerSecond,
-                    )
+                    RecordingDefaults.QUALITIES.associateWith { quality ->
+                        VideoEncoderCapabilities.bestFrameRate(
+                            width = quality,
+                            height = quality * 16 / 9,
+                            framesPerSecond = RecordingDefaults.FRAME_RATES.max(),
+                        )
+                    }
                 }
         }
-    val frameRateLimit = sustainedFrameRate?.takeIf { it < defaults.framesPerSecond }
-    val frameRateDetail =
-        if (frameRateLimit != null) {
-            pluralStringResource(
-                R.plurals.recording_defaults_frame_rate_limit,
-                frameRateLimit,
-                frameRateLimit,
-            )
-        } else {
-            null
-        }
-    DesignedSettingsPage(
-        title = stringResource(R.string.recording_defaults_title),
-        description = stringResource(R.string.recording_defaults_subtitle),
-        onBack = onBack,
-    ) {
-        NumberPickerSection(
-            label = stringResource(R.string.settings_quality),
-            values = RecordingDefaults.QUALITIES,
-            selected = defaults.quality,
-            onSelected = settings::setRecordingQuality,
+    SettingsPage(title = stringResource(R.string.recording_defaults_title), onBack = onBack) {
+        RecordingChoices(
+            defaults,
+            rates,
+            settings::setRecordingQuality,
+            settings::setRecordingFramesPerSecond,
         )
-        NumberPickerSection(
-            label = stringResource(R.string.settings_frames_a_second),
-            values = RecordingDefaults.FRAME_RATES,
-            selected = defaults.framesPerSecond,
-            onSelected = settings::setRecordingFramesPerSecond,
-            detail = frameRateDetail,
-        )
-        NumberPickerSection(
-            label = stringResource(R.string.recording_defaults_countdown_label),
-            values = RecordingDefaults.COUNTDOWNS,
+        SettingsLabel(stringResource(R.string.recording_defaults_countdown_label))
+        SettingsChoices(
+            options = RecordingDefaults.COUNTDOWNS,
             selected = defaults.countdownSeconds,
-            onSelected = settings::setRecordingCountdownSeconds,
-            spacing = 30.dp,
+            label = { seconds ->
+                if (seconds == 0) stringResource(R.string.settings_countdown_off)
+                else stringResource(R.string.settings_countdown_seconds, seconds)
+            },
+            onSelect = settings::setRecordingCountdownSeconds,
         )
-        SettingsDetailSwitchLine(
-            label = stringResource(R.string.recording_defaults_microphone),
+        Spacer(Modifier.height(12.dp))
+        SettingsLabel(stringResource(R.string.recording_defaults_start))
+        SettingsToggle(
+            label = stringResource(R.string.settings_microphone_on),
+            icon = R.drawable.ic_cap_mic,
             checked = defaults.microphoneOn,
-            onCheckedChange = settings::setRecordingMicrophoneOn,
+            onChange = settings::setRecordingMicrophoneOn,
         )
     }
 }
 
 @Composable
-private fun NumberPickerSection(
-    label: String,
-    values: List<Int>,
-    selected: Int,
-    onSelected: (Int) -> Unit,
-    detail: String? = null,
-    spacing: androidx.compose.ui.unit.Dp = 22.dp,
+internal fun RecordingChoices(
+    defaults: RecordingDefaults,
+    rates: Map<Int, Int?>?,
+    onQuality: (Int) -> Unit,
+    onFrameRate: (Int) -> Unit,
 ) {
-    Column(Modifier.padding(bottom = 18.dp)) {
-        CapHairline()
-        Text(
-            text = label,
-            modifier = Modifier.padding(top = 16.dp, bottom = 8.dp),
-            color = CapTheme.colors.textSecondary,
-            style = CapType.body,
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(spacing),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            values.forEach { value ->
-                val isSelected = value == selected
-                Text(
-                    text = value.toString(),
-                    modifier =
-                        Modifier.selectable(
-                            selected = isSelected,
-                            onClick = { onSelected(value) },
-                            role = Role.RadioButton,
-                        ),
-                    color =
-                        if (isSelected) MaterialTheme.colorScheme.onSurface
-                        else CapTheme.colors.switchOffTrack,
-                    style =
-                        CapType.pickerNumber.copy(
-                            fontWeight =
-                                if (isSelected) FontWeight.SemiBold else FontWeight.SemiBold
-                        ),
-                )
-            }
-        }
-        if (detail != null) {
-            Text(
-                text = detail,
-                modifier = Modifier.padding(top = 8.dp),
-                color = CapTheme.colors.textSecondary,
-                style = CapType.small,
-            )
-        }
+    val limit = rates?.get(defaults.quality)
+    SettingsLabel(stringResource(R.string.settings_quality))
+    SettingsChoices(
+        options = RecordingDefaults.QUALITIES,
+        selected = defaults.quality,
+        label = { stringResource(R.string.recording_defaults_resolution, it) },
+        enabled = { (rates?.get(it) ?: 0) >= RecordingDefaults.FRAME_RATES.min() },
+        onSelect = onQuality,
+    )
+    if (rates != null && rates.values.any { (it ?: 0) < RecordingDefaults.FRAME_RATES.min() }) {
+        Spacer(Modifier.height(10.dp))
+        SettingsNote(stringResource(R.string.recording_defaults_unavailable))
     }
+    Spacer(Modifier.height(12.dp))
+    SettingsLabel(stringResource(R.string.settings_frames_a_second))
+    SettingsChoices(
+        options = RecordingDefaults.FRAME_RATES,
+        selected =
+            RecordingDefaults.FRAME_RATES.lastOrNull {
+                it <= defaults.framesPerSecond && limit != null && it <= limit
+            } ?: defaults.framesPerSecond,
+        label = { it.toString() },
+        enabled = { limit != null && it <= limit },
+        onSelect = onFrameRate,
+    )
+    if (limit != null && limit < RecordingDefaults.FRAME_RATES.max()) {
+        Spacer(Modifier.height(10.dp))
+        SettingsNote(
+            pluralStringResource(R.plurals.recording_defaults_frame_rate_limit, limit, limit)
+        )
+    }
+    if (rates == null) SettingsLoading()
+    Spacer(Modifier.height(12.dp))
 }

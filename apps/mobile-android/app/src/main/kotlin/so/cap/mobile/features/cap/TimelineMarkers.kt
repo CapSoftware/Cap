@@ -6,11 +6,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -22,14 +20,15 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlin.math.max
 import so.cap.kit.CapComment
-import so.cap.kit.CapFormat
 import so.cap.kit.TimelineMarker
 import so.cap.kit.TimelineMarkers
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapTheme
 
 @Composable
 internal fun MarkerLayer(
@@ -38,28 +37,28 @@ internal fun MarkerLayer(
     onSelect: (TimelineMarker) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    BoxWithConstraints(modifier.fillMaxWidth().height(LAYER_HEIGHT.dp)) {
+    BoxWithConstraints(modifier.fillMaxWidth()) {
         val width = maxWidth.value
         val coarse =
             remember(comments, duration, width) {
                 TimelineMarkers.build(comments, duration, max(6, (width / 30).toInt()))
             }
         val sparse = coarse.sumOf { it.count } <= max(6, (width / 34).toInt())
-        val badges = if (sparse) coarse else markerPeaks(coarse, width, PEAK_BADGES)
+        val badges = markerPeaks(coarse, width, if (sparse) coarse.size else PEAK_BADGES)
         for (marker in badges) {
-            val x =
-                (width * marker.position.toFloat() - BADGE_SIZE / 2).coerceIn(
-                    0f,
-                    max(width - BADGE_SIZE, 0f),
-                )
+            val x = markerStart(width, marker)
             MarkerBadge(
                 marker,
+                dotOffset = (width * marker.position.toFloat() - x - BADGE_SIZE / 2).dp,
                 modifier = Modifier.align(Alignment.CenterStart).offset(x = x.dp),
                 onClick = { onSelect(marker) },
             )
         }
     }
 }
+
+private fun markerStart(width: Float, marker: TimelineMarker): Float =
+    (width * marker.position.toFloat() - BADGE_SIZE / 2).coerceIn(0f, max(width - BADGE_SIZE, 0f))
 
 internal fun markerPeaks(
     markers: List<TimelineMarker>,
@@ -71,8 +70,8 @@ internal fun markerPeaks(
         markers.sortedWith(compareByDescending<TimelineMarker> { it.count }.thenBy { it.time })
     for (marker in byWeight) {
         if (chosen.size >= limit) break
-        val x = width * marker.position
-        if (chosen.all { abs(width * it.position - x) > BADGE_SIZE + PEAK_GAP }) chosen += marker
+        val x = markerStart(width, marker)
+        if (chosen.all { abs(markerStart(width, it) - x) > BADGE_SIZE + PEAK_GAP }) chosen += marker
     }
     return chosen.sortedBy { it.time }
 }
@@ -80,15 +79,15 @@ internal fun markerPeaks(
 @Composable
 private fun MarkerBadge(
     marker: TimelineMarker,
+    dotOffset: Dp,
     modifier: Modifier,
     onClick: () -> Unit,
 ) {
     val label = markerLabel(marker)
-    val accent = MaterialTheme.colorScheme.primary
+    val accent = CapTheme.colors.viewerFocus
     Box(
         modifier
             .size(BADGE_SIZE.dp)
-            .clip(CircleShape)
             .clickable(
                 onClickLabel = stringResource(R.string.marker_hint),
                 role = Role.Button,
@@ -101,7 +100,8 @@ private fun MarkerBadge(
         contentAlignment = Alignment.Center,
     ) {
         Box(
-            Modifier.size(8.dp)
+            Modifier.offset(x = dotOffset)
+                .size(8.dp)
                 .clip(CircleShape)
                 .then(
                     if (marker.textCount > 0) {
@@ -134,10 +134,9 @@ private fun markerLabel(marker: TimelineMarker): String {
         } else {
             comments ?: reactions.orEmpty()
         }
-    return stringResource(R.string.marker_label, parts, CapFormat.timestamp(marker.time))
+    return stringResource(R.string.marker_label, parts, spokenTime(marker.time))
 }
 
-private const val LAYER_HEIGHT = 30
-private const val BADGE_SIZE = 34f
+private const val BADGE_SIZE = 48f
 private const val PEAK_GAP = 6f
 private const val PEAK_BADGES = 3

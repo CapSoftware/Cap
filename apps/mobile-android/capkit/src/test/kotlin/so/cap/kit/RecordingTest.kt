@@ -1177,6 +1177,56 @@ class RecordingUploadTest {
     }
 
     @Test
+    fun aFailedUploadKeepsTheWritersFinalSegmentsForRetryAfterRelaunch() = runTest {
+        world().use { world ->
+            val failed =
+                recording(hasAudio = false)
+                    .copy(phase = RecordingJob.Phase.FAILED, failure = "Upload failed")
+            world.save(failed)
+            val uploads = world.uploads(backgroundScope)
+            RecordingUploads.markActive(failed.id, true)
+            try {
+                write(uploads, failed.id, video(0))
+                write(uploads, failed.id, video(1))
+                uploads.finish(failed.id, 2.0)
+                uploads.add(video(2), failed.id)
+                uploads.finish(failed.id, 4.0)
+            } finally {
+                RecordingUploads.markActive(failed.id, false)
+            }
+
+            val restored = world.uploads(backgroundScope)
+            restored.resumeAll()
+            val job = checkNotNull(restored.job(failed.id))
+            assertEquals(listOf(video(0), video(1)), job.segments)
+            assertEquals(2.0, job.durationSeconds)
+            assertEquals(RecordingJob.Phase.FAILED, job.phase)
+            assertTrue(world.api.requests.isEmpty())
+            restored.retry(job.id)
+            restored.events.first { it is RecordingUploadEvent.Completed }
+            assertEquals(2, world.storage.requests.size)
+            assertEquals(1, world.completed.size)
+        }
+    }
+
+    @Test
+    fun aDifferentAccountCannotRetryOrDiscardAFailedUpload() = runTest {
+        world().use { world ->
+            val failed =
+                recording(hasAudio = false)
+                    .copy(phase = RecordingJob.Phase.FAILED, failure = "Upload failed")
+            world.save(failed)
+            val uploads = world.uploads(backgroundScope, userId = "other")
+            val original = checkNotNull(world.savedJob(failed.id))
+            uploads.retry(failed.id)
+            assertEquals(original, uploads.job(failed.id))
+            uploads.dismissFailed(failed.id)
+            assertEquals(original, world.savedJob(failed.id))
+            assertTrue(world.api.requests.isEmpty())
+        }
+    }
+
+    @Test
     fun aFailedRecordingIsStillThereAfterARelaunch() = runTest {
         world().use { world ->
             val failed =

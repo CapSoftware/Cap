@@ -39,6 +39,7 @@ class RecorderLaunchTest {
 
     @Before
     fun openTheRecorder() {
+        app.preselectCameraSource()
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         automation.grantRuntimePermission(app.packageName, Manifest.permission.CAMERA)
         automation.grantRuntimePermission(app.packageName, Manifest.permission.RECORD_AUDIO)
