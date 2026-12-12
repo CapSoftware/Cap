@@ -107,6 +107,10 @@ fn fake_phase(provider: Provider) -> Option<Phase> {
 }
 
 pub(crate) fn rows(cx: &App) -> Vec<AccountRow> {
+    rows_of(cx, offered)
+}
+
+pub(crate) fn rows_of(cx: &App, offered: impl Fn(Provider) -> bool) -> Vec<AccountRow> {
     let Some(meetings) = Meetings::try_global(cx) else {
         return Vec::new();
     };

@@ -600,6 +600,60 @@ fn calendar_links_are_added_rejected_and_removed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_provider_this_build_cannot_sign_in_to_is_not_offered(cx: &mut TestAppContext) {
+    use crate::meetings::accounts::{self, Provider};
+    use crate::meetings_ui::settings::accounts::{self as rows, Action, Phase};
+
+    fn offered(cx: &mut VisualTestContext, offered: fn(Provider) -> bool) -> Vec<rows::AccountRow> {
+        cx.update(|_, cx| rows::rows_of(cx, offered))
+    }
+    fn providers(rows: &[rows::AccountRow]) -> Vec<Provider> {
+        rows.iter().map(|row| row.provider).collect()
+    }
+
+    let (_settings, meetings, mut cx, _fixture) = open(cx, MeetingSettings::default());
+
+    let built = cx.update(|_, cx| rows::rows(cx));
+    let configured: Vec<Provider> = rows::PROVIDERS
+        .into_iter()
+        .filter(|provider| accounts::configured(*provider))
+        .collect();
+    assert_eq!(providers(&built), configured, "as this build is configured");
+
+    assert!(offered(&mut cx, |_| false).is_empty());
+    let both = offered(&mut cx, |_| true);
+    assert_eq!(providers(&both), rows::PROVIDERS);
+    for row in &both {
+        assert_eq!(row.phase, Phase::Available);
+        assert_eq!(rows::action(&row.phase), Some(Action::Connect));
+    }
+    assert_eq!(
+        providers(&offered(&mut cx, |provider| provider == Provider::Microsoft)),
+        [Provider::Microsoft]
+    );
+
+    // An account connected by a build that could sign in stays a calendar.
+    let google = meetings.update(&mut cx, |m, _| {
+        m.add_calendar_account_for_tests(Provider::Google, "work@example.com")
+    });
+    assert!(offered(&mut cx, |_| false).is_empty());
+    let sources = meetings.read_with(&mut cx, |m, _| m.calendar_sources().to_vec());
+    assert_eq!(
+        rows::source_provider(&sources, &google),
+        Some(Provider::Google)
+    );
+    let both = offered(&mut cx, |_| true);
+    assert!(matches!(both[0].phase, Phase::Connected(_)));
+    assert_eq!(rows::action(&both[0].phase), None);
+    assert_eq!(both[1].phase, Phase::Available);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
+}
+
+#[gpui::test]
 fn disconnecting_an_account_says_where_it_ends_and_keeps_the_grant(cx: &mut TestAppContext) {
     use crate::meetings::accounts::Provider;
     use crate::meetings_ui::settings::accounts as rows;
