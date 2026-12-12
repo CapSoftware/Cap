@@ -1,6 +1,7 @@
 const ADMINISTRATOR = 1n << 3n;
 const MANAGE_GUILD = 1n << 5n;
 const GUILD_INSTALL = "0";
+const RELEASE_GUILD_ID = "1177608475682029568";
 
 export type ReleaseInvocation = {
 	guild_id?: string;
@@ -17,6 +18,10 @@ export function isGuildInvocation(interaction: ReleaseInvocation) {
 	if (owners && owners[GUILD_INSTALL] !== interaction.guild_id) return false;
 
 	return true;
+}
+
+export function isReleaseGuild(interaction: ReleaseInvocation) {
+	return interaction.guild_id === RELEASE_GUILD_ID;
 }
 
 export function canManageGuild(permissions: unknown) {
