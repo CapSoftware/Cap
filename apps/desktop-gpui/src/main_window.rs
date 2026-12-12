@@ -2770,13 +2770,21 @@ impl MainWindow {
                 };
                 task.await
                     .unwrap_or_else(|error| Err(error.to_string()))
-                    .map(|()| path)
+                    .map(|()| (path, None))
             };
 
             this.update_in(cx, |this, window, cx| {
                 this.recovery_pending = false;
                 match result {
-                    Ok(project_path) => {
+                    Ok((project_path, loss)) => {
+                        if let Some(loss) = loss {
+                            this.session.update(cx, |session, cx| {
+                                if session.phase == Phase::Idle && session.error.is_none() {
+                                    session.error = Some(loss.local_warning());
+                                    cx.notify();
+                                }
+                            });
+                        }
                         this.incomplete_recording = None;
                         this.recovery_error = None;
                         this.refresh_open_library(window, cx);
