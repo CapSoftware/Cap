@@ -1,0 +1,4 @@
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="@color/widget_action_instant" />
+    <corners android:radius="28dp" />
+</shape>
