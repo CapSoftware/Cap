@@ -228,6 +228,13 @@ impl Mp4ExportSettings {
         }
         let _export_activity = cap_rendering::ExportActivity::begin();
         let mut base = base.0;
+        if EncoderInputHashes::requested() {
+            // Turbo encodes in its own loop, which does not hash. The proof
+            // tooling exports through the standard pipeline (the CLI).
+            warn!(
+                "CAP_EXPORT_FRAME_HASHES covers the standard export pipeline only; turbo exports are not hashed"
+            );
+        }
         let on_progress = Arc::new(Mutex::new(on_progress));
         let user_cancellation = base
             .audio_cancellation
@@ -669,6 +676,7 @@ impl Mp4ExportSettings {
             let mut converted_frame: Option<ffmpeg::frame::Video> = None;
             let mut encoded_frames = 0u32;
             let encode_start = std::time::Instant::now();
+            let mut input_hashes = EncoderInputHashes::from_env();
 
             let frames = first_frame
                 .into_iter()
@@ -676,6 +684,9 @@ impl Mp4ExportSettings {
             for input in frames {
                 if sample_timing.as_ref().is_some_and(|timing| timing.is_cancelled()) {
                     return Err(Mp4PipelineError::Interrupted);
+                }
+                if let Some(hashes) = &mut input_hashes {
+                    hashes.record(&input);
                 }
                 if encoder_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) || encoder_user_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
                     return Err(Mp4PipelineError::Interrupted);
@@ -761,6 +772,9 @@ impl Mp4ExportSettings {
                     let _ =
                         atom.compare_exchange(u64::MAX, ms, Ordering::Relaxed, Ordering::Relaxed);
                 }
+            }
+            if let Some(hashes) = input_hashes.take() {
+                hashes.finish();
             }
 
             let encode_elapsed = encode_start.elapsed();
@@ -942,6 +956,103 @@ struct ExportFrame {
     y_stride: u32,
     frame_number: u32,
     timeline_frame: u32,
+}
+
+/// With `CAP_EXPORT_FRAME_HASHES` set to a file path, every frame handed to
+/// the video encoder is hashed and written as `<frame number> <hash>`, one line
+/// per frame. Two exports can then be compared frame for frame independently
+/// of the encoder, whose output can differ from run to run. A file that could
+/// not be written in full is removed, so a partial list never looks complete.
+struct EncoderInputHashes {
+    path: std::path::PathBuf,
+    out: Option<std::io::BufWriter<std::fs::File>>,
+}
+
+impl EncoderInputHashes {
+    const VAR: &'static str = "CAP_EXPORT_FRAME_HASHES";
+
+    fn requested() -> bool {
+        std::env::var_os(Self::VAR).is_some()
+    }
+
+    fn from_env() -> Option<Self> {
+        let path = std::path::PathBuf::from(std::env::var_os(Self::VAR)?);
+        match std::fs::File::create(&path) {
+            Ok(file) => Some(Self {
+                path,
+                out: Some(std::io::BufWriter::new(file)),
+            }),
+            Err(error) => {
+                warn!(?path, %error, "could not create the frame hash file");
+                None
+            }
+        }
+    }
+
+    fn record(&mut self, frame: &ExportFrame) {
+        use std::io::Write;
+        let Some(out) = self.out.as_mut() else {
+            return;
+        };
+        let hash = frame.materialize_nv12().map(|(data, stride)| {
+            nv12_visible_hash(
+                &data,
+                stride as usize,
+                frame.width as usize,
+                frame.height as usize,
+            )
+        });
+        let written = match hash {
+            Some(hash) => writeln!(out, "{} {hash:016x}", frame.frame_number),
+            None => writeln!(out, "{} unreadable", frame.frame_number),
+        };
+        if let Err(error) = written {
+            self.abandon(&error);
+        }
+    }
+
+    fn finish(mut self) {
+        use std::io::Write;
+        if let Some(mut out) = self.out.take()
+            && let Err(error) = out.flush()
+        {
+            self.abandon(&error);
+        }
+    }
+
+    fn abandon(&mut self, error: &std::io::Error) {
+        warn!(path = ?self.path, %error, "could not write the frame hash file; removing it");
+        self.out = None;
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// FNV-1a over the visible bytes of an NV12 frame (row padding excluded), so
+/// the same picture hashes the same whatever the buffer's stride. It mixes
+/// eight bytes at a time (little-endian words), then the row's remainder.
+fn nv12_visible_hash(data: &[u8], stride: usize, width: usize, height: usize) -> u64 {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = OFFSET;
+    for row in 0..height + height / 2 {
+        let start = row * stride;
+        let Some(line) = data.get(start..start + width) else {
+            break;
+        };
+        let mut words = line.chunks_exact(8);
+        for word in &mut words {
+            let value = u64::from_le_bytes([
+                word[0], word[1], word[2], word[3], word[4], word[5], word[6], word[7],
+            ]);
+            hash ^= value;
+            hash = hash.wrapping_mul(PRIME);
+        }
+        for &byte in words.remainder() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(PRIME);
+        }
+    }
+    hash
 }
 
 impl ExportFrame {
@@ -1873,6 +1984,23 @@ async fn export_render_to_channel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_hash_ignores_row_padding() {
+        // 4x2 NV12: two Y rows and one UV row of 4 bytes each.
+        let packed = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+        let padded = [1u8, 2, 3, 4, 0, 0, 5, 6, 7, 8, 0, 0, 9, 10, 11, 12, 0, 0];
+        assert_eq!(
+            nv12_visible_hash(&packed, 4, 4, 2),
+            nv12_visible_hash(&padded, 6, 4, 2)
+        );
+        let mut changed = packed;
+        changed[11] = 13;
+        assert_ne!(
+            nv12_visible_hash(&packed, 4, 4, 2),
+            nv12_visible_hash(&changed, 4, 4, 2)
+        );
+    }
 
     #[test]
     fn hardware_encoder_errors_restart_on_software() {
