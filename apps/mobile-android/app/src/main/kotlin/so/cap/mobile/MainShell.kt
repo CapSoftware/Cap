@@ -100,15 +100,25 @@ fun MainShell(
         snapshotFlow { capsStack.filterIsInstance<Route.Cap>() }.collect(capModels::keep)
     }
 
-    LaunchedEffect(shareLink) {
+    var linkSheetOpen by rememberSaveable { mutableStateOf(false) }
+    val top = backStack.lastOrNull()
+    val darkBars = CapTheme.isDark
+    SystemBarIcons(
+        darkStatusBar = darkBars || (top is Route.Cap && !recorderOpen),
+        darkNavigationBar = darkBars,
+    )
+    val deferShare = recorderOpen || session.folderDraft != null
+    LaunchedEffect(shareLink, deferShare) {
         val link = shareLink ?: return@LaunchedEffect
-        onShareLinkOpened()
+        linkSheetOpen = false
+        if (deferShare) return@LaunchedEffect
         tab = AppTab.Caps
-        capsStack.removeAll { it != Route.Caps }
-        capsStack.add(Route.Cap(link.id.rawValue, link.startTime, link.commentId))
+        val route = Route.Cap(link.id.rawValue, link.startTime, link.commentId)
+        if (capsStack.lastOrNull() is Route.Cap) capsStack[capsStack.lastIndex] = route
+        else capsStack.add(route)
+        onShareLinkOpened()
     }
 
-    var linkSheetOpen by rememberSaveable { mutableStateOf(false) }
     val add: (AddAction) -> Unit = { action ->
         when (action) {
             AddAction.Record -> recorderOpen = true
@@ -116,11 +126,13 @@ fun MainShell(
             else -> capsStack.add(Route.Pending(action))
         }
     }
-    if (linkSheetOpen) {
+    if (linkSheetOpen && shareLink == null) {
         OpenLinkSheet(
-            onOpen = { id ->
-                linkSheetOpen = false
-                capsStack.add(Route.Cap(id.rawValue))
+            onOpen = { target ->
+                if (linkSheetOpen) {
+                    linkSheetOpen = false
+                    capsStack.add(Route.Cap(target.id.rawValue, target.startTime, target.commentId))
+                }
             },
             onCancel = { linkSheetOpen = false },
         )

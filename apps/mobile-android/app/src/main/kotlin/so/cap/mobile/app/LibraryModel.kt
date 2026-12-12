@@ -102,8 +102,14 @@ class LibraryModel(
     var sort: LibrarySort by mutableStateOf(LibrarySort.NEWEST)
         private set
 
-    var showingOfflineCache: Boolean by mutableStateOf(false)
+    var refreshError: CapApiError? by mutableStateOf(null)
         private set
+
+    var refreshing: Boolean by mutableStateOf(false)
+        private set
+
+    val showingOfflineCache: Boolean
+        get() = refreshError == CapApiError.Offline && snapshot != null && !isEmpty
 
     private val scope = CoroutineScope(parent.coroutineContext + Job(parent.coroutineContext[Job]))
     private var generation = 0
@@ -151,9 +157,13 @@ class LibraryModel(
                 )
         }
 
-    fun loadIfNeeded(): Job {
+    fun loadIfNeeded(resumingSearch: Boolean = false): Job {
         paused = false
         return scope.launch {
+            if (resumingSearch && status == Status.Loaded) {
+                schedulePolling()
+                return@launch
+            }
             if (status == Status.Idle && caps.isEmpty()) {
                 val cached = cache.read(CapsPage.serializer(), userId, key.cacheKey)
                 if (cached != null && caps.isEmpty()) {
@@ -163,7 +173,7 @@ class LibraryModel(
                 }
             }
             val refreshedRecently = lastRefresh?.let { it.elapsedNow() < REFRESH_AFTER } ?: false
-            if (!refreshedRecently) load() else schedulePolling()
+            if (!refreshedRecently) load(skipEmptyPages = !resumingSearch) else schedulePolling()
         }
     }
 
@@ -172,13 +182,17 @@ class LibraryModel(
         poll?.cancel()
     }
 
-    fun refresh(): Job = scope.launch { load() }
+    fun refresh(forSearch: Boolean = false): Job = scope.launch {
+        load(skipEmptyPages = !forSearch)
+    }
 
-    private suspend fun load(): Boolean {
+    private suspend fun load(skipEmptyPages: Boolean = true): Boolean {
         awaitOrganization()
         generation += 1
         val current = generation
         val asked = edits.stamp
+        refreshing = true
+        isLoadingMore = false
         if (isEmpty) status = Status.Loading
         try {
             val first = api.listCaps(key.folderId, key.scope.spaceId, page = 1, limit = PAGE_SIZE)
@@ -186,19 +200,21 @@ class LibraryModel(
             if (current != generation) return true
             refreshOwed = false
             apply(first, asked)
-            showingOfflineCache = false
+            refreshError = null
             status = Status.Loaded
             lastRefresh = timeSource.markNow()
             loadMoreError = null
             snapshot = first to asked
+            refreshing = false
             saveSnapshot()
+            if (current != generation) return true
             schedulePolling()
-            if (caps.isEmpty()) loadMore()?.join()
+            if (skipEmptyPages && caps.isEmpty()) loadMore()?.join()
             return true
         } catch (failure: CapApiException) {
             if (current != generation) return true
-            showingOfflineCache =
-                failure.error == CapApiError.Offline && snapshot != null && caps.isNotEmpty()
+            refreshing = false
+            refreshError = failure.error
             if (isEmpty) status = Status.Failed(failure.error) else toasts.show(failure.error)
             return false
         }
@@ -210,13 +226,13 @@ class LibraryModel(
         return loadMore()
     }
 
-    fun retryLoadMore(): Job? {
-        loadMoreError = null
-        return loadMore()
-    }
+    fun retryLoadMore(): Job? = loadMore()
 
-    private fun loadMore(): Job? {
-        if (!hasMore || isLoadingMore) return null
+    fun loadMoreForSearch(): Job? = loadMore(skipEmptyPages = false)
+
+    private fun loadMore(skipEmptyPages: Boolean = true): Job? {
+        if (!hasMore || isLoadingMore || refreshing) return null
+        loadMoreError = null
         isLoadingMore = true
         val current = generation
         val asked = edits.stamp
@@ -224,6 +240,7 @@ class LibraryModel(
             try {
                 do {
                     awaitOrganization()
+                    if (current != generation) return@launch
                     val next =
                         api.listCaps(key.folderId, key.scope.spaceId, page + 1, limit = PAGE_SIZE)
                     awaitOrganization()
@@ -234,12 +251,12 @@ class LibraryModel(
                     hasMore = next.hasMore && next.page > page
                     page = next.page
                     total = next.total
-                } while (added.isEmpty() && hasMore)
+                } while (skipEmptyPages && added.isEmpty() && hasMore)
                 schedulePolling()
             } catch (failure: CapApiException) {
                 if (current == generation) loadMoreError = failure.error
             } finally {
-                isLoadingMore = false
+                if (current == generation) isLoadingMore = false
             }
         }
     }

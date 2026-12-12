@@ -304,8 +304,8 @@ class CapDetailModel(
         if (fresh.cap.isOwned(session.credentials.userId)) session.capChanged(fresh.cap)
     }
 
-    private fun startPollingIfNeeded(detail: CapDetail) {
-        if (!detail.isWaiting) {
+    private fun startPollingIfNeeded(initial: CapDetail) {
+        if (!initial.isWaiting) {
             poll?.cancel()
             poll = null
             return
@@ -325,15 +325,15 @@ class CapDetailModel(
                             return@repeat
                         }
                     val attached = mediaUrl != null
+                    val statusChanged = fresh.transcriptionStatus != detail?.transcriptionStatus
                     show(fresh, asked)
                     attachPlaybackIfNeeded(fresh)
                     if (
-                        fresh.transcriptionStatus == TranscriptionStatus.COMPLETE &&
-                            transcript is Transcript.Unavailable
+                        transcript is Transcript.Unavailable &&
+                            (statusChanged ||
+                                fresh.transcriptionStatus == TranscriptionStatus.COMPLETE)
                     ) {
-                        if (attached && transcriptUrl == null) refetchTranscriptUrl()
-                        transcript = Transcript.Idle
-                        loadTranscriptIfNeeded()
+                        refreshTranscript(fresh, attached)
                     }
                     if (!fresh.isWaiting) {
                         poll = null
@@ -396,7 +396,9 @@ class CapDetailModel(
         if (transcript != Transcript.Idle) return
         val url = SafeUrl.media(transcriptUrl, api.environment)
         if (url == null) {
-            if (hasPlayback || detail.viewer.isScreenshot) {
+            if (playbackFailed) {
+                transcript = Transcript.Unavailable(R.string.transcript_failed)
+            } else if (hasPlayback || detail.viewer.isScreenshot) {
                 transcript = Transcript.Unavailable(R.string.transcript_missing)
             }
             return
@@ -645,6 +647,10 @@ class CapDetailModel(
         val attached = mediaUrl != null
         apply(fresh, asked)
         attachPlaybackIfNeeded(fresh)
+        refreshTranscript(fresh, attached)
+    }
+
+    private suspend fun refreshTranscript(fresh: CapDetail, attached: Boolean) {
         if (
             attached &&
                 transcriptUrl == null &&
