@@ -61,6 +61,7 @@ sealed interface Route : NavKey {
 fun MainShell() {
     val scope = rememberCoroutineScope()
     val toasts = remember(scope) { ToastCenter(scope) }
+    SystemBarIcons()
     var tab by rememberSaveable { mutableStateOf(AppTab.Caps) }
     var recorderOpen by rememberSaveable { mutableStateOf(false) }
     val capsStack = rememberNavBackStack(Route.Caps)
