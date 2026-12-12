@@ -170,8 +170,7 @@ pub fn new_segment_min_duration(secs_per_pixel: f64) -> f64 {
 }
 
 /// The minimap's chip floor (`TL/Minimap.tsx:9`), the height of its hit strip
-/// and the 4px indicator drawn inside that strip, and the width it is allowed
-/// to take in the card's bottom-right corner.
+/// and the 4px indicator drawn inside that strip.
 const MINIMAP_MIN_CHIP_WIDTH: f32 = 20.;
 pub const MINIMAP_HEIGHT: f32 = 10.;
 pub const MINIMAP_BAR_HEIGHT: f32 = 4.;
@@ -6983,6 +6982,15 @@ mod tests {
     }
 
     // -- The minimap --------------------------------------------------------
+
+    #[test]
+    fn the_minimap_spans_the_ruler() {
+        for viewport_width in [800., 1275., 2560.] {
+            let (left, width) = minimap_bounds(viewport_width);
+            assert_eq!(left, content_left());
+            assert_eq!(width, ruler_width(viewport_width));
+        }
+    }
 
     #[test]
     fn the_minimap_chip_never_shrinks_below_its_floor() {
