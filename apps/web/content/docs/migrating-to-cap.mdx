@@ -93,6 +93,17 @@ For large teams, we use the same process at a larger scale:
 
 This has allowed Cap to move organizations with hundreds of users and libraries containing tens of thousands of recordings while keeping ownership and failures auditable.
 
+## Keep old Loom links working
+
+Loom share and embed links keep their path in Cap. Replace `www.loom.com` with your Cap domain and the link opens the imported video:
+
+```text
+https://www.loom.com/share/0123456789abcdef0123456789abcdef
+https://cap.example.com/share/0123456789abcdef0123456789abcdef
+```
+
+Cap applies the imported video's own sharing settings. On Cap Cloud, use your organization's custom domain for links that people outside your organization open. On `cap.so` the link only works for signed-in members of the organization that imported the video.
+
 ## Migration checklist
 
 - Source inventory is deduplicated and preserved

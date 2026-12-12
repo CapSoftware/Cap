@@ -79,6 +79,12 @@ describe("self-hosted proxy routes", () => {
 	it("does not treat a share link as an asset", () =>
 		expectServed("/s/video123"));
 
+	it("serves a Loom share link without a sign-in", () =>
+		expectServed("/share/Demo-0123456789abcdef0123456789abcdef"));
+
+	it("does not open other /share paths", () =>
+		expectLoginRedirect("/share/anything"));
+
 	it.each([
 		"/dev/playback-id-0123456789ab",
 		"/dev/playback-id-0123456789ab/embed",
