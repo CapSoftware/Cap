@@ -16,7 +16,10 @@ vi.mock("sonner", () => ({
 	toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
 }));
 vi.mock("@/app/(org)/dashboard/Contexts", () => ({
-	useDashboardContext: () => ({ user: { id: "owner" } }),
+	useDashboardContext: () => ({
+		user: { id: "owner" },
+		activeOrganization: { organization: { ownerId: "owner" } },
+	}),
 }));
 vi.mock("@/app/(org)/dashboard/spaces/[spaceId]/actions", () => ({
 	setSpaceMembers: mocks.setSpaceMembers,
@@ -169,5 +172,111 @@ describe("space members dialog", () => {
 		expect(mocks.setSpaceMembers).toHaveBeenCalledTimes(1);
 		expect(document.body.textContent).toContain("Space Members");
 		expect(listed("Bob")).toBe(false);
+	});
+
+	it("omits hidden former organization members when saving role edits", async () => {
+		const savedWithRemovedCreator = [
+			...members,
+			{ ...member("removed-creator", "Removed"), role: "admin" },
+		];
+		await act(async () => {
+			root.render(
+				React.createElement(MembersIndicator, {
+					memberCount: savedWithRemovedCreator.length,
+					members: savedWithRemovedCreator as never,
+					organizationMembers: members as never,
+					spaceId: "space-1" as never,
+					canManageMembers: true,
+				}),
+			);
+		});
+
+		await click("3 members");
+		const bobRole = [
+			...document.querySelectorAll<HTMLButtonElement>("[data-role-picker]"),
+		].find((picker) => !picker.disabled);
+		await act(async () => bobRole?.click());
+		await click("Save");
+
+		expect(mocks.setSpaceMembers).toHaveBeenCalledWith({
+			spaceId: "space-1",
+			userIds: ["owner", "bob"],
+			members: [
+				{ userId: "owner", role: "member" },
+				{ userId: "bob", role: "admin" },
+			],
+			role: "member",
+		});
+	});
+
+	it("preserves the organization owner when they have no organizationMembers row", async () => {
+		const savedMembers = [
+			{ ...member("owner", "Owner"), role: "admin" },
+			member("bob", "Bob"),
+		];
+		await act(async () => {
+			root.render(
+				React.createElement(MembersIndicator, {
+					memberCount: savedMembers.length,
+					members: savedMembers as never,
+					organizationMembers: [member("bob", "Bob")] as never,
+					spaceId: "space-1" as never,
+					canManageMembers: true,
+				}),
+			);
+		});
+
+		await click("2 members");
+		const bobRole = [
+			...document.querySelectorAll<HTMLButtonElement>("[data-role-picker]"),
+		].find((picker) => !picker.disabled);
+		await act(async () => bobRole?.click());
+		await click("Save");
+
+		expect(mocks.setSpaceMembers).toHaveBeenCalledWith({
+			spaceId: "space-1",
+			userIds: ["owner", "bob"],
+			members: [
+				{ userId: "owner", role: "admin" },
+				{ userId: "bob", role: "admin" },
+			],
+			role: "member",
+		});
+	});
+
+	it("preserves the space organization owner even when another organization is active in dashboard context", async () => {
+		const savedMembers = [
+			{ ...member("space-org-owner", "Space Org Owner"), role: "admin" },
+			member("bob", "Bob"),
+		];
+		await act(async () => {
+			root.render(
+				React.createElement(MembersIndicator, {
+					memberCount: savedMembers.length,
+					members: savedMembers as never,
+					organizationMembers: [member("bob", "Bob")] as never,
+					organizationOwnerId: "space-org-owner" as never,
+					spaceId: "space-1" as never,
+					canManageMembers: true,
+				}),
+			);
+		});
+
+		await click("2 members");
+		const bobRole = [
+			...document.querySelectorAll<HTMLButtonElement>("[data-role-picker]"),
+		].find((picker) => picker.textContent === "role:member");
+		await act(async () => bobRole?.click());
+		await click("Save");
+
+		expect(mocks.setSpaceMembers).toHaveBeenCalledWith({
+			spaceId: "space-1",
+			userIds: ["space-org-owner", "bob"],
+			members: [
+				{ userId: "space-org-owner", role: "admin" },
+				{ userId: "bob", role: "admin" },
+			],
+			role: "member",
+		});
 	});
 });
