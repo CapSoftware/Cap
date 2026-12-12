@@ -297,7 +297,7 @@ pub fn reads_as_english<'a>(words: impl IntoIterator<Item = &'a CaptionWord>) ->
         }
         if !lower
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '\'' || c == '-')
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '\'' | '’' | '-'))
         {
             return false;
         }
@@ -585,6 +585,13 @@ mod tests {
         let shown = caption_display_segment(&wordless, true).unwrap();
         assert_eq!(shown.text, "okay then");
         assert_eq!((shown.start, shown.end), (4.0, 6.0));
+    }
+
+    #[test]
+    fn english_detection_accepts_typographic_contractions_from_transcription() {
+        let words = normalize_caption_words(words(&["I", "’ll", "show", "you", "the", "clip"]));
+        assert_eq!(caption_text_from_words(&words), "I’ll show you the clip");
+        assert!(reads_as_english(&words));
     }
 
     #[test]
