@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import {
 	accounts,
+	agentApiAuthorizationCodes,
 	authApiKeys,
 	authChallenges,
 	directoryUsers,
+	mcpOAuthCodes,
 	mcpOAuthTokens,
 	organizationDirectorySync,
 	organizationInvites,
@@ -338,6 +340,29 @@ describe.runIf(Boolean(databaseUrl))(
 				userId: aliceUser.id,
 				source: "desktop",
 			});
+			const authorizationCode = {
+				userId: aliceUser.id,
+				codeChallenge: "a".repeat(43),
+				redirectUri: "http://127.0.0.1:4000/callback",
+				expiresAt: new Date(Date.now() + 300_000),
+			};
+			await database()
+				.insert(agentApiAuthorizationCodes)
+				.values({
+					...authorizationCode,
+					id: id(),
+					codeHash: randomUUID().replaceAll("-", ""),
+					scopes: ["caps:read"],
+				});
+			await database()
+				.insert(mcpOAuthCodes)
+				.values({
+					...authorizationCode,
+					id: id(),
+					codeHash: randomUUID().replaceAll("-", ""),
+					clientId: "client",
+					resource: "https://cap.test/mcp",
+				});
 			await database()
 				.insert(mcpOAuthTokens)
 				.values({
@@ -419,6 +444,16 @@ describe.runIf(Boolean(databaseUrl))(
 				.from(mcpOAuthTokens)
 				.where(eq(mcpOAuthTokens.userId, aliceUser.id));
 			expect(token?.revokedAt).toBeInstanceOf(Date);
+			const [cliCode] = await database()
+				.select()
+				.from(agentApiAuthorizationCodes)
+				.where(eq(agentApiAuthorizationCodes.userId, aliceUser.id));
+			const [mcpCode] = await database()
+				.select()
+				.from(mcpOAuthCodes)
+				.where(eq(mcpOAuthCodes.userId, aliceUser.id));
+			expect(cliCode?.consumedAt).toBeInstanceOf(Date);
+			expect(mcpCode?.consumedAt).toBeInstanceOf(Date);
 			const ownerUser = await userByEmail(`owner@${org.domain}`);
 			expect(ownerUser?.authSessionVersion).toBe(0);
 
