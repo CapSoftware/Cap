@@ -5,11 +5,11 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.InputTransformation
@@ -35,11 +35,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import so.cap.kit.VerificationCode
 import so.cap.mobile.R
@@ -65,9 +63,9 @@ fun OneTimeCodeField(
     val transformation =
         remember(onEdited) {
             InputTransformation {
-                onEdited()
                 val typed = asCharSequence().toString()
                 val sanitized = VerificationCode.sanitize(typed)
+                if (sanitized != originalText.toString()) onEdited()
                 if (sanitized != typed) replace(0, length, sanitized)
             }
         }
@@ -103,7 +101,10 @@ fun OneTimeCodeField(
                             CodeSlot(
                                 digit = code.getOrNull(index)?.toString().orEmpty(),
                                 current =
-                                    code.length < VerificationCode.LENGTH && index == code.length,
+                                    index ==
+                                        state.selection.end.coerceAtMost(
+                                            VerificationCode.LENGTH - 1
+                                        ),
                                 focused = focused,
                                 wrong = wrong,
                                 modifier = Modifier.weight(1f),
@@ -124,49 +125,28 @@ private fun CodeSlot(
     wrong: Boolean,
     modifier: Modifier,
 ) {
-    val density = LocalDensity.current
-    val fontScale = if (density.fontScale > 1.15f) 1.15f / density.fontScale else 1f
-    val digitStyle =
-        CapType.body
-            .copy(
-                fontSize = (56f * fontScale).sp,
-                lineHeight = (64f * fontScale).sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = (-0.03f).em,
-            )
-            .monospacedDigit()
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(modifier = Modifier.fillMaxWidth().height(64.dp), contentAlignment = Alignment.Center) {
-            if (digit.isNotEmpty()) {
-                Text(
-                    text = digit,
-                    color =
-                        if (wrong) CapTheme.colors.textSecondary
-                        else MaterialTheme.colorScheme.onSurface,
-                    style = digitStyle,
-                )
-            }
-            if (focused && current) {
-                Box(
-                    modifier =
-                        Modifier.width(2.dp)
-                            .height(46.dp)
-                            .background(
-                                CapTheme.colors.blue,
-                                androidx.compose.foundation.shape.CircleShape,
-                            )
-                )
-            }
-        }
+    val colors = CapTheme.colors
+    BoxWithConstraints(modifier.heightIn(min = 74.dp), contentAlignment = Alignment.Center) {
+        val size = with(LocalDensity.current) { minOf(46f, maxWidth.toSp().value * 1.45f).sp }
+        Text(
+            text = digit,
+            color = colors.onCanvas,
+            style =
+                CapType.libraryTitle
+                    .monospacedDigit()
+                    .copy(fontSize = size, lineHeight = size * 1.16f),
+            maxLines = 1,
+        )
         Box(
             modifier =
-                Modifier.fillMaxWidth()
+                Modifier.align(Alignment.BottomCenter)
+                    .fillMaxWidth()
                     .height(2.dp)
                     .background(
                         when {
-                            current -> CapTheme.colors.blue
-                            digit.isNotEmpty() -> MaterialTheme.colorScheme.onSurface
-                            else -> CapTheme.colors.dialRim
+                            wrong -> MaterialTheme.colorScheme.error
+                            current && focused -> colors.focus
+                            else -> colors.hairline
                         }
                     )
         )

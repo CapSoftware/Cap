@@ -7,8 +7,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Bundle
+import android.util.SizeF
+import android.view.View
 import android.widget.RemoteViews
-import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import so.cap.kit.DeepLink
 import so.cap.kit.RecorderLaunchMode
@@ -44,45 +46,110 @@ class RecorderWidgetProvider : AppWidgetProvider() {
     ) {
         val state =
             (context.applicationContext as CapApplication).services.recorderSurfaces.state.value
-        for (id in appWidgetIds) appWidgetManager.updateAppWidget(id, views(context, state))
+        render(context, state, appWidgetManager, appWidgetIds)
+    }
+
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle,
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            onUpdate(context, appWidgetManager, intArrayOf(appWidgetId))
+        }
     }
 
     companion object {
         private const val ACTION_CHOOSE_MODE = "so.cap.mobile.action.CHOOSE_RECORDER_MODE"
         private const val EXTRA_MODE = "mode"
+        private const val MODE_HEIGHT = 152
+        private const val SHORTCUT_HEIGHT = 216
 
         fun updateAll(context: Context, state: RecorderSurfaceState) {
             val manager = AppWidgetManager.getInstance(context)
             val ids =
                 manager.getAppWidgetIds(ComponentName(context, RecorderWidgetProvider::class.java))
-            if (ids.isEmpty()) return
-            val views = views(context, state)
-            for (id in ids) manager.partiallyUpdateAppWidget(id, views)
+            if (ids.isNotEmpty()) render(context, state, manager, ids)
         }
 
-        private fun views(context: Context, state: RecorderSurfaceState): RemoteViews {
-            val views = RemoteViews(context.packageName, R.layout.widget_recorder)
-            val now = System.currentTimeMillis()
-            val status =
-                when (state.status) {
-                    RecorderSurfaceStatus.Idle -> context.getString(R.string.widget_ready)
-                    RecorderSurfaceStatus.Live -> context.getString(R.string.widget_recording)
-                    RecorderSurfaceStatus.Paused -> context.getString(R.string.widget_paused)
-                }
-            views.setTextViewText(R.id.widget_state, status)
-            views.setTextViewText(
-                R.id.widget_clock,
-                recordingClock(state.elapsedMillis(now) / 1000),
-            )
-            views.setTextViewText(
-                R.id.widget_mode,
-                context.getString(
-                    when (state.mode) {
-                        RecorderLaunchMode.INSTANT -> R.string.surface_mode_instant
-                        RecorderLaunchMode.STUDIO -> R.string.surface_mode_studio
-                        RecorderLaunchMode.SCREENSHOT -> R.string.surface_mode_screenshot
+        private fun render(
+            context: Context,
+            state: RecorderSurfaceState,
+            manager: AppWidgetManager,
+            ids: IntArray,
+        ) {
+            if (state.status != RecorderSurfaceStatus.Idle) {
+                manager.updateAppWidget(ids, views(context, state, 80))
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val layouts =
+                    listOf(80, MODE_HEIGHT, SHORTCUT_HEIGHT).associate { height ->
+                        SizeF(250f, height.toFloat()) to views(context, state, height)
                     }
-                ),
+                manager.updateAppWidget(ids, RemoteViews(layouts))
+            } else {
+                for (id in ids) {
+                    val options = manager.getAppWidgetOptions(id)
+                    val min =
+                        options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, MODE_HEIGHT)
+                    val max = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, min)
+                    manager.updateAppWidget(
+                        id,
+                        RemoteViews(views(context, state, min), views(context, state, max)),
+                    )
+                }
+            }
+        }
+
+        internal fun views(
+            context: Context,
+            state: RecorderSurfaceState,
+            height: Int,
+        ): RemoteViews {
+            val views = RemoteViews(context.packageName, R.layout.widget_recorder)
+            val idle = state.status == RecorderSurfaceStatus.Idle
+            val open = recorderIntent(context, mode = null, start = false, request = 3)
+            views.setOnClickPendingIntent(R.id.widget_root, open)
+            views.setViewVisibility(R.id.widget_title, if (idle) View.VISIBLE else View.GONE)
+            views.setViewVisibility(R.id.widget_progress, if (idle) View.GONE else View.VISIBLE)
+            views.setViewVisibility(
+                R.id.widget_modes,
+                if (idle && height >= MODE_HEIGHT) View.VISIBLE else View.GONE,
+            )
+            views.setViewVisibility(
+                R.id.widget_shortcuts,
+                if (idle && height >= SHORTCUT_HEIGHT) View.VISIBLE else View.GONE,
+            )
+            if (!idle) {
+                views.setTextViewText(
+                    R.id.widget_state,
+                    context.getString(
+                        if (state.status == RecorderSurfaceStatus.Paused) R.string.widget_paused
+                        else R.string.widget_recording
+                    ),
+                )
+                views.setTextViewText(
+                    R.id.widget_clock,
+                    recordingClock(state.elapsedMillis(System.currentTimeMillis()) / 1000),
+                )
+                views.setImageViewResource(R.id.widget_record, R.drawable.ic_open_in_new)
+                views.setContentDescription(
+                    R.id.widget_record,
+                    context.getString(R.string.widget_open_recorder),
+                )
+                views.setOnClickPendingIntent(R.id.widget_record, open)
+                return views
+            }
+            val chosen = RecorderSurfaceAvailability.supported(state.mode)
+            val name = context.getString(chosen.title)
+            views.setTextViewText(
+                R.id.widget_title,
+                if (height < MODE_HEIGHT) name else context.getString(R.string.app_name),
+            )
+            views.setImageViewResource(R.id.widget_record, R.drawable.ic_cap_play)
+            views.setContentDescription(
+                R.id.widget_record,
+                context.getString(R.string.widget_start_mode, name),
             )
             for (mode in RecorderLaunchMode.entries) {
                 val id =
@@ -91,16 +158,23 @@ class RecorderWidgetProvider : AppWidgetProvider() {
                         RecorderLaunchMode.STUDIO -> R.id.widget_mode_studio
                         RecorderLaunchMode.SCREENSHOT -> R.id.widget_mode_screenshot
                     }
-                val color =
-                    if (state.mode == mode) R.color.widget_text else R.color.widget_text_secondary
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    views.setColor(id, "setTextColor", color)
-                } else {
-                    views.setTextColor(id, ContextCompat.getColor(context, color))
-                }
                 val enabled = RecorderSurfaceAvailability.available(mode)
-                views.setFloat(id, "setAlpha", if (enabled) 1f else 0.35f)
-                if (enabled) views.setOnClickPendingIntent(id, chooseIntent(context, mode))
+                views.setViewVisibility(id, if (enabled) View.VISIBLE else View.GONE)
+                if (!enabled) continue
+                views.setInt(
+                    id,
+                    "setBackgroundResource",
+                    if (chosen == mode) R.drawable.widget_mode_selected else R.drawable.widget_mode,
+                )
+                views.setContentDescription(
+                    id,
+                    context.getString(
+                        if (chosen == mode) R.string.widget_chosen_mode
+                        else R.string.widget_select_mode,
+                        context.getString(mode.title),
+                    ),
+                )
+                views.setOnClickPendingIntent(id, chooseIntent(context, mode))
             }
             views.setOnClickPendingIntent(
                 R.id.widget_record,
@@ -111,7 +185,10 @@ class RecorderWidgetProvider : AppWidgetProvider() {
                 recorderIntent(context, RecorderLaunchMode.INSTANT, start = true, request = 1),
             )
             val screenshots = RecorderSurfaceAvailability.available(RecorderLaunchMode.SCREENSHOT)
-            views.setFloat(R.id.widget_screenshot, "setAlpha", if (screenshots) 1f else 0.35f)
+            views.setViewVisibility(
+                R.id.widget_screenshot,
+                if (screenshots) View.VISIBLE else View.GONE,
+            )
             if (screenshots) {
                 views.setOnClickPendingIntent(
                     R.id.widget_screenshot,
@@ -123,10 +200,6 @@ class RecorderWidgetProvider : AppWidgetProvider() {
                     ),
                 )
             }
-            views.setOnClickPendingIntent(
-                R.id.widget_root,
-                recorderIntent(context, mode = null, start = false, request = 3),
-            )
             return views
         }
 

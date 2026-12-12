@@ -4,14 +4,19 @@ import android.content.Intent
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -99,26 +104,74 @@ class ScreenshotEditorTest {
     }
 
     @Test
-    fun theRootToolsAreVisibleTextAndPixelateStaysLast() {
+    fun twoRowsOfLabelledToolsLeaveTheWholeImageVisible() {
         val model = editorModel("root-tools")
-        withEditor(model) {
-            compose.onNode(hasText("Arrow")).assertExists()
-            compose.onNode(hasText("Box")).assertExists()
-            compose.onNode(hasText("Circle")).assertExists()
-            compose.onNode(hasText("Text")).assertExists()
-            compose.onNode(hasText("Draw")).assertExists()
-            compose.onNode(hasText("Blur")).assertExists()
-            compose.onNode(hasText("Highlight")).assertExists()
-            compose.onNode(hasText("Crop")).assertExists()
-            compose.onNode(hasText("Style")).assertExists()
-            compose.onNode(hasText("Pixelate")).assertExists()
-
-            val style = compose.onNode(hasTestTag("screenshot-tool-style")).fetchSemanticsNode()
-            val pixelate =
-                compose.onNode(hasTestTag("screenshot-tool-pixelate")).fetchSemanticsNode()
-            assertTrue(pixelate.positionInRoot.x > style.positionInRoot.x)
+        withEditor(model, widthDp = 412) {
+            val canvas =
+                compose.onNodeWithTag("screenshot-canvas").fetchSemanticsNode().boundsInRoot
+            val tray =
+                compose.onNodeWithTag("screenshot-tool-row").fetchSemanticsNode().boundsInRoot
+            val done = compose.onNodeWithTag("screenshot-done").fetchSemanticsNode().boundsInRoot
+            assertEquals(canvas.width, canvas.height, 1f)
+            assertTrue(canvas.top >= done.bottom && canvas.bottom <= tray.top)
+            val tiles = rootLabels.map { label ->
+                val tile = compose.onNode(hasText(label)).assertIsDisplayed().assertHasClickAction()
+                if (label == "Arrow") tile.assertIsSelected() else tile.assertIsNotSelected()
+                val node = tile.fetchSemanticsNode()
+                val bounds = node.boundsInRoot
+                assertEquals(label, node.size.width.toFloat(), bounds.width, 1f)
+                assertEquals(label, node.size.height.toFloat(), bounds.height, 1f)
+                assertTrue(label, bounds.width >= minimumTap && bounds.height >= minimumTap)
+                bounds
+            }
+            for (row in tiles.chunked(5)) {
+                row.zipWithNext().forEach { (a, b) ->
+                    assertEquals(a.top, b.top, 1f)
+                    assertTrue(a.right <= b.left + 1f)
+                }
+            }
+            assertTrue(tiles.first().bottom <= tiles[5].top + 1f)
+            assertEquals(tiles.first().left, tiles[5].left, 1f)
+            assertEquals(tiles[4].right, tiles.last().right, 1f)
+            compose.onNodeWithTag("screenshot-tool-pixelate").performClick()
+            compose.runOnIdle { assertEquals(ScreenshotEditorModel.Tool.PIXELATE, model.panel) }
         }
     }
+
+    @Test
+    fun everyToolIsReachableOnAShortNarrowScreenWithLargeText() {
+        val model = editorModel("narrow-tools")
+        withEditor(model, widthDp = 320, fontScale = 2f, maxHeightDp = 480) {
+            for (label in rootLabels.take(7) + "More" + rootLabels.drop(7)) {
+                if (label == "Highlight") compose.onNodeWithTag("screenshot-more").performClick()
+                val node =
+                    compose
+                        .onNode(hasText(label))
+                        .performScrollTo()
+                        .assertIsDisplayed()
+                        .assertHasClickAction()
+                        .fetchSemanticsNode()
+                assertTrue(
+                    label,
+                    node.boundsInRoot.width >= minimumTap && node.boundsInRoot.height >= minimumTap,
+                )
+                assertEquals(label, node.size.width.toFloat(), node.boundsInRoot.width, 1f)
+                assertEquals(label, node.size.height.toFloat(), node.boundsInRoot.height, 1f)
+            }
+            compose.onNodeWithTag("screenshot-tool-style").performClick()
+            compose.onNode(hasText("Wallpaper")).assertIsDisplayed()
+            compose.onNodeWithTag("screenshot-done").assertIsDisplayed()
+        }
+    }
+
+    private val minimumTap
+        get() =
+            48f *
+                InstrumentationRegistry.getInstrumentation()
+                    .targetContext
+                    .resources
+                    .displayMetrics
+                    .density - 1f
 
     @Test
     fun theArrowPanelShowsColourWidthAndDeleteControls() {
@@ -138,13 +191,16 @@ class ScreenshotEditorTest {
         withEditor(model) {
             compose.onNode(hasTestTag("screenshot-tool-style")).performScrollTo().performClick()
 
-            compose.onNode(hasText("Wallpaper")).assertExists()
-            compose.onNode(hasText("Gradient")).assertExists()
-            compose.onNode(hasText("Colour")).assertExists()
-            compose.onNode(hasText("None")).assertExists()
+            for (label in listOf("Wallpaper", "Gradient", "Colour", "None")) {
+                backgroundChoice(label).assertExists()
+            }
             compose.onNode(hasText("Padding")).assertExists()
             compose.onNode(hasText("Rounding")).assertExists()
             compose.onNode(hasText("Shadow")).assertExists()
+            backgroundChoice("None").assertIsNotSelected().performClick().assertIsSelected()
+            compose.runOnIdle {
+                assertEquals(BackgroundSource.None, model.project.background.source)
+            }
         }
     }
 
@@ -157,13 +213,14 @@ class ScreenshotEditorTest {
                     background = Screenshots.DEFAULT_BACKGROUND.copy(rounding = 20.0),
                 )
             withEditor(model, widthDp = width, fontScale = 2f) {
+                compose.onNodeWithTag("screenshot-more").performScrollTo().performClick()
                 compose.onNode(hasTestTag("screenshot-tool-style")).performScrollTo().performClick()
 
                 val panel = compose.onNodeWithTag("screenshot-panel").fetchSemanticsNode()
                 for (label in listOf("Wallpaper", "Gradient", "Colour", "None")) {
                     assertInsidePanel(
                         panel,
-                        compose.onNode(hasText(label)).fetchSemanticsNode(),
+                        backgroundChoice(label).fetchSemanticsNode(),
                         label,
                     )
                 }
@@ -254,6 +311,14 @@ class ScreenshotEditorTest {
             }
         }
     }
+
+    private fun backgroundChoice(label: String) =
+        compose
+            .onNode(
+                hasText(label) and
+                    SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
+            )
+            .assertHasClickAction()
 
     private fun sliderWithValue(value: String) =
         SemanticsMatcher("slider with value $value") { node ->
@@ -357,6 +422,7 @@ class ScreenshotEditorTest {
         model: ScreenshotEditorModel,
         widthDp: Int? = null,
         fontScale: Float = 1f,
+        maxHeightDp: Int? = null,
         test: () -> Unit,
     ) {
         val images = ScreenshotImages.of(createBitmap(1000, 1000))
@@ -372,7 +438,14 @@ class ScreenshotEditorTest {
                         if (widthDp == null) {
                             ScreenshotEditorScreen(model, images, onClose = {}, onDone = {})
                         } else {
-                            Box(Modifier.width(widthDp.dp).fillMaxHeight()) {
+                            Box(
+                                Modifier.width(widthDp.dp)
+                                    .heightIn(
+                                        max =
+                                            maxHeightDp?.dp ?: androidx.compose.ui.unit.Dp.Infinity
+                                    )
+                                    .fillMaxHeight()
+                            ) {
                                 ScreenshotEditorScreen(model, images, onClose = {}, onDone = {})
                             }
                         }
@@ -385,5 +458,18 @@ class ScreenshotEditorTest {
 
     private companion object {
         const val CROP_TOLERANCE = 30.0
+        val rootLabels =
+            listOf(
+                "Arrow",
+                "Box",
+                "Circle",
+                "Text",
+                "Draw",
+                "Blur",
+                "Pixelate",
+                "Highlight",
+                "Crop",
+                "Style",
+            )
     }
 }

@@ -68,7 +68,6 @@ class SegmentWriter(
     private var audioBroken = false
     private var finishing = false
     private var paused = false
-    private var resuming = false
     private var videoDone = false
     private var failure: SegmentWriterException.Reason? = null
     private var released = false
@@ -135,7 +134,6 @@ class SegmentWriter(
         handler.post {
             if (finishing || paused) return@post
             paused = true
-            resuming = false
             videoTimeline.pause(timeUs)
         }
     }
@@ -144,7 +142,6 @@ class SegmentWriter(
         handler.post {
             if (finishing || !paused) return@post
             paused = false
-            resuming = true
             videoTimeline.resume(timeUs)
             videoEncoder.requestSyncFrame()
         }
@@ -194,7 +191,7 @@ class SegmentWriter(
     }
 
     private fun audio(pcm: ByteArray, timeUs: Long, offset: Long) {
-        if (timeUs < offset) return
+        if (timeUs < offset || !videoTimeline.takes(timeUs)) return
         val silence =
             audioTimeline.silenceBefore(timeUs - offset - videoTimeline.pausedUs) ?: return
         appendSilence(silence)
@@ -210,10 +207,13 @@ class SegmentWriter(
     private fun videoSample(data: ByteArray, timeUs: Long, sync: Boolean) {
         if (failed || released) return
         val writer = videoWriter ?: return fail(SegmentWriterException.Reason.CANT_ENCODE)
-        if (!videoTimeline.takes(timeUs)) return
-        if (resuming) {
-            if (!sync) return
-            resuming = false
+        when (videoTimeline.videoSample(timeUs, sync)) {
+            VideoTimeline.Sample.DROP -> return
+            VideoTimeline.Sample.REQUEST_SYNC -> {
+                if (!finishing) videoEncoder.requestSyncFrame()
+                return
+            }
+            VideoTimeline.Sample.KEEP -> Unit
         }
         val time = videoTimeline.ticks(timeUs)
         writer.append(data, time, sync)
@@ -375,6 +375,12 @@ class SegmentWriter(
 }
 
 internal class VideoTimeline(fps: Int) {
+    enum class Sample {
+        KEEP,
+        DROP,
+        REQUEST_SYNC,
+    }
+
     private val frameUs = 1_000_000L / maxOf(1, fps)
     private var lastTicks = -1L
 
@@ -390,6 +396,7 @@ internal class VideoTimeline(fps: Int) {
     private var pausedAtUs: Long? = null
 
     private var resumedAtUs = Long.MIN_VALUE
+    private var dependentSample = Sample.KEEP
 
     fun pause(timeUs: Long) {
         pausedAtUs = timeUs
@@ -401,6 +408,7 @@ internal class VideoTimeline(fps: Int) {
         val pausedAt = pausedAtUs ?: return
         pausedAtUs = null
         resumedAtUs = timeUs
+        dependentSample = Sample.REQUEST_SYNC
         if (offsetUs != null) pausedUs += timeUs - pausedAt
     }
 
@@ -411,6 +419,16 @@ internal class VideoTimeline(fps: Int) {
 
     fun takes(timeUs: Long): Boolean =
         timeUs >= resumedAtUs && pausedAtUs.let { it == null || timeUs < it }
+
+    fun videoSample(timeUs: Long, sync: Boolean): Sample {
+        if (!takes(timeUs)) return Sample.DROP
+        if (sync) dependentSample = Sample.KEEP
+        if (dependentSample == Sample.REQUEST_SYNC) {
+            dependentSample = Sample.DROP
+            if (pausedAtUs == null) return Sample.REQUEST_SYNC
+        }
+        return dependentSample
+    }
 
     fun ticks(timeUs: Long): Long {
         val offset = offsetUs ?: timeUs.also { offsetUs = it }

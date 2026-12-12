@@ -51,6 +51,8 @@ internal fun PasswordSheet(
         )
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        containerColor = CapTheme.colors.canvas,
+        contentColor = CapTheme.colors.onCanvas,
         sheetState = sheetState,
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !isSaving),
     ) {
@@ -99,13 +101,13 @@ internal fun PasswordSheet(
                                 CapManagement.MAX_PASSWORD,
                             ),
                         color = MaterialTheme.colorScheme.error,
-                        style = CapType.footnote,
+                        style = CapType.secondary,
                     )
                 }
                 Text(
                     text = stringResource(R.string.cap_password_footer),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = CapType.footnote,
+                    color = CapTheme.colors.onCanvasSecondary,
+                    style = CapType.secondary,
                 )
                 if (isProtected) {
                     TextButton(
