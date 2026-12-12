@@ -697,6 +697,63 @@ describe("coordinator recovery", () => {
 		expect(next.kind === "video" && next.upload.firstPart).toBe(23);
 	});
 
+	test("dead and resumed hedge tasks are retired instead of queued as regular work", async () => {
+		const h = harness();
+		const j = job();
+		h.jobs.set(j.id, j);
+		for (let index = 0; index < 3; index++) {
+			j.taskStats.push({ kind: "video", frames: 30, engineRenderMs: 1000 });
+		}
+		const original = videoState(j);
+		original.progress = {
+			frames: 15,
+			total: 30,
+			elapsedMs: 900,
+			at: 0,
+			advancedAt: Number.NEGATIVE_INFINITY,
+		};
+		await h.journalJob(j);
+		await h.dispatchedTask(j, original);
+		const hedge = videoState(j, true);
+		await h.dispatchedTask(j, hedge);
+
+		h.requeue(hedge, "worker went away");
+		expect(hedge.state).toBe("done");
+		expect(h.queue).toHaveLength(0);
+		expect(original.duplicated).toBe(false);
+
+		const replacement = h.straggler();
+		expect(replacement?.task.taskId).toBe(hedge.task.taskId);
+		expect(replacement?.attempts).toBe(hedge.attempts);
+		expect(original.duplicated).toBe(true);
+		if (!replacement) throw new Error("expected replacement hedge");
+		replacement.attempts++;
+		replacement.state = "running";
+		replacement.worker = "worker-c";
+		const replacementTask = await h.dispatchedTask(j, replacement);
+		expect(
+			replacementTask.kind === "video" && replacementTask.upload.firstPart,
+		).toBe(23);
+
+		h.requeue(replacement, "worker went away");
+		expect(original.duplicated).toBe(false);
+		const chunk = j.chunks[0];
+		if (!chunk) throw new Error("missing chunk");
+		chunk.dispatches = recovery.PART_RANGES - 1;
+		expect(h.straggler()).toBeUndefined();
+
+		h.jobs.clear();
+		h.queue.length = 0;
+		await h.resumeJobs();
+		const resumed = h.jobs.get(j.id) as Job;
+		expect(h.queue.map((item) => item.task.taskId)).toEqual([
+			original.task.taskId,
+		]);
+		expect(resumed.tasks.get(hedge.task.taskId)?.state).toBe("queued");
+		await h.fetch(heartbeat("worker-c", hedge.task.taskId, 2));
+		expect(resumed.tasks.get(hedge.task.taskId)?.state).toBe("running");
+	});
+
 	test("a first dispatch writes nothing, stays retired after resume and any worker can re-attach it", async () => {
 		const h = harness();
 		const j = job();
