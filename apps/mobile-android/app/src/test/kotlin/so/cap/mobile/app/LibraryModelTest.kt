@@ -5,6 +5,7 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -820,6 +821,75 @@ class LibraryModelTest {
         assertEquals(listOf(40.0, 10.0), model.progress)
         assertEquals(1, listRequests())
         assertTrue(model.isPolling)
+    }
+
+    @Test
+    fun searchCanLoadPageTwoAfterPausingTheFinalProcessingRefresh() = runBlocking {
+        val held = Held(page("stale"))
+        val model = model { request ->
+            when {
+                isStatuses(request) -> json(Samples.statuses("a" to null))
+                pageNumber(request) == 2 -> pageOf(2..2, page = 2, total = 2, hasMore = false)
+                listRequests() == 1 ->
+                    json(
+                        Samples.page(
+                            listOf(Samples.cap("a", upload = Samples.processing(10))),
+                            total = 2,
+                            hasMore = true,
+                        )
+                    )
+                listRequests() == 2 -> held.answer()
+                else -> page("unexpected")
+            }
+        }
+        model.loadIfNeeded().join()
+        clock.advance(LibraryModel.POLL_FIRST)
+        held.arrived.await()
+        try {
+            assertTrue(model.refreshing)
+            assertNull(model.caps.single().upload)
+            model.pausePolling()
+            model.loadIfNeeded(resumingSearch = true).join()
+            assertFalse(model.refreshing)
+            assertFalse(model.isPolling)
+            assertEquals(2, listRequests())
+            checkNotNull(model.loadMoreForSearch()).join()
+            assertEquals(listOf("a", "c2"), model.ids)
+            assertFalse(model.hasMore)
+        } finally {
+            held.release.complete(Unit)
+        }
+    }
+
+    @Test
+    fun onlyCancellingTheCurrentRefreshReopensPaging() = runBlocking {
+        val older = Held(page("older"))
+        val newer = Held(page("newer"))
+        val model = model { request ->
+            when {
+                pageNumber(request) == 2 -> pageOf(2..2, page = 2, total = 2, hasMore = false)
+                listRequests() == 1 -> pageOf(1..1, page = 1, total = 2, hasMore = true)
+                listRequests() == 2 -> older.answer()
+                else -> newer.answer()
+            }
+        }
+        model.loadIfNeeded().join()
+        try {
+            val old = model.refresh(forSearch = true)
+            older.arrived.await()
+            val current = model.refresh(forSearch = true)
+            newer.arrived.await()
+            old.cancelAndJoin()
+            assertTrue(model.refreshing)
+            assertNull(model.loadMoreForSearch())
+            current.cancelAndJoin()
+            assertFalse(model.refreshing)
+            checkNotNull(model.loadMoreForSearch()).join()
+            assertEquals(listOf("c1", "c2"), model.ids)
+        } finally {
+            older.release.complete(Unit)
+            newer.release.complete(Unit)
+        }
     }
 
     @Test
