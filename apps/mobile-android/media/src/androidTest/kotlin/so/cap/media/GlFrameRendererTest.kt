@@ -8,6 +8,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -251,6 +252,76 @@ class GlFrameRendererTest {
         camera.grid(2, 2, sensorQuadrants(90), time())
         stopEncoding()
         assertTrue(encoderFailures.isEmpty())
+    }
+
+    @Test
+    fun aNewRecordingWaitsForItsOwnPictureAndThenHoldsIt() {
+        val camera = camera(0, front = false, width = 320, height = 568)
+        val first = readers.reader(320, 568)
+        encodeTo(first.surface, 320, 568)
+        camera.grid(2, 2, UPRIGHT, CaptureClock.nowNs())
+        first.next().assertGrid("previous take", 2, 2, UPRIGHT)
+        stopEncoding()
+
+        val next = readers.reader(320, 568)
+        val preview = readers.reader(320, 568)
+        encodeTo(next.surface, 320, 568)
+        renderer.setViewfinder(preview.surface)
+        preview.next().assertGrid("retained preview", 2, 2, UPRIGHT)
+        assertFalse(next.receivedWithin(2 * HOLD_NS))
+
+        val fresh = CaptureClock.nowNs()
+        camera.grid(2, 2, UPRIGHT.reversed(), fresh)
+        val opening = next.next()
+        assertEquals(fresh, opening.timeNs)
+        opening.assertGrid("first picture", 2, 2, UPRIGHT.reversed())
+        val held = next.next()
+        assertTrue(held.timeNs - fresh >= HOLD_NS - HANDLER_ROUNDING_NS)
+        held.assertGrid("held picture", 2, 2, UPRIGHT.reversed())
+    }
+
+    @Test
+    fun aRepeatedPreviewStampCannotOpenARecording() {
+        val camera = camera(0, front = false, width = 320, height = 568)
+        val preview = readers.reader(320, 568)
+        renderer.setViewfinder(preview.surface)
+        val cached = time()
+        camera.grid(2, 2, UPRIGHT, cached)
+        preview.next()
+
+        val encoder = readers.reader(320, 568)
+        encodeTo(encoder.surface, 320, 568)
+        camera.grid(2, 2, UPRIGHT, cached)
+        preview.next()
+        val fresh = time()
+        camera.grid(2, 2, UPRIGHT.reversed(), fresh)
+        val opening = encoder.next()
+        assertEquals(fresh, opening.timeNs)
+        opening.assertGrid("first distinct input", 2, 2, UPRIGHT.reversed())
+    }
+
+    @Test
+    fun aNewEncoderDoesNotInheritThePreviousTimestamp() {
+        val previous = camera(0, front = false, width = 320, height = 568)
+        val first = readers.reader(320, 568)
+        encodeTo(first.surface, 320, 568)
+        previous.grid(2, 2, UPRIGHT, time())
+        first.next()
+        stopEncoding()
+
+        val camera = camera(0, front = false, width = 320, height = 568)
+        val next = readers.reader(320, 568)
+        val preview = readers.reader(320, 568)
+        encodeTo(next.surface, 320, 568)
+        renderer.setViewfinder(preview.surface)
+        preview.next()
+        val fresh = CaptureClock.nowNs()
+        camera.grid(2, 2, UPRIGHT.reversed(), fresh)
+        preview.next().assertGrid("new preview", 2, 2, UPRIGHT.reversed())
+        camera.grid(2, 2, UPRIGHT, time())
+        val opening = next.next()
+        assertEquals(fresh, opening.timeNs)
+        opening.assertGrid("new timestamp range", 2, 2, UPRIGHT.reversed())
     }
 
     @Test

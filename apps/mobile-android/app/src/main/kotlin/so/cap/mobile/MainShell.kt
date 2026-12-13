@@ -24,7 +24,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -86,6 +85,7 @@ import so.cap.mobile.features.permissions.granted
 import so.cap.mobile.features.permissions.rememberRuntimePermissionRequester
 import so.cap.mobile.features.record.AfterScreen
 import so.cap.mobile.features.record.RecordScreen
+import so.cap.mobile.features.record.RecorderLaunchRequests
 import so.cap.mobile.features.screenshot.ScreenshotRoute
 import so.cap.mobile.features.settings.DeleteAccountScreen
 import so.cap.mobile.features.settings.NotificationSettingsScreen
@@ -96,6 +96,7 @@ import so.cap.mobile.features.settings.RecordingDefaultsScreen
 import so.cap.mobile.features.settings.SettingsDestination
 import so.cap.mobile.features.settings.SettingsScreen
 import so.cap.mobile.features.studio.StudioRoute
+import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenshotService
 import so.cap.mobile.services.ScreenshotState
 import so.cap.mobile.services.StudioAssembly
@@ -156,9 +157,7 @@ fun MainShell(
     screenshotProjects: ScreenshotProjects,
     mediaClient: OkHttpClient,
 ) {
-    var recorderLaunchRequest by remember {
-        mutableStateOf<DeepLink.OpenRecorder?>(null, policy = referentialEqualityPolicy())
-    }
+    val recorderLaunches = remember { RecorderLaunchRequests() }
     val backStack = rememberNavBackStack(Route.Main)
     val top = backStack.lastOrNull()
     val editing = top.isEditor()
@@ -215,7 +214,12 @@ fun MainShell(
     var loomSheetOpen by rememberSaveable { mutableStateOf(false) }
     val waitingForInput = loomSheetOpen || session.folderDraft != null
     val surface by surfaces.state.collectAsState()
+    val screenRecording by ScreenRecordingService.current.collectAsState()
     val capturing by remember(surfaces) { derivedStateOf { surface.active != null } }
+    val captureBlocksShare by
+        remember(surfaces) {
+            derivedStateOf { surface.blocksShare(screenRecording, studioRecording) }
+        }
     val darkBars =
         CapTheme.isDark ||
             editing ||
@@ -224,7 +228,7 @@ fun MainShell(
         darkStatusBar = darkBars || (top is Route.Cap && !twoPane && afterItem == null),
         darkNavigationBar = darkBars,
     )
-    val deferShare = editing || waitingForInput || afterItem != null || capturing
+    val deferShare = editing || waitingForInput || afterItem != null || captureBlocksShare
     LaunchedEffect(shareLink, deferShare) {
         val link = shareLink ?: return@LaunchedEffect
         linkSheetOpen = false
@@ -241,7 +245,7 @@ fun MainShell(
                 Toast.Style.Info,
             )
         } else {
-            recorderLaunchRequest = launch
+            recorderLaunches.offer(launch)
         }
     }
 
@@ -338,10 +342,7 @@ fun MainShell(
                             folderId = (route as? Route.Record)?.folderId,
                             settings = settings,
                             firstRun = firstRun,
-                            launch = recorderLaunchRequest.takeIf { current },
-                            onLaunchHandled = { handled ->
-                                if (recorderLaunchRequest === handled) recorderLaunchRequest = null
-                            },
+                            launches = recorderLaunches.takeIf { current },
                             capture = capture,
                             studioProjects = studioProjects,
                             screenshotProjects = screenshotProjects,

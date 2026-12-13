@@ -256,6 +256,9 @@ internal class FrameReader(width: Int, height: Int, handler: Handler) {
     fun next(): Picture =
         checkNotNull(frames.poll(WAIT_SECONDS, TimeUnit.SECONDS)) { "no frame arrived" }
 
+    fun receivedWithin(durationNs: Long): Boolean =
+        frames.poll(durationNs, TimeUnit.NANOSECONDS) != null
+
     fun fresh(): Picture {
         frames.clear()
         return next()
