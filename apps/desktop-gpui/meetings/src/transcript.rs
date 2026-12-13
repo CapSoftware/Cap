@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -275,9 +276,10 @@ pub struct LoadReport {
 
 pub const TURN_GAP_MS: u64 = 2_000;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct Transcript {
     utterances: Vec<Utterance>,
+    id_index: HashMap<String, usize>,
     mic_label: Option<String>,
     system_label: Option<String>,
     names: Option<SpeakerNames>,
@@ -286,6 +288,19 @@ pub struct Transcript {
     /// the notes (true) or put back in (false). No entry: no choice.
     left_out: Vec<(Voice, bool)>,
 }
+
+impl PartialEq for Transcript {
+    fn eq(&self, other: &Self) -> bool {
+        self.utterances == other.utterances
+            && self.mic_label == other.mic_label
+            && self.system_label == other.system_label
+            && self.names == other.names
+            && self.gaps == other.gaps
+            && self.left_out == other.left_out
+    }
+}
+
+impl Eq for Transcript {}
 
 impl LogLine {
     /// The line that records `choice` on a voice without a told-apart id:
@@ -387,7 +402,27 @@ impl Transcript {
     }
 
     pub fn get(&self, id: &str) -> Option<&Utterance> {
-        self.utterances.iter().find(|u| u.id == id)
+        self.id_index
+            .get(id)
+            .and_then(|&index| self.utterances.get(index))
+    }
+
+    fn rebuild_id_index(&mut self) {
+        self.id_index.clear();
+        self.id_index.reserve(self.utterances.len());
+        for (index, u) in self.utterances.iter().enumerate() {
+            self.id_index.insert(u.id.clone(), index);
+        }
+    }
+
+    fn update_id_index_from(&mut self, from: usize) {
+        for (index, u) in self.utterances.iter().enumerate().skip(from) {
+            if let Some(slot) = self.id_index.get_mut(u.id.as_str()) {
+                *slot = index;
+            } else {
+                self.id_index.insert(u.id.clone(), index);
+            }
+        }
     }
 
     pub fn utterance_at(&self, ms: u64) -> Option<&Utterance> {
@@ -411,31 +446,72 @@ impl Transcript {
             return false;
         }
         utterance.end_ms = utterance.end_ms.max(utterance.start_ms);
-        if let Some(pos) = self.utterances.iter().position(|u| u.id == utterance.id) {
+        if let Some(&pos) = self.id_index.get(utterance.id.as_str()) {
             let existing = &self.utterances[pos];
             if (existing.is_final && !utterance.is_final) || *existing == utterance {
                 return false;
             }
+            if order_key(existing) == order_key(&utterance) {
+                self.utterances[pos] = utterance;
+                return true;
+            }
             self.utterances.remove(pos);
+            let at = self
+                .utterances
+                .partition_point(|u| order_key(u) < order_key(&utterance));
+            self.utterances.insert(at, utterance);
+            self.update_id_index_from(pos.min(at));
+            return true;
         }
-        let at = self
+        let at = if self
             .utterances
-            .partition_point(|u| order_key(u) < order_key(&utterance));
-        self.utterances.insert(at, utterance);
+            .last()
+            .is_none_or(|last| order_key(last) < order_key(&utterance))
+        {
+            self.utterances.len()
+        } else {
+            self.utterances
+                .partition_point(|u| order_key(u) < order_key(&utterance))
+        };
+        let id = utterance.id.clone();
+        if at == self.utterances.len() {
+            self.utterances.push(utterance);
+            self.id_index.insert(id, at);
+        } else {
+            self.utterances.insert(at, utterance);
+            self.id_index.insert(id, at);
+            self.update_id_index_from(at + 1);
+        }
         true
     }
 
     pub fn retract_partials(&mut self, source: Source) -> usize {
         let before = self.utterances.len();
         self.utterances.retain(|u| u.is_final || u.source != source);
-        before - self.utterances.len()
+        let removed = before - self.utterances.len();
+        if removed > 0 {
+            self.rebuild_id_index();
+        }
+        removed
     }
 
     pub fn remove<S: AsRef<str>>(&mut self, ids: &[S]) -> usize {
+        if ids.is_empty() {
+            return 0;
+        }
         let before = self.utterances.len();
-        self.utterances
-            .retain(|u| !ids.iter().any(|id| id.as_ref() == u.id));
-        before - self.utterances.len()
+        if ids.len() > 8 {
+            let set: HashSet<&str> = ids.iter().map(AsRef::as_ref).collect();
+            self.utterances.retain(|u| !set.contains(u.id.as_str()));
+        } else {
+            self.utterances
+                .retain(|u| !ids.iter().any(|id| id.as_ref() == u.id));
+        }
+        let removed = before - self.utterances.len();
+        if removed > 0 {
+            self.rebuild_id_index();
+        }
+        removed
     }
 
     pub fn rename_speaker(&mut self, from: &str, to: &str) -> usize {
@@ -566,7 +642,8 @@ impl Transcript {
     pub fn assign_speakers(&mut self, assign: &[(String, u32)]) -> usize {
         let mut changed = 0;
         for (id, speaker) in assign {
-            if let Some(u) = self.utterances.iter_mut().find(|u| &u.id == id)
+            if let Some(&index) = self.id_index.get(id.as_str())
+                && let Some(u) = self.utterances.get_mut(index)
                 && u.speaker_id != Some(*speaker)
             {
                 u.speaker_id = Some(*speaker);
@@ -748,7 +825,9 @@ impl Transcript {
                 SpeakerLabel::Person(_) | SpeakerLabel::Others => None,
             };
             if let Some(entry) = entry
-                && !out.iter().any(|(name, _)| name.eq_ignore_ascii_case(&entry.0))
+                && !out
+                    .iter()
+                    .any(|(name, _)| name.eq_ignore_ascii_case(&entry.0))
             {
                 out.push(entry);
             }
@@ -811,7 +890,8 @@ impl Transcript {
 
     pub fn close_gaps<S: AsRef<str>>(&mut self, ids: &[S]) -> usize {
         let before = self.gaps.len();
-        self.gaps.retain(|g| !ids.iter().any(|id| id.as_ref() == g.id));
+        self.gaps
+            .retain(|g| !ids.iter().any(|id| id.as_ref() == g.id));
         before - self.gaps.len()
     }
 
@@ -1047,6 +1127,9 @@ impl Transcript {
             .iter()
             .filter(|u| u.source == Source::System && u.is_final)
             .collect();
+        if calls.is_empty() {
+            return EchoReport::default();
+        }
         let mut far: Vec<_> = calls.iter().copied().flat_map(timed_words).collect();
         far.sort_by_key(|w| w.start_ms);
         let mut echoes = Vec::new();
@@ -1129,9 +1212,17 @@ impl Transcript {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((transcript, report)),
             Err(e) => return Err(e),
         };
-        for chunk in BufReader::new(file).split(b'\n') {
-            let chunk = chunk?;
-            let line = String::from_utf8_lossy(&chunk);
+        let mut reader = BufReader::new(file);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            if reader.read_until(b'\n', &mut buf)? == 0 {
+                break;
+            }
+            if buf.last() == Some(&b'\n') {
+                buf.pop();
+            }
+            let line = String::from_utf8_lossy(&buf);
             let line = line.trim();
             if line.is_empty() {
                 continue;
@@ -1169,7 +1260,11 @@ impl Transcript {
                     utterance: u.clone(),
                 }),
         );
-        lines.extend(self.gaps.iter().map(|gap| LogLine::Gap { gap: gap.clone() }));
+        lines.extend(
+            self.gaps
+                .iter()
+                .map(|gap| LogLine::Gap { gap: gap.clone() }),
+        );
         lines.extend(
             self.left_out
                 .iter()
@@ -1179,21 +1274,29 @@ impl Transcript {
     }
 }
 
+fn field_present<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let _ = serde::de::IgnoredAny::deserialize(deserializer)?;
+    Ok(true)
+}
+
 fn parse_line(line: &str) -> Option<LogLine> {
-    let value: serde_json::Value = serde_json::from_str(line).ok()?;
-    let object = value.as_object()?;
-    if object.contains_key("op") {
-        return serde_json::from_value(value).ok();
+    if let Ok(entry) = serde_json::from_str::<LogLine>(line) {
+        return Some(entry);
     }
-    let has_id = object
-        .get("id")
-        .and_then(|v| v.as_str())
-        .is_some_and(|id| !id.is_empty());
-    if !has_id {
+    #[derive(Deserialize)]
+    struct HasOp {
+        #[serde(default, deserialize_with = "field_present")]
+        op: bool,
+    }
+    if serde_json::from_str::<HasOp>(line).ok()?.op {
         return None;
     }
-    serde_json::from_value::<Utterance>(value)
+    serde_json::from_str::<Utterance>(line)
         .ok()
+        .filter(|u| !u.id.is_empty())
         .map(|utterance| LogLine::Upsert { utterance })
 }
 
