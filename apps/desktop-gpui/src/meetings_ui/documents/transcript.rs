@@ -538,7 +538,7 @@ struct Spell {
 /// The word (letters, digits and inner apostrophes or hyphens) around a byte
 /// of a line, without punctuation or a possessive.
 pub fn word_at(text: &str, at: usize) -> Option<String> {
-    let at = at.min(text.len());
+    let at = text.floor_char_boundary(at.min(text.len()));
     let is_word = |c: char| c.is_alphanumeric() || c == '\'' || c == '\u{2019}' || c == '-';
     let start = text[..at]
         .char_indices()
@@ -3443,5 +3443,20 @@ impl TranscriptView {
             self.selection = Some((*a, *b));
             self.changed(cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod word_at_tests {
+    use super::word_at;
+
+    #[test]
+    fn word_at_handles_non_char_boundary_byte_offsets() {
+        let text = "caf\u{00e9} \u{2014} Kap\u{2019}s r\u{00e9}sum\u{00e9} \u{1f600}";
+        for at in 0..=text.len() + 4 {
+            let _ = word_at(text, at);
+        }
+        assert_eq!(word_at(text, 4).as_deref(), Some("caf\u{00e9}"));
+        assert_eq!(word_at(text, 12).as_deref(), Some("Kap"));
     }
 }

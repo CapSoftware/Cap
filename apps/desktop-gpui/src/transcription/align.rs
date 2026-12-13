@@ -71,7 +71,11 @@ pub(super) fn align_words(
     let frames = log_probs.len() / classes.max(1);
     let mut spans = vec![None; words.len()];
     let letters: usize = words.iter().map(Vec::len).sum();
-    if letters == 0 || frames < letters || classes <= WORD_SEPARATOR {
+    if letters == 0
+        || frames < letters
+        || classes <= WORD_SEPARATOR
+        || words.iter().flatten().any(|&letter| letter >= classes)
+    {
         return spans;
     }
     let states = build_states(words);
@@ -138,6 +142,16 @@ fn build_states(words: &[Vec<usize>]) -> Vec<State> {
     states
 }
 
+fn unheard_emission(row: &[f32]) -> f32 {
+    let best_letter = row
+        .iter()
+        .enumerate()
+        .filter(|(class, _)| *class != BLANK && *class != WORD_SEPARATOR)
+        .map(|(_, value)| *value)
+        .fold(f32::NEG_INFINITY, f32::max);
+    row[WORD_SEPARATOR].max(best_letter - UNHEARD_PENALTY)
+}
+
 fn viterbi(
     log_probs: &[f32],
     classes: usize,
@@ -145,18 +159,10 @@ fn viterbi(
     states: &[State],
 ) -> Option<Vec<usize>> {
     let count = states.len();
-    let emission = |row: &[f32], label: Label| match label {
+    let emission = |row: &[f32], unheard: f32, label: Label| match label {
         Label::Blank => row[BLANK],
         Label::Letter(letter) => row[letter],
-        Label::Unheard => {
-            let best_letter = row
-                .iter()
-                .enumerate()
-                .filter(|(class, _)| *class != BLANK && *class != WORD_SEPARATOR)
-                .map(|(_, value)| *value)
-                .fold(f32::NEG_INFINITY, f32::max);
-            row[WORD_SEPARATOR].max(best_letter - UNHEARD_PENALTY)
-        }
+        Label::Unheard => unheard,
     };
     let first_letter = states
         .iter()
@@ -170,11 +176,13 @@ fn viterbi(
     let mut next = vec![f32::NEG_INFINITY; count];
     let mut back = vec![0u8; frames * count];
     let row = &log_probs[..classes];
+    let unheard = unheard_emission(row);
     for (index, state) in states.iter().enumerate().take(first_letter + 1) {
-        score[index] = emission(row, state.label);
+        score[index] = emission(row, unheard, state.label);
     }
     for frame in 1..frames {
         let row = &log_probs[frame * classes..(frame + 1) * classes];
+        let unheard = unheard_emission(row);
         next.fill(f32::NEG_INFINITY);
         for (index, state) in states.iter().enumerate() {
             let mut best = score[index];
@@ -188,7 +196,7 @@ fn viterbi(
                 }
             }
             if best > f32::NEG_INFINITY {
-                next[index] = best + emission(row, state.label);
+                next[index] = best + emission(row, unheard, state.label);
                 back[frame * count + index] = step;
             }
         }
@@ -369,7 +377,12 @@ pub(super) fn align(
         if to <= from {
             continue;
         }
-        let audio = &samples[(from * rate_f) as usize..((to * rate_f) as usize).min(samples.len())];
+        let start_idx = ((from * rate_f) as usize).min(samples.len());
+        let end_idx = ((to * rate_f) as usize).min(samples.len());
+        if end_idx <= start_idx {
+            continue;
+        }
+        let audio = &samples[start_idx..end_idx];
         let (log_probs, classes) = acoustic.log_probs(audio, from)?;
         let tokens: Vec<Vec<usize>> = words[range.clone()]
             .iter()

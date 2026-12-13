@@ -2793,21 +2793,36 @@ async fn upload_file_parts(
             Ok(part) => parts.push(part),
             Err(error) => {
                 check_export_cancelled(cancel)?;
+                if matches!(
+                    error,
+                    AuthApiError::InvalidAuthentication | AuthApiError::UpgradeRequired
+                ) {
+                    return Err(error);
+                }
                 tracing::warn!(part_number, error = %error, "chunk upload failed; will retry");
-                failed.push((chunk, error));
+                failed.push((part_number, offset, size, error));
             }
         }
         offset += size as u64;
         part_number += 1;
     }
 
-    for (chunk, first_error) in failed {
+    for (part_number, offset, size, first_error) in failed {
         if cancel.load(Ordering::Relaxed) {
             return Err(AuthApiError::Other("Export cancelled".into()));
         }
+        let bytes = read_chunk(file_path, offset, size)?;
+        if let Some(source) = &mut replacement_source {
+            source.check_chunk(part_number, offset, &bytes, file_size)?;
+        }
+        let chunk = PartChunk {
+            part_number,
+            offset,
+            bytes: bytes.into(),
+        };
         match upload_part_chunk(transport, &chunk, file_size, cancel).await {
             Ok(part) => {
-                uploaded_bytes += chunk.bytes.len() as u64;
+                uploaded_bytes += size as u64;
                 progress((uploaded_bytes as f64 / file_size as f64).min(0.99));
                 parts.push(part);
             }

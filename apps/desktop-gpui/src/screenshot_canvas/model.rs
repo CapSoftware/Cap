@@ -41,11 +41,11 @@ impl IRect {
     }
 
     pub fn right(&self) -> i64 {
-        self.x + i64::from(self.width)
+        self.x.saturating_add(i64::from(self.width))
     }
 
     pub fn bottom(&self) -> i64 {
-        self.y + i64::from(self.height)
+        self.y.saturating_add(i64::from(self.height))
     }
 
     pub fn union(&self, other: &Self) -> Self {
@@ -53,7 +53,9 @@ impl IRect {
         let y = self.y.min(other.y);
         let right = self.right().max(other.right());
         let bottom = self.bottom().max(other.bottom());
-        Self::new(x, y, (right - x) as u32, (bottom - y) as u32)
+        let width = u32::try_from(right.saturating_sub(x).max(0)).unwrap_or(u32::MAX);
+        let height = u32::try_from(bottom.saturating_sub(y).max(0)).unwrap_or(u32::MAX);
+        Self::new(x, y, width, height)
     }
 
     pub fn expands(&self, size: (u32, u32)) -> bool {
@@ -400,6 +402,12 @@ pub fn render(
     }
 
     let bounds = composed_bounds(original.dimensions(), &layer_sizes);
+    if !layers.is_empty() && (bounds.width > MAX_CANVAS || bounds.height > MAX_CANVAS) {
+        return Err(format!(
+            "The composed screenshot would be {}x{}, over the {MAX_CANVAS} px limit",
+            bounds.width, bounds.height
+        ));
+    }
     let mut transform = Affine::translate(-bounds.x as f64, -bounds.y as f64);
     let mut image = if layers.is_empty() {
         original
@@ -1406,5 +1414,22 @@ mod tests {
         assert!(reset.auto_balance);
         assert_eq!(reset.quarter_turns, 0);
         assert_eq!(reset.crop, None);
+    }
+
+    #[test]
+    fn apply_rejects_oversized_composed_bounds_even_with_small_crop() {
+        let original = RgbaImage::new(8, 8);
+        let far_layer = RgbaImage::new(8, 8);
+        let edit = CanvasEdit {
+            crop: Some(IRect::new(0, 0, 8, 8)),
+            ..CanvasEdit::default()
+        };
+        let result = render(
+            original,
+            &[(far_layer, i64::from(MAX_CANVAS) + 100, 0)],
+            &edit,
+            0,
+        );
+        assert!(result.is_err());
     }
 }

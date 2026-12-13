@@ -619,11 +619,19 @@ impl Search<'_> {
                 (shift, self.profile_error(shift, step))
             })
             .collect();
-        scored.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal));
-        let lowest = scored.first()?.1;
-        scored
-            .iter()
-            .take(8)
+        let cmp = |a: &(i32, f32), b: &(i32, f32)| {
+            a.1.partial_cmp(&b.1)
+                .unwrap_or(Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        };
+        let top_len = scored.len().min(8);
+        if scored.len() > top_len {
+            scored.select_nth_unstable_by(top_len, cmp);
+        }
+        let top = &mut scored[..top_len];
+        top.sort_by(cmp);
+        let lowest = top.first()?.1;
+        top.iter()
             .filter(|(_, error)| *error <= lowest + PROFILE_TOLERANCE)
             .filter(|(shift, _)| self.detailed_lines(*shift) >= MIN_DETAILED_LINES)
             .map(|&(shift, _)| (shift, self.profile_error(shift, 1)))
@@ -829,15 +837,27 @@ impl FixedSides {
     fn observe(&mut self, prev: &Frame, frame: &Frame, body: std::ops::Range<usize>) {
         let width = frame.width as usize;
         self.unchanged.resize(width, true);
-        for (block, flags) in self.unchanged.chunks_mut(32).enumerate() {
-            if !flags.contains(&true) {
-                continue;
+        let block_count = width.div_ceil(32);
+        let mut active_blocks: Vec<usize> = (0..block_count)
+            .filter(|&block| {
+                let start = block * 32;
+                let end = (start + 32).min(width);
+                self.unchanged[start..end].contains(&true)
+            })
+            .collect();
+        for y in body.clone() {
+            if active_blocks.is_empty() {
+                break;
             }
-            let start = block * 32 * 4;
-            let end = start + flags.len() * 4;
-            for y in body.clone() {
-                let before = &prev.line(y)[start..end];
-                let after = &frame.line(y)[start..end];
+            let prev_line = prev.line(y);
+            let curr_line = frame.line(y);
+            active_blocks.retain(|&block| {
+                let col_start = block * 32;
+                let col_end = (col_start + 32).min(width);
+                let byte_start = col_start * 4;
+                let byte_end = col_end * 4;
+                let before = &prev_line[byte_start..byte_end];
+                let after = &curr_line[byte_start..byte_end];
                 if before == after
                     || before
                         .iter()
@@ -845,8 +865,9 @@ impl FixedSides {
                         .fold(0u8, |d, (a, b)| d.max(a.abs_diff(*b)))
                         <= 1
                 {
-                    continue;
+                    return true;
                 }
+                let flags = &mut self.unchanged[col_start..col_end];
                 for (fixed, (a, b)) in flags.iter_mut().zip(
                     before
                         .as_chunks::<4>()
@@ -858,10 +879,8 @@ impl FixedSides {
                         *fixed = false;
                     }
                 }
-                if !flags.contains(&true) {
-                    break;
-                }
-            }
+                flags.contains(&true)
+            });
         }
 
         let mut ranges = [0..0, 0..0];

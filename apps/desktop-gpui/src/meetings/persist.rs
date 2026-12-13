@@ -1396,8 +1396,10 @@ pub fn recover_unfinished_in(library: &Library, opened: &OpenedHere, root: &Path
         meeting.duration_ms = meeting.duration_ms.max(duration_ms);
         let interrupted_capture = meeting.ended_at.is_none();
         if interrupted_capture {
-            meeting.ended_at =
-                Some(started_at + Duration::milliseconds(meeting.duration_ms as i64));
+            let millis = i64::try_from(meeting.duration_ms).unwrap_or(i64::MAX);
+            meeting.ended_at = started_at
+                .checked_add_signed(Duration::milliseconds(millis))
+                .or(Some(started_at));
             meeting.stop_reason = Some(StopReason::Error);
         }
         meeting.transcript_chars = stats.total_chars as u64;

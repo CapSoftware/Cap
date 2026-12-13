@@ -427,6 +427,21 @@ fn same_project(bundle: &Path, drawn_from: Option<&str>) -> bool {
     }
 }
 
+fn png_extra_chunks(
+    meta: &ImageMeta,
+    mark: fn(Vec<u8>) -> Vec<u8>,
+    drawn_from: Option<&str>,
+) -> Vec<u8> {
+    const PNG_HEAD: usize = 33;
+    let mut dummy = Vec::with_capacity(PNG_HEAD);
+    dummy.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    dummy.extend_from_slice(&13u32.to_be_bytes());
+    dummy.extend_from_slice(b"IHDR");
+    dummy.resize(PNG_HEAD, 0);
+    let tagged = super::stale_edit::with_project(mark(image_meta::tag_png(dummy, meta)), drawn_from);
+    tagged[PNG_HEAD..].to_vec()
+}
+
 fn write_edit_marked(
     image: &RgbaImage,
     bundle: &Path,
@@ -436,25 +451,32 @@ fn write_edit_marked(
     check_project: bool,
 ) -> Result<PathBuf, String> {
     let (width, height) = image.dimensions();
-    let png = crate::screenshot_export::encode_rgba_png(image.as_raw(), width, height)?;
-    let png = mark(image_meta::tag_png(png, &file_meta(bundle)));
-    let png = super::stale_edit::with_project(png, drawn_from);
+    let chunks = png_extra_chunks(&file_meta(bundle), mark, drawn_from);
     let path = edited_path(bundle);
     // Each writer its own part file, so two writes never share one.
     static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let write = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let part = bundle.join(format!(".edited.png.{}-{write}.part", std::process::id()));
-    std::fs::write(&part, png)
-        .and_then(|()| {
-            if check_project && !same_project(bundle, drawn_from) {
-                return Err(std::io::Error::other("The screenshot project changed"));
-            }
-            std::fs::rename(&part, &path)
-        })
-        .map_err(|error| {
-            let _ = std::fs::remove_file(&part);
-            error.to_string()
-        })?;
+    let write_result = std::fs::File::create(&part).and_then(|file| {
+        let mut writer = image_meta::PngChunkWriter::new(std::io::BufWriter::new(file), chunks);
+        cap_gpui_kernels::png::write(
+            &mut writer,
+            image.as_raw(),
+            width,
+            height,
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+        std::io::Write::flush(&mut writer)?;
+        if check_project && !same_project(bundle, drawn_from) {
+            return Err(std::io::Error::other("The screenshot project changed"));
+        }
+        std::fs::rename(&part, &path)
+    });
+    write_result.map_err(|error| {
+        let _ = std::fs::remove_file(&part);
+        error.to_string()
+    })?;
     match since {
         Some(generation) => super::stale_edit::clear_superseded_since(bundle, generation),
         None => super::stale_edit::clear_superseded(bundle),
@@ -492,8 +514,18 @@ fn encode_image(
     let bytes = match format {
         SaveFormat::Png => {
             let (width, height) = image.dimensions();
-            let png = crate::screenshot_export::encode_rgba_png(image.as_raw(), width, height)?;
-            image_meta::tag_png(png, meta)
+            let mut bytes = Vec::new();
+            let mut writer =
+                image_meta::PngChunkWriter::new(&mut bytes, image_meta::png_chunks(meta));
+            cap_gpui_kernels::png::write(
+                &mut writer,
+                image.as_raw(),
+                width,
+                height,
+                image::ExtendedColorType::Rgba8,
+            )
+            .map_err(|error| error.to_string())?;
+            bytes
         }
         SaveFormat::Jpeg => {
             let mut bytes = Vec::new();
@@ -5505,5 +5537,43 @@ mod tests {
         let saved = image::open(edited_path(&fixture.bundle)).unwrap().to_rgba8();
         assert_eq!(saved.as_raw(), &expected);
         crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[test]
+    fn streaming_png_chunks_match_chained_tagging_byte_for_byte() {
+        let image = RgbaImage::from_fn(16, 12, |x, y| {
+            image::Rgba([(x * 13) as u8, (y * 19) as u8, ((x + y) * 7) as u8, 255])
+        });
+        let meta = ImageMeta {
+            dpi: Some(144.0),
+            colour: image_meta::Colour::Srgb,
+        };
+        let digest = Some("abc123def456");
+
+        for mark in [super::super::stale_edit::mark, super::super::stale_edit::mark_redrawn] {
+            let png = crate::screenshot_export::encode_rgba_png(
+                image.as_raw(),
+                image.width(),
+                image.height(),
+            )
+            .unwrap();
+            let expected = super::super::stale_edit::with_project(
+                mark(image_meta::tag_png(png, &meta)),
+                digest,
+            );
+
+            let chunks = png_extra_chunks(&meta, mark, digest);
+            let mut streamed = Vec::new();
+            let mut writer = image_meta::PngChunkWriter::new(&mut streamed, chunks);
+            cap_gpui_kernels::png::write(
+                &mut writer,
+                image.as_raw(),
+                image.width(),
+                image.height(),
+                image::ExtendedColorType::Rgba8,
+            )
+            .unwrap();
+            assert_eq!(streamed, expected);
+        }
     }
 }

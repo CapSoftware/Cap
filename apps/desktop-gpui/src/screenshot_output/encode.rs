@@ -29,12 +29,7 @@ pub fn scale_to_1x(image: RgbaImage, scale: f64) -> RgbaImage {
     if (width, height) == image.dimensions() {
         return image;
     }
-    image::imageops::resize(
-        &image,
-        width,
-        height,
-        image::imageops::FilterType::Lanczos3,
-    )
+    image::imageops::resize(&image, width, height, image::imageops::FilterType::Lanczos3)
 }
 
 pub fn add_border(image: &RgbaImage) -> RgbaImage {
@@ -64,15 +59,16 @@ pub fn is_rgb8_png(png: &[u8]) -> bool {
 /// picture in three quarters of the bytes), RGBA otherwise.
 pub fn clipboard_png(image: &RgbaImage, meta: &ImageMeta) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
+    let mut writer = image_meta::PngChunkWriter::new(&mut bytes, image_meta::png_chunks(meta));
     cap_gpui_kernels::png::write_capture(
-        &mut bytes,
+        &mut writer,
         image.as_raw(),
         image.width(),
         image.height(),
         image::ExtendedColorType::Rgba8,
     )
     .map_err(|error| error.to_string())?;
-    Ok(image_meta::tag_png(bytes, meta))
+    Ok(bytes)
 }
 
 pub fn encode(
@@ -388,10 +384,9 @@ mod mac {
 
     /// A CGImage over `image`'s bytes. The bytes must outlive the image; every
     /// caller here releases it before returning.
-    fn cg_image(image: &RgbaImage, space: CFTypeRef) -> Option<Owned> {
+    fn cg_image(image: &RgbaImage, space: CFTypeRef, opaque: bool) -> Option<Owned> {
         let (width, height) = image.dimensions();
         let bytes = image.as_raw();
-        let opaque = super::is_opaque(image);
         unsafe {
             let provider = Owned::new(CGDataProviderCreateWithData(
                 std::ptr::null_mut(),
@@ -406,7 +401,11 @@ mod mac {
                 32,
                 width as usize * 4,
                 space,
-                if opaque { ALPHA_NONE_SKIP_LAST } else { ALPHA_LAST },
+                if opaque {
+                    ALPHA_NONE_SKIP_LAST
+                } else {
+                    ALPHA_LAST
+                },
                 provider.0,
                 std::ptr::null(),
                 false,
@@ -446,7 +445,7 @@ mod mac {
                 Owned::new(CGDisplayCopyColorSpace(display))?
             };
             let srgb = Owned::new(CGColorSpaceCreateWithName(kCGColorSpaceSRGB))?;
-            let source = cg_image(image, source_space.0)?;
+            let source = cg_image(image, source_space.0, opaque)?;
 
             let mut out = vec![0u8; width as usize * height as usize * 4];
             let context = Owned::new(CGBitmapContextCreate(

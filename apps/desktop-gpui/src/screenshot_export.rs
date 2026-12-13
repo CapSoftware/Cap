@@ -25,8 +25,8 @@ use cap_project::{Annotation, AnnotationType, ProjectConfiguration};
 
 use crate::i18n::tr;
 use crate::screenshot_annotations::{self as annotations, Rect};
-use crate::screenshot_tools as tools;
 use crate::screenshot_editor::has_no_visible_background;
+use crate::screenshot_tools as tools;
 
 /// One export-resolution GPU render, plus the size the *preview* renders the
 /// same config at. Annotations live in preview-frame space
@@ -124,7 +124,12 @@ fn export_bounds_at(scaled: &[Annotation], canvas: (u32, u32), unit: f64) -> Exp
                 let size = tools::counter_font_size(rect.width);
                 let width = measure_run(label, annotations::TEXT_FONT, true, size as f32);
                 let center = (rect.x + rect.width / 2., rect.y + rect.height / 2.);
-                include(center.0 - width / 2., center.1 - size * 0.75, width, size * 1.5);
+                include(
+                    center.0 - width / 2.,
+                    center.1 - size * 0.75,
+                    width,
+                    size * 1.5,
+                );
             }
             if annotation.annotation_type == AnnotationType::Text {
                 let text_box = tools::ops_bounds(&styled_text_box_ops(annotation, unit));
@@ -133,7 +138,12 @@ fn export_bounds_at(scaled: &[Annotation], canvas: (u32, u32), unit: f64) -> Exp
                 }
                 let boxed = styled_text(annotation, unit, |at, size, color| {
                     if color[3] > 0 {
-                        include(at.0.round(), at.1.round(), f64::from(size.0), f64::from(size.1));
+                        include(
+                            at.0.round(),
+                            at.1.round(),
+                            f64::from(size.0),
+                            f64::from(size.1),
+                        );
                     }
                 });
                 if let Some(rect) = boxed {
@@ -260,6 +270,42 @@ pub fn composite(raw: &RawFrame, config: &ProjectConfiguration) -> Composited {
         && bounds.min_y == 0.
         && bounds.width == width
         && bounds.height == height;
+    let expected_len = width as usize * height as usize * 4;
+    if fits_frame && canvas.len() >= expected_len {
+        draw_annotations_at(&mut canvas, width, height, &scaled, unit);
+        canvas.truncate(expected_len);
+        let rgba = if has_no_visible_background(&config.background.source) {
+            for pixel in canvas.chunks_exact_mut(4) {
+                if pixel[3] == 0 {
+                    pixel.fill(0);
+                }
+            }
+            canvas
+        } else {
+            for pixel in canvas.chunks_exact_mut(4) {
+                let alpha = pixel[3];
+                if alpha == 255 {
+                    continue;
+                }
+                if alpha == 0 {
+                    pixel.fill(255);
+                    continue;
+                }
+                let a = u32::from(alpha);
+                let inv = 255 - a;
+                for channel in &mut pixel[..3] {
+                    *channel = ((u32::from(*channel) * a + 255 * inv + 127) / 255) as u8;
+                }
+                pixel[3] = 255;
+            }
+            canvas
+        };
+        return Composited {
+            rgba,
+            width,
+            height,
+        };
+    }
     if fits_frame {
         draw_annotations_at(&mut canvas, width, height, &scaled, unit);
     }
@@ -555,7 +601,8 @@ fn draw_styled(
         draw_op(pixmap, op);
     }
     if let Some(label) = label
-        && let Some((rgb, alpha)) = annotations::parse_css_rgba(&annotation.fill_color, annotation.opacity)
+        && let Some((rgb, alpha)) =
+            annotations::parse_css_rgba(&annotation.fill_color, annotation.opacity)
     {
         let rect = annotations::normalized_rect(annotation);
         let size = tools::counter_font_size(rect.width) as f32;
@@ -976,9 +1023,7 @@ mod emoji_text {
                 .find(|face| face.post_script_name == "NotoColorEmoji")
                 .and_then(|face| Some((face.id, face.families.first()?.0.clone())))
         });
-        let font = face
-            .as_ref()
-            .and_then(|(id, _)| font_system.get_font(*id));
+        let font = face.as_ref().and_then(|(id, _)| font_system.get_font(*id));
         let (Some((_, family)), Some(font)) = (face.as_ref(), font) else {
             buffer.set_text(font_system, text, attrs, cosmic_text::Shaping::Advanced);
             return;
@@ -1153,8 +1198,12 @@ fn rasterize_run(
             .map(|run| run.line_y)
             .unwrap_or(size);
         let origin = (at.0, at.1 - f64::from(line_y));
-        let color =
-            cosmic_text::Color::rgba(rgb[0], rgb[1], rgb[2], (alpha.clamp(0., 1.) * 255.).round() as u8);
+        let color = cosmic_text::Color::rgba(
+            rgb[0],
+            rgb[1],
+            rgb[2],
+            (alpha.clamp(0., 1.) * 255.).round() as u8,
+        );
         buffer.draw(font_system, swash_cache, color, |x, y, w, h, color| {
             pixel(
                 (origin.0 + f64::from(x), origin.1 + f64::from(y)),
@@ -1884,7 +1933,11 @@ mod emoji_export_tests {
             };
             for (cluster, face) in faces {
                 let emoji = cluster == "😀" || cluster.starts_with('❤');
-                assert_eq!(face == "NotoColorEmoji", emoji, "{cluster} bold={bold} {face}");
+                assert_eq!(
+                    face == "NotoColorEmoji",
+                    emoji,
+                    "{cluster} bold={bold} {face}"
+                );
             }
         }
     }

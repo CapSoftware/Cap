@@ -74,17 +74,27 @@ impl Loudness {
             .collect();
         let per_block = (STATS_BLOCK_SECONDS / HOP_SECONDS) as usize;
         let blocks = levels.len().div_ceil(per_block).max(1);
+        let mut window = Vec::with_capacity((STATS_SPAN_BLOCKS * 2 + 1) * per_block);
         let silence_below = (0..blocks)
             .map(|block| {
                 let first = block.saturating_sub(STATS_SPAN_BLOCKS) * per_block;
                 let last = ((block + STATS_SPAN_BLOCKS + 1) * per_block).min(levels.len());
-                let mut window: Vec<f32> = levels.get(first..last).unwrap_or_default().to_vec();
+                window.clear();
+                window.extend_from_slice(levels.get(first..last).unwrap_or_default());
                 if window.is_empty() {
                     return f32::NEG_INFINITY;
                 }
-                window.sort_by(f32::total_cmp);
-                let at = |q: f32| window[((window.len() - 1) as f32 * q) as usize];
-                (at(0.1) + above_floor_db).max(at(0.95) - below_peak_db)
+                let q10_idx = ((window.len() - 1) as f32 * 0.1) as usize;
+                let q95_idx = ((window.len() - 1) as f32 * 0.95) as usize;
+                let (_, &mut q10, right) = window.select_nth_unstable_by(q10_idx, f32::total_cmp);
+                let q95 = if q95_idx == q10_idx {
+                    q10
+                } else {
+                    *right
+                        .select_nth_unstable_by(q95_idx - q10_idx - 1, f32::total_cmp)
+                        .1
+                };
+                (q10 + above_floor_db).max(q95 - below_peak_db)
             })
             .collect();
         Self {
@@ -266,6 +276,9 @@ pub(super) fn voiced_fraction(samples: &[f32], rate: u32, span: (f64, f64)) -> f
     let rate_f = f64::from(rate);
     let first = ((span.0 * rate_f).max(0.0) as usize).min(samples.len());
     let last = ((span.1 * rate_f).max(0.0) as usize).min(samples.len());
+    if last <= first {
+        return 0.0;
+    }
     let audio = &samples[first..last];
     let frame = (rate / 25) as usize;
     let hop = (rate / 100) as usize;
@@ -282,15 +295,13 @@ pub(super) fn voiced_fraction(samples: &[f32], rate: u32, span: (f64, f64)) -> f
         let energy: f32 = window.iter().map(|s| s * s).sum();
         if energy.sqrt() / (frame as f32).sqrt() > peak * 0.05 {
             audible += 1;
-            let best = (min_lag..=max_lag)
-                .map(|lag| {
-                    let shifted = &audio[start + lag..start + lag + frame];
-                    let cross: f32 = window.iter().zip(shifted).map(|(a, b)| a * b).sum();
-                    let shifted_energy: f32 = shifted.iter().map(|s| s * s).sum();
-                    cross / (energy * shifted_energy).sqrt().max(1e-9)
-                })
-                .fold(f32::NEG_INFINITY, f32::max);
-            if best > 0.6 {
+            let is_voiced = (min_lag..=max_lag).any(|lag| {
+                let shifted = &audio[start + lag..start + lag + frame];
+                let cross: f32 = window.iter().zip(shifted).map(|(a, b)| a * b).sum();
+                let shifted_energy: f32 = shifted.iter().map(|s| s * s).sum();
+                cross / (energy * shifted_energy).sqrt().max(1e-9) > 0.6
+            });
+            if is_voiced {
                 voiced += 1;
             }
         }
