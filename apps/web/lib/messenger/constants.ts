@@ -71,6 +71,7 @@ SOLUTIONS:
 
 FREE ONLINE TOOLS (no account needed, works in browser):
 - Loom Video Downloader: https://cap.so/tools/loom-downloader (download any public Loom video)
+- Video Compressor: https://cap.so/tools/video-compressor (make a video file smaller in the browser, no upload)
 - Video Speed Controller: https://cap.so/tools/video-speed-controller (adjust video playback speed)
 - Video Trimmer: https://cap.so/tools/trim (trim videos in browser, no upload needed)
 - Video Converter: https://cap.so/tools/convert (convert between video formats)

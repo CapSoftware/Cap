@@ -169,6 +169,7 @@ export const syncCapKnowledgeBase = async (requestedByEmail: string) => {
 
 		"https://cap.so/tools",
 		"https://cap.so/tools/loom-downloader",
+		"https://cap.so/tools/video-compressor",
 		"https://cap.so/tools/video-speed-controller",
 		"https://cap.so/tools/trim",
 		"https://cap.so/tools/convert",
