@@ -1,4 +1,5 @@
 use crate::export_audio::{EXPORT_AUDIO_BLOCK_SAMPLES, ExportAudioError, ExportAudioSources};
+use crate::input_sounds::InputSounds;
 use cap_audio::{
     AudioData, AudioRendererTrack, DeclickStrength, DecodedAudio, FromSampleBytes, StereoMode,
     ToneFilter, VoiceAudio, VoiceEnhancer, VoiceSource, VoiceTone, VoiceToneSettings,
@@ -32,6 +33,8 @@ use tracing::{info, warn};
 /// of the recording audio in output/timeline time.
 pub type MusicTracks = HashMap<String, Arc<AudioData>>;
 
+type PlaybackInputs = (Vec<AudioSegment>, MusicTracks, Option<Arc<InputSounds>>);
+
 pub struct AudioRenderer {
     data: Vec<AudioSegment>,
     cursor: AudioRendererCursor,
@@ -44,6 +47,7 @@ pub struct AudioRenderer {
     speed_audio_processors: [Option<SpeedAudioProcessorSlot>; 2],
     speed_audio_use_counter: u64,
     voice_enhancement: VoiceEnhancementCache,
+    input_sounds: Option<Arc<InputSounds>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -217,11 +221,17 @@ impl AudioRenderer {
             speed_audio_processors: [None, None],
             speed_audio_use_counter: 0,
             voice_enhancement: VoiceEnhancementCache::default(),
+            input_sounds: None,
         }
     }
 
     pub fn with_music(mut self, music: MusicTracks) -> Self {
         self.music = music;
+        self
+    }
+
+    pub fn with_input_sounds(mut self, input_sounds: Option<Arc<InputSounds>>) -> Self {
+        self.input_sounds = input_sounds;
         self
     }
 
@@ -284,6 +294,9 @@ impl AudioRenderer {
 
             if !self.music.is_empty() && !timeline.audio_segments.is_empty() {
                 mix_music(&self.music, timeline, frame_start, written, &mut buf);
+            }
+            if let Some(input_sounds) = &self.input_sounds {
+                input_sounds.mix(&mut buf, frame_start);
             }
 
             return Some((written, buf));
@@ -437,6 +450,9 @@ impl AudioRenderer {
                     self.elapsed_samples + span_offset,
                     &joins,
                 );
+                if let Some(input_sounds) = &self.input_sounds {
+                    input_sounds.mix(output, self.elapsed_samples + span_offset);
+                }
                 emit(written + span_offset, output)?;
                 span_offset += count;
             }
@@ -455,7 +471,45 @@ impl AudioRenderer {
             self.elapsed_samples += span;
             written += span;
         }
+        let tail = self.timeline_tail_samples(timeline, samples - written);
+        let end = written + tail;
+        while written < end {
+            sources.check_cancelled()?;
+            let count = (end - written).min(EXPORT_AUDIO_BLOCK_SAMPLES);
+            let block = &mut output[..count * 2];
+            block.fill(0.0);
+            if let Some(input_sounds) = &self.input_sounds {
+                input_sounds.mix(block, self.elapsed_samples);
+            }
+            emit(written, block)?;
+            self.elapsed_samples += count;
+            written += count;
+        }
         Ok((written != 0).then_some(written))
+    }
+
+    fn timeline_tail_samples(&self, timeline: &TimelineConfiguration, remaining: usize) -> usize {
+        if remaining == 0
+            || self.elapsed_samples < self.playhead_to_samples(timeline.video_duration())
+        {
+            return 0;
+        }
+        self.playhead_to_samples(timeline.duration())
+            .saturating_sub(self.elapsed_samples)
+            .min(remaining)
+    }
+
+    fn finish_timeline_frame(
+        &mut self,
+        timeline: &TimelineConfiguration,
+        written: usize,
+        mut output: Vec<f32>,
+    ) -> Option<(usize, Vec<f32>)> {
+        let tail = self.timeline_tail_samples(timeline, output.len() / 2 - written);
+        self.elapsed_samples += tail;
+        let total = written + tail;
+        output.truncate(total * 2);
+        (total > 0).then_some((total, output))
     }
 
     fn next_transition_mapping<'a>(
@@ -536,12 +590,7 @@ impl AudioRenderer {
             written += chunk_samples;
         }
 
-        if written == 0 {
-            None
-        } else {
-            ret.truncate(written * 2);
-            Some((written, ret))
-        }
+        self.finish_timeline_frame(timeline, written, ret)
     }
 
     fn render_timeline_transition_frame_raw(
@@ -633,12 +682,7 @@ impl AudioRenderer {
             written += chunk_samples;
         }
 
-        if written == 0 {
-            None
-        } else {
-            output.truncate(written * 2);
-            Some((written, output))
-        }
+        self.finish_timeline_frame(timeline, written, output)
     }
 
     fn render_linear_frame_raw(
@@ -1581,17 +1625,17 @@ impl AudioResampler {
         &self.output_frame.data(0)[0..end]
     }
 
-    pub fn queue_and_process_frame<'a>(&'a mut self, frame: &FFAudio) -> &'a [u8] {
+    pub fn queue_and_process_frame(&mut self, frame: &FFAudio) -> Result<&[u8], ffmpeg::Error> {
         let capacity = resample_capacity(&self.context, frame.samples());
         self.prepare(capacity);
-        self.delay = self.context.run(frame, &mut self.output_frame).unwrap();
-
-        // Teeechnically this doesn't work for planar output
-        self.current_frame_data()
+        self.delay = self.context.run(frame, &mut self.output_frame)?;
+        Ok(self.current_frame_data())
     }
 
-    pub fn flush_frame(&mut self) -> Option<&[u8]> {
-        self.delay?;
+    pub fn flush_frame(&mut self) -> Result<Option<&[u8]>, ffmpeg::Error> {
+        if self.delay.is_none() {
+            return Ok(None);
+        }
 
         let pending = self
             .context
@@ -1601,13 +1645,13 @@ impl AudioResampler {
         let capacity = pending.max(1).saturating_add(16);
         self.prepare(capacity);
 
-        self.delay = self.context.flush(&mut self.output_frame).unwrap();
-
-        Some(self.current_frame_data())
+        self.delay = self.context.flush(&mut self.output_frame)?;
+        Ok(Some(self.current_frame_data()))
     }
 
-    fn reset(&mut self) {
-        *self = Self::new(self.output).unwrap();
+    fn reset(&mut self) -> Result<(), MediaError> {
+        *self = Self::new(self.output)?;
+        Ok(())
     }
 }
 
@@ -1967,6 +2011,8 @@ pub fn release_playback_audio_caches() {
 pub struct PlaybackAudioCache {
     entry: CacheEntry,
     idle_release: std::time::Duration,
+    #[cfg(test)]
+    reject_frame_after_ready: Option<std::sync::mpsc::SyncSender<()>>,
 }
 
 impl Default for PlaybackAudioCache {
@@ -1986,6 +2032,8 @@ impl PlaybackAudioCache {
         Self {
             entry,
             idle_release,
+            #[cfg(test)]
+            reject_frame_after_ready: None,
         }
     }
 
@@ -2071,6 +2119,7 @@ struct CachedProgressiveRender {
 struct ProgressiveRenderKey {
     segments: Vec<AudioSegment>,
     music: Vec<(String, Arc<AudioData>)>,
+    input_sounds: Option<u64>,
     project: Vec<u8>,
     duration_bits: u64,
     sample_rate: u32,
@@ -2081,6 +2130,7 @@ impl ProgressiveRenderKey {
     fn new(
         segments: Vec<AudioSegment>,
         music: &MusicTracks,
+        input_sounds: Option<&InputSounds>,
         project: &ProjectConfiguration,
         duration_secs: f64,
         output_info: AudioInfo,
@@ -2093,6 +2143,7 @@ impl ProgressiveRenderKey {
         Some(Self {
             segments,
             music,
+            input_sounds: input_sounds.map(InputSounds::fingerprint),
             project: audio_project_key(project)?,
             duration_bits: duration_secs.to_bits(),
             sample_rate: output_info.sample_rate,
@@ -2104,6 +2155,7 @@ impl ProgressiveRenderKey {
 impl PartialEq for ProgressiveRenderKey {
     fn eq(&self, other: &Self) -> bool {
         self.project == other.project
+            && self.input_sounds == other.input_sounds
             && self.duration_bits == other.duration_bits
             && self.sample_rate == other.sample_rate
             && self.channels == other.channels
@@ -2154,6 +2206,7 @@ fn audio_project_key(project: &ProjectConfiguration) -> Option<Vec<u8>> {
         text_anim_version: _,
         auto_zoom_version: _,
         auto_zoom_pending: _,
+        screen_motion_version: _,
         markers: _,
         audio_visuals: _,
         camera_picture: _,
@@ -2314,6 +2367,7 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> PrerenderedAudioBuffer<T> {
     fn new(
         segments: Vec<AudioSegment>,
         music: MusicTracks,
+        input_sounds: Option<Arc<InputSounds>>,
         project: &ProjectConfiguration,
         output_info: AudioInfo,
         duration_secs: f64,
@@ -2322,6 +2376,7 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> PrerenderedAudioBuffer<T> {
         Self::create(
             segments,
             music,
+            input_sounds,
             project,
             output_info,
             duration_secs,
@@ -2337,6 +2392,7 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> PrerenderedAudioBuffer<T> {
     pub fn new_cached(
         segments: Vec<AudioSegment>,
         music: MusicTracks,
+        input_sounds: Option<Arc<InputSounds>>,
         project: &ProjectConfiguration,
         output_info: AudioInfo,
         duration_secs: f64,
@@ -2346,6 +2402,7 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> PrerenderedAudioBuffer<T> {
         Self::create(
             segments,
             music,
+            input_sounds,
             project,
             output_info,
             duration_secs,
@@ -2354,9 +2411,11 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> PrerenderedAudioBuffer<T> {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn create(
         segments: Vec<AudioSegment>,
         music: MusicTracks,
+        input_sounds: Option<Arc<InputSounds>>,
         project: &ProjectConfiguration,
         output_info: AudioInfo,
         duration_secs: f64,
@@ -2371,11 +2430,14 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> PrerenderedAudioBuffer<T> {
         );
         let estimated_memory_bytes = progressive_buffer_bytes(estimated_output_samples);
 
-        let (segments, music) = if estimated_memory_bytes <= MAX_PROGRESSIVE_BUFFER_BYTES {
+        let (segments, music, input_sounds) = if estimated_memory_bytes
+            <= MAX_PROGRESSIVE_BUFFER_BYTES
+        {
             let plan = cache.and_then(|_| {
                 ProgressiveAudioBuffer::<T>::cache_plan(
                     segments.clone(),
                     &music,
+                    input_sounds.as_deref(),
                     project,
                     output_info,
                     duration_secs,
@@ -2394,6 +2456,7 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> PrerenderedAudioBuffer<T> {
             match ProgressiveAudioBuffer::new(
                 segments,
                 music,
+                input_sounds,
                 project,
                 output_info,
                 duration_secs,
@@ -2424,7 +2487,7 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> PrerenderedAudioBuffer<T> {
                 max_memory_mb = MAX_PROGRESSIVE_BUFFER_BYTES / (1024 * 1024),
                 "Using bounded streaming audio renderer for long playback"
             );
-            (segments, music)
+            (segments, music, input_sounds)
         };
 
         if let Some(cache) = cache {
@@ -2434,6 +2497,7 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> PrerenderedAudioBuffer<T> {
             mode: PrerenderedAudioBufferMode::Streaming(Box::new(StreamingAudioBuffer::new(
                 segments,
                 music,
+                input_sounds,
                 project.clone(),
                 output_info,
                 start_playhead_secs,
@@ -2444,6 +2508,7 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> PrerenderedAudioBuffer<T> {
     pub(crate) fn bounded(
         segments: Vec<AudioSegment>,
         music: MusicTracks,
+        input_sounds: Option<Arc<InputSounds>>,
         project: &ProjectConfiguration,
         output_info: AudioInfo,
         start_playhead_secs: f64,
@@ -2452,6 +2517,7 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> PrerenderedAudioBuffer<T> {
             mode: PrerenderedAudioBufferMode::Streaming(Box::new(StreamingAudioBuffer::new(
                 segments,
                 music,
+                input_sounds,
                 project.clone(),
                 output_info,
                 start_playhead_secs,
@@ -2463,7 +2529,7 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> PrerenderedAudioBuffer<T> {
         match &self.mode {
             PrerenderedAudioBufferMode::Progressive(buffer) => {
                 buffer.wait_until_ready(timeout);
-                true
+                !buffer.render.timeline.stop.load(Ordering::Acquire)
             }
             PrerenderedAudioBufferMode::Streaming(buffer) => buffer.wait_until_ready(timeout),
         }
@@ -2586,15 +2652,17 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> ProgressiveAudioBuffer<T> {
     /// small backwards drift corrections stay inside the first rendered pass.
     const START_PREROLL_SECS: f64 = 1.0;
 
+    #[allow(clippy::too_many_arguments)]
     fn new(
         segments: Vec<AudioSegment>,
         music: MusicTracks,
+        input_sounds: Option<Arc<InputSounds>>,
         project: &ProjectConfiguration,
         output_info: AudioInfo,
         duration_secs: f64,
         start_playhead_secs: f64,
         cache: Option<&PlaybackAudioCache>,
-    ) -> Result<Self, (Vec<AudioSegment>, MusicTracks)> {
+    ) -> Result<Self, PlaybackInputs> {
         // Clamp output info for FFmpeg compatibility (max 8 channels)
         let output_info = output_info.for_ffmpeg_output();
         let estimated_output_samples = progressive_buffer_samples(
@@ -2630,7 +2698,7 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> ProgressiveAudioBuffer<T> {
 
         let Some(timeline) = ProgressiveTimeline::new(estimated_output_samples, primary_start)
         else {
-            return Err((segments, music));
+            return Err((segments, music, input_sounds));
         };
         let timeline = Arc::new(timeline);
 
@@ -2656,13 +2724,17 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> ProgressiveAudioBuffer<T> {
             timeline.clone(),
             segments,
             music,
+            input_sounds,
             project.clone(),
             render_info,
             duration_secs,
             pass1_start_secs,
             ready_at_index,
             ready_tx,
+            #[cfg(test)]
+            cache.and_then(|cache| cache.reject_frame_after_ready.clone()),
         ) {
+            timeline.shut_down();
             let mut slot = lock(&timeline.retain_slot);
             slot.exited = true;
             slot.release = None;
@@ -2707,6 +2779,7 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> ProgressiveAudioBuffer<T> {
     fn cache_plan(
         segments: Vec<AudioSegment>,
         music: &MusicTracks,
+        input_sounds: Option<&InputSounds>,
         project: &ProjectConfiguration,
         output_info: AudioInfo,
         duration_secs: f64,
@@ -2717,7 +2790,14 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> ProgressiveAudioBuffer<T> {
         let shift = origin_shift(pass1_start_secs)?;
         let key = render_is_origin_independent(project, output_info, duration_secs)
             .then(|| {
-                ProgressiveRenderKey::new(segments, music, project, duration_secs, output_info)
+                ProgressiveRenderKey::new(
+                    segments,
+                    music,
+                    input_sounds,
+                    project,
+                    duration_secs,
+                    output_info,
+                )
             })
             .flatten()?;
         let (rate, channels) = (output_info.sample_rate, output_info.channels);
@@ -2926,6 +3006,7 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> StreamingAudioBuffer<T> {
     fn new(
         segments: Vec<AudioSegment>,
         music: MusicTracks,
+        input_sounds: Option<Arc<InputSounds>>,
         project: ProjectConfiguration,
         output_info: AudioInfo,
         start_playhead_secs: f64,
@@ -2956,15 +3037,15 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> StreamingAudioBuffer<T> {
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let render_info =
-                        AudioInfo::new(AudioData::SAMPLE_FORMAT, sample_rate, channels as u16)
-                            .unwrap();
+                        AudioInfo::new(AudioData::SAMPLE_FORMAT, sample_rate, channels as u16)?;
                     let mut producer = StreamingAudioProducer::<f32>::new(
                         segments,
                         music,
+                        input_sounds,
                         project,
                         render_info,
                         start_playhead_secs,
-                    );
+                    )?;
                     let mut generation = 1;
                     let mut first = start;
                     let mut position = start;
@@ -2976,7 +3057,7 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> StreamingAudioBuffer<T> {
                             first = state.requested_position.load(Ordering::Acquire);
                             position = first;
                             producer
-                                .set_playhead((first / channels) as f64 / f64::from(sample_rate));
+                                .set_playhead((first / channels) as f64 / f64::from(sample_rate))?;
                         }
                         let consumed = state.consumed_position.load(Ordering::Acquire);
                         if position
@@ -2987,7 +3068,7 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> StreamingAudioBuffer<T> {
                             std::thread::park_timeout(std::time::Duration::from_millis(10));
                             continue;
                         }
-                        producer.fill(&mut block);
+                        producer.fill(&mut block)?;
                         if state.generation.load(Ordering::Acquire) != generation {
                             continue;
                         }
@@ -3005,12 +3086,15 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> StreamingAudioBuffer<T> {
                             let _ = ready_tx.try_send(());
                         }
                     }
+                    Ok::<(), MediaError>(())
                 }));
-                if result.is_err() {
-                    state.failed.store(true, Ordering::Release);
-                    let _ = ready_tx.try_send(());
-                    warn!("Streaming audio worker failed");
+                match result {
+                    Ok(Ok(())) => return,
+                    Ok(Err(error)) => warn!(%error, "Streaming audio resampling failed"),
+                    Err(_) => warn!("Streaming audio worker failed"),
                 }
+                state.failed.store(true, Ordering::Release);
+                let _ = ready_tx.try_send(());
             })
             .map_err(|error| {
                 timeline.failed.store(true, Ordering::Release);
@@ -3163,10 +3247,11 @@ impl<T: FromSampleBytes> StreamingAudioProducer<T> {
     fn new(
         segments: Vec<AudioSegment>,
         music: MusicTracks,
+        input_sounds: Option<Arc<InputSounds>>,
         project: ProjectConfiguration,
         output_info: AudioInfo,
         start_playhead_secs: f64,
-    ) -> Self {
+    ) -> Result<Self, MediaError> {
         let output_info = output_info.for_ffmpeg_output();
         let capacity = (output_info.sample_rate as usize)
             .saturating_mul(output_info.channels)
@@ -3174,16 +3259,18 @@ impl<T: FromSampleBytes> StreamingAudioProducer<T> {
             .max(Self::PROCESSING_SAMPLES_COUNT * output_info.channels * 4);
 
         let mut buffer = Self {
-            renderer: AudioRenderer::new(segments).with_music(music),
-            resampler: AudioResampler::new(output_info).unwrap(),
+            renderer: AudioRenderer::new(segments)
+                .with_music(music)
+                .with_input_sounds(input_sounds),
+            resampler: AudioResampler::new(output_info)?,
             resampled_buffer: HeapRb::new(capacity),
             project,
             sample_rate: output_info.sample_rate,
             channels: output_info.channels,
             read_position: 0,
         };
-        buffer.set_playhead(start_playhead_secs);
-        buffer
+        buffer.set_playhead(start_playhead_secs)?;
+        Ok(buffer)
     }
 
     fn ready_window_samples(&self) -> usize {
@@ -3195,13 +3282,13 @@ impl<T: FromSampleBytes> StreamingAudioProducer<T> {
         )
     }
 
-    fn set_playhead(&mut self, playhead_secs: f64) {
-        self.resampler.reset();
+    fn set_playhead(&mut self, playhead_secs: f64) -> Result<(), MediaError> {
+        self.resampler.reset()?;
         self.resampled_buffer.clear();
         self.read_position =
             output_sample_index(playhead_secs, self.sample_rate, self.channels, usize::MAX);
         self.renderer.set_playhead(playhead_secs, &self.project);
-        self.prefill(self.ready_window_samples());
+        self.prefill(self.ready_window_samples())
     }
 
     #[cfg(test)]
@@ -3233,25 +3320,20 @@ impl<T: FromSampleBytes> StreamingAudioProducer<T> {
         self.resampled_buffer.vacant_len() <= 2 * Self::PROCESSING_SAMPLES_COUNT * self.channels
     }
 
-    fn render_chunk(&mut self) -> bool {
+    fn render_chunk(&mut self) -> Result<bool, MediaError> {
         if self.buffer_reaching_limit() {
-            return false;
+            return Ok(false);
         }
 
         let bytes_per_sample = self.resampler.output.sample_size();
-        let rendered = match self
+        let frame = self
             .renderer
             .render_frame(Self::PROCESSING_SAMPLES_COUNT, &self.project)
-        {
-            Some(frame) => self.resampler.queue_and_process_frame(&frame),
-            None => {
-                let frame = silent_audio_frame(Self::PROCESSING_SAMPLES_COUNT);
-                self.resampler.queue_and_process_frame(&frame)
-            }
-        };
+            .unwrap_or_else(|| silent_audio_frame(Self::PROCESSING_SAMPLES_COUNT));
+        let rendered = self.resampler.queue_and_process_frame(&frame)?;
 
         if rendered.is_empty() {
-            return false;
+            return Ok(false);
         }
 
         let mut typed_data = vec![T::EQUILIBRIUM; rendered.len() / bytes_per_sample];
@@ -3259,32 +3341,29 @@ impl<T: FromSampleBytes> StreamingAudioProducer<T> {
             *dest = T::from_bytes(src);
         }
         self.resampled_buffer.push_slice(&typed_data);
-        true
+        Ok(true)
     }
 
-    fn prefill(&mut self, min_samples: usize) {
-        if min_samples == 0 {
-            return;
-        }
-
+    fn prefill(&mut self, min_samples: usize) -> Result<(), MediaError> {
         let target = min_samples.min(self.resampled_buffer.capacity().get());
         while self.resampled_buffer.occupied_len() < target {
-            if !self.render_chunk() {
+            if !self.render_chunk()? {
                 break;
             }
         }
+        Ok(())
     }
 
-    fn fill(&mut self, playback_buffer: &mut [T]) {
+    fn fill(&mut self, playback_buffer: &mut [T]) -> Result<(), MediaError> {
         if self.resampled_buffer.occupied_len() < playback_buffer.len() {
-            self.prefill(playback_buffer.len());
+            self.prefill(playback_buffer.len())?;
         }
 
         let filled = self.resampled_buffer.pop_slice(playback_buffer);
         self.read_position = self.read_position.saturating_add(filled);
         playback_buffer[filled..].fill(T::EQUILIBRIUM);
 
-        self.prefill(self.ready_window_samples().max(playback_buffer.len()));
+        self.prefill(self.ready_window_samples().max(playback_buffer.len()))
     }
 }
 
@@ -3311,12 +3390,14 @@ fn spawn_progressive_render(
     timeline: Arc<ProgressiveTimeline>,
     segments: Vec<AudioSegment>,
     music: MusicTracks,
+    input_sounds: Option<Arc<InputSounds>>,
     project: ProjectConfiguration,
     render_info: AudioInfo,
     duration_secs: f64,
     pass1_start_secs: f64,
     ready_at_index: usize,
     ready_tx: std::sync::mpsc::Sender<()>,
+    #[cfg(test)] reject_frame_after_ready: Option<std::sync::mpsc::SyncSender<()>>,
 ) -> bool {
     let spawn_result = std::thread::Builder::new()
         .name("cap-audio-prerender".into())
@@ -3327,7 +3408,9 @@ fn spawn_progressive_render(
                 release: None,
                 adopted: false,
             };
-            let mut renderer = AudioRenderer::new(segments).with_music(music);
+            let mut renderer = AudioRenderer::new(segments)
+                .with_music(music)
+                .with_input_sounds(input_sounds);
 
             let chunk_size = 1024usize;
 
@@ -3356,32 +3439,22 @@ fn spawn_progressive_render(
                                watermark: &AtomicUsize,
                                ready_at: Option<usize>,
                                ready_sent: &mut bool|
-             -> bool {
-                let Ok(mut resampler) = AudioResampler::new(render_info) else {
-                    return false;
-                };
+             -> Result<bool, MediaError> {
+                let mut resampler = AudioResampler::new(render_info)?;
                 renderer.set_playhead(start_secs, &project);
 
                 let mut rendered_source = from_source;
 
                 while rendered_source < to_source {
                     if !control.should_continue() {
-                        return false;
+                        return Ok(false);
                     }
 
-                    match renderer.render_frame(chunk_size, &project) {
-                        Some(frame) => {
-                            let resampled = resampler.queue_and_process_frame(&frame);
-                            out_idx =
-                                store_progressive_samples(&timeline, resampled, out_idx, out_limit);
-                        }
-                        None => {
-                            let frame = silent_audio_frame(chunk_size);
-                            let resampled = resampler.queue_and_process_frame(&frame);
-                            out_idx =
-                                store_progressive_samples(&timeline, resampled, out_idx, out_limit);
-                        }
-                    }
+                    let frame = renderer
+                        .render_frame(chunk_size, &project)
+                        .unwrap_or_else(|| silent_audio_frame(chunk_size));
+                    let resampled = resampler.queue_and_process_frame(&frame)?;
+                    out_idx = store_progressive_samples(&timeline, resampled, out_idx, out_limit);
 
                     rendered_source += chunk_size;
                     watermark.store(out_idx, Ordering::Release);
@@ -3390,10 +3463,18 @@ fn spawn_progressive_render(
                         && out_idx >= ready_at
                     {
                         send_ready(ready_sent);
+                        #[cfg(test)]
+                        if let Some(trigger) = &reject_frame_after_ready
+                            && trigger.send(()).is_ok()
+                        {
+                            resampler
+                                .output_frame
+                                .set_channel_layout(ChannelLayout::MONO);
+                        }
                     }
                 }
 
-                while let Some(flushed) = resampler.flush_frame() {
+                while let Some(flushed) = resampler.flush_frame()? {
                     if flushed.is_empty() || out_idx >= out_limit {
                         break;
                     }
@@ -3404,7 +3485,12 @@ fn spawn_progressive_render(
                 if ready_at.is_some() {
                     send_ready(ready_sent);
                 }
-                true
+                Ok(true)
+            };
+            let fail_render = |error: MediaError| {
+                warn!(%error, "Progressive audio resampling failed");
+                timeline.shut_down();
+                false
             };
 
             // Pass 1: playhead (minus pre-roll) to the end of the timeline.
@@ -3419,7 +3505,8 @@ fn spawn_progressive_render(
                 &timeline.primary_end,
                 Some(ready_at_index),
                 &mut ready_sent,
-            );
+            )
+            .unwrap_or_else(fail_render);
 
             if pass1_ok {
                 timeline.pass1_done.store(true, Ordering::Release);
@@ -3439,6 +3526,7 @@ fn spawn_progressive_render(
                     None,
                     &mut ready_sent,
                 )
+                .unwrap_or_else(fail_render)
             } else {
                 pass1_ok
             };
@@ -3802,6 +3890,7 @@ mod tests {
         let mut buffer = PrerenderedAudioBuffer::<f32>::new(
             Vec::new(),
             MusicTracks::new(),
+            None,
             &ProjectConfiguration::default(),
             AudioRenderer::info(),
             1.0,
@@ -3828,6 +3917,7 @@ mod tests {
         let buffer = PrerenderedAudioBuffer::<f32>::new(
             Vec::new(),
             MusicTracks::new(),
+            None,
             &ProjectConfiguration::default(),
             output_info,
             duration_secs,
@@ -3885,6 +3975,7 @@ mod tests {
         let mut buffer = PrerenderedAudioBuffer::<f32>::new_cached(
             fixture.segments.clone(),
             fixture.music.clone(),
+            None,
             &fixture.project,
             output_info,
             duration,
@@ -4073,6 +4164,7 @@ mod tests {
             let mut playback = PrerenderedAudioBuffer::<f32>::new(
                 renderer.data.clone(),
                 MusicTracks::new(),
+                None,
                 &project,
                 AudioRenderer::info(),
                 duration_secs,
@@ -4138,6 +4230,7 @@ mod tests {
                 let mut playback = PrerenderedAudioBuffer::<f32>::new(
                     renderer.data.clone(),
                     MusicTracks::new(),
+                    None,
                     &project,
                     AudioRenderer::info(),
                     duration,
@@ -4493,13 +4586,16 @@ mod tests {
             let mut reference = StreamingAudioProducer::<f32>::new(
                 renderer.data.clone(),
                 MusicTracks::new(),
+                None,
                 project.clone(),
                 info,
                 0.0,
-            );
+            )
+            .unwrap();
             let mut candidate = StreamingAudioBuffer::<f32>::new(
                 renderer.data.clone(),
                 MusicTracks::new(),
+                None,
                 project.clone(),
                 info,
                 0.0,
@@ -4510,12 +4606,12 @@ mod tests {
                     for position in [0.25, 2.5, 0.75] {
                         candidate.set_playhead(position);
                     }
-                    reference.set_playhead(0.75);
+                    reference.set_playhead(0.75).unwrap();
                 }
                 assert!(candidate.wait_until_ready(Duration::from_secs(5)));
                 let mut expected = [0.0; 1024];
                 let mut actual = [0.0; 1024];
-                reference.fill(&mut expected);
+                reference.fill(&mut expected).unwrap();
                 candidate.fill(&mut actual);
                 assert_eq!(actual, expected, "rate {sample_rate}, block {block}");
             }
@@ -4536,14 +4632,18 @@ mod tests {
                 StreamingAudioProducer::<f32>::new(
                     renderer.data.clone(),
                     MusicTracks::new(),
+                    None,
                     project.clone(),
                     info,
                     0.0,
                 )
+                .unwrap()
             };
             let mut reference = make();
             let mut candidate = make();
-            reference.fill(&mut vec![0.0; sample_rate as usize / 8 * 2]);
+            reference
+                .fill(&mut vec![0.0; sample_rate as usize / 8 * 2])
+                .unwrap();
             let target = reference.current_audible_playhead(0.0);
             let rendered_before = candidate.renderer.elapsed_samples;
             assert!(candidate.try_align_prepared_playhead(target));
@@ -4554,14 +4654,14 @@ mod tests {
             );
             let mut expected = [0.0; 512 * 2];
             let mut actual = [0.0; 512 * 2];
-            reference.fill(&mut expected);
-            candidate.fill(&mut actual);
+            reference.fill(&mut expected).unwrap();
+            candidate.fill(&mut actual).unwrap();
             assert_eq!(actual, expected);
             for target in [1.0, 0.0] {
                 let before = candidate.renderer.elapsed_samples;
                 assert!(!candidate.try_align_prepared_playhead(target));
                 assert_eq!(candidate.renderer.elapsed_samples, before);
-                candidate.set_playhead(target);
+                candidate.set_playhead(target).unwrap();
                 assert!((candidate.current_audible_playhead(0.0) - target).abs() < 0.01);
             }
         }
@@ -4682,6 +4782,7 @@ mod tests {
         let mut playback_buffer = PrerenderedAudioBuffer::<f32>::new(
             segments,
             MusicTracks::new(),
+            None,
             &project,
             AudioRenderer::info(),
             3.0,
@@ -4819,6 +4920,85 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn voiceover_crosses_video_end_and_seeks_into_the_tail() {
+        let sample = 1.0 / f64::from(AudioData::SAMPLE_RATE);
+        for transition in [false, true] {
+            let mut project = music_project(Vec::new());
+            let timeline = project.timeline.as_mut().unwrap();
+            if transition {
+                timeline.segments.push(segment(1, 0.0, 1.0, 1.0));
+                timeline.transitions.push(ClipTransition {
+                    segment_index: 1,
+                    kind: ClipTransitionType::CrossFade,
+                    duration: 0.5,
+                });
+            }
+            let end = timeline.video_duration();
+            let start = end - 2.0 * sample;
+            timeline.audio_segments.push(music_track_segment(
+                "voice.wav",
+                start,
+                end + 4.0 * sample,
+                0.0,
+                0.0,
+            ));
+            let voice = vec![
+                0.1, -0.1, 0.2, -0.2, 0.3, -0.3, 0.4, -0.4, 0.5, -0.5, 0.6, -0.6,
+            ];
+            let mut music = MusicTracks::new();
+            music.insert(
+                "voice.wav".to_string(),
+                Arc::new(AudioData::from_raw_f32(voice.clone(), 2)),
+            );
+            let mut renderer = AudioRenderer::new(Vec::new()).with_music(music);
+            renderer.set_playhead(start, &project);
+            let (written, data) = renderer.render_frame_raw(20, &project).unwrap();
+            assert_eq!(written, 6);
+            assert_eq!(data, voice);
+            assert!(renderer.render_frame_raw(20, &project).is_none());
+
+            renderer.set_playhead(end + sample, &project);
+            let (written, data) = renderer.render_frame_raw(20, &project).unwrap();
+            assert_eq!(written, 3);
+            assert_eq!(data, voice[6..]);
+            assert!(renderer.render_frame_raw(20, &project).is_none());
+        }
+    }
+
+    #[test]
+    fn audio_after_video_starts_after_silence_and_stops_before_the_last_style() {
+        let sample = 1.0 / f64::from(AudioData::SAMPLE_RATE);
+        let mut project = music_project(vec![music_track_segment(
+            "voice.wav",
+            3.0 + sample,
+            3.0 + 3.0 * sample,
+            0.0,
+            0.0,
+        )]);
+        project
+            .timeline
+            .as_mut()
+            .unwrap()
+            .style_segments
+            .push(cap_project::StyleSegment {
+                start: 3.0,
+                end: 3.0 + 4.0 * sample,
+                ..Default::default()
+            });
+        let mut music = MusicTracks::new();
+        music.insert(
+            "voice.wav".to_string(),
+            Arc::new(AudioData::from_raw_f32(vec![0.2, -0.2, 0.3, -0.3], 2)),
+        );
+        let mut renderer = AudioRenderer::new(Vec::new()).with_music(music);
+        renderer.set_playhead(3.0, &project);
+        let (written, data) = renderer.render_frame_raw(8, &project).unwrap();
+        assert_eq!(written, 4);
+        assert_eq!(data, [0.0, 0.0, 0.2, -0.2, 0.3, -0.3, 0.0, 0.0]);
+        assert!(renderer.render_frame_raw(8, &project).is_none());
     }
 
     #[test]
@@ -5250,6 +5430,7 @@ mod tests {
             PrerenderedAudioBuffer::new(
                 self.segments.clone(),
                 self.music.clone(),
+                None,
                 &self.project,
                 output_info,
                 self.duration(),
@@ -5266,6 +5447,7 @@ mod tests {
             PrerenderedAudioBuffer::new_cached(
                 self.segments.clone(),
                 self.music.clone(),
+                None,
                 &self.project,
                 output_info,
                 self.duration(),
@@ -5360,10 +5542,13 @@ mod tests {
                 Some(frame) => frame,
                 None => silent_audio_frame(1024),
             };
-            store(resampler.queue_and_process_frame(&frame), &mut out_idx);
+            store(
+                resampler.queue_and_process_frame(&frame).unwrap(),
+                &mut out_idx,
+            );
             rendered += 1024;
         }
-        while let Some(flushed) = resampler.flush_frame() {
+        while let Some(flushed) = resampler.flush_frame().unwrap() {
             if flushed.is_empty() || out_idx >= out_limit {
                 break;
             }
@@ -5646,6 +5831,7 @@ mod tests {
             let mut streaming = PrerenderedAudioBuffer::<f32>::new(
                 fixture.segments.clone(),
                 fixture.music.clone(),
+                None,
                 &fixture.project,
                 output_info,
                 duration,
@@ -5759,6 +5945,60 @@ mod tests {
     }
 
     #[test]
+    fn audio_resampler_failure_evicts_a_partially_rendered_cache_entry() {
+        use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+
+        let _reuse = CACHE_RELEASE.read().unwrap_or_else(PoisonError::into_inner);
+        let fixture = ProgressiveFixture::new();
+        let output_info = stereo_48k();
+        let cache = PlaybackAudioCache::default();
+        let (reject, trigger) = sync_channel(0);
+        let first = fixture.cached(
+            &PlaybackAudioCache {
+                reject_frame_after_ready: Some(reject),
+                ..cache.clone()
+            },
+            output_info,
+            0.0,
+        );
+        let PrerenderedAudioBufferMode::Progressive(buffer) = &first.mode else {
+            panic!("expected progressive audio");
+        };
+        let timeline = &buffer.render.timeline;
+        let ready = buffer.ready_rx.as_ref().unwrap();
+        let timeout = std::time::Duration::from_secs(10);
+        ready.recv_timeout(timeout).unwrap();
+        assert!(timeline.covers(
+            0,
+            ProgressiveAudioBuffer::<f32>::ready_window_samples(output_info)
+        ));
+        assert!(
+            lock(&cache.entry)
+                .as_ref()
+                .is_some_and(|cached| Arc::ptr_eq(&cached.render.timeline, timeline))
+        );
+
+        trigger.recv_timeout(timeout).unwrap();
+        drop(trigger);
+        assert_eq!(
+            ready.recv_timeout(timeout),
+            Err(RecvTimeoutError::Disconnected)
+        );
+        assert!(timeline.stop.load(Ordering::Acquire));
+        assert!(!timeline.complete.load(Ordering::Acquire));
+        assert!(!timeline.retained.load(Ordering::Acquire));
+        assert!(lock(&cache.entry).is_none());
+
+        let mut replay = fixture.cached(&cache, output_info, 0.0);
+        assert!(!Arc::ptr_eq(timeline, &progressive_timeline(&replay)));
+        assert_bit_identical(
+            &read_everything(&mut replay),
+            &fixture.reference(output_info, 0.0),
+            "replay after a failed render",
+        );
+    }
+
+    #[test]
     fn an_unrendered_start_renders_fresh() {
         let fixture = ProgressiveFixture::new();
         let output_info = stereo_48k();
@@ -5846,6 +6086,11 @@ mod tests {
                     glide_direction: Default::default(),
                     glide_speed: 1.0,
                     instant_animation: false,
+                    in_speed: 1.0,
+                    out_speed: 1.0,
+                    instant_in: false,
+                    instant_out: false,
+                    separate_transition_speeds: false,
                     edge_snap_ratio: 0.1,
                 }]
             }),
@@ -6020,6 +6265,7 @@ mod tests {
         let plan = ProgressiveAudioBuffer::<f32>::cache_plan(
             fixture.segments.clone(),
             &fixture.music,
+            None,
             &fixture.project,
             output_info,
             fixture.duration(),
@@ -6035,6 +6281,7 @@ mod tests {
         let fresh = ProgressiveAudioBuffer::<f32>::new(
             fixture.segments.clone(),
             fixture.music.clone(),
+            None,
             &fixture.project,
             output_info,
             fixture.duration(),
@@ -6183,13 +6430,90 @@ mod tests {
     }
 
     #[test]
+    fn audio_resampler_returns_a_rejected_frame_error_and_can_resume() {
+        ffmpeg::init().unwrap();
+        let mut resampler = AudioResampler::new(AudioRenderer::info()).unwrap();
+        let mut frame = stereo_frame(0, 1024, 0.5, 0.5);
+        frame.set_rate(44_100);
+        assert_eq!(
+            resampler.queue_and_process_frame(&frame),
+            Err(ffmpeg::Error::InputChanged)
+        );
+
+        frame.set_rate(AudioData::SAMPLE_RATE);
+        let bytes = resampler.queue_and_process_frame(&frame).unwrap();
+        assert_eq!(bytes.len(), 1024 * 2 * f32::BYTE_SIZE);
+    }
+
+    #[test]
+    fn audio_resampler_propagates_a_flush_error_without_exposing_stale_samples() {
+        ffmpeg::init().unwrap();
+        let mut resampler =
+            AudioResampler::new(AudioRenderer::info().with_sample_rate(44_100)).unwrap();
+        let frame = stereo_frame(0, 1024, 0.5, 0.5);
+        assert!(
+            !resampler
+                .queue_and_process_frame(&frame)
+                .unwrap()
+                .is_empty()
+        );
+        resampler
+            .output_frame
+            .set_channel_layout(ChannelLayout::MONO);
+        assert_eq!(resampler.flush_frame(), Err(ffmpeg::Error::OutputChanged));
+    }
+
+    #[test]
+    fn audio_resampler_invalid_output_rate_fails_progressive_readiness() {
+        ffmpeg::init().unwrap();
+        let buffer = PrerenderedAudioBuffer::<f32>::new(
+            Vec::new(),
+            MusicTracks::new(),
+            None,
+            &ProjectConfiguration::default(),
+            AudioRenderer::info().with_sample_rate(0),
+            1.0,
+            0.0,
+        );
+        assert!(!buffer.wait_until_ready(std::time::Duration::from_secs(5)));
+        let PrerenderedAudioBufferMode::Progressive(buffer) = &buffer.mode else {
+            panic!("expected progressive audio");
+        };
+        assert!(!buffer.render.timeline.complete.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn audio_resampler_streaming_worker_rejects_a_failed_chunk() {
+        ffmpeg::init().unwrap();
+        let mut producer = StreamingAudioProducer::<f32>::new(
+            Vec::new(),
+            MusicTracks::new(),
+            None,
+            ProjectConfiguration::default(),
+            AudioRenderer::info(),
+            0.0,
+        )
+        .unwrap();
+        let queued = producer.resampled_buffer.occupied_len();
+        producer
+            .resampler
+            .output_frame
+            .set_channel_layout(ChannelLayout::MONO);
+        assert!(matches!(
+            producer.render_chunk(),
+            Err(MediaError::FFmpeg(ffmpeg::Error::OutputChanged))
+        ));
+        assert_eq!(producer.resampled_buffer.occupied_len(), queued);
+    }
+
+    #[test]
     fn audio_resampler_downmixes_every_frame_to_mono() {
         ffmpeg::init().unwrap();
         let mut resampler =
             AudioResampler::new(AudioInfo::new_raw(AudioData::SAMPLE_FORMAT, 48_000, 1)).unwrap();
         for frame_index in 0..8 {
             let frame = stereo_frame(frame_index, 1024, 0.5, 0.5);
-            let out = resampled(resampler.queue_and_process_frame(&frame));
+            let out = resampled(resampler.queue_and_process_frame(&frame).unwrap());
             assert_eq!(out.len(), 1024, "frame {frame_index} must not stall");
             let peak = out.iter().fold(0f32, |peak, v| peak.max(v.abs()));
             assert!(
@@ -6210,7 +6534,7 @@ mod tests {
             ))
             .unwrap();
             let frame = stereo_frame(0, 1024, 0.5, 0.25);
-            let out = resampled(resampler.queue_and_process_frame(&frame));
+            let out = resampled(resampler.queue_and_process_frame(&frame).unwrap());
             let channels = usize::from(channels);
             assert_eq!(out.len(), 1024 * channels);
             for channel in 0..channels {
@@ -6243,7 +6567,7 @@ mod tests {
         let mut total = 0usize;
         for frame_index in 0..frames {
             let frame = stereo_frame(frame_index, 1024, 0.5, 0.5);
-            total += resampled(resampler.queue_and_process_frame(&frame)).len() / 2;
+            total += resampled(resampler.queue_and_process_frame(&frame).unwrap()).len() / 2;
             let backlog = resampler
                 .context
                 .delay()
@@ -6253,7 +6577,7 @@ mod tests {
                 "{rate} Hz frame {frame_index}: {backlog} output frames held back inside the resampler"
             );
         }
-        while let Some(flushed) = resampler.flush_frame() {
+        while let Some(flushed) = resampler.flush_frame().unwrap() {
             if flushed.is_empty() {
                 break;
             }

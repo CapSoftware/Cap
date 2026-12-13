@@ -156,12 +156,9 @@ fn journal_path() -> PathBuf {
     crate::store::app_data_dir().join(JOURNAL_FILE)
 }
 
-fn current_owner_id() -> Option<String> {
-    crate::store::store_section("auth")
-        .get("user_id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-        .map(str::to_string)
+fn cleanup_identity() -> Option<(String, String)> {
+    let (server, owner) = auth::upload_identity();
+    Some((server, owner.filter(|id| !id.is_empty())?))
 }
 
 fn retry_delay(attempts: u32) -> i64 {
@@ -355,14 +352,14 @@ fn abandon_at(
 /// panic or aborted discard during startup still gets its server copy
 /// deleted on the next sweep.
 pub(crate) fn begin(video_id: &str, project_dir: &Path) {
-    let Some(owner_id) = current_owner_id() else {
+    let Some((server, owner_id)) = cleanup_identity() else {
         return;
     };
     begin_at(
         &journal_path(),
         video_id,
         Some(project_dir.to_path_buf()),
-        auth::server_url(),
+        server,
         owner_id,
         now(),
     );
@@ -385,7 +382,7 @@ pub(crate) fn forget_verified(video_id: &str) -> bool {
 }
 
 pub(crate) fn abandon(video_id: &str, reason: CleanupReason, cause: Option<StartFailureCause>) {
-    let identity = current_owner_id().map(|owner| (auth::server_url(), owner));
+    let identity = cleanup_identity();
     abandon_at(&journal_path(), video_id, reason, cause, identity, now());
 }
 
@@ -421,7 +418,8 @@ fn meta_claims(meta: &RecordingMeta, video_id: &str) -> bool {
 /// Whether a recording folder holds media a crash or a cancelled start must
 /// not delete.
 pub(crate) fn project_holds_media(project: &Path) -> bool {
-    has_recorded_media(&project.join("content"), MEDIA_SCAN_DEPTH)
+    crate::instant_integrity::require_finished(&project.join("content")).is_err()
+        || has_recorded_media(&project.join("content"), MEDIA_SCAN_DEPTH)
 }
 
 /// True when the folder holds recorded media, or when part of it cannot be
@@ -465,7 +463,8 @@ fn project_needs_video(project: &Path, meta: Option<&RecordingMeta>, interrupted
     !matches!(
         meta.inner,
         RecordingMetaInner::Instant(InstantRecordingMeta::InProgress { .. })
-    ) || (interrupted && has_recorded_media(&project.join("content"), MEDIA_SCAN_DEPTH))
+    ) || require_recording_uploadable(project, meta).is_err()
+        || (interrupted && has_recorded_media(&project.join("content"), MEDIA_SCAN_DEPTH))
 }
 
 /// True when a local recording that must not lose its server copy points at
@@ -484,6 +483,11 @@ fn locally_protected(
     interrupted: bool,
     start_project: Option<&Path>,
 ) -> bool {
+    if let Some(project) = start_project
+        && crate::instant_integrity::require_finished(&project.join("content")).is_err()
+    {
+        return true;
+    }
     if interrupted && let Some(project) = start_project {
         match project.try_exists() {
             Ok(true) => {
@@ -594,7 +598,7 @@ fn crashed_without_media(project: &Path, launched_at: i64, now: i64) -> Option<E
         return None;
     }
     let _ownership = cap_recording::upload_resume::UploadLock::acquire(project).ok()?;
-    if has_recorded_media(&project.join("content"), MEDIA_SCAN_DEPTH) {
+    if require_recording_uploadable(project, &meta).is_err() || project_holds_media(project) {
         return None;
     }
     Some(Entry {
@@ -627,7 +631,8 @@ fn mark_crashed_recording_failed(project: &Path, video_id: &str) {
         meta.inner,
         RecordingMetaInner::Instant(InstantRecordingMeta::InProgress { .. })
     ) || !meta_claims(&meta, video_id)
-        || has_recorded_media(&project.join("content"), MEDIA_SCAN_DEPTH)
+        || require_recording_uploadable(project, &meta).is_err()
+        || project_holds_media(project)
     {
         return;
     }
@@ -763,6 +768,9 @@ impl SweepBackend for LiveSweep {
             auth::UploadRequestContext::for_upload(&entry.server_url, Some(&entry.owner_id))
                 .map_err(|error| error.to_string())?;
         let query = delete_query(entry.effective_reason(), entry.cause);
+        if let Some(project) = &entry.project_dir {
+            crate::instant_integrity::require_finished(&project.join("content"))?;
+        }
         context
             .run(delete_instant_video_with_query(
                 &entry.video_id,
@@ -1462,6 +1470,37 @@ mod tests {
     }
 
     #[test]
+    fn a_marked_crash_is_never_adopted_or_reclassified_as_an_empty_start() {
+        for marker in [".instant-video-incomplete", ".instant-audio-incomplete"] {
+            let fixture = Fixture::new();
+            let recordings = fixture.recordings();
+            let project = crashed_project(
+                &recordings,
+                "crashed.cap",
+                queue::UploadPhase::Recording,
+                3600,
+            );
+            let dirs = std::slice::from_ref(&recordings);
+            let now = now();
+            assert!(crashed_without_media(&project, now, now).is_some());
+            std::fs::write(project.join("content").join(marker), []).unwrap();
+            assert!(project_holds_media(&project));
+            assert_eq!(adopt_crashed_at(&fixture.journal(), dirs, now, now), 0);
+            assert!(locally_protected(dirs, "video", true, Some(&project)));
+            assert!(locally_protected(dirs, "video", false, None));
+            mark_crashed_recording_failed(&project, "video");
+            assert!(matches!(
+                RecordingMeta::load_for_project(&project).unwrap().inner,
+                RecordingMetaInner::Instant(InstantRecordingMeta::InProgress { .. })
+            ));
+            assert_eq!(
+                queue::read_state(&project).unwrap().unwrap().phase,
+                queue::UploadPhase::Recording
+            );
+        }
+    }
+
+    #[test]
     fn a_crashed_recording_is_left_alone_unless_it_is_certainly_abandoned() {
         use queue::UploadPhase;
         let now = now();
@@ -1652,12 +1691,22 @@ mod tests {
             true,
             Some(&unmounted),
         ));
-        assert!(!locally_protected(
-            std::slice::from_ref(&recordings),
-            "video",
-            false,
-            Some(&unmounted),
-        ));
+        // macOS must resolve the project to check for a writer in another process.
+        assert_eq!(
+            locally_protected(&[recordings], "video", false, Some(&unmounted)),
+            cfg!(target_os = "macos")
+        );
+    }
+
+    #[test]
+    fn a_failed_start_is_kept_when_its_content_cannot_be_checked() {
+        let fixture = Fixture::new();
+        let project = fixture.0.path().join("start.cap");
+        std::fs::create_dir(&project).unwrap();
+        assert!(!locally_protected(&[], "video", false, Some(&project)));
+
+        std::fs::write(project.join("content"), b"not a directory").unwrap();
+        assert!(locally_protected(&[], "video", false, Some(&project)));
     }
 
     #[test]

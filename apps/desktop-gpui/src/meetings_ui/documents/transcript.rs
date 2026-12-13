@@ -2,7 +2,7 @@ use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     rc::Rc,
-    sync::atomic::Ordering,
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 
@@ -23,7 +23,7 @@ use gpui::{
 
 use super::{
     CopySelection, DeleteSelection, ExtendSelectionDown, ExtendSelectionUp, FindInTranscript,
-    SelectionDown, SelectionUp, TRANSCRIPT_CONTEXT, commands, doodles, export, format,
+    SelectionDown, SelectionUp, TRANSCRIPT_CONTEXT, commands, doodles, evidence, export, format,
     home::emphasised,
     player::{self, Player},
     style::{self, COLUMN_WIDTH, Palette, column_padding},
@@ -42,7 +42,7 @@ pub struct TurnRow {
     pub speaker: Option<String>,
     pub speaker_id: Option<u32>,
     pub label: String,
-    /// The label is a stand-in ("Person 2", "You"), not someone's name, so
+    /// The label is a stand-in ("Person 2", "Me"), not someone's name, so
     /// renaming starts with it selected and typing replaces it.
     pub placeholder: bool,
     pub color: Option<usize>,
@@ -58,6 +58,18 @@ pub struct TurnRow {
     pub left_out: bool,
 }
 
+impl TurnRow {
+    /// The label as drawn: a stand-in when it is someone's real name and
+    /// streaming mode is on.
+    pub fn shown_label(&self) -> String {
+        if self.placeholder {
+            self.label.clone()
+        } else {
+            crate::streaming_mode::person(&self.label).into_owned()
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TRow {
     Minute { minute: u64, label: String },
@@ -69,6 +81,14 @@ pub fn minute_label(started_at: Option<DateTime<Utc>>, minute: u64) -> String {
         Some(at) => format::clock(format::local(at + chrono::Duration::minutes(minute as i64))),
         None => format_timestamp(minute * 60_000),
     }
+}
+
+pub fn unnamed_user(rows: &[TRow]) -> Option<&TurnRow> {
+    let label = tr::documents::transcript::you();
+    rows.iter().find_map(|row| match row {
+        TRow::Turn(turn) if turn.placeholder && turn.label == label => Some(turn),
+        _ => None,
+    })
 }
 
 pub fn build_rows(
@@ -258,6 +278,8 @@ pub struct TranscriptView {
     focus: FocusHandle,
     list: ListState,
     rows: Rc<Vec<TRow>>,
+    passages: Arc<Vec<evidence::Passage>>,
+    audio_revision: u64,
     live: bool,
     loaded: bool,
     hidden: HashSet<String>,
@@ -576,6 +598,8 @@ impl TranscriptView {
             focus: cx.focus_handle(),
             list,
             rows: Rc::new(Vec::new()),
+            passages: Arc::default(),
+            audio_revision: 0,
             live: false,
             loaded: false,
             hidden: HashSet::new(),
@@ -658,6 +682,7 @@ impl TranscriptView {
         self.hidden.clear();
         self.doc_id = id;
         self.rows = Rc::new(Vec::new());
+        self.passages = Arc::default();
         self.selection = None;
         self.renaming = None;
         self.find = None;
@@ -682,10 +707,16 @@ impl TranscriptView {
             .meta
             .as_ref()
             .and_then(|m| m.meeting.as_ref())
-            .map(|m| m.audio.len())
-            != meta.meeting.as_ref().map(|m| m.audio.len());
+            .map(|m| (&m.audio, m.extra.get("audioParts")))
+            != meta
+                .meeting
+                .as_ref()
+                .map(|m| (&m.audio, m.extra.get("audioParts")));
         self.meta = Some(meta);
         if audio_changed {
+            self.player = None;
+            self.player_tick = None;
+            self.audio_revision = self.audio_revision.wrapping_add(1);
             self.load_player(cx);
         }
         self.changed(cx);
@@ -782,6 +813,11 @@ impl TranscriptView {
             .and_then(|m| m.read(cx).active().map(|a| a.doc_id == id))
             .unwrap_or(false);
         if let Some((rows, finals)) = live_rows {
+            self.load = None;
+            if !self.passages.is_empty() {
+                self.passages = Arc::default();
+                self.changed(cx);
+            }
             if let Some(finals) = finals
                 && self.announcer.observe(&id, &rows, &finals)
             {
@@ -811,12 +847,12 @@ impl TranscriptView {
                 if this.doc_id.as_deref() != Some(id.as_str()) {
                     return;
                 }
-                let rows = build_rows(
-                    &transcript,
-                    started_at,
-                    self_name.as_deref(),
-                    &this.hidden,
-                );
+                let rows = build_rows(&transcript, started_at, self_name.as_deref(), &this.hidden);
+                let passages = evidence::passages(&transcript, &this.hidden);
+                if *this.passages != passages {
+                    this.passages = Arc::new(passages);
+                    this.changed(cx);
+                }
                 this.loaded = true;
                 let suggestions: HashMap<u32, String> = this
                     .meta
@@ -885,7 +921,7 @@ impl TranscriptView {
             .rev()
             .filter_map(|row| match row {
                 TRow::Turn(turn) if !turn.text.trim().is_empty() => Some((
-                    turn.label.clone(),
+                    turn.shown_label(),
                     match turn.color {
                         None => self.palette.accent,
                         Some(i) => self.palette.speaker(i),
@@ -926,9 +962,17 @@ impl TranscriptView {
         (first(|t| t.left_out), first(|t| t.disowned))
     }
 
-    /// Changes whenever the lines do.
-    pub fn rows_revision(&self) -> usize {
-        Rc::as_ptr(&self.rows) as usize
+    pub(super) fn source_revision(&self) -> (usize, usize, u64) {
+        (
+            Rc::as_ptr(&self.rows) as usize,
+            Arc::as_ptr(&self.passages) as usize,
+            self.audio_revision,
+        )
+    }
+
+    pub(super) fn source_audio(&self) -> Option<(Arc<Vec<evidence::Passage>>, Vec<player::Part>)> {
+        let player = self.player.as_ref()?;
+        Some((self.passages.clone(), player.parts.clone()))
     }
 
     pub fn lead_count(&self) -> usize {
@@ -1003,7 +1047,7 @@ impl TranscriptView {
         self.rows
             .iter()
             .filter_map(|row| match row {
-                TRow::Turn(turn) if !turn.partial => Some((
+                TRow::Turn(turn) if !turn.partial && !turn.left_out => Some((
                     turn.text.clone(),
                     turn.label.clone(),
                     turn.start_ms,
@@ -1232,12 +1276,21 @@ impl TranscriptView {
         if right.is_empty() || right == spell.wrong {
             return;
         }
-        meetings.update(cx, |m, cx| {
+        let saved = meetings.update(cx, |m, cx| {
             m.always_spell(&doc_id, &spell.wrong, &right, cx)
         });
         self.root
             .update(cx, |root, cx| {
-                root.show_toast(tr::documents::transcript::spelled(right), None, None, cx)
+                if saved {
+                    root.show_toast(tr::documents::transcript::spelled(right), None, None, cx);
+                } else {
+                    root.show_toast(
+                        tr::recordings_overlay::progress::save_failed(),
+                        None,
+                        None,
+                        cx,
+                    );
+                }
             })
             .ok();
     }
@@ -1650,6 +1703,14 @@ impl TranscriptView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if crate::streaming_mode::enabled() {
+            self.root
+                .update(cx, |root, cx| {
+                    root.show_toast(tr::streaming_mode::rename_blocked(), None, None, cx)
+                })
+                .ok();
+            return;
+        }
         let input = cx.new(|cx| {
             let mut input = TextInputState::single_line(window, cx);
             input.set_text(turn.label.clone(), cx);
@@ -1851,6 +1912,7 @@ impl TranscriptView {
     }
 
     fn finish_rename(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        let name = name.filter(|_| !crate::streaming_mode::enabled());
         let Some(rename) = self.renaming.take() else {
             return;
         };
@@ -1894,7 +1956,7 @@ impl TranscriptView {
             self.root
                 .update(cx, |root, cx| {
                     root.show_toast(
-                        tr::documents::toast::moved_line(&name),
+                        tr::documents::toast::moved_line(&crate::streaming_mode::person(&name)),
                         Some((tr::documents::toast::undo().into(), action)),
                         None,
                         cx,
@@ -1951,7 +2013,7 @@ impl TranscriptView {
                 self.root
                     .update(cx, |root, cx| {
                         root.show_toast(
-                            tr::documents::toast::renamed(&name),
+                            tr::documents::toast::renamed(&crate::streaming_mode::person(&name)),
                             Some((tr::documents::toast::undo().into(), action)),
                             None,
                             cx,
@@ -1961,6 +2023,18 @@ impl TranscriptView {
             }
         }
         self.changed(cx);
+    }
+
+    /// How a label from [`Self::people`] is drawn: hidden while streaming
+    /// unless it is a stand-in such as "Person 2".
+    pub fn shown_name(&self, label: &str) -> String {
+        self.rows
+            .iter()
+            .find_map(|row| match row {
+                TRow::Turn(turn) if turn.label == label => Some(turn.shown_label()),
+                _ => None,
+            })
+            .unwrap_or_else(|| crate::streaming_mode::person(label).into_owned())
     }
 
     /// Everyone heard, by the label the transcript shows and their colour,
@@ -1982,6 +2056,24 @@ impl TranscriptView {
         out
     }
 
+    /// The names the summary may use for these people. AI notes call an
+    /// unnamed user by the prompt's English label, not the one shown here,
+    /// so that label is added for the same person.
+    pub fn summary_people(&self) -> Vec<(String, gpui::Hsla)> {
+        let mut out = self.people();
+        let prompt = SpeakerLabel::User.english(None);
+        if !out.iter().any(|(name, _)| *name == prompt)
+            && let Some(turn) = unnamed_user(&self.rows)
+        {
+            let color = match turn.color {
+                None => self.palette.accent,
+                Some(i) => self.palette.speaker(i),
+            };
+            out.push((prompt, color));
+        }
+        out
+    }
+
     /// Opens the rename popover for whoever the transcript labels `label`
     /// (a name clicked in the summary).
     pub fn rename_label(
@@ -1991,10 +2083,18 @@ impl TranscriptView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let turn = self.rows.iter().find_map(|row| match row {
-            TRow::Turn(turn) if turn.label == label => Some(turn.clone()),
-            _ => None,
-        });
+        let turn = self
+            .rows
+            .iter()
+            .find_map(|row| match row {
+                TRow::Turn(turn) if turn.label == label => Some(turn.clone()),
+                _ => None,
+            })
+            .or_else(|| {
+                (label == SpeakerLabel::User.english(None))
+                    .then(|| unnamed_user(&self.rows).cloned())
+                    .flatten()
+            });
         if let Some(turn) = turn {
             self.start_rename(turn, at, window, cx);
         }
@@ -2150,6 +2250,15 @@ impl TranscriptView {
         self.changed(cx);
     }
 
+    pub(super) fn play_excerpt(&mut self, excerpt: evidence::Excerpt, cx: &mut Context<Self>) {
+        let Some(player) = self.player.as_ref() else {
+            return;
+        };
+        player.play_excerpt(excerpt);
+        self.ensure_player_tick(cx);
+        self.changed(cx);
+    }
+
     fn play_from(&mut self, ms: u64, cx: &mut Context<Self>) {
         let Some(player) = self.player.as_ref() else {
             return;
@@ -2279,10 +2388,12 @@ impl TranscriptView {
                     .is_none()
                     .then(|| turn.speaker_id.and_then(|id| self.suggestions.get(&id)))
                     .flatten()
-                    .map(|name| tr::documents::transcript::maybe(name));
+                    .map(|name| {
+                        tr::documents::transcript::maybe(&crate::streaming_mode::person(name))
+                    });
                 let label = speaker_badge(
                     SharedString::from(format!("speaker-{index}")),
-                    turn.label.clone(),
+                    turn.shown_label(),
                     hint,
                     color,
                     editing,
@@ -2900,6 +3011,9 @@ impl Element for PageScroll {
 impl Render for TranscriptView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.palette.keyboard = crate::ui::keyboard_nav::active(window, cx);
+        if crate::streaming_mode::enabled() && self.renaming.is_some() {
+            self.finish_rename(None, cx);
+        }
         // The window redraws when it gains or loses focus; lines finished
         // while it was in the background (or the transcript was collapsed)
         // are not read on return. What is there on return is noted right
@@ -3191,7 +3305,8 @@ pub(super) fn not_me_message(
                 })
             })
         });
-        tr::documents::toast::moved_line(&name.unwrap_or_default()).into()
+        let name = name.unwrap_or_default();
+        tr::documents::toast::moved_line(&crate::streaming_mode::person(&name)).into()
     })
 }
 

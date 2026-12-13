@@ -28,6 +28,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
     path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
@@ -42,7 +43,7 @@ use cap_meetings::{
     session::{OwnCall, Session, SessionAction, SessionState, Warning},
     settings::{Engine, Language, MeetingSettings, Microphone},
     templates::{self, Template},
-    transcript::{EchoConfig, LogLine, Transcript, Utterance, append_jsonl},
+    transcript::{EchoConfig, EchoReport, LogLine, Transcript, Utterance, Word, append_jsonl},
 };
 use cap_recording::feeds::microphone::{
     AddSender, MicrophoneFeed, MicrophoneSamples, RemoveSender,
@@ -57,8 +58,10 @@ pub use cap_calendar::{Agenda, CalendarEvent};
 pub use cap_meetings::{session::StopReason, transcript::Source};
 pub use capture::{CaptureStats, HealthIssue, SourceHealth};
 pub use cloud::Capabilities;
+pub(crate) use cloud::RepairAccess;
 pub use engine::EngineStatus;
 pub use generate::{AskAnswer, AskTurn, GenerateOptions, NotesError};
+pub use input_kind::{pickable_input, pickable_inputs};
 
 use capture::{CaptureConfig, CaptureEvent, MeetingCapture, MicInput};
 use engine::{
@@ -106,10 +109,41 @@ const RESUMED_LINE: Duration = Duration::from_secs(20);
 /// stays in its ledger and is finished at the next launch.
 const QUIT_DRAIN: Duration = Duration::from_secs(10);
 const HEALTH_TICK: Duration = Duration::from_secs(1);
+/// A microphone picked while a note records moves that note to it (macOS;
+/// elsewhere from the next note).
+pub const MIC_FOLLOWS_SETTING: bool = cfg!(target_os = "macos");
+
+/// Whether picking `picked` again, when it is already what is set, is a new
+/// try at moving the note: a microphone picked by name may not have opened
+/// the time before (it was unplugged), and the menu still shows it chosen.
+pub fn pick_retries(picked: &Microphone, set: &Microphone) -> bool {
+    picked == set && matches!(picked, Microphone::Named(_))
+}
+
+/// Whether a microphone picked now moves the note that is recording, where
+/// `follows` says this computer moves one at all. Not while a screen
+/// recording runs: it holds the feed, and the note follows its microphone.
+pub fn pick_moves_note(follows: bool, screen_idle: bool) -> bool {
+    follows && screen_idle
+}
+
+/// An input a closed lid moved to that has sent too little to judge by now
+/// counts as showing no real signal. An input that sends is judged about
+/// 3.7 s in (its settle, then the frames judged), which leaves room.
+const LID_TRIAL_LONGEST: Duration = Duration::from_millis(4_500);
+/// A lid-closed lookup that takes longer than this (an input the audio
+/// system holds up, for 30 s on some Macs) no longer keeps the note waiting
+/// silently: it goes on without the answer, which still moves it later.
+const LID_LOOKUP_BOUND: Duration = Duration::from_secs(3);
 const DISK_CHECK_EVERY: Duration = Duration::from_secs(30);
 const NO_TAP_CALLBACKS_AFTER: Duration = Duration::from_secs(3);
-const LOCAL_MODELS: [&str; 4] = ["best", "best-max", "medium", "small"];
-/// Cap Notes is tuned for one speech model and asks for that one.
+const LOCAL_MODELS: [&str; 5] = [
+    crate::transcription::NANO_MODEL,
+    "best",
+    "best-max",
+    "medium",
+    "small",
+];
 pub const NOTES_MODEL: &str = "best";
 /// Where that model cannot run (a Mac without Apple silicon) or cannot write
 /// the meeting's language, the model that can.
@@ -131,6 +165,7 @@ pub enum StartSource {
     Into {
         doc_id: String,
         event_id: Option<String>,
+        new_plain_note: bool,
     },
 }
 
@@ -142,6 +177,10 @@ pub const STILL_STARTING: &str = "a recording is still starting";
 /// open: the call output's first look (1.5 s), a followed output (3 s) and
 /// the default output (5 s).
 const NO_MIC_WAIT: Duration = Duration::from_secs(10);
+/// The lid-closed input lookup waits for the note's first microphone sample,
+/// checked this often, at most this many times.
+const FIRST_SAMPLE_CHECK: Duration = Duration::from_millis(50);
+const FIRST_SAMPLE_CHECKS: u32 = 40;
 
 /// Whether a start with no microphone goes ahead, from what came of the
 /// computer audio's first open (`None`: no answer in time). `wanted`: the
@@ -281,6 +320,9 @@ pub struct ActiveMeeting {
     pub audio_failed: bool,
     /// The disk is almost full.
     pub low_disk: bool,
+    /// The lid is closed and Auto found nothing but the built-in microphone,
+    /// which can't hear with it closed.
+    pub lid_closed: bool,
 }
 
 impl ActiveMeeting {
@@ -335,16 +377,19 @@ pub struct NotesState {
 const NOTES_RETRY_SECS: [u64; 5] = [2, 5, 10, 30, 60];
 const NOTES_RETRY_FOR: Duration = Duration::from_secs(30 * 60);
 
+const EMPTY_SUMMARY: &str = "the summary was empty";
+
 /// Failures worth trying again: the network or the server, never a
-/// refusal that would only repeat.
+/// refusal that would only repeat, nor an answer that held no summary
+/// (that one is not asked for again by itself).
 pub fn notes_retryable(error: &NotesError) -> bool {
-    matches!(
-        error,
-        NotesError::Offline(_)
-            | NotesError::Interrupted(_)
-            | NotesError::Failed(_)
-            | NotesError::RateLimited { .. }
-    )
+    match error {
+        NotesError::Failed(reason) => reason != EMPTY_SUMMARY,
+        NotesError::Offline(_) | NotesError::Interrupted(_) | NotesError::RateLimited { .. } => {
+            true
+        }
+        _ => false,
+    }
 }
 
 /// A wait on the network, not on Cap: only then is it the connection.
@@ -498,6 +543,10 @@ impl ChoiceUndo {
 #[derive(Clone, Debug, PartialEq)]
 pub enum MeetingEvent {
     SettingsChanged,
+    MicNotSwitched {
+        doc_id: String,
+        name: String,
+    },
     PromptsChanged,
     RecordingStarted {
         doc_id: String,
@@ -544,14 +593,83 @@ struct Origin {
     app_name: Option<String>,
     event_id: Option<String>,
     resume_doc: Option<String>,
+    new_plain_note: bool,
     automatic: bool,
     /// Cap opened the event's meeting link as these notes started.
     joining: bool,
 }
 
+impl Origin {
+    fn fresh_for_summary(
+        &self,
+        library: &Library,
+        meta: &DocMeta,
+        scratch: &std::path::Path,
+    ) -> bool {
+        if !self.new_plain_note || self.resume_doc.as_deref() != Some(meta.id.as_str()) {
+            return false;
+        }
+        let mut blank = DocMeta::new(meta.id.clone(), DocKind::Note, meta.created_at);
+        blank.folder_id = meta.folder_id.clone();
+        if meta != &blank
+            || !matches!(std::fs::symlink_metadata(scratch), Err(err) if err.kind() == std::io::ErrorKind::NotFound)
+        {
+            return false;
+        }
+        let Ok(dir) = library.doc_dir(&meta.id) else {
+            return false;
+        };
+        let Ok(mut files) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        matches!(files.next(), Some(Ok(file))
+            if file.file_name() == cap_meetings::library::DOC_FILE
+                && file.file_type().is_ok_and(|kind| kind.is_file()))
+            && files.next().is_none()
+    }
+}
+
 struct Watch {
     _watcher: MicWatcher,
     _pump: Task<()>,
+}
+
+/// A closed lid moved the note to an input no note has heard yet: if its
+/// first 3 s after it opened hold no real signal
+/// ([`input_kind::real_signal`]), the note moves on to the next input, or
+/// stays with the lid line when there is none ([`LidStay`]).
+struct LidTrial {
+    on: String,
+    tried: Vec<String>,
+    built_in: String,
+    /// When its judgment began (its open finished).
+    judged_at: Option<Instant>,
+    moving_on: bool,
+}
+
+/// The note stays on `on`, which the closed lid chose, until the lid is open
+/// and it can go back to `built_in`. `with_line`: `on` opened but showed no
+/// real signal and there was no other input, so it stays with the lid line
+/// (it may be a microphone that only sends once it is spoken into), and a
+/// real signal ends the stay. Without it: `on` did not open, the lid is
+/// already open, and a screen recording holds the feed for now.
+struct LidStay {
+    on: String,
+    built_in: String,
+    with_line: bool,
+}
+
+struct MicPick {
+    doc_id: String,
+    seq: u64,
+    /// The feed's input and the note's own and substitute microphones from
+    /// before the first unfinished pick: what a failed one goes back to.
+    fallback: Option<String>,
+    own: Option<String>,
+    moved: Option<String>,
+    /// The built-in microphone the closed lid moved Automatic off with this
+    /// pick: one that does not open is moved on from, not gone back from.
+    lid_built_in: Option<String>,
 }
 
 struct Recording {
@@ -582,8 +700,25 @@ struct Recording {
     /// was last told about.
     mic_zeros: std::sync::Arc<capture::MicZeros>,
     mic_zeros_for: Option<String>,
+    /// Whether the input the feed is on carries a real signal, and which
+    /// input that is being judged (its number there).
+    mic_signal: std::sync::Arc<capture::MicSignal>,
+    signal_for: Option<(String, u64)>,
+    lid_trial: Option<LidTrial>,
+    lid_stay: Option<LidStay>,
+    /// The closed lid's move off the built-in microphone was blocked by a
+    /// screen recording holding the feed: it is made again when that ends.
+    lid_retry: bool,
+    /// When an open the note asked for (a pick, a closed-lid move, its first
+    /// input) began, while it is still being waited on.
+    opening_since: Option<Instant>,
+    /// The input being judged when the lid line was shown, and whether it
+    /// already carried a real signal then.
+    lid_line_from: (u64, bool),
     restore_mic: Option<(Option<String>, Option<String>)>,
     awaiting_mode: bool,
+    cloud_repair: Option<cloud::RepairAccess>,
+    auto_notes_access: Option<cloud::RepairAccess>,
     voices: LiveVoices,
     audio_dir: Option<PathBuf>,
     health: health::Hysteresis,
@@ -648,6 +783,7 @@ struct Finishing {
     /// them have no saved audio to fill them from.
     open_gaps: u32,
     unrepairable: u32,
+    late: Option<Box<voices::LateResult>>,
     /// Finishing a meeting from an earlier run, not one just stopped.
     repair: bool,
     /// The transcript's size before the repair, to tell if it grew.
@@ -656,6 +792,8 @@ struct Finishing {
 
 pub struct Meetings {
     settings: MeetingSettings,
+    cloud_repair_enabled: Arc<AtomicBool>,
+    auto_notes_enabled: Arc<AtomicBool>,
     persist_settings: bool,
     library: Option<Library>,
     origin: Instant,
@@ -683,7 +821,7 @@ pub struct Meetings {
     calendar_task: Option<Task<()>>,
     calendar_connect: accounts::ConnectState,
     calendar_connect_task: Option<Task<()>>,
-    calendar_connect_cancel: Option<accounts::Cancel>,
+    calendar_connect_cancel: Option<(accounts::Cancel, Subscription)>,
     calendar_dirty: bool,
     calendar_watch: Option<(cap_meeting_platform::CalendarWatcher, Task<()>)>,
     #[cfg(test)]
@@ -732,6 +870,9 @@ pub struct Meetings {
     /// That accept also opened the meeting's link ("Join and take notes").
     accepting_join: bool,
     pending_restore_mic: Option<(Option<String>, Option<String>)>,
+    mic_pick: Option<MicPick>,
+    mic_pick_seq: u64,
+    mic_follow_seq: u64,
     /// A start waiting for the computer audio's first open (Windows, no
     /// microphone): its note.
     starting_doc: Option<String>,
@@ -832,6 +973,82 @@ fn system_audio_grant() -> health::AudioGrant {
     health::AudioGrant::Granted
 }
 
+#[derive(Default)]
+struct AutoPick {
+    name: Option<String>,
+    /// Only the cut-off built-in microphone: the lid line.
+    only_built_in: bool,
+    /// The closed lid moved it off this built-in microphone.
+    moved_off: Option<String>,
+}
+
+/// What Automatic picked while a note records moves it to: the system
+/// default, or with the lid closed what Start would choose from `current`
+/// (the feed's input). Asks the audio system, so off the main thread.
+fn auto_pick(current: Option<String>, heard: Vec<String>) -> AutoPick {
+    if !input_kind::lid_closed() {
+        return AutoPick {
+            name: MicrophoneFeed::default_device().map(|(name, _, _)| name),
+            ..AutoPick::default()
+        };
+    }
+    let (inputs, prefs) = lid_inputs(heard);
+    let Some(current) = current
+        .or_else(|| MicrophoneFeed::default_device().map(|(name, _, _)| name))
+        .map(|name| kind_in(&inputs, name))
+    else {
+        return AutoPick::default();
+    };
+    let built_in = (current.1 == input_kind::InputKind::BuiltIn).then(|| current.0.clone());
+    let (name, only_built_in) = input_kind::lid_closed_pick(current, &inputs, &prefs);
+    tracing::info!(%name, only_built_in, "the lid is closed: Automatic picked during the note");
+    AutoPick {
+        moved_off: built_in.filter(|built_in| *built_in != name),
+        name: Some(name),
+        only_built_in,
+    }
+}
+
+fn mic_opened(feeds: &crate::feeds::Feeds) -> bool {
+    use futures_util::FutureExt as _;
+    feeds
+        .input_readiness()
+        .microphone
+        .and_then(|ready| ready.now_or_never())
+        .is_some_and(|result| result.is_ok())
+}
+
+/// The inputs and what ranks them for a closed lid's move: `heard` and the
+/// ones on the default output's device. Asks the audio system, so off the
+/// main thread.
+fn lid_inputs(heard: Vec<String>) -> (Vec<(String, input_kind::InputKind)>, input_kind::LidPrefs) {
+    let (inputs, output_paired) = input_kind::survey(MicrophoneFeed::list_names());
+    (
+        inputs,
+        input_kind::LidPrefs {
+            heard,
+            output_paired,
+        },
+    )
+}
+
+fn kind_in(
+    inputs: &[(String, input_kind::InputKind)],
+    name: String,
+) -> (String, input_kind::InputKind) {
+    match inputs.iter().find(|(listed, _)| *listed == name) {
+        Some((_, kind)) => (name, *kind),
+        None => kind_of(name),
+    }
+}
+
+/// An input and its kind (`Other` when the audio system can't say). Asks
+/// the audio system, so off the main thread.
+fn kind_of(name: String) -> (String, input_kind::InputKind) {
+    let kind = input_kind::of(&name).unwrap_or(input_kind::InputKind::Other);
+    (name, kind)
+}
+
 /// Windows refuses to open a microphone with E_ACCESSDENIED while
 /// microphone access is off in Privacy settings (an open stream ends as if
 /// the device were unplugged).
@@ -875,8 +1092,23 @@ fn platform() -> Platform {
     }
 }
 
-/// The one speech model Cap Notes needs on this computer for `language`.
 pub fn notes_model(language: &Language) -> &'static str {
+    recommended_model(&language_code(language))
+}
+
+fn recommended_model(language: &str) -> &'static str {
+    if device::class() == device::Class::Capable && crate::transcription::nano_recommended(language)
+    {
+        return crate::transcription::NANO_MODEL;
+    }
+    notes_model_for(
+        device::class(),
+        crate::transcription::supports_parakeet(),
+        language,
+    )
+}
+
+pub fn notes_fallback(language: &Language) -> &'static str {
     notes_model_for(
         device::class(),
         crate::transcription::supports_parakeet(),
@@ -884,10 +1116,54 @@ pub fn notes_model(language: &Language) -> &'static str {
     )
 }
 
-/// The rule behind `notes_model`: Parakeet where it runs and writes the
-/// language, otherwise Whisper small, and on a slow computer Whisper base
-/// in place of small (an Intel Mac always: small falls minutes behind
-/// there).
+pub fn preferred_notes_model(settings: &MeetingSettings) -> &'static str {
+    preferred_model(
+        &settings.transcription.local_model,
+        &language_code(&settings.transcription.language),
+    )
+}
+
+fn preferred_model(requested: &str, language: &str) -> &'static str {
+    LOCAL_MODELS
+        .into_iter()
+        .find(|&model| {
+            model == requested.trim()
+                && crate::transcription::model_supports_language(model, language)
+        })
+        .unwrap_or_else(|| recommended_model(language))
+}
+
+pub fn installed_notes_model(
+    settings: &MeetingSettings,
+    installed: impl Fn(&str) -> bool,
+) -> Option<&'static str> {
+    installed_model_for(
+        &settings.transcription.local_model,
+        &language_code(&settings.transcription.language),
+        installed,
+    )
+}
+
+fn installed_model_for(
+    requested: &str,
+    language: &str,
+    installed: impl Fn(&str) -> bool,
+) -> Option<&'static str> {
+    let preferred = preferred_model(requested, language);
+    let recommended = recommended_model(language);
+    let fallback = notes_model_for(
+        device::class(),
+        crate::transcription::supports_parakeet(),
+        language,
+    );
+    [preferred, recommended, fallback]
+        .into_iter()
+        .chain(LOCAL_MODELS)
+        .find(|model| {
+            crate::transcription::model_supports_language(model, language) && installed(model)
+        })
+}
+
 pub fn notes_model_for(class: device::Class, parakeet: bool, language: &str) -> &'static str {
     let parakeet = parakeet && crate::transcription::parakeet_writes(language);
     match class {
@@ -1003,6 +1279,10 @@ impl Meetings {
             detector: Detector::new(platform(), DetectConfig::default()),
             planner: PromptPlanner::new(settings.prompt_config()),
             session: Session::new(settings.session_config()),
+            auto_notes_enabled: Arc::new(AtomicBool::new(settings.notes.auto_generate)),
+            cloud_repair_enabled: Arc::new(AtomicBool::new(
+                settings.transcription.engine == Engine::Cloud,
+            )),
             settings,
             persist_settings: true,
             library: None,
@@ -1060,6 +1340,9 @@ impl Meetings {
             accepting: false,
             accepting_join: false,
             pending_restore_mic: None,
+            mic_pick: None,
+            mic_pick_seq: 0,
+            mic_follow_seq: 0,
             starting_doc: None,
             #[cfg(debug_assertions)]
             dev_mic: None,
@@ -1116,6 +1399,22 @@ impl Meetings {
         if next == self.settings {
             return;
         }
+        let mic_changed = next.recording.microphone != self.settings.recording.microphone;
+        if next.transcription.entries() != self.settings.transcription.entries() {
+            for engine in self
+                .recording
+                .iter()
+                .map(|r| &r.engine)
+                .chain(self.finishing.iter().map(|f| &f.engine))
+            {
+                engine.update_dictionary(next.transcription.entries());
+            }
+        }
+        cloud::update_permission(
+            &mut self.cloud_repair_enabled,
+            next.transcription.engine == Engine::Cloud,
+        );
+        cloud::update_permission(&mut self.auto_notes_enabled, next.notes.auto_generate);
         self.settings = next;
         if self.persist_settings
             && let Err(error) = persist::save_settings(&self.settings)
@@ -1123,8 +1422,252 @@ impl Meetings {
             tracing::warn!(%error, "could not save meeting settings");
         }
         self.apply_lifecycle(cx);
+        if mic_changed {
+            self.follow_mic_setting(cx);
+        }
         cx.emit(MeetingEvent::SettingsChanged);
         cx.notify();
+    }
+
+    pub fn pick_microphone(&mut self, picked: Microphone, cx: &mut Context<Self>) {
+        if pick_retries(&picked, &self.settings.recording.microphone) {
+            self.follow_mic_setting(cx);
+            return;
+        }
+        self.update_settings(|s| s.recording.microphone = picked, cx);
+    }
+
+    /// macOS: the microphone was changed while a note records, and the note
+    /// moves to it now, the way it moves when its own microphone stops: the
+    /// feed opens the new input before it lets the old one go, and keeps the
+    /// old one if the new one doesn't open. Elsewhere the change applies from
+    /// the next note (the picker says so).
+    fn follow_mic_setting(&mut self, cx: &mut Context<Self>) {
+        if !MIC_FOLLOWS_SETTING {
+            return;
+        }
+        let Some(recording) = self.recording.as_ref().filter(|r| r.mic_sender.is_some()) else {
+            return;
+        };
+        let doc_id = recording.doc_id.clone();
+        let opening = recording.mic_actor.is_none();
+        let wanted = self.settings.recording.microphone.clone();
+        self.mic_follow_seq += 1;
+        let seq = self.mic_follow_seq;
+        cx.spawn(async move |this, cx| {
+            // A note still finding its Automatic input takes the pick once it
+            // has one, however long that look takes: the pick waits for as
+            // long as the note records and nothing else has been picked.
+            if opening {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                    let opened = this
+                        .update(cx, |this, _| {
+                            this.recording
+                                .as_ref()
+                                .filter(|r| r.doc_id == doc_id && this.mic_follow_seq == seq)
+                                .map(|r| r.mic_actor.is_some())
+                        })
+                        .ok()
+                        .flatten();
+                    match opened {
+                        Some(true) => break,
+                        Some(false) => {}
+                        None => return,
+                    }
+                }
+            }
+            let pick = match wanted.clone() {
+                Microphone::Named(name) => AutoPick {
+                    name: Some(name),
+                    ..AutoPick::default()
+                },
+                Microphone::Auto => {
+                    let Ok((current, heard)) = this.update(cx, |this, cx| {
+                        (
+                            crate::feeds::Feeds::global(cx).read(cx).microphone.clone(),
+                            this.settings.recording.heard_inputs.clone(),
+                        )
+                    }) else {
+                        return;
+                    };
+                    cx.background_executor()
+                        .spawn(async move { auto_pick(current, heard) })
+                        .await
+                }
+            };
+            let Some(name) = pick.name else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                // A later pick has its own move, and so does a look asked
+                // for before another pick was made in between.
+                if this.mic_follow_seq != seq || this.settings.recording.microphone != wanted {
+                    return;
+                }
+                this.switch_mic_to(&doc_id, name.clone(), pick.moved_off.clone(), cx);
+                let on_it = crate::feeds::Feeds::global(cx)
+                    .read(cx)
+                    .microphone
+                    .as_deref()
+                    == Some(name.as_str());
+                if !on_it || this.recording.as_ref().is_none_or(|r| r.doc_id != doc_id) {
+                    return;
+                }
+                if matches!(wanted, Microphone::Named(_)) {
+                    this.hide_lid_line(cx);
+                }
+                if let Some(built_in) = pick.moved_off {
+                    this.start_lid_trial(&doc_id, &name, built_in, Vec::new(), cx);
+                }
+                if pick.only_built_in {
+                    this.show_lid_line(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn switch_mic_to(
+        &mut self,
+        doc_id: &str,
+        name: String,
+        lid_built_in: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let feeds = crate::feeds::Feeds::global(cx);
+        let current = feeds.read(cx).microphone.clone();
+        let screen_idle = crate::session::RecordingSession::global(cx).read(cx).phase
+            == crate::session::Phase::Idle;
+        let Some(recording) = self.recording.as_mut().filter(|r| r.doc_id == doc_id) else {
+            return;
+        };
+        let attached = recording.mic_actor.is_some()
+            && feeds.read(cx).mic_actor().map(|actor| actor.id()) == recording.mic_actor;
+        if !attached || !pick_moves_note(MIC_FOLLOWS_SETTING, screen_idle) {
+            return;
+        }
+        let before = (recording.mic_own.clone(), recording.mic_moved.clone());
+        // The pick is the note's own microphone from now on, also when the
+        // feed is already on it (the watch moved there while the note's own
+        // was gone): the watch doesn't take it back.
+        recording.mic_own = Some(name.clone());
+        recording.mic_moved = None;
+        recording.mic_return = mic_watch::OwnReturn::default();
+        if current.as_deref() == Some(name.as_str()) {
+            return;
+        }
+        tracing::info!(to = %name, "the meeting microphone moves to the one picked");
+        recording.opening_since = Some(Instant::now());
+        recording.mic_watch = mic_watch::MicWatch::default();
+        let at_ms = recording.timeline_offset_ms + recording.started.elapsed().as_millis() as u64;
+        recording.echo.devices_changed(at_ms);
+        let _ = recording.engine.send(EngineCommand::EchoStretches(
+            recording.echo.stretches().to_vec(),
+        ));
+        // What the note goes back to if this pick doesn't open: what an
+        // unfinished pick was made from, else the input the feed is on.
+        let (fallback, own, moved) = match self.mic_pick.take() {
+            Some(pick) if pick.doc_id == doc_id => (pick.fallback, pick.own, pick.moved),
+            _ => (current, before.0, before.1),
+        };
+        self.mic_pick_seq += 1;
+        let seq = self.mic_pick_seq;
+        self.mic_pick = Some(MicPick {
+            doc_id: doc_id.to_string(),
+            seq,
+            fallback,
+            own,
+            moved,
+            lid_built_in,
+        });
+        self.point_feed_at(&name, cx);
+        let began = self.opening_since();
+        self.watch_pick_open(doc_id, name, seq, began, cx);
+    }
+
+    /// `name`, picked for the note, is opening: if it does not open, the
+    /// note goes back to what it was on.
+    fn watch_pick_open(
+        &mut self,
+        doc_id: &str,
+        name: String,
+        seq: u64,
+        began: Option<Instant>,
+        cx: &mut Context<Self>,
+    ) {
+        use futures_util::FutureExt as _;
+        let Some(ready) = crate::feeds::Feeds::global(cx)
+            .read(cx)
+            .input_readiness()
+            .microphone
+        else {
+            self.mic_pick = None;
+            self.open_answered(doc_id, began);
+            return;
+        };
+        let doc_id = doc_id.to_string();
+        cx.spawn(async move |this, cx| {
+            let result = ready.await;
+            this.update(cx, |this, cx| {
+                if this.mic_pick.as_ref().is_none_or(|pick| pick.seq != seq) {
+                    // A later pick replaced this one.
+                    return;
+                }
+                let feed = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+                let on_it = this.recording.as_ref().is_some_and(|r| r.doc_id == doc_id)
+                    && feed.as_deref() == Some(name.as_str());
+                let newest = crate::feeds::Feeds::global(cx)
+                    .read(cx)
+                    .input_readiness()
+                    .microphone
+                    .map(|ready| ready.now_or_never().map(|newest| newest.is_ok()));
+                let step = mic_watch::pick_open(result.is_ok(), newest);
+                if on_it && step == mic_watch::PickOpen::Wait {
+                    this.watch_pick_open(&doc_id, name, seq, began, cx);
+                    return;
+                }
+                let Some(pick) = this.mic_pick.take() else {
+                    return;
+                };
+                this.open_answered(&doc_id, began);
+                let Err(error) = result else {
+                    return;
+                };
+                if !on_it || step == mic_watch::PickOpen::Stands {
+                    // The note ended, the feed was moved elsewhere since (the
+                    // main window's picker), or a newer open of this input
+                    // opened it: that stands.
+                    return;
+                }
+                let automatic = this.settings.recording.microphone == Microphone::Auto;
+                if let Some(built_in) = input_kind::failed_lid_pick(pick.lid_built_in, automatic) {
+                    this.lid_open_failed(&doc_id, &name, built_in, Vec::new(), cx);
+                    return;
+                }
+                tracing::warn!(%error, to = %name, "the picked microphone did not open; the note keeps its own");
+                if let Some(fallback) = pick.fallback.as_deref() {
+                    this.point_feed_at(fallback, cx);
+                }
+                if let Some(recording) = this.recording.as_mut() {
+                    recording.mic_own = pick.own;
+                    recording.mic_moved = pick.moved;
+                }
+                // Automatic was picked while this one was still opening, so
+                // nothing has chosen for the closed lid yet.
+                if input_kind::rechoose_after_failed_pick(automatic, input_kind::lid())
+                    && let Some(fallback) = pick.fallback.clone()
+                {
+                    this.move_off_built_in(&doc_id, fallback, cx);
+                }
+                cx.emit(MeetingEvent::MicNotSwitched { doc_id, name });
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -1147,6 +1690,13 @@ impl Meetings {
 
     pub fn active(&self) -> Option<&ActiveMeeting> {
         self.active.as_ref()
+    }
+
+    /// Whether a microphone picked now moves the note that is recording.
+    pub fn mic_pick_moves_note(&self, cx: &App) -> bool {
+        let screen_idle = crate::session::RecordingSession::try_global(cx)
+            .is_none_or(|session| session.read(cx).phase == crate::session::Phase::Idle);
+        pick_moves_note(MIC_FOLLOWS_SETTING, screen_idle)
     }
 
     pub fn is_recording(&self) -> bool {
@@ -1221,6 +1771,73 @@ impl Meetings {
             .unwrap()
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_account_list_for_tests(
+        &mut self,
+        source_id: &str,
+        calendars: &[(&str, &str, bool)],
+    ) {
+        self.calendar.apply(vec![calendar::RefreshResult {
+            id: source_id.to_string(),
+            at: Utc::now(),
+            outcome: Ok(calendar::Fetched {
+                calendars: Some(
+                    calendars
+                        .iter()
+                        .map(|&(id, title, subscribed)| calendar::SubCalendar {
+                            id: id.to_string(),
+                            title: title.to_string(),
+                            subscribed,
+                        })
+                        .collect(),
+                ),
+                ..calendar::Fetched::default()
+            }),
+        }]);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unwritten_ids() -> Vec<String> {
+        access::unwritten_ids()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget_unwritten_for_tests(&self, doc_id: &str) {
+        self.forget_unwritten(doc_id);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_running_notes_for_tests(
+        &mut self,
+        doc_id: &str,
+        auto: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), NotesError>> {
+        self.auto_notes.remove(doc_id);
+        self.notes.insert(
+            doc_id.to_string(),
+            NotesState {
+                running: true,
+                ..NotesState::default()
+            },
+        );
+        self.remember_unwritten(vec![doc_id.to_string()]);
+        cx.emit(MeetingEvent::NotesProgress {
+            doc_id: doc_id.to_string(),
+            stage: NotesStage::Started,
+        });
+        let task: Task<Result<(), NotesError>> = cx.spawn(async move |_, _| {
+            std::future::pending::<()>().await;
+            Ok(())
+        });
+        if auto {
+            self.auto_notes.insert(doc_id.to_string(), task);
+            Task::ready(Ok(()))
+        } else {
+            task
+        }
+    }
+
     #[cfg(debug_assertions)]
     pub(crate) fn enable_in_memory(&mut self, cx: &mut Context<Self>) {
         self.persist_settings = false;
@@ -1248,12 +1865,12 @@ impl Meetings {
             self.handle_detect_events(events, cx);
         }
 
-        let want_quit = enabled || self.recording.is_some() || !self.finishing.is_empty();
+        let want_quit = enabled
+            || self.recording.is_some()
+            || !self.finishing.is_empty()
+            || engine::any_abandoned();
         if want_quit && self.quit_subscription.is_none() {
-            self.quit_subscription = Some(cx.on_app_quit(|this, cx| {
-                this.on_quit(cx);
-                async {}
-            }));
+            self.quit_subscription = Some(Self::wait_at_quit(cx));
         } else if !want_quit {
             self.quit_subscription = None;
         }
@@ -1294,6 +1911,22 @@ impl Meetings {
                             return;
                         }
                     }
+                    #[cfg(target_os = "linux")]
+                    let _ = this.update(cx, |this, cx| {
+                        let Some(watch) = &this.watch else {
+                            return;
+                        };
+                        let failure = watch._watcher.failure().map(ToString::to_string);
+                        if failure.is_some() {
+                            this.watch = None;
+                            this.latest_snapshot = None;
+                        }
+                        let error = failure
+                            .unwrap_or_else(|| "pactl subscribe ended unexpectedly".to_owned());
+                        tracing::warn!(%error, "meeting detection is unavailable");
+                        this.watch_error = Some(error);
+                        cx.notify();
+                    });
                 });
                 self.watch = Some(Watch {
                     _watcher: watcher,
@@ -1537,6 +2170,7 @@ impl Meetings {
                 app_id: Some(app_id.clone()),
                 event_id: event_id.clone(),
                 resume_doc: None,
+                new_plain_note: false,
                 automatic: true,
                 joining: false,
             },
@@ -1547,6 +2181,7 @@ impl Meetings {
                     app_name: call.map(|c| c.app_name.clone()),
                     event_id: Some(event_id.clone()),
                     resume_doc: None,
+                    new_plain_note: false,
                     automatic: true,
                     joining: self.accepting && self.accepting_join,
                 }
@@ -1655,13 +2290,18 @@ impl Meetings {
                 };
                 self.start_internal(origin, cx)
             }
-            StartSource::Into { doc_id, event_id } => {
+            StartSource::Into {
+                doc_id,
+                event_id,
+                new_plain_note,
+            } => {
                 let call = self.detector.active_calls().last();
                 let origin = Origin {
                     app_id: call.map(|c| c.app_id.clone()),
                     app_name: call.map(|c| c.app_name.clone()),
                     event_id,
                     resume_doc: Some(doc_id),
+                    new_plain_note,
                     ..Origin::default()
                 };
                 self.start_internal(origin, cx)
@@ -1671,11 +2311,25 @@ impl Meetings {
         result
     }
 
+    fn check_recording_target(&mut self, origin: &Origin) -> Result<(), MeetingError> {
+        if origin.resume_doc.as_deref().is_some_and(|id| {
+            self.is_finishing(id)
+                || self
+                    .library()
+                    .and_then(|library| library.load(id).ok())
+                    .is_some_and(|meta| persist::resume_pending(&meta))
+        }) {
+            return Err(MeetingError::NoAudioSource(STILL_STARTING.into()));
+        }
+        Ok(())
+    }
+
     fn start_internal(
         &mut self,
         origin: Origin,
         cx: &mut Context<Self>,
     ) -> Result<String, MeetingError> {
+        self.check_recording_target(&origin)?;
         if self.recording.is_some() {
             self.stop_recording(StopReason::Replaced, cx);
         }
@@ -1840,7 +2494,7 @@ impl Meetings {
     }
 
     /// The call the meeting being recorded belongs to changed (joined after
-    /// Start notes, or left again): its note shows that app, and an automatic
+    /// Start note, or left again): its note shows that app, and an automatic
     /// title follows it ("Zoom at 9:30 AM").
     fn set_meeting_app(&mut self, app_id: Option<String>, cx: &mut Context<Self>) {
         let app_name = app_id.as_ref().and_then(|id| {
@@ -1870,35 +2524,16 @@ impl Meetings {
         cx.emit(MeetingEvent::LibraryChanged);
     }
 
-    /// The notes model first; then, so nobody is left without a transcript
-    /// while it downloads, any other model already on this computer.
     fn resolve_local_model(&self, language: &str) -> Option<LocalModel> {
-        let requested = self.settings.transcription.local_model.trim().to_string();
-        let mut candidates: Vec<String> =
-            vec![notes_model(&self.settings.transcription.language).to_string()];
-        if requested != cap_meetings::settings::DEFAULT_LOCAL_MODEL {
-            candidates.push(requested);
-        } else {
-            if let Some(saved) =
-                crate::store::store_section(crate::transcription::GPUI_STORE_SECTION)
-                    .get(crate::transcription::SELECTED_MODEL_KEY)
-                    .and_then(serde_json::Value::as_str)
-            {
-                candidates.push(saved.to_string());
-            }
-            candidates.extend(LOCAL_MODELS.iter().map(|m| m.to_string()));
-        }
-        candidates
-            .into_iter()
-            .filter(|m| {
-                crate::transcription::supports_parakeet()
-                    || !crate::transcription::is_parakeet_model(m)
-            })
-            .find(|m| crate::transcription::live_model_ready(m, language).is_ok())
-            .map(|model| LocalModel {
-                model,
-                language: language.to_string(),
-            })
+        installed_model_for(
+            &self.settings.transcription.local_model,
+            language,
+            crate::transcription::model_available,
+        )
+        .map(|model| LocalModel {
+            model: model.to_string(),
+            language: language.to_string(),
+        })
     }
 
     fn engine_plan(&mut self, cx: &mut Context<Self>) -> (EngineMode, Option<LocalModel>, bool) {
@@ -2065,30 +2700,127 @@ impl Meetings {
         }
         let (tx, rx) = flume::bounded::<MicrophoneSamples>(256);
         let current = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+        let lid_closed = self.settings.recording.microphone == Microphone::Auto && {
+            let closed = input_kind::lid_closed();
+            tracing::info!(closed, "the lid at the meeting's start");
+            closed
+        };
         let named = match &self.settings.recording.microphone {
             Microphone::Named(name) => Some(name.clone()),
-            Microphone::Auto => current,
+            Microphone::Auto if lid_closed && current.is_none() => None,
+            Microphone::Auto => current.clone(),
         };
+        if lid_closed && let Some(current) = current.clone() {
+            self.move_off_built_in(doc_id, current, cx);
+        }
+        let heard = self.settings.recording.heard_inputs.clone();
         let actor = match named.clone() {
             Some(name) => self.attach_mic(name, tx.clone(), cx),
             None => {
                 let doc_id = doc_id.to_string();
                 let sender = tx.clone();
                 cx.spawn(async move |this, cx| {
-                    let name = cx
-                        .background_executor()
-                        .spawn(async { MicrophoneFeed::default_device().map(|(name, _, _)| name) })
-                        .await;
+                    let fallback = lid_closed.then(|| {
+                        cx.background_executor().spawn(async {
+                            MicrophoneFeed::default_device().map(|(name, _, _)| kind_of(name))
+                        })
+                    });
+                    let choice = cx.background_executor().spawn(async move {
+                        if !lid_closed {
+                            let name = MicrophoneFeed::default_device().map(|(name, _, _)| name);
+                            return (name, None);
+                        }
+                        let (inputs, prefs) = lid_inputs(heard);
+                        let current = current
+                            .or_else(|| MicrophoneFeed::default_device().map(|(name, _, _)| name))
+                            .map(|name| kind_in(&inputs, name));
+                        let built_in = current
+                            .as_ref()
+                            .filter(|(_, kind)| *kind == input_kind::InputKind::BuiltIn)
+                            .map(|(name, _)| name.clone());
+                        let name = input_kind::choose_lid_closed(current, &inputs, &prefs);
+                        tracing::info!(
+                            ?name,
+                            ?built_in,
+                            "the lid is closed: the meeting's microphone"
+                        );
+                        (name, built_in)
+                    });
+                    let (name, built_in) = match fallback {
+                        None => choice.await,
+                        Some(fallback) => {
+                            let bound = cx.background_executor().timer(LID_LOOKUP_BOUND);
+                            match futures_util::future::select(choice, bound).await {
+                                futures_util::future::Either::Left((choice, _)) => choice,
+                                futures_util::future::Either::Right((_, choice)) => {
+                                    let fallback = fallback.await;
+                                    let attached = this
+                                        .update(cx, |this, cx| {
+                                            this.attach_while_lid_lookup_waits(
+                                                &doc_id, fallback, sender, cx,
+                                            )
+                                        })
+                                        .ok()
+                                        .flatten();
+                                    let (name, built_in) = choice.await;
+                                    this.update(cx, |this, cx| {
+                                        this.lid_lookup_answered_late(
+                                            &doc_id, attached, name, built_in, cx,
+                                        )
+                                    })
+                                    .ok();
+                                    return;
+                                }
+                            }
+                        }
+                    };
                     this.update(cx, |this, cx| {
                         if this.recording.as_ref().is_none_or(|r| r.doc_id != doc_id) {
                             return;
                         }
+                        // The watch gave the note an input while this was looked
+                        // up. Attaching again would deliver every sample twice:
+                        // the answer moves the note instead, as a late one does.
+                        if this
+                            .recording
+                            .as_ref()
+                            .is_some_and(|r| r.mic_actor.is_some())
+                        {
+                            let attached =
+                                crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+                            this.lid_lookup_answered_late(&doc_id, attached, name, built_in, cx);
+                            return;
+                        }
+                        // The lid opened while this was looked up: the built-in
+                        // microphone hears again.
+                        let (name, built_in) = if built_in.is_some() && !input_kind::lid_closed() {
+                            (built_in, None)
+                        } else {
+                            (name, built_in)
+                        };
+                        let only_built_in = built_in.is_some() && name == built_in;
                         match name {
                             Some(name) => {
                                 let actor = this.attach_mic(name.clone(), sender, cx);
                                 if let Some(recording) = this.recording.as_mut() {
                                     recording.mic_actor = actor;
-                                    recording.mic_own.get_or_insert(name);
+                                    recording.mic_own.get_or_insert(name.clone());
+                                    recording.opening_since = mic_watch::first_open_mark(
+                                        MIC_FOLLOWS_SETTING,
+                                        Instant::now(),
+                                    );
+                                }
+                                if let Some(built_in) = built_in.filter(|b| *b != name) {
+                                    this.start_lid_trial(
+                                        &doc_id,
+                                        &name,
+                                        built_in.clone(),
+                                        Vec::new(),
+                                        cx,
+                                    );
+                                    this.watch_lid_open(&doc_id, name, built_in, Vec::new(), cx);
+                                } else {
+                                    this.watch_first_open(&doc_id, cx);
                                 }
                             }
                             None => {
@@ -2098,6 +2830,9 @@ impl Meetings {
                                 }
                                 this.mark_active(cx);
                             }
+                        }
+                        if only_built_in {
+                            this.show_lid_line(cx);
                         }
                     })
                     .ok();
@@ -2112,6 +2847,845 @@ impl Meetings {
             actor,
             own: named,
         }
+    }
+
+    /// The lid is closed and Auto attached `current` at once: off this thread,
+    /// if that is the built-in microphone (cut off with the lid closed), the
+    /// note moves to another input as the watch moves it, or says nothing else
+    /// can hear.
+    fn move_off_built_in(&mut self, doc_id: &str, current: String, cx: &mut Context<Self>) {
+        let doc_id = doc_id.to_string();
+        let judged = current.clone();
+        let heard = self.settings.recording.heard_inputs.clone();
+        cx.spawn(async move |this, cx| {
+            // Listing the inputs asks Core Audio about each one; asked while a
+            // cold launch opens its first microphone, it holds that open up.
+            for _ in 0..FIRST_SAMPLE_CHECKS {
+                let heard = this
+                    .update(cx, |this, _| {
+                        this.recording
+                            .as_ref()
+                            .filter(|r| r.doc_id == doc_id)
+                            .and_then(|r| r.capture.as_ref())
+                            .and_then(|capture| capture.stats().mic)
+                            .is_some_and(|mic| mic.real_at_ms > 0)
+                    })
+                    .unwrap_or(true);
+                if heard {
+                    break;
+                }
+                cx.background_executor().timer(FIRST_SAMPLE_CHECK).await;
+            }
+            // Its own thread, as the watch's: whether the input is the
+            // built-in microphone, for while the lookup is slow.
+            let (kind_tx, kind_rx) = flume::bounded(1);
+            let asked = judged.clone();
+            let _ = std::thread::Builder::new()
+                .name("cap-meeting-lid-kind".into())
+                .spawn(move || {
+                    let _ = kind_tx.send(input_kind::of(&asked));
+                });
+            let lookup = cx.background_executor().spawn(async move {
+                let (inputs, prefs) = lid_inputs(heard);
+                input_kind::lid_closed_move(kind_in(&inputs, current), &inputs, &prefs)
+            });
+            let bound = cx.background_executor().timer(LID_LOOKUP_BOUND);
+            let (step, lined) = match futures_util::future::select(lookup, bound).await {
+                futures_util::future::Either::Left((step, _)) => (step, false),
+                futures_util::future::Either::Right((_, lookup)) => {
+                    let built_in =
+                        kind_rx.try_recv().ok().flatten() == Some(input_kind::InputKind::BuiltIn);
+                    tracing::warn!(built_in, "the lid-closed lookup is slow");
+                    let lined = built_in
+                        && this
+                            .update(cx, |this, cx| {
+                                let feeds = crate::feeds::Feeds::global(cx).read(cx);
+                                let still = this.settings.recording.microphone == Microphone::Auto
+                                    && feeds.microphone.as_deref() == Some(judged.as_str())
+                                    && this.recording.as_ref().is_some_and(|r| r.doc_id == doc_id)
+                                    && input_kind::lid_closed();
+                                if still {
+                                    this.show_lid_line(cx);
+                                }
+                                still
+                            })
+                            .unwrap_or(false);
+                    (lookup.await, lined)
+                }
+            };
+            tracing::info!(?step, lined, "the lid is closed: the meeting's microphone");
+            this.update(cx, |this, cx| {
+                let feeds = crate::feeds::Feeds::global(cx).read(cx);
+                if this.settings.recording.microphone != Microphone::Auto
+                    || feeds.microphone.as_deref() != Some(judged.as_str())
+                {
+                    // Picked since: that choice stands.
+                    return;
+                }
+                if this.recording.as_ref().is_none_or(|r| r.doc_id != doc_id) {
+                    return;
+                }
+                match input_kind::late_lid_move(step, input_kind::lid()) {
+                    input_kind::LidClosedMove::Stay => {
+                        if lined {
+                            this.hide_lid_line(cx);
+                        }
+                    }
+                    input_kind::LidClosedMove::MoveTo(name) => {
+                        if lined {
+                            this.hide_lid_line(cx);
+                        }
+                        if !this.lid_move_to(&doc_id, name, judged.clone(), Vec::new(), cx) {
+                            this.lid_move_blocked(&doc_id, cx);
+                        }
+                    }
+                    input_kind::LidClosedMove::OnlyBuiltIn => this.show_lid_line(cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The closed lid moves the note off `built_in` to `name`, as the watch
+    /// moves it (unless a screen recording holds the feed), and on if `name`
+    /// does not open. `tried`: the inputs moved to before. Whether it moved.
+    fn lid_move_to(
+        &mut self,
+        doc_id: &str,
+        name: String,
+        built_in: String,
+        tried: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let feeds = crate::feeds::Feeds::global(cx).read(cx);
+        let attached = feeds.mic_actor().map(|actor| actor.id());
+        let screen_idle = crate::session::RecordingSession::global(cx).read(cx).phase
+            == crate::session::Phase::Idle;
+        let Some(recording) = self.recording.as_mut().filter(|r| r.doc_id == doc_id) else {
+            return false;
+        };
+        if !screen_idle || recording.mic_actor.is_none() || recording.mic_actor != attached {
+            Self::end_lid_trial(recording);
+            return false;
+        }
+        recording.mic_own = Some(name.clone());
+        recording.opening_since = Some(Instant::now());
+        recording.mic_watch = mic_watch::MicWatch::default();
+        let at_ms = recording.timeline_offset_ms + recording.started.elapsed().as_millis() as u64;
+        recording.echo.devices_changed(at_ms);
+        let _ = recording.engine.send(EngineCommand::EchoStretches(
+            recording.echo.stretches().to_vec(),
+        ));
+        self.point_feed_at(&name, cx);
+        self.start_lid_trial(doc_id, &name, built_in.clone(), tried.clone(), cx);
+        self.watch_lid_open(doc_id, name, built_in, tried, cx);
+        true
+    }
+
+    /// `name`, which the closed lid chose, is opening: if it does not open,
+    /// the note moves on from it.
+    fn watch_lid_open(
+        &mut self,
+        doc_id: &str,
+        name: String,
+        built_in: String,
+        tried: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let began = self.opening_since();
+        let Some(ready) = crate::feeds::Feeds::global(cx)
+            .read(cx)
+            .input_readiness()
+            .microphone
+        else {
+            self.open_answered(doc_id, began);
+            return;
+        };
+        let doc_id = doc_id.to_string();
+        cx.spawn(async move |this, cx| {
+            let failed = ready.await.is_err();
+            this.update(cx, |this, cx| {
+                this.open_answered(&doc_id, began);
+                if failed {
+                    this.lid_open_failed(&doc_id, &name, built_in, tried, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The open the note was waiting on has answered, either way: the watch
+    /// over its microphone acts on its own schedule again.
+    fn open_answered(&mut self, doc_id: &str, began: Option<Instant>) {
+        if let Some(recording) = self.recording.as_mut().filter(|r| r.doc_id == doc_id)
+            && mic_watch::ends_wait(recording.opening_since, began)
+        {
+            recording.opening_since = None;
+        }
+    }
+
+    fn opening_since(&self) -> Option<Instant> {
+        self.recording.as_ref().and_then(|r| r.opening_since)
+    }
+
+    /// Ends the watch's wait once the note's first input has answered: no
+    /// closed-lid watch does it for an input the lid did not choose.
+    fn watch_first_open(&mut self, doc_id: &str, cx: &mut Context<Self>) {
+        let began = self.opening_since();
+        let Some(ready) = crate::feeds::Feeds::global(cx)
+            .read(cx)
+            .input_readiness()
+            .microphone
+        else {
+            self.open_answered(doc_id, began);
+            return;
+        };
+        let doc_id = doc_id.to_string();
+        cx.spawn(async move |this, cx| {
+            let _ = ready.await;
+            this.update(cx, |this, _| this.open_answered(&doc_id, began))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// The closed lid's move off the built-in microphone did not happen
+    /// because a screen recording holds the feed: the lid line says why the
+    /// note hears nothing, and the move is made again when that ends.
+    fn lid_move_blocked(&mut self, doc_id: &str, cx: &mut Context<Self>) {
+        let screen_idle = crate::session::RecordingSession::global(cx).read(cx).phase
+            == crate::session::Phase::Idle;
+        let Some(recording) = self.recording.as_mut().filter(|r| r.doc_id == doc_id) else {
+            return;
+        };
+        if screen_idle {
+            return;
+        }
+        recording.lid_retry = true;
+        self.show_lid_line(cx);
+    }
+
+    /// Once a second after [`Self::lid_move_blocked`]: with the feed free
+    /// again, the closed lid's choice is made as at the start of a note.
+    fn watch_lid_retry(&mut self, cx: &mut Context<Self>) {
+        if self.recording.as_ref().is_none_or(|r| !r.lid_retry) {
+            return;
+        }
+        let screen_idle = crate::session::RecordingSession::global(cx).read(cx).phase
+            == crate::session::Phase::Idle;
+        let automatic = self.settings.recording.microphone == Microphone::Auto;
+        let step = input_kind::lid_retry_step(screen_idle, automatic);
+        if step == input_kind::LidRetry::Wait {
+            return;
+        }
+        let current = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+        let Some(recording) = self.recording.as_mut() else {
+            return;
+        };
+        recording.lid_retry = false;
+        let doc_id = recording.doc_id.clone();
+        if step == input_kind::LidRetry::Forget {
+            return;
+        }
+        self.hide_lid_line(cx);
+        if input_kind::lid_closed()
+            && let Some(current) = current
+        {
+            self.move_off_built_in(&doc_id, current, cx);
+        }
+    }
+
+    /// What `to`, which the closed lid chose, not opening means now: the
+    /// note may have been picked or moved since.
+    fn failed_lid_move(&self, doc_id: &str, to: &str, cx: &App) -> input_kind::FailedLidMove {
+        let feed = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+        let on_it = self.recording.as_ref().is_some_and(|r| r.doc_id == doc_id)
+            && feed.as_deref() == Some(to);
+        let picked_it = matches!(
+            &self.settings.recording.microphone,
+            Microphone::Named(name) if name == to
+        );
+        input_kind::failed_lid_move(
+            on_it,
+            self.settings.recording.microphone == Microphone::Auto,
+            picked_it,
+        )
+    }
+
+    /// `to`, which the closed lid chose and which was then picked by name,
+    /// did not open: as any pick that does not open, the note goes back to
+    /// what it was on, here `built_in`, and says so.
+    fn lid_pick_failed(
+        &mut self,
+        doc_id: &str,
+        to: &str,
+        built_in: String,
+        cx: &mut Context<Self>,
+    ) {
+        tracing::warn!(
+            to,
+            "the picked microphone did not open; back to the built-in one"
+        );
+        self.point_feed_at(&built_in, cx);
+        if let Some(recording) = self.recording.as_mut() {
+            recording.mic_own = Some(built_in);
+            recording.mic_moved = None;
+            recording.lid_trial = None;
+        }
+        if input_kind::lid_closed() {
+            self.show_lid_line(cx);
+        }
+        cx.emit(MeetingEvent::MicNotSwitched {
+            doc_id: doc_id.to_string(),
+            name: to.to_string(),
+        });
+    }
+
+    /// `to`, which the closed lid chose, did not open: the note moves on to
+    /// the next input not tried, and with none left goes back to `built_in`
+    /// with the lid line, as it cannot stay on an input that is not open.
+    /// With the lid open by then it goes back to `built_in` without the line,
+    /// as soon as the feed is free.
+    fn lid_open_failed(
+        &mut self,
+        doc_id: &str,
+        to: &str,
+        built_in: String,
+        mut tried: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        use futures_util::FutureExt as _;
+        let step = self.failed_lid_move(doc_id, to, cx);
+        if step == input_kind::FailedLidMove::Leave {
+            return;
+        }
+        // The open that failed may have been replaced by a newer one of the
+        // same input (its format was changed): that one decides.
+        let newer = crate::feeds::Feeds::global(cx)
+            .read(cx)
+            .input_readiness()
+            .microphone
+            .map(|ready| ready.now_or_never());
+        match newer {
+            Some(None) => {
+                self.watch_lid_open(doc_id, to.to_string(), built_in, tried, cx);
+                return;
+            }
+            Some(Some(Ok(_))) => return,
+            _ => {}
+        }
+        if step == input_kind::FailedLidMove::PickFailed {
+            self.lid_pick_failed(doc_id, to, built_in, cx);
+            return;
+        }
+        tracing::warn!(to, "the input the closed lid chose did not open");
+        if !tried.iter().any(|name| name == to) {
+            tried.push(to.to_string());
+        }
+        let heard = self.settings.recording.heard_inputs.clone();
+        let (doc_id, to) = (doc_id.to_string(), to.to_string());
+        cx.spawn(async move |this, cx| {
+            let next = {
+                let (tried, built_in) = (tried.clone(), built_in.clone());
+                cx.background_executor()
+                    .spawn(async move {
+                        let (inputs, prefs) = lid_inputs(heard);
+                        input_kind::next_lid_candidate(
+                            input_kind::lid_candidates(&inputs, &prefs),
+                            &tried,
+                            &built_in,
+                        )
+                    })
+                    .await
+            };
+            this.update(cx, |this, cx| {
+                match this.failed_lid_move(&doc_id, &to, cx) {
+                    input_kind::FailedLidMove::MoveOn => {}
+                    input_kind::FailedLidMove::PickFailed => {
+                        // Picked since, perhaps with a newer open of it: that
+                        // one decides, as when the failure was first heard.
+                        this.lid_open_failed(&doc_id, &to, built_in, tried, cx);
+                        return;
+                    }
+                    input_kind::FailedLidMove::Leave => return,
+                }
+                if input_kind::lid() == Some(false) {
+                    if !this.lid_back_to_built_in(&built_in, cx)
+                        && let Some(recording) = this.recording.as_mut()
+                    {
+                        // Nothing can move now: it is tried again each second.
+                        recording.lid_trial = None;
+                        recording.lid_stay = Some(LidStay {
+                            on: to,
+                            built_in,
+                            with_line: false,
+                        });
+                    }
+                    return;
+                }
+                let moved = next.is_some_and(|next| {
+                    this.lid_move_to(&doc_id, next, built_in.clone(), tried, cx)
+                });
+                if !moved {
+                    this.lid_move_failed(&doc_id, &to, built_in, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The closed lid just moved the note to `name`: unless a note has heard
+    /// it, it is judged from when its open finishes.
+    fn start_lid_trial(
+        &mut self,
+        doc_id: &str,
+        name: &str,
+        built_in: String,
+        mut tried: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let heard = self
+            .settings
+            .recording
+            .heard_inputs
+            .iter()
+            .any(|h| h == name);
+        let Some(recording) = self.recording.as_mut().filter(|r| r.doc_id == doc_id) else {
+            return;
+        };
+        recording.lid_trial = None;
+        if heard {
+            return;
+        }
+        tried.push(name.to_string());
+        recording.lid_trial = Some(LidTrial {
+            on: name.to_string(),
+            tried,
+            built_in,
+            judged_at: None,
+            moving_on: false,
+        });
+        let Some(ready) = crate::feeds::Feeds::global(cx)
+            .read(cx)
+            .input_readiness()
+            .microphone
+        else {
+            return;
+        };
+        let doc_id = doc_id.to_string();
+        let name = name.to_string();
+        cx.spawn(async move |this, cx| {
+            if ready.await.is_ok() {
+                this.update(cx, |this, _| {
+                    if let Some(recording) = this.recording.as_mut().filter(|r| r.doc_id == doc_id)
+                    {
+                        Self::judge_lid_trial(recording, &name);
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn end_lid_trial(recording: &mut Recording) {
+        recording.lid_trial = None;
+    }
+
+    fn listen_to(recording: &mut Recording, name: &str) {
+        let input = recording.mic_signal.next_input(Instant::now());
+        recording.signal_for = Some((name.to_string(), input));
+    }
+
+    fn judge_lid_trial(recording: &mut Recording, name: &str) {
+        let Some(trial) = recording
+            .lid_trial
+            .as_mut()
+            .filter(|t| t.on == name && t.judged_at.is_none())
+        else {
+            return;
+        };
+        trial.judged_at = Some(Instant::now());
+        Self::listen_to(recording, name);
+        tracing::info!(name, "the lid-closed move's input: judging its signal");
+    }
+
+    /// Once a second, and when an input's signal is judged: the input a
+    /// closed lid moved the note to showed no real signal in its first 3 s
+    /// (or sent too little to judge), so the note moves on to the next input
+    /// that may hear, or stays with the lid line when there is none.
+    /// A pick stands.
+    fn watch_lid_trial(&mut self, cx: &mut Context<Self>) {
+        let feeds = crate::feeds::Feeds::global(cx).read(cx);
+        let feed = feeds.microphone.clone();
+        let opened = mic_opened(feeds);
+        let auto = self.settings.recording.microphone == Microphone::Auto;
+        let heard = self.settings.recording.heard_inputs.clone();
+        // The lid opened during the trial: the built-in microphone hears again.
+        let opened_onto = self
+            .recording
+            .as_ref()
+            .and_then(|recording| recording.lid_trial.as_ref())
+            .filter(|trial| auto && feed.as_deref() == Some(trial.on.as_str()))
+            .filter(|_| input_kind::lid() == Some(false))
+            .map(|trial| trial.built_in.clone());
+        if let Some(built_in) = opened_onto
+            && self.lid_back_to_built_in(&built_in, cx)
+        {
+            return;
+        }
+        let Some(recording) = self.recording.as_mut() else {
+            return;
+        };
+        let Some(trial) = recording.lid_trial.as_ref() else {
+            return;
+        };
+        if !auto || feed.as_deref() != Some(trial.on.as_str()) {
+            // Picked, or moved by the watch, since.
+            Self::end_lid_trial(recording);
+            return;
+        }
+        let Some(judged_at) = trial.judged_at else {
+            if opened {
+                let name = trial.on.clone();
+                Self::judge_lid_trial(recording, &name);
+            }
+            return;
+        };
+        let judged = recording
+            .signal_for
+            .as_ref()
+            .filter(|(name, _)| *name == trial.on)
+            .and_then(|(_, input)| recording.mic_signal.judged(*input));
+        if judged.is_some_and(|j| j.alive) {
+            tracing::info!(on = %trial.on, "the lid-closed move's input carries a real signal");
+            Self::end_lid_trial(recording);
+            return;
+        }
+        let dead = judged.is_some_and(|j| j.frames >= input_kind::SIGNAL_FRAMES as u32)
+            || judged_at.elapsed() >= LID_TRIAL_LONGEST;
+        if trial.moving_on || !dead {
+            return;
+        }
+        let Some(trial) = recording.lid_trial.as_mut() else {
+            return;
+        };
+        trial.moving_on = true;
+        let doc_id = recording.doc_id.clone();
+        let (on, tried, built_in) = (
+            trial.on.clone(),
+            trial.tried.clone(),
+            trial.built_in.clone(),
+        );
+        tracing::info!(%on, ?judged, "the input the closed lid moved to shows no real signal");
+        cx.spawn(async move |this, cx| {
+            let next = {
+                let (tried, built_in) = (tried.clone(), built_in.clone());
+                cx.background_executor()
+                    .spawn(async move {
+                        let (inputs, prefs) = lid_inputs(heard);
+                        input_kind::next_lid_candidate(
+                            input_kind::lid_candidates(&inputs, &prefs),
+                            &tried,
+                            &built_in,
+                        )
+                    })
+                    .await
+            };
+            this.update(cx, |this, cx| {
+                let feed = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+                let Some(recording) = this.recording.as_mut().filter(|r| r.doc_id == doc_id) else {
+                    return;
+                };
+                if this.settings.recording.microphone != Microphone::Auto
+                    || feed.as_deref() != Some(on.as_str())
+                    || recording
+                        .lid_trial
+                        .as_ref()
+                        .is_none_or(|t| t.on != on || !t.moving_on)
+                {
+                    return;
+                }
+                // Its signal can turn real while the inputs are looked up, with
+                // the event for it still on its way: then it keeps the note.
+                let alive = recording
+                    .signal_for
+                    .as_ref()
+                    .filter(|(name, _)| *name == on)
+                    .and_then(|(_, input)| recording.mic_signal.judged(*input))
+                    .is_some_and(|judged| judged.alive);
+                if alive {
+                    tracing::info!(%on, "the lid-closed move's input carries a real signal");
+                    Self::end_lid_trial(recording);
+                    return;
+                }
+                tracing::info!(?next, "the closed lid moves the note on");
+                match next {
+                    Some(next) => {
+                        // The move on can be blocked by a screen recording
+                        // that began since: then the note stays, as with no
+                        // input left.
+                        if !this.lid_move_to(&doc_id, next, built_in.clone(), tried, cx)
+                            && let Some(recording) =
+                                this.recording.as_mut().filter(|r| r.doc_id == doc_id)
+                        {
+                            recording.lid_stay = Some(LidStay {
+                                on,
+                                built_in,
+                                with_line: true,
+                            });
+                            this.show_lid_line(cx);
+                        }
+                    }
+                    None => {
+                        tracing::info!(%on, "no other input for the closed lid: the note stays");
+                        recording.lid_trial = None;
+                        recording.lid_stay = Some(LidStay {
+                            on,
+                            built_in,
+                            with_line: true,
+                        });
+                        this.show_lid_line(cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Once a second while a note stays where the closed lid left it
+    /// ([`LidStay`]): once the lid is open the built-in microphone hears
+    /// again, so the note goes back to it, once no screen recording holds
+    /// the feed. A pick, a move by the watch or, for a stay with the lid
+    /// line, a real signal on that input ends the watching, and with it this
+    /// watch's reads of the lid.
+    fn watch_lid_stay(&mut self, cx: &mut Context<Self>) {
+        let Some(stay) = self.recording.as_ref().and_then(|r| r.lid_stay.as_ref()) else {
+            return;
+        };
+        let feeds = crate::feeds::Feeds::global(cx).read(cx);
+        let on_it = self.settings.recording.microphone == Microphone::Auto
+            && feeds.microphone.as_deref() == Some(stay.on.as_str());
+        let waiting =
+            !stay.with_line || self.active.as_ref().is_some_and(|active| active.lid_closed);
+        let built_in = stay.built_in.clone();
+        match input_kind::lid_stay_step(on_it, waiting, input_kind::lid) {
+            input_kind::LidStayStep::Keep => {}
+            input_kind::LidStayStep::Forget => {
+                if let Some(recording) = self.recording.as_mut() {
+                    recording.lid_stay = None;
+                }
+            }
+            input_kind::LidStayStep::BackToBuiltIn => {
+                self.lid_back_to_built_in(&built_in, cx);
+            }
+        }
+    }
+
+    /// The lid is open, so `built_in` hears again: the note goes back to it,
+    /// unless a screen recording holds the feed. Whether it went.
+    fn lid_back_to_built_in(&mut self, built_in: &str, cx: &mut Context<Self>) -> bool {
+        let attached = crate::feeds::Feeds::global(cx)
+            .read(cx)
+            .mic_actor()
+            .map(|actor| actor.id());
+        let screen_idle = crate::session::RecordingSession::global(cx).read(cx).phase
+            == crate::session::Phase::Idle;
+        let Some(recording) = self.recording.as_mut() else {
+            return false;
+        };
+        if !screen_idle || recording.mic_actor.is_none() || recording.mic_actor != attached {
+            return false;
+        }
+        tracing::info!(to = %built_in, "the lid opened: back to the built-in microphone");
+        recording.lid_trial = None;
+        recording.lid_stay = None;
+        recording.mic_own = Some(built_in.to_string());
+        recording.mic_moved = None;
+        let at_ms = recording.timeline_offset_ms + recording.started.elapsed().as_millis() as u64;
+        recording.echo.devices_changed(at_ms);
+        let _ = recording.engine.send(EngineCommand::EchoStretches(
+            recording.echo.stretches().to_vec(),
+        ));
+        self.point_feed_at(built_in, cx);
+        self.hide_lid_line(cx);
+        true
+    }
+
+    /// Once a second, and when an input's signal is judged: the input the
+    /// feed is on is judged from when its open finished, and once this note
+    /// has heard a second of loud frames from it, it joins the inputs a closed lid
+    /// prefers.
+    fn watch_signal(&mut self, cx: &mut Context<Self>) {
+        let feeds = crate::feeds::Feeds::global(cx).read(cx);
+        let input = feeds.microphone.clone();
+        let opened = mic_opened(feeds);
+        let Some(recording) = self.recording.as_mut() else {
+            return;
+        };
+        if recording.signal_for.as_ref().map(|(name, _)| name) != input.as_ref() {
+            recording.signal_for = None;
+            if let Some(name) = input.filter(|_| opened) {
+                Self::listen_to(recording, &name);
+            }
+            return;
+        }
+        let Some((name, input)) = recording.signal_for.clone() else {
+            return;
+        };
+        if !recording
+            .mic_signal
+            .judged(input)
+            .is_some_and(|judged| input_kind::heard_long_enough(judged.loud_frames))
+            || self.settings.recording.heard_inputs.contains(&name)
+        {
+            return;
+        }
+        tracing::info!(%name, "a note heard this microphone");
+        self.update_settings(|s| s.recording.heard_inputs.push(name), cx);
+    }
+
+    /// The lid-closed lookup at a start with no microphone is slow: the note
+    /// records from the default input meanwhile (the lid line if that is the
+    /// built-in microphone). The input attached.
+    fn attach_while_lid_lookup_waits(
+        &mut self,
+        doc_id: &str,
+        fallback: Option<(String, input_kind::InputKind)>,
+        sender: flume::Sender<MicrophoneSamples>,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        if self.recording.as_ref().is_none_or(|r| r.doc_id != doc_id) {
+            return None;
+        }
+        if self
+            .recording
+            .as_ref()
+            .is_some_and(|r| r.mic_actor.is_some())
+        {
+            // The watch gave the note an input already: nothing is attached
+            // twice, and the answer moves the note from where it is.
+            return crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+        }
+        tracing::warn!(
+            ?fallback,
+            "the lid-closed lookup is slow: the default input until it answers"
+        );
+        let Some((name, kind)) = fallback else {
+            if let Some(active) = self.active.as_mut() {
+                active.mic.health = SourceHealth::Error(HealthIssue::NoInputDevice);
+            }
+            self.mark_active(cx);
+            return None;
+        };
+        let actor = self.attach_mic(name.clone(), sender, cx);
+        if let Some(recording) = self.recording.as_mut() {
+            recording.mic_actor = actor;
+            recording.mic_own.get_or_insert(name.clone());
+        }
+        if kind == input_kind::InputKind::BuiltIn && input_kind::lid_closed() {
+            self.show_lid_line(cx);
+        }
+        Some(name)
+    }
+
+    /// The slow lid-closed lookup answered after the note went on from
+    /// `attached`: it moves the note as it would have at the start, unless the
+    /// microphone was picked or moved since.
+    fn lid_lookup_answered_late(
+        &mut self,
+        doc_id: &str,
+        attached: Option<String>,
+        name: Option<String>,
+        built_in: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        tracing::info!(?name, ?attached, "the slow lid-closed lookup answered");
+        let feed = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+        if self.recording.as_ref().is_none_or(|r| r.doc_id != doc_id)
+            || self.settings.recording.microphone != Microphone::Auto
+            || attached.is_none()
+            || feed != attached
+        {
+            return;
+        }
+        if !input_kind::lid_closed() {
+            // Opened since: the built-in microphone hears again.
+            self.hide_lid_line(cx);
+            return;
+        }
+        match (name, built_in) {
+            (Some(name), Some(built_in)) if name != built_in => {
+                if feed.as_deref() != Some(name.as_str()) {
+                    self.hide_lid_line(cx);
+                    if !self.lid_move_to(doc_id, name, built_in, Vec::new(), cx) {
+                        self.lid_move_blocked(doc_id, cx);
+                    }
+                }
+            }
+            (Some(_), Some(_)) => self.show_lid_line(cx),
+            _ => self.hide_lid_line(cx),
+        }
+    }
+
+    fn hide_lid_line(&mut self, cx: &mut Context<Self>) {
+        if let Some(active) = self.active.as_mut()
+            && active.lid_closed
+        {
+            active.lid_closed = false;
+            self.mark_active(cx);
+        }
+    }
+
+    /// The lid line: only the cut-off built-in microphone is left. It goes
+    /// once the input the note is on carries a real signal, judged only from
+    /// its own audio: not on sound from before, nor on the input it left.
+    fn show_lid_line(&mut self, cx: &mut Context<Self>) {
+        if let Some(recording) = self.recording.as_mut() {
+            let input = recording.signal_for.as_ref().map_or(0, |(_, input)| *input);
+            let alive = recording
+                .mic_signal
+                .judged(input)
+                .is_some_and(|judged| judged.alive);
+            recording.lid_line_from = (input, alive);
+        }
+        if let Some(active) = self.active.as_mut() {
+            active.lid_closed = true;
+        }
+        self.mark_active(cx);
+    }
+
+    /// The closed lid's move to `to` did not open and the note could not move
+    /// on (no other input is left, or a screen recording holds the feed), so
+    /// the built-in microphone is its own again: it is named again where the
+    /// feed is free, so its silence is judged, and the lid line says why. A
+    /// pick made since stands.
+    fn lid_move_failed(
+        &mut self,
+        doc_id: &str,
+        to: &str,
+        built_in: String,
+        cx: &mut Context<Self>,
+    ) {
+        let feed = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+        if self.recording.as_ref().is_none_or(|r| r.doc_id != doc_id)
+            || self.settings.recording.microphone != Microphone::Auto
+            || feed.as_deref() != Some(to)
+        {
+            return;
+        }
+        tracing::warn!(to, "the lid-closed move did not open");
+        self.point_feed_at(&built_in, cx);
+        if let Some(recording) = self.recording.as_mut() {
+            recording.mic_own = Some(built_in);
+            recording.mic_moved = None;
+            recording.lid_trial = None;
+        }
+        self.show_lid_line(cx);
     }
 
     /// Hands the meeting's sender to the microphone feed, on `name` unless a
@@ -2185,6 +3759,9 @@ impl Meetings {
             return;
         };
         if recording.mic_sender.is_none() {
+            return;
+        }
+        if mic_watch::waits_for_open(recording.opening_since.map(|since| since.elapsed())) {
             return;
         }
         if recording.mic_moved.is_some() && recording.mic_moved != current {
@@ -2519,7 +4096,7 @@ impl Meetings {
     fn open_doc(
         &mut self,
         origin: &Origin,
-    ) -> Result<(DocMeta, Transcript, u64, String), MeetingError> {
+    ) -> Result<(DocMeta, Transcript, u64, String, bool), MeetingError> {
         let event = origin
             .event_id
             .as_ref()
@@ -2539,12 +4116,14 @@ impl Meetings {
             .cloned()
             .ok_or_else(|| MeetingError::Library("the library is unavailable".into()))?;
         if let Some(doc_id) = &origin.resume_doc {
-            self.opened_here.mark(doc_id);
+            self.check_recording_target(origin)?;
+            let mut opened = self.opened_here.lock();
             let lock = lock_meta();
             let mut meta = library.load(doc_id).map_err(|_| MeetingError::NotFound)?;
             if meta.is_trashed() {
                 return Err(MeetingError::NotFound);
             }
+            let fresh = origin.fresh_for_summary(&library, &meta, &persist::scratch_dir(doc_id));
             if meta.kind != DocKind::Meeting {
                 // A plain note being recorded into becomes a meeting note;
                 // what was typed stays as the person's own notes.
@@ -2581,29 +4160,38 @@ impl Meetings {
                     meeting.language = Some(language.clone());
                 }
             }
-            let transcript = library
+            let path = library
                 .transcript_path(doc_id)
-                .ok()
-                .and_then(|p| Transcript::load_jsonl(&p).ok())
-                .map(|(t, _)| t)
-                .unwrap_or_default();
+                .map_err(|e| MeetingError::Library(e.to_string()))?;
+            let (transcript, _) =
+                Transcript::load_jsonl(&path).map_err(|e| MeetingError::Library(e.to_string()))?;
+            opened.insert(doc_id.clone());
+            drop(opened);
+            persist::seed_repair_tries(&mut meta, transcript.gaps());
             let meeting = meta.meeting.get_or_insert_with(MeetingDetails::default);
             let previous_ms = meeting
                 .duration_ms
-                .max(transcript.stats().last_speech_end_ms.unwrap_or(0));
-            let suffix = persist::resume_suffix(meeting);
-            meeting.ended_at = None;
-            meeting.stop_reason = None;
+                .max(transcript.stats().last_speech_end_ms.unwrap_or(0))
+                .max(persist::ledger_end_ms(transcript.gaps()));
+            let kept = library
+                .audio_dir(doc_id)
+                .map_err(|e| MeetingError::Library(e.to_string()))?;
+            let suffix = persist::resume_suffix(meeting, &[&kept, &persist::scratch_dir(doc_id)])
+                .map_err(|e| MeetingError::Library(e.to_string()))?;
             if meeting.started_at.is_none() {
                 meeting.started_at = Some(Utc::now());
             }
             meta.updated_at = Utc::now();
+            let mut recording = meta.clone();
+            if let Some(meeting) = recording.meeting.as_mut() {
+                cloud::clear_summary_access(meeting);
+            }
             library
-                .save(&meta)
+                .save(&recording)
                 .map_err(|e| MeetingError::Library(e.to_string()))?;
             drop(lock);
             let offset = previous_ms + RESUME_GAP_MS;
-            return Ok((meta, transcript, offset, suffix));
+            return Ok((meta, transcript, offset, suffix, fresh));
         }
         let now = Utc::now();
         let mut meta = library
@@ -2649,7 +4237,7 @@ impl Meetings {
         library
             .save(&meta)
             .map_err(|e| MeetingError::Library(e.to_string()))?;
-        Ok((meta, Transcript::new(), 0, String::new()))
+        Ok((meta, Transcript::new(), 0, String::new(), true))
     }
 
     fn begin_capture(&mut self, resume: bool, cx: &mut Context<Self>) {
@@ -2669,17 +4257,30 @@ impl Meetings {
                 .map_err(|e| MeetingError::Library(e.to_string()))?;
             Ok((opened, library, path))
         });
-        let ((mut meta, transcript, offset_ms, suffix), library, transcript_path) = match opened {
-            Ok(opened) => opened,
-            Err(error) => {
-                self.fail_start(error, cx);
-                return;
-            }
-        };
+        let ((mut meta, transcript, offset_ms, suffix, fresh), library, transcript_path) =
+            match opened {
+                Ok(opened) => opened,
+                Err(error) => {
+                    self.fail_start(error, cx);
+                    return;
+                }
+            };
         let doc_id = meta.id.clone();
         let start_title = meta.title.clone();
 
         let (mode, fallback, awaiting_mode) = self.engine_plan(cx);
+        let auth = crate::store::auth_snapshot();
+        let cloud_live = cloud::RepairAccess::for_live(&auth, &self.cloud_repair_enabled);
+        let cloud_repair = meta
+            .meeting
+            .as_ref()
+            .and_then(|meeting| {
+                cloud::RepairAccess::for_meeting(meeting, &auth, &self.cloud_repair_enabled)
+            })
+            .filter(|_| matches!(mode, EngineMode::Cloud { .. } | EngineMode::Pending));
+        let auto_notes_access = meta.meeting.as_ref().and_then(|meeting| {
+            cloud::RepairAccess::for_summary(meeting, &auth, &self.auto_notes_enabled, fresh)
+        });
         let live = self.settings.transcription.live;
         // Cap Cloud on a computer too slow for live local captions: off
         // unless the user turned them on (the cloud's lines come instead).
@@ -2692,20 +4293,25 @@ impl Meetings {
             ..LiveVoices::default()
         };
         let (engine_tx, engine_rx) = flume::unbounded::<EngineEvent>();
-        let engine = EngineHandle::spawn(EngineConfig {
+        let (engine, start_engine) = EngineHandle::prepare(EngineConfig {
             doc_id: doc_id.clone(),
             transcript_path,
             mode: mode.clone(),
             fallback,
-            vocabulary: self.settings.transcription.vocabulary.clone(),
-            dictionary: std::sync::Arc::new(cap_meetings::dictionary::Corrector::new(
-                self.settings.transcription.entries(),
-            )),
+            dictionary: engine::LiveDictionary::new(self.settings.transcription.entries()),
             live,
             slow_cloud_live,
             voices: voices_config,
             audio: persist::audio_parts(&library, &meta),
+            cloud_live,
+            cloud_repair: cloud_repair.clone(),
             gaps: transcript.gaps().to_vec(),
+            excluded: transcript
+                .gaps()
+                .iter()
+                .filter(|g| persist::exhausted(&meta, g))
+                .cloned()
+                .collect(),
             runtime: gpui_tokio::Tokio::handle(cx),
             events: engine_tx,
         });
@@ -2784,6 +4390,7 @@ impl Meetings {
         });
         let mic_issue = mic.as_ref().err().cloned();
         let mic_zeros = std::sync::Arc::<capture::MicZeros>::default();
+        let mic_signal = std::sync::Arc::<capture::MicSignal>::default();
         let mut capture = MeetingCapture::start(CaptureConfig {
             audio_dir: audio_dir.clone(),
             file_suffix: suffix.clone(),
@@ -2797,6 +4404,7 @@ impl Meetings {
             engine_busy: engine.busy.clone(),
             events: capture_tx,
             mic_zeros: mic_zeros.clone(),
+            mic_signal: mic_signal.clone(),
         });
         if !capture.has_source(Source::Mic) && !capture.has_source(Source::System) {
             let reason = mic_issue
@@ -2824,6 +4432,7 @@ impl Meetings {
             .map(|i| i.describe())
             .unwrap_or_else(|| "no audio source is available".into());
         let waited = doc_id.clone();
+        let awaiting_open = first_open.is_some();
         let rest = move |this: &mut Self,
                          restore_mic: Option<(Option<String>, Option<String>)>,
                          cx: &mut Context<Self>| {
@@ -2833,6 +4442,7 @@ impl Meetings {
                 meta = saved;
             }
             if let Some(meeting) = meta.meeting.as_mut() {
+                cloud::clear_summary_access(meeting);
                 if offset_ms == 0 {
                     meeting.started_at = Some(capture.origin_wall());
                 }
@@ -2878,13 +4488,26 @@ impl Meetings {
                     EngineMode::Unavailable(_) => "none".into(),
                 });
             }
-            if let Err(error) = library.save(&meta) {
-                tracing::warn!(%error, "could not save the meeting before recording");
-            }
+            let saved = persist::register_capture(&library, &mut meta);
             drop(lock);
+            if let Err(error) = saved {
+                drop(start_engine);
+                drop(capture);
+                drop(engine);
+                this.give_back_microphone(restore_mic, cx);
+                let error = MeetingError::Library(error.to_string());
+                if awaiting_open {
+                    this.refuse_late_start(Some(error), cx);
+                } else {
+                    this.fail_start(error, cx);
+                }
+                return;
+            }
             for part in persist::audio_parts(&library, &meta) {
                 let _ = engine.send(EngineCommand::AudioPart(part));
             }
+            let _ = start_engine.send(());
+            capture.start_registered_sources();
             let low_disk = health::free_bytes(&persist::documents_dir())
                 .is_some_and(|free| free < health::LOW_DISK_BYTES);
             if low_disk {
@@ -2924,6 +4547,7 @@ impl Meetings {
                 not_hearing: false,
                 audio_failed: false,
                 low_disk,
+                lid_closed: false,
             };
             for source in [Source::Mic, Source::System] {
                 active.source_mut(source).health = if capture.has_source(source) {
@@ -2958,8 +4582,17 @@ impl Meetings {
                 mic_return: mic_watch::OwnReturn::default(),
                 mic_zeros,
                 mic_zeros_for: None,
+                mic_signal,
+                signal_for: None,
+                lid_trial: None,
+                lid_stay: None,
+                lid_retry: false,
+                opening_since: None,
+                lid_line_from: (0, false),
                 restore_mic,
                 awaiting_mode,
+                cloud_repair,
+                auto_notes_access,
                 voices: live_voices,
                 audio_dir,
                 health: health::Hysteresis::default(),
@@ -3078,6 +4711,7 @@ impl Meetings {
             .planner
             .set_recording(self.now_pair(), RecordingState::Idle);
         self.apply_prompt_actions(actions, cx);
+        self.next_repair(cx);
     }
 
     /// Moves a note a start created to the trash when that start did not go
@@ -3115,8 +4749,20 @@ impl Meetings {
         .detach();
     }
 
+    fn wait_at_quit(cx: &mut Context<Self>) -> Subscription {
+        cx.on_app_quit(|this, cx| {
+            this.on_quit(cx);
+            async {}
+        })
+    }
+
     fn fail_start(&mut self, error: MeetingError, cx: &mut Context<Self>) {
         tracing::warn!(%error, "meeting recording did not start");
+        // The refused start's engine may still be loading its model: quitting
+        // waits for it, also with Notes turned off.
+        if self.quit_subscription.is_none() && engine::any_abandoned() {
+            self.quit_subscription = Some(Self::wait_at_quit(cx));
+        }
         self.last_start_error = Some(error);
         let actions = self.session.on_capture_error(self.now());
         self.apply_session_actions(actions, cx);
@@ -3204,6 +4850,12 @@ impl Meetings {
                 meeting.transcript_chars = chars;
                 meeting.set_speaker_count(speakers);
                 meeting.audio = tracks;
+                cloud::finish_capture(
+                    meeting,
+                    recording.cloud_repair.as_ref(),
+                    recording.auto_notes_access.as_ref(),
+                    &crate::store::auth_snapshot(),
+                );
             }
             // One hold-up stops both tracks, so the longer track's total is
             // what the meeting missed.
@@ -3215,6 +4867,7 @@ impl Meetings {
                     "the meeting missed audio while it recorded"
                 );
             }
+            persist::mark_finishing(&mut meta);
             meta.updated_at = Utc::now();
             if let Err(error) = library.save(&meta) {
                 tracing::warn!(%error, "could not save the stopped meeting");
@@ -3239,6 +4892,7 @@ impl Meetings {
             voices,
             open_gaps: 0,
             unrepairable: 0,
+            late: None,
             repair: false,
             chars_before: 0,
         });
@@ -3286,6 +4940,11 @@ impl Meetings {
                     active.source_mut(source).health = health;
                 }
             }
+            CaptureEvent::MicSignal { input, alive } => {
+                tracing::info!(input, alive, "the meeting microphone's signal");
+                self.watch_signal(cx);
+                self.watch_lid_trial(cx);
+            }
             CaptureEvent::Speech { source, ms } => {
                 if let Some(active) = self.active.as_mut() {
                     let state = active.source_mut(source);
@@ -3318,6 +4977,12 @@ impl Meetings {
             return;
         };
         let stats = capture.stats();
+        let (lid_input, lid_alive) = recording.lid_line_from;
+        let heard_since_lid_line = recording
+            .signal_for
+            .as_ref()
+            .and_then(|(_, input)| recording.mic_signal.judged(*input))
+            .is_some_and(|judged| judged.alive && (judged.input != lid_input || !lid_alive));
         // What the tap has delivered, once it has run long enough to judge.
         let heard = stats
             .tap
@@ -3339,6 +5004,9 @@ impl Meetings {
         if let Some(tap) = stats.tap {
             active.system.dropped_batches += tap.dropped;
         }
+        if active.lid_closed && heard_since_lid_line {
+            active.lid_closed = false;
+        }
         if let Some(health) = heard.and_then(|heard| {
             health::system_permission_health(
                 &active.system.health,
@@ -3356,6 +5024,10 @@ impl Meetings {
     fn health_tick(&mut self, cx: &mut Context<Self>) {
         self.watch_mic(cx);
         self.watch_mic_kind(cx);
+        self.watch_signal(cx);
+        self.watch_lid_trial(cx);
+        self.watch_lid_stay(cx);
+        self.watch_lid_retry(cx);
         self.watch_output(cx);
         // Debug builds: CAP_GPUI_MEETING_FAKE_CALL=1 acts as if a meeting app
         // held the microphone.
@@ -3511,6 +5183,33 @@ impl Meetings {
 
     fn on_engine_event(&mut self, event: EngineEvent, cx: &mut Context<Self>) {
         match event {
+            EngineEvent::Refined { doc_id, changes } => {
+                if let Some((transcript, _)) = self.edit_target(&doc_id) {
+                    let lines: Vec<_> = changes
+                        .into_iter()
+                        .filter_map(|change| change.apply(transcript))
+                        .collect();
+                    if !lines.is_empty() {
+                        self.edit_voices(&doc_id, lines, cx);
+                    }
+                }
+            }
+            EngineEvent::Respell { doc_id, corrector } => {
+                if let Some((transcript, _)) = self.edit_target(&doc_id) {
+                    let changes: Vec<_> = transcript
+                        .utterances()
+                        .iter()
+                        .filter_map(|line| respell(&corrector, line))
+                        .collect();
+                    if !changes.is_empty() {
+                        for line in changes {
+                            transcript.upsert(line);
+                        }
+                        self.dirty_transcripts.insert(doc_id);
+                        self.schedule_notify(cx);
+                    }
+                }
+            }
             EngineEvent::Utterance { doc_id, utterance } => {
                 let is_final = utterance.is_final;
                 let source = utterance.source;
@@ -3553,14 +5252,18 @@ impl Meetings {
                         let _ =
                             engine.send(EngineCommand::EchoStretches(echo.stretches().to_vec()));
                     }
-                    if !echoes.is_empty() {
-                        let line = vec![LogLine::Delete { ids: echoes }];
-                        if let Some(engine) = engine
-                            && let Err(EngineCommand::Append(lines)) =
-                                engine.send(EngineCommand::Append(line))
-                        {
-                            self.append_direct(&doc_id, lines);
-                        }
+                    let mut updates = echoes.trimmed;
+                    if !echoes.removed.is_empty() {
+                        updates.push(LogLine::Delete {
+                            ids: echoes.removed,
+                        });
+                    }
+                    if !updates.is_empty()
+                        && let Some(engine) = engine
+                        && let Err(EngineCommand::Append(lines)) =
+                            engine.send(EngineCommand::Append(updates))
+                    {
+                        self.append_direct(&doc_id, lines);
                     }
                 }
                 if unknown && is_final {
@@ -3596,7 +5299,11 @@ impl Meetings {
                 self.apply_final_voices(&doc_id, *voices, cx);
             }
             EngineEvent::LateSpeakers { doc_id, late } => {
-                self.apply_late_voices(&doc_id, *late, cx);
+                if let Some(finishing) = self.finishing.iter_mut().find(|f| f.doc_id == doc_id) {
+                    finishing.late = Some(late);
+                } else {
+                    self.apply_late_voices(&doc_id, *late, cx);
+                }
             }
             EngineEvent::Status { doc_id, status } => {
                 if let Some(finishing) = self.finishing.iter_mut().find(|f| f.doc_id == doc_id) {
@@ -3608,11 +5315,64 @@ impl Meetings {
                     self.mark_active(cx);
                 }
             }
-            EngineEvent::Drained { doc_id } => self.on_drained(doc_id, cx),
+            EngineEvent::Drained {
+                doc_id,
+                wait,
+                attempts,
+                echo_prefixes,
+            } => self.finish_transcript(doc_id, wait, attempts, echo_prefixes, cx),
         }
     }
 
-    fn on_drained(&mut self, doc_id: String, cx: &mut Context<Self>) {
+    fn finish_transcript(
+        &mut self,
+        doc_id: String,
+        wait: Option<engine::RepairWait>,
+        attempts: Vec<(String, bool)>,
+        echo_prefixes: HashMap<String, Vec<Word>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(finishing) = self.finishing.iter().find(|f| f.doc_id == doc_id) else {
+            return;
+        };
+        if !finishing.repair && self.recording.as_ref().is_none_or(|r| r.doc_id != doc_id) {
+            let terms = cap_meetings::dictionary::spellings(self.settings.transcription.entries());
+            let edits = finishing.transcript.mixed_echo_edits(
+                &terms,
+                &echo_prefixes,
+                &finishing.echo.heard_spans(),
+            );
+            if !edits.is_empty() {
+                self.edit_voices(&doc_id, edits, cx);
+            }
+        }
+        // Auto-notes reload the file as soon as the meeting leaves finishing.
+        // Its last speaker and transcript edits can still be in the writer queue.
+        let (done, saved) = flume::bounded(1);
+        if let Some(finishing) = self.finishing.iter().find(|f| f.doc_id == doc_id)
+            && finishing.engine.send(EngineCommand::Flush(done)).is_ok()
+        {
+            cx.spawn(async move |this, cx| {
+                let written = saved.recv_async().await.unwrap_or(false);
+                this.update(cx, |this, cx| {
+                    this.on_drained(doc_id, wait, attempts, written, cx)
+                })
+                .ok();
+            })
+            .detach();
+        } else {
+            self.on_drained(doc_id, wait, attempts, false, cx);
+        }
+    }
+
+    fn on_drained(
+        &mut self,
+        doc_id: String,
+        wait: Option<engine::RepairWait>,
+        attempts: Vec<(String, bool)>,
+        written: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(index) = self.finishing.iter().position(|f| f.doc_id == doc_id) else {
             return;
         };
@@ -3641,7 +5401,6 @@ impl Meetings {
             meeting.set_speaker_count(speakers);
             // Audio still waiting for its words is tried again next launch;
             // gaps with no saved audio can't be, so they don't keep it waiting.
-            let open = finishing.open_gaps > finishing.unrepairable;
             if finishing.unrepairable > 0 {
                 tracing::warn!(doc_id, gaps = finishing.unrepairable, "meeting words missing with no saved audio to repair them");
             }
@@ -3652,7 +5411,7 @@ impl Meetings {
                 tracing::info!(doc_id, added = chars - finishing.chars_before, "a repair added words after the notes were written");
                 persist::set_flag(&mut meta, persist::NOTES_STALE_KEY, true);
             }
-            match persist::after_repair(&mut meta, open) {
+            match persist::after_drain(&mut meta, &attempts, !written, wait) {
                 (true, _) => {
                     tracing::warn!(doc_id, gaps = finishing.open_gaps, "meeting audio left to repair at the next launch");
                 }
@@ -3664,7 +5423,8 @@ impl Meetings {
                 ),
                 (false, false) => {}
             }
-            if let Err(error) = library.save(&meta) {
+            let saved = library.save(&meta);
+            if let Err(error) = &saved {
                 tracing::warn!(%error, "could not save the meeting transcript size");
             }
             drop(lock);
@@ -3673,9 +5433,10 @@ impl Meetings {
             // through resumes into it even if nobody had spoken yet.
             let resumable = self.session.last_stop_reason() == Some(StopReason::Sleep)
                 && self.session.resume_may_follow();
-            if resumable && !again && false_start(&library, &meta, chars) {
+            let empty = saved.is_ok() && !again && written && false_start(&library, &meta, chars);
+            if resumable && empty {
                 self.sleep_kept = Some(doc_id.clone());
-            } else if !again && false_start(&library, &meta, chars) {
+            } else if empty {
                 // A false start: nothing heard, nothing typed. Trash keeps it
                 // restorable while home stays clean.
                 heard_nothing = true;
@@ -3696,13 +5457,19 @@ impl Meetings {
             && self.session_doc.as_deref() == Some(doc_id.as_str())
         {
             self.session_doc = None;
-            let actions = self.session.on_capture_stopped(self.now(), chars);
+            let mut actions = self.session.on_capture_stopped(self.now(), chars);
+            if !written {
+                actions.retain(|action| !matches!(action, SessionAction::GenerateNotes));
+            }
             self.apply_session_actions(actions, cx);
         }
-        if finishing.generate_notes && !heard_nothing {
+        if written && let Some(late) = finishing.late {
+            self.apply_late_voices(&doc_id, *late, cx);
+        }
+        if written && finishing.generate_notes && !heard_nothing {
             self.start_auto_notes(doc_id.clone(), cx);
         }
-        if finishing.repair && !heard_nothing && !finishing.generate_notes {
+        if written && finishing.repair && !heard_nothing && !finishing.generate_notes {
             self.notes_after_repair(&doc_id, cx);
         }
         self.drop_scratch_when_done(&doc_id, cx);
@@ -3732,25 +5499,54 @@ impl Meetings {
         let Ok(meta) = library.load(doc_id) else {
             return false;
         };
+        if meta.is_trashed() {
+            return false;
+        }
         let Ok(path) = library.transcript_path(doc_id) else {
             return false;
         };
-        let transcript = Transcript::load_jsonl(&path).map(|(t, _)| t).unwrap_or_default();
+        if !persist::ready_to_repair(&meta) {
+            return false;
+        }
+        let Ok((transcript, _)) = Transcript::load_jsonl(&path) else {
+            return false;
+        };
         let language = meta
             .meeting
             .as_ref()
             .and_then(|m| m.language.clone())
             .unwrap_or_else(|| language_code(&self.settings.transcription.language));
+        if !persist::migrate_repair_tries(&library, &meta, transcript.gaps()) {
+            return false;
+        }
         let local = self.resolve_local_model(&language);
         let auth = crate::store::auth_snapshot();
-        let cloud = self.settings.transcription.engine == Engine::Cloud
-            && auth.signed_in()
-            && auth.is_upgraded()
+        let cloud_repair = meta.meeting.as_ref().and_then(|meeting| {
+            cloud::RepairAccess::for_meeting(meeting, &auth, &self.cloud_repair_enabled)
+        });
+        // Gaps whose audio was never kept stay in the ledger as a record;
+        // only the rest can be filled.
+        let parts = persist::audio_parts(&library, &meta);
+        let repairable = persist::repairable(transcript.gaps(), &parts);
+        let cloud = !parts.is_empty()
+            && cloud_repair.is_some()
             && self.capabilities().is_none_or(|c| c.transcription);
-        let (mode, fallback) = match (cloud, local) {
+        let (mode, fallback) = match (cloud && !persist::waiting_for_reset(&meta), local) {
             (true, local) => (EngineMode::Cloud { language }, local),
+            (false, None)
+                if persist::only_exhausted_gaps(
+                    &meta,
+                    transcript.gaps(),
+                    &persist::audio_parts(&library, &meta),
+                ) =>
+            {
+                (
+                    EngineMode::Unavailable("no attempts remaining".into()),
+                    None,
+                )
+            }
             (false, Some(local)) => (EngineMode::Local(local), None),
-            (false, None) if persist::repairable(transcript.gaps(), &persist::audio_parts(&library, &meta)).is_empty() => {
+            (false, None) if repairable.is_empty() => {
                 (EngineMode::Unavailable("nothing to repair".into()), None)
             }
             (false, None) => {
@@ -3758,10 +5554,6 @@ impl Meetings {
                 return false;
             }
         };
-        // Gaps whose audio was never kept stay in the ledger as a record;
-        // only the rest can be filled.
-        let parts = persist::audio_parts(&library, &meta);
-        let repairable = persist::repairable(transcript.gaps(), &parts);
         let gaps = repairable.len();
         tracing::info!(doc_id, gaps, ledger = transcript.gaps().len(), ?mode, "finishing a meeting from its saved audio");
         // Repaired lines get voices like live ones: new voices numbered after
@@ -3773,15 +5565,15 @@ impl Meetings {
             transcript_path: path,
             mode,
             fallback,
-            vocabulary: self.settings.transcription.vocabulary.clone(),
-            dictionary: std::sync::Arc::new(cap_meetings::dictionary::Corrector::new(
-                self.settings.transcription.entries(),
-            )),
+            dictionary: engine::LiveDictionary::new(self.settings.transcription.entries()),
             live: false,
             slow_cloud_live: None,
             voices,
             audio: parts.clone(),
+            cloud_live: None,
+            cloud_repair,
             gaps: repairable,
+            excluded: persist::excluded_from_repair(&meta, transcript.gaps(), &parts),
             runtime: gpui_tokio::Tokio::handle(cx),
             events: engine_tx,
         });
@@ -3805,6 +5597,7 @@ impl Meetings {
             voices: LiveVoices::default(),
             open_gaps,
             unrepairable: 0,
+            late: None,
             repair: true,
             chars_before,
         });
@@ -3818,7 +5611,9 @@ impl Meetings {
             return;
         }
         let task = self.generate_notes(doc_id, GenerateOptions::default(), cx);
-        self.auto_notes.insert(doc_id.to_string(), task);
+        if self.notes.get(doc_id).is_some_and(|s| s.running) {
+            self.auto_notes.insert(doc_id.to_string(), task);
+        }
     }
 
     /// The person saw the note's one-time line ("recovered", or "transcript
@@ -3863,6 +5658,7 @@ impl Meetings {
             return;
         };
         if persist::flag(&meta, persist::REPAIR_KEY)
+            || meta.meeting.as_ref().is_some_and(|m| m.ended_at.is_none())
             || !persist::settle_audio_in(&library, &persist::scratch_root(), &mut meta, keep)
         {
             return;
@@ -3877,7 +5673,10 @@ impl Meetings {
 
     /// One repair at a time, and none while a meeting records.
     fn next_repair(&mut self, cx: &mut Context<Self>) {
-        if self.recording.is_some() || self.finishing.iter().any(|f| f.repair) {
+        if self.recording.is_some()
+            || self.starting_doc.is_some()
+            || self.finishing.iter().any(|f| f.repair)
+        {
             return;
         }
         while let Some(doc_id) = self.repair_queue.pop_front() {
@@ -3926,16 +5725,19 @@ impl Meetings {
             .map(|(t, _)| Cow::Owned(t))
     }
 
-    fn edit_transcript(&mut self, doc_id: &str, line: LogLine, cx: &mut Context<Self>) {
-        let target = if let Some(r) = self.recording.as_mut().filter(|r| r.doc_id == doc_id) {
+    fn edit_target(&mut self, doc_id: &str) -> Option<(&mut Transcript, &EngineHandle)> {
+        if let Some(r) = self.recording.as_mut().filter(|r| r.doc_id == doc_id) {
             Some((&mut r.transcript, &r.engine))
         } else {
             self.finishing
                 .iter_mut()
                 .find(|f| f.doc_id == doc_id)
                 .map(|f| (&mut f.transcript, &f.engine))
-        };
-        match target {
+        }
+    }
+
+    fn edit_transcript(&mut self, doc_id: &str, line: LogLine, cx: &mut Context<Self>) {
+        match self.edit_target(doc_id) {
             Some((transcript, engine)) => {
                 transcript.apply(line.clone());
                 if let Err(EngineCommand::Append(lines)) =
@@ -3992,28 +5794,19 @@ impl Meetings {
         Self::library_changed_when(note, cx);
     }
 
-    /// "Always spell as": the dictionary learns `wrong` as a sounds-like form
-    /// of `right`, and this meeting's transcript is fixed in place. Returns
-    /// how many lines changed.
     pub fn always_spell(
         &mut self,
         doc_id: &str,
         wrong: &str,
         right: &str,
         cx: &mut Context<Self>,
-    ) -> usize {
+    ) -> bool {
         let (wrong, right) = (wrong.trim(), right.trim());
-        if wrong.is_empty() || right.is_empty() || wrong == right {
-            return 0;
+        let mut entries = self.settings.transcription.entries().to_vec();
+        if !cap_meetings::dictionary::learn_word(&mut entries, right, wrong) {
+            return false;
         }
-        self.update_settings(
-            |s| {
-                let mut entries = s.transcription.entries().to_vec();
-                cap_meetings::dictionary::learn(&mut entries, right, wrong);
-                s.transcription.dictionary = Some(entries);
-            },
-            cx,
-        );
+        self.update_settings(|s| s.transcription.dictionary = Some(entries), cx);
         crate::store::mirror_transcription_hints(&self.settings.transcription.vocabulary);
         let corrector =
             cap_meetings::dictionary::Corrector::new(&[cap_meetings::dictionary::Entry::new(
@@ -4029,11 +5822,23 @@ impl Meetings {
                     .collect()
             })
             .unwrap_or_default();
-        let count = fixed.len();
-        for utterance in fixed {
-            self.edit_transcript(doc_id, LogLine::Upsert { utterance }, cx);
+        if let Some((transcript, engine)) = self.edit_target(doc_id)
+            && engine
+                .send(EngineCommand::Respell(std::sync::Arc::new(corrector)))
+                .is_ok()
+        {
+            for line in fixed {
+                transcript.upsert(line);
+            }
+            cx.emit(MeetingEvent::TranscriptChanged {
+                doc_id: doc_id.to_string(),
+            });
+        } else {
+            for utterance in fixed.into_iter().filter(|u| u.is_final) {
+                self.edit_transcript(doc_id, LogLine::Upsert { utterance }, cx);
+            }
         }
-        count
+        true
     }
 
     pub fn delete_utterances(&mut self, doc_id: &str, ids: Vec<String>, cx: &mut Context<Self>) {
@@ -4918,6 +6723,8 @@ impl Meetings {
     }
 
     fn on_quit(&mut self, cx: &mut Context<Self>) {
+        self.cancel_calendar_connect(cx);
+        self.calendar_task = None;
         if self.recording.is_some() {
             let actions = self.session.stop(self.now(), StopReason::Quit);
             self.apply_session_actions(actions, cx);
@@ -4936,12 +6743,17 @@ impl Meetings {
                 && let (_lock, Ok(mut meta)) = (lock_meta(), library.load(&finishing.doc_id))
             {
                 // Whatever the drain did not reach is finished next launch.
+                let finished = finished && !persist::scan_pending(&meta);
                 let open = !finished
-                    || !persist::repairable(transcript.gaps(), &persist::audio_parts(library, &meta))
-                        .is_empty();
+                    || !persist::repairable(
+                        &persist::pending_gaps(&meta, transcript.gaps()),
+                        &persist::audio_parts(library, &meta),
+                    )
+                    .is_empty();
                 if open {
                     tracing::warn!(doc_id = finishing.doc_id, finished, "quitting before a meeting's transcript was finished");
                 }
+                persist::set_flag(&mut meta, persist::FINISH_KEY, !finished);
                 persist::set_flag(&mut meta, persist::REPAIR_KEY, open);
                 if !open {
                     drained.push(finishing.doc_id.clone());
@@ -4961,6 +6773,7 @@ impl Meetings {
                 let _ = library.save(&meta);
             }
         }
+        engine::join_abandoned(deadline.saturating_duration_since(Instant::now()));
         unwritten.extend(self.auto_notes.keys().cloned());
         // Next launch sweeps away scratch audio, so Keep audio as it is now
         // decides here. One still to repair decides after its repair.
@@ -5175,9 +6988,28 @@ impl Meetings {
         self.calendar_connect
     }
 
-    pub fn connect_calendar_account(
+    pub fn set_account_calendars(
+        &mut self,
+        source_id: &str,
+        calendar_ids: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), CalendarError> {
+        self.calendar.ensure_loaded();
+        self.calendar
+            .set_account_calendars(source_id, calendar_ids)?;
+        self.calendar_task = None;
+        if self.calendar_active {
+            self.push_calendar_to_planner(cx);
+        }
+        cx.emit(MeetingEvent::CalendarChanged);
+        self.sync_calendars(cx);
+        Ok(())
+    }
+
+    pub fn connect_calendar_account<T: 'static>(
         &mut self,
         provider: accounts::Provider,
+        owner: &Entity<T>,
         cx: &mut Context<Self>,
     ) {
         if self.calendar_connect.busy().is_some() {
@@ -5192,17 +7024,33 @@ impl Meetings {
             }
         };
         cx.open_url(&pending.authorize_url);
+        let cancel = pending.cancel.clone();
+        let task = gpui_tokio::Tokio::spawn(cx, pending.finish());
+        self.wait_for_calendar_connection(
+            provider,
+            owner,
+            cancel,
+            async move { task.await.unwrap_or(Err(accounts::ConnectError::Rejected)) },
+            cx,
+        );
+    }
+
+    fn wait_for_calendar_connection<T: 'static>(
+        &mut self,
+        provider: accounts::Provider,
+        owner: &Entity<T>,
+        cancel: accounts::Cancel,
+        result: impl Future<Output = Result<accounts::Connected, accounts::ConnectError>> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let release = cx.observe_release(owner, |this, _, cx| this.cancel_calendar_connect(cx));
         self.calendar_connect = accounts::ConnectState::WaitingForBrowser(provider);
-        self.calendar_connect_cancel = Some(pending.cancel.clone());
+        self.calendar_connect_cancel = Some((cancel, release));
         self.calendar_connect_task = Some(cx.spawn(async move |this, cx| {
-            let result = gpui_tokio::Tokio::spawn(cx, pending.finish()).await;
+            let outcome = result.await;
             this.update(cx, |this, cx| {
                 this.calendar_connect_task = None;
                 this.calendar_connect_cancel = None;
-                let outcome = match result {
-                    Ok(outcome) => outcome,
-                    Err(_) => Err(accounts::ConnectError::Rejected),
-                };
                 this.calendar_connect = match outcome {
                     Ok(connected) => {
                         this.calendar.ensure_loaded();
@@ -5236,7 +7084,7 @@ impl Meetings {
     }
 
     pub fn cancel_calendar_connect(&mut self, cx: &mut Context<Self>) {
-        if let Some(cancel) = self.calendar_connect_cancel.take() {
+        if let Some((cancel, _)) = self.calendar_connect_cancel.take() {
             cancel.cancel();
         }
         self.calendar_connect_task = None;
@@ -5311,7 +7159,23 @@ impl Meetings {
         cx: &mut Context<Self>,
     ) -> Result<(), CalendarError> {
         self.calendar.ensure_loaded();
+        let account = self
+            .calendar
+            .sources
+            .iter()
+            .find_map(|source| match &source.config {
+                SourceConfig::Account { provider, .. } if source.id == id => Some(*provider),
+                _ => None,
+            });
         self.calendar.remove(id)?;
+        if let Some(provider) = account {
+            if self.calendar_connect.busy() == Some(provider) {
+                self.cancel_calendar_connect(cx);
+            }
+            if self.calendar_task.take().is_some() && !self.calendar.sources.is_empty() {
+                self.sync_calendars(cx);
+            }
+        }
         if self.calendar_active {
             self.push_calendar_to_planner(cx);
         }
@@ -5385,12 +7249,18 @@ impl Meetings {
         self.start_auto_notes(doc_id, cx);
     }
 
-    fn start_auto_notes(&mut self, doc_id: String, cx: &mut Context<Self>) {
-        self.auto_notes_for(doc_id, cx);
+    pub(crate) fn can_summarize_automatically(&self, meeting: &MeetingDetails) -> bool {
+        cloud::RepairAccess::for_summary(
+            meeting,
+            &crate::store::auth_snapshot(),
+            &self.auto_notes_enabled,
+            false,
+        )
+        .is_some()
     }
 
-    fn self_name(meta: &DocMeta) -> Option<String> {
-        speakers::user_name(meta)
+    fn start_auto_notes(&mut self, doc_id: String, cx: &mut Context<Self>) {
+        self.auto_notes_for(doc_id, cx);
     }
 
     pub fn generate_notes(
@@ -5399,6 +7269,23 @@ impl Meetings {
         options: GenerateOptions,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), NotesError>> {
+        self.generate_notes_for(RepairAccess::manual(), doc_id, options, cx)
+    }
+
+    fn self_name(meta: &DocMeta) -> Option<String> {
+        speakers::user_name(meta)
+    }
+
+    pub(crate) fn generate_notes_for(
+        &mut self,
+        access: Option<cloud::RepairAccess>,
+        doc_id: &str,
+        options: GenerateOptions,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), NotesError>> {
+        if self.notes.get(doc_id).is_some_and(|s| s.running) {
+            return Task::ready(Err(NotesError::Busy));
+        }
         let prepared = self.prepare_notes(doc_id, &options);
         let (body, title_requested, template_id, left_out) = match prepared {
             Ok(prepared) => prepared,
@@ -5417,6 +7304,7 @@ impl Meetings {
                 return Task::ready(Err(error));
             }
         };
+        self.auto_notes.remove(doc_id);
         self.notes.insert(
             doc_id.to_string(),
             NotesState {
@@ -5435,8 +7323,10 @@ impl Meetings {
             let mut attempt = 0usize;
             let result = loop {
                 let (tx, rx) = flume::unbounded();
-                let request =
-                    gpui_tokio::Tokio::spawn(cx, generate::stream(NOTES_PATH, body.clone(), tx));
+                let request = gpui_tokio::Tokio::spawn(
+                    cx,
+                    generate::stream(NOTES_PATH, body.clone(), tx, access.clone()),
+                );
                 let mut heard = false;
                 while let Ok(event) = rx.recv_async().await {
                     heard |= matches!(
@@ -5470,6 +7360,10 @@ impl Meetings {
                             .update(cx, |this, cx| {
                                 this.notes_waiting(&doc, false, false, cx);
                                 this.notes.get(&doc).is_some_and(|s| s.running)
+                                    && this
+                                        .library()
+                                        .and_then(|l| l.load(&doc).ok())
+                                        .is_some_and(|meta| !meta.is_trashed())
                             })
                             .unwrap_or(false);
                         if !still {
@@ -5484,6 +7378,29 @@ impl Meetings {
             })
             .unwrap_or(Err(NotesError::Failed("the app is closing".into())))
         })
+    }
+
+    pub fn cancel_notes(&mut self, doc_id: &str, forget_unwritten: bool, cx: &mut Context<Self>) {
+        if self.auto_notes.contains_key(doc_id) {
+            return;
+        }
+        let Some(state) = self.notes.get_mut(doc_id) else {
+            return;
+        };
+        if !state.running {
+            return;
+        }
+        state.running = false;
+        state.waiting = false;
+        state.offline = false;
+        if forget_unwritten {
+            self.forget_unwritten(doc_id);
+        }
+        self.drop_scratch_when_done(doc_id, cx);
+        if let Some(renames) = self.late_summary_renames.remove(doc_id) {
+            self.follow_late_renames(doc_id, renames, cx);
+        }
+        cx.notify();
     }
 
     fn prepare_notes(
@@ -5501,6 +7418,9 @@ impl Meetings {
         }
         let library = self.library().cloned().ok_or(NotesError::NotFound)?;
         let meta = library.load(doc_id).map_err(|_| NotesError::NotFound)?;
+        if meta.is_trashed() {
+            return Err(NotesError::NotFound);
+        }
         let transcript = self
             .transcript(doc_id)
             .map(Cow::into_owned)
@@ -5606,7 +7526,7 @@ impl Meetings {
         state.running = false;
         let outcome = result.and_then(|()| {
             if state.markdown.trim().is_empty() {
-                return Err(NotesError::Failed("the summary was empty".into()));
+                return Err(NotesError::Failed(EMPTY_SUMMARY.into()));
             }
             Ok((state.markdown.clone(), state.title.clone()))
         });
@@ -5744,7 +7664,7 @@ impl Meetings {
         let doc = doc_id.to_string();
         cx.spawn(async move |this, cx| {
             let (tx, rx) = flume::unbounded();
-            let request = gpui_tokio::Tokio::spawn(cx, generate::stream(ASK_PATH, body, tx));
+            let request = gpui_tokio::Tokio::spawn(cx, generate::stream(ASK_PATH, body, tx, None));
             let mut answer = String::new();
             while let Ok(event) = rx.recv_async().await {
                 if let generate::SseEvent::Delta(text) = event {
@@ -5776,8 +7696,14 @@ impl Meetings {
 /// no notes, no title the person gave it. It goes to Trash when its
 /// recording finishes, so tests and false starts do not pile up on home.
 pub(crate) fn false_start(library: &Library, meta: &DocMeta, transcript_chars: usize) -> bool {
-    let has_summary = meta.meeting.as_ref().is_some_and(|m| m.has_enhanced);
-    if transcript_chars > 0 || meta.is_trashed() || has_summary {
+    if transcript_chars > 0
+        || meta.is_trashed()
+        || persist::flag(meta, persist::REPAIR_KEY)
+        || meta
+            .meeting
+            .as_ref()
+            .is_some_and(|m| m.has_enhanced || (m.started_at.is_some() && m.ended_at.is_none()))
+    {
         return false;
     }
     let event_title = meta
@@ -5791,13 +7717,21 @@ pub(crate) fn false_start(library: &Library, meta: &DocMeta, transcript_chars: u
     {
         return false;
     }
-    let typed = library
-        .read_notes(&meta.id)
-        .ok()
-        .flatten()
-        .and_then(|json| cap_notes::Document::from_json(&json).ok())
-        .is_some_and(|document| !document.to_markdown().trim().is_empty());
-    !typed
+    let Ok(path) = library.transcript_path(&meta.id) else {
+        return false;
+    };
+    let Ok((transcript, report)) = Transcript::load_jsonl(&path) else {
+        return false;
+    };
+    if !transcript.gaps().is_empty() || report.skipped > 0 || transcript.stats().total_chars > 0 {
+        return false;
+    }
+    match library.read_notes(&meta.id) {
+        Ok(None) => true,
+        Ok(Some(json)) => cap_notes::Document::from_json(&json)
+            .is_ok_and(|document| document.to_markdown().trim().is_empty()),
+        Err(_) => false,
+    }
 }
 
 /// One line spelled with `corrector`, when anything in it changes.
@@ -5837,7 +7771,7 @@ pub(crate) fn respell(
 /// saying it, on the devices of that stretch (`echo`): on a headset nothing
 /// comes back, and a quick "Yes." over the other side's "Yes" is the
 /// person's own.
-fn remove_echoes(transcript: &mut Transcript, echo: &mut echo_periods::EchoPeriods) -> Vec<String> {
+fn remove_echoes(transcript: &mut Transcript, echo: &mut echo_periods::EchoPeriods) -> EchoReport {
     let live: HashSet<String> = transcript
         .utterances()
         .iter()
@@ -5845,24 +7779,21 @@ fn remove_echoes(transcript: &mut Transcript, echo: &mut echo_periods::EchoPerio
         .map(|u| u.id.clone())
         .collect();
     let config = EchoConfig::default();
-    let report = transcript.suppress_echo_in(&config, &echo.heard_spans());
-    let mut removed = report.removed;
+    let mut report = transcript.suppress_echo_in(&config, &echo.heard_spans());
     let mut newly = false;
-    for at_ms in report.heard_at_ms {
+    for &at_ms in &report.heard_at_ms {
         newly |= echo.heard_at(at_ms);
     }
     if newly {
         // A sentence of the call just came back through the speakers: the
         // short pieces of it already on the microphone in that stretch go
         // too.
-        removed.extend(
-            transcript
-                .suppress_echo_in(&config, &echo.heard_spans())
-                .removed,
-        );
+        let second = transcript.suppress_echo_in(&config, &echo.heard_spans());
+        report.removed.extend(second.removed);
+        report.trimmed.extend(second.trimmed);
     }
-    removed.retain(|id| !live.contains(id));
-    removed
+    report.removed.retain(|id| !live.contains(id));
+    report
 }
 
 fn speakers_with_lines(
@@ -5943,6 +7874,8 @@ fn late_labels(
         tracing::info!(offered, "Nemotron after Stop: nothing left to move");
         return None;
     }
+    let skipped = offered - assign.len();
+    transcript.include_split_replies(&mut assign);
     let mut relabelled = transcript.clone();
     relabelled.assign_speakers(&assign);
     pass.speakers = speakers_with_lines(&pass.speakers, &relabelled);
@@ -5960,7 +7893,7 @@ fn late_labels(
     let changes = names.apply_late(&pass);
     tracing::info!(
         relabelled = assign.len(),
-        skipped = offered - assign.len(),
+        skipped,
         voices = pass.speakers.len(),
         renamed = changes.len(),
         "Nemotron after Stop moved lines"

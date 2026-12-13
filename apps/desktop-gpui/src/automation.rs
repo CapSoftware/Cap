@@ -17,8 +17,9 @@ const EDITOR_LOAD_WAIT: Duration = Duration::from_secs(60);
 pub(crate) const EDITOR_LOADING: &str = "The editor is still opening this recording";
 
 enum UiRequest {
-    CopyImage(PathBuf),
+    CopyImage(PathBuf, u64),
     CopyText(String),
+    CopyRecognized(crate::text_capture::FileClip),
     OpenUrl(String),
     Reveal(PathBuf),
     Open(PathBuf),
@@ -73,13 +74,14 @@ pub fn init(cx: &mut App) {
 
 fn handle_ui_request(request: UiRequest, cx: &mut App) -> UiOutcome {
     match request {
-        UiRequest::CopyImage(path) => {
-            UiOutcome::Pending(crate::platform::copy_image_to_clipboard(path, cx))
-        }
+        UiRequest::CopyImage(path, copy) => UiOutcome::Pending(
+            crate::platform::copy_claimed_image_to_clipboard(path, copy, cx),
+        ),
         UiRequest::CopyText(text) => {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             UiOutcome::Done(Ok(()))
         }
+        UiRequest::CopyRecognized(clip) => UiOutcome::Done(clip.write(cx)),
         UiRequest::OpenUrl(url) => {
             cx.open_url(&url);
             UiOutcome::Done(Ok(()))
@@ -263,6 +265,10 @@ fn spawn_run(
 
 async fn run_trigger(store: &AutomationsStore, trigger: Trigger, ctx: TriggerContext) {
     let host = GpuiAutomationHost::for_trigger(trigger);
+    if let Err(error) = host.check_recording_share(&ctx) {
+        tracing::warn!(%error, "Recording automations skipped");
+        return;
+    }
     let results = cap_automation::run(&host, store, &trigger, &ctx).await;
     for result in &results {
         for action in &result.action_results {
@@ -472,10 +478,10 @@ impl Drop for InstantRulesHold {
     }
 }
 
-/// `None` when no enabled rule listens for finished Instant recordings.
-pub fn hold_instant_rules(project_dir: &Path) -> Option<InstantRulesHold> {
-    store_for(Trigger::InstantRecordingFinished)?;
-    Some(InstantRulesHold::take(project_dir))
+/// Stop still checks the saved media after handing it to the upload queue,
+/// even when no finished rule is enabled.
+pub fn hold_instant_rules(project_dir: &Path) -> InstantRulesHold {
+    InstantRulesHold::take(project_dir)
 }
 
 pub fn instant_rules_running(project_dir: &Path) -> bool {
@@ -538,6 +544,7 @@ fn upload_context(
 pub fn instant_share(project_dir: &Path, video_id: &str) -> Option<(String, String)> {
     cap_project::RecordingMeta::load_for_project(project_dir)
         .ok()
+        .filter(|meta| crate::upload::require_recording_uploadable(project_dir, meta).is_ok())
         .and_then(|meta| meta.sharing)
         .filter(|sharing| sharing.id == video_id)
         .map(|sharing| (sharing.link, sharing.id))
@@ -735,12 +742,13 @@ struct GpuiAutomationHost {
 struct Output {
     path: PathBuf,
     written: Option<FileFingerprint>,
+    hdr_written: Option<FileFingerprint>,
 }
 
 /// Enough of a file's identity to tell that it is still the one written: a
 /// different file put in its place, or a change to it, moves one of these.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct FileFingerprint {
+pub(crate) struct FileFingerprint {
     len: u64,
     modified: Option<std::time::SystemTime>,
     #[cfg(unix)]
@@ -752,7 +760,7 @@ struct FileFingerprint {
     file_id: (u32, u64),
 }
 
-fn file_fingerprint(path: &Path) -> std::io::Result<FileFingerprint> {
+pub(crate) fn file_fingerprint(path: &Path) -> std::io::Result<FileFingerprint> {
     let metadata = std::fs::symlink_metadata(path)?;
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
@@ -793,6 +801,18 @@ impl GpuiAutomationHost {
         }
     }
 
+    fn check_recording_share(&self, ctx: &TriggerContext) -> Result<(), String> {
+        if matches!(
+            self.trigger,
+            Some(Trigger::InstantRecordingFinished | Trigger::UploadCompleted)
+        ) && ctx.image_path.is_none()
+            && let Some(project) = &ctx.project_path
+        {
+            crate::upload::require_project_uploadable(project)?;
+        }
+        Ok(())
+    }
+
     fn set_last_output(&self, output: Option<Output>) {
         *self
             .last_output
@@ -804,6 +824,7 @@ impl GpuiAutomationHost {
         self.set_last_output(Some(Output {
             path,
             written: None,
+            hdr_written: None,
         }));
     }
 
@@ -832,7 +853,7 @@ impl GpuiAutomationHost {
 
 impl AutomationHost for GpuiAutomationHost {
     fn capabilities(&self) -> &[Capability] {
-        &[
+        const ALWAYS: [Capability; 12] = [
             Capability::CopyToClipboard,
             Capability::SaveToLocation,
             Capability::Export,
@@ -845,7 +866,27 @@ impl AutomationHost for GpuiAutomationHost {
             Capability::OpenEditor,
             Capability::ApplyPreset,
             Capability::DeleteLocalFiles,
-        ]
+        ];
+        const WITH_TEXT: [Capability; 13] = [
+            Capability::CopyToClipboard,
+            Capability::SaveToLocation,
+            Capability::Export,
+            Capability::Upload,
+            Capability::RevealInFileManager,
+            Capability::OpenFile,
+            Capability::RunCommand,
+            Capability::Webhook,
+            Capability::Notify,
+            Capability::OpenEditor,
+            Capability::ApplyPreset,
+            Capability::DeleteLocalFiles,
+            Capability::RecognizeText,
+        ];
+        if crate::text_capture::SUPPORTED {
+            &WITH_TEXT
+        } else {
+            &ALWAYS
+        }
     }
 
     async fn copy_to_clipboard(
@@ -853,7 +894,9 @@ impl AutomationHost for GpuiAutomationHost {
         ctx: &TriggerContext,
         source: &ClipboardSource,
     ) -> Result<(), String> {
-        ui(UiRequest::CopyImage(clipboard_image(ctx, *source)?)).await
+        let path = clipboard_image(ctx, *source)?;
+        let copy = crate::screenshot_output::clipboard::begin_copy();
+        ui(UiRequest::CopyImage(path, copy)).await
     }
 
     async fn save_to_location(
@@ -888,6 +931,7 @@ impl AutomationHost for GpuiAutomationHost {
         copy_link: bool,
         open_in_browser: bool,
     ) -> Result<(), String> {
+        self.check_recording_share(ctx)?;
         let link = if let Some(existing) = ctx.share_link.as_ref() {
             tracing::info!(link = %existing, "automation: already uploaded, reusing its link");
             existing.clone()
@@ -933,9 +977,11 @@ impl AutomationHost for GpuiAutomationHost {
         };
 
         if copy_link {
+            self.check_recording_share(ctx)?;
             ui(UiRequest::CopyText(link.clone())).await?;
         }
         if open_in_browser {
+            self.check_recording_share(ctx)?;
             ui(UiRequest::OpenUrl(link)).await?;
         }
         Ok(())
@@ -969,6 +1015,7 @@ impl AutomationHost for GpuiAutomationHost {
         env: &HashMap<String, String>,
         use_shell: bool,
     ) -> Result<(), String> {
+        self.check_recording_share(ctx)?;
         tracing::info!(program, "automation: running command");
         let mut cmd = if use_shell {
             let shell_line = cap_automation::shell_command_line(program, args);
@@ -1018,6 +1065,7 @@ impl AutomationHost for GpuiAutomationHost {
         headers: &HashMap<String, String>,
         body_template: Option<&str>,
     ) -> Result<(), String> {
+        self.check_recording_share(ctx)?;
         tracing::info!(url, method, "automation: sending webhook");
         let client = reqwest::Client::builder()
             .timeout(WEBHOOK_TIMEOUT)
@@ -1050,8 +1098,14 @@ impl AutomationHost for GpuiAutomationHost {
         Ok(())
     }
 
-    async fn recognize_text_to_clipboard(&self, _ctx: &TriggerContext) -> Result<(), String> {
-        Err("Recognizing text is not available in Cap yet".to_string())
+    async fn recognize_text_to_clipboard(&self, ctx: &TriggerContext) -> Result<(), String> {
+        match recognize_text(ctx).await? {
+            Some(clip) => ui(UiRequest::CopyRecognized(clip)).await,
+            None => {
+                tracing::info!("automation: no text found in the image");
+                Ok(())
+            }
+        }
     }
 
     async fn notify(
@@ -1064,6 +1118,7 @@ impl AutomationHost for GpuiAutomationHost {
             tracing::info!("automation: notifications are turned off in settings");
             return Ok(());
         }
+        self.check_recording_share(ctx)?;
         let (title, body) = notification_text(ctx, title_template, body_template);
         tokio::task::spawn_blocking(move || crate::notifications::show(&title, &body))
             .await
@@ -1130,7 +1185,22 @@ impl AutomationHost for GpuiAutomationHost {
             output.as_ref().map(|output| output.path.as_path()),
             source.map(PathBuf::as_path),
             output.as_ref().and_then(|output| output.written.as_ref()),
-        )
+        )?;
+        if ctx.image_path.is_some()
+            && let Some(output) = output
+        {
+            let original = project.join("original.heic");
+            if output.hdr_written.is_some()
+                || original.try_exists().map_err(|error| {
+                    format!("Could not check the HDR original ({error}); local files kept")
+                })?
+            {
+                let saved = output.path.with_extension("heic");
+                verify_output(&saved, project)?;
+                verify_copy(&saved, Some(&original), output.hdr_written.as_ref())?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1482,6 +1552,36 @@ async fn upload_screenshot(
     Ok((project, uploaded))
 }
 
+async fn recognize_text(
+    ctx: &TriggerContext,
+) -> Result<Option<crate::text_capture::FileClip>, String> {
+    if !crate::text_capture::SUPPORTED {
+        return Err("Recognizing text is not available on this platform".to_string());
+    }
+    let path = text_image(ctx)?;
+    tokio::task::spawn_blocking(move || crate::text_capture::clip_from_file(&path))
+        .await
+        .map_err(|error| format!("Text recognition stopped: {error}"))?
+}
+
+fn text_image(ctx: &TriggerContext) -> Result<PathBuf, String> {
+    let is_image = |path: &&PathBuf| {
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                matches!(
+                    extension.to_ascii_lowercase().as_str(),
+                    "png" | "jpg" | "jpeg" | "webp" | "heic" | "tif" | "tiff" | "bmp" | "gif"
+                )
+            })
+    };
+    ctx.image_path
+        .as_ref()
+        .or_else(|| ctx.output_path.as_ref().filter(is_image))
+        .cloned()
+        .ok_or_else(|| "No image to recognize text in".to_string())
+}
+
 fn clipboard_image(ctx: &TriggerContext, source: ClipboardSource) -> Result<PathBuf, String> {
     match source {
         ClipboardSource::Raw => ctx
@@ -1530,6 +1630,17 @@ async fn save_to_location(
             .await
             .map_err(|error| format!("Failed to create directory: {error}"))?;
     }
+    if let Some(hdr) = ctx
+        .image_path
+        .as_deref()
+        .and_then(crate::screenshot::hdr_original_path)
+    {
+        let source = source.clone();
+        return tokio::task::spawn_blocking(move || save_hdr_pair(&source, &hdr, wanted))
+            .await
+            .map_err(|error| format!("Failed to save screenshot: {error}"))?
+            .map_err(|error| format!("Failed to save screenshot: {error}"));
+    }
     if wanted.exists()
         && is_same_file(source, &wanted)
             .map_err(|error| format!("Failed to compare source and destination: {error}"))?
@@ -1538,6 +1649,7 @@ async fn save_to_location(
         return Ok(Output {
             path: wanted,
             written: None,
+            hdr_written: None,
         });
     }
     let destination = reserve_unused_path(&wanted).await?;
@@ -1553,12 +1665,99 @@ async fn save_to_location(
         Ok(written) => Ok(Output {
             path: destination,
             written: Some(written),
+            hdr_written: None,
         }),
         Err(error) => {
             let _ = tokio::fs::remove_file(&destination).await;
             Err(error)
         }
     }
+}
+
+fn save_hdr_pair(source: &Path, hdr: &Path, mut wanted: PathBuf) -> std::io::Result<Output> {
+    if wanted
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("heic"))
+    {
+        wanted.set_extension("png");
+    }
+    #[cfg(windows)]
+    let parent = &crate::library::screenshot_staging_dir(&wanted)?;
+    #[cfg(not(windows))]
+    let parent = wanted.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let stem = wanted
+        .file_stem()
+        .ok_or(std::io::ErrorKind::InvalidInput)?
+        .to_string_lossy();
+    let extension = wanted
+        .extension()
+        .map(|ext| format!(".{}", ext.to_string_lossy()))
+        .unwrap_or_default();
+    let reserved = extension.len().max(".heic".len());
+    let stage = |path: &Path| -> std::io::Result<tempfile::TempPath> {
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        std::io::copy(&mut std::fs::File::open(path)?, &mut file)?;
+        Ok(file.into_temp_path())
+    };
+    let mut png = stage(source)?;
+    let heic = stage(hdr)?;
+    let written = file_fingerprint(&png)?;
+    for attempt in 0..MAX_NAME_ATTEMPTS {
+        let suffix = if attempt == 0 {
+            String::new()
+        } else {
+            format!(" ({attempt})")
+        };
+        let limit = 255usize
+            .checked_sub(reserved + suffix.len())
+            .ok_or(std::io::ErrorKind::InvalidInput)?;
+        let stem = &stem[..stem.floor_char_boundary(limit.min(stem.len()))];
+        let name = format!("{stem}{suffix}{extension}");
+        let path = parent.join(&name);
+        match path.with_extension("heic").symlink_metadata() {
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        match png.persist_noclobber(&path) {
+            Ok(()) => {
+                let mut output = finish_hdr_pair(path, written, heic)?;
+                output.path = wanted.with_file_name(name);
+                return Ok(output);
+            }
+            Err(error)
+                if error.error.kind() == std::io::ErrorKind::AlreadyExists
+                    || path.symlink_metadata().is_ok() =>
+            {
+                png = error.path
+            }
+            Err(error) => return Err(error.error),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        format!("No free file name left next to {}", wanted.display()),
+    ))
+}
+
+fn finish_hdr_pair(
+    path: PathBuf,
+    written: FileFingerprint,
+    heic: tempfile::TempPath,
+) -> std::io::Result<Output> {
+    let hdr_written = file_fingerprint(&heic)?;
+    let original = path.with_extension("heic");
+    heic.persist_noclobber(&original)?;
+    if file_fingerprint(&path)? != written || file_fingerprint(&original)? != hdr_written {
+        return Err(std::io::Error::other(
+            "The saved screenshot changed during the copy",
+        ));
+    }
+    Ok(Output {
+        path,
+        written: Some(written),
+        hdr_written: Some(hdr_written),
+    })
 }
 
 const MAX_NAME_ATTEMPTS: u32 = 10_000;
@@ -1618,7 +1817,7 @@ fn chosen_folder(dir: &str) -> Result<PathBuf, String> {
 
 /// `apps/cli/src/file_identity.rs`: copying a file onto itself, or onto a
 /// link to it, truncates the original.
-fn is_same_file(source: &Path, destination: &Path) -> std::io::Result<bool> {
+pub(crate) fn is_same_file(source: &Path, destination: &Path) -> std::io::Result<bool> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -1699,8 +1898,48 @@ fn notification_text(
     title_template: &str,
     body_template: &str,
 ) -> (String, String) {
-    let fill = |template: &str| apply_body_template(&apply_filename_template(template, ctx), ctx);
+    let fill = |template: &str| {
+        let template = if crate::streaming_mode::enabled() {
+            hide_in_notification(template, ctx)
+        } else {
+            template.to_string()
+        };
+        apply_body_template(&apply_filename_template(&template, ctx), ctx)
+    };
     (fill(title_template), fill(body_template))
+}
+
+/// Streaming mode: a notification shows stand-ins for window titles, paths
+/// and links. Only the text on screen changes; every other action still
+/// fills its template with the real values.
+fn hide_in_notification(template: &str, ctx: &TriggerContext) -> String {
+    let mut result = template.to_string();
+    let mut hide = |placeholder: &str, value: Option<String>| {
+        if let Some(value) = value {
+            result = result.replace(placeholder, &crate::streaming_mode::text(&value));
+        }
+    };
+    hide("{window}", ctx.window_title.clone());
+    hide(
+        "{project_path}",
+        ctx.project_path
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
+    );
+    hide(
+        "{image_path}",
+        ctx.image_path
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
+    );
+    hide(
+        "{output_path}",
+        ctx.output_path
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
+    );
+    hide("{share_link}", ctx.share_link.clone());
+    result
 }
 
 fn apply_body_template(template: &str, ctx: &TriggerContext) -> String {

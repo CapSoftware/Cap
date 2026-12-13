@@ -216,6 +216,27 @@ impl TrackVoices {
         out
     }
 
+    pub(crate) fn clear_voice_ms(&self, start_ms: u64, end_ms: u64, voice: usize) -> Option<u64> {
+        let frames = self.frames_of(start_ms, end_ms);
+        if (frames.len() as u64) < end_ms.saturating_sub(start_ms) / 10 {
+            return None;
+        }
+        let mut clear = 0;
+        for (f, _) in frames {
+            let other = (0..SPEAKERS)
+                .filter(|&v| v != voice)
+                .map(|v| self.prob(f, v))
+                .fold(0.0, f32::max);
+            if other >= 0.4 {
+                return None;
+            }
+            if self.prob(f, voice) >= 0.8 && other <= 0.2 {
+                clear += 10;
+            }
+        }
+        Some(clear)
+    }
+
     /// Active speech of each voice over source time `[start_ms, end_ms)`, in ms.
     pub fn cover(&self, start_ms: u64, end_ms: u64) -> [u64; SPEAKERS] {
         let mut out = [0u64; SPEAKERS];
@@ -540,7 +561,14 @@ impl Spool {
             bytes.resize(n * 4, 0);
             file.read_exact(&mut bytes).map_err(|e| format!("could not read the meeting's speech back: {e}"))?;
             samples.clear();
-            samples.extend(bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+            samples.extend(
+                bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(f32::from_le_bytes),
+            );
             each(track, start_ms, &samples)?;
         }
         Ok(())

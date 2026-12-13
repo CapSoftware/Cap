@@ -51,6 +51,7 @@ fn main() -> anyhow::Result<()> {
     let mut actor = spawn_cursor_recorder(
         CursorCaptureTarget {
             crop_bounds,
+            limit_to_target: false,
             display,
             window: None,
             frame_size: None,

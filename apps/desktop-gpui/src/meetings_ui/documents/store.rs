@@ -173,6 +173,7 @@ pub struct DocStore {
     pub selection: BTreeSet<String>,
     pub selection_anchor: Option<String>,
     pending_open: Option<String>,
+    pub(super) new_plain_note: Option<String>,
     refresh: Option<Task<()>>,
     refresh_again: bool,
     pub last_list_ms: Option<f64>,
@@ -214,6 +215,7 @@ impl DocStore {
             selection: BTreeSet::new(),
             selection_anchor: None,
             pending_open: None,
+            new_plain_note: None,
             refresh: None,
             refresh_again: false,
             last_list_ms: None,
@@ -439,6 +441,41 @@ impl DocStore {
         }
     }
 
+    pub(super) fn trash_empty_meeting(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        let (changed, saved) = flume::bounded(1);
+        writer::submit(move || {
+            let _lock = cap_meetings::library::lock_meta();
+            let Ok(mut meta) = library.load(&id) else {
+                return;
+            };
+            let Some(meeting) = meta.meeting.as_ref() else {
+                return;
+            };
+            if meta.kind != DocKind::Meeting
+                || !crate::meetings::false_start(&library, &meta, meeting.transcript_chars as usize)
+            {
+                return;
+            }
+            meta.updated_at = Utc::now();
+            meta.trashed_at = Some(meta.updated_at);
+            match library.save(&meta) {
+                Ok(()) => {
+                    let _ = changed.send(());
+                }
+                Err(error) => tracing::warn!(%error, "could not trash an empty meeting note"),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            if saved.recv_async().await.is_ok() {
+                this.update(cx, |this, cx| this.refresh(cx)).ok();
+            }
+        })
+        .detach();
+    }
+
     pub fn trash(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
         let now = Utc::now();
         let open_trashed = self.open.as_ref().is_some_and(|o| ids.contains(o));
@@ -501,8 +538,11 @@ impl DocStore {
             .await;
             match created {
                 Some(Ok(meta)) => {
-                    this.update(cx, |this, cx| this.insert_created(meta, cx))
-                        .ok();
+                    this.update(cx, |this, cx| {
+                        this.new_plain_note = (meta.kind == DocKind::Note).then(|| meta.id.clone());
+                        this.insert_created(meta, cx);
+                    })
+                    .ok();
                 }
                 Some(Err(error)) => tracing::warn!(%error, "could not create a note"),
                 None => {}

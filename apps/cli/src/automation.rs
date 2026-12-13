@@ -20,11 +20,17 @@ const WEBHOOK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 fn load_desktop_store_value() -> Option<Value> {
-    let data_dir = dirs::data_dir()?;
-    DESKTOP_BUNDLE_IDS.into_iter().find_map(|id| {
-        let bytes = std::fs::read(data_dir.join(id).join("store")).ok()?;
+    let read = |profile: PathBuf| {
+        let bytes = std::fs::read(profile.join("store")).ok()?;
         serde_json::from_slice::<Value>(&bytes).ok()
-    })
+    };
+    if let Some(profile) = cap_cli_install::app_data_override() {
+        return read(profile);
+    }
+    let data_dir = dirs::data_dir()?;
+    DESKTOP_BUNDLE_IDS
+        .into_iter()
+        .find_map(|id| read(data_dir.join(id)))
 }
 
 pub fn load_store() -> Option<AutomationsStore> {
@@ -101,6 +107,9 @@ impl AutomationHost for CliAutomationHost {
                 .map_err(|e| format!("Failed to compare source and destination: {e}"))?
         {
             return Ok(());
+        }
+        if let Some(project) = &ctx.project_path {
+            crate::instant_integrity::require_complete(project)?;
         }
         std::fs::copy(src, &dst).map_err(|e| format!("Failed to copy file: {e}"))?;
         tracing::info!(dst = %dst.display(), "automation: saved file");
@@ -185,6 +194,9 @@ impl AutomationHost for CliAutomationHost {
         _copy_link: bool,
         open_in_browser: bool,
     ) -> Result<(), String> {
+        if let Some(project) = &ctx.project_path {
+            crate::instant_integrity::require_complete(project)?;
+        }
         if let Some(link) = ctx.share_link.as_deref() {
             tracing::info!(link = %link, "automation: recording already uploaded, reusing link");
             if open_in_browser {
@@ -285,6 +297,9 @@ impl AutomationHost for CliAutomationHost {
 
         // Kill the child if the timeout drops the future, so a hung command can't outlive the run.
         cmd.kill_on_drop(true);
+        if let Some(project) = &ctx.project_path {
+            crate::instant_integrity::require_complete(project)?;
+        }
         let output = tokio::time::timeout(COMMAND_TIMEOUT, cmd.output())
             .await
             .map_err(|_| format!("Command timed out after {}s", COMMAND_TIMEOUT.as_secs()))?
@@ -329,6 +344,9 @@ impl AutomationHost for CliAutomationHost {
         let mut req = client.request(method, url).body(body);
         for (k, v) in headers {
             req = req.header(k, v);
+        }
+        if let Some(project) = &ctx.project_path {
+            crate::instant_integrity::require_complete(project)?;
         }
         let resp = req
             .send()
@@ -388,6 +406,7 @@ impl AutomationHost for CliAutomationHost {
             .project_path
             .as_ref()
             .ok_or("No project path for deletion")?;
+        crate::instant_integrity::require_complete(path)?;
         std::fs::remove_dir_all(path).map_err(|e| format!("Failed to delete: {e}"))
     }
 }
@@ -525,6 +544,13 @@ async fn run_trigger(trigger: Trigger, ctx: TriggerContext) {
 
 async fn run_trigger_with_store(store: &AutomationsStore, trigger: Trigger, ctx: TriggerContext) {
     if store.rules.is_empty() {
+        return;
+    }
+
+    if let Some(project) = &ctx.project_path
+        && let Err(error) = crate::instant_integrity::require_complete(project)
+    {
+        tracing::warn!(%error, "Recording automation skipped");
         return;
     }
 
@@ -861,6 +887,22 @@ mod tests {
         let error = apply_project_preset(temp.path(), Default::default()).unwrap_err();
         assert!(error.starts_with("Failed to load project config:"));
         assert_eq!(std::fs::read(path).unwrap(), b"incomplete configuration");
+    }
+
+    #[tokio::test]
+    async fn late_warning_also_blocks_delete_without_an_upload_rule() {
+        let project = tempfile::tempdir().unwrap();
+        let content = project.path().join("content");
+        std::fs::create_dir(&content).unwrap();
+        let output = content.join("output.mp4");
+        std::fs::write(&output, b"keep").unwrap();
+        let ctx = TriggerContext::new().with_project_path(project.path().into());
+        for marker in [".instant-audio-incomplete", ".instant-video-incomplete"] {
+            std::fs::write(content.join(marker), []).unwrap();
+            assert!(CliAutomationHost.delete_local_files(&ctx).await.is_err());
+            assert_eq!(std::fs::read(&output).unwrap(), b"keep");
+            std::fs::remove_file(content.join(marker)).unwrap();
+        }
     }
 
     #[tokio::test]

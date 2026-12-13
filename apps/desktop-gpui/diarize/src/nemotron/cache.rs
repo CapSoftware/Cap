@@ -221,7 +221,7 @@ mod tests {
         let mut c = SpeakerCache::offline();
         let silence = vec![0.0; HIDDEN];
         let (e, l) = chunk(30, 0, 0.0);
-        c.update(&e, &l, &silence, 30, &vec![1.0; 30]);
+        c.update(&e, &l, &silence, 30, &[1.0; 30]);
         assert_eq!((c.embeds.len() / HIDDEN, c.fifo.len() / HIDDEN), (0, 30));
         let mut input = c.embeds();
         let (e2, l2) = chunk(340, 1, 1.0);

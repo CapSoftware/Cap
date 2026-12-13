@@ -28,18 +28,22 @@ const MODEL_LICENSES_URL: &str =
 impl SettingsWindow {
     pub(crate) fn render_meetings(
         &self,
-        _window: &Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        vec![
+        let mut sections = vec![
             self.meetings_overview(cx),
             self.meetings_notifications(cx),
             self.meetings_automation(cx),
             self.meetings_recording(cx),
             self.meetings_transcription(cx),
             self.meetings_notes(cx),
-            self.meetings_calendars(cx),
-        ]
+        ];
+        if self.pages.meetings.scroll_to_calendars.replace(false) {
+            self.page_scroll.scroll_to_top_of_item(sections.len());
+        }
+        sections.push(self.meetings_calendars(ui::keyboard_nav::active(window, cx), cx));
+        sections
     }
 
     fn meetings_select(
@@ -129,6 +133,23 @@ impl SettingsWindow {
             .into_any_element()
     }
 
+    fn open_notes_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .debug_selector(|| "meetings-open-notes".into())
+            .child(
+                self.button(
+                    "meetings-open-notes",
+                    (ui::ButtonVariant::Gray, Some("icons/notebook.svg")),
+                    tr::main::library::open_notes(),
+                    false,
+                    cx,
+                    |_, _, cx| cx.defer(|cx| crate::meetings_ui::documents::open(None, cx)),
+                )
+                .height(px(36.)),
+            )
+            .into_any_element()
+    }
+
     fn meetings_overview(&self, cx: &mut Context<Self>) -> AnyElement {
         use crate::meetings_ui::setup::Step;
         let palette = Palette::new(&self.theme);
@@ -185,7 +206,7 @@ impl SettingsWindow {
                 .section(
                     tr::settings::meetings::overview::title(),
                     Some(tr::settings::meetings::overview::description()),
-                    None,
+                    Some(self.open_notes_button(cx)),
                     vec![self.rows(rows).into_any_element()],
                 )
                 .into_any_element();
@@ -284,7 +305,7 @@ impl SettingsWindow {
         self.section(
             tr::settings::meetings::overview::title(),
             Some(tr::settings::meetings::overview::description()),
-            None,
+            Some(self.open_notes_button(cx)),
             vec![self.rows(rows).into_any_element()],
         )
         .into_any_element()
@@ -524,7 +545,7 @@ impl SettingsWindow {
                 cx,
             ),
         ));
-        if cfg!(target_os = "macos") {
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
             let recognised = s.browser_policy == BrowserPolicy::RecognisedOnly;
             let segmented = ui::SegmentedControl::settings(
                 &self.theme,
@@ -579,7 +600,7 @@ impl SettingsWindow {
                                 tr::settings::meetings::automation::ax_missing()
                             }),
                     )
-                    .when(!granted, |el| {
+                    .when(!granted && cfg!(target_os = "macos"), |el| {
                         el.child(self.button(
                             "meetings-ax-grant",
                             (ui::ButtonVariant::Gray, None),
@@ -783,7 +804,6 @@ impl SettingsWindow {
         .into_any_element()
     }
 
-    /// The one speech model Cap Notes needs: what it is, and where it is.
     pub(crate) fn meetings_model_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = Palette::new(&self.theme);
         let notes = shared::notes_model(&self.pages.meetings.settings);
@@ -866,6 +886,9 @@ impl SettingsWindow {
         };
         let body = match notes.why {
             shared::NotesModelWhy::Slow => tr::settings::meetings::transcription::slow_model(),
+            shared::NotesModelWhy::Tuned if name == crate::transcription::NANO_MODEL => {
+                tr::settings::meetings::transcription::model_body_nano()
+            }
             shared::NotesModelWhy::Tuned => tr::settings::meetings::transcription::model_body(),
             shared::NotesModelWhy::NeedsAppleSilicon => {
                 tr::settings::meetings::transcription::model_body_intel()
@@ -894,12 +917,20 @@ impl SettingsWindow {
                             .flex_row()
                             .items_baseline()
                             .gap(px(6.))
-                            .child(
+                            .child(if notes.choices.len() > 1 {
+                                self.meetings_select(
+                                    "meetings-model",
+                                    notes.label(),
+                                    MeetingsMenu::Model,
+                                    cx,
+                                )
+                            } else {
                                 div()
                                     .text_size(px(13.))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child(tr::settings::meetings::transcription::model_title()),
-                            )
+                                    .child(tr::settings::meetings::transcription::model_title())
+                                    .into_any_element()
+                            })
                             .child(
                                 div()
                                     .text_size(px(11.))
@@ -914,6 +945,13 @@ impl SettingsWindow {
                             .text_color(palette.muted)
                             .child(body),
                     )
+                    .children(notes.ready_note().map(|note| {
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(palette.green)
+                            .child(note)
+                    }))
                     .children(
                         cap_ai.map(|button| div().flex().flex_row().pt(px(6.)).child(button)),
                     ),

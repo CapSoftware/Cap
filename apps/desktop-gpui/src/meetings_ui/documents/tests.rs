@@ -10,8 +10,8 @@ use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 
 use super::{
     bar::{
-        Banner, EndedItem, Issue, RECORD_MORE_GUARD, banner_for, ended_item, level_to_height,
-        record_more_open,
+        Banner, EndedItem, Issue, RECORD_MORE_GUARD, banner_for, ended_item, issue_actions,
+        keeps_check_answer, level_to_height, linux_tools_line, record_more_open,
     },
     pane::{Pane, View},
     store::{DocStore, Row, Scope, Snapshot, build_rows},
@@ -262,7 +262,7 @@ fn transcript_rows_mark_you_partial_lines_and_stable_colours() {
     let TRow::Turn(you) = &rows[1] else {
         panic!("expected a turn")
     };
-    assert_eq!(you.label, "You");
+    assert_eq!(you.label, "Me");
     assert_eq!(you.color, None);
     assert!(
         you.placeholder,
@@ -397,7 +397,7 @@ fn no_two_speakers_share_a_colour_until_the_palette_runs_out() {
         names.observe(&voices);
         t.apply(LogLine::SpeakerNames { names });
         let speakers = speaker_colours(&t, None);
-        assert_eq!(speakers[0], ("You".to_string(), None));
+        assert_eq!(speakers[0], ("Me".to_string(), None));
         let (coloured, distinct) = distinct_colours(&speakers);
         assert_eq!(coloured, count as usize + 1, "{speakers:?}");
         assert_eq!(
@@ -577,6 +577,251 @@ fn notes_markdown(library: &Library, id: &str) -> String {
         .unwrap_or_default()
 }
 
+fn open_empty_meeting(f: &Fixture, cx: &mut VisualTestContext) -> String {
+    let id = f.store.read_with(cx, |s, _| {
+        s.snapshot
+            .docs
+            .iter()
+            .find(|d| d.kind == DocKind::Meeting)
+            .unwrap()
+            .id
+            .clone()
+    });
+    f.library
+        .write_notes(&id, &Document::new().to_json())
+        .unwrap();
+    f.store.update(cx, |s, cx| {
+        s.update_meta(
+            &id,
+            |meta| {
+                meta.title_is_auto = true;
+                meta.meeting.as_mut().unwrap().ended_at = Some(Utc::now());
+            },
+            cx,
+        );
+        s.open(Some(id.clone()), cx);
+    });
+    cx.run_until_parked();
+    id
+}
+
+#[gpui::test]
+fn manual_recording_requires_setup_but_not_call_detection(cx: &mut TestAppContext) {
+    use crate::{meetings::Meetings, meetings_ui::live};
+    use cap_meetings::settings::MeetingSettings;
+
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        for (enabled, setup_completed) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let settings = MeetingSettings {
+                enabled,
+                setup_completed,
+                ..Default::default()
+            };
+            Meetings::install_for_tests(settings, dir.path().join("calendar"), cx);
+            assert_eq!(live::can_record(cx), setup_completed);
+            assert_eq!(live::ready(cx), enabled && setup_completed);
+        }
+    });
+}
+
+#[gpui::test]
+fn first_manual_and_scheduled_starts_pass_the_request_to_setup(cx: &mut TestAppContext) {
+    use crate::{
+        meetings::{Meetings, StartSource},
+        meetings_ui::{live, setup::RECORDING_REQUEST},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        let meetings =
+            Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx);
+        super::start_listening(StartSource::Manual, cx);
+        assert_eq!(RECORDING_REQUEST.take(), Some(StartSource::Manual));
+        let event = StartSource::Event("work|standup".into());
+        live::start_or_set_up(event.clone(), cx);
+        assert_eq!(RECORDING_REQUEST.take(), Some(event));
+        assert!(meetings.read(cx).active().is_none());
+        assert!(!meetings.read(cx).settings().setup_completed);
+    });
+}
+
+#[gpui::test]
+fn first_recording_in_an_open_note_keeps_the_note_and_event_through_setup(cx: &mut TestAppContext) {
+    use crate::{
+        meetings::{Meetings, StartSource},
+        meetings_ui::setup::RECORDING_REQUEST,
+    };
+
+    let (f, cx) = fixture(cx);
+    let meetings = cx.update(|_, cx| {
+        Meetings::install_for_tests(Default::default(), f._dir.path().join("calendar"), cx)
+    });
+    let id = f.store.read_with(cx, |s, _| s.open.clone().unwrap());
+    let before = notes_markdown(&f.library, &id);
+    f.pane.update(cx, |pane, cx| pane.toggle_recording(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        RECORDING_REQUEST.take(),
+        Some(StartSource::Into {
+            doc_id: id.clone(),
+            event_id: None,
+            new_plain_note: false,
+        })
+    );
+    assert_eq!(
+        f.store.read_with(cx, |s, _| s.open.clone()),
+        Some(id.clone())
+    );
+    assert_eq!(notes_markdown(&f.library, &id), before);
+
+    f.store
+        .update(cx, |s, cx| s.create(DocKind::Note, None, cx));
+    cx.run_until_parked();
+    let blank = f.store.read_with(cx, |s, _| s.open.clone().unwrap());
+    let scheduled = StartSource::Into {
+        doc_id: blank.clone(),
+        event_id: Some("work|standup".into()),
+        new_plain_note: true,
+    };
+    f.pane
+        .update(cx, |pane, cx| pane.start_recording(scheduled.clone(), cx));
+    cx.run_until_parked();
+    assert_eq!(RECORDING_REQUEST.take(), Some(scheduled));
+    assert_eq!(f.store.read_with(cx, |s, _| s.open.clone()), Some(blank));
+
+    let meeting = open_empty_meeting(&f, cx);
+    let resume = StartSource::Resume(meeting.clone());
+    f.pane
+        .update(cx, |pane, cx| pane.start_recording(resume.clone(), cx));
+    cx.run_until_parked();
+    assert_eq!(RECORDING_REQUEST.take(), Some(resume));
+    assert_eq!(f.store.read_with(cx, |s, _| s.open.clone()), Some(meeting));
+    assert!(meetings.read_with(cx, |m, _| m.active().is_none()));
+}
+
+#[gpui::test]
+fn a_recording_request_sees_trash_and_deletion_before_the_writer_catches_up(
+    cx: &mut TestAppContext,
+) {
+    use crate::meetings::StartSource;
+
+    let (f, cx) = fixture(cx);
+    let id = f
+        .store
+        .read_with(cx, |store, _| store.open.clone().unwrap());
+    let sources = [
+        StartSource::Resume(id.clone()),
+        StartSource::Into {
+            doc_id: id.clone(),
+            event_id: None,
+            new_plain_note: false,
+        },
+    ];
+    let missing = |cx: &mut VisualTestContext| {
+        f.store.read_with(cx, |store, _| {
+            sources
+                .each_ref()
+                .map(|source| super::recording_note_missing(source, store))
+        })
+    };
+    assert_eq!(missing(cx), [false, false]);
+    super::writer::hold();
+    f.store
+        .update(cx, |store, cx| store.trash(vec![id.clone()], cx));
+    assert_eq!(missing(cx), [true, true]);
+    f.store.update(cx, |store, cx| {
+        store.delete_permanently(vec![id.clone()], cx)
+    });
+    assert_eq!(missing(cx), [true, true]);
+    assert!(!f.library.load(&id).unwrap().is_trashed());
+    super::writer::release();
+    assert!(f.library.load(&id).is_err());
+}
+
+#[gpui::test]
+fn switching_notes_rechecks_pending_repairs_after_queued_saves(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(cx);
+    let id = open_empty_meeting(&f, cx);
+    let mut meta = f.library.load(&id).unwrap();
+    meta.meeting
+        .as_mut()
+        .unwrap()
+        .extra
+        .insert("repairPending".into(), true.into());
+    let library = f.library.clone();
+    super::writer::hold();
+    super::writer::submit(move || library.save(&meta).unwrap());
+    f.store.update(cx, |s, cx| s.open(None, cx));
+    cx.run_until_parked();
+    super::writer::release();
+    cx.run_until_parked();
+    assert!(!f.library.load(&id).unwrap().is_trashed());
+    f.store
+        .read_with(cx, |s, _| assert!(!s.get(&id).unwrap().is_trashed()));
+}
+
+#[gpui::test]
+fn closing_a_meeting_with_only_a_gap_keeps_it(cx: &mut TestAppContext) {
+    use cap_meetings::transcript::{Gap, append_jsonl};
+
+    let (f, cx) = fixture(cx);
+    let id = open_empty_meeting(&f, cx);
+    append_jsonl(
+        &f.library.transcript_path(&id).unwrap(),
+        &[LogLine::Gap {
+            gap: Gap {
+                id: Gap::id_for(Source::Mic, 0),
+                source: Source::Mic,
+                end_sample: 8_000,
+                ..Gap::default()
+            },
+        }],
+    )
+    .unwrap();
+    f.pane.update_in(cx, |pane, _, cx| pane.closing(cx));
+    cx.run_until_parked();
+    assert!(!f.library.load(&id).unwrap().is_trashed());
+}
+
+#[gpui::test]
+fn closing_an_empty_meeting_still_trashes_it(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(cx);
+    let id = open_empty_meeting(&f, cx);
+    f.pane.update_in(cx, |pane, _, cx| pane.closing(cx));
+    cx.run_until_parked();
+    assert!(f.library.load(&id).unwrap().is_trashed());
+}
+
+#[gpui::test]
+fn switching_notes_keeps_a_meeting_with_a_saved_title_or_body(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(cx);
+    let id = open_empty_meeting(&f, cx);
+    let mut meta = f.library.load(&id).unwrap();
+    meta.title_is_auto = false;
+    f.library.save(&meta).unwrap();
+    f.store.update(cx, |s, cx| s.open(None, cx));
+    cx.run_until_parked();
+    assert!(!f.library.load(&id).unwrap().is_trashed());
+
+    let id = open_empty_meeting(&f, cx);
+    let library = f.library.clone();
+    let saved = id.clone();
+    super::writer::hold();
+    super::writer::submit(move || {
+        library
+            .write_notes(&saved, &Document::from_markdown("Typed").to_json())
+            .unwrap();
+    });
+    f.store.update(cx, |s, cx| s.open(None, cx));
+    cx.run_until_parked();
+    super::writer::release();
+    cx.run_until_parked();
+    assert!(!f.library.load(&id).unwrap().is_trashed());
+}
+
 #[gpui::test]
 fn listing_lands_on_home_and_never_opens_a_note_by_itself(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -609,6 +854,85 @@ fn opening_a_note_loads_its_body(cx: &mut TestAppContext) {
             "Note body 0"
         );
     });
+}
+
+#[gpui::test]
+fn automatic_notes_require_an_untouched_note_after_a_list_refresh(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(cx);
+    let other = f.store.read_with(cx, |s, _| s.open.clone().unwrap());
+    f.store
+        .update(cx, |s, cx| s.create(DocKind::Note, None, cx));
+    cx.run_until_parked();
+    let id = f.store.read_with(cx, |s, _| s.open.clone().unwrap());
+    assert!(f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));
+
+    let mut changed = f.library.load(&other).unwrap();
+    changed.title = "Renamed".into();
+    f.library.save(&changed).unwrap();
+    f.store.update(cx, |s, cx| s.refresh(cx));
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+    f.store.read_with(cx, |s, _| {
+        assert_eq!(s.get(&other).unwrap().title, "Renamed");
+    });
+    assert!(f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));
+
+    for title in ["First draft", ""] {
+        f.store.update(cx, |s, cx| s.rename(&id, title, None, cx));
+        cx.run_until_parked();
+        assert!(!f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));
+    }
+    f.store
+        .update(cx, |s, cx| s.create(DocKind::Note, None, cx));
+    cx.run_until_parked();
+    assert!(f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));
+    f.store.update(cx, |s, cx| s.open(Some(other), cx));
+    cx.run_until_parked();
+    assert!(!f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));
+}
+
+#[gpui::test]
+fn automatic_notes_require_a_new_plain_note_with_no_queued_edits(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(cx);
+    assert!(!f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));
+    f.store
+        .update(cx, |s, cx| s.create(DocKind::Note, None, cx));
+    cx.run_until_parked();
+    assert!(f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));
+    f.pane.update_in(cx, |pane, _, cx| {
+        pane.notes
+            .update(cx, |e, cx| e.apply(|ed| ed.insert_text("Private"), cx));
+    });
+    cx.run_until_parked();
+    assert!(!f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));
+    super::writer::hold();
+    f.pane.update_in(cx, |pane, _, cx| pane.flush_saves(cx));
+    f.pane.update_in(cx, |pane, _, cx| {
+        pane.notes.update(cx, |e, cx| {
+            e.apply(
+                |ed| {
+                    ed.select_all();
+                    ed.delete_selection()
+                },
+                cx,
+            )
+        });
+    });
+    cx.run_until_parked();
+    f.pane.update_in(cx, |pane, _, cx| pane.flush_saves(cx));
+    let fresh = f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx));
+    super::writer::release();
+    assert!(!fresh);
+
+    f.store
+        .update(cx, |s, cx| s.create(DocKind::Note, None, cx));
+    cx.run_until_parked();
+    let id = f.store.read_with(cx, |s, _| s.open.clone().unwrap());
+    f.store.update(cx, |s, cx| s.duplicate(&id, cx));
+    cx.run_until_parked();
+    assert!(!f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));
 }
 
 #[gpui::test]
@@ -763,6 +1087,48 @@ fn active(state: crate::meetings::ActiveState) -> crate::meetings::ActiveMeeting
         not_hearing: false,
         audio_failed: false,
         low_disk: false,
+        lid_closed: false,
+    }
+}
+
+#[test]
+fn missing_call_audio_on_linux_names_the_package_and_offers_a_check() {
+    use crate::i18n::tr;
+    let message = Issue::TapUnsupported.message();
+    let actions = issue_actions(&Issue::TapUnsupported);
+    if cfg!(target_os = "linux") {
+        assert_eq!(message, tr::documents::health::tap_unsupported_linux());
+        assert!(message.contains("pulseaudio-utils"), "{message}");
+        assert_eq!(actions, vec![(tr::documents::health::check_again(), true, 3)]);
+        assert!(
+            tr::meeting_setup::permissions::audio_linux().contains("pulseaudio-utils"),
+            "the setup card names the package"
+        );
+    } else {
+        assert_eq!(message, tr::documents::health::tap_unsupported());
+        assert!(actions.is_empty());
+    }
+    assert_eq!(linux_tools_line(true), tr::documents::health::linux_tools_found());
+    assert_eq!(linux_tools_line(false), tr::documents::health::linux_tools_missing());
+    assert_ne!(linux_tools_line(false), tr::documents::health::still_denied());
+    assert_eq!(
+        issue_actions(&Issue::SystemPermission),
+        vec![(tr::documents::health::allow(), true, 3)]
+    );
+}
+
+#[test]
+fn a_linux_check_answer_ends_with_the_recording() {
+    use crate::meetings::ActiveState;
+    let linux = cfg!(target_os = "linux");
+    assert!(keeps_check_answer(Some(ActiveState::Recording)));
+    for state in [
+        None,
+        Some(ActiveState::Starting),
+        Some(ActiveState::Stopping),
+        Some(ActiveState::ResumeOffered),
+    ] {
+        assert_eq!(keeps_check_answer(state), !linux, "{state:?}");
     }
 }
 
@@ -876,6 +1242,73 @@ fn leaving_an_empty_note_removes_it_and_keeps_everything_else() {
     assert_eq!(
         leave_action(false, false, true, false, true),
         LeaveAction::Keep
+    );
+}
+
+#[test]
+fn the_note_folder_menu_always_offers_a_new_folder() {
+    let no_folder = crate::i18n::tr::documents::menu::no_folder().to_string();
+    let new_folder = crate::i18n::tr::documents::menu::new_folder_with().to_string();
+    assert_eq!(
+        Pane::folder_menu_labels(&[], None),
+        vec![(no_folder, true), (new_folder.clone(), false)],
+        "with no folders yet the menu still leads somewhere"
+    );
+
+    let work = cap_meetings::library::Folder {
+        id: "f1".into(),
+        name: "Work".into(),
+        ..Default::default()
+    };
+    let some = Pane::folder_menu_labels(std::slice::from_ref(&work), Some("f1"));
+    assert_eq!(some.len(), 3);
+    assert_eq!(some[1], ("Work".to_string(), true));
+    assert!(!some[0].1, "No folder is not ticked for a note in a folder");
+    assert_eq!(some[2].0, new_folder);
+}
+
+#[test]
+fn a_narrow_window_keeps_the_sidebar_while_a_folder_is_named() {
+    use super::window::too_narrow_for_sidebar;
+    assert!(too_narrow_for_sidebar(700., false));
+    assert!(
+        !too_narrow_for_sidebar(700., true),
+        "the name field is in the sidebar"
+    );
+    assert!(!too_narrow_for_sidebar(1120., false));
+    assert!(!too_narrow_for_sidebar(1120., true));
+}
+
+#[gpui::test]
+fn a_folder_named_in_the_sidebar_takes_the_note_with_it(cx: &mut TestAppContext) {
+    let (f, _) = fixture(cx);
+    let store = f.store.clone();
+    let (sidebar, cx) =
+        cx.add_window_view(|_, cx| super::sidebar::Sidebar::new(store, &Theme::light(), cx));
+    cx.simulate_resize(gpui::size(gpui::px(260.), gpui::px(700.)));
+    cx.run_until_parked();
+    let id = f.store.read_with(cx, |s, _| s.open.clone().unwrap());
+    assert!(f.library.folders().unwrap().is_empty());
+    assert!(!sidebar.read_with(cx, |s, _| s.naming()));
+
+    cx.update(|window, cx| {
+        sidebar.update(cx, |s, cx| s.start_new_folder(vec![id.clone()], window, cx))
+    });
+    cx.run_until_parked();
+    assert!(sidebar.read_with(cx, |s, _| s.naming()));
+
+    cx.simulate_input("Work");
+    cx.run_until_parked();
+    cx.dispatch_action(crate::ui::text_input::Confirm);
+    cx.run_until_parked();
+
+    assert!(!sidebar.read_with(cx, |s, _| s.naming()));
+    let folders = f.library.folders().unwrap();
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0].name, "Work");
+    assert_eq!(
+        f.library.load(&id).unwrap().folder_id.as_deref(),
+        Some(folders[0].id.as_str())
     );
 }
 
@@ -1366,6 +1799,26 @@ fn an_answer_splits_into_the_sentences_that_can_carry_a_time() {
 }
 
 #[test]
+fn an_unnamed_user_reads_me_and_is_found_by_the_summary_label() {
+    let mut t = Transcript::new();
+    t.apply(utterance("a", Source::Mic, 0, "Hello", true));
+    t.apply(utterance("b", Source::System, 5_000, "Hi there", true));
+    let rows = transcript_rows(&t, None, None, &HashSet::new());
+    let user = super::transcript::unnamed_user(&rows).expect("the user's line");
+    assert_eq!(user.label, "Me");
+    assert_eq!(
+        cap_meetings::transcript::SpeakerLabel::User.english(None),
+        "You",
+        "AI notes keep calling the user You, so summary pills map it back"
+    );
+    let named = transcript_rows(&t, None, Some("Ada"), &HashSet::new());
+    assert!(
+        super::transcript::unnamed_user(&named).is_none(),
+        "a named user has no stand-in"
+    );
+}
+
+#[test]
 fn summary_points_link_to_the_lines_they_came_from() {
     let turns: Vec<(String, String, u64, String)> = [
         (
@@ -1397,17 +1850,13 @@ fn summary_points_link_to_the_lines_they_came_from() {
     .map(|(t, l, s, i)| (t.to_string(), l.to_string(), s, i.to_string()))
     .collect();
     let points = vec![
-        (
-            2,
-            42,
-            "Move the events budget to the launch video".to_string(),
-        ),
-        (5, 40, "Quarterly churn rose sharply in Europe".to_string()),
+        (2, "Move the events budget to the launch video".to_string()),
+        (5, "Quarterly churn rose sharply in Europe".to_string()),
     ];
-    let links = super::pane::link_points(points, turns);
+    let links = super::pane::link_points(points, turns, None);
     assert_eq!(links.len(), 1, "only the point that was said gets a link");
     assert_eq!(links[0].block, 2);
-    assert_eq!(links[0].text_len, 42);
+    assert_eq!(links[0].text, "Move the events budget to the launch video");
     assert_eq!(links[0].start_ms, 14_000);
     assert_eq!(links[0].ids, vec!["u2".to_string()]);
 }
@@ -1938,6 +2387,61 @@ fn an_answer_that_stops_partway_does_not_blame_the_connection() {
         text,
         super::pane::notes_error_text(&NotesError::Offline("cut".into()))
     );
+}
+
+#[gpui::test]
+fn a_sign_in_request_does_not_follow_a_different_note(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(cx);
+    let meeting = f.store.read_with(cx, |s, _| {
+        s.snapshot
+            .docs
+            .iter()
+            .find(|d| d.kind == DocKind::Meeting)
+            .unwrap()
+            .id
+            .clone()
+    });
+    f.pane.update(cx, |p, _| p.write_after_sign_in = true);
+    f.store.update(cx, |s, cx| s.open(Some(meeting), cx));
+    cx.run_until_parked();
+    assert!(!f.pane.read_with(cx, |p, _| p.write_after_sign_in));
+}
+
+#[gpui::test]
+fn a_background_notes_failure_does_not_start_a_manual_retry(cx: &mut TestAppContext) {
+    use crate::meetings::{MeetingEvent, Meetings, NotesError, NotesStage};
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    let (f, cx) = fixture(cx);
+    let id = f.store.read_with(cx, |s, _| {
+        s.snapshot
+            .docs
+            .iter()
+            .find(|d| d.kind == DocKind::Meeting)
+            .unwrap()
+            .id
+            .clone()
+    });
+    f.store.update(cx, |s, cx| s.open(Some(id.clone()), cx));
+    after_queued_saves(cx);
+    for stage in [
+        NotesStage::Started,
+        NotesStage::Failed(NotesError::Interrupted("offline".into())),
+    ] {
+        meetings.update(cx, |_, cx| {
+            cx.emit(MeetingEvent::NotesProgress {
+                doc_id: id.clone(),
+                stage,
+            });
+        });
+        cx.run_until_parked();
+    }
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(4));
+    after_queued_saves(cx);
+    assert!(!notes_started(&id, cx));
 }
 
 #[gpui::test]
@@ -2719,34 +3223,22 @@ impl gpui::Render for AnswerColumn {
         div()
             .flex()
             .flex_col()
-            .children(
-                self.answers
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (selector, text, linked))| {
-                        let selector = *selector;
-                        let answer = if *linked {
-                            let links: super::ask::AnswerLinks = std::rc::Rc::new(
-                                super::ask::answer_sentences(text)
-                                    .into_iter()
-                                    .map(|_| Some(("00:42".into(), vec!["line".to_string()])))
-                                    .collect(),
-                            );
-                            super::ask::render_linked(
-                                i,
-                                text,
-                                &self.palette,
-                                &links,
-                                std::rc::Rc::new(|_, _| {}),
-                            )
-                        } else {
-                            super::ask::render_answer(text, &self.palette)
-                        };
-                        div()
-                            .w(px(240.))
-                            .child(div().debug_selector(move || selector.into()).child(answer))
-                    }),
-            )
+            .children(self.answers.iter().map(|(selector, text, linked)| {
+                let selector = *selector;
+                let links = linked.then(|| -> super::ask::AnswerLinks {
+                    std::rc::Rc::new(
+                        super::ask::answer_sentences(text)
+                            .into_iter()
+                            .map(|_| Some(("00:42".into(), vec!["line".to_string()])))
+                            .collect(),
+                    )
+                });
+                let doc = super::ask::answer_doc(text, links.as_ref());
+                let (answer, _) = super::ask::render_doc(&doc, &self.palette, None);
+                div()
+                    .w(px(240.))
+                    .child(div().debug_selector(move || selector.into()).child(answer))
+            }))
     }
 }
 
@@ -2985,4 +3477,558 @@ fn a_meeting_row_says_just_you_only_when_one_voice_was_heard() {
     );
     // saved before the count was kept: unchanged ("Just you" with no app)
     assert_eq!(row(None, None, &[]), None);
+}
+
+fn next_test_meeting_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(100);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+fn generation_pane(
+    cx: &mut TestAppContext,
+) -> (
+    tempfile::TempDir,
+    String,
+    String,
+    Entity<DocStore>,
+    Entity<Pane>,
+    &mut VisualTestContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let now = Utc::now();
+    let make = |title: &str| {
+        let mut meta = library
+            .create(
+                DocKind::Meeting,
+                now - ChronoDuration::hours(1),
+                next_test_meeting_seq(),
+            )
+            .unwrap();
+        meta.title = title.into();
+        meta.title_is_auto = false;
+        meta.meeting = Some(MeetingDetails {
+            started_at: Some(now - ChronoDuration::hours(1)),
+            ended_at: Some(now - ChronoDuration::minutes(30)),
+            duration_ms: 30 * 60_000,
+            ..MeetingDetails::default()
+        });
+        library.save(&meta).unwrap();
+        meta.id
+    };
+    let doc_a = make("Weekly sync");
+    let doc_b = make("Design review");
+    let calendar_dir = dir.path().join("calendar");
+    cx.update(|cx| {
+        crate::meetings::Meetings::install_for_tests(
+            cap_meetings::settings::MeetingSettings::default(),
+            calendar_dir,
+            cx,
+        );
+    });
+    let store = cx.new(|cx| DocStore::with_library(Some(library), cx));
+    let theme = Theme::light();
+    let pane_store = store.clone();
+    let (pane, cx) = cx.add_window_view(|window, cx| {
+        Pane::new(
+            pane_store,
+            gpui::WeakEntity::new_invalid(),
+            &theme,
+            window,
+            cx,
+        )
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(700.)));
+    cx.run_until_parked();
+    store.update(cx, |s, cx| s.open(Some(doc_a.clone()), cx));
+    after_queued_saves(cx);
+    (dir, doc_a, doc_b, store, pane, cx)
+}
+
+#[gpui::test]
+fn stop_generation_clears_running_and_forgets_unwritten(cx: &mut TestAppContext) {
+    let _ = std::fs::create_dir_all(crate::meetings::persist::meetings_dir());
+    let (_dir, doc_a, doc_b, store, pane, cx) = generation_pane(cx);
+    let task = cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx).update(cx, |m, cx| {
+            m.start_running_notes_for_tests(&doc_a, false, cx)
+        })
+    });
+    pane.update(cx, |p, cx| p.set_generation_for_tests(task, cx));
+    cx.run_until_parked();
+
+    assert!(pane.read_with(cx, |p, _| p.is_streaming()));
+    assert!(cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx)
+            .read(cx)
+            .notes_state(&doc_a)
+            .is_some_and(|s| s.running)
+    }));
+    assert!(crate::meetings::Meetings::unwritten_ids().contains(&doc_a));
+
+    pane.update(cx, |p, cx| p.stop_generation(cx));
+    cx.run_until_parked();
+
+    assert!(!pane.read_with(cx, |p, _| p.is_streaming()));
+    assert!(!cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx)
+            .read(cx)
+            .notes_state(&doc_a)
+            .is_some_and(|s| s.running)
+    }));
+    assert!(!crate::meetings::Meetings::unwritten_ids().contains(&doc_a));
+
+    store.update(cx, |s, cx| s.open(Some(doc_b), cx));
+    after_queued_saves(cx);
+    store.update(cx, |s, cx| s.open(Some(doc_a), cx));
+    after_queued_saves(cx);
+    assert!(!pane.read_with(cx, |p, _| p.is_streaming()));
+}
+
+#[gpui::test]
+fn switching_notes_mid_generation_clears_running_and_keeps_unwritten(cx: &mut TestAppContext) {
+    let _ = std::fs::create_dir_all(crate::meetings::persist::meetings_dir());
+    let (_dir, doc_a, doc_b, store, pane, cx) = generation_pane(cx);
+    let task = cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx).update(cx, |m, cx| {
+            m.start_running_notes_for_tests(&doc_a, false, cx)
+        })
+    });
+    pane.update(cx, |p, cx| p.set_generation_for_tests(task, cx));
+    cx.run_until_parked();
+
+    store.update(cx, |s, cx| s.open(Some(doc_b), cx));
+    after_queued_saves(cx);
+
+    assert!(!cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx)
+            .read(cx)
+            .notes_state(&doc_a)
+            .is_some_and(|s| s.running)
+    }));
+    assert!(crate::meetings::Meetings::unwritten_ids().contains(&doc_a));
+
+    store.update(cx, |s, cx| s.open(Some(doc_a.clone()), cx));
+    after_queued_saves(cx);
+    assert!(!pane.read_with(cx, |p, _| p.is_streaming()));
+
+    cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx)
+            .read(cx)
+            .forget_unwritten_for_tests(&doc_a);
+    });
+}
+
+#[gpui::test]
+fn closing_pane_mid_generation_clears_running_and_preserves_auto_notes(cx: &mut TestAppContext) {
+    let _ = std::fs::create_dir_all(crate::meetings::persist::meetings_dir());
+    let (_dir, doc_a, doc_b, store, pane, cx) = generation_pane(cx);
+    let task = cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx).update(cx, |m, cx| {
+            m.start_running_notes_for_tests(&doc_a, false, cx)
+        })
+    });
+    pane.update(cx, |p, cx| p.set_generation_for_tests(task, cx));
+    cx.run_until_parked();
+
+    pane.update(cx, |p, cx| p.closing(cx));
+    cx.run_until_parked();
+
+    assert!(!cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx)
+            .read(cx)
+            .notes_state(&doc_a)
+            .is_some_and(|s| s.running)
+    }));
+    assert!(crate::meetings::Meetings::unwritten_ids().contains(&doc_a));
+
+    store.update(cx, |s, cx| s.open(Some(doc_b.clone()), cx));
+    after_queued_saves(cx);
+    let _auto = cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx).update(cx, |m, cx| {
+            m.start_running_notes_for_tests(&doc_b, true, cx)
+        })
+    });
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |p, _| p.is_streaming()));
+
+    store.update(cx, |s, cx| s.open(Some(doc_a.clone()), cx));
+    after_queued_saves(cx);
+    assert!(cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx)
+            .read(cx)
+            .notes_state(&doc_b)
+            .is_some_and(|s| s.running)
+    }));
+
+    store.update(cx, |s, cx| s.open(Some(doc_b.clone()), cx));
+    after_queued_saves(cx);
+    pane.update(cx, |p, cx| p.closing(cx));
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx)
+            .read(cx)
+            .notes_state(&doc_b)
+            .is_some_and(|s| s.running)
+    }));
+
+    cx.update(|_, cx| {
+        let meetings = crate::meetings::Meetings::global(cx);
+        meetings.read(cx).forget_unwritten_for_tests(&doc_a);
+        meetings.read(cx).forget_unwritten_for_tests(&doc_b);
+    });
+}
+
+#[gpui::test]
+fn write_notes_does_not_overwrite_pending_generation(cx: &mut TestAppContext) {
+    let (_dir, _doc_a, _doc_b, _store, pane, cx) = generation_pane(cx);
+    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    struct DropGuard(std::sync::Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for DropGuard {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let guard = DropGuard(dropped.clone());
+    pane.update(cx, |p, cx| {
+        let task: gpui::Task<Result<(), crate::meetings::NotesError>> =
+            cx.spawn(async move |_, _| {
+                let _guard = guard;
+                std::future::pending::<()>().await;
+                Ok(())
+            });
+        p.set_generation_for_tests(task, cx);
+    });
+    cx.run_until_parked();
+    assert!(!dropped.load(std::sync::atomic::Ordering::SeqCst));
+
+    pane.update(cx, |p, cx| p.write_notes(None, cx));
+    cx.run_until_parked();
+    assert!(
+        !dropped.load(std::sync::atomic::Ordering::SeqCst),
+        "write_notes must not overwrite an active generation task"
+    );
+}
+
+#[gpui::test]
+fn settle_and_load_enhanced_do_not_cancel_notes_load(cx: &mut TestAppContext) {
+    std::fs::create_dir_all(crate::meetings::persist::meetings_dir()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let now = Utc::now();
+    let mut meta = library
+        .create(
+            DocKind::Meeting,
+            now - ChronoDuration::hours(1),
+            next_test_meeting_seq(),
+        )
+        .unwrap();
+    meta.title = "Quarterly review".into();
+    meta.title_is_auto = false;
+    meta.meeting = Some(MeetingDetails {
+        started_at: Some(now - ChronoDuration::hours(1)),
+        ended_at: Some(now - ChronoDuration::minutes(30)),
+        duration_ms: 30 * 60_000,
+        has_enhanced: true,
+        ..MeetingDetails::default()
+    });
+    library.save(&meta).unwrap();
+    library
+        .write_notes(
+            &meta.id,
+            &Document::from_markdown("My important meeting notes").to_json(),
+        )
+        .unwrap();
+    let mut summary = Document::from_markdown("### Summary\n\nShip on Friday\n");
+    for block in &mut summary.blocks {
+        block.origin = cap_notes::Origin::Generated;
+    }
+    library
+        .write_enhanced(&meta.id, &summary.to_json())
+        .unwrap();
+    let id = meta.id.clone();
+
+    let calendar_dir = dir.path().join("calendar");
+    cx.update(|cx| {
+        crate::meetings::Meetings::install_for_tests(
+            cap_meetings::settings::MeetingSettings::default(),
+            calendar_dir,
+            cx,
+        );
+    });
+    let store = cx.new(|cx| DocStore::with_library(Some(library), cx));
+    let theme = Theme::light();
+    let pane_store = store.clone();
+    let (pane, cx) = cx.add_window_view(|window, cx| {
+        Pane::new(
+            pane_store,
+            gpui::WeakEntity::new_invalid(),
+            &theme,
+            window,
+            cx,
+        )
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(700.)));
+    cx.run_until_parked();
+
+    super::writer::hold();
+    store.update(cx, |s, cx| s.open(Some(id.clone()), cx));
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |p, cx| p.notes.read(cx).is_read_only()));
+    assert!(pane.read_with(cx, |p, cx| p.enhanced.read(cx).is_read_only()));
+
+    pane.update(cx, |p, cx| p.trigger_settle_enhanced_for_tests(cx));
+    cx.run_until_parked();
+
+    assert!(
+        pane.read_with(cx, |p, cx| {
+            p.enhanced
+                .read(cx)
+                .document()
+                .to_markdown()
+                .contains("Ship on Friday")
+        }),
+        "settle_enhanced loads the summary"
+    );
+    assert!(
+        !pane.read_with(cx, |p, cx| p.enhanced.read(cx).is_read_only()),
+        "settle_enhanced must clear read_only on enhanced"
+    );
+
+    super::writer::release();
+    after_queued_saves(cx);
+
+    assert!(
+        pane.read_with(cx, |p, cx| {
+            p.notes
+                .read(cx)
+                .document()
+                .to_markdown()
+                .contains("My important meeting notes")
+        }),
+        "settle_enhanced must not cancel loading My Notes"
+    );
+    assert!(
+        !pane.read_with(cx, |p, cx| p.notes.read(cx).is_read_only()),
+        "My Notes must become editable after open finishes"
+    );
+
+    store.update(cx, |s, cx| s.open(None, cx));
+    after_queued_saves(cx);
+
+    super::writer::hold();
+    store.update(cx, |s, cx| s.open(Some(id.clone()), cx));
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |p, cx| p.notes.read(cx).is_read_only()));
+
+    pane.update(cx, |p, cx| p.trigger_load_enhanced_for_tests(cx));
+    cx.run_until_parked();
+
+    super::writer::release();
+    after_queued_saves(cx);
+
+    assert!(
+        pane.read_with(cx, |p, cx| {
+            p.notes
+                .read(cx)
+                .document()
+                .to_markdown()
+                .contains("My important meeting notes")
+        }),
+        "load_enhanced must not cancel loading My Notes"
+    );
+    assert!(
+        !pane.read_with(cx, |p, cx| p.notes.read(cx).is_read_only()),
+        "My Notes must become editable after load_enhanced runs concurrently"
+    );
+
+    let enhanced = pane.read_with(cx, |p, _| p.enhanced.clone());
+    enhanced.update(cx, |e, cx| e.apply(|ed| ed.insert_text("Also "), cx));
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |p, _| p.has_pending_enhanced_save()));
+
+    let _task = cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx)
+            .update(cx, |m, cx| m.start_running_notes_for_tests(&id, false, cx))
+    });
+    cx.run_until_parked();
+    assert!(
+        !pane.read_with(cx, |p, _| p.has_pending_enhanced_save()),
+        "NotesStage::Started must cancel pending enhanced saves"
+    );
+
+    cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx)
+            .read(cx)
+            .forget_unwritten_for_tests(&id);
+    });
+}
+
+#[gpui::test]
+fn notes_load_does_not_clobber_or_unlock_newer_enhanced_load(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let now = Utc::now();
+    let mut meta = library
+        .create(DocKind::Meeting, now - ChronoDuration::hours(1), 7)
+        .unwrap();
+    meta.title = "Epoch review".into();
+    meta.title_is_auto = false;
+    meta.meeting = Some(MeetingDetails {
+        started_at: Some(now - ChronoDuration::hours(1)),
+        ended_at: Some(now - ChronoDuration::minutes(30)),
+        duration_ms: 30 * 60_000,
+        has_enhanced: true,
+        ..MeetingDetails::default()
+    });
+    library.save(&meta).unwrap();
+    library
+        .write_notes(
+            &meta.id,
+            &Document::from_markdown("My important meeting notes").to_json(),
+        )
+        .unwrap();
+    let mut summary = Document::from_markdown("### Summary\n\nShip on Friday\n");
+    for block in &mut summary.blocks {
+        block.origin = cap_notes::Origin::Generated;
+    }
+    library
+        .write_enhanced(&meta.id, &summary.to_json())
+        .unwrap();
+    let id = meta.id.clone();
+
+    let calendar_dir = dir.path().join("calendar");
+    cx.update(|cx| {
+        crate::meetings::Meetings::install_for_tests(
+            cap_meetings::settings::MeetingSettings::default(),
+            calendar_dir,
+            cx,
+        );
+    });
+    let store = cx.new(|cx| DocStore::with_library(Some(library), cx));
+    let theme = Theme::light();
+    let pane_store = store.clone();
+    let (pane, cx) = cx.add_window_view(|window, cx| {
+        Pane::new(
+            pane_store,
+            gpui::WeakEntity::new_invalid(),
+            &theme,
+            window,
+            cx,
+        )
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(700.)));
+    cx.run_until_parked();
+
+    super::writer::hold();
+    store.update(cx, |s, cx| s.open(Some(id.clone()), cx));
+    cx.run_until_parked();
+
+    pane.update(cx, |p, cx| p.trigger_settle_enhanced_for_tests(cx));
+    cx.run_until_parked();
+    let enhanced = pane.read_with(cx, |p, _| p.enhanced.clone());
+    enhanced.update(cx, |e, cx| e.apply(|ed| ed.insert_text("Edited "), cx));
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |p, cx| {
+        p.enhanced
+            .read(cx)
+            .document()
+            .to_markdown()
+            .contains("Edited ")
+    }));
+
+    super::writer::release();
+    after_queued_saves(cx);
+
+    assert!(
+        pane.read_with(cx, |p, cx| {
+            p.notes
+                .read(cx)
+                .document()
+                .to_markdown()
+                .contains("My important meeting notes")
+        }),
+        "notes_load still populates My Notes"
+    );
+    assert!(
+        pane.read_with(cx, |p, cx| {
+            p.enhanced
+                .read(cx)
+                .document()
+                .to_markdown()
+                .contains("Edited ")
+        }),
+        "stale notes_load must not clobber enhanced after settle_enhanced"
+    );
+
+    store.update(cx, |s, cx| s.open(None, cx));
+    after_queued_saves(cx);
+
+    super::writer::hold();
+    store.update(cx, |s, cx| s.open(Some(id.clone()), cx));
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |p, cx| p.notes.read(cx).is_read_only()));
+    assert!(pane.read_with(cx, |p, cx| p.enhanced.read(cx).is_read_only()));
+    assert!(!pane.read_with(cx, |p, _| p.enhanced_save_loaded()));
+
+    pane.update(cx, |p, cx| {
+        p.trigger_load_enhanced_for_tests(cx);
+        p.park_enhanced_load_for_tests(cx);
+    });
+    super::writer::release();
+    after_queued_saves(cx);
+
+    assert!(
+        pane.read_with(cx, |p, cx| {
+            p.notes
+                .read(cx)
+                .document()
+                .to_markdown()
+                .contains("My important meeting notes")
+        }),
+        "notes_load still finishes My Notes while load_enhanced is in flight"
+    );
+    assert!(
+        !pane.read_with(cx, |p, cx| p.notes.read(cx).is_read_only()),
+        "My Notes must unlock while load_enhanced is still in flight"
+    );
+    assert!(
+        !pane.read_with(cx, |p, _| p.enhanced_save_loaded()),
+        "stale notes_load must not unlock enhanced_save while load_enhanced is in flight"
+    );
+    assert!(
+        pane.read_with(cx, |p, cx| p.enhanced.read(cx).is_read_only()),
+        "stale notes_load must not clear read_only on enhanced while load_enhanced is in flight"
+    );
+    assert!(
+        !pane.read_with(cx, |p, cx| {
+            p.enhanced
+                .read(cx)
+                .document()
+                .to_markdown()
+                .contains("Ship on Friday")
+        }),
+        "stale notes_load must not clobber enhanced while load_enhanced is in flight"
+    );
+
+    pane.update(cx, |p, cx| p.trigger_load_enhanced_for_tests(cx));
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |p, _| p.enhanced_save_loaded()));
+    assert!(!pane.read_with(cx, |p, cx| p.enhanced.read(cx).is_read_only()));
+    assert!(pane.read_with(cx, |p, cx| {
+        p.enhanced
+            .read(cx)
+            .document()
+            .to_markdown()
+            .contains("Ship on Friday")
+    }));
+}
+
+#[test]
+fn live_captions_clear_stacked_dock_lines() {
+    let base = super::pane::captions_bottom(0.);
+    let with_banner = super::pane::captions_bottom(38.);
+    assert_eq!(base, 76.);
+    assert_eq!(with_banner, 114.);
+    assert!(with_banner > 100.);
 }

@@ -4,7 +4,6 @@ use cap_project::{
 use cap_rendering::{
     DecodedFrame, DecodedSegmentFrames, PrecomputedCursorTimeline, ProjectUniforms,
     RecordingSegmentDecoders, RenderVideoConstants, ZoomTransformTimeline,
-    spring_mass_damper::SpringMassDamperSimulationConfig,
 };
 use cap_utils::operation_diagnostics::{Field, Operation};
 use futures::stream::{FuturesUnordered, StreamExt};
@@ -23,10 +22,10 @@ use tokio::sync::{Notify, watch};
 use tracing::{info, warn};
 
 use crate::{
-    PreviewSpeed, PreviewSpeedHandle,
+    InputSounds, PreviewSpeed, PreviewSpeedHandle,
     audio_output::{AudioOutput, PlaySpec},
     editor,
-    editor_instance::{SegmentMedia, cursor_timeline_settings},
+    editor_instance::{CursorTimelineMemo, SegmentMedia, cursor_timeline_settings},
     segments::get_audio_segments,
     telemetry::{
         PlaybackFrameSource, PlaybackSkipReason, PlaybackTelemetry, PlaybackTelemetryEvent,
@@ -81,6 +80,39 @@ fn clip_audio_changed(previous: &ProjectConfiguration, next: &ProjectConfigurati
                 .map(|segment| settings(next, segment))),
         (None, None) => false,
         _ => true,
+    }
+}
+
+/// Whether the project asks for sound the preparing screen's audio does not
+/// carry, so playback adopted from it has to move to the editor's own mix.
+fn outgrows_preparing_audio(cached: &ProjectConfiguration, project: &ProjectConfiguration) -> bool {
+    project.audio.improve
+        || project.audio != cached.audio
+        || clip_audio_changed(cached, project)
+        || crate::input_sounds::input_sounds_changed(cached, project)
+}
+
+/// The project the playing audio was built from. Leaving the preparing audio
+/// builds the mix from the live project, ahead of the project the frames are
+/// drawn from, so the two are tracked apart.
+struct BuiltAudio {
+    project: Arc<ProjectConfiguration>,
+    sounds_stale: bool,
+}
+
+impl BuiltAudio {
+    fn rebuilt_from(&mut self, project: &ProjectConfiguration) {
+        self.project = Arc::new(project.clone());
+        self.sounds_stale = false;
+    }
+
+    fn changed_by(&mut self, next: &Arc<ProjectConfiguration>) -> bool {
+        let changed = std::mem::take(&mut self.sounds_stale)
+            || self.project.audio != next.audio
+            || clip_audio_changed(&self.project, next)
+            || crate::input_sounds::input_sounds_changed(&self.project, next);
+        self.project = Arc::clone(next);
+        changed
     }
 }
 
@@ -215,6 +247,98 @@ fn valid_playback_duration(duration: f64) -> Option<f64> {
     (duration.is_finite() && duration > 0.0).then_some(duration)
 }
 
+/// A segment's cursor timeline for playback: the one its memo already holds
+/// for these settings, so starting playback does not walk the recording again.
+fn playback_cursor_timeline(
+    memo: &CursorTimelineMemo,
+    cursor: &cap_project::CursorEvents,
+    hover_changes: &cap_rendering::HoverChanges,
+    project: &ProjectConfiguration,
+) -> Arc<PrecomputedCursorTimeline> {
+    memo.get(cursor, hover_changes, &project.cursor)
+}
+
+type CursorTimelineSources = Vec<(
+    Arc<CursorTimelineMemo>,
+    Arc<cap_project::CursorEvents>,
+    Arc<cap_rendering::HoverChanges>,
+)>;
+
+/// Builds every segment's cursor timeline for `config` on its own thread and
+/// sends them back. Building walks the whole recording, so the playback loop
+/// starts it here and keeps presenting frames with the timelines it has.
+fn start_cursor_timeline_build(
+    sources: CursorTimelineSources,
+    config: cap_project::CursorConfiguration,
+    done: std_mpsc::Sender<Vec<Arc<PrecomputedCursorTimeline>>>,
+) {
+    let build = move || {
+        let timelines = sources
+            .iter()
+            .map(|(memo, cursor, hover_changes)| memo.get(cursor, hover_changes, &config))
+            .collect();
+        let _ = done.send(timelines);
+    };
+    if let Err(error) = std::thread::Builder::new()
+        .name("cursor-timelines".to_string())
+        .spawn(build)
+    {
+        warn!("Failed to start the cursor timeline build: {error}");
+    }
+}
+
+/// A value rebuilt away from the thread that uses it. The user asks for the
+/// newest key and carries on with the value it has: one build runs at a time,
+/// and a key replaced before its turn is never built.
+struct BackgroundRebuild<K, T> {
+    wanted: Option<K>,
+    in_flight: Option<(K, std_mpsc::Receiver<T>)>,
+}
+
+impl<K: PartialEq, T> BackgroundRebuild<K, T> {
+    fn new() -> Self {
+        Self {
+            wanted: None,
+            in_flight: None,
+        }
+    }
+
+    /// Asks for `key`, replacing any key still waiting for its turn.
+    fn request(&mut self, key: K) {
+        if self
+            .in_flight
+            .as_ref()
+            .is_some_and(|(building, _)| *building == key)
+        {
+            self.wanted = None;
+        } else {
+            self.wanted = Some(key);
+        }
+    }
+
+    /// The build that finished since the last call, if one did. Starts the
+    /// newest requested key when no build is running. Never waits.
+    fn poll(&mut self, start: impl FnOnce(&K, std_mpsc::Sender<T>)) -> Option<T> {
+        let mut finished = None;
+        if let Some((_, building)) = &self.in_flight {
+            match building.try_recv() {
+                Ok(value) => {
+                    finished = Some(value);
+                    self.in_flight = None;
+                }
+                Err(std_mpsc::TryRecvError::Empty) => return None,
+                Err(std_mpsc::TryRecvError::Disconnected) => self.in_flight = None,
+            }
+        }
+        if let Some(key) = self.wanted.take() {
+            let (done, building) = std_mpsc::channel();
+            start(&key, done);
+            self.in_flight = Some((key, building));
+        }
+        finished
+    }
+}
+
 fn has_playback_audio(audio_segments: &[crate::audio::AudioSegment], has_music: bool) -> bool {
     has_music
         || audio_segments
@@ -347,6 +471,18 @@ fn should_reset_prefetch(
 
 type CachedTransition = (Arc<DecodedSegmentFrames>, u32, ClipTransitionType, f32);
 type CachedFrame = (Arc<DecodedSegmentFrames>, u32, Option<CachedTransition>);
+
+fn resolve_transition(
+    transition: Option<CachedTransition>,
+    outgoing_zoom_timelines: &mut [ZoomTransformTimeline],
+    zoom_until: f32,
+) -> Option<(CachedTransition, &ZoomTransformTimeline)> {
+    let transition = transition?;
+    // A live edit can remove the last transition after its frames were prefetched.
+    let outgoing_zoom = outgoing_zoom_timelines.get_mut(transition.1 as usize)?;
+    outgoing_zoom.ensure_precomputed_until(zoom_until);
+    Some((transition, outgoing_zoom))
+}
 
 fn decoded_frame_byte_len(frame: &DecodedFrame) -> usize {
     frame.byte_len()
@@ -666,7 +802,7 @@ impl Playback {
         resolution_base: XY<u32>,
         adoption: crate::PreparingPlaybackAdoption,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
-        self.start_inner(fps, resolution_base, None, Some(adoption))
+        self.start_inner(fps, resolution_base, None, Some(adoption), true)
             .await
     }
 
@@ -676,15 +812,17 @@ impl Playback {
         resolution_base: XY<u32>,
         resource: Option<u64>,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
-        self.start_inner(fps, resolution_base, resource, None).await
+        self.start_inner(fps, resolution_base, resource, None, true)
+            .await
     }
 
-    async fn start_inner(
+    pub(crate) async fn start_inner(
         mut self,
         fps: u32,
         resolution_base: XY<u32>,
         resource: Option<u64>,
         adopted: Option<crate::PreparingPlaybackAdoption>,
+        audio_enabled: bool,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
         let start_call = Instant::now();
         let mut diagnostic = Operation::start(
@@ -758,6 +896,7 @@ impl Playback {
         let prefetch_preparing_owns_clock = Arc::clone(&preparing_owns_clock);
         let mut prefetch_previous_speed = PreviewSpeed::NORMAL;
         let prefetch_segment_medias = self.segment_medias.clone();
+        let screen_size = self.render_constants.options.screen_size;
         let (prefetch_duration, has_timeline) = self
             .project
             .borrow()
@@ -911,31 +1050,42 @@ impl Playback {
                         continue;
                     }
 
-                    if let Some((segment_time, segment)) =
-                        cached_project.get_segment_time(prefetch_time)
-                        && let Some(segment_media) =
-                            prefetch_segment_medias.get(segment.recording_clip as usize)
+                    if let Some((segment_time, clip_index)) =
+                        cap_rendering::timeline_frame_source(&cached_project, prefetch_time)
+                        && let Some(segment_media) = prefetch_segment_medias.get(clip_index)
                     {
+                        let segment_index = clip_index as u32;
+                        if let Ok(mut in_flight_guard) = prefetch_in_flight.write() {
+                            in_flight_guard.insert(frame_num);
+                        }
+
+                        let Some(segment_time) = segment_time else {
+                            in_flight.push(Box::pin(std::future::ready((
+                                seek_generation,
+                                frame_num,
+                                segment_index,
+                                Some(DecodedSegmentFrames::timeline_tail(screen_size)),
+                                None,
+                            ))));
+                            next_prefetch_frame = speed.next_frame(next_prefetch_frame);
+                            continue;
+                        };
+
                         let clip_offsets = cached_project
                             .clips
                             .iter()
-                            .find(|v| v.index == segment.recording_clip)
+                            .find(|v| v.index == segment_index)
                             .map(|v| v.offsets)
                             .unwrap_or_default();
 
                         let decoders = segment_media.decoders.clone();
                         let hide_camera = !cached_project.requires_camera();
-                        let segment_index = segment.recording_clip;
                         let is_initial = frames_decoded < 10;
                         let transition = transition_decode_request(
                             &cached_project,
                             &prefetch_segment_medias,
                             prefetch_time,
                         );
-
-                        if let Ok(mut in_flight_guard) = prefetch_in_flight.write() {
-                            in_flight_guard.insert(frame_num);
-                        }
 
                         in_flight.push(Box::pin(decode_prefetched_frame(PrefetchDecodeRequest {
                             seek_generation,
@@ -1013,15 +1163,35 @@ impl Playback {
         // decode kicked off at editor open has finished.
         diagnostic.stage("waiting_for_audio_decode");
         let audio_wait_start = Instant::now();
-        let audio_segments = get_audio_segments(&self.segment_medias).await;
+        let audio_segments = if audio_enabled {
+            get_audio_segments(&self.segment_medias).await
+        } else {
+            Vec::new()
+        };
+        // The project the sounds are built from, to catch an edit made while
+        // the video warms up.
+        let sounds_project = Arc::new(self.project.borrow().clone());
+        let input_sounds = if audio_enabled {
+            let project = sounds_project.clone();
+            let segment_medias = self.segment_medias.clone();
+            tokio::task::spawn_blocking(move || {
+                InputSounds::for_segments(&project, &segment_medias)
+            })
+            .await
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
         if let Some(telemetry) = &self.telemetry {
             telemetry.emit(PlaybackTelemetryEvent::AudioSegmentsResolved {
                 elapsed: audio_wait_start.elapsed(),
             });
         }
+        let has_extra_audio = audio_enabled && (!self.music.is_empty() || input_sounds.is_some());
         // Restarts an idle-paused output stream while the video warms up, so
         // the play request after warmup finds it already running.
-        if adopted.is_none() && has_playback_audio(&audio_segments, !self.music.is_empty()) {
+        if adopted.is_none() && has_playback_audio(&audio_segments, has_extra_audio) {
             self.audio_output.prewarm();
         }
 
@@ -1190,6 +1360,16 @@ impl Playback {
 
             let playback_start_frame = frame_number;
             let mut cached_project = Arc::new(self.project.borrow().clone());
+            // An edit to the sounds made during warm-up is already in
+            // `cached_project`, so the change check below would miss it:
+            // refresh them once on the first pass.
+            let mut built_audio = BuiltAudio {
+                project: Arc::clone(&cached_project),
+                sounds_stale: crate::input_sounds::input_sounds_changed(
+                    &sounds_project,
+                    &cached_project,
+                ),
+            };
             let mut speed = if adopted.is_some() {
                 PreviewSpeed::NORMAL
             } else {
@@ -1198,23 +1378,15 @@ impl Playback {
 
             let build_cursor_timelines =
                 |project: &ProjectConfiguration| -> Vec<Arc<PrecomputedCursorTimeline>> {
-                    let cursor_smoothing =
-                        (!project.cursor.raw).then_some(SpringMassDamperSimulationConfig {
-                            tension: project.cursor.tension,
-                            mass: project.cursor.mass,
-                            friction: project.cursor.friction,
-                        });
-                    let click_spring = project.cursor.click_spring_config();
                     self.segment_medias
                         .iter()
                         .map(|seg| {
-                            Arc::new(PrecomputedCursorTimeline::new_with_anchors(
+                            playback_cursor_timeline(
+                                &seg.cursor_timelines,
                                 &seg.cursor,
-                                cursor_smoothing,
-                                Some(click_spring),
-                                cap_rendering::CursorAnchors::from_config(&project.cursor),
-                                &seg.hover_changes.times_ms(),
-                            ))
+                                &seg.hover_changes,
+                                project,
+                            )
                         })
                         .collect()
                 };
@@ -1236,6 +1408,10 @@ impl Playback {
                                 &seg.cursor,
                                 duration,
                                 self.render_constants.options.screen_size,
+                                self.render_constants
+                                    .options
+                                    .camera_size
+                                    .filter(|_| seg.decoders.has_camera()),
                                 recording_clip as u32,
                             )
                         })
@@ -1259,6 +1435,10 @@ impl Playback {
                                 &segment.cursor,
                                 duration,
                                 self.render_constants.options.screen_size,
+                                self.render_constants
+                                    .options
+                                    .camera_size
+                                    .filter(|_| segment.decoders.has_camera()),
                                 recording_clip as u32,
                             )
                         })
@@ -1267,6 +1447,21 @@ impl Playback {
 
             let mut cursor_hover_generation = hover_generation();
             let mut cursor_timelines = build_cursor_timelines(&cached_project);
+            // Once playback runs, a cursor change is rebuilt off this thread
+            // and swapped in when it is ready, so frames keep coming.
+            let mut cursor_rebuild = BackgroundRebuild::new();
+            let cursor_timeline_sources = || -> CursorTimelineSources {
+                self.segment_medias
+                    .iter()
+                    .map(|seg| {
+                        (
+                            Arc::clone(&seg.cursor_timelines),
+                            Arc::clone(&seg.cursor),
+                            Arc::clone(&seg.hover_changes),
+                        )
+                    })
+                    .collect()
+            };
             let mut zoom_timelines = build_zoom_timelines(&cached_project);
             let mut outgoing_zoom_timelines = build_outgoing_zoom_timelines(&cached_project);
 
@@ -1324,16 +1519,13 @@ impl Playback {
                     let uniforms_duration = uniforms_start.elapsed();
                     let submit_start = Instant::now();
                     let submitted_frame_number = frame_number;
-                    let rendered = if let Some((outgoing_frames, outgoing_index, kind, progress)) =
-                        transition
+                    let rendered = if let Some((
+                        (outgoing_frames, outgoing_index, kind, progress),
+                        outgoing_zoom,
+                    )) =
+                        resolve_transition(transition, &mut outgoing_zoom_timelines, zoom_until)
                     {
                         let outgoing_media = &self.segment_medias[outgoing_index as usize];
-                        if let Some(timeline) =
-                            outgoing_zoom_timelines.get_mut(outgoing_index as usize)
-                        {
-                            timeline.ensure_precomputed_until(zoom_until);
-                        }
-                        let outgoing_zoom = &outgoing_zoom_timelines[outgoing_index as usize];
                         let outgoing_uniforms = ProjectUniforms::new_with_precomputed_cursor(
                             &self.render_constants,
                             &cached_project,
@@ -1437,13 +1629,14 @@ impl Playback {
             let _ = audio_playhead_tx.send(playback_start_frame as f64 / fps_f64);
             let mut audio_generation = if adopted.is_some() {
                 None
-            } else if !has_playback_audio(&audio_segments, !self.music.is_empty()) {
+            } else if !has_playback_audio(&audio_segments, has_extra_audio) {
                 info!("No audio segments found, skipping audio playback.");
                 None
             } else {
                 self.audio_output.play(PlaySpec {
                     segments: audio_segments.clone(),
                     music: self.music.clone(),
+                    input_sounds: input_sounds.clone(),
                     project: self.project.borrow().clone(),
                     duration_secs: duration,
                     start_playhead_secs: playback_start_frame as f64 / fps_f64,
@@ -1476,16 +1669,23 @@ impl Playback {
 
             let mut transitioned_audio = None;
             let mut last_adopted_frame = None;
+            // The preparing audio has no key or click sounds. An audio edit
+            // made while the video warmed up, or read below while that audio
+            // still plays, is in `cached_project` before the check that
+            // follows can see it.
+            let mut preparing_audio_outgrown = adopted.is_some()
+                && (input_sounds.is_some()
+                    || outgrows_preparing_audio(&sounds_project, &cached_project));
             'playback: loop {
                 if *stop_rx.borrow() {
                     break;
                 }
-                if adopted.as_ref().is_some_and(|adoption| adoption.is_owner()) && {
-                    let project = self.project.borrow();
-                    project.audio.improve
-                        || project.audio != cached_project.audio
-                        || clip_audio_changed(&cached_project, &project)
-                } {
+                if adopted.as_ref().is_some_and(|adoption| adoption.is_owner())
+                    && (preparing_audio_outgrown || {
+                        let project = self.project.borrow();
+                        outgrows_preparing_audio(&cached_project, &project)
+                    })
+                {
                     let adoption = adopted.as_ref().unwrap();
                     frame_number = adoption.frame_number(fps).unwrap_or(frame_number);
                     let cleaned = runtime.block_on(async {
@@ -1504,10 +1704,11 @@ impl Playback {
                     preparing_owns_clock.store(false, Ordering::Release);
                     preparing_audio_released.store(true, Ordering::Release);
                     let project = self.project.borrow().clone();
-                    Arc::make_mut(&mut cached_project).audio = project.audio.clone();
+                    built_audio.rebuilt_from(&project);
                     let ticket = self.audio_output.prepare_playback(PlaySpec {
                         segments: audio_segments.clone(),
                         music: self.music.clone(),
+                        input_sounds: InputSounds::for_segments(&project, &self.segment_medias),
                         project,
                         duration_secs: duration,
                         start_playhead_secs: frame_number as f64 / fps_f64,
@@ -1572,37 +1773,54 @@ impl Playback {
                     continue;
                 }
 
-                if self.project.has_changed().unwrap_or(false) {
-                    let next_project = self.project.borrow_and_update().clone();
-                    let audio_changed = cached_project.audio != next_project.audio
-                        || clip_audio_changed(&cached_project, &next_project);
+                if self.project.has_changed().unwrap_or(false) || built_audio.sounds_stale {
+                    let next_project = Arc::new(self.project.borrow_and_update().clone());
+                    let audio_changed = built_audio.changed_by(&next_project);
                     let cursor_changed = cursor_timeline_settings(&cached_project.cursor)
                         != cursor_timeline_settings(&next_project.cursor);
                     let zoom_changed = !ZoomTransformTimeline::project_inputs_match(
                         &cached_project,
                         &next_project,
                         self.render_constants.options.screen_size,
+                        self.render_constants.options.camera_size,
                     );
-                    cached_project = Arc::new(next_project);
-                    if adopted.is_none()
-                        && audio_changed
-                        && let Some(generation) = audio_generation
-                    {
-                        self.audio_output.refresh_playback(
-                            PlaySpec {
-                                segments: audio_segments.clone(),
-                                music: self.music.clone(),
-                                project: (*cached_project).clone(),
-                                duration_secs: duration,
-                                start_playhead_secs: frame_number as f64 / fps_f64,
-                                playhead_rx: audio_playhead_rx.clone(),
-                                preview_speed: self.preview_speed.clone(),
-                            },
-                            generation,
-                        );
+                    cached_project = next_project;
+                    preparing_audio_outgrown |= adopted.is_some() && audio_changed;
+                    if audio_enabled && adopted.is_none() && audio_changed {
+                        let input_sounds =
+                            InputSounds::for_segments(&cached_project, &self.segment_medias);
+                        let spec = PlaySpec {
+                            segments: audio_segments.clone(),
+                            music: self.music.clone(),
+                            input_sounds,
+                            project: (*cached_project).clone(),
+                            duration_secs: duration,
+                            start_playhead_secs: frame_number as f64 / fps_f64,
+                            playhead_rx: audio_playhead_rx.clone(),
+                            preview_speed: self.preview_speed.clone(),
+                        };
+                        if let Some(generation) = audio_generation {
+                            self.audio_output.refresh_playback(spec, generation);
+                        } else if has_playback_audio(
+                            &audio_segments,
+                            !self.music.is_empty() || spec.input_sounds.is_some(),
+                        ) {
+                            // Playback that started silent gains a source the
+                            // moment an edit gives it something to play, such
+                            // as turning key or click sounds on. The source is
+                            // installed without waiting on the device, so the
+                            // video never stalls; it joins at the playhead.
+                            let ticket = self.audio_output.prepare_playback(spec);
+                            audio_generation = Some(ticket.generation());
+                            transitioned_audio = Some(ticket);
+                            has_audio = true;
+                        }
                     }
                     if cursor_changed {
-                        cursor_timelines = build_cursor_timelines(&cached_project);
+                        cursor_rebuild.request((
+                            cursor_timeline_settings(&cached_project.cursor),
+                            cursor_hover_generation,
+                        ));
                     }
                     if zoom_changed {
                         zoom_timelines = build_zoom_timelines(&cached_project);
@@ -1611,7 +1829,19 @@ impl Playback {
                 }
                 if hover_generation() != cursor_hover_generation {
                     cursor_hover_generation = hover_generation();
-                    cursor_timelines = build_cursor_timelines(&cached_project);
+                    cursor_rebuild.request((
+                        cursor_timeline_settings(&cached_project.cursor),
+                        cursor_hover_generation,
+                    ));
+                }
+                if let Some(rebuilt) = cursor_rebuild.poll(|_, done| {
+                    start_cursor_timeline_build(
+                        cursor_timeline_sources(),
+                        cached_project.cursor.clone(),
+                        done,
+                    )
+                }) {
+                    cursor_timelines = rebuilt;
                 }
 
                 let requested_speed = if adopted.is_some() {
@@ -2027,13 +2257,12 @@ impl Playback {
                     let uniforms_duration = uniforms_start.elapsed();
                     let submit_start = Instant::now();
                     let submitted_frame_number = frame_number;
-                    if let Some((outgoing_frames, outgoing_index, kind, progress)) = transition {
+                    if let Some((
+                        (outgoing_frames, outgoing_index, kind, progress),
+                        outgoing_zoom,
+                    )) = resolve_transition(transition, &mut outgoing_zoom_timelines, zoom_until)
+                    {
                         let outgoing_media = &self.segment_medias[outgoing_index as usize];
-                        if let Some(timeline) =
-                            outgoing_zoom_timelines.get_mut(outgoing_index as usize)
-                        {
-                            timeline.ensure_precomputed_until(zoom_until);
-                        }
                         let outgoing_uniforms = ProjectUniforms::new_with_precomputed_cursor(
                             &self.render_constants,
                             &cached_project,
@@ -2043,7 +2272,7 @@ impl Playback {
                             &outgoing_media.cursor,
                             &outgoing_frames,
                             duration,
-                            &outgoing_zoom_timelines[outgoing_index as usize],
+                            outgoing_zoom,
                             &cursor_timelines[outgoing_index as usize],
                         );
                         self.renderer.render_transition_frame(
@@ -2236,6 +2465,156 @@ impl PlaybackHandle {
 mod tests {
     use super::*;
 
+    fn trailing_cursor() -> (cap_project::CursorEvents, ProjectConfiguration) {
+        let cursor = cap_project::CursorEvents {
+            moves: [
+                (0.0, 0.1, 0.2),
+                (100.0, 0.3, 0.4),
+                (300.0, 0.8, 0.6),
+                (1600.0, 0.2, 0.8),
+            ]
+            .into_iter()
+            .map(|(time_ms, x, y)| cap_project::CursorMoveEvent {
+                active_modifiers: Vec::new(),
+                cursor_id: "arrow".to_string(),
+                time_ms,
+                x,
+                y,
+            })
+            .collect(),
+            clicks: Vec::new(),
+        };
+        let mut project = ProjectConfiguration::for_new_project();
+        project.cursor.follow = cap_project::CursorFollow::Trailing;
+        (cursor, project)
+    }
+
+    #[test]
+    fn a_cursor_change_during_playback_is_built_off_the_frame_loop() {
+        let (cursor, mut project) = trailing_cursor();
+        project.cursor.tension += 25.0;
+        let memo = Arc::new(CursorTimelineMemo::default());
+        let sources: CursorTimelineSources = vec![(
+            Arc::clone(&memo),
+            Arc::new(cursor.clone()),
+            Arc::new(cap_rendering::HoverChanges::default()),
+        )];
+        let (done, built) = std_mpsc::channel();
+        let (returned, has_returned) = std_mpsc::channel();
+
+        // A build of this segment's timeline is already under way and holds
+        // the memo, as slow as a long recording makes it.
+        let building = memo.hold_for_test();
+        let config = project.cursor.clone();
+        std::thread::spawn(move || {
+            start_cursor_timeline_build(sources, config, done);
+            let _ = returned.send(());
+        });
+        // The frame loop gets control back at once, with nothing built yet.
+        has_returned
+            .recv_timeout(Duration::from_secs(5))
+            .expect("starting the cursor timeline build waited for the build");
+        assert!(matches!(
+            built.try_recv(),
+            Err(std_mpsc::TryRecvError::Empty)
+        ));
+
+        // When the build lands, it is the timeline a fresh build gives.
+        drop(building);
+        let rebuilt = built
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the cursor timeline build finishes");
+        assert_eq!(rebuilt.len(), 1);
+        let fresh = CursorTimelineMemo::fresh(
+            &cursor,
+            &cap_rendering::HoverChanges::default(),
+            &project.cursor,
+        );
+        for step in -20..=400 {
+            let time = step as f32 * 0.005;
+            match (rebuilt[0].interpolate(time), fresh.interpolate(time)) {
+                (Some(actual), Some(expected)) => {
+                    assert_eq!(
+                        actual.position.coord.x.to_bits(),
+                        expected.position.coord.x.to_bits()
+                    );
+                    assert_eq!(
+                        actual.position.coord.y.to_bits(),
+                        expected.position.coord.y.to_bits()
+                    );
+                    assert_eq!(actual.velocity.x.to_bits(), expected.velocity.x.to_bits());
+                    assert_eq!(actual.velocity.y.to_bits(), expected.velocity.y.to_bits());
+                    assert_eq!(actual.cursor_id, expected.cursor_id);
+                }
+                (None, None) => {}
+                _ => panic!("rebuilt cursor presence differed at {time}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_superseded_cursor_change_is_never_built() {
+        let mut rebuild = BackgroundRebuild::<u32, &str>::new();
+        let started = std::cell::RefCell::new(Vec::new());
+        let builds = std::cell::RefCell::new(Vec::new());
+        let start = |key: &u32, done: std_mpsc::Sender<&'static str>| {
+            started.borrow_mut().push(*key);
+            builds.borrow_mut().push(done);
+        };
+
+        // Nothing asked for, nothing built.
+        assert_eq!(rebuild.poll(&start), None);
+
+        // The first change starts building; asking never waits for it.
+        rebuild.request(1);
+        assert_eq!(rebuild.poll(&start), None);
+        // The drag moves on twice while that build runs: neither starts.
+        rebuild.request(2);
+        rebuild.request(3);
+        assert_eq!(rebuild.poll(&start), None);
+        assert_eq!(*started.borrow(), [1]);
+
+        // The first build lands and is handed over; only the newest value is
+        // built next. The one in between never is.
+        builds.borrow()[0].send("one").unwrap();
+        assert_eq!(rebuild.poll(&start), Some("one"));
+        assert_eq!(*started.borrow(), [1, 3]);
+        // Asking again for the value being built queues nothing.
+        rebuild.request(4);
+        rebuild.request(3);
+        builds.borrow()[1].send("three").unwrap();
+        assert_eq!(rebuild.poll(&start), Some("three"));
+        assert_eq!(rebuild.poll(&start), None);
+
+        // A build that died is forgotten, and the next request starts.
+        rebuild.request(5);
+        assert_eq!(rebuild.poll(&start), None);
+        builds.borrow_mut().pop();
+        rebuild.request(6);
+        assert_eq!(rebuild.poll(&start), None);
+
+        assert_eq!(*started.borrow(), [1, 3, 5, 6]);
+    }
+
+    #[test]
+    fn a_second_playback_start_reuses_the_cursor_timeline() {
+        let (cursor, mut project) = trailing_cursor();
+        let hover_changes = cap_rendering::HoverChanges::default();
+        let memo = CursorTimelineMemo::default();
+
+        let first_start = playback_cursor_timeline(&memo, &cursor, &hover_changes, &project);
+        let second_start = playback_cursor_timeline(&memo, &cursor, &hover_changes, &project);
+        assert!(
+            Arc::ptr_eq(&first_start, &second_start),
+            "the second start rebuilt the cursor timeline"
+        );
+
+        // A cursor settings change during playback still gets its own.
+        project.cursor.friction += 5.0;
+        let retuned = playback_cursor_timeline(&memo, &cursor, &hover_changes, &project);
+        assert!(!Arc::ptr_eq(&first_start, &retuned));
+    }
+
     #[test]
     fn precision_sleep_returns_at_its_deadline() {
         for micros in [0, 50, 250, 900, 2_100, 16_667, 33_333] {
@@ -2413,6 +2792,110 @@ mod tests {
     }
 
     #[test]
+    fn turning_on_key_or_click_sounds_leaves_the_preparing_audio() {
+        let mut project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": { "zoomSegments": [], "segments": [
+                { "recordingSegment": 0, "start": 0.0, "end": 2.0, "timescale": 1.0 }
+            ] }
+        }))
+        .unwrap();
+        project.keyboard = Some(cap_project::KeyboardData {
+            settings: cap_project::KeyboardSettings {
+                enabled: true,
+                key_sounds: false,
+                ..Default::default()
+            },
+        });
+        project.cursor.click_sounds = false;
+        assert!(!outgrows_preparing_audio(&project, &project));
+
+        let mut keys = project.clone();
+        keys.keyboard.as_mut().unwrap().settings.key_sounds = true;
+        assert!(outgrows_preparing_audio(&project, &keys));
+
+        let mut clicks = project.clone();
+        clicks.cursor.click_sounds = true;
+        assert!(outgrows_preparing_audio(&project, &clicks));
+
+        let mut renamed = project.clone();
+        renamed.timeline.as_mut().unwrap().segments[0].name = Some("Renamed".into());
+        assert!(!outgrows_preparing_audio(&project, &renamed));
+    }
+
+    fn silent_input_project() -> ProjectConfiguration {
+        let mut project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": { "zoomSegments": [], "segments": [
+                { "recordingSegment": 0, "start": 0.0, "end": 2.0, "timescale": 1.0 }
+            ] }
+        }))
+        .unwrap();
+        project.keyboard = Some(cap_project::KeyboardData {
+            settings: cap_project::KeyboardSettings {
+                enabled: true,
+                key_sounds: false,
+                ..Default::default()
+            },
+        });
+        project.cursor.click_sounds = false;
+        project
+    }
+
+    #[test]
+    fn an_edit_that_leaves_the_preparing_audio_builds_the_editor_audio_once() {
+        let opened = Arc::new(silent_input_project());
+        let mut keys = (*opened).clone();
+        keys.keyboard.as_mut().unwrap().settings.key_sounds = true;
+        let mut clicks = (*opened).clone();
+        clicks.cursor.click_sounds = true;
+        let mut clip_volume = (*opened).clone();
+        clip_volume.timeline.as_mut().unwrap().segments[0].volume = Some(0.5);
+
+        for (edit, live) in [
+            ("key sounds", keys),
+            ("click sounds", clicks),
+            ("clip volume", clip_volume),
+        ] {
+            let live = Arc::new(live);
+            assert!(outgrows_preparing_audio(&opened, &live), "{edit}");
+            let mut built = BuiltAudio {
+                project: Arc::clone(&opened),
+                sounds_stale: false,
+            };
+            built.rebuilt_from(&live);
+            let builds = 1 + usize::from(built.changed_by(&live));
+            assert_eq!(builds, 1, "{edit}: the editor audio was built again");
+
+            let mut muted = (*live).clone();
+            muted.audio.mute = !muted.audio.mute;
+            let muted = Arc::new(muted);
+            assert!(built.changed_by(&muted), "{edit}: a later edit was missed");
+            assert!(!built.changed_by(&muted));
+        }
+    }
+
+    #[test]
+    fn a_sound_edit_during_warm_up_builds_the_editor_audio_once() {
+        let mut live = silent_input_project();
+        live.cursor.click_sounds = true;
+        let live = Arc::new(live);
+
+        let mut adopted = BuiltAudio {
+            project: Arc::clone(&live),
+            sounds_stale: true,
+        };
+        adopted.rebuilt_from(&live);
+        let builds = 1 + usize::from(adopted.changed_by(&live));
+        assert_eq!(builds, 1, "the editor audio was built again");
+
+        let mut ordinary = BuiltAudio {
+            project: Arc::clone(&live),
+            sounds_stale: true,
+        };
+        assert!(ordinary.changed_by(&live));
+        assert!(!ordinary.changed_by(&live));
+    }
+
+    #[test]
     fn late_handoff_stop_only_cancels_its_original_playback() {
         let make_handle = || {
             let (stop_tx, stop_rx) = watch::channel(false);
@@ -2450,7 +2933,42 @@ mod tests {
             segment_time: 0.0,
             recording_time: 0.0,
             segment_has_camera: false,
+            display_placeholder: false,
         }
+    }
+
+    #[test]
+    fn removing_the_last_transition_keeps_the_queued_primary_frame() {
+        let mut queued = prefetched_frame(1, 42);
+        queued.segment_index = 1;
+        queued.transition = Some(PrefetchedTransition {
+            segment_frames: decoded_frames(4),
+            segment_index: 0,
+            kind: ClipTransitionType::PushLeft,
+            progress: 0.375,
+        });
+        let (primary, primary_index, transition) = queued.into_cached();
+        let mut timelines = vec![ZoomTransformTimeline::new(
+            &[],
+            None,
+            &cap_project::CursorEvents::default(),
+            ProjectConfiguration::default().screen_movement_spring,
+            3.0,
+            None,
+        )];
+        let ((frames, index, kind, progress), _) =
+            resolve_transition(transition.clone(), &mut timelines, 1.0).unwrap();
+        assert!(Arc::ptr_eq(&frames, &transition.as_ref().unwrap().0));
+        assert_eq!(
+            (index, kind, progress),
+            (0, ClipTransitionType::PushLeft, 0.375)
+        );
+
+        timelines.clear();
+        assert!(resolve_transition(transition, &mut timelines, 1.0).is_none());
+        assert_eq!(primary_index, 1);
+        assert!(primary.screen_frame.is_some());
+        assert!(resolve_transition(None, &mut timelines, 1.0).is_none());
     }
 
     fn prefetched_frame(seek_generation: u64, frame_number: u32) -> PrefetchedFrame {
