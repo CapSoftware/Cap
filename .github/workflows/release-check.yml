@@ -19,7 +19,7 @@ env:
 
 jobs:
   linux-packages:
-    if: ${{ !contains(github.event.head_commit.message, '[windows-only]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[only:') || contains(github.event.head_commit.message, '[only:linux-packages]') }}
     name: Linux packages install on 4 distros + updater signatures
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -65,7 +65,7 @@ jobs:
           exit $fail
 
   linux-gnome:
-    if: ${{ !contains(github.event.head_commit.message, '[windows-only]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[only:') || contains(github.event.head_commit.message, '[only:linux-gnome]') }}
     name: Linux .deb on GNOME 50 (record, export, screenshot, relaunch)
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 75
@@ -121,7 +121,7 @@ jobs:
           if-no-files-found: ignore
 
   linux-hyprland:
-    if: ${{ !contains(github.event.head_commit.message, '[windows-only]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[only:') || contains(github.event.head_commit.message, '[only:linux-hyprland]') }}
     name: Linux AppImage on Hyprland (record start/stop)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -156,6 +156,7 @@ jobs:
           if-no-files-found: ignore
 
   windows:
+    if: ${{ !contains(github.event.head_commit.message, '[only:') || contains(github.event.head_commit.message, '[only:windows]') }}
     name: Windows signed installer (Authenticode, install, record, export)
     runs-on: windows-2022
     timeout-minutes: 45
@@ -227,7 +228,7 @@ jobs:
           if-no-files-found: ignore
 
   macos-arm-record:
-    if: ${{ !contains(github.event.head_commit.message, '[windows-only]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[only:') || contains(github.event.head_commit.message, '[only:macos-arm-record]') }}
     name: macOS Apple Silicon signed app (real recording + export)
     runs-on: blacksmith-6vcpu-macos-26
     timeout-minutes: 40
@@ -285,7 +286,7 @@ jobs:
           if-no-files-found: ignore
 
   macos-intel:
-    if: ${{ !contains(github.event.head_commit.message, '[windows-only]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[only:') || contains(github.event.head_commit.message, '[only:macos-intel]') }}
     name: macOS Intel signed app (Gatekeeper, editor play + export)
     runs-on: macos-15-intel
     timeout-minutes: 40
@@ -302,7 +303,14 @@ jobs:
       - name: Gatekeeper and updater signature, copy the app out of the DMG
         run: |
           set -euo pipefail
-          brew install minisign ffmpeg >/dev/null
+          brew install minisign >/dev/null
+          mkdir -p "$RUNNER_TEMP/ffbin"
+          for tool in ffmpeg ffprobe; do
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$tool.zip" "https://evermeet.cx/ffmpeg/getrelease/$tool/zip"
+            unzip -o -q "$RUNNER_TEMP/$tool.zip" -d "$RUNNER_TEMP/ffbin"
+          done
+          chmod +x "$RUNNER_TEMP/ffbin/"*; echo "$RUNNER_TEMP/ffbin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/ffbin/ffmpeg" -version | head -1; file "$RUNNER_TEMP/ffbin/ffmpeg"
           dmg=$(find pkgs -name '*.dmg'); tgz=$(find pkgs -name '*.app.tar.gz')
           spctl -a -t open --context context:primary-signature -vv "$dmg"
           xcrun stapler validate "$dmg"
