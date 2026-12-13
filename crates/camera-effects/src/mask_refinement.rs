@@ -35,7 +35,6 @@ impl MaskRefiner {
         self.temporal_smooth(mask, previous, frame, initialized);
     }
 
-    #[cfg(any(target_os = "macos", test))]
     pub fn temporal_smooth(
         &mut self,
         mask: &mut [f32],
