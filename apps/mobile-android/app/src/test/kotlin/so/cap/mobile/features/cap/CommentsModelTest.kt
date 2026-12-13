@@ -194,6 +194,121 @@ class CommentsModelTest {
     }
 
     @Test
+    fun aFailedReplyDoesNotReplaceANewPin() = runBlocking {
+        val held = HeldReply(json("{}", status = 500))
+        val model = model(handler = serving(listOf(comment("c1")), post = { held.answer() }))
+        model.load().join()
+        model.startReply(model.threads.single().root)
+        model.draft = "Thanks"
+        val send = checkNotNull(model.sendComment())
+        held.arrived.await()
+        model.beginComposing(23.5)
+        held.release.complete(Unit)
+        send.join()
+
+        assertEquals("", model.draft)
+        assertNull(model.replyingTo)
+        assertEquals(23.5, checkNotNull(model.composerTimestamp), 0.0)
+    }
+
+    @Test
+    fun switchingDraftsKeepsTheNewReplyAndOnlySendsTheChosenComment() = runBlocking {
+        val held = HeldReply(json("{}", status = 500))
+        val first = AtomicBoolean(true)
+        val model =
+            model(
+                handler =
+                    serving(listOf(comment("c1"))) {
+                        if (first.getAndSet(false)) held.answer()
+                        else json(comment("created", content = "First", at = 12.5))
+                    }
+            )
+        model.load().join()
+        val parent = model.threads.single().root
+        model.draft = "First"
+        model.composerTimestamp = 12.5
+        val send = checkNotNull(model.sendComment())
+        held.arrived.await()
+        model.beginComposing(30.0)
+        model.startReply(parent)
+        model.draft = "Second"
+        held.release.complete(Unit)
+        send.join()
+
+        assertTrue(model.hasOtherDraft)
+        assertEquals(1, commentThreadIndex(model, "c1"))
+        model.switchDraft()
+        assertEquals("First", model.draft)
+        assertNull(model.replyingTo)
+        assertEquals(12.5, checkNotNull(model.composerTimestamp), 0.0)
+        assertEquals(1, posts().size)
+
+        checkNotNull(model.sendComment()).join()
+        assertEquals(2, posts().size)
+        assertEquals("""{"content":"First","timestamp":12.5}""", posts().last().body)
+        model.switchDraft()
+        assertEquals("Second", model.draft)
+        assertEquals(parent, model.replyingTo)
+        assertEquals(30.0, checkNotNull(model.composerTimestamp), 0.0)
+        assertFalse(model.hasOtherDraft)
+        assertEquals(0, commentThreadIndex(model, "c1"))
+        assertEquals(2, posts().size)
+    }
+
+    @Test
+    fun twoFailuresKeepBothDraftsAndTheNewReplySelection() = runBlocking {
+        val first = HeldReply(json("{}", status = 500))
+        val second = HeldReply(json("{}", status = 500))
+        val sendingFirst = AtomicBoolean(true)
+        val model =
+            model(
+                handler =
+                    serving(listOf(comment("c1"), comment("c2"))) {
+                        if (sendingFirst.getAndSet(false)) first.answer() else second.answer()
+                    }
+            )
+        model.load().join()
+        model.startReply(model.threads.first { it.id == "c1" }.root)
+        model.draft = "First"
+        val reply = checkNotNull(model.sendComment())
+        first.arrived.await()
+        model.draft = "Second"
+        first.release.complete(Unit)
+        reply.join()
+
+        val send = checkNotNull(model.sendComment())
+        second.arrived.await()
+        model.startReply(model.threads.first { it.id == "c2" }.root)
+        model.switchDraft()
+        second.release.complete(Unit)
+        send.join()
+
+        assertEquals("", model.draft)
+        assertEquals("c2", model.replyingTo?.id)
+        model.switchDraft()
+        assertEquals("First", model.draft)
+        assertEquals("c1", model.replyingTo?.id)
+        assertNull(model.composerTimestamp)
+        model.switchDraft()
+        assertEquals("Second", model.draft)
+        assertNull(model.replyingTo)
+        model.switchDraft()
+        assertEquals("", model.draft)
+        assertEquals("c2", model.replyingTo?.id)
+        assertEquals(2, posts().size)
+
+        model.switchDraft()
+        checkNotNull(model.sendComment()).join()
+        assertEquals(3, posts().size)
+        assertEquals(
+            """{"content":"First","timestamp":null,"parentCommentId":"c1"}""",
+            posts().last().body,
+        )
+        assertEquals("First", model.draft)
+        assertEquals("c1", model.replyingTo?.id)
+    }
+
+    @Test
     fun aRefreshThatAlreadyHasTheSentCommentShowsItOnce() = runBlocking {
         val sent = comment("c_new", content = "Hello", author = "user_richie")
         val served = CopyOnWriteArrayList<String>()

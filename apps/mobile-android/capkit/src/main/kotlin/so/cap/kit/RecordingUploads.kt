@@ -2,6 +2,8 @@ package so.cap.kit
 
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.time.Duration
 import java.time.Instant
 import kotlin.math.pow
@@ -50,7 +52,7 @@ class RecordingUploads(
     private val transfers = mutableMapOf<String, CoroutineScope>()
     private val busy = mutableSetOf<String>()
     private val failures = mutableMapOf<String, Int>()
-    private val retryScheduled = mutableSetOf<String>()
+    private val retryScheduled = mutableMapOf<String, MutableSet<String>>()
     private val dirty = mutableSetOf<String>()
     private var persistScheduled = false
     private val uploadedFiles = mutableMapOf<String, MutableList<String>>()
@@ -325,6 +327,7 @@ class RecordingUploads(
                 val job = saved[jobId]?.takeUnless { it.isFinished } ?: return
                 val running = inFlight.getOrPut(jobId) { mutableSetOf() }
                 val cached = targets[jobId].orEmpty()
+                val delayed = retryScheduled[jobId].orEmpty()
                 val segments = job.segments.toMutableList()
                 val picked = mutableListOf<Pair<RecordedSegment, UploadTarget>>()
                 val pending =
@@ -334,6 +337,7 @@ class RecordingUploads(
                 for (index in pending) {
                     if (running.size >= MAX_CONCURRENT_UPLOADS) break
                     val segment = segments[index]
+                    if (segment.subpath in delayed) continue
                     val target = cached[segment.subpath]?.takeIf { isFresh(it, at) }
                     if (target == null || segment.subpath in running) continue
                     segments[index] = segment.copy(state = RecordedSegment.State.UPLOADING)
@@ -349,10 +353,15 @@ class RecordingUploads(
                     }
             }
         for ((segment, target) in picked) {
+            val file = File(directory, segment.fileName)
+            if (segment.bytes <= 0 || file.length() != segment.bytes) {
+                fail(jobId, RecordingError.MissingSegments.description)
+                return
+            }
             val prepared =
                 try {
                     engine.prepareRequest(
-                        file = File(directory, segment.fileName),
+                        file = file,
                         fileName = segment.fileName,
                         contentType = "video/mp4",
                         size = segment.bytes,
@@ -429,10 +438,13 @@ class RecordingUploads(
         }
     }
 
-    private fun scheduleRetry(jobId: String) {
+    private fun scheduleRetry(jobId: String, subpath: String? = null) {
         val wait =
             synchronized(lock) {
-                if (!retryScheduled.add(jobId)) return
+                val scheduled = jobId in retryScheduled
+                val delayed = retryScheduled.getOrPut(jobId) { mutableSetOf() }
+                if (subpath != null) delayed += subpath
+                if (scheduled) return
                 val count = (failures[jobId] ?: 0) + 1
                 failures[jobId] = count
                 retryDelay(count)
@@ -488,15 +500,17 @@ class RecordingUploads(
                 val segments = job.segments.toMutableList().also { it[index] = finished }
                 val next = job.copy(segments = segments)
                 saved[jobId] = next
-                RecordingUploadEvent.Progress(jobId, next.uploadedBytes, next.totalBytes) to
-                    (refused && finished.attempts >= MAX_SEGMENT_ATTEMPTS)
+                val exhausted = refused && finished.attempts >= MAX_SEGMENT_ATTEMPTS
+                if (failure != null && !exhausted) scheduleRetry(jobId, subpath)
+                val progress =
+                    RecordingUploadEvent.Progress(jobId, next.uploadedBytes, next.totalBytes)
+                progress to exhausted
             }
         channel.trySend(progress)
         schedulePersist(jobId)
         when {
             giveUp -> fail(jobId, "Storage kept refusing part of the recording. Try again later.")
             failure == null -> pump(jobId)
-            else -> scheduleRetry(jobId)
         }
     }
 
@@ -543,8 +557,25 @@ class RecordingUploads(
     private fun write(job: RecordingJob, directory: File): Boolean {
         if (!directory.isDirectory) return false
         return try {
-            val text = CapJson.json.encodeToString(job)
-            File(directory, JOB_FILE).writeAtomically(text.toByteArray())
+            val bytes = CapJson.json.encodeToString(job).toByteArray()
+            val manifest = File(directory, JOB_FILE)
+            val pending = File(directory, PENDING_JOB_FILE)
+            if (pending.isFile) {
+                pending.writeAtomically(bytes)
+                Files.move(
+                    pending.toPath(),
+                    manifest.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            } else {
+                try {
+                    manifest.writeAtomically(bytes)
+                } catch (_: IOException) {
+                    pending.writeAtomically(bytes)
+                    return false
+                }
+            }
             true
         } catch (_: IOException) {
             false
@@ -557,7 +588,9 @@ class RecordingUploads(
         val at = now()
         val found = mutableMapOf<String, RecordingJob>()
         for (item in root.listFiles().orEmpty()) {
-            val job = read(File(item, JOB_FILE))?.takeIf { it.id == item.name }
+            val job =
+                read(File(item, PENDING_JOB_FILE))?.takeIf { it.id == item.name }
+                    ?: read(File(item, JOB_FILE))?.takeIf { it.id == item.name }
             if (job != null) {
                 found[job.id] = job
             } else if (isAbandoned(item, at)) {
@@ -585,6 +618,7 @@ class RecordingUploads(
         internal const val MAX_CONCURRENT_UPLOADS = 3
         internal const val MAX_SEGMENT_ATTEMPTS = 20
         internal const val JOB_FILE = "job.json"
+        private const val PENDING_JOB_FILE = "job.pending.json"
         internal val TARGET_LIFETIME: Duration = Duration.ofMinutes(25)
         internal val ABANDONED_AFTER: Duration = Duration.ofSeconds(30)
 
