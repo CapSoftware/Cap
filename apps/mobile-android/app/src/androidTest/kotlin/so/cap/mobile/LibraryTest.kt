@@ -7,6 +7,7 @@ import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
@@ -535,6 +536,34 @@ class LibraryTest {
     }
 
     @Test
+    fun cancellingWhileSavingKeepsTheCreatedFolderAndTheNextDraft() {
+        val hold = FixtureRelay.Hold()
+        relay.folderHold = hold
+        relay.createsFolders = true
+        launch()
+
+        try {
+            openFromTheAddMenu("New folder")
+            field().performTextInput("Launch plans")
+            button("Create").assertIsDisplayed().performClick()
+            await { hold.arrived }
+            button("Cancel").assertIsDisplayed().assertIsEnabled().performClick()
+            heading("New folder").assertDoesNotExist()
+
+            openFromTheAddMenu("New folder")
+            field().performTextInput("Next draft")
+            assertTrue(hold.isHolding)
+        } finally {
+            hold.release()
+        }
+
+        awaitToast("Folder created")
+        compose.onNode(hasSetTextAction() and hasText("Next draft")).assertIsDisplayed()
+        button("Cancel").performClick()
+        compose.onNode(hasContentDescription("Launch plans folder, 0 Caps")).assertIsDisplayed()
+    }
+
+    @Test
     fun aFolderTheServerRefusesKeepsTheSheetAndSaysWhy() {
         val hold = FixtureRelay.Hold()
         relay.folderHold = hold
@@ -547,12 +576,19 @@ class LibraryTest {
         val saving =
             SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo) and
                 hasAnySibling(hasContentDescription("Cancel"))
+        val heldName =
+            compose.onNode(
+                hasContentDescription("Folder name") and
+                    hasText("Launch plans") and
+                    !hasSetTextAction()
+            )
         button("Create").assertDoesNotExist()
         compose.onNode(saving).assertIsDisplayed()
+        heldName.assertIsDisplayed().assertIsFocused()
         heading("New folder").performTouchInput {
             swipeDown(startY = centerY, endY = centerY + 300.dp.toPx())
         }
-        field().assertIsDisplayed().assertIsFocused()
+        heldName.assertIsDisplayed().assertIsFocused()
         compose.onNode(saving).assertIsDisplayed()
 
         hold.release()
