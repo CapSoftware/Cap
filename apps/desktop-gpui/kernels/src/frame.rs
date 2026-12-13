@@ -1,12 +1,20 @@
 use std::mem::MaybeUninit;
 
 pub fn unpad_rows(data: &[u8], row_bytes: usize, stride: usize, rows: usize) -> Option<Vec<u8>> {
-    if stride == 0 {
+    if stride == 0 || stride < row_bytes {
         return None;
     }
-    let mut tight = Vec::with_capacity(row_bytes * rows);
+    let output_len = row_bytes.checked_mul(rows)?;
+    if rows == 0 {
+        return Some(Vec::new());
+    }
+    let required = stride.checked_mul(rows - 1)?.checked_add(row_bytes)?;
+    if data.len() < required {
+        return None;
+    }
+    let mut tight = Vec::with_capacity(output_len);
     for row in data.chunks(stride).take(rows) {
-        tight.extend_from_slice(row.get(..row_bytes)?);
+        tight.extend_from_slice(&row[..row_bytes]);
     }
     Some(tight)
 }
@@ -357,52 +365,53 @@ pub fn convert_nv12_planes(
     height: usize,
     range: Nv12Range,
 ) -> Option<Vec<u8>> {
-    let mut rgba_data = vec![0u8; width * height * 4];
+    let rgba_len = width.checked_mul(height)?.checked_mul(4)?;
+    if width == 0 || height == 0 {
+        return Some(Vec::new());
+    }
+    let uv_row_bytes = width.div_ceil(2).checked_mul(2)?;
+    let y_required = (height - 1).checked_mul(y_stride)?.checked_add(width)?;
+    if y_required > y_plane.len() {
+        tracing::warn!(
+            y_required,
+            width,
+            y_plane_len = y_plane.len(),
+            "Y row exceeded plane length during conversion",
+        );
+        return None;
+    }
+    let uv_required = ((height - 1) / 2)
+        .checked_mul(uv_stride)?
+        .checked_add(uv_row_bytes)?;
+    if uv_required > uv_plane.len() {
+        tracing::warn!(
+            uv_required,
+            uv_row_bytes,
+            uv_plane_len = uv_plane.len(),
+            "UV row exceeded plane length during conversion",
+        );
+        return None;
+    }
+
+    let mut rgba_data = vec![0u8; rgba_len];
 
     for y_idx in 0..height {
         let y_row_start = y_idx * y_stride;
-        if y_row_start + width > y_plane.len() {
-            tracing::warn!(
-                y_row_start,
-                width,
-                y_plane_len = y_plane.len(),
-                "Y row exceeded plane length during conversion",
-            );
-            return None;
-        }
         let y_row = &y_plane[y_row_start..y_row_start + width];
 
         let uv_row_start = (y_idx / 2) * uv_stride;
-        if uv_row_start + width > uv_plane.len() {
-            tracing::warn!(
-                uv_row_start,
-                width,
-                uv_plane_len = uv_plane.len(),
-                "UV row exceeded plane length during conversion",
-            );
-            return None;
-        }
-        let uv_row = &uv_plane[uv_row_start..uv_row_start + width];
+        let uv_row = &uv_plane[uv_row_start..uv_row_start + uv_row_bytes];
 
-        for (x, y_val) in y_row.iter().enumerate().take(width) {
+        let dst_row = &mut rgba_data[y_idx * width * 4..(y_idx + 1) * width * 4];
+        for (x, (&y_val, dst)) in y_row.iter().zip(dst_row.chunks_exact_mut(4)).enumerate() {
             let uv_index = (x / 2) * 2;
-            if uv_index + 1 >= uv_row.len() {
-                tracing::warn!(
-                    uv_index,
-                    uv_row_len = uv_row.len(),
-                    "UV index out of bounds during conversion",
-                );
-                return None;
-            }
-
             let cb = uv_row[uv_index];
             let cr = uv_row[uv_index + 1];
-            let (r, g, b) = ycbcr_to_rgb(*y_val, cb, cr, range);
-            let out = (y_idx * width + x) * 4;
-            rgba_data[out] = r;
-            rgba_data[out + 1] = g;
-            rgba_data[out + 2] = b;
-            rgba_data[out + 3] = 255;
+            let (r, g, b) = ycbcr_to_rgb(y_val, cb, cr, range);
+            dst[0] = r;
+            dst[1] = g;
+            dst[2] = b;
+            dst[3] = 255;
         }
     }
 
@@ -775,5 +784,32 @@ mod tests {
         let out = convert_nv12_planes(&y_plane, 4, &uv_plane, 4, 2, 2, Nv12Range::Video).unwrap();
         assert_eq!(&out[0..8], &[0, 0, 0, 255, 254, 254, 254, 255]);
         assert!(convert_nv12_planes(&[16], 4, &uv_plane, 4, 2, 1, Nv12Range::Video).is_none());
+    }
+
+    #[test]
+    fn convert_nv12_planes_handles_odd_width_and_rejects_overflow() {
+        let y_plane = vec![16, 128, 235, 0xaa, 235, 128, 16, 0xaa];
+        let uv_plane = vec![128, 128, 90, 240];
+        let out = convert_nv12_planes(&y_plane, 4, &uv_plane, 4, 3, 2, Nv12Range::Video).unwrap();
+        assert_eq!(out.len(), 3 * 2 * 4);
+        assert_eq!(&out[0..4], &[0, 0, 0, 255]);
+        let (r, g, b) = ycbcr_to_rgb(235, 90, 240, Nv12Range::Video);
+        assert_eq!(&out[8..12], &[r, g, b, 255]);
+        assert!(
+            convert_nv12_planes(&y_plane, 4, &uv_plane, 4, usize::MAX, 2, Nv12Range::Video)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn unpad_rows_rejects_short_buffers_and_overflow() {
+        let data = vec![1, 2, 3, 4, 0, 0, 5, 6, 7, 8];
+        assert_eq!(
+            unpad_rows(&data, 4, 6, 2),
+            Some(vec![1, 2, 3, 4, 5, 6, 7, 8])
+        );
+        assert!(unpad_rows(&data, 4, 6, 3).is_none());
+        assert!(unpad_rows(&data, 8, 4, 1).is_none());
+        assert!(unpad_rows(&data, usize::MAX, usize::MAX, 2).is_none());
     }
 }

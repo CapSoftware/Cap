@@ -268,7 +268,11 @@ fn write_chunk<W: std::io::Write>(
 }
 
 fn filter_rows(data: &[u8], stride: usize, bpp: usize, first_row: usize, out: &mut [u8]) {
-    let zero = vec![0u8; stride];
+    let zero = if first_row == 0 {
+        vec![0u8; stride]
+    } else {
+        Vec::new()
+    };
     let mut candidate = vec![0u8; stride];
     for (index, row_out) in out.chunks_exact_mut(stride + 1).enumerate() {
         let row = first_row + index;
@@ -295,23 +299,181 @@ fn adaptive_filter(
         output.fill(0);
         return 2;
     }
-    let mut best_cost = u64::MAX;
-    let mut best = 0;
-    for kind in [2, 1, 3, 4] {
-        apply_filter(kind, bpp, previous, current, candidate);
-        let cost = sum_abs(candidate);
-        if cost <= best_cost {
+    let mut best_in_output = true;
+    let mut best = 2u8;
+    let mut best_cost = filter_up(previous, current, output);
+    if best_cost == 0 {
+        return 2;
+    }
+
+    let (mut best_buf, mut cand_buf): (&mut [u8], &mut [u8]) = (output, candidate);
+
+    for kind in [1u8, 3, 4] {
+        let cost = match kind {
+            1 => filter_sub(bpp, current, cand_buf, best_cost),
+            3 => filter_avg(bpp, previous, current, cand_buf, best_cost),
+            4 => filter_paeth(bpp, previous, current, cand_buf, best_cost),
+            _ => unreachable!(),
+        };
+        if let Some(cost) = cost {
             best_cost = cost;
             best = kind;
-            output.copy_from_slice(candidate);
+            std::mem::swap(&mut best_buf, &mut cand_buf);
+            best_in_output = !best_in_output;
             if cost == 0 {
                 break;
             }
         }
     }
+
+    if !best_in_output {
+        cand_buf.copy_from_slice(best_buf);
+    }
     best
 }
 
+fn filter_up(previous: &[u8], current: &[u8], out: &mut [u8]) -> u64 {
+    let mut cost = 0u64;
+    for ((out_chunk, cur_chunk), prev_chunk) in out
+        .chunks_mut(256)
+        .zip(current.chunks(256))
+        .zip(previous.chunks(256))
+    {
+        let mut chunk_cost = 0u16;
+        for ((dst, &cur), &prev) in out_chunk.iter_mut().zip(cur_chunk).zip(prev_chunk) {
+            let diff = cur.wrapping_sub(prev);
+            *dst = diff;
+            chunk_cost += u16::from((diff as i8).unsigned_abs());
+        }
+        cost += u64::from(chunk_cost);
+    }
+    cost
+}
+
+fn filter_sub(bpp: usize, current: &[u8], out: &mut [u8], limit: u64) -> Option<u64> {
+    let mut cost = 0u64;
+    for (dst, &cur) in out[..bpp].iter_mut().zip(&current[..bpp]) {
+        *dst = cur;
+        cost += u64::from((cur as i8).unsigned_abs());
+    }
+    if cost > limit {
+        return None;
+    }
+    let len = current.len();
+    for ((out_chunk, cur_chunk), left_chunk) in out[bpp..]
+        .chunks_mut(256)
+        .zip(current[bpp..].chunks(256))
+        .zip(current[..len - bpp].chunks(256))
+    {
+        let mut chunk_cost = 0u16;
+        for ((dst, &cur), &left) in out_chunk.iter_mut().zip(cur_chunk).zip(left_chunk) {
+            let diff = cur.wrapping_sub(left);
+            *dst = diff;
+            chunk_cost += u16::from((diff as i8).unsigned_abs());
+        }
+        cost += u64::from(chunk_cost);
+        if cost > limit {
+            return None;
+        }
+    }
+    Some(cost)
+}
+
+fn filter_avg(
+    bpp: usize,
+    previous: &[u8],
+    current: &[u8],
+    out: &mut [u8],
+    limit: u64,
+) -> Option<u64> {
+    let mut cost = 0u64;
+    for ((dst, &cur), &prev) in out[..bpp]
+        .iter_mut()
+        .zip(&current[..bpp])
+        .zip(&previous[..bpp])
+    {
+        let diff = cur.wrapping_sub(prev >> 1);
+        *dst = diff;
+        cost += u64::from((diff as i8).unsigned_abs());
+    }
+    if cost > limit {
+        return None;
+    }
+    let len = current.len();
+    for (((out_chunk, cur_chunk), left_chunk), prev_chunk) in out[bpp..]
+        .chunks_mut(256)
+        .zip(current[bpp..].chunks(256))
+        .zip(current[..len - bpp].chunks(256))
+        .zip(previous[bpp..].chunks(256))
+    {
+        let mut chunk_cost = 0u16;
+        for (((dst, &cur), &a), &b) in out_chunk
+            .iter_mut()
+            .zip(cur_chunk)
+            .zip(left_chunk)
+            .zip(prev_chunk)
+        {
+            let diff = cur.wrapping_sub((a & b) + ((a ^ b) >> 1));
+            *dst = diff;
+            chunk_cost += u16::from((diff as i8).unsigned_abs());
+        }
+        cost += u64::from(chunk_cost);
+        if cost > limit {
+            return None;
+        }
+    }
+    Some(cost)
+}
+
+fn filter_paeth(
+    bpp: usize,
+    previous: &[u8],
+    current: &[u8],
+    out: &mut [u8],
+    limit: u64,
+) -> Option<u64> {
+    let mut cost = 0u64;
+    for ((dst, &cur), &prev) in out[..bpp]
+        .iter_mut()
+        .zip(&current[..bpp])
+        .zip(&previous[..bpp])
+    {
+        let diff = cur.wrapping_sub(prev);
+        *dst = diff;
+        cost += u64::from((diff as i8).unsigned_abs());
+    }
+    if cost > limit {
+        return None;
+    }
+    let len = current.len();
+    for ((((out_chunk, cur_chunk), left_chunk), prev_chunk), up_left_chunk) in out[bpp..]
+        .chunks_mut(256)
+        .zip(current[bpp..].chunks(256))
+        .zip(current[..len - bpp].chunks(256))
+        .zip(previous[bpp..].chunks(256))
+        .zip(previous[..len - bpp].chunks(256))
+    {
+        let mut chunk_cost = 0u16;
+        for ((((dst, &cur), &a), &b), &c) in out_chunk
+            .iter_mut()
+            .zip(cur_chunk)
+            .zip(left_chunk)
+            .zip(prev_chunk)
+            .zip(up_left_chunk)
+        {
+            let diff = cur.wrapping_sub(paeth(a, b, c));
+            *dst = diff;
+            chunk_cost += u16::from((diff as i8).unsigned_abs());
+        }
+        cost += u64::from(chunk_cost);
+        if cost > limit {
+            return None;
+        }
+    }
+    Some(cost)
+}
+
+#[cfg(test)]
 fn sum_abs(buf: &[u8]) -> u64 {
     // Each chunk sums to at most 256 * 128, keeping the narrow reduction exact.
     buf.chunks(256)
@@ -326,45 +488,7 @@ fn sum_abs(buf: &[u8]) -> u64 {
         .sum()
 }
 
-fn apply_filter(kind: u8, bpp: usize, previous: &[u8], current: &[u8], out: &mut [u8]) {
-    let len = current.len();
-    match kind {
-        1 => {
-            out[..bpp].copy_from_slice(&current[..bpp]);
-            for i in bpp..len {
-                out[i] = current[i].wrapping_sub(current[i - bpp]);
-            }
-        }
-        2 => {
-            for i in 0..len {
-                out[i] = current[i].wrapping_sub(previous[i]);
-            }
-        }
-        3 => {
-            for i in 0..bpp {
-                out[i] = current[i].wrapping_sub(previous[i] / 2);
-            }
-            for i in bpp..len {
-                let (a, b) = (current[i - bpp], previous[i]);
-                out[i] = current[i].wrapping_sub((a & b) + ((a ^ b) >> 1));
-            }
-        }
-        4 => {
-            for i in 0..bpp {
-                out[i] = current[i].wrapping_sub(previous[i]);
-            }
-            for i in bpp..len {
-                out[i] = current[i].wrapping_sub(paeth(
-                    current[i - bpp],
-                    previous[i],
-                    previous[i - bpp],
-                ));
-            }
-        }
-        _ => out.copy_from_slice(current),
-    }
-}
-
+#[inline(always)]
 fn paeth(a: u8, b: u8, c: u8) -> u8 {
     let (a16, b16, c16) = (a as i16, b as i16, c as i16);
     let pa = (b16 - c16).abs();
@@ -587,5 +711,108 @@ mod tests {
         let png = encode(&gray, 64, 32, image::ExtendedColorType::L8).unwrap();
         assert_eq!(decode(&png).to_luma8().into_raw(), gray);
         assert!(encode(&gray, 64, 32, image::ExtendedColorType::Rgb8).is_err());
+    }
+
+    #[test]
+    fn fused_adaptive_filter_matches_unfused_reference_byte_for_byte() {
+        fn ref_apply(kind: u8, bpp: usize, previous: &[u8], current: &[u8], out: &mut [u8]) {
+            let len = current.len();
+            match kind {
+                1 => {
+                    out[..bpp].copy_from_slice(&current[..bpp]);
+                    for i in bpp..len {
+                        out[i] = current[i].wrapping_sub(current[i - bpp]);
+                    }
+                }
+                2 => {
+                    for i in 0..len {
+                        out[i] = current[i].wrapping_sub(previous[i]);
+                    }
+                }
+                3 => {
+                    for i in 0..bpp {
+                        out[i] = current[i].wrapping_sub(previous[i] / 2);
+                    }
+                    for i in bpp..len {
+                        let (a, b) = (current[i - bpp], previous[i]);
+                        out[i] = current[i].wrapping_sub((a & b) + ((a ^ b) >> 1));
+                    }
+                }
+                4 => {
+                    for i in 0..bpp {
+                        out[i] = current[i].wrapping_sub(previous[i]);
+                    }
+                    for i in bpp..len {
+                        out[i] = current[i].wrapping_sub(paeth(
+                            current[i - bpp],
+                            previous[i],
+                            previous[i - bpp],
+                        ));
+                    }
+                }
+                _ => out.copy_from_slice(current),
+            }
+        }
+
+        fn ref_adaptive(bpp: usize, previous: &[u8], current: &[u8]) -> (u8, Vec<u8>) {
+            if previous == current {
+                return (2, vec![0u8; current.len()]);
+            }
+            let mut best_cost = u64::MAX;
+            let mut best_kind = 0u8;
+            let mut best = vec![0u8; current.len()];
+            let mut cand = vec![0u8; current.len()];
+            for kind in [2u8, 1, 3, 4] {
+                ref_apply(kind, bpp, previous, current, &mut cand);
+                let cost = sum_abs(&cand);
+                if cost <= best_cost {
+                    best_cost = cost;
+                    best_kind = kind;
+                    best.copy_from_slice(&cand);
+                    if cost == 0 {
+                        break;
+                    }
+                }
+            }
+            (best_kind, best)
+        }
+
+        let mut state = 0x51a7_9b3d_u32;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as u8
+        };
+
+        for bpp in [3usize, 4] {
+            for width in [1usize, 3, 17, 64, 257] {
+                let stride = width * bpp;
+                let cases: Vec<(Vec<u8>, Vec<u8>)> = vec![
+                    (vec![0; stride], vec![0; stride]),
+                    (vec![42; stride], vec![42; stride]),
+                    (
+                        vec![0; stride],
+                        (0..stride).map(|i| (i as u8).wrapping_mul(7)).collect(),
+                    ),
+                    (
+                        (0..stride).map(|i| i as u8).collect(),
+                        (0..stride).map(|i| (i as u8).wrapping_add(13)).collect(),
+                    ),
+                    (
+                        (0..stride).map(|_| next()).collect(),
+                        (0..stride).map(|_| next()).collect(),
+                    ),
+                ];
+                for (prev, curr) in cases {
+                    let (ref_kind, ref_row) = ref_adaptive(bpp, &prev, &curr);
+                    let mut out = vec![0xaa; stride];
+                    let mut cand = vec![0x55; stride];
+                    let got_kind = adaptive_filter(bpp, &prev, &curr, &mut out, &mut cand);
+                    assert_eq!(got_kind, ref_kind, "kind mismatch bpp={bpp} width={width}");
+                    assert_eq!(out, ref_row, "row mismatch bpp={bpp} width={width}");
+                }
+            }
+        }
     }
 }
