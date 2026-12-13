@@ -3,7 +3,10 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     ptr,
-    sync::atomic::{AtomicI32, AtomicU64, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -12,25 +15,63 @@ use ffmpeg::{ChannelLayout, codec as avcodec, format as avformat, packet::Mut as
 
 use crate::audio::opus::{OpusEncoder, OpusEncoderError};
 
-static ORIGINAL_LOG_LEVEL: AtomicI32 = AtomicI32::new(-1);
+struct LogSuppressState {
+    depth: usize,
+    original_level: Option<i32>,
+}
+
+static FFMPEG_LOG_SUPPRESS: Mutex<LogSuppressState> = Mutex::new(LogSuppressState {
+    depth: 0,
+    original_level: None,
+});
 static VALIDATED_AGGREGATE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 const SEEK_PROBE_PACKET_LIMIT: usize = 240;
 const MAX_SEEK_PROBE_WORKERS: usize = 8;
 const SEEK_PROBE_PADDING_US: i64 = 250_000;
 
-fn suppress_ffmpeg_logs() {
-    unsafe {
-        let current = ffmpeg::ffi::av_log_get_level();
-        ORIGINAL_LOG_LEVEL.store(current, Ordering::SeqCst);
-        ffmpeg::ffi::av_log_set_level(ffmpeg::ffi::AV_LOG_QUIET);
+struct FfmpegLogGuard;
+
+impl FfmpegLogGuard {
+    fn suppress() -> Self {
+        let mut state = FFMPEG_LOG_SUPPRESS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if state.depth == 0 {
+            unsafe {
+                let current = ffmpeg::ffi::av_log_get_level();
+                state.original_level = Some(current);
+                ffmpeg::ffi::av_log_set_level(ffmpeg::ffi::AV_LOG_QUIET);
+            }
+        }
+        state.depth += 1;
+        Self
     }
 }
 
-fn restore_ffmpeg_logs() {
-    let original = ORIGINAL_LOG_LEVEL.load(Ordering::SeqCst);
-    if original >= 0 {
-        unsafe {
-            ffmpeg::ffi::av_log_set_level(original);
+impl Drop for FfmpegLogGuard {
+    fn drop(&mut self) {
+        let mut state = FFMPEG_LOG_SUPPRESS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        state.depth = state.depth.saturating_sub(1);
+        if state.depth == 0
+            && let Some(original) = state.original_level.take()
+        {
+            unsafe {
+                ffmpeg::ffi::av_log_set_level(original);
+            }
+        }
+    }
+}
+
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_file(&self.0)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("failed to remove temp file {}: {}", self.0.display(), e);
         }
     }
 }
@@ -336,13 +377,18 @@ impl StreamRemuxer {
             }
 
             let current_dts = packet.dts().unwrap_or(0);
+            let mut adjusted_dts = current_dts + self.dts_offset[output_index];
 
-            if self.last_dts[output_index] != i64::MIN && current_dts <= self.last_dts[output_index]
+            // Compare the already-shifted DTS against `last_dts` so a stream
+            // whose timestamps reset keeps its true inter-packet spacing instead
+            // of collapsing every subsequent packet to `last_dts + 1`.
+            if self.last_dts[output_index] != i64::MIN
+                && adjusted_dts <= self.last_dts[output_index]
             {
                 self.dts_offset[output_index] = self.last_dts[output_index] - current_dts + 1;
+                adjusted_dts = current_dts + self.dts_offset[output_index];
             }
 
-            let adjusted_dts = current_dts + self.dts_offset[output_index];
             let adjusted_pts = packet.pts().map(|pts| pts + self.dts_offset[output_index]);
 
             unsafe {
@@ -549,10 +595,8 @@ pub fn stream_copy_fragments(fragments: &[PathBuf], output: &Path) -> Result<(),
 }
 
 pub fn probe_media_valid(path: &Path) -> bool {
-    suppress_ffmpeg_logs();
-    let result = avformat::input(path).is_ok();
-    restore_ffmpeg_logs();
-    result
+    let _guard = FfmpegLogGuard::suppress();
+    avformat::input(path).is_ok()
 }
 
 /// Opens a file for probes that read its duration or decode packets themselves.
@@ -572,17 +616,13 @@ pub fn open_input_without_rate_analysis(
 }
 
 pub fn probe_video_can_decode(path: &Path) -> Result<bool, String> {
-    suppress_ffmpeg_logs();
-    let result = probe_video_can_decode_inner(path);
-    restore_ffmpeg_logs();
-    result
+    let _guard = FfmpegLogGuard::suppress();
+    probe_video_can_decode_inner(path)
 }
 
 pub fn probe_video_seek_points(path: &Path, sample_count: usize) -> Result<(), String> {
-    suppress_ffmpeg_logs();
-    let result = probe_video_seek_points_inner(path, sample_count);
-    restore_ffmpeg_logs();
-    result
+    let _guard = FfmpegLogGuard::suppress();
+    probe_video_seek_points_inner(path, sample_count)
 }
 
 fn probe_video_can_decode_inner(path: &Path) -> Result<bool, String> {
@@ -878,10 +918,8 @@ fn build_seek_probe_positions(duration_us: i64, sample_count: usize) -> Vec<i64>
 }
 
 pub fn get_media_duration(path: &Path) -> Option<Duration> {
-    suppress_ffmpeg_logs();
-    let result = get_media_duration_inner(path);
-    restore_ffmpeg_logs();
-    result
+    let _guard = FfmpegLogGuard::suppress();
+    get_media_duration_inner(path)
 }
 
 fn get_media_duration_inner(path: &Path) -> Option<Duration> {
@@ -897,26 +935,20 @@ fn get_media_duration_inner(path: &Path) -> Option<Duration> {
 /// a variable-rate track sits on, unlike `get_video_fps`'s average, which a
 /// mostly static screen recording pulls far below its capture rate.
 pub fn get_video_base_fps(path: &Path) -> Option<u32> {
-    suppress_ffmpeg_logs();
-    let result = (|| {
-        let input = avformat::input(path).ok()?;
-        let stream = input.streams().best(ffmpeg::media::Type::Video)?;
-        let rate = stream.rate();
-        if rate.numerator() <= 0 || rate.denominator() <= 0 {
-            return None;
-        }
-        let fps = (rate.numerator() as f64 / rate.denominator() as f64).round() as u32;
-        (1..=240).contains(&fps).then_some(fps)
-    })();
-    restore_ffmpeg_logs();
-    result
+    let _guard = FfmpegLogGuard::suppress();
+    let input = avformat::input(path).ok()?;
+    let stream = input.streams().best(ffmpeg::media::Type::Video)?;
+    let rate = stream.rate();
+    if rate.numerator() <= 0 || rate.denominator() <= 0 {
+        return None;
+    }
+    let fps = (rate.numerator() as f64 / rate.denominator() as f64).round() as u32;
+    (1..=240).contains(&fps).then_some(fps)
 }
 
 pub fn get_video_fps(path: &Path) -> Option<u32> {
-    suppress_ffmpeg_logs();
-    let result = get_video_fps_inner(path);
-    restore_ffmpeg_logs();
-    result
+    let _guard = FfmpegLogGuard::suppress();
+    get_video_fps_inner(path)
 }
 
 fn get_video_fps_inner(path: &Path) -> Option<u32> {
@@ -952,10 +984,8 @@ impl LadderProbe {
 }
 
 pub fn probe_video_pts_ladder(path: &Path, nominal_fps: u32) -> Option<LadderProbe> {
-    suppress_ffmpeg_logs();
-    let result = probe_video_pts_ladder_inner(path, nominal_fps);
-    restore_ffmpeg_logs();
-    result
+    let _guard = FfmpegLogGuard::suppress();
+    probe_video_pts_ladder_inner(path, nominal_fps)
 }
 
 fn probe_video_pts_ladder_inner(path: &Path, nominal_fps: u32) -> Option<LadderProbe> {
@@ -1018,10 +1048,8 @@ fn probe_video_pts_ladder_inner(path: &Path, nominal_fps: u32) -> Option<LadderP
 /// `r_frame_rate` is the finest grid every timestamp lies on, which can be
 /// the display's refresh rate rather than the capture rate.
 pub fn get_video_capture_fps(path: &Path) -> Option<u32> {
-    suppress_ffmpeg_logs();
-    let result = get_video_capture_fps_inner(path);
-    restore_ffmpeg_logs();
-    result
+    let _guard = FfmpegLogGuard::suppress();
+    get_video_capture_fps_inner(path)
 }
 
 fn get_video_capture_fps_inner(path: &Path) -> Option<u32> {
@@ -1148,6 +1176,7 @@ pub fn probe_m4s_can_decode_with_init(
     let segment_data = std::fs::read(segment_path)
         .map_err(|e| format!("Failed to read segment {}: {e}", segment_path.display()))?;
 
+    let _cleanup = TempFileGuard(temp_path.clone());
     {
         let mut temp_file = std::fs::File::create(&temp_path)
             .map_err(|e| format!("Failed to create temp file: {e}"))?;
@@ -1162,13 +1191,7 @@ pub fn probe_m4s_can_decode_with_init(
             .map_err(|e| format!("Failed to sync temp file: {e}"))?;
     }
 
-    let result = probe_video_can_decode(&temp_path);
-
-    if let Err(e) = std::fs::remove_file(&temp_path) {
-        tracing::warn!("failed to remove temp file {}: {}", temp_path.display(), e);
-    }
-
-    result
+    probe_video_can_decode(&temp_path)
 }
 
 pub fn concatenate_m4s_segments_with_init(
@@ -1190,31 +1213,13 @@ pub fn concatenate_m4s_segments_with_init(
         }
     }
 
-    let combined_path = output.with_extension("combined_fmp4.mp4");
-
-    {
-        let init_data = std::fs::read(init_path)?;
-        let mut combined_file = std::fs::File::create(&combined_path)?;
-        combined_file.write_all(&init_data)?;
-
-        for segment in segments {
-            let segment_data = std::fs::read(segment)?;
-            combined_file.write_all(&segment_data)?;
-        }
-        combined_file.sync_all()?;
-    }
-
-    let result = remux_to_regular_mp4(&combined_path, output);
-
-    if let Err(e) = std::fs::remove_file(&combined_path) {
-        tracing::warn!(
-            "failed to remove combined file {}: {}",
-            combined_path.display(),
-            e
-        );
-    }
-
-    result
+    crate::segmented_input::with_input(
+        std::iter::once(init_path).chain(segments.iter().map(PathBuf::as_path)),
+        |ictx| {
+            let mut octx = avformat::output(output)?;
+            remux_streams(ictx, &mut octx)
+        },
+    )
 }
 
 pub fn concatenate_reserved_video(
@@ -1332,10 +1337,8 @@ pub fn rescale_video_timestamps(
     output_path: &Path,
     scale: f64,
 ) -> Result<(), RemuxError> {
-    suppress_ffmpeg_logs();
-    let result = rescale_video_timestamps_inner(input_path, output_path, scale);
-    restore_ffmpeg_logs();
-    result
+    let _guard = FfmpegLogGuard::suppress();
+    rescale_video_timestamps_inner(input_path, output_path, scale)
 }
 
 fn rescale_video_timestamps_inner(
@@ -1420,10 +1423,8 @@ pub fn merge_video_audio(
     audio_path: &Path,
     output_path: &Path,
 ) -> Result<(), RemuxError> {
-    suppress_ffmpeg_logs();
-    let result = merge_video_audio_inner(video_path, audio_path, output_path);
-    restore_ffmpeg_logs();
-    result
+    let _guard = FfmpegLogGuard::suppress();
+    merge_video_audio_inner(video_path, audio_path, output_path)
 }
 
 fn merge_video_audio_inner(
@@ -2534,5 +2535,60 @@ mod tests {
     fn ordered_workers_accept_empty_input() {
         let results = super::run_in_ordered_workers(&[] as &[i64], 4, |&item| Ok(item));
         assert!(results.is_empty());
+    }
+
+    #[test]
+    fn ffmpeg_log_guard_restores_initial_level_under_concurrency() {
+        let initial = unsafe { ffmpeg::ffi::av_log_get_level() };
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..50 {
+                        let _guard = super::FfmpegLogGuard::suppress();
+                        std::thread::yield_now();
+                    }
+                });
+            }
+        });
+        assert_eq!(unsafe { ffmpeg::ffi::av_log_get_level() }, initial);
+    }
+
+    #[test]
+    fn stream_remuxer_preserves_spacing_after_dts_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let (init, segments) = encode_test_frames(dir.path(), 6);
+        let src = dir.path().join("src.mp4");
+        let dst = dir.path().join("dst.mp4");
+        super::concatenate_m4s_segments_with_init(&init, &segments, &src).unwrap();
+
+        let mut ictx = ffmpeg::format::input(&src).unwrap();
+        let mut octx = ffmpeg::format::output(&dst).unwrap();
+        let mut remuxer = super::StreamRemuxer::new(&ictx, &mut octx).unwrap();
+
+        for (stream, packet) in ictx.packets() {
+            remuxer
+                .write_packet(packet, stream.time_base(), &mut octx)
+                .unwrap();
+        }
+        let mut ictx2 = ffmpeg::format::input(&src).unwrap();
+        for (stream, packet) in ictx2.packets() {
+            remuxer
+                .write_packet(packet, stream.time_base(), &mut octx)
+                .unwrap();
+        }
+        octx.write_trailer().unwrap();
+
+        let mut check = ffmpeg::format::input(&dst).unwrap();
+        let dts: Vec<i64> = check.packets().filter_map(|(_, pkt)| pkt.dts()).collect();
+        assert_eq!(dts.len(), 12);
+        let first_step = dts[2] - dts[1];
+        assert!(first_step > 1, "expected multi-tick step, got {first_step}");
+        for pair in dts[6..].windows(2) {
+            assert_eq!(
+                pair[1] - pair[0],
+                first_step,
+                "DTS collapsed after reset: {dts:?}"
+            );
+        }
     }
 }

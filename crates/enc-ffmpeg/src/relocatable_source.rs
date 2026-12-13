@@ -435,7 +435,15 @@ impl Seek for RelocatableReader {
             io::Error::new(io::ErrorKind::InvalidInput, "Invalid managed source seek")
         })?;
         if position != self.position {
-            self.close()?;
+            let mut cached = self
+                .file
+                .lock()
+                .map_err(|_| io::Error::other("Reader poisoned"))?;
+            if let Some(file) = cached.as_mut()
+                && file.seek(SeekFrom::Start(position)).is_err()
+            {
+                *cached = None;
+            }
             self.position = position;
         }
         Ok(position)

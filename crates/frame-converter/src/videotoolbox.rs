@@ -14,6 +14,7 @@ type VTPixelTransferSessionRef = *mut c_void;
 type OSStatus = i32;
 
 const K_CV_RETURN_SUCCESS: i32 = 0;
+const K_CV_PIXEL_BUFFER_LOCK_READ_ONLY: u64 = 1;
 
 const K_CV_PIXEL_FORMAT_TYPE_422_YP_CB_YP_CR8: u32 = 0x79757679;
 const K_CV_PIXEL_FORMAT_TYPE_420_YP_CB_CR8_BI_PLANAR_VIDEO_RANGE: u32 = 0x34323076;
@@ -44,6 +45,24 @@ unsafe extern "C" {
         pixel_format_type: u32,
         base_address: *mut c_void,
         bytes_per_row: usize,
+        release_callback: *const c_void,
+        release_ref_con: *const c_void,
+        pixel_buffer_attributes: CFDictionaryRef,
+        pixel_buffer_out: *mut CVPixelBufferRef,
+    ) -> i32;
+
+    fn CVPixelBufferCreateWithPlanarBytes(
+        allocator: CFAllocatorRef,
+        width: usize,
+        height: usize,
+        pixel_format_type: u32,
+        data_ptr: *mut c_void,
+        data_size: usize,
+        number_of_planes: usize,
+        plane_base_address: *const *mut c_void,
+        plane_width: *const usize,
+        plane_height: *const usize,
+        plane_bytes_per_row: *const usize,
         release_callback: *const c_void,
         release_ref_con: *const c_void,
         pixel_buffer_attributes: CFDictionaryRef,
@@ -91,12 +110,40 @@ fn pixel_to_cv_format(pixel: Pixel) -> Option<u32> {
     }
 }
 
-struct SessionHandle(VTPixelTransferSessionRef);
+struct CvPixelBufferGuard(CVPixelBufferRef);
 
-unsafe impl Send for SessionHandle {}
+impl Drop for CvPixelBufferGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                CVPixelBufferRelease(self.0);
+            }
+        }
+    }
+}
+
+struct CvPixelBufferLockGuard {
+    buffer: CVPixelBufferRef,
+    flags: u64,
+}
+
+impl Drop for CvPixelBufferLockGuard {
+    fn drop(&mut self) {
+        unsafe {
+            CVPixelBufferUnlockBaseAddress(self.buffer, self.flags);
+        }
+    }
+}
+
+struct SessionState {
+    session: VTPixelTransferSessionRef,
+    output_buffer: CVPixelBufferRef,
+}
+
+unsafe impl Send for SessionState {}
 
 pub struct VideoToolboxConverter {
-    session: Mutex<SessionHandle>,
+    session: Mutex<SessionState>,
     input_format: Pixel,
     input_cv_format: u32,
     output_format: Pixel,
@@ -145,7 +192,10 @@ impl VideoToolboxConverter {
         );
 
         Ok(Self {
-            session: Mutex::new(SessionHandle(session)),
+            session: Mutex::new(SessionState {
+                session,
+                output_buffer: ptr::null_mut(),
+            }),
             input_format: config.input_format,
             input_cv_format,
             output_format: config.output_format,
@@ -162,34 +212,64 @@ impl VideoToolboxConverter {
     fn create_input_pixel_buffer(
         &self,
         input: &frame::Video,
-    ) -> Result<CVPixelBufferRef, ConvertError> {
+    ) -> Result<CvPixelBufferGuard, ConvertError> {
         let mut pixel_buffer: CVPixelBufferRef = ptr::null_mut();
 
-        let base_address = input.data(0).as_ptr() as *mut c_void;
-        let bytes_per_row = input.stride(0);
-
-        let status = unsafe {
-            CVPixelBufferCreateWithBytes(
-                ptr::null(),
-                self.input_width as usize,
-                self.input_height as usize,
-                self.input_cv_format,
-                base_address,
-                bytes_per_row,
-                ptr::null(),
-                ptr::null(),
-                ptr::null(),
-                &mut pixel_buffer,
-            )
+        let status = if self.input_format == Pixel::NV12 {
+            let w = self.input_width as usize;
+            let h = self.input_height as usize;
+            let base_addrs = [
+                input.data(0).as_ptr() as *mut c_void,
+                input.data(1).as_ptr() as *mut c_void,
+            ];
+            let plane_widths = [w, w.div_ceil(2)];
+            let plane_heights = [h, h.div_ceil(2)];
+            let plane_strides = [input.stride(0), input.stride(1)];
+            unsafe {
+                CVPixelBufferCreateWithPlanarBytes(
+                    ptr::null(),
+                    w,
+                    h,
+                    self.input_cv_format,
+                    ptr::null_mut(),
+                    0,
+                    2,
+                    base_addrs.as_ptr(),
+                    plane_widths.as_ptr(),
+                    plane_heights.as_ptr(),
+                    plane_strides.as_ptr(),
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
+                    &mut pixel_buffer,
+                )
+            }
+        } else {
+            let base_address = input.data(0).as_ptr() as *mut c_void;
+            let bytes_per_row = input.stride(0);
+            unsafe {
+                CVPixelBufferCreateWithBytes(
+                    ptr::null(),
+                    self.input_width as usize,
+                    self.input_height as usize,
+                    self.input_cv_format,
+                    base_address,
+                    bytes_per_row,
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
+                    &mut pixel_buffer,
+                )
+            }
         };
 
-        if status != K_CV_RETURN_SUCCESS {
+        if status != K_CV_RETURN_SUCCESS || pixel_buffer.is_null() {
             return Err(ConvertError::ConversionFailed(format!(
-                "CVPixelBufferCreateWithBytes failed: {status}"
+                "CVPixelBufferCreate input failed: {status}"
             )));
         }
 
-        Ok(pixel_buffer)
+        Ok(CvPixelBufferGuard(pixel_buffer))
     }
 
     fn create_output_pixel_buffer(&self) -> Result<CVPixelBufferRef, ConvertError> {
@@ -206,7 +286,7 @@ impl VideoToolboxConverter {
             )
         };
 
-        if status != K_CV_RETURN_SUCCESS {
+        if status != K_CV_RETURN_SUCCESS || pixel_buffer.is_null() {
             return Err(ConvertError::ConversionFailed(format!(
                 "CVPixelBufferCreate failed: {status}"
             )));
@@ -220,75 +300,105 @@ impl VideoToolboxConverter {
         pixel_buffer: CVPixelBufferRef,
         output: &mut frame::Video,
     ) -> Result<(), ConvertError> {
-        unsafe {
-            let lock_status = CVPixelBufferLockBaseAddress(pixel_buffer, 0);
-            if lock_status != K_CV_RETURN_SUCCESS {
-                return Err(ConvertError::ConversionFailed(format!(
-                    "CVPixelBufferLockBaseAddress failed: {lock_status}"
-                )));
-            }
+        let lock_status =
+            unsafe { CVPixelBufferLockBaseAddress(pixel_buffer, K_CV_PIXEL_BUFFER_LOCK_READ_ONLY) };
+        if lock_status != K_CV_RETURN_SUCCESS {
+            return Err(ConvertError::ConversionFailed(format!(
+                "CVPixelBufferLockBaseAddress failed: {lock_status}"
+            )));
         }
+        let _lock = CvPixelBufferLockGuard {
+            buffer: pixel_buffer,
+            flags: K_CV_PIXEL_BUFFER_LOCK_READ_ONLY,
+        };
 
         unsafe {
             let plane_count = CVPixelBufferGetPlaneCount(pixel_buffer);
 
             if plane_count == 0 {
                 let src_ptr = CVPixelBufferGetBaseAddress(pixel_buffer);
+                if src_ptr.is_null() {
+                    return Err(ConvertError::ConversionFailed(
+                        "CVPixelBufferGetBaseAddress returned null".to_string(),
+                    ));
+                }
                 let src_stride = CVPixelBufferGetBytesPerRow(pixel_buffer);
                 let height = CVPixelBufferGetHeight(pixel_buffer);
                 let dst_stride = output.stride(0);
-
                 let dst_data = output.data_mut(0);
-                let dst_ptr = dst_data.as_mut_ptr();
-
-                if src_stride == dst_stride {
-                    ptr::copy_nonoverlapping(src_ptr, dst_ptr, height * src_stride);
-                } else {
-                    let copy_len = src_stride.min(dst_stride);
-                    for row in 0..height {
-                        let src_row = src_ptr.add(row * src_stride);
-                        let dst_row = dst_ptr.add(row * dst_stride);
-                        ptr::copy_nonoverlapping(src_row, dst_row, copy_len);
-                    }
-                }
+                copy_plane_checked(src_ptr, src_stride, height, dst_data, dst_stride)?;
             } else {
                 for plane in 0..plane_count {
                     let src_ptr = CVPixelBufferGetBaseAddressOfPlane(pixel_buffer, plane);
+                    if src_ptr.is_null() {
+                        return Err(ConvertError::ConversionFailed(format!(
+                            "CVPixelBufferGetBaseAddressOfPlane({plane}) returned null"
+                        )));
+                    }
                     let src_stride = CVPixelBufferGetBytesPerRowOfPlane(pixel_buffer, plane);
                     let height = CVPixelBufferGetHeightOfPlane(pixel_buffer, plane);
                     let dst_stride = output.stride(plane);
-
                     let dst_data = output.data_mut(plane);
-                    let dst_ptr = dst_data.as_mut_ptr();
-
-                    if src_stride == dst_stride {
-                        ptr::copy_nonoverlapping(src_ptr, dst_ptr, height * src_stride);
-                    } else {
-                        let copy_len = src_stride.min(dst_stride);
-                        for row in 0..height {
-                            let src_row = src_ptr.add(row * src_stride);
-                            let dst_row = dst_ptr.add(row * dst_stride);
-                            ptr::copy_nonoverlapping(src_row, dst_row, copy_len);
-                        }
-                    }
+                    copy_plane_checked(src_ptr, src_stride, height, dst_data, dst_stride)?;
                 }
             }
-
-            CVPixelBufferUnlockBaseAddress(pixel_buffer, 0);
         }
 
         Ok(())
     }
 }
 
+unsafe fn copy_plane_checked(
+    src_ptr: *const u8,
+    src_stride: usize,
+    height: usize,
+    dst_data: &mut [u8],
+    dst_stride: usize,
+) -> Result<(), ConvertError> {
+    if height == 0 {
+        return Ok(());
+    }
+    let copy_len = src_stride.min(dst_stride);
+    let required = (height - 1)
+        .checked_mul(dst_stride)
+        .and_then(|v| v.checked_add(copy_len))
+        .ok_or_else(|| ConvertError::ConversionFailed("Output plane size overflow".to_string()))?;
+    if dst_data.len() < required {
+        return Err(ConvertError::ConversionFailed(format!(
+            "Output plane too small: {} < {required}",
+            dst_data.len()
+        )));
+    }
+    let dst_ptr = dst_data.as_mut_ptr();
+    unsafe {
+        if src_stride == dst_stride {
+            ptr::copy_nonoverlapping(src_ptr, dst_ptr, height * src_stride);
+        } else {
+            for row in 0..height {
+                let src_row = src_ptr.add(row * src_stride);
+                let dst_row = dst_ptr.add(row * dst_stride);
+                ptr::copy_nonoverlapping(src_row, dst_row, copy_len);
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Drop for VideoToolboxConverter {
     fn drop(&mut self) {
-        let session = self.session.get_mut().0;
-        if !session.is_null() {
+        let state = self.session.get_mut();
+        if !state.output_buffer.is_null() {
             unsafe {
-                VTPixelTransferSessionInvalidate(session);
-                CFRelease(session as *const c_void);
+                CVPixelBufferRelease(state.output_buffer);
             }
+            state.output_buffer = ptr::null_mut();
+        }
+        if !state.session.is_null() {
+            unsafe {
+                VTPixelTransferSessionInvalidate(state.session);
+                CFRelease(state.session as *const c_void);
+            }
+            state.session = ptr::null_mut();
         }
     }
 }
@@ -317,23 +427,24 @@ impl FrameConverter for VideoToolboxConverter {
         }
 
         let input_buffer = self.create_input_pixel_buffer(&input)?;
-        let output_buffer = self.create_output_pixel_buffer()?;
 
-        let status = {
-            let session_guard = self.session.lock();
-            unsafe {
-                VTPixelTransferSessionTransferImage(session_guard.0, input_buffer, output_buffer)
-            }
+        let mut session_guard = self.session.lock();
+        if session_guard.output_buffer.is_null() {
+            session_guard.output_buffer = self.create_output_pixel_buffer()?;
+        }
+        let output_buffer = session_guard.output_buffer;
+
+        let status = unsafe {
+            VTPixelTransferSessionTransferImage(
+                session_guard.session,
+                input_buffer.0,
+                output_buffer,
+            )
         };
 
-        unsafe {
-            CVPixelBufferRelease(input_buffer);
-        }
+        drop(input_buffer);
 
         if status != 0 {
-            unsafe {
-                CVPixelBufferRelease(output_buffer);
-            }
             return Err(ConvertError::ConversionFailed(format!(
                 "VTPixelTransferSessionTransferImage failed: {status}"
             )));
@@ -347,10 +458,6 @@ impl FrameConverter for VideoToolboxConverter {
 
         self.copy_output_to_frame(output_buffer, output)?;
         output.set_pts(input.pts());
-
-        unsafe {
-            CVPixelBufferRelease(output_buffer);
-        }
 
         Ok(())
     }
@@ -369,5 +476,26 @@ impl FrameConverter for VideoToolboxConverter {
 
     fn verify_hardware_usage(&self) -> Option<bool> {
         Some(self.verified_hardware.load(Ordering::Relaxed))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn videotoolbox_converts_planar_nv12_to_bgra_and_rejects_small_output() {
+        let cfg = ConversionConfig::new(Pixel::NV12, 64, 64, Pixel::BGRA, 64, 64);
+        let conv = VideoToolboxConverter::new(cfg).unwrap();
+        let mut input = frame::Video::new(Pixel::NV12, 64, 64);
+        input.data_mut(0).fill(235);
+        input.data_mut(1).fill(128);
+        let out = conv.convert(input.clone()).unwrap();
+        assert_eq!(out.width(), 64);
+        assert_eq!(out.height(), 64);
+        assert!(out.data(0)[0] > 240);
+
+        let mut tiny = frame::Video::new(Pixel::BGRA, 8, 8);
+        assert!(conv.convert_into(input, &mut tiny).is_err());
     }
 }

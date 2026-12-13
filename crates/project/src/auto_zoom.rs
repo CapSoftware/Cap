@@ -105,10 +105,13 @@ fn free_range_at(
     length: f64,
     duration_ms: f64,
 ) -> Option<(f64, f64)> {
-    if placed.iter().any(|&(start, end)| start < at && end > at) {
+    let ending = placed.partition_point(|range| range.1 < at);
+    if placed
+        .get(ending)
+        .is_some_and(|&(start, end)| start < at && end > at)
+    {
         return None;
     }
-    let ending = placed.partition_point(|range| range.1 < at);
     let floor = match placed.get(ending) {
         Some(range) if range.1 == at => range.1,
         _ => ending
