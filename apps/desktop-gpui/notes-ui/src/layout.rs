@@ -286,11 +286,21 @@ impl BlockLayout {
         let Some(row) = self.rows.get(row_index).copied() else {
             return (0, false);
         };
+        let Some(line) = self.lines.get(row.line) else {
+            return (row.start, false);
+        };
+        let base = self.line_starts[row.line];
+        let glyph_table = LineCaretTable::build(&line.unwrapped_layout);
         let slice = self.text.get(row.start..row.end).unwrap_or_default();
         let mut best = row.start;
         let mut best_distance = f32::MAX;
         let consider = |offset: usize, best: &mut usize, best_distance: &mut f32| {
-            let distance = (self.x_in_row(offset, row_index) - x).abs();
+            let cx = if offset == row.start {
+                0.
+            } else {
+                (glyph_table.caret_x(offset - base) - row.x0).clamp(0., row.width)
+            };
+            let distance = (cx - x).abs();
             if distance < *best_distance {
                 *best_distance = distance;
                 *best = offset;
@@ -347,15 +357,133 @@ impl BlockLayout {
 
     pub fn range_rects(&self, range: Range<usize>) -> Vec<(f32, f32, f32, f32)> {
         let mut out = Vec::new();
-        for (index, row) in self.rows.iter().enumerate() {
-            if range.start.max(row.start) >= range.end.min(row.end) {
+        let mut cursor = 0usize;
+        while cursor < self.rows.len() {
+            let line_index = self.rows[cursor].line;
+            let group_start = cursor;
+            while cursor < self.rows.len() && self.rows[cursor].line == line_index {
+                cursor += 1;
+            }
+            let group = &self.rows[group_start..cursor];
+            let mut active: Vec<usize> = Vec::new();
+            for (local_row, row) in group.iter().enumerate() {
+                if range.start.max(row.start) < range.end.min(row.end) {
+                    active.push(local_row);
+                }
+            }
+            if active.is_empty() {
                 continue;
             }
-            for (x0, x1) in self.row_spans(index, range.clone()) {
-                out.push((x0, row.top, x1, row.top + self.metrics.line_height));
+            let Some(line) = self.lines.get(line_index) else {
+                continue;
+            };
+            let base = self.line_starts[line_index];
+            let width = f32::from(line.unwrapped_layout.width);
+            let mut per_row: Vec<Vec<(f32, f32)>> = vec![Vec::new(); active.len()];
+            let mut glyphs = line
+                .unwrapped_layout
+                .runs
+                .iter()
+                .flat_map(|run| run.glyphs.iter())
+                .map(|glyph| (glyph.index + base, f32::from(glyph.position.x)))
+                .peekable();
+            while let Some((index, x)) = glyphs.next() {
+                let right = glyphs.peek().map_or(width, |next| next.1);
+                if index < range.start || index >= range.end {
+                    continue;
+                }
+                let pos = active.partition_point(|&r| {
+                    let row = &group[r];
+                    x >= row.x0 + row.width - 0.01
+                });
+                for slot in pos.saturating_sub(1)..active.len() {
+                    let row = &group[active[slot]];
+                    if x < row.x0 - 0.01 {
+                        break;
+                    }
+                    let row_end = row.x0 + row.width;
+                    if x >= row_end - 0.01 || index < row.start || index >= row.end {
+                        continue;
+                    }
+                    let (x0, x1) = (x - row.x0, right.min(row_end) - row.x0);
+                    let spans = &mut per_row[slot];
+                    match spans.last_mut() {
+                        Some(last) if (last.1 - x0).abs() < 0.5 => last.1 = x1,
+                        _ => spans.push((x0, x1)),
+                    }
+                }
+            }
+            for (slot, spans) in per_row.into_iter().enumerate() {
+                let row = &group[active[slot]];
+                for (x0, x1) in spans {
+                    out.push((x0, row.top, x1, row.top + self.metrics.line_height));
+                }
             }
         }
         out
+    }
+}
+
+struct LineCaretTable {
+    entries: Vec<(usize, f32, f32)>,
+    first_x: f32,
+}
+
+impl LineCaretTable {
+    fn build(line: &LineLayout) -> Self {
+        let width = f32::from(line.width);
+        let total: usize = line.runs.iter().map(|run| run.glyphs.len()).sum();
+        let mut entries: Vec<(usize, f32, f32)> = Vec::with_capacity(total);
+        let mut first_x = 0.0f32;
+        let mut has_first = false;
+        let mut before: Option<(usize, f32)> = None;
+        let mut iter = line
+            .runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter())
+            .map(|glyph| (glyph.index, f32::from(glyph.position.x)))
+            .peekable();
+        let mut sorted = true;
+        let mut prev_key = 0usize;
+        while let Some(here) = iter.next() {
+            if !has_first {
+                first_x = here.1;
+                has_first = true;
+            }
+            let next = iter.peek().copied();
+            let rtl = next.is_some_and(|n| n.0 < here.0) || before.is_some_and(|b| b.0 > here.0);
+            let right = next.map_or(width, |n| n.1);
+            let exact = if rtl { right } else { here.1 };
+            let after = if rtl { here.1 } else { right };
+            if !entries.is_empty() && here.0 < prev_key {
+                sorted = false;
+            }
+            prev_key = here.0;
+            entries.push((here.0, exact, after));
+            before = Some(here);
+        }
+        if !sorted {
+            entries.sort_by_key(|entry| entry.0);
+        }
+        let mut deduped: Vec<(usize, f32, f32)> = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if deduped.last().is_some_and(|last| last.0 == entry.0) {
+                continue;
+            }
+            deduped.push(entry);
+        }
+        Self {
+            entries: deduped,
+            first_x,
+        }
+    }
+
+    fn caret_x(&self, index: usize) -> f32 {
+        match self.entries.binary_search_by_key(&index, |entry| entry.0) {
+            Ok(pos) => self.entries[pos].1,
+            Err(0) => self.first_x,
+            Err(pos) => self.entries[pos - 1].2,
+        }
     }
 }
 

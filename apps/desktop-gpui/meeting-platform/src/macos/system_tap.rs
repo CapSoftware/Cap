@@ -348,6 +348,14 @@ struct Session {
     tap: Obj,
     destroy_tap: DestroyTap,
     sample_rate: u32,
+    skip: usize,
+}
+
+fn rescale_frame_offset(sample_rate: &mut u32, frame_offset: &mut u64, next_rate: u32) {
+    if next_rate != *sample_rate {
+        *frame_offset = *frame_offset * u64::from(next_rate) / u64::from((*sample_rate).max(1));
+        *sample_rate = next_rate;
+    }
 }
 
 impl Session {
@@ -357,7 +365,7 @@ impl Session {
         readers: &[u32],
     ) -> Result<Self, TapError> {
         let mut session = Self::build(context, exclude_own_audio, readers)?;
-        session.run()?;
+        session.run(context)?;
         Ok(session)
     }
 
@@ -479,7 +487,6 @@ impl Session {
                 0
             }
         };
-        context.skip.store(skip, Ordering::Relaxed);
         let proc_id = aggregate.create_io_proc_id(io_proc, Some(context))?;
 
         std::mem::forget(tap_guard);
@@ -491,12 +498,16 @@ impl Session {
             tap,
             destroy_tap,
             sample_rate: format.sample_rate.round() as u32,
+            skip,
         })
     }
 
     /// Starts delivering. A session dropped before it runs cleans up all the
     /// same.
-    fn run(&mut self) -> Result<(), TapError> {
+    fn run(&mut self, context: &IoContext) -> Result<(), TapError> {
+        // Apply the new skip count only after any prior active session has
+        // stopped so a failed hot-swap cannot corrupt a running IO proc.
+        context.skip.store(self.skip, Ordering::Release);
         let started = ca::device_start(Device(Obj(self.aggregate_id)), Some(self.proc_id))?;
         self.started = Some(started);
         Ok(())
@@ -543,9 +554,13 @@ impl Drop for Session {
         // the stop worked, and when coreaudiod has just restarted it can't,
         // which would take the whole capture thread down with it.
         if let Some(started) = self.started.take() {
-            let status = unsafe { AudioDeviceStop(self.aggregate_id, self.proc_id as *const c_void) };
+            let status =
+                unsafe { AudioDeviceStop(self.aggregate_id, self.proc_id as *const c_void) };
             if status != 0 {
-                tracing::warn!(status, "system audio device did not stop cleanly (audio service restarted?)");
+                tracing::warn!(
+                    status,
+                    "system audio device did not stop cleanly (audio service restarted?)"
+                );
             }
             std::mem::forget(started);
         }
@@ -744,9 +759,14 @@ impl SystemAudioTap {
                                     match Session::build(&mut context, exclude_own_audio, &now) {
                                         Ok(mut next) => {
                                             drop(active);
-                                            match next.run() {
+                                            match next.run(&context) {
                                                 Ok(()) => {
                                                     counters.restarts.fetch_add(1, Ordering::Relaxed);
+                                                    rescale_frame_offset(
+                                                        &mut sample_rate,
+                                                        &mut frame_offset,
+                                                        next.sample_rate,
+                                                    );
                                                     tracing::info!(
                                                         readers = now.len(),
                                                         "the screen readers computer audio leaves out changed"
@@ -757,7 +777,13 @@ impl SystemAudioTap {
                                                     tracing::warn!(%error, "could not change which screen readers computer audio leaves out; recording as before");
                                                     drop(next);
                                                     session = Session::start(&mut context, exclude_own_audio, &[]).ok();
-                                                    if session.is_none() {
+                                                    if let Some(fallback) = &session {
+                                                        rescale_frame_offset(
+                                                            &mut sample_rate,
+                                                            &mut frame_offset,
+                                                            fallback.sample_rate,
+                                                        );
+                                                    } else {
                                                         rebuilds_left = REBUILD_ATTEMPTS;
                                                     }
                                                 }
@@ -779,12 +805,11 @@ impl SystemAudioTap {
                             match start_session(&mut context, exclude_own_audio, &readers) {
                                 Ok(rebuilt) => {
                                     counters.restarts.fetch_add(1, Ordering::Relaxed);
-                                    if rebuilt.sample_rate != sample_rate {
-                                        frame_offset = frame_offset
-                                            * u64::from(rebuilt.sample_rate)
-                                            / u64::from(sample_rate.max(1));
-                                        sample_rate = rebuilt.sample_rate;
-                                    }
+                                    rescale_frame_offset(
+                                        &mut sample_rate,
+                                        &mut frame_offset,
+                                        rebuilt.sample_rate,
+                                    );
                                     session = Some(rebuilt);
                                 }
                                 Err(error) => {
@@ -1018,5 +1043,16 @@ mod tests {
         assert!(numbers(&exclusion(None, &[])).is_empty());
         assert_eq!(numbers(&exclusion(Some(7), &[41, 52])), vec![7, 41, 52]);
         assert_eq!(numbers(&exclusion(None, &[41])), vec![41]);
+    }
+
+    #[test]
+    fn rescale_frame_offset_updates_sample_rate_and_position() {
+        let mut rate = 48_000u32;
+        let mut offset = 480_000u64;
+        rescale_frame_offset(&mut rate, &mut offset, 44_100);
+        assert_eq!(rate, 44_100);
+        assert_eq!(offset, 441_000);
+        rescale_frame_offset(&mut rate, &mut offset, 44_100);
+        assert_eq!(offset, 441_000);
     }
 }
