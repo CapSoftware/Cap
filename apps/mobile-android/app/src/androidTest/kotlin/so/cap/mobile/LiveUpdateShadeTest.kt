@@ -19,10 +19,12 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import java.io.File
+import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -33,6 +35,7 @@ import so.cap.mobile.app.LiveState
 import so.cap.mobile.app.SessionHolder
 import so.cap.mobile.app.UploadPhase
 import so.cap.mobile.app.UploadSource
+import so.cap.mobile.app.preparingTag
 
 @RunWith(AndroidJUnit4::class)
 class LiveUpdateShadeTest {
@@ -101,8 +104,7 @@ class LiveUpdateShadeTest {
         return notifications.activeNotifications.single { it.tag == tag }
     }
 
-    @Test
-    fun aFinishedUploadSaysReadyToShareInTheShade() {
+    private fun enqueuePhoto() {
         scenario =
             ActivityScenario.launch<MainActivity>(
                     Intent(Intent.ACTION_MAIN)
@@ -117,7 +119,49 @@ class LiveUpdateShadeTest {
         checkNotNull(scenario).onActivity {
             uploads.enqueue(Uri.fromFile(picked), UploadSource.Files, folderId = null)
         }
+    }
 
+    @Test
+    fun onlyTheUnsavedPreparationGetsAnExpiryBeforeWorkerHandoff() {
+        val hold = FixtureRelay.Hold()
+        relay.uploadHold = hold
+        val capId = "cap_persisted"
+        val saved = preparingTag(capId)
+        val notifications = app.services.notifications
+        fun upload(state: LiveState) =
+            notifications.upload("Photo", LiveKind.Image, state, stale = false)
+
+        try {
+            enqueuePhoto()
+            await { hold.isHolding }
+            val job = checkNotNull(app.services.uploadCenter.visibleJob)
+            val notice = posted(job.id)
+            assertTrue(notice.isOngoing)
+            assertEquals(10.minutes.inWholeMilliseconds, notice.notification.timeoutAfter)
+
+            notifications.post(saved, upload(LiveState(LivePhase.Preparing, capId = capId)))
+            notifications.post(capId, upload(LiveState(LivePhase.Uploading, 0.3, capId = capId)))
+            assertEquals(0L, posted(saved).notification.timeoutAfter)
+            assertEquals(0L, posted(capId).notification.timeoutAfter)
+
+            hold.release()
+            await { job.phase is UploadPhase.Done }
+            val manager = app.getSystemService(NotificationManager::class.java)
+            await { manager.activeNotifications.none { it.tag == job.id } }
+            assertTrue(posted(saved).isOngoing)
+            assertTrue(posted(capId).isOngoing)
+        } finally {
+            hold.release()
+            relay.uploadHold = null
+            notifications.cancel(saved)
+            notifications.cancel(capId)
+        }
+    }
+
+    @Test
+    fun aFinishedUploadSaysReadyToShareInTheShade() {
+        enqueuePhoto()
+        val uploads = app.services.uploadCenter
         await { uploads.visibleJob?.phase is UploadPhase.Done }
 
         val capId = checkNotNull(uploads.visibleJob?.capId)
