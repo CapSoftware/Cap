@@ -294,12 +294,16 @@ pub fn mask_filter(
     if frame_width == 0 || frame_height == 0 {
         return None;
     }
-    let stride = frame_width as usize * 4;
-    if rgba.len() < stride * frame_height as usize {
+    let stride = (frame_width as usize).checked_mul(4)?;
+    let frame_bytes = stride.checked_mul(frame_height as usize)?;
+    if rgba.len() < frame_bytes {
         return None;
     }
 
     let (x0, y0, width, height) = region;
+    if x0.checked_add(width)? > frame_width || y0.checked_add(height)? > frame_height {
+        return None;
+    }
     if pixelate {
         let block = (level.round() as u32).max(2);
         return pixelate_region(rgba, stride, region, block);
@@ -734,16 +738,6 @@ const INK_HALF_STEP: i32 = 8;
 /// than the sides of a panel.
 const INK_MIN_EDGES: u32 = 3;
 
-/// What edges are found on: brightness (the sum of the colour bytes) and the
-/// two colour differences, so text that differs from its background only in
-/// hue still counts. Swapping red and blue flips the sign of the last one,
-/// which changes no edge count, so BGRA and RGBA measure the same.
-const INK_SIGNALS: [fn(&[u8]) -> i32; 3] = [
-    |pixel| i32::from(pixel[0]) + i32::from(pixel[1]) + i32::from(pixel[2]),
-    |pixel| 2 * i32::from(pixel[1]) - i32::from(pixel[0]) - i32::from(pixel[2]),
-    |pixel| i32::from(pixel[0]) - i32::from(pixel[2]),
-];
-
 /// The tallest run of rows inside `region` that cross text: rows with at
 /// least three edges, or two that close a narrow band, an edge being a
 /// visible step between neighbouring pixels (a soft edge over several pixels
@@ -755,73 +749,115 @@ const INK_SIGNALS: [fn(&[u8]) -> i32; 3] = [
 /// a photo, reports its own height; a flat one reports 0. Measured on each of
 /// `INK_SIGNALS`, the tallest wins.
 pub fn ink_height(rgba: &[u8], stride: usize, region: (u32, u32, u32, u32)) -> u32 {
-    INK_SIGNALS
-        .iter()
-        .map(|signal| ink_height_on(rgba, stride, region, *signal))
-        .max()
-        .unwrap_or(0)
+    let mut best = ink_height_on(rgba, stride, region, 0, |pixel| {
+        i32::from(pixel[0]) + i32::from(pixel[1]) + i32::from(pixel[2])
+    });
+    best = best.max(ink_height_on(rgba, stride, region, best, |pixel| {
+        2 * i32::from(pixel[1]) - i32::from(pixel[0]) - i32::from(pixel[2])
+    }));
+    best = best.max(ink_height_on(rgba, stride, region, best, |pixel| {
+        i32::from(pixel[0]) - i32::from(pixel[2])
+    }));
+    best
 }
 
-fn ink_height_on(
+fn ink_height_on<F: Fn(&[u8]) -> i32>(
     rgba: &[u8],
     stride: usize,
     (x0, y0, width, height): (u32, u32, u32, u32),
-    signal: fn(&[u8]) -> i32,
+    best_so_far: u32,
+    signal: F,
 ) -> u32 {
-    if width < 2 || height == 0 {
-        return 0;
+    if width < 2 || height == 0 || best_so_far >= height {
+        return best_so_far;
     }
     let start = x0 as usize * 4;
     let end = start + width as usize * 4;
-    let (mut longest, mut run) = (0, 0);
-    for y in y0..y0 + height {
+    let (mut longest, mut run) = (0u32, 0u32);
+    let y_end = y0 + height;
+    for y in y0..y_end {
+        let target = longest.max(best_so_far);
+        if run + (y_end - y) <= target {
+            break;
+        }
         let row = &rgba[y as usize * stride..][start..end];
-        // A row crosses text by the plain rule, or by the one that also sees
-        // faint and smoothed edges; either way, so the second only adds rows.
-        let crosses = row_crosses_text(row, signal, false) || row_crosses_text(row, signal, true);
+        let crosses = row_crosses_text(row, &signal);
         run = if crosses { run + 1 } else { 0 };
         longest = longest.max(run);
     }
     longest
 }
 
-fn row_crosses_text(row: &[u8], signal: fn(&[u8]) -> i32, faint: bool) -> bool {
+#[inline(always)]
+fn row_crosses_text<F: Fn(&[u8]) -> i32>(row: &[u8], signal: &F) -> bool {
     let width = row.len() / 4;
-    let (mut edges, mut last) = (0, 0i8);
-    let mut first: Option<(usize, i8)> = None;
-    let mut band = None;
+    let (mut p_edges, mut p_last) = (0u32, 0i8);
+    let mut p_first: Option<(usize, i8)> = None;
+    let mut p_band = None;
+
+    let (mut f_edges, mut f_last) = (0u32, 0i8);
+    let mut f_first: Option<(usize, i8)> = None;
+    let mut f_band = None;
+
     let mut previous = signal(&row[..4]);
     let mut last_step = 0i32;
     for (x, pixel) in row.chunks_exact(4).enumerate().skip(1) {
         let value = signal(pixel);
         let step = value - previous;
-        let edge = if !faint {
-            if step.abs() >= INK_MIN_STEP { step } else { 0 }
-        } else if step.abs() >= INK_FAINT_STEP {
+        let abs_step = step.abs();
+
+        let p_sign = if abs_step >= INK_MIN_STEP {
+            step.signum() as i8
+        } else {
+            0
+        };
+        if p_sign != 0 && p_sign != p_last {
+            p_edges += 1;
+            if p_edges >= INK_MIN_EDGES {
+                return true;
+            }
+            match p_first {
+                None => p_first = Some((x, p_sign)),
+                Some((at, opening)) if p_edges == 2 && opening != p_sign => {
+                    p_band = Some(x - at);
+                }
+                _ => {}
+            }
+        }
+        p_last = p_sign;
+
+        let f_edge = if abs_step >= INK_FAINT_STEP {
             step
         } else if step.signum() == last_step.signum()
-            && step.abs() >= INK_HALF_STEP
+            && abs_step >= INK_HALF_STEP
             && last_step.abs() >= INK_HALF_STEP
         {
             step + last_step
         } else {
             0
         };
-        let sign = edge.signum() as i8;
-        if sign != 0 && sign != last {
-            edges += 1;
-            match first {
-                None => first = Some((x, sign)),
-                Some((at, opening)) if edges == 2 && opening != sign => band = Some(x - at),
+        let f_sign = f_edge.signum() as i8;
+        if f_sign != 0 && f_sign != f_last {
+            f_edges += 1;
+            if f_edges >= INK_MIN_EDGES {
+                return true;
+            }
+            match f_first {
+                None => f_first = Some((x, f_sign)),
+                Some((at, opening)) if f_edges == 2 && opening != f_sign => {
+                    f_band = Some(x - at);
+                }
                 _ => {}
             }
         }
-        last = sign;
+        f_last = f_sign;
+
         last_step = step;
         previous = value;
     }
-    let stroke = edges == 2 && band.is_some_and(|band| band * 2 <= width);
-    edges >= INK_MIN_EDGES || stroke
+    let p_stroke = p_edges == 2 && p_band.is_some_and(|band| band * 2 <= width);
+    let f_stroke = f_edges == 2 && f_band.is_some_and(|band| band * 2 <= width);
+    p_stroke || f_stroke
 }
 
 pub const REDACT_NOISE: i32 = 28;
@@ -892,7 +928,8 @@ fn noisy_pixelate(
     seed: u64,
     amplitude: i32,
 ) -> image::RgbaImage {
-    let mut out = image::RgbaImage::new(width, height);
+    let out_stride = width as usize * 4;
+    let mut raw = vec![0u8; out_stride * height as usize];
     let mut by = 0;
     while by < height {
         let bh = block.min(height - by);
@@ -900,28 +937,45 @@ fn noisy_pixelate(
         while bx < width {
             let bw = block.min(width - bx);
             let mut sum = [0u64; 4];
+            let src_x_start = (x0 + bx) as usize * 4;
+            let src_x_end = src_x_start + bw as usize * 4;
             for y in by..by + bh {
-                let row = (y0 + y) as usize * stride;
-                for x in bx..bx + bw {
-                    let at = row + (x0 + x) as usize * 4;
-                    for (total, value) in sum.iter_mut().zip(&rgba[at..at + 4]) {
-                        *total += u64::from(*value);
-                    }
+                let row_start = (y0 + y) as usize * stride;
+                let row = &rgba[row_start + src_x_start..row_start + src_x_end];
+                let mut r_sum = 0u64;
+                let mut g_sum = 0u64;
+                let mut b_sum = 0u64;
+                let mut a_sum = 0u64;
+                for px in row.as_chunks::<4>().0 {
+                    r_sum += u64::from(px[0]);
+                    g_sum += u64::from(px[1]);
+                    b_sum += u64::from(px[2]);
+                    a_sum += u64::from(px[3]);
                 }
+                sum[0] += r_sum;
+                sum[1] += g_sum;
+                sum[2] += b_sum;
+                sum[3] += a_sum;
             }
             let count = u64::from(bw * bh).max(1);
             let average = sum.map(|total| (total / count) as i32);
             let color = noisy_color(average, seed, (bx / block, by / block), amplitude);
+            let dst_x_start = bx as usize * 4;
+            let dst_x_end = dst_x_start + bw as usize * 4;
             for y in by..by + bh {
-                for x in bx..bx + bw {
-                    out.put_pixel(x, y, image::Rgba(color));
+                let row_start = y as usize * out_stride;
+                for px in raw[row_start + dst_x_start..row_start + dst_x_end]
+                    .as_chunks_mut::<4>()
+                    .0
+                {
+                    *px = color;
                 }
             }
             bx += block;
         }
         by += block;
     }
-    out
+    image::RgbaImage::from_raw(width, height, raw).expect("pixelate buffer size matches dimensions")
 }
 
 fn pixelate_region(
@@ -978,8 +1032,16 @@ mod tests {
     #[test]
     fn a_noisy_pixelate_fills_each_block_with_one_colour_off_its_average() {
         let rgba = gradient(40, 30);
-        let out = redact_filter(&rgba, 40, 30, (4, 2, 24, 16), Redaction::NoisyPixelate, 8., 7)
-            .unwrap();
+        let out = redact_filter(
+            &rgba,
+            40,
+            30,
+            (4, 2, 24, 16),
+            Redaction::NoisyPixelate,
+            8.,
+            7,
+        )
+        .unwrap();
         assert_eq!((out.width(), out.height()), (24, 16));
         for (bx, by) in [(0u32, 0u32), (8, 8), (16, 0)] {
             let first = *out.get_pixel(bx, by);
@@ -1171,9 +1233,17 @@ mod tests {
     fn the_noise_is_stable_per_seed_and_differs_between_seeds() {
         let rgba = gradient(32, 32);
         let run = |seed| {
-            redact_filter(&rgba, 32, 32, (0, 0, 32, 32), Redaction::NoisyPixelate, 8., seed)
-                .unwrap()
-                .into_raw()
+            redact_filter(
+                &rgba,
+                32,
+                32,
+                (0, 0, 32, 32),
+                Redaction::NoisyPixelate,
+                8.,
+                seed,
+            )
+            .unwrap()
+            .into_raw()
         };
         assert_eq!(run(1), run(1));
         assert_ne!(run(1), run(2));
@@ -1206,9 +1276,16 @@ mod tests {
     #[test]
     fn a_secure_blur_leaves_no_block_edges_and_no_source_pixels() {
         let rgba = gradient(48, 48);
-        let pixelated =
-            redact_filter(&rgba, 48, 48, (0, 0, 48, 48), Redaction::NoisyPixelate, 16., 5)
-                .unwrap();
+        let pixelated = redact_filter(
+            &rgba,
+            48,
+            48,
+            (0, 0, 48, 48),
+            Redaction::NoisyPixelate,
+            16.,
+            5,
+        )
+        .unwrap();
         let secure =
             redact_filter(&rgba, 48, 48, (0, 0, 48, 48), Redaction::SecureBlur, 16., 5).unwrap();
         assert_eq!((secure.width(), secure.height()), (48, 48));
@@ -1220,7 +1297,16 @@ mod tests {
     fn a_region_past_the_frame_is_refused() {
         let rgba = gradient(16, 16);
         assert!(
-            redact_filter(&rgba, 16, 16, (10, 0, 10, 4), Redaction::NoisyPixelate, 4., 1).is_none()
+            redact_filter(
+                &rgba,
+                16,
+                16,
+                (10, 0, 10, 4),
+                Redaction::NoisyPixelate,
+                4.,
+                1
+            )
+            .is_none()
         );
     }
 
@@ -1985,5 +2071,125 @@ mod tests {
         }
         assert!(mask_filter(&rgba[..10], 16, 12, (0, 0, 1, 1), true, 8.).is_none());
         assert!(mask_filter(&rgba, 0, 12, (0, 0, 1, 1), true, 8.).is_none());
+        assert!(mask_filter(&rgba, 16, 12, (12, 0, 8, 4), true, 8.).is_none());
+        assert!(mask_filter(&rgba, 16, 12, (0, 10, 4, 5), false, 8.).is_none());
+    }
+
+    #[test]
+    fn ink_height_matches_reference_across_patterns() {
+        fn ref_row_crosses(row: &[u8], signal: fn(&[u8]) -> i32, faint: bool) -> bool {
+            let width = row.len() / 4;
+            let (mut edges, mut last) = (0, 0i8);
+            let mut first: Option<(usize, i8)> = None;
+            let mut band = None;
+            let mut previous = signal(&row[..4]);
+            let mut last_step = 0i32;
+            for (x, pixel) in row.chunks_exact(4).enumerate().skip(1) {
+                let value = signal(pixel);
+                let step = value - previous;
+                let edge = if !faint {
+                    if step.abs() >= INK_MIN_STEP { step } else { 0 }
+                } else if step.abs() >= INK_FAINT_STEP {
+                    step
+                } else if step.signum() == last_step.signum()
+                    && step.abs() >= INK_HALF_STEP
+                    && last_step.abs() >= INK_HALF_STEP
+                {
+                    step + last_step
+                } else {
+                    0
+                };
+                let sign = edge.signum() as i8;
+                if sign != 0 && sign != last {
+                    edges += 1;
+                    match first {
+                        None => first = Some((x, sign)),
+                        Some((at, opening)) if edges == 2 && opening != sign => band = Some(x - at),
+                        _ => {}
+                    }
+                }
+                last = sign;
+                last_step = step;
+                previous = value;
+            }
+            let stroke = edges == 2 && band.is_some_and(|band| band * 2 <= width);
+            edges >= INK_MIN_EDGES || stroke
+        }
+
+        fn ref_ink_height(
+            rgba: &[u8],
+            stride: usize,
+            (x0, y0, width, height): (u32, u32, u32, u32),
+        ) -> u32 {
+            if width < 2 || height == 0 {
+                return 0;
+            }
+            let signals: [fn(&[u8]) -> i32; 3] = [
+                |p| i32::from(p[0]) + i32::from(p[1]) + i32::from(p[2]),
+                |p| 2 * i32::from(p[1]) - i32::from(p[0]) - i32::from(p[2]),
+                |p| i32::from(p[0]) - i32::from(p[2]),
+            ];
+            let start = x0 as usize * 4;
+            let end = start + width as usize * 4;
+            signals
+                .iter()
+                .map(|signal| {
+                    let (mut longest, mut run) = (0u32, 0u32);
+                    for y in y0..y0 + height {
+                        let row = &rgba[y as usize * stride..][start..end];
+                        let crosses = ref_row_crosses(row, *signal, false)
+                            || ref_row_crosses(row, *signal, true);
+                        run = if crosses { run + 1 } else { 0 };
+                        longest = longest.max(run);
+                    }
+                    longest
+                })
+                .max()
+                .unwrap_or(0)
+        }
+
+        let (w, h) = (64u32, 48u32);
+        let mut state = 0x1234_5678_u32;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as u8
+        };
+        for case in 0..16 {
+            let mut rgba = vec![120u8; (w * h * 4) as usize];
+            match case % 4 {
+                0 => {}
+                1 => {
+                    for y in 10..22 {
+                        for x in 12..16 {
+                            let off = ((y * w + x) * 4) as usize;
+                            rgba[off] = 132;
+                            rgba[off + 1] = 112;
+                            rgba[off + 2] = 120;
+                        }
+                    }
+                }
+                2 => {
+                    for y in 4..18 {
+                        for x in 20..24 {
+                            let off = ((y * w + x) * 4) as usize;
+                            rgba[off..off + 3].copy_from_slice(&[120, 120, 145]);
+                        }
+                    }
+                }
+                _ => {
+                    for b in &mut rgba {
+                        *b = next();
+                    }
+                }
+            }
+            let region = (4, 2, 52, 40);
+            assert_eq!(
+                ink_height(&rgba, w as usize * 4, region),
+                ref_ink_height(&rgba, w as usize * 4, region),
+                "case {case}"
+            );
+        }
     }
 }

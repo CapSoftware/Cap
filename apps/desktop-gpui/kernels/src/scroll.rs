@@ -89,11 +89,12 @@ pub fn profile_error(prev: &[Profile], cur: &[Profile], step: usize) -> f32 {
     let mut total = 0u64;
     let mut lines = 0u64;
     for (a, b) in prev.iter().zip(cur).step_by(step.max(1)) {
-        total += a
+        let row_diff: u16 = a
             .iter()
             .zip(b)
-            .map(|(a, b)| a.abs_diff(*b) as u64)
-            .sum::<u64>();
+            .map(|(&x, &y)| u16::from(x.abs_diff(y)))
+            .sum();
+        total += u64::from(row_diff);
         lines += 1;
     }
     if lines == 0 {
