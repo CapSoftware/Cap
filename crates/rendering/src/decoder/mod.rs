@@ -186,6 +186,12 @@ unsafe impl Send for SendableImageBuf {}
 unsafe impl Sync for SendableImageBuf {}
 
 #[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn CVPixelBufferGetBaseAddress(buffer: *const std::ffi::c_void) -> *const u8;
+    fn CVPixelBufferGetBytesPerRow(buffer: *const std::ffi::c_void) -> usize;
+}
+
+#[cfg(target_os = "macos")]
 impl SendableImageBuf {
     fn new(
         image_buf: R<cv::ImageBuf>,
@@ -216,23 +222,43 @@ impl SendableImageBuf {
                 return Vec::new();
             };
 
-            unsafe {
+            if unsafe {
                 image_buf
                     .lock_base_addr(cv::pixel_buffer::LockFlags::READ_ONLY)
                     .result()
-                    .unwrap();
+            }
+            .is_err()
+            {
+                return Vec::new();
             }
 
-            let y_size = image_buf.plane_bytes_per_row(0) * image_buf.plane_height(0);
-            let uv_size = image_buf.plane_bytes_per_row(1) * image_buf.plane_height(1);
-            let y_plane =
-                unsafe { std::slice::from_raw_parts(image_buf.plane_base_address(0), y_size) };
-            let uv_plane =
-                unsafe { std::slice::from_raw_parts(image_buf.plane_base_address(1), uv_size) };
-
-            let mut data = Vec::with_capacity(y_size + uv_size);
-            data.extend_from_slice(y_plane);
-            data.extend_from_slice(uv_plane);
+            let data = if image_buf.plane_count() == 0 {
+                let raw = (image_buf.as_ref() as *const cv::ImageBuf).cast::<std::ffi::c_void>();
+                let stride = unsafe { CVPixelBufferGetBytesPerRow(raw) };
+                let height = image_buf.height();
+                let base = unsafe { CVPixelBufferGetBaseAddress(raw) };
+                let total = stride.saturating_mul(height);
+                if base.is_null() || total == 0 {
+                    Vec::new()
+                } else {
+                    unsafe { std::slice::from_raw_parts(base, total) }.to_vec()
+                }
+            } else {
+                let y_size = image_buf.plane_bytes_per_row(0) * image_buf.plane_height(0);
+                let uv_size = image_buf.plane_bytes_per_row(1) * image_buf.plane_height(1);
+                let y_ptr = image_buf.plane_base_address(0);
+                let uv_ptr = image_buf.plane_base_address(1);
+                if y_ptr.is_null() || uv_ptr.is_null() {
+                    Vec::new()
+                } else {
+                    let y_plane = unsafe { std::slice::from_raw_parts(y_ptr, y_size) };
+                    let uv_plane = unsafe { std::slice::from_raw_parts(uv_ptr, uv_size) };
+                    let mut data = Vec::with_capacity(y_size + uv_size);
+                    data.extend_from_slice(y_plane);
+                    data.extend_from_slice(uv_plane);
+                    data
+                }
+            };
 
             unsafe {
                 image_buf.unlock_lock_base_addr(cv::pixel_buffer::LockFlags::READ_ONLY);
@@ -253,6 +279,12 @@ impl SendableImageBuf {
 pub(crate) struct DecodedFrameStorageIdentity {
     data: Option<Weak<Vec<u8>>>,
     ffmpeg_backing: Option<Weak<::ffmpeg::frame::Video>>,
+    #[cfg(target_os = "macos")]
+    image_buf_backing: Option<Weak<SendableImageBuf>>,
+    #[cfg(target_os = "windows")]
+    d3d11_texture_backing: Option<Weak<SendableD3D11Texture>>,
+    #[cfg(target_os = "linux")]
+    cuda_nv12: Option<Weak<crate::linux_gpu::CudaNv12Frame>>,
     width: u32,
     height: u32,
     format: PixelFormat,
@@ -272,8 +304,30 @@ impl DecodedFrameStorageIdentity {
             (None, None) => true,
             _ => false,
         };
+        #[cfg(target_os = "macos")]
+        let same_platform_backing = match (&self.image_buf_backing, &other.image_buf_backing) {
+            (Some(a), Some(b)) => a.ptr_eq(b),
+            (None, None) => true,
+            _ => false,
+        };
+        #[cfg(target_os = "windows")]
+        let same_platform_backing =
+            match (&self.d3d11_texture_backing, &other.d3d11_texture_backing) {
+                (Some(a), Some(b)) => a.ptr_eq(b),
+                (None, None) => true,
+                _ => false,
+            };
+        #[cfg(target_os = "linux")]
+        let same_platform_backing = match (&self.cuda_nv12, &other.cuda_nv12) {
+            (Some(a), Some(b)) => a.ptr_eq(b),
+            (None, None) => true,
+            _ => false,
+        };
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        let same_platform_backing = true;
         same_storage
             && same_ffmpeg_backing
+            && same_platform_backing
             && self.width == other.width
             && self.height == other.height
             && self.format == other.format
@@ -722,6 +776,12 @@ impl DecodedFrame {
                 .is_none()
                 .then(|| Arc::downgrade(&self.data)),
             ffmpeg_backing: self.ffmpeg_backing.as_ref().map(Arc::downgrade),
+            #[cfg(target_os = "macos")]
+            image_buf_backing: self.image_buf_backing.as_ref().map(Arc::downgrade),
+            #[cfg(target_os = "windows")]
+            d3d11_texture_backing: self.d3d11_texture_backing.as_ref().map(Arc::downgrade),
+            #[cfg(target_os = "linux")]
+            cuda_nv12: self.cuda_nv12.as_ref().map(Arc::downgrade),
             width: self.width,
             height: self.height,
             format: self.format,

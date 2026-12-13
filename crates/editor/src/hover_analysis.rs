@@ -135,7 +135,7 @@ pub fn analyze(
             let video_secs = ticks as f64 * seconds_per_tick;
             let time_ms = video_secs * 1000.0 + cursor_offset_ms;
             let stride = gray.stride(0);
-            let mut luma = Vec::with_capacity(width as usize * height as usize);
+            let mut luma = detector.take_luma_buffer();
             for row in gray.data(0).chunks(stride).take(height as usize) {
                 luma.extend_from_slice(&row[..width as usize]);
             }
@@ -332,6 +332,7 @@ struct HoverDetector {
     max_shift: i32,
     still_pointer: f32,
     frames: VecDeque<Frame>,
+    recycled_luma: Option<Vec<u8>>,
     first_index: usize,
     burst: Option<Burst>,
     last_active_ms: Option<f64>,
@@ -356,10 +357,21 @@ impl HoverDetector {
             max_shift: (MAX_SHIFT * scale).round() as i32,
             still_pointer: STILL_POINTER * scale,
             frames: VecDeque::with_capacity(RING_FRAMES),
+            recycled_luma: None,
             first_index: 0,
             burst: None,
             last_active_ms: None,
             changes: Vec::new(),
+        }
+    }
+
+    fn take_luma_buffer(&mut self) -> Vec<u8> {
+        match self.recycled_luma.take() {
+            Some(mut buf) => {
+                buf.clear();
+                buf
+            }
+            None => Vec::with_capacity(self.width * self.height),
         }
     }
 
@@ -388,7 +400,9 @@ impl HoverDetector {
 
         let index = self.first_index + self.frames.len();
         if self.frames.len() == RING_FRAMES {
-            self.frames.pop_front();
+            if let Some(evicted) = self.frames.pop_front() {
+                self.recycled_luma = Some(evicted.luma);
+            }
             self.first_index += 1;
         }
         let active = frame.active;
@@ -523,27 +537,62 @@ impl HoverDetector {
     fn mean_difference(&self, a: &[u8], b: &[u8], cx: usize, cy: usize, dx: i32, dy: i32) -> f32 {
         let (x0, x1, y0, y1) = self.probe_bounds(cx, cy);
         let (w, h) = (self.width as i32, self.height as i32);
+        let y_start = (y0 as i32).max(-dy);
+        let y_end = (y1 as i32).min(h - 1 - dy);
+        let x_start = (x0 as i32).max(-dx);
+        let x_end = (x1 as i32).min(w - 1 - dx);
+        if y_start > y_end || x_start > x_end {
+            return f32::INFINITY;
+        }
+        let span = (x_end - x_start + 1) as usize;
+        let count = ((y_end - y_start + 1) as u64) * (span as u64);
         let mut sum = 0u64;
-        let mut count = 0u64;
-        for y in y0 as i32..=y1 as i32 {
-            let sy = y + dy;
-            if !(0..h).contains(&sy) {
-                continue;
-            }
-            for x in x0 as i32..=x1 as i32 {
-                let sx = x + dx;
-                if !(0..w).contains(&sx) {
-                    continue;
-                }
-                sum += u64::from(a[(sy * w + sx) as usize].abs_diff(b[(y * w + x) as usize]));
-                count += 1;
+        for y in y_start..=y_end {
+            let src_row = ((y + dy) * w + x_start + dx) as usize;
+            let dst_row = (y * w + x_start) as usize;
+            let a_slice = &a[src_row..src_row + span];
+            let b_slice = &b[dst_row..dst_row + span];
+            for (&pa, &pb) in a_slice.iter().zip(b_slice) {
+                sum += u64::from(pa.abs_diff(pb));
             }
         }
-        if count == 0 {
-            f32::INFINITY
-        } else {
-            sum as f32 / count as f32
+        sum as f32 / count as f32
+    }
+
+    fn mean_difference_below(
+        &self,
+        a: &[u8],
+        b: &[u8],
+        (cx, cy): (usize, usize),
+        (dx, dy): (i32, i32),
+        threshold: f32,
+    ) -> bool {
+        let (x0, x1, y0, y1) = self.probe_bounds(cx, cy);
+        let (w, h) = (self.width as i32, self.height as i32);
+        let y_start = (y0 as i32).max(-dy);
+        let y_end = (y1 as i32).min(h - 1 - dy);
+        let x_start = (x0 as i32).max(-dx);
+        let x_end = (x1 as i32).min(w - 1 - dx);
+        if y_start > y_end || x_start > x_end {
+            return false;
         }
+        let span = (x_end - x_start + 1) as usize;
+        let count = ((y_end - y_start + 1) as u64) * (span as u64);
+        let count_f = count as f32;
+        let mut sum = 0u64;
+        for y in y_start..=y_end {
+            let src_row = ((y + dy) * w + x_start + dx) as usize;
+            let dst_row = (y * w + x_start) as usize;
+            let a_slice = &a[src_row..src_row + span];
+            let b_slice = &b[dst_row..dst_row + span];
+            for (&pa, &pb) in a_slice.iter().zip(b_slice) {
+                sum += u64::from(pa.abs_diff(pb));
+            }
+            if (sum as f32 / count_f) >= threshold {
+                return false;
+            }
+        }
+        (sum as f32 / count_f) < threshold
     }
 
     fn spread(&self, luma: &[u8], cx: usize, cy: usize) -> f32 {
@@ -583,13 +632,15 @@ impl HoverDetector {
         if base < 0.5 {
             return false;
         }
-        let mut best = base;
+        let threshold = base * SCROLL_RATIO;
         for shift in (1..=self.max_shift).filter(|s| *s <= 8 || s % 2 == 0) {
             for (dx, dy) in [(0, shift), (0, -shift), (shift, 0), (-shift, 0)] {
-                best = best.min(self.mean_difference(&a.luma, &b.luma, cx, cy, dx, dy));
+                if self.mean_difference_below(&a.luma, &b.luma, (cx, cy), (dx, dy), threshold) {
+                    return true;
+                }
             }
         }
-        best < base * SCROLL_RATIO
+        false
     }
 }
 
@@ -797,5 +848,30 @@ mod tests {
         ]));
         assert!(track.busy(2000.0));
         assert!(!track.busy(3400.0));
+    }
+
+    #[test]
+    fn mean_difference_below_matches_full_mean_difference() {
+        let mut state = 0x1234_5678u64;
+        let mut next_u8 = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (state >> 32) as u8
+        };
+        let (w, h) = (160, 90);
+        let a: Vec<u8> = (0..w * h).map(|_| next_u8()).collect();
+        let b: Vec<u8> = (0..w * h).map(|_| next_u8()).collect();
+        let detector = HoverDetector::new(w, h);
+        for (cx, cy) in [(0, 0), (10, 10), (80, 45), (159, 89)] {
+            let base = detector.mean_difference(&a, &b, cx, cy, 0, 0);
+            let threshold = base * SCROLL_RATIO;
+            for shift in [1, 4, 8, 12, 24] {
+                for (dx, dy) in [(0, shift), (0, -shift), (shift, 0), (-shift, 0)] {
+                    let full = detector.mean_difference(&a, &b, cx, cy, dx, dy) < threshold;
+                    let fast =
+                        detector.mean_difference_below(&a, &b, (cx, cy), (dx, dy), threshold);
+                    assert_eq!(fast, full, "mismatch at ({cx},{cy}) ({dx},{dy})");
+                }
+            }
+        }
     }
 }

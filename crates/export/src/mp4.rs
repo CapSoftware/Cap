@@ -300,6 +300,9 @@ impl Mp4ExportSettings {
         base: ExporterBase,
         on_progress: impl FnMut(u32) -> bool + Send + 'static,
     ) -> Result<PathBuf, String> {
+        if self.fps == 0 {
+            return Err("Export FPS must be greater than zero".to_string());
+        }
         info!("Exporting mp4 with settings: {:?}", &self);
         info!("Expected to render {} frames", base.total_frames(self.fps));
 
@@ -330,6 +333,9 @@ impl Mp4ExportSettings {
         self,
         base: ExporterBase,
     ) -> Result<FirstFrameQueuedBenchmark, String> {
+        if self.fps == 0 {
+            return Err("Export FPS must be greater than zero".to_string());
+        }
         let fps = self.fps;
         let output_size = ProjectUniforms::get_output_size(
             &base.render_constants.options,
@@ -1777,14 +1783,16 @@ fn fill_nv12_frame_direct(
 
     let uv_height = height / 2;
     let dst_uv_stride = frame.stride(1);
-    if dst_uv_stride == width {
-        let copy_len = uv_src.len().min(frame.data_mut(1).len());
+    if dst_uv_stride == y_stride {
+        let copy_len = (y_stride * uv_height)
+            .min(uv_src.len())
+            .min(frame.data_mut(1).len());
         frame.data_mut(1)[..copy_len].copy_from_slice(&uv_src[..copy_len]);
     } else {
         for row in 0..uv_height {
-            let src_start = row * width;
+            let src_start = row * y_stride;
             let dst_start = row * dst_uv_stride;
-            let copy_width = width.min(dst_uv_stride);
+            let copy_width = width.min(y_stride).min(dst_uv_stride);
             if src_start + copy_width <= uv_src.len()
                 && dst_start + copy_width <= frame.data_mut(1).len()
             {
@@ -1852,7 +1860,7 @@ fn save_screenshot_from_nv12(
         width,
         height,
         y_stride,
-        width,
+        y_stride,
         &mut rgba,
         cap_rendering::cpu_yuv::YuvMatrix::Bt709,
     );
@@ -2684,6 +2692,48 @@ mod tests {
                 let src_val = nv12_data[y_size + row * width as usize + col];
                 let dst_val = frame.data(1)[row * frame.stride(1) + col];
                 assert_eq!(src_val, dst_val, "UV mismatch at ({col}, {row})");
+            }
+        }
+    }
+
+    #[test]
+    fn fill_nv12_frame_respects_padded_y_stride_for_uv_plane() {
+        ffmpeg::init().unwrap();
+
+        let width = 8u32;
+        let height = 4u32;
+        let y_stride = 16u32;
+        let y_size = (y_stride * height) as usize;
+        let uv_size = (y_stride * (height / 2)) as usize;
+
+        let mut nv12_data = vec![0xAAu8; y_size + uv_size];
+        for row in 0..height as usize {
+            for col in 0..width as usize {
+                nv12_data[row * y_stride as usize + col] = (row * 16 + col) as u8;
+            }
+        }
+        for row in 0..(height / 2) as usize {
+            for col in 0..width as usize {
+                nv12_data[y_size + row * y_stride as usize + col] = (128 + row * 16 + col) as u8;
+            }
+        }
+
+        let input = Nv12ExportFrame {
+            nv12_data: SharedNv12Buffer::from_vec(nv12_data.clone()),
+            width,
+            height,
+            y_stride,
+            pts: 7,
+        };
+
+        let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, width, height);
+        fill_nv12_frame(&mut frame, &input);
+
+        for row in 0..(height / 2) as usize {
+            for col in 0..width as usize {
+                let expected = nv12_data[y_size + row * y_stride as usize + col];
+                let actual = frame.data(1)[row * frame.stride(1) + col];
+                assert_eq!(actual, expected, "padded UV mismatch at ({col}, {row})");
             }
         }
     }

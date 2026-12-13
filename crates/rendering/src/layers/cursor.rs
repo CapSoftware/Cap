@@ -64,6 +64,7 @@ pub struct CursorLayer {
     prev_is_svg_assets_enabled: Option<bool>,
     prev_cursor_type: Option<CursorType>,
     cursor_assets_preloaded: bool,
+    held_press_cache: HeldPressCache,
 }
 
 struct Statics {
@@ -243,6 +244,7 @@ impl CursorLayer {
             prev_is_svg_assets_enabled: None,
             prev_cursor_type: None,
             cursor_assets_preloaded: false,
+            held_press_cache: HeldPressCache::default(),
         }
     }
 
@@ -616,7 +618,7 @@ impl CursorLayer {
                         get_click_t(&cursor.clicks, time_ms, uniforms.cursor_event_order.clicks);
                     click_t * 1.0 + (1.0 - click_t) * CLICK_SHRINK_SIZE
                 }
-                CursorPressAnimation::Held => held_press_scale(
+                CursorPressAnimation::Held => self.held_press_cache.scale(
                     &cursor.clicks,
                     time_ms,
                     uniforms.cursor_event_order.clicks,
@@ -1149,17 +1151,292 @@ fn held_press_target(clicks: &[CursorClickEvent], time_ms: f64) -> f64 {
     }
 }
 
-/// One grid step of the press spring toward `target`, integrated in 1 ms
-/// substeps. While the scale still closes on its target faster than the
-/// undamped spring would carry it there, the step is critically damped, so
-/// it never overshoots.
-fn held_press_step(spring: PressSpring, value: &mut f64, velocity: &mut f64, target: f64) {
-    let distance = target - *value;
-    let omega = (spring.tension / spring.mass).sqrt();
-    let damping = if *velocity * distance > 0.0 && velocity.abs() > distance.abs() * omega {
-        spring
+#[derive(Default)]
+struct HeldPressCache {
+    spring_bits: Option<[u64; 3]>,
+    start_step_bits: u64,
+    step: f64,
+    value: f64,
+    velocity: f64,
+    previous: f64,
+    initial_down: bool,
+    window_events: Vec<(u64, bool)>,
+    sorted_clicks: Vec<CursorClickEvent>,
+    sorted_source_ptr: usize,
+    sorted_source_len: usize,
+    sorted_fingerprint: u64,
+}
+
+impl HeldPressCache {
+    fn fingerprint(clicks: &[CursorClickEvent]) -> u64 {
+        let mut h = 0xcbf29ce484222325u64 ^ (clicks.len() as u64);
+        let sample = |h: &mut u64, c: &CursorClickEvent| {
+            *h = h.wrapping_mul(0x100000001b3) ^ c.time_ms.to_bits();
+            *h = h.wrapping_mul(0x100000001b3) ^ u64::from(c.down);
+        };
+        if clicks.len() <= 32 {
+            for c in clicks {
+                sample(&mut h, c);
+            }
+        } else {
+            let step = (clicks.len() / 32).max(1);
+            let mut idx = 0;
+            while idx < clicks.len() {
+                sample(&mut h, &clicks[idx]);
+                idx += step;
+            }
+            if let Some(last) = clicks.last() {
+                sample(&mut h, last);
+            }
+        }
+        h
+    }
+
+    fn scale(
+        &mut self,
+        clicks: &[CursorClickEvent],
+        time_ms: f64,
+        clicks_ordered: bool,
+        spring: Option<PressSpring>,
+    ) -> f32 {
+        if !time_ms.is_finite() {
+            return 1.0;
+        }
+        if !clicks_ordered {
+            let ptr = clicks.as_ptr() as usize;
+            let len = clicks.len();
+            let fp = Self::fingerprint(clicks);
+            if self.sorted_source_ptr != ptr
+                || self.sorted_source_len != len
+                || self.sorted_fingerprint != fp
+            {
+                self.sorted_clicks.clear();
+                self.sorted_clicks.extend_from_slice(clicks);
+                self.sorted_clicks
+                    .sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
+                self.sorted_source_ptr = ptr;
+                self.sorted_source_len = len;
+                self.sorted_fingerprint = fp;
+                self.spring_bits = None;
+            }
+            let sorted = std::mem::take(&mut self.sorted_clicks);
+            let result = self.scale_ordered(&sorted, time_ms, spring);
+            self.sorted_clicks = sorted;
+            return result;
+        }
+        self.scale_ordered(clicks, time_ms, spring)
+    }
+
+    fn scale_ordered(
+        &mut self,
+        clicks: &[CursorClickEvent],
+        time_ms: f64,
+        spring: Option<PressSpring>,
+    ) -> f32 {
+        let Some(spring) = spring.filter(|spring| {
+            spring.tension > 0.0 && spring.mass > 0.0 && spring.friction.is_finite()
+        }) else {
+            return held_press_target(clicks, time_ms) as f32;
+        };
+
+        let Some(start) = held_press_start_time(clicks, time_ms) else {
+            return held_press_target(clicks, time_ms) as f32;
+        };
+
+        let start_step = (start / HELD_PRESS_STEP_MS).floor() - 1.0;
+        let start_time = start_step * HELD_PRESS_STEP_MS;
+        let spring_bits = [
+            spring.tension.to_bits(),
+            spring.mass.to_bits(),
+            spring.friction.to_bits(),
+        ];
+        let start_step_bits = start_step.to_bits();
+
+        let window_start = clicks.partition_point(|click| click.time_ms < start_time);
+        let initial_down = window_start
+            .checked_sub(1)
+            .is_some_and(|last| clicks[last].down);
+
+        let can_resume = self.spring_bits == Some(spring_bits)
+            && self.start_step_bits == start_step_bits
+            && self.initial_down == initial_down
+            && self.step * HELD_PRESS_STEP_MS <= time_ms + HELD_PRESS_STEP_MS
+            && (self.step - 1.0) * HELD_PRESS_STEP_MS < time_ms
+            && {
+                let cached_end = clicks.partition_point(|click| {
+                    click.time_ms <= self.step * HELD_PRESS_STEP_MS + HELD_PRESS_LOOKAHEAD_MS
+                });
+                let slice = &clicks[window_start..cached_end.max(window_start)];
+                slice.len() == self.window_events.len()
+                    && slice
+                        .iter()
+                        .zip(&self.window_events)
+                        .all(|(c, &(t, d))| c.time_ms.to_bits() == t && c.down == d)
+            };
+
+        let (mut step, mut value, mut velocity, mut previous) = if can_resume {
+            (self.step, self.value, self.velocity, self.previous)
+        } else {
+            let initial_value = held_press_target(clicks, start_time);
+            (start_step, initial_value, 0.0, initial_value)
+        };
+
+        let omega = (spring.tension / spring.mass).sqrt();
+        let critical_damping = spring
             .friction
-            .max(2.0 * (spring.mass * spring.tension).sqrt())
+            .max(2.0 * (spring.mass * spring.tension).sqrt());
+        let mut next_idx =
+            clicks.partition_point(|click| click.time_ms < (step + 1.0) * HELD_PRESS_STEP_MS);
+        let mut held_idx =
+            clicks.partition_point(|click| click.time_ms <= (step + 1.0) * HELD_PRESS_STEP_MS);
+
+        while step * HELD_PRESS_STEP_MS < time_ms {
+            previous = value;
+            step += 1.0;
+            let t = step * HELD_PRESS_STEP_MS;
+            let target = held_press_target_scan(clicks, t, &mut next_idx, &mut held_idx);
+            held_press_step_precomputed(
+                spring,
+                omega,
+                critical_damping,
+                &mut value,
+                &mut velocity,
+                target,
+            );
+        }
+
+        let end = step * HELD_PRESS_STEP_MS;
+        let cached_end =
+            clicks.partition_point(|click| click.time_ms <= end + HELD_PRESS_LOOKAHEAD_MS);
+        self.spring_bits = Some(spring_bits);
+        self.start_step_bits = start_step_bits;
+        self.step = step;
+        self.value = value;
+        self.velocity = velocity;
+        self.previous = previous;
+        self.initial_down = initial_down;
+        self.window_events.clear();
+        self.window_events.extend(
+            clicks[window_start..cached_end.max(window_start)]
+                .iter()
+                .map(|c| (c.time_ms.to_bits(), c.down)),
+        );
+
+        let u = ((time_ms - (end - HELD_PRESS_STEP_MS)) / HELD_PRESS_STEP_MS).clamp(0.0, 1.0);
+        (previous + (value - previous) * u) as f32
+    }
+}
+
+fn held_press_target_scan(
+    clicks: &[CursorClickEvent],
+    time_ms: f64,
+    next_idx: &mut usize,
+    held_idx: &mut usize,
+) -> f64 {
+    while let Some(click) = clicks.get(*next_idx) {
+        if click.time_ms < time_ms {
+            *next_idx += 1;
+        } else {
+            break;
+        }
+    }
+    if let Some(click) = clicks.get(*next_idx)
+        && click.time_ms - time_ms <= HELD_PRESS_LOOKAHEAD_MS
+    {
+        return if click.down { HELD_PRESS_SCALE } else { 1.0 };
+    }
+    while let Some(click) = clicks.get(*held_idx) {
+        if click.time_ms <= time_ms {
+            *held_idx += 1;
+        } else {
+            break;
+        }
+    }
+    if held_idx
+        .checked_sub(1)
+        .is_some_and(|last| clicks[last].down)
+    {
+        HELD_PRESS_SCALE
+    } else {
+        1.0
+    }
+}
+
+fn held_press_start_time(clicks: &[CursorClickEvent], time_ms: f64) -> Option<f64> {
+    let earliest = time_ms - HELD_PRESS_MAX_HISTORY_MS - HELD_PRESS_SETTLE_MS;
+    let first = clicks.partition_point(|click| click.time_ms < earliest);
+    let upcoming =
+        clicks.partition_point(|click| click.time_ms <= time_ms + HELD_PRESS_LOOKAHEAD_MS);
+    let window = &clicks[first..upcoming.max(first)];
+    let mut raw_i = window.len();
+    let mut look_i = window.len();
+    let mut start = None;
+
+    loop {
+        while raw_i > 0
+            && window[raw_i - 1]
+                .time_ms
+                .partial_cmp(&time_ms)
+                .is_none_or(|ordering| ordering.is_gt())
+        {
+            raw_i -= 1;
+        }
+        while look_i > 0
+            && (window[look_i - 1].time_ms - HELD_PRESS_LOOKAHEAD_MS)
+                .partial_cmp(&time_ms)
+                .is_none_or(|ordering| ordering.is_gt())
+        {
+            look_i -= 1;
+        }
+        let change = match (
+            raw_i.checked_sub(1).map(|i| window[i].time_ms),
+            look_i
+                .checked_sub(1)
+                .map(|i| window[i].time_ms - HELD_PRESS_LOOKAHEAD_MS),
+        ) {
+            (Some(a), Some(b)) => {
+                if a.total_cmp(&b).is_ge() {
+                    raw_i -= 1;
+                    a
+                } else {
+                    look_i -= 1;
+                    b
+                }
+            }
+            (Some(a), None) => {
+                raw_i -= 1;
+                a
+            }
+            (None, Some(b)) => {
+                look_i -= 1;
+                b
+            }
+            (None, None) => break,
+        };
+        if start.unwrap_or(time_ms) - change >= HELD_PRESS_SETTLE_MS
+            || time_ms - change > HELD_PRESS_MAX_HISTORY_MS
+        {
+            break;
+        }
+        start = Some(change);
+    }
+    start
+}
+
+fn held_press_step_precomputed(
+    spring: PressSpring,
+    omega: f64,
+    critical_damping: f64,
+    value: &mut f64,
+    velocity: &mut f64,
+    target: f64,
+) {
+    if *velocity == 0.0 && *value == target {
+        return;
+    }
+    let distance = target - *value;
+    let damping = if *velocity * distance > 0.0 && velocity.abs() > distance.abs() * omega {
+        critical_damping
     } else {
         spring.friction
     };
@@ -1190,71 +1467,15 @@ fn held_press_step(spring: PressSpring, value: &mut f64, velocity: &mut f64, tar
 /// The held press scale at `time_ms`: the cursor's own spring easing toward
 /// 0.9 or 1.0 as `held_press_target` says, stepped on a fixed grid from the
 /// last moment it was at rest. With no spring (a raw cursor) the scale jumps.
+#[cfg(test)]
 fn held_press_scale(
     clicks: &[CursorClickEvent],
     time_ms: f64,
     clicks_ordered: bool,
     spring: Option<PressSpring>,
 ) -> f32 {
-    let sorted;
-    let clicks = if clicks_ordered {
-        clicks
-    } else {
-        let mut copy = clicks.to_vec();
-        copy.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
-        sorted = copy;
-        &sorted
-    };
-    if !time_ms.is_finite() {
-        return 1.0;
-    }
-    let Some(spring) = spring
-        .filter(|spring| spring.tension > 0.0 && spring.mass > 0.0 && spring.friction.is_finite())
-    else {
-        return held_press_target(clicks, time_ms) as f32;
-    };
-
-    // The target only changes at a button event or `HELD_PRESS_LOOKAHEAD_MS`
-    // before one. Walk back to the latest change with a settled gap before
-    // it; the spring rests there.
-    let earliest = time_ms - HELD_PRESS_MAX_HISTORY_MS - HELD_PRESS_SETTLE_MS;
-    let first = clicks.partition_point(|click| click.time_ms < earliest);
-    let upcoming =
-        clicks.partition_point(|click| click.time_ms <= time_ms + HELD_PRESS_LOOKAHEAD_MS);
-    let mut changes: Vec<f64> = clicks[first..upcoming.max(first)]
-        .iter()
-        .flat_map(|click| [click.time_ms - HELD_PRESS_LOOKAHEAD_MS, click.time_ms])
-        .filter(|&change| change <= time_ms)
-        .collect();
-    changes.sort_by(|a, b| b.total_cmp(a));
-    let mut start = None;
-    for change in changes {
-        if start.unwrap_or(time_ms) - change >= HELD_PRESS_SETTLE_MS
-            || time_ms - change > HELD_PRESS_MAX_HISTORY_MS
-        {
-            break;
-        }
-        start = Some(change);
-    }
-    let Some(start) = start else {
-        return held_press_target(clicks, time_ms) as f32;
-    };
-
-    // Each step eases toward the target at its end, so the scale starts
-    // moving on the first step that ends inside a new target.
-    let mut step = (start / HELD_PRESS_STEP_MS).floor() - 1.0;
-    let mut value = held_press_target(clicks, step * HELD_PRESS_STEP_MS);
-    let mut velocity = 0.0;
-    let mut previous = value;
-    while step * HELD_PRESS_STEP_MS < time_ms {
-        previous = value;
-        step += 1.0;
-        let target = held_press_target(clicks, step * HELD_PRESS_STEP_MS);
-        held_press_step(spring, &mut value, &mut velocity, target);
-    }
-    let end = step * HELD_PRESS_STEP_MS;
-    let u = ((time_ms - (end - HELD_PRESS_STEP_MS)) / HELD_PRESS_STEP_MS).clamp(0.0, 1.0);
-    (previous + (value - previous) * u) as f32
+    let mut cache = HeldPressCache::default();
+    cache.scale(clicks, time_ms, clicks_ordered, spring)
 }
 
 struct CursorTexture {
@@ -2346,5 +2567,112 @@ mod tests {
             cursor_path_kernel(&ProjectConfiguration::for_new_project()),
             1.0
         );
+    }
+
+    fn held_press_scale_reference(
+        clicks: &[CursorClickEvent],
+        time_ms: f64,
+        spring: PressSpring,
+    ) -> f32 {
+        let earliest = time_ms - HELD_PRESS_MAX_HISTORY_MS - HELD_PRESS_SETTLE_MS;
+        let first = clicks.partition_point(|click| click.time_ms < earliest);
+        let upcoming =
+            clicks.partition_point(|click| click.time_ms <= time_ms + HELD_PRESS_LOOKAHEAD_MS);
+        let mut changes: Vec<f64> = clicks[first..upcoming.max(first)]
+            .iter()
+            .flat_map(|click| [click.time_ms - HELD_PRESS_LOOKAHEAD_MS, click.time_ms])
+            .filter(|&change| change <= time_ms)
+            .collect();
+        changes.sort_by(|a, b| b.total_cmp(a));
+        let mut start = None;
+        for change in changes {
+            if start.unwrap_or(time_ms) - change >= HELD_PRESS_SETTLE_MS
+                || time_ms - change > HELD_PRESS_MAX_HISTORY_MS
+            {
+                break;
+            }
+            start = Some(change);
+        }
+        let Some(start) = start else {
+            return held_press_target(clicks, time_ms) as f32;
+        };
+        let mut step = (start / HELD_PRESS_STEP_MS).floor() - 1.0;
+        let mut value = held_press_target(clicks, step * HELD_PRESS_STEP_MS);
+        let mut velocity = 0.0;
+        let mut previous = value;
+        while step * HELD_PRESS_STEP_MS < time_ms {
+            previous = value;
+            step += 1.0;
+            let target = held_press_target(clicks, step * HELD_PRESS_STEP_MS);
+            let distance = target - value;
+            let omega = (spring.tension / spring.mass).sqrt();
+            let damping = if velocity * distance > 0.0 && velocity.abs() > distance.abs() * omega {
+                spring
+                    .friction
+                    .max(2.0 * (spring.mass * spring.tension).sqrt())
+            } else {
+                spring.friction
+            };
+            let substeps = HELD_PRESS_STEP_MS.ceil() as usize;
+            for substep in 1..=substeps {
+                let dt_ms = if substep as f64 > HELD_PRESS_STEP_MS {
+                    substep as f64 - HELD_PRESS_STEP_MS
+                } else {
+                    1.0
+                };
+                let dt = dt_ms / 1000.0;
+                let acceleration =
+                    (-(value - target) * spring.tension - velocity * damping) / spring.mass;
+                let next_velocity = velocity + acceleration * dt;
+                let next_value = value + next_velocity * dt;
+                if next_velocity.abs() < HELD_PRESS_PRECISION
+                    && (next_value - target).abs() < HELD_PRESS_PRECISION
+                {
+                    value = target;
+                    velocity = 0.0;
+                    break;
+                }
+                value = next_value;
+                velocity = next_velocity;
+            }
+        }
+        let end = step * HELD_PRESS_STEP_MS;
+        let u = ((time_ms - (end - HELD_PRESS_STEP_MS)) / HELD_PRESS_STEP_MS).clamp(0.0, 1.0);
+        (previous + (value - previous) * u) as f32
+    }
+
+    #[test]
+    fn held_press_cache_is_bit_identical_to_reference_across_playback_seeks_and_edits() {
+        let spring = new_project_press_spring().unwrap();
+        let mut clicks = Vec::new();
+        for i in 0..40 {
+            let base = 400.0 + f64::from(i) * 1450.0;
+            clicks.push(click_event(base, true));
+            clicks.push(click_event(
+                base + if i % 3 == 0 { 650.0 } else { 90.0 },
+                false,
+            ));
+        }
+
+        let mut cache = HeldPressCache::default();
+        for frame in 0..3600u32 {
+            let t = f64::from(frame) * (1000.0 / 60.0);
+            let expected = held_press_scale_reference(&clicks, t, spring);
+            let actual = cache.scale(&clicks, t, true, Some(spring));
+            assert_eq!(actual.to_bits(), expected.to_bits(), "frame {frame}");
+        }
+
+        for frame in (0..600u32).rev().step_by(7) {
+            let t = f64::from(frame) * (1000.0 / 60.0);
+            let expected = held_press_scale_reference(&clicks, t, spring);
+            let actual = cache.scale(&clicks, t, true, Some(spring));
+            assert_eq!(actual.to_bits(), expected.to_bits(), "seek frame {frame}");
+        }
+
+        clicks[4].down = false;
+        let t = 3400.0;
+        let expected = held_press_scale_reference(&clicks, t, spring);
+        let actual = cache.scale(&clicks, t, true, Some(spring));
+        assert_eq!(actual.to_bits(), expected.to_bits(), "edited click");
     }
 }

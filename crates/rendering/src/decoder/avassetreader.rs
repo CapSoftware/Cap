@@ -110,81 +110,92 @@ struct ImageBufProcessor {
     matrix: YuvMatrix,
 }
 
+unsafe extern "C" {
+    fn CVPixelBufferGetBaseAddress(buffer: *const std::ffi::c_void) -> *const u8;
+    fn CVPixelBufferGetBytesPerRow(buffer: *const std::ffi::c_void) -> usize;
+}
+
 impl ImageBufProcessor {
     fn new(matrix: YuvMatrix) -> Self {
         Self { matrix }
     }
 
+    fn single_plane_slice(image_buf: &cv::ImageBuf) -> Option<(&[u8], usize)> {
+        let height = image_buf.height();
+        let (ptr, bytes_per_row) = if image_buf.plane_count() == 0 {
+            let raw = (image_buf as *const cv::ImageBuf).cast::<std::ffi::c_void>();
+            (unsafe { CVPixelBufferGetBaseAddress(raw) }, unsafe {
+                CVPixelBufferGetBytesPerRow(raw)
+            })
+        } else {
+            (
+                image_buf.plane_base_address(0),
+                image_buf.plane_bytes_per_row(0),
+            )
+        };
+        let total = bytes_per_row.checked_mul(height)?;
+        if ptr.is_null() || total == 0 {
+            return None;
+        }
+        Some((
+            unsafe { std::slice::from_raw_parts(ptr, total) },
+            bytes_per_row,
+        ))
+    }
+
     fn extract_raw(&self, image_buf: &mut R<cv::ImageBuf>) -> (Vec<u8>, PixelFormat, u32, u32) {
         let pixel_format =
             cap_video_decode::avassetreader::pixel_format_to_pixel(image_buf.pixel_format());
+        let width = image_buf.width();
+        let height = image_buf.height();
+        let black_frame = || {
+            (
+                vec![0u8; width.saturating_mul(height).saturating_mul(4)],
+                PixelFormat::Rgba,
+                width as u32 * 4,
+                0,
+            )
+        };
 
-        unsafe {
-            image_buf
-                .lock_base_addr(LockFlags::READ_ONLY)
-                .result()
-                .unwrap();
+        if unsafe { image_buf.lock_base_addr(LockFlags::READ_ONLY).result() }.is_err() {
+            return black_frame();
         }
 
         let result = match pixel_format {
-            format::Pixel::RGBA => {
-                let bytes_per_row = image_buf.plane_bytes_per_row(0);
-                let width = image_buf.width();
-                let height = image_buf.height();
-
-                let slice = unsafe {
-                    std::slice::from_raw_parts::<'static, _>(
-                        image_buf.plane_base_address(0),
-                        bytes_per_row * height,
-                    )
-                };
-
-                let bytes = copy_rgba_plane(slice, bytes_per_row, width, height);
-                (bytes, PixelFormat::Rgba, width as u32 * 4, 0)
-            }
-            format::Pixel::BGRA => {
-                let bytes_per_row = image_buf.plane_bytes_per_row(0);
-                let width = image_buf.width();
-                let height = image_buf.height();
-
-                let slice = unsafe {
-                    std::slice::from_raw_parts::<'static, _>(
-                        image_buf.plane_base_address(0),
-                        bytes_per_row * height,
-                    )
-                };
-
-                let bytes = copy_bgra_to_rgba(slice, bytes_per_row, width, height);
-                (bytes, PixelFormat::Rgba, width as u32 * 4, 0)
-            }
+            format::Pixel::RGBA => match Self::single_plane_slice(image_buf.as_ref()) {
+                Some((slice, bytes_per_row)) => {
+                    let bytes = copy_rgba_plane(slice, bytes_per_row, width, height);
+                    (bytes, PixelFormat::Rgba, width as u32 * 4, 0)
+                }
+                None => black_frame(),
+            },
+            format::Pixel::BGRA => match Self::single_plane_slice(image_buf.as_ref()) {
+                Some((slice, bytes_per_row)) => {
+                    let bytes = copy_bgra_to_rgba(slice, bytes_per_row, width, height);
+                    (bytes, PixelFormat::Rgba, width as u32 * 4, 0)
+                }
+                None => black_frame(),
+            },
             format::Pixel::NV12 => {
                 let y_stride = image_buf.plane_bytes_per_row(0);
                 let uv_stride = image_buf.plane_bytes_per_row(1);
                 let y_height = image_buf.plane_height(0);
                 let uv_height = image_buf.plane_height(1);
-
                 let y_size = y_stride * y_height;
                 let uv_size = uv_stride * uv_height;
+                let y_ptr = image_buf.plane_base_address(0);
+                let uv_ptr = image_buf.plane_base_address(1);
 
-                let y_slice = unsafe {
-                    std::slice::from_raw_parts::<'static, _>(
-                        image_buf.plane_base_address(0),
-                        y_size,
-                    )
-                };
-
-                let uv_slice = unsafe {
-                    std::slice::from_raw_parts::<'static, _>(
-                        image_buf.plane_base_address(1),
-                        uv_size,
-                    )
-                };
-
-                let mut data = Vec::with_capacity(y_size + uv_size);
-                data.extend_from_slice(y_slice);
-                data.extend_from_slice(uv_slice);
-
-                (data, PixelFormat::Nv12, y_stride as u32, uv_stride as u32)
+                if y_ptr.is_null() || uv_ptr.is_null() {
+                    black_frame()
+                } else {
+                    let y_slice = unsafe { std::slice::from_raw_parts(y_ptr, y_size) };
+                    let uv_slice = unsafe { std::slice::from_raw_parts(uv_ptr, uv_size) };
+                    let mut data = Vec::with_capacity(y_size + uv_size);
+                    data.extend_from_slice(y_slice);
+                    data.extend_from_slice(uv_slice);
+                    (data, PixelFormat::Nv12, y_stride as u32, uv_stride as u32)
+                }
             }
             format::Pixel::YUV420P => {
                 let y_stride = image_buf.plane_bytes_per_row(0);
@@ -192,45 +203,39 @@ impl ImageBufProcessor {
                 let v_stride = image_buf.plane_bytes_per_row(2);
                 let y_height = image_buf.plane_height(0);
                 let uv_height = image_buf.plane_height(1);
-
                 let y_size = y_stride * y_height;
                 let u_size = u_stride * uv_height;
                 let v_size = v_stride * uv_height;
+                let y_ptr = image_buf.plane_base_address(0);
+                let u_ptr = image_buf.plane_base_address(1);
+                let v_ptr = image_buf.plane_base_address(2);
 
-                let y_slice = unsafe {
-                    std::slice::from_raw_parts::<'static, _>(
-                        image_buf.plane_base_address(0),
-                        y_size,
-                    )
-                };
+                if y_ptr.is_null() || u_ptr.is_null() || v_ptr.is_null() {
+                    black_frame()
+                } else {
+                    let y_slice = unsafe { std::slice::from_raw_parts(y_ptr, y_size) };
+                    let u_slice = unsafe { std::slice::from_raw_parts(u_ptr, u_size) };
+                    let v_slice = unsafe { std::slice::from_raw_parts(v_ptr, v_size) };
 
-                let u_slice = unsafe {
-                    std::slice::from_raw_parts::<'static, _>(
-                        image_buf.plane_base_address(1),
-                        u_size,
-                    )
-                };
-
-                let v_slice = unsafe {
-                    std::slice::from_raw_parts::<'static, _>(
-                        image_buf.plane_base_address(2),
-                        v_size,
-                    )
-                };
-
-                let mut data = Vec::with_capacity(y_size + u_size + v_size);
-                data.extend_from_slice(y_slice);
-                data.extend_from_slice(u_slice);
-                data.extend_from_slice(v_slice);
-
-                (data, PixelFormat::Yuv420p, y_stride as u32, u_stride as u32)
+                    let mut data = Vec::with_capacity(y_size + u_size * 2);
+                    data.extend_from_slice(y_slice);
+                    data.extend_from_slice(u_slice);
+                    if v_stride == u_stride {
+                        data.extend_from_slice(v_slice);
+                    } else {
+                        let copy_width = width.div_ceil(2).min(u_stride).min(v_stride);
+                        for row in 0..uv_height {
+                            let src_start = row * v_stride;
+                            let row_start = data.len();
+                            data.resize(row_start + u_stride, 0);
+                            data[row_start..row_start + copy_width]
+                                .copy_from_slice(&v_slice[src_start..src_start + copy_width]);
+                        }
+                    }
+                    (data, PixelFormat::Yuv420p, y_stride as u32, u_stride as u32)
+                }
             }
-            _ => {
-                let width = image_buf.width();
-                let height = image_buf.height();
-                let black_frame = vec![0u8; width * height * 4];
-                (black_frame, PixelFormat::Rgba, width as u32 * 4, 0)
-            }
+            _ => black_frame(),
         };
 
         unsafe { image_buf.unlock_lock_base_addr(LockFlags::READ_ONLY) };
@@ -1836,5 +1841,42 @@ mod tests {
             health.record_empty_iteration();
         }
         assert!(!health.needs_recreation(50, 100));
+    }
+
+    #[test]
+    fn extract_raw_handles_non_planar_bgra_pixel_buffer() {
+        let (width, height) = (8usize, 4usize);
+        let mut pixel_buf = cv::PixelBuf::new(width, height, cv::PixelFormat::_32_BGRA, None)
+            .expect("create BGRA pixel buffer");
+        assert_eq!(pixel_buf.plane_count(), 0);
+        unsafe {
+            pixel_buf
+                .lock_base_addr(LockFlags::DEFAULT)
+                .result()
+                .unwrap();
+            let raw = (pixel_buf.as_ref() as *const cv::ImageBuf).cast::<std::ffi::c_void>();
+            let base = CVPixelBufferGetBaseAddress(raw).cast_mut();
+            let stride = CVPixelBufferGetBytesPerRow(raw);
+            for y in 0..height {
+                for x in 0..width {
+                    let off = y * stride + x * 4;
+                    *base.add(off) = 10;
+                    *base.add(off + 1) = 20;
+                    *base.add(off + 2) = 30;
+                    *base.add(off + 3) = 255;
+                }
+            }
+            pixel_buf.unlock_lock_base_addr(LockFlags::DEFAULT);
+        }
+
+        let processor = ImageBufProcessor::new(YuvMatrix::Bt709);
+        let (bytes, fmt, stride, uv_stride) = processor.extract_raw(&mut pixel_buf);
+        assert_eq!(fmt, PixelFormat::Rgba);
+        assert_eq!(stride, width as u32 * 4);
+        assert_eq!(uv_stride, 0);
+        assert_eq!(bytes.len(), width * height * 4);
+        for pixel in bytes.chunks_exact(4) {
+            assert_eq!(pixel, [30, 20, 10, 255]);
+        }
     }
 }

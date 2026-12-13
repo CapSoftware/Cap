@@ -395,10 +395,12 @@ impl ShapeLayer {
             }
         }
 
-        if !self.label_texts.is_empty() || self.labels.is_some() {
+        if !self.label_texts.is_empty() {
             let labels = self
                 .labels
                 .get_or_insert_with(|| TextLayer::new(device, queue));
+            labels.prepare_mixed(device, queue, output_size, &self.label_texts);
+        } else if let Some(labels) = &mut self.labels {
             labels.prepare_mixed(device, queue, output_size, &self.label_texts);
         }
     }

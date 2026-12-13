@@ -256,6 +256,7 @@ pub struct KeyboardLayer {
     keycap_buffers: Vec<Option<(ShapedKeyboardText, Buffer)>>,
     keycap_labels: Vec<PlacedLabel>,
     keycap_mode: bool,
+    keycap_last_scaled: bool,
 }
 
 impl KeyboardLayer {
@@ -378,6 +379,7 @@ impl KeyboardLayer {
             keycap_buffers: Vec::new(),
             keycap_labels: Vec::new(),
             keycap_mode: false,
+            keycap_last_scaled: false,
         }
     }
 
@@ -1205,15 +1207,24 @@ impl KeyboardLayer {
         if self.keycap_buffers.len() <= slot {
             self.keycap_buffers.resize_with(slot + 1, || None);
         }
-        let shaped = ShapedKeyboardText {
-            text: text.to_string(),
-            font_size: size.to_bits(),
-            wrap_width: 0,
-            family,
-            weight,
-        };
-        let fresh = !matches!(&self.keycap_buffers[slot], Some((held, _)) if *held == shaped);
+        let font_size = size.to_bits();
+        let fresh = !matches!(
+            &self.keycap_buffers[slot],
+            Some((held, _))
+                if held.text == text
+                    && held.font_size == font_size
+                    && held.wrap_width == 0
+                    && held.family == family
+                    && held.weight == weight
+        );
         if fresh {
+            let shaped = ShapedKeyboardText {
+                text: text.to_string(),
+                font_size,
+                wrap_width: 0,
+                family,
+                weight,
+            };
             let metrics = Metrics::new(size, size * 1.2);
             let mut buffer = Buffer::new(&mut self.font_system, metrics);
             buffer.set_size(&mut self.font_system, None, None);
@@ -1359,13 +1370,23 @@ impl KeyboardLayer {
         // that has to shrink keeps both its measured and its drawn labels
         // shaped from one frame to the next.
         let mut cap_height = frame.font_size * KEYCAP_HEIGHT_PER_SIZE;
-        let measured =
-            self.layout_keycap_row(&caps, cap_height, frame.style, face, MAX_KEYCAPS * 4);
+        let probe_slot = if self.keycap_last_scaled {
+            MAX_KEYCAPS * 4
+        } else {
+            0
+        };
+        let measured = self.layout_keycap_row(&caps, cap_height, frame.style, face, probe_slot);
         let total = row_width(&measured, cap_height);
-        if total > available {
+        let scaled = total > available;
+        self.keycap_last_scaled = scaled;
+        let sizes = if scaled {
             cap_height *= available / total;
-        }
-        let sizes = self.layout_keycap_row(&caps, cap_height, frame.style, face, 0);
+            self.layout_keycap_row(&caps, cap_height, frame.style, face, 0)
+        } else if probe_slot != 0 {
+            self.layout_keycap_row(&caps, cap_height, frame.style, face, 0)
+        } else {
+            measured
+        };
         let from_sizes = if from_caps.is_empty() {
             Vec::new()
         } else {

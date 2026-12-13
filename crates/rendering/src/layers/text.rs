@@ -484,6 +484,9 @@ impl TextLayer {
         texts: &[PreparedText],
         force_segmented: bool,
     ) {
+        if texts.is_empty() && self.buffers.is_empty() && self.draws.is_empty() {
+            return;
+        }
         self.text_atlas.trim();
         self.previous_buffers = std::mem::take(&mut self.buffer_keys)
             .into_iter()
@@ -571,11 +574,14 @@ impl TextLayer {
 
             let staggered = text.stagger_in.is_some_and(|edge| edge.progress < 1.0)
                 || text.stagger_out.is_some_and(|edge| edge.progress < 1.0);
-            let mut unit_alpha = vec![1.0f32; content.len()];
-            if staggered {
-                stagger_alpha_by_byte(content, text.stagger_in, &mut unit_alpha);
-                stagger_alpha_by_byte(content, text.stagger_out, &mut unit_alpha);
-            }
+            let unit_alpha = if staggered {
+                let mut alpha_buf = vec![1.0f32; content.len()];
+                stagger_alpha_by_byte(content, text.stagger_in, &mut alpha_buf);
+                stagger_alpha_by_byte(content, text.stagger_out, &mut alpha_buf);
+                Some(alpha_buf)
+            } else {
+                None
+            };
             let gradient = text
                 .gradient_color
                 .map(|to| gradient_by_byte(&self.buffers[plain], content, text.color, to));
@@ -588,7 +594,7 @@ impl TextLayer {
                         offsets: Vec<[f32; 2]>,
                         is_main: bool| {
                 let gradient = if is_main { gradient.as_deref() } else { None };
-                if !staggered && gradient.is_none() {
+                if unit_alpha.is_none() && gradient.is_none() {
                     return Pass {
                         buffer: plain,
                         color: to_color(rgb, pass_alpha),
@@ -598,7 +604,8 @@ impl TextLayer {
                 let colors: Vec<Color> = (0..content.len())
                     .map(|byte| {
                         let rgb = gradient.map_or(rgb, |colors| colors[byte]);
-                        to_color(rgb, pass_alpha * unit_alpha[byte])
+                        let a = unit_alpha.as_ref().map_or(1.0, |u| u[byte]);
+                        to_color(rgb, pass_alpha * a)
                     })
                     .collect();
                 Pass {
