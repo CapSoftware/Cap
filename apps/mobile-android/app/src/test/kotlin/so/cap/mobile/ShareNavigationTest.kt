@@ -3,18 +3,77 @@ package so.cap.mobile
 import androidx.navigation3.runtime.NavKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import so.cap.kit.CapId
+import so.cap.kit.DeepLink
+import so.cap.kit.RecorderLaunchMode
 import so.cap.kit.ShareLinkParser
 import so.cap.kit.ShareTarget
 import so.cap.mobile.features.home.CapsPath
+import so.cap.mobile.features.permissions.PermissionOutcome
+import so.cap.mobile.features.record.RecordPhase
+import so.cap.mobile.features.record.RecorderLaunchRequests
 
 class ShareNavigationTest {
     private val folder = Route.Folder("folder", "Demos", "space")
     private val origin = listOf(Route.Main, Route.Caps, folder)
     private val id = checkNotNull(CapId.parse("demo"))
     private val target = ShareTarget(id, 8.0, "reply_2")
+
+    @Test
+    fun decliningCameraAccessConsumesOnlyTheStartThatAsked() {
+        for (outcome in listOf(PermissionOutcome.Denied, PermissionOutcome.Cancelled)) {
+            val launches = RecorderLaunchRequests()
+            val link = DeepLink.OpenRecorder(RecorderLaunchMode.INSTANT, start = true)
+            launches.offer(link)
+            val first = checkNotNull(launches.pending)
+            launches.awaitCamera(first)
+            launches.cameraResult(outcome)
+            assertNull(launches.pending)
+            assertFalse(launches.takeCameraStart(first, RecordPhase.Ready))
+
+            launches.offer(link)
+            launches.awaitCamera(checkNotNull(launches.pending))
+            launches.offer(link.copy())
+            val next = checkNotNull(launches.pending)
+            launches.awaitCamera(next)
+            launches.cameraResult(outcome)
+            assertSame(next, launches.pending)
+        }
+    }
+
+    @Test
+    fun grantingCameraAccessKeepsTheStartUntilTheCameraIsReady() {
+        val launches = RecorderLaunchRequests()
+        launches.offer(DeepLink.OpenRecorder(RecorderLaunchMode.INSTANT, start = true))
+        val request = checkNotNull(launches.pending)
+        launches.awaitCamera(request)
+        launches.cameraResult(PermissionOutcome.Granted)
+        assertFalse(launches.takeCameraStart(request, RecordPhase.Preparing))
+        assertTrue(launches.takeCameraStart(request, RecordPhase.Ready))
+        assertFalse(launches.takeCameraStart(request, RecordPhase.Ready))
+    }
+
+    @Test
+    fun cameraRetryCannotStartAnAbandonedRequestOrConsumeItsReplacement() {
+        val launches = RecorderLaunchRequests()
+        val link = DeepLink.OpenRecorder(RecorderLaunchMode.INSTANT, start = true)
+        launches.offer(link)
+        val failed = checkNotNull(launches.pending)
+        val unavailable = RecordPhase.Unavailable("The camera disconnected.")
+        assertFalse(launches.takeCameraStart(failed, RecordPhase.Preparing))
+        assertFalse(launches.takeCameraStart(failed, unavailable))
+        assertNull(launches.pending)
+        assertFalse(launches.takeCameraStart(failed, RecordPhase.Ready))
+
+        launches.offer(link.copy())
+        val next = checkNotNull(launches.pending)
+        assertFalse(launches.takeCameraStart(failed, unavailable))
+        assertTrue(launches.takeCameraStart(next, RecordPhase.Ready))
+    }
 
     @Test
     fun openingAPastedLinkKeepsItsFullTarget() {
