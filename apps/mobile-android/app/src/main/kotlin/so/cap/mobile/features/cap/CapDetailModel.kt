@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.IOException
@@ -143,6 +144,20 @@ class CapDetailModel(
 
     var replyingTo: CapComment? by mutableStateOf(null)
         private set
+
+    private data class CommentDraft(
+        val text: String,
+        val parent: CapComment?,
+        val timestamp: Double?,
+    )
+
+    private val otherDrafts = mutableStateListOf<CommentDraft>()
+
+    internal val hasOtherDraft: Boolean
+        get() = otherDrafts.isNotEmpty()
+
+    private val hasCurrentDraft: Boolean
+        get() = draft.isNotEmpty() || replyingTo != null || composerTimestamp != null
 
     var highlightedCommentId: String? by mutableStateOf(target.commentId)
 
@@ -461,6 +476,18 @@ class CapDetailModel(
         replyingTo = null
     }
 
+    internal fun switchDraft() {
+        if (!hasOtherDraft || isSendingComment) return
+        if (hasCurrentDraft) otherDrafts.add(CommentDraft(draft, replyingTo, composerTimestamp))
+        restoreDraft(otherDrafts.removeAt(0))
+    }
+
+    private fun restoreDraft(saved: CommentDraft) {
+        draft = saved.text
+        replyingTo = saved.parent
+        composerTimestamp = saved.timestamp
+    }
+
     fun sendComment(): Job? {
         val detail = detail ?: return null
         val text = draft.trim().clippedToComment()
@@ -483,11 +510,8 @@ class CapDetailModel(
             } catch (failure: CapApiException) {
                 if (scope.isActive) {
                     removeLocal(placeholder.id)
-                    if (draft.isEmpty() && replyingTo == null) {
-                        draft = text
-                        replyingTo = parent
-                        composerTimestamp = timestamp
-                    }
+                    val failed = CommentDraft(text, parent, timestamp)
+                    if (hasCurrentDraft) otherDrafts.add(failed) else restoreDraft(failed)
                 }
                 session.toasts.show(failure.error)
             } finally {

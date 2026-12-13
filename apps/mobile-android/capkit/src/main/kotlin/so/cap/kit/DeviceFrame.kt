@@ -28,6 +28,7 @@ data class ScreenInsets(
     val height: Int,
     val statusBar: Int,
     val cutouts: List<InsetRect> = emptyList(),
+    val statusBarMayBeAbsent: Boolean = false,
 )
 
 @Serializable

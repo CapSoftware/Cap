@@ -1,9 +1,13 @@
 package so.cap.mobile.features.record
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import so.cap.kit.RecorderLaunchMode
+import so.cap.mobile.services.ScreenRecordingState
+import so.cap.mobile.services.StudioRecordingState
 
 class RecorderSurfaceStateTest {
     private fun capture(
@@ -12,6 +16,41 @@ class RecorderSurfaceStateTest {
         elapsedMillis: Long = 5_000,
         measuredAtMillis: Long = 10_000,
     ) = ActiveCapture(mode, paused, elapsedMillis, measuredAtMillis)
+
+    @Test
+    fun screenCountdownKeepsSharesPendingUntilCancelledOrStopped() {
+        val surface = recorderSurfaceState(emptyList(), null)
+        val studio = StudioRecordingState.Idle
+
+        assertTrue(surface.blocksShare(ScreenRecordingState.Counting(5_000), studio))
+        assertNull(surface.active)
+        assertEquals(RecorderSurfaceStatus.Idle, surface.status)
+        assertTrue(surface.blocksShare(ScreenRecordingState.Recording(5_000), studio))
+        val paused = ScreenRecordingState.Recording(5_000, pausedAt = 6_000)
+        assertTrue(surface.blocksShare(paused, studio))
+        assertFalse(surface.blocksShare(ScreenRecordingState.Idle, studio))
+    }
+
+    @Test
+    fun studioCountdownKeepsSharesPendingUntilCancelledOrStopped() {
+        val surface = recorderSurfaceState(emptyList(), null)
+        val screen = ScreenRecordingState.Idle
+
+        assertTrue(surface.blocksShare(screen, StudioRecordingState.Counting(5_000)))
+        assertNull(surface.active)
+        assertEquals(RecorderSurfaceStatus.Idle, surface.status)
+        assertTrue(surface.blocksShare(screen, StudioRecordingState.Recording(5_000)))
+        val paused = StudioRecordingState.Recording(5_000, pausedAt = 6_000)
+        assertTrue(surface.blocksShare(screen, paused))
+        assertFalse(surface.blocksShare(screen, StudioRecordingState.Idle))
+    }
+
+    @Test
+    fun cameraKeepsSharesPendingWhenScreenIsIdle() {
+        val surface = recorderSurfaceState(listOf(capture()), null)
+
+        assertTrue(surface.blocksShare(ScreenRecordingState.Idle, StudioRecordingState.Idle))
+    }
 
     @Test
     fun idleUsesTheChosenMode() {

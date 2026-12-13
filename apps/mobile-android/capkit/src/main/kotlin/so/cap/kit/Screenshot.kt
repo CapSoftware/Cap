@@ -109,13 +109,11 @@ data class ScreenshotProject(
     fun removing(id: String): ScreenshotProject =
         copy(annotations = annotations.filterNot { it.id == id })
 
-    fun cropping(rect: ScreenshotRect?): ScreenshotProject =
-        copy(
-            crop =
-                rect?.clamped(width, height, Screenshots.MIN_CROP)?.takeIf {
-                    it.width < width || it.height < height
-                }
-        )
+    fun cropping(rect: ScreenshotRect?): ScreenshotProject {
+        if (rect != null && minOf(width, height) < Screenshots.MIN_CROP) return this
+        val clamped = rect?.clamped(width, height, Screenshots.MIN_CROP)
+        return copy(crop = clamped?.takeIf { it.width < width || it.height < height })
+    }
 
     fun topmost(point: AnnotationPoint, slop: Double): Annotation? = annotations.lastOrNull {
         it.hit(point, slop)

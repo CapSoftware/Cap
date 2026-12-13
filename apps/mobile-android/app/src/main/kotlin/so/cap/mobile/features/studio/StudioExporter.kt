@@ -44,7 +44,6 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.OverlaySettings
 import androidx.media3.common.VideoCompositorSettings
 import androidx.media3.common.VideoFrameProcessingException
-import androidx.media3.common.util.Clock
 import androidx.media3.common.util.GlProgram
 import androidx.media3.common.util.GlUtil
 import androidx.media3.common.util.Size as MediaSize
@@ -62,7 +61,6 @@ import androidx.media3.effect.TextureOverlay
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.transformer.Codec
 import androidx.media3.transformer.Composition
-import androidx.media3.transformer.DefaultAssetLoaderFactory
 import androidx.media3.transformer.DefaultDecoderFactory
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.DefaultMuxer
@@ -209,25 +207,24 @@ fun startStudioExport(
     lateinit var polling: kotlinx.coroutines.Job
     lateinit var activeTransformer: Transformer
     var finished = false
+    val editFrames =
+        studioAudioFrames(project.clips, project.recording.duration, cameraRect != null)
 
-    fun transformer(preferSoftwareDecoders: Boolean): Transformer =
-        Transformer.Builder(context)
+    fun transformer(preferSoftwareDecoders: Boolean): Transformer {
+        val audio = editFrames?.let { StudioAudioEnd(context, it) }
+        val muxer = DefaultMuxer.Factory()
+        if (captionTiming != null) muxer.setVideoDurationUs(captionTiming.durationUs)
+        return Transformer.Builder(context)
             .setVideoMimeType(MimeTypes.VIDEO_H264)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .setPortraitEncodingEnabled(true)
-            .apply {
-                if (captionTiming != null) {
-                    setMuxerFactory(
-                        DefaultMuxer.Factory().setVideoDurationUs(captionTiming.durationUs)
-                    )
-                }
-            }
+            .setMuxerFactory(audio?.muxer(muxer) ?: muxer)
             .setAssetLoaderFactory(
-                DefaultAssetLoaderFactory(
+                studioAssetLoaders(
                     context,
                     decoderFactory(context, preferSoftwareDecoders),
-                    Clock.DEFAULT,
-                    null,
+                    screen,
+                    audio,
                 )
             )
             .setEncoderFactory(
@@ -235,7 +232,8 @@ fun startStudioExport(
                     DefaultEncoderFactory.Builder(context)
                         .setVideoEncoderSelector(::hardwareFirst)
                         .setEnableFallback(true)
-                        .build()
+                        .build(),
+                    audio,
                 )
             )
             .addListener(
@@ -274,6 +272,7 @@ fun startStudioExport(
                 }
             )
             .build()
+    }
 
     val initial = transformer(false)
     activeTransformer = initial
@@ -303,8 +302,17 @@ private fun isDecoderFailure(exception: ExportException) =
         exception.errorCode == ExportException.ERROR_CODE_DECODING_FAILED
 
 @OptIn(UnstableApi::class)
-internal class StudioEncoderFactory(private val delegate: Codec.EncoderFactory) :
-    Codec.EncoderFactory by delegate {
+internal class StudioEncoderFactory(
+    private val delegate: Codec.EncoderFactory,
+    private val audio: StudioAudioEnd? = null,
+) : Codec.EncoderFactory by delegate {
+    override fun audioNeedsEncoding() = audio?.hasSource == true || delegate.audioNeedsEncoding()
+
+    override fun createForAudioEncoding(format: Format, logSessionId: LogSessionId?): Codec {
+        val selected = delegate.createForAudioEncoding(format, logSessionId)
+        return audio?.encoder(selected, format) ?: selected
+    }
+
     override fun createForVideoEncoding(format: Format, logSessionId: LogSessionId?): Codec {
         val input =
             format.colorInfo
@@ -468,9 +476,8 @@ private fun screenSequence(
         )
     val items =
         project.clips.map { clip ->
-            EditedMediaItem.Builder(clipped(screen, clip.start, clip.end))
-                .setEffects(effects)
-                .build()
+            val item = clipped(screen, clip.start, clip.end, project.recording.duration)
+            EditedMediaItem.Builder(item).setEffects(effects).build()
         }
     return EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
         .addItems(items)
@@ -587,8 +594,11 @@ internal class CameraHold private constructor(private val file: File) {
     }
 }
 
-private fun clipped(file: File, start: Double, end: Double): MediaItem =
-    clipped(file, (start * 1000).roundToLong(), (end * 1000).roundToLong())
+private fun clipped(file: File, start: Double, end: Double, duration: Double): MediaItem {
+    val item = clipped(file, (start * 1000).roundToLong(), (end * 1000).roundToLong())
+    val natural = StudioNaturalEnd.of(end, duration) ?: return item
+    return item.buildUpon().setTag(natural).build()
+}
 
 private fun clipped(file: File, startMs: Long, endMs: Long): MediaItem =
     MediaItem.Builder()

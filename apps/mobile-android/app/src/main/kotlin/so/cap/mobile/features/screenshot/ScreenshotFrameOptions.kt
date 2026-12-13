@@ -26,6 +26,7 @@ import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapPanelScaffold
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.features.studio.CleanStatusBarRow
 import so.cap.mobile.features.studio.EditorPicker
 import so.cap.mobile.features.studio.PanelSwitchRow
 import so.cap.mobile.features.studio.PanelTextChoices
@@ -99,11 +100,10 @@ internal fun ScreenshotStyleOptions(
             }
         }
         if (model.canCleanStatusBar) {
-            PanelSwitchRow(
-                stringResource(R.string.device_status_bar),
-                device.cleanStatusBar,
-                { model.changeDevice(device.copy(cleanStatusBar = it)) },
-                subtitle = stringResource(R.string.device_status_bar_detail),
+            CleanStatusBarRow(
+                checked = device.cleanStatusBar,
+                needsConfirmation = model.project.insets?.statusBarMayBeAbsent == true,
+                onChange = { model.changeDevice(device.copy(cleanStatusBar = it)) },
             )
         } else {
             Text(
