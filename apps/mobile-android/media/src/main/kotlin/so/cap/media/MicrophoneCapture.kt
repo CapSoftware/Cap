@@ -17,8 +17,16 @@ class MicrophoneCapture(private val onAudio: (pcm: ByteArray, timeUs: Long) -> U
     fun start(): Boolean {
         if (record != null) return true
         val opened = open() ?: return false
-        opened.startRecording()
-        if (opened.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+        val started =
+            try {
+                opened.startRecording()
+                opened.recordingState == AudioRecord.RECORDSTATE_RECORDING
+            } catch (_: IllegalStateException) {
+                false
+            } catch (_: SecurityException) {
+                false
+            }
+        if (!started) {
             opened.release()
             return false
         }

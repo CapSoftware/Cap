@@ -184,6 +184,69 @@ class RecordModelTest {
     }
 
     @Test
+    fun disconnectingWhileOpeningTheCameraWaitsForRetry() {
+        val world = world()
+        val open = RecorderCommand.Open(Facing.FRONT)
+        world.model.prepare(cameraGranted = true, microphoneGranted = true)
+        world.model.cameraInterrupted()
+
+        assertEquals(RecordPhase.Unavailable("The camera disconnected."), world.model.phase)
+        runBlocking { world.model.record() }
+        assertEquals(listOf(open), commands)
+
+        world.model.prepare(cameraGranted = true, microphoneGranted = true)
+        assertEquals(RecordPhase.Preparing, world.model.phase)
+        world.model.cameraRunning(Facing.FRONT)
+        assertEquals(RecordPhase.Ready, world.model.phase)
+        assertEquals(listOf(open, open), commands)
+        assertTrue(world.recordings.jobs.isEmpty())
+    }
+
+    @Test
+    fun aLateDisconnectAfterClosingTheCameraDoesNotOfferRetry() {
+        val world = world()
+        world.model.prepare(cameraGranted = true, microphoneGranted = true)
+        world.model.pause()
+        world.model.cameraInterrupted()
+
+        assertEquals(RecordPhase.Preparing, world.model.phase)
+        assertEquals(listOf(RecorderCommand.Open(Facing.FRONT), RecorderCommand.Close), commands)
+    }
+
+    @Test
+    fun retryingAnInterruptedReopenCannotStartAnEarlierRecording() {
+        val probing = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val world =
+            world(
+                capVideoFrameRate = { _, _, fps ->
+                    probing.countDown()
+                    check(resume.await(5, TimeUnit.SECONDS))
+                    fps
+                }
+            )
+        world.ready()
+        runBlocking {
+            val recording = launch(Dispatchers.Default) { world.model.record() }
+            try {
+                assertTrue(probing.await(5, TimeUnit.SECONDS))
+                world.model.cameraInterrupted()
+                assertEquals(RecordPhase.Preparing, world.model.phase)
+                world.model.cameraInterrupted()
+                assertTrue(world.model.phase is RecordPhase.Unavailable)
+                world.ready()
+            } finally {
+                resume.countDown()
+            }
+            recording.join()
+        }
+
+        assertEquals(RecordPhase.Ready, world.model.phase)
+        assertFalse(commands.any { it is RecorderCommand.Start })
+        assertTrue(world.recordings.jobs.isEmpty())
+    }
+
+    @Test
     fun recordingStartsAJobAndCreatesTheCapWhileTheFirstFramesAreEncoded() {
         val world = world(folderId = "folder_1")
         val job = world.record()
@@ -259,6 +322,54 @@ class RecordModelTest {
 
         assertTrue(world.model.hasMicrophone)
         assertTrue(world.model.microphoneOn)
+    }
+
+    @Test
+    fun aFailedCameraMicrophoneCannotBeEnabledByPausingOrToggling() {
+        val world = world()
+        val job = world.record()
+
+        world.model.microphoneStartFailed(job.id)
+
+        assertTrue(world.model.isRecording)
+        assertTrue(world.model.hasMicrophone)
+        assertNull(world.model.cameraMicrophoneOn)
+        assertEquals(
+            "Microphone unavailable. Recording video without sound.",
+            world.session.toasts.current.value?.message,
+        )
+        world.model.toggleRecordingPause()
+        world.model.toggleMicrophone()
+        world.model.toggleRecordingPause()
+        world.model.toggleMicrophone()
+        assertNull(world.model.cameraMicrophoneOn)
+        assertTrue(commands.none { it is RecorderCommand.SetMicrophone })
+
+        world.model.stop()
+        world.model.recordingFinished(Result.success(4.0))
+        assertEquals(RecordingJob.Phase.UPLOADING, world.recordings.job(job.id)?.phase)
+        runBlocking { world.model.record() }
+        world.model.microphoneStartFailed(job.id)
+        assertEquals(true, world.model.cameraMicrophoneOn)
+    }
+
+    @Test
+    fun aFailedMutedCameraInputIsDifferentFromAWorkingMutedInput() {
+        val world = world(defaults = RecordingDefaults(microphoneOn = false))
+        val job = world.record()
+        assertEquals(false, world.model.cameraMicrophoneOn)
+
+        world.model.microphoneStartFailed(job.id)
+        world.model.toggleMicrophone()
+
+        assertNull(world.model.cameraMicrophoneOn)
+        assertTrue(commands.none { it is RecorderCommand.SetMicrophone })
+        world.model.discard()
+        runBlocking { world.model.record() }
+        assertEquals(false, world.model.cameraMicrophoneOn)
+        world.model.toggleMicrophone()
+        assertEquals(true, world.model.cameraMicrophoneOn)
+        assertEquals(RecorderCommand.SetMicrophone(true), commands.last())
     }
 
     @Test

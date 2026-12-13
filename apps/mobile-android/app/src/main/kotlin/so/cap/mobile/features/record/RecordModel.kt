@@ -103,6 +103,7 @@ class RecordModel(
     var isFlipping by mutableStateOf(false)
         private set
 
+    private var cameraAudioAvailable by mutableStateOf(false)
     private var jobId: String? = null
     private var limitJob: Job? = null
     private var stopping = false
@@ -124,6 +125,19 @@ class RecordModel(
 
     val limit: Duration?
         get() = if (session.isPro) null else FREE_LIMIT
+
+    val cameraMicrophoneOn: Boolean?
+        get() = if (isRecording && !cameraAudioAvailable) null else microphoneOn && hasMicrophone
+
+    fun microphoneStartFailed(jobId: String) {
+        if (this.jobId != jobId || !cameraAudioAvailable) return
+        cameraAudioAvailable = false
+        session.toasts.show(
+            "Microphone unavailable. Recording video without sound.",
+            R.drawable.ic_warning,
+            Toast.Style.Error,
+        )
+    }
 
     fun updateMicrophonePermission(granted: Boolean) {
         hasMicrophone = granted
@@ -216,6 +230,7 @@ class RecordModel(
                 hasAudio = hasMicrophone,
             )
         jobId = job.id
+        cameraAudioAvailable = job.hasAudio
         recordingRotation = rotationAtStart
         stopping = false
         RecordingUploads.markActive(job.id, true)
@@ -263,7 +278,7 @@ class RecordModel(
     }
 
     fun toggleMicrophone() {
-        if (!hasMicrophone) return
+        if (!hasMicrophone || cameraMicrophoneOn == null) return
         microphoneOn = !microphoneOn
         if (isRecording) send(RecorderCommand.SetMicrophone(microphoneOn))
     }
@@ -355,6 +370,9 @@ class RecordModel(
             stop()
         } else if (phase == RecordPhase.Ready) {
             reopen()
+        } else if (phase == RecordPhase.Preparing && wantsCamera) {
+            stateVersion++
+            phase = RecordPhase.Unavailable("The camera disconnected.")
         }
     }
 

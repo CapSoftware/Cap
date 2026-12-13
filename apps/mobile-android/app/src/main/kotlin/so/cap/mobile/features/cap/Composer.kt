@@ -6,9 +6,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -45,12 +49,20 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 
+internal val COMMENT_FIELD_HEIGHT = TextFieldDefaults.MinHeight
+internal val COMMENT_PADDING = 8.dp
+
+internal fun canStackComposerRows(height: Dp): Boolean =
+    height >= COMMENT_FIELD_HEIGHT + CapTheme.touchTarget
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CommentComposer(
     model: CapDetailModel,
@@ -58,6 +70,7 @@ internal fun CommentComposer(
     onFocusChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     compactReply: Boolean = false,
+    editorOnly: Boolean = false,
 ) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -89,7 +102,11 @@ internal fun CommentComposer(
     BoxWithConstraints(
         modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .then(if (editorOnly) Modifier.fillMaxHeight() else Modifier)
+            .padding(
+                horizontal = if (editorOnly) 8.dp else 16.dp,
+                vertical = if (editorOnly) 0.dp else COMMENT_PADDING,
+            )
             .clip(shape)
             .background(colors.panel)
             .border(
@@ -97,7 +114,8 @@ internal fun CommentComposer(
                 if (focused) colors.focus else colors.onCanvas.copy(alpha = 0.08f),
                 shape,
             )
-            .padding(horizontal = 4.dp)
+            .padding(horizontal = 4.dp),
+        contentAlignment = Alignment.Center,
     ) {
         val feedback =
             if (reply == null && player != null) {
@@ -113,15 +131,18 @@ internal fun CommentComposer(
                 val pixels = measure.measure(text, style = CapType.timeLink).size.width
                 with(LocalDensity.current) { pixels.toDp() } + 44.dp
             } else CapTheme.touchTarget
-        val stacked = hasTime && maxWidth - timeWidth < 160.dp * LocalDensity.current.fontScale
+        val singleRow = focused && WindowInsets.isImeVisible && !canStackComposerRows(maxHeight)
+        val stacked =
+            hasTime && !singleRow && maxWidth - timeWidth < 160.dp * LocalDensity.current.fontScale
+        val iconOnly = singleRow && maxWidth - timeWidth < CapTheme.touchTarget * 2 + 32.dp
         val timeToggle: @Composable () -> Unit = {
-            TimestampToggle(shown, feedback) {
+            TimestampToggle(shown, feedback, iconOnly) {
                 autoPin = it != null
                 model.composerTimestamp = it
             }
         }
         Column {
-            if (reply != null && !compactReply) {
+            if (reply != null && !compactReply && !singleRow) {
                 Row(
                     Modifier.fillMaxWidth().padding(start = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -141,22 +162,13 @@ internal fun CommentComposer(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    IconButton(
-                        onClick = model::cancelReply,
-                        modifier = Modifier.size(CapTheme.touchTarget),
-                    ) {
-                        Icon(
-                            painterResource(R.drawable.ic_cancel),
-                            contentDescription = stringResource(R.string.composer_cancel_reply),
-                            tint = colors.onCanvasSecondary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
+                    CancelReplyButton(model)
                 }
             } else if (stacked) {
                 timeToggle()
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (reply != null && !compactReply && singleRow) CancelReplyButton(model)
                 if (hasTime && !stacked) timeToggle()
                 TextField(
                     value = model.draft,
@@ -197,7 +209,7 @@ internal fun CommentComposer(
                             focusedIndicatorColor = Color.Transparent,
                             unfocusedIndicatorColor = Color.Transparent,
                         ),
-                    maxLines = if (compactReply) 1 else 3,
+                    maxLines = if (compactReply || singleRow) 1 else 3,
                 )
                 val label =
                     stringResource(
@@ -242,7 +254,24 @@ internal fun CommentComposer(
 }
 
 @Composable
-private fun TimestampToggle(shown: Double?, feedback: Double?, onChange: (Double?) -> Unit) {
+private fun CancelReplyButton(model: CapDetailModel) {
+    IconButton(onClick = model::cancelReply, modifier = Modifier.size(CapTheme.touchTarget)) {
+        Icon(
+            painterResource(R.drawable.ic_cancel),
+            contentDescription = stringResource(R.string.composer_cancel_reply),
+            tint = CapTheme.colors.onCanvasSecondary,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+private fun TimestampToggle(
+    shown: Double?,
+    feedback: Double?,
+    iconOnly: Boolean,
+    onChange: (Double?) -> Unit,
+) {
     val time = shown ?: feedback ?: return
     val label =
         if (shown != null) {
@@ -263,7 +292,7 @@ private fun TimestampToggle(shown: Double?, feedback: Double?, onChange: (Double
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (shown != null) {
+        if (shown != null && !iconOnly) {
             Text(
                 CapFormat.timestamp(shown),
                 modifier = Modifier.clearAndSetSemantics {},
@@ -272,10 +301,16 @@ private fun TimestampToggle(shown: Double?, feedback: Double?, onChange: (Double
             )
         }
         Icon(
-            painterResource(if (shown != null) R.drawable.ic_close else R.drawable.ic_schedule),
+            painterResource(
+                when {
+                    shown == null -> R.drawable.ic_schedule
+                    iconOnly -> R.drawable.ic_cap_time_marker
+                    else -> R.drawable.ic_close
+                }
+            ),
             contentDescription = null,
             tint = CapTheme.colors.link,
-            modifier = Modifier.size(if (shown != null) 16.dp else 22.dp),
+            modifier = Modifier.size(if (shown != null && !iconOnly) 16.dp else 22.dp),
         )
     }
 }

@@ -395,6 +395,7 @@ private fun Controls(
         onMode = {},
         phase = visualPhase,
         readout = readout,
+        cameraRecording = model.isRecording,
         dialSeconds = dialSeconds,
         shutterTitle =
             stringResource(
@@ -403,7 +404,7 @@ private fun Controls(
             ),
         caption = caption,
         clock = clock,
-        microphoneOn = model.microphoneOn && model.hasMicrophone,
+        microphoneOn = model.cameraMicrophoneOn,
         cameraOn = cameraOn,
         cameraVisible = true,
         cameraInteractive = false,
@@ -417,7 +418,7 @@ private fun Controls(
         onConfirmCameraDiscard = if (model.isRecording) onConfirmCameraDiscard else null,
         onPause = model::toggleRecordingPause,
         onMicrophone = {
-            if (model.hasMicrophone) {
+            if (model.isRecording || model.hasMicrophone) {
                 model.toggleMicrophone()
             } else {
                 permissions.ask(RuntimeAppPermission.Microphone) { outcome ->
