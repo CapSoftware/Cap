@@ -124,6 +124,24 @@ const trackPackets = async (input: Input) => {
 	}));
 };
 
+// MOV stores time on its own track scale, so copied timestamps can move by a few microseconds.
+// Anything under 100 us is rounding; a real audio shift against video is thousands of times larger.
+const TIMESTAMP_TOLERANCE_US = 100;
+
+const expectSamePackets = (
+	actual: Awaited<ReturnType<typeof trackPackets>>[number] | undefined,
+	expected: Awaited<ReturnType<typeof trackPackets>>[number] | undefined,
+) => {
+	expect(actual?.codec).toBe(expected?.codec);
+	expect(actual?.data).toEqual(expected?.data);
+	expect(actual?.timestamps.length).toBe(expected?.timestamps.length);
+	actual?.timestamps.forEach((timestamp, index) => {
+		expect(
+			Math.abs(timestamp - (expected?.timestamps[index] ?? Number.NaN)),
+		).toBeLessThanOrEqual(TIMESTAMP_TOLERANCE_US);
+	});
+};
+
 it("copies every video and audio packet from an MP4 into a MOV", async () => {
 	const bytes = await readFile(
 		join(__dirname, "../fixtures/mp4-with-audio.mp4"),
@@ -155,8 +173,8 @@ it("copies every video and audio packet from an MP4 into a MOV", async () => {
 	const [movVideo, movAudio] = await trackPackets(converted);
 	expect(sourceVideo?.codec).toBe("avc");
 	expect(sourceAudio?.codec).toBe("aac");
-	expect(movVideo).toEqual(sourceVideo);
-	expect(movAudio).toEqual(sourceAudio);
+	expectSamePackets(movVideo, sourceVideo);
+	expectSamePackets(movAudio, sourceAudio);
 	expect(await converted.computeDuration()).toBeCloseTo(
 		await source.computeDuration(),
 		1,
