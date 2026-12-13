@@ -39,11 +39,13 @@ export function checkMacosMinVersion(otoolOutput, maxDeploymentTarget) {
 
 export function checkMacosImports(dyldOutput) {
 	const forbidden = [];
+	let matchedImports = 0;
 	const linePattern =
 		/^\s*(?:0x[0-9a-fA-F]+\s+)?(\S+)\s+(\[weak-import\]\s+)?\(from\s+([^)]+)\)\s*$/;
 	for (const line of dyldOutput.split(/\r?\n/)) {
 		const match = linePattern.exec(line);
 		if (!match) continue;
+		matchedImports += 1;
 		const [, symbol, weakFlag, library] = match;
 		if (weakFlag) continue;
 		if (library === "VisionKit") {
@@ -56,6 +58,9 @@ export function checkMacosImports(dyldOutput) {
 		) {
 			forbidden.push(`${symbol} (from ${library})`);
 		}
+	}
+	if (matchedImports === 0) {
+		throw new Error("Could not parse any Mach-O imports from dyld_info output");
 	}
 	if (forbidden.length > 0) {
 		throw new Error(

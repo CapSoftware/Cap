@@ -37,6 +37,17 @@ test("allows macOS 12.3 ScreenCaptureKit symbols and weak-imported newer APIs", 
 	assert.doesNotThrow(() => checkMacosImports(dyldOutput));
 });
 
+test("rejects empty or unrecognized dyld_info output", () => {
+	assert.throws(
+		() => checkMacosImports(""),
+		/Could not parse any Mach-O imports/,
+	);
+	assert.throws(
+		() => checkMacosImports("unexpected header\nno imports here\n"),
+		/Could not parse any Mach-O imports/,
+	);
+});
+
 test("validates LC_BUILD_VERSION minos against deployment target", () => {
 	const ok = "      cmd LC_BUILD_VERSION\n    minos 12.3\n      sdk 26.5\n";
 	assert.equal(checkMacosMinVersion(ok, "12.3"), "12.3");
