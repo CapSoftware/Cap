@@ -98,6 +98,14 @@ const expectedCanonicals: Array<{ file: string; canonical: string }> = [
 		canonical: "https://cap.so/tools/convert/mp4-to-gif",
 	},
 	{
+		file: "(site)/tools/convert/gif-to-mp4/page.tsx",
+		canonical: "https://cap.so/tools/convert/gif-to-mp4",
+	},
+	{
+		file: "(site)/tools/convert/mp4-to-mov/page.tsx",
+		canonical: "https://cap.so/tools/convert/mp4-to-mov",
+	},
+	{
 		file: "(site)/tools/convert/mp4-to-mp3/page.tsx",
 		canonical: "https://cap.so/tools/convert/mp4-to-mp3",
 	},
