@@ -112,6 +112,7 @@ fun LibraryFolderRow(
     val count =
         pluralStringResource(R.plurals.folder_cap_count, folder.videoCount, folder.videoCount)
     val label = stringResource(R.string.folder_label, folder.name, count)
+    val shape = RoundedCornerShape(CapTheme.cardRadius)
     Column(
         modifier.fillMaxWidth().padding(horizontal = CapTheme.compactMargin).padding(top = 12.dp)
     ) {
@@ -119,9 +120,9 @@ fun LibraryFolderRow(
             modifier =
                 Modifier.fillMaxWidth()
                     .heightIn(min = 58.dp)
-                    .clip(RoundedCornerShape(CapTheme.cardRadius))
-                    .background(CapTheme.colors.panel)
+                    .background(CapTheme.colors.panel, shape)
                     .clickable(role = Role.Button, onClick = { onOpen(folder) })
+                    .clip(shape)
                     .padding(horizontal = 14.dp, vertical = 10.dp)
                     .clearAndSetSemantics { contentDescription = label },
             horizontalArrangement = Arrangement.spacedBy(10.dp),

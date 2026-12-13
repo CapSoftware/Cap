@@ -218,6 +218,16 @@ private fun LoadedContent(
     val owned = detail.cap.isOwned(session.credentials.userId)
     val scope = rememberCoroutineScope()
     var isRefreshing by remember { mutableStateOf(false) }
+    val refresh: () -> Unit = {
+        scope.launch {
+            isRefreshing = true
+            try {
+                model.refresh().join()
+            } finally {
+                isRefreshing = false
+            }
+        }
+    }
     val chapters = if (detail.viewer.settings.disableChapters) emptyList() else detail.chapters
     val playable = player?.takeUnless {
         model.playbackFailed || detail.viewer.isScreenshot || detail.viewer.overShareLimit
@@ -232,42 +242,51 @@ private fun LoadedContent(
         FullscreenPlayer(playable, detail.cap.title, chapters, model.captions)
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val stageHeight = capPlayerStageHeight(maxWidth, maxHeight, playable != null)
-        val available = (maxHeight - 96.dp).coerceAtLeast(maxHeight / 2)
-        Column(Modifier.fillMaxSize()) {
-            Column(
-                Modifier.fillMaxWidth()
-                    .heightIn(max = available)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                PlayerStage(model, playable, detail, Modifier.fillMaxWidth(), stageHeight)
-                if (playable != null) {
-                    PlaybackChrome(playable, chapters, model.captions != null)
-                }
-            }
-            PullToRefreshBox(
-                isRefreshing = isRefreshing,
-                onRefresh = {
-                    scope.launch {
-                        isRefreshing = true
-                        try {
-                            model.refresh().join()
-                        } finally {
-                            isRefreshing = false
-                        }
+        val height = maxHeight
+        val stageHeight = capPlayerStageHeight(maxWidth, height, playable != null)
+        val available = (height - MINIMUM_DETAIL_HEIGHT).coerceAtLeast(height / 2)
+        val compactHeight =
+            if (playable != null) scrollingStageHeight(stageHeight, available) else null
+        val scrollPage = compactHeight != null
+        val page = if (scrollPage) Modifier.verticalScroll(rememberScrollState()) else Modifier
+        val controls =
+            if (scrollPage) Modifier
+            else Modifier.heightIn(max = available).verticalScroll(rememberScrollState())
+        PullToRefreshBox(
+            isRefreshing = scrollPage && isRefreshing,
+            onRefresh = refresh,
+            enabled = scrollPage,
+        ) {
+            Column(Modifier.fillMaxSize().then(page)) {
+                Column(Modifier.fillMaxWidth().then(controls)) {
+                    PlayerStage(
+                        model,
+                        playable,
+                        detail,
+                        Modifier.fillMaxWidth(),
+                        compactHeight ?: stageHeight,
+                    )
+                    if (playable != null) {
+                        PlaybackChrome(playable, chapters, model.captions != null)
                     }
-                },
-                modifier = Modifier.fillMaxWidth().weight(1f),
-            ) {
-                Column(
-                    modifier =
-                        Modifier.fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = CapTheme.pageMargin)
-                            .padding(top = 10.dp, bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                }
+                val details = if (scrollPage) Modifier.height(height) else Modifier.weight(1f)
+                PullToRefreshBox(
+                    isRefreshing = !scrollPage && isRefreshing,
+                    onRefresh = refresh,
+                    enabled = !scrollPage,
+                    modifier = Modifier.fillMaxWidth().then(details),
                 ) {
-                    CapHeader(detail, owned)
+                    Column(
+                        modifier =
+                            Modifier.fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = CapTheme.pageMargin)
+                                .padding(top = 10.dp, bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        CapHeader(detail, owned)
+                    }
                 }
             }
         }
@@ -284,7 +303,7 @@ private fun PlaybackChrome(
     Column(
         Modifier.fillMaxWidth()
             .background(CapTheme.colors.viewer)
-            .padding(horizontal = CapTheme.compactMargin, vertical = 8.dp)
+            .padding(horizontal = CapTheme.compactMargin, vertical = PLAYBACK_PADDING)
     ) {
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
@@ -488,6 +507,15 @@ internal fun capPlayerStageHeight(
     return minOf(designed, (availableHeight - reserved).coerceAtLeast(minimumHeight))
 }
 
+internal fun scrollingStageHeight(stageHeight: Dp, viewportHeight: Dp): Dp? {
+    val minimumViewport = MINIMUM_STACKED_STAGE_HEIGHT + PLAYBACK_PADDING + CapTheme.touchTarget
+    if (stageHeight >= MINIMUM_STACKED_STAGE_HEIGHT && viewportHeight >= minimumViewport)
+        return null
+    return MINIMUM_STACKED_STAGE_HEIGHT
+}
+
+private val MINIMUM_STACKED_STAGE_HEIGHT = 96.dp
+private val PLAYBACK_PADDING = 8.dp
 private val MINIMUM_DETAIL_HEIGHT = 96.dp
 private val PLAYBACK_CHROME_HEIGHT = 92.dp
 

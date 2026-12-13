@@ -2,9 +2,29 @@ package so.cap.mobile.features.cap
 
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class PlayerStageHeightTest {
+    @Test
+    fun aShortStackScrollsThePictureAndControlsWithTheDetails() {
+        val limit = capPlayerStageHeight(233.dp, 116.dp, showsPlaybackChrome = true)
+        assertEquals(96.dp, scrollingStageHeight(limit, 58.dp))
+    }
+
+    @Test
+    fun theSeparateViewportMustFitThePicturePaddingAndWholePlayTarget() {
+        assertEquals(96.dp, scrollingStageHeight(95.dp, 152.dp))
+        assertEquals(96.dp, scrollingStageHeight(96.dp, 151.dp))
+        assertNull(scrollingStageHeight(96.dp, 152.dp))
+    }
+
+    @Test
+    fun aTallStackKeepsItsSeparateScrollingControls() {
+        val limit = capPlayerStageHeight(233.dp, 476.dp, showsPlaybackChrome = true)
+        assertNull(scrollingStageHeight(limit, 380.dp))
+    }
+
     @Test
     fun aPortraitPhoneKeepsTheDesignedStageHeight() {
         assertEquals(360.dp, capPlayerStageHeight(412.dp, 870.dp, showsPlaybackChrome = true))
