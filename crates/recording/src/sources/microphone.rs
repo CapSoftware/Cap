@@ -935,11 +935,13 @@ impl Microphone {
                                         frame.format,
                                         frame.timestamp,
                                     )
-                                } else {
+                                } else if target_matches_source {
                                     Some(AudioFrame::new(
                                         audio_info.wrap_frame(&frame.data),
                                         frame.timestamp,
                                     ))
+                                } else {
+                                    None
                                 };
 
                                 let Some(mut audio_frame) = audio_frame else {
