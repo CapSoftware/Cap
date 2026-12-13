@@ -14,7 +14,7 @@ const pageDescription =
 	"Convert MP4 videos to QuickTime MOV in your browser. The video and audio are copied as they are, and your files never leave your device.";
 
 export const metadata: Metadata = {
-	title: "MP4 to MOV converter | Cap",
+	title: "MP4 to MOV Converter - Free Online, Same Quality | Cap",
 	description: pageDescription,
 	keywords: [
 		"mp4 to mov",
@@ -24,7 +24,7 @@ export const metadata: Metadata = {
 		"mp4 to mov online",
 	],
 	openGraph: {
-		title: "MP4 to MOV converter | Cap",
+		title: "MP4 to MOV Converter - Free Online, Same Quality | Cap",
 		description: pageDescription,
 		url: "https://cap.so/tools/convert/mp4-to-mov",
 		siteName: "Cap",
@@ -41,7 +41,7 @@ export const metadata: Metadata = {
 	},
 	twitter: {
 		card: "summary_large_image",
-		title: "MP4 to MOV converter | Cap",
+		title: "MP4 to MOV Converter - Free Online, Same Quality | Cap",
 		description: pageDescription,
 		images: [ogImage],
 	},

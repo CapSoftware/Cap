@@ -14,7 +14,7 @@ const pageDescription =
 	"Convert animated GIFs to MP4 videos in your browser. Free, no sign-up, and your files never leave your device.";
 
 export const metadata: Metadata = {
-	title: "GIF to MP4 converter | Cap",
+	title: "GIF to MP4 Converter - Free Online, No Upload | Cap",
 	description: pageDescription,
 	keywords: [
 		"gif to mp4",
@@ -25,7 +25,7 @@ export const metadata: Metadata = {
 		"gif to mp4 online",
 	],
 	openGraph: {
-		title: "GIF to MP4 converter | Cap",
+		title: "GIF to MP4 Converter - Free Online, No Upload | Cap",
 		description: pageDescription,
 		url: "https://cap.so/tools/convert/gif-to-mp4",
 		siteName: "Cap",
@@ -42,7 +42,7 @@ export const metadata: Metadata = {
 	},
 	twitter: {
 		card: "summary_large_image",
-		title: "GIF to MP4 converter | Cap",
+		title: "GIF to MP4 Converter - Free Online, No Upload | Cap",
 		description: pageDescription,
 		images: [ogImage],
 	},
