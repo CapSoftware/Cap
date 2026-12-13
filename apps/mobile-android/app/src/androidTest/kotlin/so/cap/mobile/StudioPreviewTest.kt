@@ -5,12 +5,15 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.media3.common.util.UnstableApi
 import androidx.test.core.app.ActivityScenario
@@ -26,7 +29,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.BackgroundConfiguration
 import so.cap.kit.BackgroundSource
+import so.cap.kit.InsetSpan
 import so.cap.kit.Rgb
+import so.cap.kit.ScreenInsets
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
 import so.cap.kit.StudioTrack
@@ -122,7 +127,30 @@ class StudioPreviewTest {
         awaitPreview("after the panel closed", Color.YELLOW)
     }
 
-    private fun openProject(screen: File, camera: File) {
+    @Test
+    fun anUncertainStudioBarOnlyChangesTheEditAfterConfirmation() {
+        val measured = ScreenInsets(360, 640, 32, statusBarMayBeAbsent = true)
+        openProject(
+            screen = solidVideo(app, "screen", 360, 640, listOf(Color.MAGENTA to 4_000L)),
+            camera = solidVideo(app, "camera", 360, 360, listOf(Color.GREEN to 4_000L)),
+            insets = listOf(InsetSpan(0.0, measured, Rgb(0, 0, 255))),
+        )
+        val apply = compose.onNode(hasTestTag("apply-status-bar"))
+        apply.assertDoesNotExist()
+        compose.onNode(hasTestTag("studio-tool-frame")).performClick()
+        val clean = compose.onNode(hasTestTag("studio-frame-status-row"))
+        clean.performScrollTo().assertIsOff().performClick()
+        apply.assertExists()
+        compose.onNode(hasText("Cancel")).performScrollTo().performClick()
+        clean.assertIsOff().performClick()
+        apply.performScrollTo().performClick()
+        clean.assertIsOn()
+        compose.onNode(hasContentDescription("Undo")).performClick()
+        clean.assertIsOff()
+        apply.assertDoesNotExist()
+    }
+
+    private fun openProject(screen: File, camera: File, insets: List<InsetSpan> = emptyList()) {
         val projects = app.services.studioProjects
         val id = projects.create()
         screen.copyTo(projects.screen(id), overwrite = true)
@@ -139,6 +167,7 @@ class StudioPreviewTest {
                         camera = StudioTrack(360, 360),
                         cameraOffset = CAMERA_OFFSET,
                         cameraDuration = DURATION - CAMERA_OFFSET,
+                        insets = insets,
                     ),
                 background = BackgroundConfiguration(BackgroundSource.Color(Rgb(48, 48, 48))),
             )

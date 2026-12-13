@@ -3,10 +3,12 @@ package so.cap.mobile
 import android.content.Intent
 import android.graphics.Color
 import androidx.activity.compose.setContent
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -17,10 +19,13 @@ import androidx.core.graphics.createBitmap
 import androidx.core.graphics.get
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -57,9 +62,11 @@ class ScreenshotFrameControlsTest {
             barColor = Rgb(20, 40, 200),
         )
     private val images = ScreenshotImages.of(createBitmap(400, 800).apply { eraseColor(Color.RED) })
+    private val uncertain =
+        capture.copy(insets = checkNotNull(capture.insets).copy(statusBarMayBeAbsent = true))
     private var output: ScreenshotProject? = null
 
-    private fun showingFrame(project: ScreenshotProject, test: () -> Unit) {
+    private fun showingFrame(project: ScreenshotProject, test: (ScreenshotEditorModel) -> Unit) {
         val model = ScreenshotEditorModel(project, {}, { 0.0 to 0.0 })
         ActivityScenario.launch<GalleryActivity>(Intent(app, GalleryActivity::class.java)).use {
             scenario ->
@@ -75,7 +82,63 @@ class ScreenshotFrameControlsTest {
             }
             compose.onNodeWithTag("screenshot-tool-style").performScrollTo().performClick()
             compose.onNodeWithText("Device frame").performScrollTo().performClick()
-            test()
+            test(model)
+        }
+    }
+
+    private fun barPixel(): Int {
+        val image = compose.onNodeWithTag("screenshot-canvas").captureToImage().asAndroidBitmap()
+        return image[image.width / 2, image.height / 50]
+    }
+
+    @Test
+    fun anUncertainBarPreviewsWithoutEditingUntilApplied() =
+        showingFrame(uncertain) { model ->
+            val clean = compose.onNodeWithText("Clean status bar")
+            val apply = compose.onNodeWithTag("apply-status-bar")
+            apply.assertDoesNotExist()
+            val original = barPixel()
+            assertEquals(Color.RED, original)
+            clean.performScrollTo().assertIsOff().performClick()
+            apply.assertExists()
+            val preview = barPixel()
+            assertTrue(Color.blue(preview) > Color.red(preview))
+            compose.runOnIdle {
+                assertEquals(uncertain, model.project)
+                assertFalse(model.canUndo)
+            }
+            compose.onNodeWithText("Cancel").performScrollTo().performClick()
+            apply.assertDoesNotExist()
+            clean.assertIsOff()
+            assertEquals(original, barPixel())
+            clean.performClick()
+            apply.assertExists()
+            Espresso.pressBack()
+            apply.assertDoesNotExist()
+            clean.assertIsOff()
+            assertEquals(original, barPixel())
+            compose.runOnIdle { assertFalse(model.canUndo) }
+            clean.performClick()
+            apply.performScrollTo().performClick()
+            clean.assertIsOn()
+            assertEquals(Color.rgb(20, 40, 200), barPixel())
+            compose.onNodeWithContentDescription("Undo").performClick()
+            clean.assertIsOff()
+            compose.runOnIdle { assertFalse(model.canUndo) }
+            compose.onNodeWithContentDescription("Redo").performClick()
+            clean.assertIsOn()
+            apply.assertDoesNotExist()
+        }
+
+    @Test
+    fun aSavedEnabledBarOpensAndTurnsOffWithoutConfirmation() {
+        val background = uncertain.background
+        val enabled = background.copy(device = background.device.copy(cleanStatusBar = true))
+        showingFrame(uncertain.copy(background = enabled)) {
+            compose.onNodeWithTag("apply-status-bar").assertDoesNotExist()
+            compose.onNodeWithText("Clean status bar").performScrollTo().assertIsOn().performClick()
+            compose.onNodeWithTag("apply-status-bar").assertDoesNotExist()
+            compose.onNodeWithText("Clean status bar").assertIsOff()
         }
     }
 

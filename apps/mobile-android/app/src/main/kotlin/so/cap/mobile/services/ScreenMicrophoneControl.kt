@@ -1,6 +1,6 @@
 package so.cap.mobile.services
 
-internal class ScreenMicrophoneControl(private val microphoneSource: Boolean) {
+internal class ScreenMicrophoneControl(val microphoneSource: Boolean) {
     @Volatile
     var on = microphoneSource
         private set

@@ -30,6 +30,9 @@
     <string name="device_punch_hole">Camera hole</string>
     <string name="device_status_bar">Clean status bar</string>
     <string name="device_status_bar_detail">9:41, full signal, full battery.</string>
+    <string name="device_status_bar_question">Replace the status bar?</string>
+    <string name="device_status_bar_warning">App-only captures have no system status bar. Check the preview: the new bar can cover part of the app.</string>
+    <string name="device_status_bar_apply">Apply status bar</string>
     <string name="frame_none">None</string>
     <string name="frame_phone">Phone</string>
     <string name="frame_thin_line">Line</string>

@@ -8,6 +8,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.core.net.toUri
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -23,6 +24,8 @@ import org.junit.runner.RunWith
 import so.cap.kit.DeepLink
 import so.cap.kit.RecorderLaunchMode
 import so.cap.mobile.app.AppModel
+import so.cap.mobile.app.RecorderSurfaceCenter
+import so.cap.mobile.features.permissions.RuntimeAppPermission
 
 @RunWith(AndroidJUnit4::class)
 class RecorderLaunchTest {
@@ -95,6 +98,41 @@ class RecorderLaunchTest {
             }
         }
         assertTrue("The recorder started the request again", restarted.isFailure)
+    }
+
+    @Test
+    fun allowingCameraLaterDoesNotReplayADismissedStart() {
+        awaitShutter()
+        scenario.close()
+        val debug = app as DebugCapApplication
+        debug.deniedRuntimePermissions = setOf(RuntimeAppPermission.Camera)
+        try {
+            val mode = RecorderLaunchMode.INSTANT
+            val token = app.services.recorderSurfaces.prepareStart(mode)
+            scenario =
+                ActivityScenario.launch(
+                    Intent(app, MainActivity::class.java)
+                        .setAction(Intent.ACTION_VIEW)
+                        .setData(DeepLink.recorderUrl(mode, start = true).toUri())
+                        .putExtra(RecorderSurfaceCenter.EXTRA_START_TOKEN, token)
+                        .putExtra(LaunchArguments.API_BASE_URL, relay.origin)
+                )
+            val dismiss = hasText("Not now")
+            compose.waitUntil(UI_TIMEOUT) {
+                compose.onAllNodes(dismiss).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNode(dismiss).performClick()
+            compose.onNode(hasText("Use screen")).assertIsDisplayed()
+            debug.deniedRuntimePermissions = emptySet()
+            compose.onNode(hasText("Allow camera")).performClick()
+            awaitShutter()
+            compose.onNode(shutter).assertIsDisplayed()
+            compose.onNode(hasContentDescription("Cancel")).assertDoesNotExist()
+            compose.onNode(hasContentDescription("Stop recording")).assertDoesNotExist()
+            assertTrue(app.services.recordingUploads.jobs.isEmpty())
+        } finally {
+            debug.deniedRuntimePermissions = emptySet()
+        }
     }
 
     private fun awaitShutter() {

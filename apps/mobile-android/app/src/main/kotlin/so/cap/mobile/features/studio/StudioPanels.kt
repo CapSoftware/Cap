@@ -624,6 +624,7 @@ private fun DeviceStyle.option(): FrameOption =
 fun FramePanel(
     device: DeviceStyle,
     statusBarKnown: Boolean,
+    needsConfirmation: Boolean,
     onChange: (DeviceStyle) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -665,10 +666,9 @@ fun FramePanel(
                 modifier = Modifier.testTag("studio-frame-hole-row"),
             )
         }
-        PanelSwitchRow(
-            title = stringResource(R.string.device_status_bar),
-            subtitle = stringResource(R.string.device_status_bar_detail),
-            checked = device.cleanStatusBar && statusBarKnown,
+        CleanStatusBarRow(
+            checked = device.cleanStatusBar,
+            needsConfirmation = needsConfirmation,
             enabled = statusBarKnown,
             onChange = { onChange(device.copy(cleanStatusBar = it)) },
             modifier = Modifier.testTag("studio-frame-status-row"),

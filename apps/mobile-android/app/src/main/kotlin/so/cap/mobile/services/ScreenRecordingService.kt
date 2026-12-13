@@ -41,7 +41,6 @@ import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingTrack
 import so.cap.kit.RecordingUploads
 import so.cap.media.CaptureClock
-import so.cap.media.MicrophoneCapture
 import so.cap.media.ScreenCapture
 import so.cap.media.ScreenSize
 import so.cap.media.Segment
@@ -87,7 +86,7 @@ class ScreenRecordingService : Service() {
         val job: RecordingJob,
         val writer: SegmentWriter,
         val capture: ScreenCapture,
-        val audio: MicrophoneCapture?,
+        val audio: ScreenAudio?,
         val stops: ScreenRecordingStops,
     )
 
@@ -109,7 +108,6 @@ class ScreenRecordingService : Service() {
     private var types = 0
     private var overlay: RecordingOverlay? = null
     private var countdown: Job? = null
-    private var microphoneControl: ScreenMicrophoneControl? = null
 
     private val projectionStopped =
         object : MediaProjection.Callback() {
@@ -184,10 +182,10 @@ class ScreenRecordingService : Service() {
     private fun begin(intent: Intent) {
         if (projection != null) return
         val consent = IntentCompat.getParcelableExtra(intent, EXTRA_CONSENT, Intent::class.java)
-        val microphone =
-            intent.getBooleanExtra(EXTRA_MICROPHONE, false) &&
-                checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
-                    PackageManager.PERMISSION_GRANTED
+        val audioGranted =
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        val microphone = intent.getBooleanExtra(EXTRA_MICROPHONE, false) && audioGranted
         val withOverlay =
             intent.getBooleanExtra(EXTRA_OVERLAY, false) && Settings.canDrawOverlays(this)
         bubble =
@@ -286,7 +284,7 @@ class ScreenRecordingService : Service() {
                     main.post {
                         releaseProjection()
                         state.value = ScreenRecordingState.Idle
-                        microphoneOn.value = true
+                        microphoneOn.value = null
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         notifications.post(
                             SAVED_NOTIFICATION_ID,
@@ -311,18 +309,10 @@ class ScreenRecordingService : Service() {
                 }
                 return
             }
-        val microphoneControl = ScreenMicrophoneControl(microphone)
-        this.microphoneControl = microphoneControl
-        microphoneOn.value = microphoneControl.on
-        val audioSink: (ByteArray, Long) -> Unit = { pcm, timeUs ->
-            microphoneControl.process(pcm)
-            writer.appendAudio(pcm, timeUs)
-        }
-        val audio =
-            if (microphone) MicrophoneCapture(audioSink)
-            else ScreenCapture.appAudio(started, audioSink)
         val stops = ScreenRecordingStops(scope, ScreenRecordingStops.FREE_LIMIT, onStop = ::finish)
-        recording = Recording(job, writer, capture, audio.takeIf { it.start() }, stops)
+        val audio = startScreenAudio(started, writer, microphone, audioGranted)
+        microphoneOn.value = audio?.microphone?.on
+        recording = Recording(job, writer, capture, audio, stops)
         ContextCompat.registerReceiver(
             this,
             screenOff,
@@ -383,8 +373,7 @@ class ScreenRecordingService : Service() {
     }
 
     private fun toggleMicrophone() {
-        if (recording == null) return
-        val control = microphoneControl ?: return
+        val control = recording?.audio?.microphone ?: return
         control.toggle()
         microphoneOn.value = control.on
         overlay?.update()
@@ -441,7 +430,7 @@ class ScreenRecordingService : Service() {
             return
         }
         state.value = ScreenRecordingState.Idle
-        microphoneOn.value = true
+        microphoneOn.value = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -558,7 +547,7 @@ class ScreenRecordingService : Service() {
     private fun end() {
         releaseProjection()
         state.value = ScreenRecordingState.Idle
-        microphoneOn.value = true
+        microphoneOn.value = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopWhenDone()
     }
@@ -568,7 +557,7 @@ class ScreenRecordingService : Service() {
     }
 
     companion object {
-        val microphoneOn = MutableStateFlow(true)
+        val microphoneOn = MutableStateFlow<Boolean?>(null)
 
         private const val ACTION_TOGGLE_PAUSE = "so.cap.mobile.screen-recording.toggle-pause"
         private const val ACTION_TOGGLE_MICROPHONE =

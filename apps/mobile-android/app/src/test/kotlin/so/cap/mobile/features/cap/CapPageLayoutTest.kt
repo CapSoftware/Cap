@@ -2,9 +2,35 @@ package so.cap.mobile.features.cap
 
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CapPageLayoutTest {
+    @Test
+    fun aShortKeyboardWindowGivesThePinnedDraftOneRowInsteadOfTheToolbar() {
+        val safeHeight = 82.dp
+        assertTrue(needsComposerSpace(safeHeight))
+        assertFalse(canStackComposerRows(safeHeight))
+        assertEquals(
+            CapPageLayout.VideoAside,
+            capPageLayout(248.dp, 220.dp, safeHeight, keyboardOpen = true),
+        )
+    }
+
+    @Test
+    fun theToolbarFitsWhenItLeavesRoomForThePaddedField() {
+        assertTrue(needsComposerSpace(135.dp))
+        assertFalse(needsComposerSpace(136.dp))
+        assertFalse(needsComposerSpace(445.dp))
+    }
+
+    @Test
+    fun aPinOrReplyRowNeedsAFullTouchTargetAboveTheField() {
+        assertFalse(canStackComposerRows(103.dp))
+        assertTrue(canStackComposerRows(104.dp))
+    }
+
     @Test
     fun aLandscapePhoneSitsTheVideoBesideTheList() {
         assertEquals(

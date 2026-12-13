@@ -234,6 +234,22 @@ class DeviceFrameTest {
     }
 
     @Test
+    fun chooserUncertaintySurvivesSavingWithoutChangingExistingInsets() {
+        val old = """{"width":1080,"height":2400,"statusBar":72}"""
+        val legacy = CapJson.json.decodeFromString(ScreenInsets.serializer(), old)
+        assertFalse(legacy.statusBarMayBeAbsent)
+        val uncertain = legacy.copy(statusBarMayBeAbsent = true)
+        val span = InsetSpan(0.0, uncertain)
+        val text = CapJson.json.encodeToString(InsetSpan.serializer(), span)
+        assertEquals(span, CapJson.json.decodeFromString(InsetSpan.serializer(), text))
+        val shot = ScreenshotProject("s", 1080, 2400, insets = uncertain)
+        val saved = CapJson.json.encodeToString(ScreenshotProject.serializer(), shot)
+        val opened = CapJson.json.decodeFromString(ScreenshotProject.serializer(), saved)
+        assertEquals(uncertain, opened.insets)
+        assertFalse(opened.background.device.cleanStatusBar)
+    }
+
+    @Test
     fun deviceStyleAndCaptureInsetsRoundTripAndOldProjectsDecode() {
         val insets = ScreenInsets(1080, 2400, 72, listOf(InsetRect(510, 20, 570, 80)))
         val studio =

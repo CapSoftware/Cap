@@ -153,6 +153,10 @@ class ScreenshotTest {
         val insets = checkNotNull(app.services.screenshotProjects.load(folder.name)?.insets)
         assertTrue(insets.statusBar > 0)
         assertEquals(
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
+            insets.statusBarMayBeAbsent,
+        )
+        assertEquals(
             source.width.toDouble() / source.height,
             insets.width.toDouble() / insets.height,
             0.01,
@@ -165,6 +169,7 @@ class ScreenshotTest {
         compose.waitUntil(WAIT_MILLIS) {
             compose.onAllNodes(hasTestTag("screenshot-editor")).fetchSemanticsNodes().isNotEmpty()
         }
+        compose.onNode(hasTestTag("apply-status-bar")).assertDoesNotExist()
         compose.onNode(hasTestTag("screenshot-done")).performClick()
         compose.waitUntil(WAIT_MILLIS) {
             compose

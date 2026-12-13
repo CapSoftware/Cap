@@ -21,6 +21,8 @@
     <string name="recorder_pause">Pause recording</string>
     <string name="recorder_resume">Resume recording</string>
     <string name="recorder_mute_microphone">Mute microphone</string>
+    <string name="recorder_camera_video_only">Microphone unavailable · Video only</string>
+    <string name="recorder_camera_no_sound">Recording video without sound.</string>
     <string name="recorder_take_screenshot">Take a screenshot</string>
     <string name="recorder_camera_preview_off">Camera preview. Tap to turn the camera off</string>
     <string name="recorder_camera_preview_on">Camera is off. Tap to turn it on</string>

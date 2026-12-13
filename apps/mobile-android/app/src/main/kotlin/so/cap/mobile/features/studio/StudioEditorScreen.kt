@@ -221,9 +221,12 @@ private fun PreviewFrame(
         model.selectedZoom
             ?.let { project.zoomSegments.getOrNull(it) }
             ?.takeIf { zooming && !model.isPlaying && it.contains(model.outputTime) }
+    val previewBar = LocalStatusBarPreview.current.value
     StudioStage(
-        project = project,
-        zoom = if (selectedZoom == null) model.zoom else StudioZoom.NONE,
+        project =
+            if (previewBar) project.copy(background = project.background.withCleanStatusBar())
+            else project,
+        zoom = if (selectedZoom == null && !previewBar) model.zoom else StudioZoom.NONE,
         modifier = modifier,
         focus = selectedZoom,
         onTapScreen = if (selectedZoom != null) model::focusZoom else null,
@@ -475,6 +478,8 @@ private fun StudioPanel(
             StudioEditorModel.Tool.FRAME ->
                 FramePanel(
                     device = project.background.device,
+                    needsConfirmation =
+                        project.recording.insets.any { it.insets.statusBarMayBeAbsent },
                     statusBarKnown =
                         model.insets?.let {
                             StatusBars.geometry(it.insets, project.recording.screen)
