@@ -3,6 +3,7 @@ import { Storage } from "@cap/web-backend";
 import { type User, Video } from "@cap/web-domain";
 import { Effect, Option, Schema } from "effect";
 import { runPromise } from "@/lib/server";
+import { playbackUrlValidity } from "@/lib/signed-url-validity";
 
 type SharePlaybackVideo = Omit<
 	typeof videos.$inferSelect,
@@ -11,6 +12,7 @@ type SharePlaybackVideo = Omit<
 
 export type SharePlaybackSource = {
 	url: string;
+	key: string;
 	// Cap's own bucket, not a custom bucket or a storage integration.
 	defaultStorage: boolean;
 };
@@ -31,9 +33,11 @@ export const getSharePlaybackSource = (
 			yield* Storage.getAccessForVideo(loadedVideo);
 		const source = Video.Video.getSource(loadedVideo);
 		if (!(source instanceof Video.Mp4Source)) return null;
-		const url = yield* bucket.getSignedObjectUrl(source.getFileKey());
+		const key = source.getFileKey();
+		const url = yield* bucket.getSignedObjectUrl(key, playbackUrlValidity());
 		return {
 			url,
+			key,
 			defaultStorage:
 				Option.isNone(customBucket) &&
 				Option.isNone(loadedVideo.storageIntegrationId),

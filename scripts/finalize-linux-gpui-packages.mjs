@@ -21,6 +21,7 @@ import {
 } from "./finalize-linux-appimage.mjs";
 
 const DESKTOP_ENTRY = "usr/share/applications/Cap.desktop";
+const INSTALLED_BINARY = "/usr/bin/Cap";
 
 export async function withUpdatedChecksums(md5sums, root, files) {
 	const lines = md5sums.split("\n");
@@ -191,6 +192,7 @@ export function rpmSpec({
 	url,
 	description,
 	requires,
+	recommends = [],
 	files,
 	staging,
 }) {
@@ -204,6 +206,7 @@ export function rpmSpec({
 		...(url ? [`URL: ${escapeMacros(url)}`] : []),
 		"AutoReqProv: no",
 		...requires.map((requirement) => `Requires: ${requirement}`),
+		...recommends.map((recommendation) => `Recommends: ${recommendation}`),
 		"",
 		"%description",
 		description ? escapeMacros(description) : summaryLine,
@@ -331,7 +334,11 @@ export async function finalizeGpuiDeb(
 		const linked = await linkDuplicateLibraries(
 			path.join(root, "usr", "lib", "cap"),
 		);
-		const notified = await notifyStartupInDesktopEntries(root, [DESKTOP_ENTRY]);
+		const notified = await notifyStartupInDesktopEntries(
+			root,
+			[DESKTOP_ENTRY],
+			INSTALLED_BINARY,
+		);
 		const control = path.join(root, "DEBIAN", "control");
 		await verifyDebGlibc(root, await readFile(control, "utf8"), {
 			env: tools,
@@ -429,6 +436,11 @@ export async function finalizeGpuiRpm(
 			.split("\n")
 			.map((line) => line.trim()),
 	);
+	// Weak dependencies the bundle declares (Tesseract for Capture Text).
+	const recommends = (await queryRpm(rpm, ["--recommends"], tools, run))
+		.split("\n")
+		.map((line) => line.trim())
+		.filter(Boolean);
 	const files = parseRpmFiles(
 		await queryRpm(
 			rpm,
@@ -457,7 +469,11 @@ export async function finalizeGpuiRpm(
 			await mkdir(path.join(top, directory), { recursive: true });
 		}
 		await run("bsdtar", ["-xf", rpm, "-C", staging], { env: tools });
-		await notifyStartupInDesktopEntries(staging, [DESKTOP_ENTRY]);
+		await notifyStartupInDesktopEntries(
+			staging,
+			[DESKTOP_ENTRY],
+			INSTALLED_BINARY,
+		);
 		const linked = new Set(
 			(
 				await linkDuplicateLibraries(path.join(staging, "usr", "lib", "cap"))
@@ -478,6 +494,7 @@ export async function finalizeGpuiRpm(
 				url: tags.URL,
 				description: tags.DESCRIPTION,
 				requires,
+				recommends,
 				files,
 				staging,
 			}),

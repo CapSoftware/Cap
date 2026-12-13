@@ -7,6 +7,7 @@ import type { MySql2Database } from "drizzle-orm/mysql2";
 import type { Adapter } from "next-auth/adapters";
 import { nanoId } from "../helpers.ts";
 import { enqueueLoopsSync } from "../loops/queue.ts";
+import { insertPersonalOrganization } from "../organization-pointer.ts";
 import {
 	accounts,
 	organizationInvites,
@@ -16,6 +17,7 @@ import {
 	users,
 	verificationTokens,
 } from "../schema.ts";
+import { sealAccountToken } from "./account-tokens.ts";
 import type { ValidatedSsoIdentity } from "./sso.ts";
 import { provisionStripeCustomer } from "./stripe-customer.ts";
 
@@ -113,7 +115,10 @@ async function hasLinkedAccount(db: MySql2Database, userId: User.UserId) {
 
 export function DrizzleAdapter(
 	db: MySql2Database,
-	options?: { getSsoIdentity: () => ValidatedSsoIdentity | null },
+	options?: {
+		getSsoIdentity: () => ValidatedSsoIdentity | null;
+		onUserCreated?: () => void;
+	},
 ): Adapter {
 	return {
 		async createUser(userData: CreateUserData) {
@@ -122,7 +127,8 @@ export function DrizzleAdapter(
 			if (ssoIdentity && ssoIdentity.email !== normalizedEmail) {
 				throw new Error("The user does not match the verified SSO identity.");
 			}
-			let userId = User.UserId.make(nanoId());
+			const newUserId = User.UserId.make(nanoId());
+			let userId = newUserId;
 			await db.transaction(async (tx) => {
 				if (ssoIdentity) {
 					const [organization] = await tx
@@ -214,29 +220,14 @@ export function DrizzleAdapter(
 					return;
 				}
 
-				const organizationId = Organisation.OrganisationId.make(nanoId());
-
-				await tx.insert(organizations).values({
-					id: organizationId,
-					ownerId: userId,
-					name: "My Organization",
-				});
-
-				await tx.insert(organizationMembers).values({
-					id: nanoId(),
-					organizationId,
-					userId,
-					role: "owner",
-				});
-
-				await tx
-					.update(users)
-					.set({
-						activeOrganizationId: organizationId,
-						defaultOrgId: organizationId,
-					})
-					.where(eq(users.id, userId));
+				await insertPersonalOrganization(tx, userId);
 			});
+
+			if (userId === newUserId) {
+				try {
+					options?.onUserCreated?.();
+				} catch {}
+			}
 
 			const rows = await db
 				.select()
@@ -363,16 +354,21 @@ export function DrizzleAdapter(
 				});
 				return;
 			}
+			const [access_token, id_token, refresh_token] = await Promise.all([
+				sealAccountToken(account.access_token),
+				sealAccountToken(account.id_token),
+				sealAccountToken(account.refresh_token),
+			]);
 			await db.insert(accounts).values({
 				id: User.UserId.make(nanoId()),
 				userId: account.userId,
 				type: account.type,
 				provider: account.provider,
 				providerAccountId: account.providerAccountId,
-				access_token: account.access_token,
+				access_token,
 				expires_in: account.expires_in as number,
-				id_token: account.id_token,
-				refresh_token: account.refresh_token,
+				id_token,
+				refresh_token,
 				refresh_token_expires_in: account.refresh_token_expires_in as number,
 				scope: account.scope,
 				token_type: account.token_type,

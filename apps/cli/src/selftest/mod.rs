@@ -9,7 +9,6 @@ pub mod pattern;
 pub mod playback;
 
 use std::{
-    io::Write,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
@@ -197,13 +196,7 @@ impl Reporter {
         if !self.ndjson {
             return;
         }
-        let Ok(line) = serde_json::to_string(message) else {
-            return;
-        };
-        println!("{line}");
-        // The process can exit via exit_after_success without unwinding, so
-        // every line is flushed as it is written.
-        let _ = std::io::stdout().flush();
+        let _ = crate::write_json_line(message);
     }
 }
 
@@ -582,11 +575,7 @@ async fn run_av_sync_inner(
 
     if !args.progress_json {
         if json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&report)
-                    .map_err(|e| format!("failed to serialize report: {e}"))?
-            );
+            crate::write_json(&report)?;
         } else {
             print_human(&report);
         }

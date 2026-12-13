@@ -21,13 +21,13 @@ use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, oneshot},
 };
 
-use crate::{DecodedFrame, PixelFormat, cpu_yuv::YuvMatrix};
+use crate::{DecodedFrame, PixelFormat, cpu_yuv::YuvMatrix, yuv_converter::IOSurfaceImports};
 
 use super::frame_converter::{copy_bgra_to_rgba, copy_rgba_plane};
 use super::multi_position::{DecoderPoolManager, MultiPositionDecoderConfig, ScrubDetector};
 use super::{
-    DecoderInitResult, DecoderType, FRAME_CACHE_SIZE, VideoDecoderMessage, pts_to_frame,
-    record_pts_hole,
+    DecoderInitResult, DecoderType, FRAME_CACHE_SIZE, FrameRequest, VideoDecoderMessage,
+    pts_to_frame, record_pts_hole,
 };
 
 const MAX_RELAXED_FALLBACK_DISTANCE: u32 = 8;
@@ -240,7 +240,14 @@ impl ImageBufProcessor {
 }
 
 impl CachedFrame {
-    fn new(processor: &ImageBufProcessor, image_buf: R<cv::ImageBuf>, number: u32) -> Self {
+    fn new(
+        processor: &ImageBufProcessor,
+        image_buf: R<cv::ImageBuf>,
+        number: u32,
+        presentation_secs: f64,
+        duration_secs: f64,
+        imports: &Arc<IOSurfaceImports>,
+    ) -> Self {
         let width = image_buf.width() as u32;
         let height = image_buf.height() as u32;
 
@@ -257,7 +264,12 @@ impl CachedFrame {
                     let y_stride = image_buf.plane_bytes_per_row(0) as u32;
                     let uv_stride = image_buf.plane_bytes_per_row(1) as u32;
                     DecodedFrame::new_nv12_with_image_buf(
-                        width, height, y_stride, uv_stride, image_buf,
+                        width,
+                        height,
+                        y_stride,
+                        uv_stride,
+                        image_buf,
+                        Some(Arc::downgrade(imports)),
                     )
                 } else {
                     let mut image_buf = image_buf;
@@ -275,14 +287,18 @@ impl CachedFrame {
                 };
                 Self(ProcessedFrame {
                     number,
-                    frame: frame.with_matrix(processor.matrix),
+                    frame: frame
+                        .with_matrix(processor.matrix)
+                        .with_presentation_secs(presentation_secs)
+                        .with_sample_duration(duration_secs),
                 })
             }
             _ => {
                 let black_frame = vec![0u8; (width * height * 4) as usize];
                 Self(ProcessedFrame {
                     number,
-                    frame: DecodedFrame::new(black_frame, width, height),
+                    frame: DecodedFrame::new(black_frame, width, height)
+                        .with_presentation_secs(presentation_secs),
                 })
             }
         }
@@ -393,6 +409,8 @@ struct DecoderInstance {
     prev_vended: Option<u32>,
     /// First frame of the uninterrupted vend run that ends at `prev_vended`.
     run_start: Option<u32>,
+    /// Imports of this reader's IOSurfaces, replaced with the reader.
+    surface_imports: Arc<IOSurfaceImports>,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -419,6 +437,7 @@ impl DecoderInstance {
             keyframe_index,
             prev_vended: None,
             run_start: None,
+            surface_imports: Arc::default(),
             _permit: permit,
         })
     }
@@ -431,6 +450,7 @@ impl DecoderInstance {
                 self.health.reset_counters();
                 self.prev_vended = None;
                 self.run_start = None;
+                self.surface_imports = Arc::default();
             }
             Err(e) => {
                 tracing::error!(
@@ -464,6 +484,7 @@ impl DecoderInstance {
         self.health = DecoderHealth::new();
         self.prev_vended = None;
         self.run_start = None;
+        self.surface_imports = Arc::default();
         Ok(())
     }
 
@@ -673,8 +694,14 @@ impl AVAssetReaderDecoder {
             if let Some((width, height)) = cap_video_decode::scripted::dimensions(&path) {
                 return Ok((width, height, YuvMatrix::default()));
             }
-            if let Some(dimensions) = crate::project_recordings::header_video_metadata(&path) {
-                return Ok(dimensions);
+            // The reader hands back 4:2:0, so a source with fuller chroma (an
+            // import that kept a 4:4:4 stream) goes to the FFmpeg decoder.
+            let full_chroma = || "Source chroma is not 4:2:0".to_string();
+            if let Some(video) = crate::project_recordings::header_video_metadata(&path) {
+                if video.chroma_is_420 == Some(false) {
+                    return Err(full_chroma());
+                }
+                return Ok((video.width, video.height, video.matrix));
             }
             let input = format::input(&path).map_err(|error| error.to_string())?;
             let stream = input
@@ -686,6 +713,12 @@ impl AVAssetReaderDecoder {
                 .map_err(|error| error.to_string())?;
             if video.width() == 0 || video.height() == 0 {
                 return Err("Invalid video dimensions".to_string());
+            }
+            if cap_video_decode::ffmpeg::chroma_is_420(video.format(), unsafe {
+                &*stream.parameters().as_ptr()
+            }) == Some(false)
+            {
+                return Err(full_chroma());
             }
             Ok((
                 video.width(),
@@ -795,7 +828,10 @@ impl AVAssetReaderDecoder {
                 match message {
                     VideoDecoderMessage::GetFrame(
                         requested_time,
-                        max_fallback_distance,
+                        FrameRequest {
+                            max_fallback_distance,
+                            ..
+                        },
                         sender,
                     ) => {
                         let frame = super::request_frame(requested_time, fps);
@@ -814,7 +850,10 @@ impl AVAssetReaderDecoder {
                     match message {
                         VideoDecoderMessage::GetFrame(
                             requested_time,
-                            max_fallback_distance,
+                            FrameRequest {
+                                max_fallback_distance,
+                                ..
+                            },
                             sender,
                         ) => {
                             let frame = super::request_frame(requested_time, fps);
@@ -1028,7 +1067,8 @@ impl AVAssetReaderDecoder {
             // Newest vended frame below the fallback floor: after a seek the
             // reader re-vends from the keyframe at-or-before the request, and
             // that frame is the true VFR hold for requests inside a pts hole.
-            let mut hold_candidate: Option<(u32, R<cv::ImageBuf>)> = None;
+            let mut hold_candidate: Option<(u32, f64, f64, R<cv::ImageBuf>)> = None;
+            let surface_imports = this.decoders[decoder_idx].surface_imports.clone();
             let mut retry_requests = Vec::new();
 
             {
@@ -1056,7 +1096,9 @@ impl AVAssetReaderDecoder {
 
                     let current_frame =
                         pts_to_frame(frame.pts().value, Rational::new(1, frame.pts().scale), fps);
+                    let current_secs = frame.pts().value as f64 / f64::from(frame.pts().scale);
 
+                    let duration_secs = frame.duration().as_secs();
                     let vended_before = decoder.prev_vended;
                     if let Some(prev) = vended_before
                         && current_frame > prev + 1
@@ -1077,7 +1119,8 @@ impl AVAssetReaderDecoder {
                         // requests land inside a pts hole this is the only
                         // at-or-before content the reader will ever vend.
                         if let Some(buf) = frame.image_buf() {
-                            hold_candidate = Some((current_frame, buf.retained()));
+                            hold_candidate =
+                                Some((current_frame, current_secs, duration_secs, buf.retained()));
                             // A seek decodes from the keyframe before the
                             // request, and scrubbing backwards asks for the
                             // frames just below it next; caching them makes
@@ -1093,7 +1136,14 @@ impl AVAssetReaderDecoder {
                                     &mut cache,
                                     &mut cache_bytes,
                                     current_frame,
-                                    CachedFrame::new(&processor, buf.retained(), current_frame),
+                                    CachedFrame::new(
+                                        &processor,
+                                        buf.retained(),
+                                        current_frame,
+                                        current_secs,
+                                        duration_secs,
+                                        &surface_imports,
+                                    ),
                                     frame_limit,
                                     requested_frame,
                                     last_active_frame,
@@ -1123,7 +1173,14 @@ impl AVAssetReaderDecoder {
                         continue;
                     };
 
-                    let cache_frame = CachedFrame::new(&processor, frame.retained(), current_frame);
+                    let cache_frame = CachedFrame::new(
+                        &processor,
+                        frame.retained(),
+                        current_frame,
+                        current_secs,
+                        duration_secs,
+                        &surface_imports,
+                    );
 
                     if first_ever_frame.borrow().is_none() {
                         *first_ever_frame.borrow_mut() = Some(cache_frame.data().clone());
@@ -1174,11 +1231,18 @@ impl AVAssetReaderDecoder {
                                     });
                                     let candidate_before = hold_candidate
                                         .as_ref()
-                                        .filter(|(n, _)| *n <= req.frame)
-                                        .map(|(n, buf)| {
-                                            CachedFrame::new(&processor, buf.retained(), *n)
-                                                .data()
-                                                .clone()
+                                        .filter(|(n, _, _, _)| *n <= req.frame)
+                                        .map(|(n, secs, duration, buf)| {
+                                            CachedFrame::new(
+                                                &processor,
+                                                buf.retained(),
+                                                *n,
+                                                *secs,
+                                                *duration,
+                                                &surface_imports,
+                                            )
+                                            .data()
+                                            .clone()
                                         });
                                     let best_before =
                                         [cached_before, hold_before, candidate_before]
@@ -1407,11 +1471,18 @@ impl AVAssetReaderDecoder {
                     });
                     let candidate_before = hold_candidate
                         .as_ref()
-                        .filter(|(n, _)| *n <= req.frame)
-                        .map(|(n, buf)| {
-                            CachedFrame::new(&processor, buf.retained(), *n)
-                                .data()
-                                .clone()
+                        .filter(|(n, _, _, _)| *n <= req.frame)
+                        .map(|(n, secs, duration, buf)| {
+                            CachedFrame::new(
+                                &processor,
+                                buf.retained(),
+                                *n,
+                                *secs,
+                                *duration,
+                                &surface_imports,
+                            )
+                            .data()
+                            .clone()
                         });
                     let best_before = [cached_before, hold_before, candidate_before]
                         .into_iter()

@@ -18,6 +18,11 @@ const COPY: Record<
 		message:
 			"No microphone is selected, so this recording won't capture your voice.",
 	},
+	unavailable: {
+		title: "Cap can’t access your microphone",
+		message:
+			"Check your microphone connection and browser permissions. If you start now, your voice may be missing from the recording.",
+	},
 	"no-sound": {
 		title: "No sound from your microphone",
 		message:

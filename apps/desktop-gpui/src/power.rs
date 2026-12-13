@@ -14,8 +14,459 @@ pub(crate) fn holds_off_idle_sleep(phase: Phase) -> bool {
 pub fn install(cx: &mut App) {
     #[cfg(target_os = "macos")]
     macos::install(cx);
-    #[cfg(not(target_os = "macos"))]
-    let _ = cx;
+    #[cfg(windows)]
+    windows::install(cx);
+    #[cfg(target_os = "linux")]
+    linux::install(cx);
+}
+
+/// Windows: a meeting stops for sleep and is offered back on wake, as on
+/// macOS. Screen recordings keep their own handling there.
+#[cfg(windows)]
+fn forward_sleep(sleeping: flume::Receiver<bool>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        while let Ok(sleeping) = sleeping.recv_async().await {
+            cx.update(|cx| {
+                if sleeping {
+                    tracing::info!("system going to sleep");
+                    crate::meetings::Meetings::system_will_sleep(cx);
+                } else {
+                    tracing::info!("system woke from sleep");
+                    crate::meetings::Meetings::system_did_wake(cx);
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::{ffi::c_void, sync::OnceLock};
+
+    use gpui::App;
+    use windows_sys::Win32::{
+        System::Power::{
+            DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, PowerRegisterSuspendResumeNotification,
+        },
+        UI::WindowsAndMessaging::{DEVICE_NOTIFY_CALLBACK, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND},
+    };
+
+    static EVENTS: OnceLock<flume::Sender<bool>> = OnceLock::new();
+
+    /// Runs on a system thread; Windows waits for it, so it only forwards.
+    unsafe extern "system" fn on_power(_: *const c_void, kind: u32, _: *const c_void) -> u32 {
+        let sleeping = match kind {
+            PBT_APMSUSPEND => true,
+            PBT_APMRESUMEAUTOMATIC => false,
+            _ => return 0,
+        };
+        if let Some(events) = EVENTS.get() {
+            let _ = events.send(sleeping);
+        }
+        0
+    }
+
+    pub(super) fn install(cx: &mut App) {
+        let (tx, rx) = flume::unbounded();
+        if EVENTS.set(tx).is_err() {
+            return;
+        }
+        // Windows keeps the pointer for as long as the registration lives,
+        // which is as long as the app does.
+        let params = Box::leak(Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+            Callback: Some(on_power),
+            Context: std::ptr::null_mut(),
+        }));
+        let mut registration = std::ptr::null_mut();
+        let result = unsafe {
+            PowerRegisterSuspendResumeNotification(
+                DEVICE_NOTIFY_CALLBACK,
+                std::ptr::from_mut(params).cast(),
+                &mut registration,
+            )
+        };
+        if result != 0 {
+            tracing::warn!(result, "no sleep notifications");
+            return;
+        }
+        super::forward_sleep(rx, cx);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn suspend_and_resume_are_forwarded_and_nothing_else() {
+            let (tx, rx) = flume::unbounded();
+            assert!(EVENTS.set(tx).is_ok());
+            for kind in [PBT_APMSUSPEND, 7, PBT_APMRESUMEAUTOMATIC, 10] {
+                assert_eq!(
+                    unsafe { on_power(std::ptr::null(), kind, std::ptr::null()) },
+                    0
+                );
+            }
+            assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![true, false]);
+        }
+
+        #[test]
+        fn windows_takes_the_registration() {
+            let params = Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+                Callback: Some(on_power),
+                Context: std::ptr::null_mut(),
+            });
+            let mut registration = std::ptr::null_mut();
+            let result = unsafe {
+                PowerRegisterSuspendResumeNotification(
+                    DEVICE_NOTIFY_CALLBACK,
+                    std::ptr::from_ref(params.as_ref()).cast_mut().cast(),
+                    &mut registration,
+                )
+            };
+            assert_eq!(result, 0);
+            assert!(!registration.is_null());
+            unsafe {
+                windows_sys::Win32::System::Power::PowerUnregisterSuspendResumeNotification(
+                    registration as isize,
+                )
+            };
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::time::{Duration, Instant};
+
+    use ashpd::zbus::{self, zvariant::OwnedFd};
+    use futures_util::StreamExt;
+    use gpui::{App, AppContext as _};
+
+    use super::holds_off_idle_sleep;
+    use crate::session::RecordingSession;
+
+    /// logind's default `InhibitDelayMaxSec`, and the time macOS gives.
+    const SLEEP_PAUSE_TIMEOUT: Duration = Duration::from_secs(5);
+    const WHO: &str = "Cap";
+    const WHY: &str = "Cap is recording";
+
+    enum Input {
+        Recording(bool),
+        PrepareForSleep(bool),
+    }
+
+    enum Event {
+        WillSleep(tokio::sync::oneshot::Sender<()>),
+        DidWake,
+    }
+
+    /// While a recording runs: an idle block, so the desktop does not sleep
+    /// a long recording of a still screen, and a sleep delay, so a sleep
+    /// asked for anyway (lid, menu, battery) waits for the recording to
+    /// pause or save. A person's own Suspend still goes ahead, as on macOS.
+    #[derive(Default)]
+    struct Holds {
+        idle: Option<OwnedFd>,
+        sleep: Option<OwnedFd>,
+    }
+
+    impl Holds {
+        async fn set(&mut self, manager: &zbus::Proxy<'_>, recording: bool) {
+            if !recording {
+                let released = self.idle.take().is_some() | self.sleep.take().is_some();
+                if released {
+                    tracing::info!("released the logind inhibitors");
+                }
+                return;
+            }
+            if self.idle.is_none() {
+                self.idle = inhibit(manager, "idle", "block").await;
+            }
+            if self.sleep.is_none() {
+                self.sleep = inhibit(manager, "sleep", "delay").await;
+            }
+        }
+    }
+
+    async fn inhibit(manager: &zbus::Proxy<'_>, what: &str, mode: &str) -> Option<OwnedFd> {
+        match manager
+            .call::<_, _, OwnedFd>("Inhibit", &(what, WHO, WHY, mode))
+            .await
+        {
+            Ok(fd) => {
+                tracing::info!(what, mode, "holding a logind inhibitor while recording");
+                Some(fd)
+            }
+            Err(error) => {
+                tracing::warn!(%error, what, mode, "could not take a logind inhibitor");
+                None
+            }
+        }
+    }
+
+    pub(super) fn install(cx: &mut App) {
+        let session = RecordingSession::global(cx);
+        let (inputs, received) = flume::unbounded();
+        let mut recording = holds_off_idle_sleep(session.read(cx).phase);
+        let _ = inputs.send(Input::Recording(recording));
+        let recording_inputs = inputs.clone();
+        cx.observe(&session, move |session, cx| {
+            let wanted = holds_off_idle_sleep(session.read(cx).phase);
+            if wanted != recording {
+                recording = wanted;
+                let _ = recording_inputs.send(Input::Recording(wanted));
+            }
+        })
+        .detach();
+
+        let (events, events_received) = flume::unbounded();
+        gpui_tokio::Tokio::spawn(cx, async move {
+            if let Err(error) = watch_logind(inputs, received, events).await {
+                tracing::info!(%error, "no sleep notifications from logind");
+            }
+        })
+        .detach();
+
+        cx.spawn(async move |cx| {
+            while let Ok(event) = events_received.recv_async().await {
+                cx.update(|cx| handle(event, cx));
+            }
+        })
+        .detach();
+    }
+
+    async fn watch_logind(
+        inputs: flume::Sender<Input>,
+        received: flume::Receiver<Input>,
+        events: flume::Sender<Event>,
+    ) -> zbus::Result<()> {
+        let connection = zbus::Connection::system().await?;
+        let manager = zbus::Proxy::new(
+            &connection,
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager",
+        )
+        .await?;
+        let mut signals = manager.receive_signal("PrepareForSleep").await?;
+        tokio::spawn(async move {
+            while let Some(signal) = signals.next().await {
+                if let Ok(sleeping) = signal.body().deserialize::<bool>()
+                    && inputs.send(Input::PrepareForSleep(sleeping)).is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        let mut holds = Holds::default();
+        let mut recording = false;
+        while let Ok(input) = received.recv_async().await {
+            match input {
+                Input::Recording(wanted) => {
+                    recording = wanted;
+                    holds.set(&manager, recording).await;
+                }
+                Input::PrepareForSleep(true) => {
+                    let (ready, settled) = tokio::sync::oneshot::channel();
+                    if events.send(Event::WillSleep(ready)).is_err() {
+                        break;
+                    }
+                    let _ = settled.await;
+                    holds.sleep = None;
+                }
+                Input::PrepareForSleep(false) => {
+                    if events.send(Event::DidWake).is_err() {
+                        break;
+                    }
+                    holds.set(&manager, recording).await;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn handle(event: Event, cx: &mut App) {
+        let session = RecordingSession::global(cx);
+        match event {
+            Event::WillSleep(ready) => {
+                tracing::info!("system going to sleep");
+                crate::meetings::Meetings::system_will_sleep(cx);
+                let started = Instant::now();
+                cx.spawn(async move |cx| {
+                    let mut dispatched = false;
+                    while started.elapsed() < SLEEP_PAUSE_TIMEOUT {
+                        let settling = cx.update(|cx| session.read(cx).sleep_should_wait());
+                        if !settling {
+                            let acted = cx.update(|cx| {
+                                session.update(cx, |session, cx| session.prepare_for_sleep(cx))
+                            });
+                            if !acted {
+                                break;
+                            }
+                            dispatched = true;
+                        }
+                        cx.background_executor()
+                            .timer(Duration::from_millis(25))
+                            .await;
+                    }
+                    tracing::info!(
+                        dispatched,
+                        paused = cx.update(|cx| session.read(cx).is_paused()),
+                        waited_ms = started.elapsed().as_millis() as u64,
+                        "recording ready for sleep"
+                    );
+                    let _ = ready.send(());
+                })
+                .detach();
+            }
+            Event::DidWake => {
+                tracing::info!("system woke from sleep");
+                crate::meetings::Meetings::system_did_wake(cx);
+                session.update(cx, |session, cx| session.woke_from_sleep(cx));
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// logind drops an inhibitor when it sees its pipe close, a moment
+        /// after the fd is.
+        async fn held(manager: &zbus::Proxy<'_>, expected: usize) -> Vec<(String, String)> {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let listed: Vec<(String, String, String, String, u32, u32)> =
+                    manager.call("ListInhibitors", &()).await.unwrap();
+                let mut ours = listed
+                    .into_iter()
+                    .filter(|(_, who, why, _, _, pid)| {
+                        who == WHO && why == WHY && *pid == std::process::id()
+                    })
+                    .map(|(what, _, _, mode, _, _)| (what, mode))
+                    .collect::<Vec<_>>();
+                if ours.len() == expected || Instant::now() > deadline {
+                    ours.sort();
+                    return ours;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn a_recording_blocks_idle_and_delays_sleep_until_it_ends() {
+            let Ok(connection) = zbus::Connection::system().await else {
+                eprintln!("no system bus: skipped");
+                return;
+            };
+            let manager = zbus::Proxy::new(
+                &connection,
+                "org.freedesktop.login1",
+                "/org/freedesktop/login1",
+                "org.freedesktop.login1.Manager",
+            )
+            .await
+            .unwrap();
+            let mut holds = Holds::default();
+            assert!(held(&manager, 0).await.is_empty());
+            holds.set(&manager, true).await;
+            let both = [
+                ("idle".to_string(), "block".to_string()),
+                ("sleep".to_string(), "delay".to_string()),
+            ];
+            assert_eq!(held(&manager, 2).await, both);
+            holds.set(&manager, true).await;
+            assert_eq!(held(&manager, 3).await, both, "a second update adds none");
+            holds.sleep = None;
+            assert_eq!(held(&manager, 1).await, [both[0].clone()]);
+            holds.set(&manager, true).await;
+            assert_eq!(
+                held(&manager, 2).await,
+                both,
+                "the delay comes back on wake"
+            );
+            holds.set(&manager, false).await;
+            assert!(held(&manager, 0).await.is_empty(), "released when it ends");
+        }
+    }
+}
+
+/// Keeps the computer out of idle sleep while it lives, the display free to
+/// sleep: a meeting in a room has no one at the keyboard, and a call app's
+/// own hold ends with its call. Released when dropped.
+pub struct StayAwake {
+    #[cfg(target_os = "macos")]
+    assertion: Option<u32>,
+    #[cfg(windows)]
+    held: bool,
+    #[cfg(target_os = "linux")]
+    _release: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl StayAwake {
+    pub fn hold(reason: &str, cx: &App) -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = cx;
+            let assertion = macos::hold_system_awake(reason);
+            Self { assertion }
+        }
+        #[cfg(windows)]
+        {
+            let _ = (cx, reason);
+            use windows_sys::Win32::System::Power::{
+                ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+            };
+            // Per thread: made and dropped on the main thread with the meeting.
+            let held = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) } != 0;
+            if !held {
+                tracing::warn!("could not hold off idle sleep");
+            }
+            Self { held }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let (release, released) = tokio::sync::oneshot::channel::<()>();
+            let reason = reason.to_string();
+            gpui_tokio::Tokio::spawn(cx, async move {
+                use ashpd::desktop::inhibit::{InhibitFlags, InhibitProxy};
+                let request = match InhibitProxy::new().await {
+                    Ok(proxy) => proxy
+                        .inhibit(None, InhibitFlags::Suspend | InhibitFlags::Idle, &reason)
+                        .await
+                        .map_err(|error| error.to_string()),
+                    Err(error) => Err(error.to_string()),
+                };
+                let _ = released.await;
+                match request {
+                    Ok(request) => {
+                        let _ = request.close().await;
+                    }
+                    Err(error) => tracing::debug!(%error, "could not hold off idle sleep"),
+                }
+            })
+            .detach();
+            Self {
+                _release: Some(release),
+            }
+        }
+    }
+}
+
+impl Drop for StayAwake {
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let Some(id) = self.assertion.take() {
+            macos::release(id);
+        }
+        #[cfg(windows)]
+        if std::mem::take(&mut self.held) {
+            use windows_sys::Win32::System::Power::{ES_CONTINUOUS, SetThreadExecutionState};
+            unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -115,6 +566,34 @@ mod macos {
         }
     }
 
+    /// A hold on idle system sleep (the display may still sleep), or none if
+    /// macOS refused it.
+    pub(super) fn hold_system_awake(reason: &str) -> Option<u32> {
+        let kind = CFString::new("PreventUserIdleSystemSleep");
+        let name = CFString::new(reason);
+        let mut id = 0;
+        let result = unsafe {
+            IOPMAssertionCreateWithName(
+                kind.as_concrete_TypeRef(),
+                ASSERTION_LEVEL_ON,
+                name.as_concrete_TypeRef(),
+                &mut id,
+            )
+        };
+        if result == 0 {
+            tracing::info!(reason, "holding off idle sleep");
+            Some(id)
+        } else {
+            tracing::warn!(result, reason, "could not hold off idle sleep");
+            None
+        }
+    }
+
+    pub(super) fn release(id: u32) {
+        unsafe { IOPMAssertionRelease(id) };
+        tracing::info!("released an idle sleep hold");
+    }
+
     struct IdleSleepAssertion(Option<u32>);
 
     impl Global for IdleSleepAssertion {}
@@ -197,6 +676,7 @@ mod macos {
         match event {
             PowerEvent::WillSleep(notification) => {
                 tracing::info!("system going to sleep");
+                crate::meetings::Meetings::system_will_sleep(cx);
                 let started = Instant::now();
                 cx.spawn(async move |cx| {
                     let mut dispatched = false;
@@ -227,6 +707,7 @@ mod macos {
             }
             PowerEvent::DidWake => {
                 tracing::info!("system woke from sleep");
+                crate::meetings::Meetings::system_did_wake(cx);
                 session.update(cx, |session, cx| session.woke_from_sleep(cx));
             }
         }
@@ -236,6 +717,25 @@ mod macos {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_meeting_hold_keeps_the_mac_awake_until_released() {
+        let reason = format!("Cap test hold {}", std::process::id());
+        let listed = || {
+            let out = std::process::Command::new("pmset")
+                .args(["-g", "assertions"])
+                .output()
+                .expect("pmset runs");
+            String::from_utf8_lossy(&out.stdout).lines().any(|line| {
+                line.contains("PreventUserIdleSystemSleep") && line.contains(reason.as_str())
+            })
+        };
+        let hold = macos::hold_system_awake(&reason).expect("macOS grants the hold");
+        assert!(listed(), "the hold is listed");
+        macos::release(hold);
+        assert!(!listed(), "the hold is gone once released");
+    }
 
     #[test]
     fn idle_sleep_is_held_off_for_the_whole_recording_lifecycle() {

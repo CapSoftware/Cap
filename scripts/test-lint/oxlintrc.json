@@ -110,7 +110,6 @@
 			"error",
 			{
 				"allow": {
-					"apps/chrome-extension/src/background/service-worker.test.ts": 9,
 					"apps/web/__tests__/unit/analytics-track-route.test.ts": 1,
 					"apps/web/__tests__/unit/cap-player-messages.test.ts": 1,
 					"apps/web/__tests__/unit/cap-player-source.test.ts": 3,

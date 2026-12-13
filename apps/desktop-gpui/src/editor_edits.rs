@@ -17,8 +17,7 @@
 //! * **The clip track is not one of them.** Its handles trim in the *recording*
 //!   domain scaled by `timescale`, with no promotion threshold and a floor that
 //!   grows with the neighbouring transitions (`TL/ClipTrack.tsx:1134-1230,
-//!   1283-1372`), and its body drag is a crossfade-duration drag rather than a
-//!   move.
+//!   1283-1372`).
 //! * **History is snapshots, not diffs.** `createStoreHistory`
 //!   (`ED/context.ts:1913-1961`) hands `createUndoHistory` a memo that
 //!   `structuredClone`s the whole project store, so an entry is a whole
@@ -27,11 +26,13 @@
 
 use cap_project::{
     AudioTrackSegment, Camera3DProperties, Camera3DSegment, CaptionTrackSegment,
-    ClipSpeedAudioMode, CursorClickEvent, GlideDirection, KeyboardTrackSegment, MaskKind,
-    MaskSegment, OverlayTrack, ProjectConfiguration, SceneMode, SceneSegment, ShapeSegment,
-    TextSegment, TimelineConfiguration, TimelineSegment, VoiceEq, XY, ZoomMode, ZoomSegment,
-    mask_effect_contract,
+    ClipSpeedAudioMode, CursorClickEvent, KeyboardTrackSegment, MaskKind, MaskSegment,
+    OverlayTrack, ProjectConfiguration, SceneMode, SceneSegment, ShapeSegment, TextSegment,
+    TimelineConfiguration, TimelineSegment, VoiceEq, XY, ZoomSegment, mask_effect_contract,
 };
+
+use cap_project::auto_zoom::auto_zoom_segments;
+pub use cap_project::auto_zoom::generate_zoom_segments_from_clicks;
 
 use crate::editor_timeline::{self, Segment, TrackKind};
 
@@ -160,6 +161,11 @@ pub struct ProjectHistory {
     /// the stack, and the first undo after one appears to do nothing. That is a
     /// wart, not a contract; see the README deviation.
     dirty: bool,
+    /// Entries ever recorded. `entries.len()` stops growing at the limit.
+    recorded: usize,
+    /// Whether the newest entry went straight onto the one recorded before
+    /// it, rather than onto an older one after an undo.
+    newest_follows: bool,
 }
 
 impl ProjectHistory {
@@ -169,6 +175,8 @@ impl ProjectHistory {
             count: 0,
             paused: 0,
             dirty: false,
+            recorded: 1,
+            newest_follows: false,
         }
     }
 
@@ -186,7 +194,9 @@ impl ProjectHistory {
             self.entries.drain(0..excess);
         }
         self.entries.push(config.clone());
+        self.newest_follows = self.count == 0;
         self.count = 0;
+        self.recorded += 1;
     }
 
     /// Applies `change` to every entry, for a result that belongs to the
@@ -195,6 +205,47 @@ impl ProjectHistory {
         for entry in &mut self.entries {
             change(entry);
         }
+    }
+
+    #[cfg(test)]
+    pub fn entry_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// A gesture such as a slider drag holds history until it ends.
+    pub fn is_paused(&self) -> bool {
+        self.paused > 0
+    }
+
+    /// Folds the newest entry into the one before it, so a single undo goes
+    /// back past both. Only when nothing has been undone, so redo is never
+    /// touched.
+    pub fn fold_into_previous(&mut self) {
+        if self.count == 0 && self.entries.len() >= 3 {
+            let previous = self.entries.len() - 2;
+            self.entries.remove(previous);
+        }
+    }
+
+    /// A mark for the newest entry, for [`Self::fold_step_after`].
+    pub fn step(&self) -> usize {
+        self.recorded
+    }
+
+    /// Folds the newest entry into the one before it when it is the one
+    /// entry recorded since `step` was taken, and went straight onto the
+    /// entry `step` marks. Returns whether it folded.
+    pub fn fold_step_after(&mut self, step: usize) -> bool {
+        if self.recorded != step + 1 || !self.newest_follows {
+            return false;
+        }
+        let entries = self.entries.len();
+        self.fold_into_previous();
+        let folded = self.entries.len() < entries;
+        if folded {
+            self.newest_follows = false;
+        }
+        folded
     }
 
     /// `projectHistory.pause()`.
@@ -247,6 +298,12 @@ impl ProjectHistory {
     /// `canRedo = count > 0`.
     pub fn can_redo(&self) -> bool {
         self.count > 0
+    }
+
+    /// A paused gesture changes the project before it records an entry, so
+    /// `can_undo` alone reads a drag in progress as untouched.
+    pub fn is_untouched(&self) -> bool {
+        self.entries.len() == 1 && self.paused == 0 && !self.dirty
     }
 
     /// `move(1)`: step the cursor back one and hand back the state there.
@@ -310,6 +367,12 @@ fn serializes_equal(before: &ProjectConfiguration, after: &ProjectConfiguration)
 /// (`TL/Track.tsx:236-258`).
 pub const HANDLE_HIT_PX: f64 = 10.;
 
+pub(crate) fn clip_handle_reach(width: f64) -> f64 {
+    (width * 0.25)
+        .max((width - 8.) / 2.)
+        .clamp(0., HANDLE_HIT_PX)
+}
+
 /// What the pointer landed on in a track row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
@@ -357,8 +420,14 @@ pub fn hit_test(
         }
         let from_start = x - left;
         let from_end = right - x;
-        let start_hit = from_start <= HANDLE_HIT_PX;
-        let end_hit = from_end <= HANDLE_HIT_PX;
+        let clip = matches!(segment.detail, editor_timeline::SegmentDetail::Clip { .. });
+        let reach = if clip {
+            clip_handle_reach(right - left)
+        } else {
+            HANDLE_HIT_PX
+        };
+        let start_hit = from_start <= reach;
+        let end_hit = from_end <= reach;
         if start_hit && (!end_hit || from_start <= from_end) {
             return Hit::Handle { index, start: true };
         }
@@ -367,6 +436,9 @@ pub fn hit_test(
                 index,
                 start: false,
             };
+        }
+        if clip {
+            return Hit::Body { index };
         }
         break;
     }
@@ -813,7 +885,12 @@ impl TrackSegmentOps for KeyboardTrackSegment {
     fn split_tail(&self, at: f64) -> Self {
         let mut tail = self.clone();
         tail.start = self.start + at;
-        tail.id = split_id("kb-edit");
+        // Half of a key added by hand is still one added by hand.
+        tail.id = split_id(if cap_project::is_manual_keyboard_segment(self) {
+            "kb-manual"
+        } else {
+            "kb-edit"
+        });
         tail
     }
 }
@@ -1820,6 +1897,155 @@ pub fn cut_clip_range(
     RangeCut::Applied
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputRangeCut {
+    Applied(usize),
+    Empty,
+    Refused(RangeCut),
+}
+
+pub fn cut_output_range(
+    timeline: &mut TimelineConfiguration,
+    start: f64,
+    end: f64,
+) -> OutputRangeCut {
+    if !(start.is_finite() && end.is_finite()) {
+        return OutputRangeCut::Empty;
+    }
+    let (start, end) = (start.min(end).max(0.0), start.max(end).max(0.0));
+    let holds = timeline.hold_windows();
+    let effective_start = start - held_time_before(&holds, start);
+    let effective_end = end - held_time_before(&holds, end);
+    if effective_end - effective_start < 1e-4 {
+        return OutputRangeCut::Empty;
+    }
+    let total = clip_timeline_duration(timeline);
+    if effective_start <= MIN_CLIP_PIECE && effective_end >= total - MIN_CLIP_PIECE {
+        return OutputRangeCut::Refused(RangeCut::LastClip);
+    }
+
+    // Last clip first, so the offsets of the clips still to come never move.
+    let mut draft = timeline.clone();
+    let offsets = editor_timeline::clip_timeline_offsets(&draft);
+    let mut applied = 0;
+    for index in (0..draft.segments.len()).rev() {
+        let offset = offsets.get(index).copied().unwrap_or(0.0);
+        let duration = draft.segments[index].duration();
+        let lo = effective_start.max(offset);
+        let hi = effective_end.min(offset + duration);
+        if hi - lo < 1e-6 {
+            continue;
+        }
+        match cut_clip_range(&mut draft, index, lo - offset, hi - offset) {
+            RangeCut::Applied => applied += 1,
+            RangeCut::Empty => {}
+            refused => return OutputRangeCut::Refused(refused),
+        }
+    }
+    if applied == 0 {
+        return OutputRangeCut::Empty;
+    }
+    *timeline = draft;
+    OutputRangeCut::Applied(applied)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrimSide {
+    Start,
+    End,
+}
+
+impl TrimSide {
+    pub fn can_trim(self, kind: TrackKind, start: f64, end: f64, at: f64) -> bool {
+        let kept = match self {
+            Self::Start => end - at,
+            Self::End => at - start,
+        };
+        start < at && at < end && kept >= min_split_duration(kind)
+    }
+}
+
+pub fn trim_camera3d_to_playhead(
+    timeline: &mut TimelineConfiguration,
+    index: usize,
+    playhead: f64,
+    side: TrimSide,
+) -> bool {
+    let Some(segment) = timeline.camera3d_segments.get_mut(index) else {
+        return false;
+    };
+    if !side.can_trim(TrackKind::ThreeD, segment.start, segment.end, playhead) {
+        return false;
+    }
+    let old_start = segment.start;
+    let (cut_start, cut_end) = match side {
+        TrimSide::Start => {
+            segment.start = playhead;
+            (old_start, playhead)
+        }
+        TrimSide::End => {
+            let old_end = segment.end;
+            segment.end = playhead;
+            (playhead, old_end)
+        }
+    };
+    let ripple = Camera3DRipple {
+        old_start,
+        new_start: segment.start,
+        cut_start,
+        cut_end,
+        shift: 0.,
+        retains_left: side == TrimSide::End,
+        retains_right: side == TrimSide::Start,
+    };
+    for track in segment.tracks.all_tracks_mut() {
+        ripple_camera3d_keyframes(track, ripple);
+    }
+    segment.properties = crate::editor_panels::start_pose(segment);
+    true
+}
+
+/// Needs a frame of room on both sides: a playhead parked at the very end of
+/// the timeline otherwise "trims" a sliver of a few milliseconds.
+pub fn clip_at_output(timeline: &TimelineConfiguration, output_time: f64) -> Option<(usize, f64)> {
+    let holds = timeline.hold_windows();
+    let time = output_time - held_time_before(&holds, output_time);
+    let offsets = editor_timeline::clip_timeline_offsets(timeline);
+    timeline
+        .segments
+        .iter()
+        .enumerate()
+        .find_map(|(index, segment)| {
+            let offset = offsets.get(index).copied().unwrap_or(0.0);
+            let local = time - offset;
+            (local >= MIN_CLIP_PIECE && local <= segment.duration() - MIN_CLIP_PIECE)
+                .then_some((index, local))
+        })
+}
+
+pub fn trim_clip_to_playhead(
+    timeline: &mut TimelineConfiguration,
+    output_time: f64,
+    side: TrimSide,
+) -> (RangeCut, Option<f64>) {
+    let Some((index, local)) = clip_at_output(timeline, output_time) else {
+        return (RangeCut::Empty, None);
+    };
+    let duration = timeline.segments[index].duration();
+    let offset = editor_timeline::clip_timeline_offsets(timeline)
+        .get(index)
+        .copied()
+        .unwrap_or(0.0);
+    let holds = timeline.hold_windows();
+    let landing = effective_to_output(&holds, offset);
+    let outcome = match side {
+        TrimSide::Start => cut_clip_range(timeline, index, 0.0, local),
+        TrimSide::End => cut_clip_range(timeline, index, local, duration),
+    };
+    let playhead = (outcome == RangeCut::Applied && side == TrimSide::Start).then_some(landing);
+    (outcome, playhead)
+}
+
 pub fn ripple_insert_output_tracks(
     timeline: &mut TimelineConfiguration,
     boundary: f64,
@@ -1905,7 +2131,12 @@ pub fn split_segment(
         let Some((head, mut tail)) = segment.split_at(segment.start + at) else {
             return false;
         };
-        tail.id = split_id("kb-edit");
+        // Half of a key added by hand is still one added by hand.
+        tail.id = split_id(if cap_project::is_manual_keyboard_segment(&head) {
+            "kb-manual"
+        } else {
+            "kb-edit"
+        });
         timeline.keyboard_segments[index] = head;
         timeline.keyboard_segments.insert(index + 1, tail);
         return true;
@@ -1944,6 +2175,11 @@ pub fn insert_zoom_segment(
             glide_direction: Default::default(),
             glide_speed: 0.5,
             instant_animation: false,
+            in_speed: 1.0,
+            out_speed: 1.0,
+            instant_in: false,
+            instant_out: false,
+            separate_transition_speeds: false,
             edge_snap_ratio: 0.25,
         },
     );
@@ -1951,6 +2187,17 @@ pub fn insert_zoom_segment(
 }
 
 pub const MIN_AUDIO_SEGMENT_DURATION: f64 = 0.5;
+
+pub fn free_lane<T: TrackSegmentOps>(segments: &[T], start: f64, end: f64) -> u32 {
+    let used = used_lane_count(segments);
+    (0..used)
+        .find(|lane| {
+            !segments.iter().any(|segment| {
+                segment.lane() == *lane && segment.start() < end && start < segment.end()
+            })
+        })
+        .unwrap_or(used)
+}
 
 pub fn used_lane_count<T: TrackSegmentOps>(segments: &[T]) -> u32 {
     segments
@@ -1966,11 +2213,11 @@ pub fn place_segment_at_time<T: TrackSegmentOps>(
     length: f64,
     total: f64,
 ) -> Option<(f64, f64)> {
-    if length <= 0.0 || total <= 0.0 {
+    if !time.is_finite() || !length.is_finite() || length <= 0.0 {
         return None;
     }
     let mut gap_start: f64 = 0.0;
-    let mut gap_end = total;
+    let mut gap_end = f64::INFINITY;
     for segment in segments {
         if segment.start() <= time && time < segment.end() {
             return None;
@@ -1984,7 +2231,12 @@ pub fn place_segment_at_time<T: TrackSegmentOps>(
     if gap_end - gap_start < length {
         return None;
     }
-    let start = (time - length / 2.0).clamp(gap_start, gap_end - length);
+    let desired = if time >= total {
+        time
+    } else {
+        time - length / 2.0
+    };
+    let start = desired.clamp(gap_start, (gap_end - length).max(gap_start));
     Some((start, start + length))
 }
 
@@ -2036,7 +2288,7 @@ pub fn default_mask_segment(start: f64, end: f64, track: u32) -> MaskSegment {
         size: XY::new(0.35, 0.35),
         feather: 0.1,
         opacity: 1.0,
-        pixelation: contract.blur_encoding_offset + contract.default_amount,
+        pixelation: contract.default_amount,
         darkness: 0.5,
         fade_duration: 0.0,
         keyframes: Default::default(),
@@ -2500,10 +2752,38 @@ pub fn clip_trim_end(
 // Auto zoom
 // ---------------------------------------------------------------------------
 
+pub fn settle_pending_auto_zoom(
+    project: &mut ProjectConfiguration,
+    clicks_by_clip: &[Vec<CursorClickEvent>],
+    edited: bool,
+    enabled: bool,
+    zoom_amount: f64,
+) -> bool {
+    if !project.auto_zoom_pending {
+        return false;
+    }
+    project.auto_zoom_pending = false;
+    let version = project.auto_zoom_version;
+    let Some(timeline) = project.timeline.as_mut() else {
+        return false;
+    };
+    if edited || !enabled || !timeline.zoom_segments.is_empty() {
+        return false;
+    }
+    let segments =
+        generate_zoom_segments_for_timeline(clicks_by_clip, timeline, zoom_amount, version);
+    if segments.is_empty() {
+        return false;
+    }
+    timeline.zoom_segments = segments;
+    true
+}
+
 pub fn generate_zoom_segments_for_timeline(
     clicks_by_clip: &[Vec<CursorClickEvent>],
     timeline: &TimelineConfiguration,
     zoom_amount: f64,
+    auto_zoom_version: u32,
 ) -> Vec<ZoomSegment> {
     let ordered_clicks: Vec<_> = clicks_by_clip
         .iter()
@@ -2541,91 +2821,18 @@ pub fn generate_zoom_segments_for_timeline(
             mapped.push(click);
         }
     }
-    generate_zoom_segments_from_clicks(mapped, timeline.duration(), zoom_amount)
-}
-
-/// `generate_zoom_segments_from_clicks_impl`
-/// (`src-tauri/src/recording.rs:3706-3782`), the algorithm behind the Tauri
-/// command the empty zoom track's generate button invokes: every click grows
-/// into a padded interval (300ms before, 2.5s after), clicks in the last
-/// second are ignored, intervals closer than 2.5s merge, and the result is
-/// clamped inside the recording. The Tauri signature also takes the cursor
-/// *moves* and ignores them; this one does not pretend to want them.
-pub fn generate_zoom_segments_from_clicks(
-    mut clicks: Vec<CursorClickEvent>,
-    max_duration: f64,
-    zoom_amount: f64,
-) -> Vec<ZoomSegment> {
-    const MS_PER_SECOND: f64 = 1000.0;
-    const START_MIN_MS: f64 = 1.0;
-    const CLICK_PRE_PADDING_MS: f64 = 300.0;
-    const CLICK_POST_PADDING_MS: f64 = 2500.0;
-    const CLICK_END_CLAMP_PADDING_MS: f64 = 800.0;
-    const TRAILING_CLICK_IGNORE_MS: f64 = 1000.0;
-    const MERGE_GAP_MS: f64 = 2500.0;
-
-    if max_duration <= 0.0 {
-        return Vec::new();
+    // Crossfades overlap neighbouring clips, so clip order is not output
+    // order. Version 1 joins ranges in the order it is given them; version 0
+    // sorts on its own and is left exactly as it was.
+    if auto_zoom_version >= cap_project::auto_zoom::AUTO_ZOOM_VERSION {
+        mapped.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
     }
-
-    let duration_ms = max_duration * MS_PER_SECOND;
-    let click_cutoff_ms = duration_ms - TRAILING_CLICK_IGNORE_MS;
-    let end_limit_ms = duration_ms - CLICK_END_CLAMP_PADDING_MS;
-    if click_cutoff_ms <= 0.0 || end_limit_ms <= START_MIN_MS {
-        return Vec::new();
-    }
-
-    clicks.sort_by(|a, b| {
-        a.time_ms
-            .partial_cmp(&b.time_ms)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-
-    let mut intervals: Vec<(f64, f64)> = Vec::new();
-    for click in clicks {
-        let time_ms = click.time_ms.floor();
-        if time_ms >= click_cutoff_ms {
-            continue;
-        }
-
-        let start = (time_ms - CLICK_PRE_PADDING_MS).max(START_MIN_MS);
-        let end = (time_ms + CLICK_POST_PADDING_MS).min(end_limit_ms);
-
-        if end > start {
-            intervals.push((start, end));
-        }
-    }
-
-    if intervals.is_empty() {
-        return Vec::new();
-    }
-
-    intervals.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-
-    let mut merged: Vec<(f64, f64)> = Vec::new();
-    for interval in intervals {
-        if let Some(last) = merged.last_mut()
-            && interval.0 <= last.1 + MERGE_GAP_MS
-        {
-            last.1 = last.1.max(interval.1);
-            continue;
-        }
-        merged.push(interval);
-    }
-
-    merged
-        .into_iter()
-        .map(|(start, end)| ZoomSegment {
-            start: start.round() / MS_PER_SECOND,
-            end: end.round() / MS_PER_SECOND,
-            amount: zoom_amount,
-            mode: ZoomMode::Auto,
-            glide_direction: GlideDirection::None,
-            glide_speed: 0.5,
-            instant_animation: false,
-            edge_snap_ratio: 0.25,
-        })
-        .collect()
+    auto_zoom_segments(
+        auto_zoom_version,
+        mapped,
+        timeline.video_duration(),
+        zoom_amount,
+    )
 }
 
 /// `splitClipSegment(time, index)` (`ED/context.ts:512-580`).
@@ -3059,10 +3266,6 @@ pub fn set_clip_segment_timescale(
         segment.start += shift(segment.start);
         segment.end += shift(segment.end);
     }
-    for segment in &mut timeline.audio_segments {
-        segment.start += shift(segment.start);
-        segment.end += shift(segment.end);
-    }
     for segment in &mut timeline.caption_segments {
         segment.start += shift(segment.start);
         segment.end += shift(segment.end);
@@ -3083,11 +3286,7 @@ pub fn set_clip_segment_timescale(
 }
 
 pub fn clip_is_muted(segment: &TimelineSegment) -> bool {
-    if (segment.timescale - 1.0).abs() < f64::EPSILON {
-        segment.speed_audio_mode == Some(ClipSpeedAudioMode::Mute)
-    } else {
-        segment.speed_audio_mode.unwrap_or(ClipSpeedAudioMode::Mute) == ClipSpeedAudioMode::Mute
-    }
+    segment.speed_audio_muted()
 }
 
 pub fn set_clip_volume(timeline: &mut TimelineConfiguration, index: usize, volume: f64) -> bool {
@@ -3330,6 +3529,111 @@ mod tests {
         }
     }
 
+    // -- Range cuts and trim to playhead ------------------------------------
+
+    fn two_clips() -> TimelineConfiguration {
+        config(serde_json::json!({
+            "timeline": {
+                "segments": [
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 },
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 10.0, "end": 20.0 }
+                ],
+                "zoomSegments": [
+                    { "start": 15.0, "end": 18.0, "amount": 1.5, "mode": "auto" }
+                ]
+            }
+        }))
+        .timeline
+        .expect("timeline")
+    }
+
+    fn clip_edges(timeline: &TimelineConfiguration) -> Vec<(f64, f64)> {
+        timeline
+            .segments
+            .iter()
+            .map(|segment| (segment.start, segment.end))
+            .collect()
+    }
+
+    #[test]
+    fn a_range_across_two_clips_cuts_both_and_closes_the_gap() {
+        let mut timeline = two_clips();
+        assert_eq!(
+            cut_output_range(&mut timeline, 5.0, 15.0),
+            OutputRangeCut::Applied(2)
+        );
+        assert_eq!(clip_edges(&timeline), vec![(0.0, 5.0), (15.0, 20.0)]);
+        assert!((clip_timeline_duration(&timeline) - 10.0).abs() < 1e-9);
+        let zoom = &timeline.zoom_segments[0];
+        assert!((zoom.start - 5.0).abs() < 1e-9, "{}", zoom.start);
+        assert!((zoom.end - 8.0).abs() < 1e-9, "{}", zoom.end);
+    }
+
+    #[test]
+    fn a_range_given_backwards_cuts_the_same() {
+        let mut forwards = two_clips();
+        let mut backwards = two_clips();
+        cut_output_range(&mut forwards, 5.0, 15.0);
+        cut_output_range(&mut backwards, 15.0, 5.0);
+        assert_eq!(clip_edges(&forwards), clip_edges(&backwards));
+    }
+
+    #[test]
+    fn a_range_over_everything_or_nothing_changes_nothing() {
+        let mut timeline = two_clips();
+        assert_eq!(
+            cut_output_range(&mut timeline, 0.0, 20.0),
+            OutputRangeCut::Refused(RangeCut::LastClip)
+        );
+        assert_eq!(
+            cut_output_range(&mut timeline, 25.0, 30.0),
+            OutputRangeCut::Empty
+        );
+        assert_eq!(
+            cut_output_range(&mut timeline, 3.0, 3.0),
+            OutputRangeCut::Empty
+        );
+        assert_eq!(clip_edges(&timeline), clip_edges(&two_clips()));
+    }
+
+    #[test]
+    fn a_range_over_one_whole_clip_removes_it() {
+        let mut timeline = two_clips();
+        assert_eq!(
+            cut_output_range(&mut timeline, 10.0, 20.0),
+            OutputRangeCut::Applied(1)
+        );
+        assert_eq!(clip_edges(&timeline), vec![(0.0, 10.0)]);
+    }
+
+    #[test]
+    fn trim_start_to_playhead_removes_the_head_and_lands_on_the_cut() {
+        let mut timeline = two_clips();
+        let (outcome, playhead) = trim_clip_to_playhead(&mut timeline, 13.0, TrimSide::Start);
+        assert_eq!(outcome, RangeCut::Applied);
+        assert_eq!(playhead, Some(10.0));
+        assert_eq!(clip_edges(&timeline), vec![(0.0, 10.0), (13.0, 20.0)]);
+    }
+
+    #[test]
+    fn trim_end_to_playhead_removes_the_tail_and_keeps_the_playhead() {
+        let mut timeline = two_clips();
+        let (outcome, playhead) = trim_clip_to_playhead(&mut timeline, 4.0, TrimSide::End);
+        assert_eq!(outcome, RangeCut::Applied);
+        assert_eq!(playhead, None);
+        assert_eq!(clip_edges(&timeline), vec![(0.0, 4.0), (10.0, 20.0)]);
+    }
+
+    #[test]
+    fn trim_to_playhead_on_a_clip_edge_does_nothing() {
+        let mut timeline = two_clips();
+        for time in [0.0, 10.0, 20.0, 25.0, 19.998, 10.001] {
+            let (outcome, _) = trim_clip_to_playhead(&mut timeline, time, TrimSide::Start);
+            assert_eq!(outcome, RangeCut::Empty, "{time}");
+        }
+        assert_eq!(clip_edges(&timeline), clip_edges(&two_clips()));
+    }
+
     // -- Selection ----------------------------------------------------------
 
     #[test]
@@ -3414,6 +3718,56 @@ mod tests {
     }
 
     #[test]
+    fn history_counts_a_gesture_in_progress_as_an_edit() {
+        let mut history = ProjectHistory::new(with_zoom_count(0));
+        assert!(history.is_untouched());
+        history.pause();
+        assert!(!history.is_untouched());
+        history.record(&with_zoom_count(1));
+        assert!(!history.is_untouched());
+        history.resume(&with_zoom_count(1));
+        assert!(!history.is_untouched());
+        assert!(history.can_undo());
+
+        let mut clicked = ProjectHistory::new(with_zoom_count(0));
+        clicked.pause();
+        clicked.resume(&with_zoom_count(0));
+        assert!(clicked.is_untouched());
+    }
+
+    /// A folded step undoes in one go; nothing folds once something has been
+    /// undone, so redo stays intact.
+    #[test]
+    fn history_folds_a_step_into_the_one_before() {
+        let mut history = ProjectHistory::new(with_zoom_count(0));
+        history.record(&with_zoom_count(1));
+        history.record(&with_zoom_count(2));
+        assert_eq!(history.entry_count(), 3);
+        history.fold_into_previous();
+        assert_eq!(history.entry_count(), 2);
+        assert_eq!(zoom_len(history.undo().unwrap()), 0);
+        assert!(!history.can_undo());
+
+        let mut undone = ProjectHistory::new(with_zoom_count(0));
+        undone.record(&with_zoom_count(1));
+        undone.record(&with_zoom_count(2));
+        undone.undo();
+        undone.fold_into_previous();
+        assert_eq!(undone.entry_count(), 3);
+        assert!(undone.can_redo());
+    }
+
+    #[test]
+    fn history_reports_a_gesture_holding_it() {
+        let mut history = ProjectHistory::new(with_zoom_count(0));
+        assert!(!history.is_paused());
+        history.pause();
+        assert!(history.is_paused());
+        history.resume(&with_zoom_count(1));
+        assert!(!history.is_paused());
+    }
+
+    #[test]
     fn history_walks_back_and_forward_through_snapshots() {
         let mut history = ProjectHistory::new(with_zoom_count(0));
         assert!(!history.can_undo(), "one entry is nothing to undo");
@@ -3492,6 +3846,73 @@ mod tests {
             history.redo().unwrap().background.padding,
             future.background.padding
         );
+    }
+
+    /// The keys regenerated after a keyboard setting change join that
+    /// change's undo step, however long the history already is. Asked a
+    /// second time, the steps before it are left alone.
+    #[test]
+    fn a_step_folds_into_the_one_before_with_the_history_full() {
+        for filled in [0, HISTORY_LIMIT + 5] {
+            let mut history = ProjectHistory::new(with_zoom_count(0));
+            for count in 0..filled {
+                history.record(&with_zoom_count(count % 5));
+            }
+            history.record(&with_zoom_count(7));
+            history.record(&with_zoom_count(8));
+            let step = history.step();
+            history.record(&with_zoom_count(9));
+            assert_eq!(history.step(), step + 1, "{filled}");
+            assert!(history.fold_step_after(step), "{filled}");
+            assert_eq!(zoom_len(history.undo().unwrap()), 7, "{filled}");
+            history.redo();
+            assert!(!history.fold_step_after(step), "{filled}");
+        }
+    }
+
+    /// A step folds only into the one it was recorded straight onto: not
+    /// once that one was undone, and not with another edit in between.
+    /// Undone and redone, that one is the newest again and the step folds.
+    #[test]
+    fn a_step_recorded_onto_another_entry_stays_its_own() {
+        for filled in [0, HISTORY_LIMIT + 5] {
+            let mut undone = ProjectHistory::new(with_zoom_count(0));
+            for count in 0..filled {
+                undone.record(&with_zoom_count(count % 5));
+            }
+            undone.record(&with_zoom_count(7));
+            undone.record(&with_zoom_count(8));
+            let step = undone.step();
+            undone.undo();
+            undone.record(&with_zoom_count(9));
+            assert!(!undone.fold_step_after(step), "{filled}");
+            assert_eq!(zoom_len(undone.undo().unwrap()), 7, "{filled}");
+
+            let mut edited = ProjectHistory::new(with_zoom_count(0));
+            for count in 0..filled {
+                edited.record(&with_zoom_count(count % 5));
+            }
+            edited.record(&with_zoom_count(7));
+            edited.record(&with_zoom_count(8));
+            let step = edited.step();
+            edited.record(&with_zoom_count(6));
+            edited.record(&with_zoom_count(9));
+            assert!(!edited.fold_step_after(step), "{filled}");
+            assert_eq!(zoom_len(edited.undo().unwrap()), 6, "{filled}");
+
+            let mut redone = ProjectHistory::new(with_zoom_count(0));
+            for count in 0..filled {
+                redone.record(&with_zoom_count(count % 5));
+            }
+            redone.record(&with_zoom_count(7));
+            redone.record(&with_zoom_count(8));
+            let step = redone.step();
+            redone.undo();
+            redone.redo();
+            redone.record(&with_zoom_count(9));
+            assert!(redone.fold_step_after(step), "{filled}");
+            assert_eq!(zoom_len(redone.undo().unwrap()), 7, "{filled}");
+        }
     }
 
     #[test]
@@ -4157,6 +4578,7 @@ mod tests {
             ],
             timeline,
             2.0,
+            0,
         );
         let bounds: Vec<_> = zooms.iter().map(|zoom| (zoom.start, zoom.end)).collect();
         assert_eq!(bounds, vec![(1.7, 4.5), (13.7, 16.5), (23.7, 26.5)]);
@@ -4169,6 +4591,7 @@ mod tests {
             &[vec![click(2000.0)], vec![click(4000.0)]],
             project.timeline.as_ref().unwrap(),
             2.0,
+            0,
         );
         assert_eq!(zooms.len(), 2);
         assert_eq!((zooms[1].start, zooms[1].end), (13.7, 16.5));
@@ -4195,6 +4618,7 @@ mod tests {
             &[vec![click(3000.0)], vec![click(4000.0)]],
             timeline,
             2.0,
+            0,
         );
         let bounds: Vec<_> = zooms.iter().map(|zoom| (zoom.start, zoom.end)).collect();
         assert_eq!(bounds, vec![(5.7, 8.5), (16.7, 19.5)]);
@@ -4219,6 +4643,7 @@ mod tests {
             ]],
             project.timeline.as_ref().unwrap(),
             2.0,
+            0,
         );
         assert_eq!(zooms.len(), 1);
         assert_eq!((zooms[0].start, zooms[0].end), (7.7, 9.2));
@@ -4241,7 +4666,8 @@ mod tests {
             bounds(generate_zoom_segments_for_timeline(
                 std::slice::from_ref(&clicks),
                 timeline,
-                2.5
+                2.5,
+                0
             )),
             bounds(expected.clone())
         );
@@ -4250,10 +4676,296 @@ mod tests {
             bounds(generate_zoom_segments_for_timeline(
                 &[clicks],
                 timeline,
-                2.5
+                2.5,
+                0
             )),
             bounds(expected)
         );
+    }
+
+    fn v1_bounds(zooms: Vec<ZoomSegment>) -> Vec<(f64, f64)> {
+        zooms
+            .into_iter()
+            .map(|zoom| ((zoom.start * 1000.0).round(), (zoom.end * 1000.0).round()))
+            .collect()
+    }
+
+    #[test]
+    fn newer_rules_follow_output_time_across_a_crossfade() {
+        let project = config(serde_json::json!({
+            "timeline": {
+                "segments": [
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 },
+                    { "recordingSegment": 1, "timescale": 1.0, "start": 0.0, "end": 8.0 }
+                ],
+                "transitions": [{ "segmentIndex": 1, "type": "cross-fade", "duration": 2.0 }],
+                "zoomSegments": []
+            }
+        }));
+        let timeline = project.timeline.as_ref().unwrap();
+        let version = cap_project::auto_zoom::AUTO_ZOOM_VERSION;
+        let zooms = generate_zoom_segments_for_timeline(
+            &[vec![click(9900.0)], vec![click(100.0)]],
+            timeline,
+            2.0,
+            version,
+        );
+        assert_eq!(v1_bounds(zooms), vec![(7800.0, 12400.0)]);
+        let earlier = generate_zoom_segments_for_timeline(
+            &[vec![click(9900.0)], vec![click(100.0)]],
+            timeline,
+            2.0,
+            0,
+        );
+        assert_eq!(
+            earlier
+                .iter()
+                .map(|zoom| (zoom.start, zoom.end))
+                .collect::<Vec<_>>(),
+            vec![(7.8, 12.4)]
+        );
+    }
+
+    #[test]
+    fn newer_rules_follow_output_time_across_reordered_and_repeated_takes() {
+        let project = config(serde_json::json!({
+            "timeline": {
+                "segments": [
+                    { "recordingSegment": 1, "timescale": 2.0, "start": 10.0, "end": 30.0 },
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 },
+                    { "recordingSegment": 1, "timescale": 1.0, "start": 10.0, "end": 30.0 }
+                ],
+                "transitions": [{ "segmentIndex": 2, "type": "cross-fade", "duration": 1.0 }],
+                "zoomSegments": []
+            }
+        }));
+        let timeline = project.timeline.as_ref().unwrap();
+        let clicks = [
+            vec![click(4000.0), click(9800.0)],
+            vec![click(2000.0), click(14000.0), click(10200.0)],
+        ];
+        let version = cap_project::auto_zoom::AUTO_ZOOM_VERSION;
+        let zooms = v1_bounds(generate_zoom_segments_for_timeline(
+            &clicks, timeline, 2.0, version,
+        ));
+        assert!(
+            zooms.windows(2).all(|pair| pair[0].1 < pair[1].0),
+            "{zooms:?}"
+        );
+        assert_eq!(
+            zooms,
+            v1_bounds(generate_zoom_segments_for_timeline(
+                &clicks, timeline, 2.0, 0
+            ))
+        );
+    }
+
+    #[test]
+    fn newer_rules_keep_a_single_take_the_same_across_a_split() {
+        let mut project = two_clip_config();
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.segments.truncate(1);
+        let version = cap_project::auto_zoom::AUTO_ZOOM_VERSION;
+        let clicks = vec![click(0.0), click(4000.0), click(5000.0), click(9500.0)];
+        let whole = v1_bounds(generate_zoom_segments_for_timeline(
+            std::slice::from_ref(&clicks),
+            timeline,
+            2.0,
+            version,
+        ));
+        assert!(split_clip_segment(timeline, 5.0, Some(0)));
+        assert_eq!(
+            v1_bounds(generate_zoom_segments_for_timeline(
+                &[clicks],
+                timeline,
+                2.0,
+                version
+            )),
+            whole
+        );
+        assert_eq!(whole, vec![(1.0, 7500.0)]);
+    }
+
+    #[test]
+    fn new_projects_generate_through_the_timeline_with_the_newer_rules() {
+        let project = two_clip_config();
+        let timeline = project.timeline.as_ref().unwrap();
+        let clicks = [
+            vec![click(2000.0), click(9400.0)],
+            vec![click(1000.0), click(4000.0)],
+        ];
+        let offset = timeline.segments[0].duration() * 1000.0;
+        let flattened: Vec<_> = [2000.0, 9400.0, offset + 1000.0, offset + 4000.0]
+            .into_iter()
+            .map(click)
+            .collect();
+        let bounds = |zooms: Vec<ZoomSegment>| {
+            zooms
+                .into_iter()
+                .map(|zoom| (zoom.start, zoom.end, zoom.amount))
+                .collect::<Vec<_>>()
+        };
+        let generated = bounds(generate_zoom_segments_for_timeline(
+            &clicks,
+            timeline,
+            2.0,
+            cap_project::auto_zoom::AUTO_ZOOM_VERSION,
+        ));
+        assert_eq!(
+            generated,
+            bounds(cap_project::auto_zoom::generate_auto_zoom_segments(
+                &flattened,
+                timeline.duration(),
+                2.0
+            ))
+        );
+        assert_eq!(generated, vec![(1.7, 4.5, 2.0), (9.1, 16.5, 2.0)]);
+    }
+
+    fn fresh_recording() -> ProjectConfiguration {
+        ProjectConfiguration {
+            timeline: two_clip_config().timeline,
+            ..ProjectConfiguration::for_new_project()
+        }
+    }
+
+    fn fresh_clicks() -> [Vec<CursorClickEvent>; 2] {
+        [
+            vec![click(2000.0), click(2080.0), click(9400.0)],
+            vec![click(1000.0), click(4000.0)],
+        ]
+    }
+
+    #[test]
+    fn a_fresh_recording_opens_with_the_newer_rules_zooms() {
+        let mut project = fresh_recording();
+        let clicks = fresh_clicks();
+        assert!(project.auto_zoom_pending);
+        assert!(settle_pending_auto_zoom(
+            &mut project,
+            &clicks,
+            false,
+            true,
+            2.0
+        ));
+        assert!(!project.auto_zoom_pending);
+        let timeline = project.timeline.as_ref().unwrap();
+        let offset = timeline.segments[0].duration() * 1000.0;
+        let flattened: Vec<_> = [2000.0, 2080.0, 9400.0, offset + 1000.0, offset + 4000.0]
+            .into_iter()
+            .map(click)
+            .collect();
+        let expected = cap_project::auto_zoom::generate_auto_zoom_segments(
+            &flattened,
+            timeline.duration(),
+            2.0,
+        );
+        assert_eq!(timeline.zoom_segments, expected);
+        assert_eq!(
+            v1_bounds(timeline.zoom_segments.clone()),
+            vec![(1700.0, 4580.0), (9100.0, 16500.0)]
+        );
+        assert!(timeline.zoom_segments.iter().all(|zoom| zoom.amount == 2.0));
+    }
+
+    #[test]
+    fn reopening_a_fresh_recording_never_regenerates() {
+        let mut project = fresh_recording();
+        let clicks = fresh_clicks();
+        assert!(settle_pending_auto_zoom(
+            &mut project,
+            &clicks,
+            false,
+            true,
+            2.0
+        ));
+        project.timeline.as_mut().unwrap().zoom_segments.clear();
+        let saved = serde_json::to_value(&project).unwrap();
+        assert!(saved.get("autoZoomPending").is_none());
+        let mut reopened: ProjectConfiguration = serde_json::from_value(saved).unwrap();
+        assert!(!settle_pending_auto_zoom(
+            &mut reopened,
+            &clicks,
+            false,
+            true,
+            2.0
+        ));
+        assert!(reopened.timeline.unwrap().zoom_segments.is_empty());
+    }
+
+    #[test]
+    fn an_edited_recording_or_one_with_zooms_keeps_its_own() {
+        let mut edited = fresh_recording();
+        assert!(!settle_pending_auto_zoom(
+            &mut edited,
+            &fresh_clicks(),
+            true,
+            true,
+            2.0
+        ));
+        assert!(!edited.auto_zoom_pending);
+        assert!(edited.timeline.unwrap().zoom_segments.is_empty());
+
+        let mut zoomed = fresh_recording();
+        let drawn = generate_zoom_segments_for_timeline(
+            &[vec![click(5000.0)], vec![]],
+            zoomed.timeline.as_ref().unwrap(),
+            3.0,
+            cap_project::auto_zoom::AUTO_ZOOM_VERSION,
+        );
+        zoomed.timeline.as_mut().unwrap().zoom_segments = drawn.clone();
+        assert!(!settle_pending_auto_zoom(
+            &mut zoomed,
+            &fresh_clicks(),
+            false,
+            true,
+            2.0
+        ));
+        assert!(!zoomed.auto_zoom_pending);
+        assert_eq!(zoomed.timeline.unwrap().zoom_segments, drawn);
+    }
+
+    #[test]
+    fn saved_projects_are_never_touched() {
+        let mut saved = two_clip_config();
+        let before = serde_json::to_value(&saved).unwrap();
+        assert!(!saved.auto_zoom_pending);
+        assert!(!settle_pending_auto_zoom(
+            &mut saved,
+            &fresh_clicks(),
+            false,
+            true,
+            2.0
+        ));
+        assert_eq!(serde_json::to_value(&saved).unwrap(), before);
+    }
+
+    #[test]
+    fn with_auto_zoom_off_a_fresh_recording_opens_without_zooms() {
+        let mut project = fresh_recording();
+        assert!(!settle_pending_auto_zoom(
+            &mut project,
+            &fresh_clicks(),
+            false,
+            false,
+            2.0
+        ));
+        assert!(!project.auto_zoom_pending);
+        assert!(project.timeline.unwrap().zoom_segments.is_empty());
+    }
+
+    #[test]
+    fn a_recording_without_clicks_opens_without_zooms() {
+        let mut project = fresh_recording();
+        assert!(!settle_pending_auto_zoom(
+            &mut project,
+            &[vec![], vec![]],
+            false,
+            true,
+            2.0
+        ));
+        assert!(!project.auto_zoom_pending);
+        assert!(project.timeline.unwrap().zoom_segments.is_empty());
     }
 
     // -- Split --------------------------------------------------------------
@@ -4350,8 +5062,21 @@ mod tests {
         );
         assert_eq!(left.keys[0].time_offset, 500.0);
         assert_eq!(right.keys[0].time_offset, 500.0);
+        assert!(!cap_project::is_manual_keyboard_segment(right));
         assert_ne!(left.id, right.id);
         assert!(right.id.starts_with("kb-edit-split-"));
+
+        // Half of a key added by hand stays one added by hand, so it keeps
+        // its sounds and survives regenerating from the recording.
+        let manual = &mut timeline.keyboard_segments[1];
+        manual.id = "kb-manual-0".into();
+        manual.display_text = "hi".into();
+        manual.keys = cap_project::manual_key_presses("hi");
+        manual.keys[1].time_offset = 1500.0;
+        assert!(split_segment(timeline, TrackKind::Keyboard, 1, 1.0));
+        assert!(cap_project::is_manual_keyboard_segment(
+            &timeline.keyboard_segments[2]
+        ));
     }
 
     #[test]
@@ -5212,7 +5937,19 @@ mod tests {
         assert!((placed.0 - 5.0).abs() < 1e-9);
         assert!((placed.1 - 7.0).abs() < 1e-9);
         assert!(place_segment_at_time(&existing, 3.0, 1.0, 10.0).is_none());
-        assert!(place_segment_at_time(&existing, 6.0, 8.0, 10.0).is_none());
+        assert_eq!(
+            place_segment_at_time(&existing, 6.0, 8.0, 10.0),
+            Some((4., 12.))
+        );
+        assert_eq!(
+            place_segment_at_time(&existing, 10.0, 3.0, 10.0),
+            Some((10., 13.))
+        );
+        assert_eq!(
+            place_segment_at_time(&existing, 12.0, 3.0, 10.0),
+            Some((12., 15.))
+        );
+        assert!(place_segment_at_time(&existing, 1.0, 3.0, 10.0).is_none());
     }
 
     #[test]
@@ -5256,6 +5993,39 @@ mod tests {
         assert_eq!(keyboard.keys[0].time_offset, 500.0);
         assert_eq!(keyboard.keys[1].time_offset, 2500.0);
         assert!(!set_clip_segment_timescale(timeline, 0, 2.0));
+    }
+
+    #[test]
+    fn clip_speed_changes_keep_imported_audio_at_its_original_rate_after_reopen() {
+        let mut project = config(serde_json::json!({
+            "timeline": {
+                "segments": [{"recordingSegment": 0, "timescale": 1., "start": 0., "end": 8.}],
+                "zoomSegments": [{"start": 2., "end": 4., "amount": 1.5, "mode": "auto"}],
+                "audioSegments": [
+                    {"start": 2., "end": 10., "path": "assets/audio/take.wav",
+                     "trimStart": 1.25, "duration": 9.25, "fadeOut": 0.25},
+                    {"start": 10., "end": 11., "path": "assets/audio/outro.wav", "duration": 1.}
+                ]
+            }
+        }));
+        let audio =
+            serde_json::to_value(&project.timeline.as_ref().unwrap().audio_segments).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        for (speed, video_end, project_end) in [(0.5, 16., 16.), (2., 4., 11.), (1., 8., 11.)] {
+            let timeline = project.timeline.as_mut().unwrap();
+            assert!(set_clip_segment_timescale(timeline, 0, speed));
+            project.write(dir.path()).unwrap();
+            project = ProjectConfiguration::load(dir.path()).unwrap();
+            let timeline = project.timeline.as_ref().unwrap();
+            assert_eq!(timeline.video_duration(), video_end);
+            assert_eq!(timeline.duration(), project_end);
+            assert_eq!(timeline.get_segment_time(1.).unwrap().0, speed);
+            assert_eq!(timeline.zoom_segments[0].start, 2. / speed);
+            assert_eq!(
+                serde_json::to_value(&timeline.audio_segments).unwrap(),
+                audio
+            );
+        }
     }
 
     #[test]
@@ -5552,6 +6322,11 @@ mod tests {
             glide_direction: Default::default(),
             glide_speed: 1.0,
             instant_animation: false,
+            in_speed: 1.0,
+            out_speed: 1.0,
+            instant_in: false,
+            instant_out: false,
+            separate_transition_speeds: false,
             edge_snap_ratio: 0.0,
         }];
         timeline.camera3d_segments = serde_json::from_value(serde_json::json!([

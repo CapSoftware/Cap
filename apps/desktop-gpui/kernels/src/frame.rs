@@ -180,6 +180,40 @@ pub fn swap_red_blue_into(source: &[u8], target: &mut Vec<u8>) {
     target[pixels_end..].copy_from_slice(&source[pixels_end..]);
 }
 
+pub fn crop_bgra_to_rgb(
+    data: &[u8],
+    (frame_width, frame_height): (u32, u32),
+    (x, y, width, height): (u32, u32, u32, u32),
+) -> Option<Vec<u8>> {
+    if x.checked_add(width)? > frame_width || y.checked_add(height)? > frame_height {
+        return None;
+    }
+    if width == 0 || height == 0 {
+        return Some(Vec::new());
+    }
+    let stride = (frame_width as usize).checked_mul(4)?;
+    let left = (x as usize).checked_mul(4)?;
+    let start = (y as usize).checked_mul(stride)?.checked_add(left)?;
+    let row_bytes = (width as usize).checked_mul(4)?;
+    let span = (height as usize - 1)
+        .checked_mul(stride)?
+        .checked_add(row_bytes)?;
+    let rows = data.get(start..start.checked_add(span)?)?;
+    let rgb_stride = (width as usize).checked_mul(3)?;
+    let mut rgb = vec![0; rgb_stride.checked_mul(height as usize)?];
+    for (row, out) in rows.chunks(stride).zip(rgb.chunks_exact_mut(rgb_stride)) {
+        for (src, dst) in row[..row_bytes]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(out.as_chunks_mut::<3>().0)
+        {
+            *dst = [src[2], src[1], src[0]];
+        }
+    }
+    Some(rgb)
+}
+
 pub fn copy_rows(
     data: &[u8],
     row_bytes: usize,
@@ -557,6 +591,71 @@ mod tests {
             unpad_rgba_to_bgra(&data, width, stride, rows).unwrap(),
             scalar
         );
+    }
+
+    #[test]
+    fn crop_bgra_to_rgb_preserves_offsets_and_ignores_alpha() {
+        let data: Vec<_> = (0..12u8)
+            .flat_map(|i| {
+                [
+                    i,
+                    60 + i,
+                    160 + i,
+                    if i.is_multiple_of(2) { 0 } else { 255 },
+                ]
+            })
+            .collect();
+        assert_eq!(
+            crop_bgra_to_rgb(&data, (4, 3), (1, 1, 2, 2)).unwrap(),
+            [165, 65, 5, 166, 66, 6, 169, 69, 9, 170, 70, 10]
+        );
+        assert_eq!(
+            crop_bgra_to_rgb(&data, (4, 3), (3, 2, 1, 1)).unwrap(),
+            [171, 71, 11]
+        );
+        assert_eq!(
+            crop_bgra_to_rgb(&data[..44], (4, 3), (1, 1, 2, 2)),
+            crop_bgra_to_rgb(&data, (4, 3), (1, 1, 2, 2))
+        );
+        assert!(crop_bgra_to_rgb(&data[..43], (4, 3), (1, 1, 2, 2)).is_none());
+    }
+
+    #[test]
+    fn crop_bgra_to_rgb_matches_each_source_pixel_at_odd_widths() {
+        for width in [1, 3, 15, 16, 17, 31, 32, 33, 257] {
+            let data: Vec<u8> = (0..width * 5 * 4).map(|i| (i * 7 + 3) as u8).collect();
+            for (x, y, w, h) in [(0, 0, width, 5), (width / 2, 1, width - width / 2, 3)] {
+                let actual = crop_bgra_to_rgb(&data, (width, 5), (x, y, w, h)).unwrap();
+                let mut expected = Vec::new();
+                for row in y..y + h {
+                    for col in x..x + w {
+                        let i = (row * width + col) as usize * 4;
+                        expected.extend_from_slice(&[data[i + 2], data[i + 1], data[i]]);
+                    }
+                }
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn crop_bgra_to_rgb_checks_bounds_before_allocating() {
+        let data = [0; 48];
+        for rect in [
+            (3, 0, 2, 1),
+            (0, 2, 1, 2),
+            (u32::MAX, 0, 1, 1),
+            (0, u32::MAX, 1, 1),
+            (1, 1, u32::MAX, u32::MAX),
+        ] {
+            assert!(crop_bgra_to_rgb(&data, (4, 3), rect).is_none());
+        }
+        let huge = (u32::MAX, u32::MAX);
+        assert!(crop_bgra_to_rgb(&data, huge, (0, 0, huge.0, huge.1)).is_none());
+        assert!(crop_bgra_to_rgb(&data, huge, (0, huge.1 - 1, 1, 1)).is_none());
+        for rect in [(4, 0, 0, 3), (0, 3, 4, 0), (4, 3, 0, 0)] {
+            assert_eq!(crop_bgra_to_rgb(&data, (4, 3), rect), Some(Vec::new()));
+        }
     }
 
     #[test]

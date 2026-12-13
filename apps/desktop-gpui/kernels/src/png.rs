@@ -1,6 +1,8 @@
 const LEVEL: u32 = 6;
+const FAST_LEVEL: u32 = 3;
+const BATCH_BYTES: usize = 64 * 1024 * 1024;
 const WINDOW: usize = 32 * 1024;
-const MIN_STRIP_BYTES: usize = 1024 * 1024;
+const MIN_STRIP_BYTES: usize = 256 * 1024;
 const MAX_STRIPS: usize = 8;
 const MAX_CHUNK: usize = (u32::MAX >> 1) as usize;
 
@@ -22,7 +24,59 @@ pub fn write<W: std::io::Write>(
     height: u32,
     color: image::ExtendedColorType,
 ) -> image::ImageResult<()> {
-    write_strips(out, data, width, height, color, None, MAX_CHUNK)
+    write_strips(out, data, width, height, color, Encoding::new(LEVEL))
+}
+
+pub fn write_capture<W: std::io::Write>(
+    out: W,
+    data: &[u8],
+    width: u32,
+    height: u32,
+    color: image::ExtendedColorType,
+) -> image::ImageResult<()> {
+    let rgb;
+    let (data, color) = if color == image::ExtendedColorType::Rgba8
+        && data.len().is_multiple_of(4)
+        && crate::screenshot::is_opaque(data)
+    {
+        rgb = crate::codec::rgba_to_rgb(data);
+        (rgb.as_slice(), image::ExtendedColorType::Rgb8)
+    } else {
+        (data, color)
+    };
+    if u64::from(width) * u64::from(height) > 8_000_000 {
+        write_fast(out, data, width, height, color)
+    } else {
+        write(out, data, width, height, color)
+    }
+}
+
+pub fn write_fast<W: std::io::Write>(
+    out: W,
+    data: &[u8],
+    width: u32,
+    height: u32,
+    color: image::ExtendedColorType,
+) -> image::ImageResult<()> {
+    write_strips(out, data, width, height, color, Encoding::new(FAST_LEVEL))
+}
+
+struct Encoding {
+    level: u32,
+    strips: Option<usize>,
+    max_chunk: usize,
+    batch_bytes: usize,
+}
+
+impl Encoding {
+    fn new(level: u32) -> Self {
+        Self {
+            level,
+            strips: None,
+            max_chunk: MAX_CHUNK,
+            batch_bytes: BATCH_BYTES,
+        }
+    }
 }
 
 fn write_strips<W: std::io::Write>(
@@ -31,17 +85,16 @@ fn write_strips<W: std::io::Write>(
     width: u32,
     height: u32,
     color: image::ExtendedColorType,
-    strips: Option<usize>,
-    max_chunk: usize,
+    encoding: Encoding,
 ) -> image::ImageResult<()> {
     let (bpp, color_type) = match color {
         image::ExtendedColorType::Rgb8 => (3, 2),
         image::ExtendedColorType::Rgba8 => (4, 6),
         _ => return write_single(&mut out, data, width, height, color),
     };
-    let stride = width as usize * bpp;
     let rows = height as usize;
-    if data.len() != stride * rows {
+    let stride = width as usize * bpp;
+    if stride.checked_mul(rows) != Some(data.len()) {
         return Err(image::ImageError::Parameter(
             image::error::ParameterError::from_kind(
                 image::error::ParameterErrorKind::DimensionMismatch,
@@ -51,74 +104,77 @@ fn write_strips<W: std::io::Write>(
     if width == 0 || height == 0 {
         return write_single(&mut out, data, width, height, color);
     }
-
-    let filtered_len = rows * (stride + 1);
-    let strips = strips.unwrap_or_else(|| {
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-            .min(MAX_STRIPS);
-        (filtered_len / MIN_STRIP_BYTES).clamp(1, threads)
-    });
-    let per_strip = rows.div_ceil(strips.clamp(1, rows));
-    let ranges: Vec<(usize, usize)> = (0..rows)
-        .step_by(per_strip)
-        .map(|start| (start, per_strip.min(rows - start)))
-        .collect();
-
-    let mut filtered = vec![0u8; filtered_len];
-    std::thread::scope(|scope| {
-        let mut rest = filtered.as_mut_slice();
-        for &(start, count) in &ranges {
-            let (strip, tail) = rest.split_at_mut(count * (stride + 1));
-            rest = tail;
-            scope.spawn(move || filter_rows(data, stride, bpp, start, strip));
-        }
-    });
-
-    let filtered_rows = filtered.as_slice();
-    let compressed = std::thread::scope(|scope| {
-        let handles: Vec<_> = ranges
-            .iter()
-            .map(|&(start, count)| {
-                scope.spawn(move || {
-                    let from = start * (stride + 1);
-                    let to = from + count * (stride + 1);
-                    let dictionary = &filtered_rows[from.saturating_sub(WINDOW)..from];
-                    compress_strip(
-                        &filtered_rows[from..to],
-                        dictionary,
-                        to == filtered_rows.len(),
-                    )
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| handle.join().expect("PNG strip encoder panicked"))
-            .collect::<Result<Vec<_>, _>>()
-    })
-    .map_err(image::ImageError::IoError)?;
-
-    let mut adler = simd_adler32::Adler32::new();
-    adler.write(filtered_rows);
-    let adler = adler.finish().to_be_bytes();
-    drop(filtered);
-
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(MAX_STRIPS);
+    let row_size = stride + 1;
+    let batches = rows.div_ceil((encoding.batch_bytes / row_size).max(1));
+    let batch_rows = rows.div_ceil(batches);
+    let strips = encoding
+        .strips
+        .unwrap_or_else(|| (batch_rows * row_size / MIN_STRIP_BYTES).clamp(1, threads));
+    let per_strip = batch_rows.div_ceil(strips.clamp(1, batch_rows));
     let mut ihdr = [0u8; 13];
     ihdr[..4].copy_from_slice(&width.to_be_bytes());
     ihdr[4..8].copy_from_slice(&height.to_be_bytes());
     ihdr[8] = 8;
     ihdr[9] = color_type;
 
-    let mut idat: Vec<&[u8]> = Vec::with_capacity(compressed.len() + 2);
-    idat.push(&[0x78, 0x9c]);
-    idat.extend(compressed.iter().map(Vec::as_slice));
-    idat.push(&adler);
-
     out.write_all(b"\x89PNG\r\n\x1a\n")?;
     write_chunk(&mut out, b"IHDR", &[&ihdr], MAX_CHUNK)?;
-    write_chunk(&mut out, b"IDAT", &idat, max_chunk)?;
+
+    let mut adler = simd_adler32::Adler32::new();
+    let mut buffer = vec![0u8; batch_rows * row_size];
+    for first in (0..rows).step_by(batch_rows) {
+        let count = batch_rows.min(rows - first);
+        let last = first + count == rows;
+        let filtered = &mut buffer[..count * row_size];
+        let strip_len = per_strip * row_size;
+        let compressed = if count <= per_strip {
+            filter_rows(data, stride, bpp, first, filtered);
+            adler.write(filtered);
+            vec![compress_strip(filtered, &[], last, encoding.level)?]
+        } else {
+            std::thread::scope(|scope| {
+                for (i, strip) in filtered.chunks_mut(strip_len).enumerate() {
+                    scope.spawn(move || {
+                        filter_rows(data, stride, bpp, first + i * per_strip, strip)
+                    });
+                }
+            });
+            let filtered: &[u8] = filtered;
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = filtered
+                    .chunks(strip_len)
+                    .enumerate()
+                    .map(|(i, strip)| {
+                        let from = i * strip_len;
+                        let dictionary = &filtered[from.saturating_sub(WINDOW)..from];
+                        let finish = last && from + strip.len() == filtered.len();
+                        scope.spawn(move || {
+                            compress_strip(strip, dictionary, finish, encoding.level)
+                        })
+                    })
+                    .collect();
+                adler.write(filtered);
+                handles
+                    .into_iter()
+                    .map(|handle| handle.join().expect("PNG strip encoder panicked"))
+                    .collect::<std::io::Result<Vec<_>>>()
+            })?
+        };
+        let checksum = adler.finish().to_be_bytes();
+        let mut idat: Vec<&[u8]> = Vec::with_capacity(compressed.len() + 2);
+        if first == 0 {
+            idat.push(&[0x78, 0x9c]);
+        }
+        idat.extend(compressed.iter().map(Vec::as_slice));
+        if last {
+            idat.push(&checksum);
+        }
+        write_chunk(&mut out, b"IDAT", &idat, encoding.max_chunk)?;
+    }
     write_chunk(&mut out, b"IEND", &[], MAX_CHUNK)?;
     out.flush()?;
     Ok(())
@@ -142,8 +198,13 @@ fn write_single<W: std::io::Write>(
     Ok(())
 }
 
-fn compress_strip(strip: &[u8], dictionary: &[u8], last: bool) -> std::io::Result<Vec<u8>> {
-    let mut compress = flate2::Compress::new(flate2::Compression::new(LEVEL), false);
+fn compress_strip(
+    strip: &[u8],
+    dictionary: &[u8],
+    last: bool,
+    level: u32,
+) -> std::io::Result<Vec<u8>> {
+    let mut compress = flate2::Compress::new(flate2::Compression::new(level), false);
     if !dictionary.is_empty() {
         compress
             .set_dictionary(dictionary)
@@ -230,6 +291,10 @@ fn adaptive_filter(
     output: &mut [u8],
     candidate: &mut [u8],
 ) -> u8 {
+    if previous == current {
+        output.fill(0);
+        return 2;
+    }
     let mut best_cost = u64::MAX;
     let mut best = 0;
     for kind in [2, 1, 3, 4] {
@@ -382,7 +447,19 @@ mod tests {
         max_chunk: usize,
     ) -> Vec<u8> {
         let mut png = Vec::new();
-        write_strips(&mut png, data, width, height, color, strips, max_chunk).unwrap();
+        write_strips(
+            &mut png,
+            data,
+            width,
+            height,
+            color,
+            Encoding {
+                strips,
+                max_chunk,
+                ..Encoding::new(LEVEL)
+            },
+        )
+        .unwrap();
         png
     }
 
@@ -458,6 +535,50 @@ mod tests {
             ratio < 1.005,
             "parallel PNG is {ratio:.4}x the single-stream size"
         );
+    }
+
+    #[test]
+    fn bounded_batches_keep_one_valid_stream_for_every_layout() {
+        for (channels, color) in [
+            (3, image::ExtendedColorType::Rgb8),
+            (4, image::ExtendedColorType::Rgba8),
+        ] {
+            let data = screen_like(137, 79, channels);
+            for level in [LEVEL, FAST_LEVEL] {
+                for strips in [1, 3, 8] {
+                    for batch_bytes in [1, 3_000, 20_000] {
+                        let mut png = Vec::new();
+                        write_strips(
+                            &mut png,
+                            &data,
+                            137,
+                            79,
+                            color,
+                            Encoding {
+                                level,
+                                strips: Some(strips),
+                                max_chunk: 233,
+                                batch_bytes,
+                            },
+                        )
+                        .unwrap();
+                        assert_round_trip(&png, &data, 137, 79, channels);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn capture_discards_only_a_fully_opaque_alpha_channel() {
+        let mut pixels = vec![15, 26, 37, 255, 200, 0, 12, 255, 110, 170, 240, 255];
+        for alpha in [255, 254, 128, 1, 0] {
+            pixels[11] = alpha;
+            let mut bytes = Vec::new();
+            write_capture(&mut bytes, &pixels, 3, 1, image::ExtendedColorType::Rgba8).unwrap();
+            assert_eq!(bytes[25], if alpha == 255 { 2 } else { 6 });
+            assert_eq!(decode(&bytes).into_rgba8().into_raw(), pixels);
+        }
     }
 
     #[test]

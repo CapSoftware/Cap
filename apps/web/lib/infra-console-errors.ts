@@ -58,6 +58,7 @@ const CUSTOMER_TAGS = new Set([
 	"UploadRefused",
 	"UploadNotFound",
 	"UploadConflict",
+	"UploadLimited",
 	"UploadFailed",
 ]);
 
