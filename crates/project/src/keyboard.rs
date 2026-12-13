@@ -557,8 +557,7 @@ impl KeyboardTrackSegment {
 
     pub fn join(&mut self, right: Self) {
         let same_combination = self.display_text == right.display_text
-            && is_one_combination(self)
-            && is_one_combination(&right);
+            && (is_one_combination(self) || is_one_combination(&right));
         if !right.keys.is_empty() && !same_combination {
             self.display_text.push_str(&right.display_text);
         }
@@ -3291,6 +3290,38 @@ mod timing_tests {
         let (left, right) = segment.split_at(10.2).unwrap();
         assert_eq!(left.display_text, "a");
         assert_eq!(right.display_text, "a");
+    }
+
+    #[test]
+    fn joining_the_halves_of_a_split_restores_its_label() {
+        let rejoined = |segment: KeyboardTrackSegment, at: f64| {
+            let (mut left, right) = segment.split_at(at).unwrap();
+            left.join(right);
+            (left.display_text, left.keys.len())
+        };
+        let shortcut = repeated_shortcut(&["LShift", "LMeta"], "p", &[1000.0, 2200.0, 3400.0]);
+        assert_eq!(rejoined(shortcut, 1.6), ("⇧⌘P".into(), 3));
+
+        let enter: KeyboardTrackSegment = serde_json::from_value(serde_json::json!({
+            "id": "kb-1", "start": 1.0, "end": 4.0, "displayText": "⏎",
+            "keys": [
+                { "key": "Enter", "timeOffset": 0.0 },
+                { "key": "Enter", "timeOffset": 1200.0 },
+                { "key": "Enter", "timeOffset": 2400.0 }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(rejoined(enter, 2.6), ("⏎".into(), 3));
+
+        let typed = group_key_events(
+            &events(&[("a", 10.0), ("a", 10.4)]),
+            1500.0,
+            1000.0,
+            true,
+            true,
+        )
+        .remove(0);
+        assert_eq!(rejoined(typed, 10.2), ("aa".into(), 2));
     }
 
     #[test]
