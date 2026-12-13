@@ -1,7 +1,7 @@
 "use client";
 
 import { Button } from "@cap/ui";
-import type { Conversion } from "mediabunny";
+import type { Conversion, Input } from "mediabunny";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { trackEvent } from "@/app/utils/analytics";
@@ -141,6 +141,7 @@ export const VideoCompressor = () => {
 		clearResult();
 
 		const preset = getCompressionPreset(presetId);
+		let input: Input | null = null;
 		trackEvent("video_compressor_started", {
 			fileSize: file.size,
 			fileType: file.type,
@@ -154,14 +155,14 @@ export const VideoCompressor = () => {
 				BlobSource,
 				BufferTarget,
 				Conversion,
-				Input,
+				Input: MediaInput,
 				Mp4OutputFormat,
 				Output,
 				canEncodeAudio,
 				canEncodeVideo,
 			} = await import("mediabunny");
 
-			const input = new Input({
+			input = new MediaInput({
 				source: new BlobSource(file),
 				formats: ALL_FORMATS,
 			});
@@ -280,6 +281,7 @@ export const VideoCompressor = () => {
 				error: err instanceof Error ? err.message : "Unknown error",
 			});
 		} finally {
+			input?.dispose();
 			conversionRef.current = null;
 			setIsCompressing(false);
 		}
