@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
@@ -35,6 +36,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -71,6 +73,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -110,7 +113,7 @@ import so.cap.mobile.features.cap.CapDetailModel.Content
 import so.cap.mobile.features.cap.CapDetailModel.Section
 import so.cap.mobile.features.home.shareCap
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun CapDetailScreen(
     model: CapDetailModel,
@@ -119,13 +122,26 @@ fun CapDetailScreen(
     onBack: () -> Unit,
 ) {
     LaunchedEffect(model) { model.load() }
+    var composerFocused by
+        remember(model, model.content is Content.Loaded) { mutableStateOf(false) }
+    val hideToolbar =
+        composerFocused &&
+            model.currentSection == Section.Comments &&
+            WindowInsets.isImeVisible &&
+            needsComposerSpace(safeWindowHeight())
     Surface(modifier = Modifier.fillMaxSize(), color = CapTheme.colors.canvas) {
         Column(
             Modifier.fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .navigationBarsPadding()
         ) {
-            DetailTopBar(model, onBack)
+            if (hideToolbar)
+                Spacer(
+                    Modifier.fillMaxWidth()
+                        .background(CapTheme.colors.viewer)
+                        .windowInsetsTopHeight(WindowInsets.safeDrawing)
+                )
+            else DetailTopBar(model, onBack)
             when (val content = model.content) {
                 Content.Loading ->
                     ViewerMessage(
@@ -134,7 +150,16 @@ fun CapDetailScreen(
                     ) {
                         CircularProgressIndicator(color = CapTheme.colors.viewerFocus)
                     }
-                is Content.Loaded -> LoadedContent(model, player, content.detail, session)
+                is Content.Loaded ->
+                    LoadedContent(
+                        model,
+                        player,
+                        content.detail,
+                        session,
+                        composerFocused = composerFocused,
+                        onComposerFocusChange = { composerFocused = it },
+                        hideToolbar = hideToolbar,
+                    )
                 Content.Locked -> PasswordGate(model)
                 Content.Restricted ->
                     AccessContent(
@@ -242,11 +267,24 @@ private fun LoadedContent(
     player: CapPlayer?,
     detail: CapDetail,
     session: SessionModel,
+    composerFocused: Boolean,
+    onComposerFocusChange: (Boolean) -> Unit,
+    hideToolbar: Boolean,
     inLibraryPane: Boolean = false,
 ) {
     val owned = detail.cap.isOwned(session.credentials.userId)
     val scope = rememberCoroutineScope()
     var isRefreshing by remember { mutableStateOf(false) }
+    val refresh: () -> Unit = {
+        scope.launch {
+            isRefreshing = true
+            try {
+                model.refresh().join()
+            } finally {
+                isRefreshing = false
+            }
+        }
+    }
     val current = model.currentSection
     val reading = current == Section.Transcript || current == Section.Summary
     val commentsList = rememberLazyListState()
@@ -303,7 +341,8 @@ private fun LoadedContent(
     val missingComment = stringResource(R.string.viewer_comment_unavailable)
     var revealedCommentId by remember { mutableStateOf<String?>(null) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val fullHeight = maxHeight
+        val fullHeight =
+            if (hideToolbar) (maxHeight - DETAIL_BAR_HEIGHT).coerceAtLeast(0.dp) else maxHeight
         val widePane = inLibraryPane && maxWidth >= 600.dp
         val hasTabs = model.sections.size > 1
         val reactionMenu = widePane && hasTabs && model.commentsEnabled && model.reactionsEnabled
@@ -343,7 +382,6 @@ private fun LoadedContent(
             val width = maxWidth
             val height = maxHeight
             val showsVideo = layout != CapPageLayout.VideoAside
-            var composerFocused by remember { mutableStateOf(false) }
             val aside =
                 !showsVideo &&
                     composerFocused &&
@@ -378,37 +416,39 @@ private fun LoadedContent(
                     current == Section.Comments,
                     widePane,
                 )
+            val showsTimeline = (playable?.duration ?: 0.0) > 0
+            val limit =
+                capPlayerStageHeight(
+                    width,
+                    stageSpace,
+                    showsTimeline,
+                    reservesDetailHeight = !sideBySide,
+                    pinsTranscriptSearch =
+                        !sideBySide &&
+                            current == Section.Transcript &&
+                            model.transcript is CapDetailModel.Transcript.Loaded,
+                    minimumHeight = if (sideBySide) MINIMUM_SCROLLING_STAGE_HEIGHT else 0.dp,
+                )
+            val compactHeight =
+                if (sideBySide || playable == null) null else scrollingStageHeight(limit, maxStage)
+            val scrollPage = compactHeight != null && showsVideo
             val stage: @Composable ColumnScope.() -> Unit = {
-                val showsTimeline = (playable?.duration ?: 0.0) > 0
                 val stageHeight =
-                    capPlayerStageHeight(
-                            width,
-                            stageSpace,
-                            showsTimeline,
-                            reservesDetailHeight = layout != CapPageLayout.SideBySide,
-                            pinsTranscriptSearch =
-                                layout != CapPageLayout.SideBySide &&
-                                    current == Section.Transcript &&
-                                    model.transcript is CapDetailModel.Transcript.Loaded,
-                            minimumHeight =
-                                if (layout == CapPageLayout.SideBySide) {
-                                    MINIMUM_SCROLLING_STAGE_HEIGHT
-                                } else {
-                                    0.dp
-                                },
-                        )
-                        .let { limit ->
-                            when {
-                                sideBySide || playable == null -> limit
-                                reading ->
-                                    minOf(
-                                        limit,
-                                        width * 0.48f,
-                                        (maxStage - 112.dp).coerceAtLeast(96.dp),
-                                    )
-                                else -> minOf(limit, (maxStage - 160.dp).coerceAtLeast(96.dp))
-                            }
-                        }
+                    when {
+                        compactHeight != null -> compactHeight
+                        sideBySide || playable == null -> limit
+                        reading ->
+                            minOf(
+                                limit,
+                                width * 0.48f,
+                                (maxStage - 112.dp).coerceAtLeast(MINIMUM_STACKED_STAGE_HEIGHT),
+                            )
+                        else ->
+                            minOf(
+                                limit,
+                                (maxStage - 160.dp).coerceAtLeast(MINIMUM_STACKED_STAGE_HEIGHT),
+                            )
+                    }
                 PlayerStage(
                     model,
                     playable,
@@ -446,19 +486,11 @@ private fun LoadedContent(
                             detail,
                             Modifier.fillMaxWidth().weight(1f),
                         )
-                    } else
+                    } else if (!hideToolbar)
                         PullToRefreshBox(
-                            isRefreshing = isRefreshing,
-                            onRefresh = {
-                                scope.launch {
-                                    isRefreshing = true
-                                    try {
-                                        model.refresh().join()
-                                    } finally {
-                                        isRefreshing = false
-                                    }
-                                }
-                            },
+                            isRefreshing = !scrollPage && isRefreshing,
+                            onRefresh = refresh,
+                            enabled = !scrollPage,
                             modifier = Modifier.fillMaxWidth().weight(1f),
                         ) {
                             LazyColumn(
@@ -561,8 +593,9 @@ private fun LoadedContent(
                         CommentComposer(
                             model,
                             playable,
-                            onFocusChange = { composerFocused = it },
+                            onFocusChange = onComposerFocusChange,
                             compactReply = aside,
+                            editorOnly = hideToolbar,
                         )
                     }
                 }
@@ -576,19 +609,28 @@ private fun LoadedContent(
                     feed(Modifier.weight(1f).fillMaxHeight())
                 }
             } else {
-                Column(Modifier.fillMaxSize().background(CapTheme.colors.viewer)) {
-                    if (showsVideo || retainOutput) {
-                        Column(
-                            Modifier.fillMaxWidth()
-                                .heightIn(max = if (showsVideo) maxStage else 0.dp)
-                                .then(
-                                    if (showsVideo) Modifier else Modifier.clearAndSetSemantics {}
-                                )
-                                .verticalScroll(rememberScrollState(), enabled = showsVideo),
-                            content = stage,
-                        )
+                val page =
+                    if (scrollPage) Modifier.verticalScroll(rememberScrollState()) else Modifier
+                val controls =
+                    if (scrollPage) Modifier
+                    else
+                        Modifier.heightIn(max = if (showsVideo) maxStage else 0.dp)
+                            .then(if (showsVideo) Modifier else Modifier.clearAndSetSemantics {})
+                            .verticalScroll(rememberScrollState(), enabled = showsVideo)
+                PullToRefreshBox(
+                    isRefreshing = scrollPage && isRefreshing,
+                    onRefresh = refresh,
+                    enabled = scrollPage,
+                ) {
+                    Column(Modifier.fillMaxSize().background(CapTheme.colors.viewer).then(page)) {
+                        if (showsVideo || retainOutput) {
+                            Column(Modifier.fillMaxWidth().then(controls), content = stage)
+                        }
+                        val details =
+                            if (scrollPage) Modifier.height(height.coerceAtLeast(COMMENTS_ROOM))
+                            else Modifier.weight(1f)
+                        feed(Modifier.fillMaxWidth().then(details))
                     }
-                    feed(Modifier.fillMaxWidth().weight(1f))
                 }
             }
         }
@@ -684,7 +726,7 @@ private fun PlaybackChrome(
     Column(
         Modifier.fillMaxWidth()
             .background(CapTheme.colors.viewer)
-            .padding(horizontal = CapTheme.compactMargin, vertical = 8.dp)
+            .padding(horizontal = CapTheme.compactMargin, vertical = PLAYBACK_PADDING)
     ) {
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
@@ -753,6 +795,20 @@ private fun PlaybackChrome(
     }
 }
 
+private val DETAIL_BAR_HEIGHT = 64.dp
+
+@Composable
+private fun safeWindowHeight(): Dp {
+    val window = LocalWindowInfo.current.containerSize
+    val safe = WindowInsets.safeDrawing
+    return with(LocalDensity.current) {
+        (window.height - safe.getTop(this) - safe.getBottom(this)).toDp()
+    }
+}
+
+internal fun needsComposerSpace(safeHeight: Dp): Boolean =
+    safeHeight < DETAIL_BAR_HEIGHT + COMMENT_FIELD_HEIGHT + COMMENT_PADDING * 2
+
 internal enum class CapPageLayout {
     Stacked,
     VideoAside,
@@ -770,7 +826,7 @@ internal fun capStageLimit(
         val discussion = 280.dp + 56.dp * (fontScale - 1f).coerceIn(0f, 1f)
         return (height - discussion).coerceAtLeast(height * 0.45f)
     }
-    val readingRoom = if (comments) 228.dp else 180.dp
+    val readingRoom = if (comments) COMMENTS_ROOM else 180.dp
     val stageShare =
         when {
             width >= 600.dp -> 0.60f
@@ -1037,6 +1093,16 @@ internal fun capPlayerStageHeight(
     return minOf(designed, (availableHeight - reserved).coerceAtLeast(minimumHeight))
 }
 
+internal fun scrollingStageHeight(stageHeight: Dp, viewportHeight: Dp): Dp? {
+    val minimumViewport = MINIMUM_STACKED_STAGE_HEIGHT + PLAYBACK_PADDING + CapTheme.touchTarget
+    if (stageHeight >= MINIMUM_STACKED_STAGE_HEIGHT && viewportHeight >= minimumViewport)
+        return null
+    return MINIMUM_STACKED_STAGE_HEIGHT
+}
+
+private val COMMENTS_ROOM = 228.dp
+private val MINIMUM_STACKED_STAGE_HEIGHT = 96.dp
+private val PLAYBACK_PADDING = 8.dp
 private val MINIMUM_DETAIL_HEIGHT = 96.dp
 private val MINIMUM_SCROLLING_STAGE_HEIGHT = 120.dp
 private val PLAYBACK_CHROME_HEIGHT = 92.dp
