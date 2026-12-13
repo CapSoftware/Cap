@@ -101,23 +101,27 @@ const trackPackets = async (input: Input) => {
 		await input.getPrimaryVideoTrack(),
 		await input.getPrimaryAudioTrack(),
 	];
-	return Promise.all(
+	const collected = await Promise.all(
 		tracks.map(async (track) => {
 			if (!track) throw new Error("Missing track");
 			const packets = [];
 			for await (const packet of new EncodedPacketSink(track).packets()) {
 				packets.push(packet);
 			}
-			const start = packets[0]?.timestamp ?? 0;
-			return {
-				codec: track.codec,
-				data: packets.map((packet) => packet.data),
-				timestamps: packets.map((packet) =>
-					Math.round((packet.timestamp - start) * 1_000_000),
-				),
-			};
+			return { track, packets };
 		}),
 	);
+	// One time origin for every track, so a shift of audio against video fails the comparison.
+	const origin = Math.min(
+		...collected.map(({ packets }) => packets[0]?.timestamp ?? 0),
+	);
+	return collected.map(({ track, packets }) => ({
+		codec: track.codec,
+		data: packets.map((packet) => packet.data),
+		timestamps: packets.map((packet) =>
+			Math.round((packet.timestamp - origin) * 1_000_000),
+		),
+	}));
 };
 
 it("copies every video and audio packet from an MP4 into a MOV", async () => {
