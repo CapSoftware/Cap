@@ -48,6 +48,7 @@ fun NewFolderSheet(draft: FolderDraft, onSave: () -> Unit, onCancel: () -> Unit)
         title = stringResource(R.string.folder_new_title),
         onDismiss = onCancel,
         working = draft.isSaving,
+        closeEnabled = true,
     ) {
         val label = stringResource(R.string.folder_name_label)
         Text(
