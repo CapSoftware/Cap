@@ -53,6 +53,7 @@ internal fun LibrarySheet(
     onDismiss: () -> Unit,
     closeLabel: String = stringResource(R.string.action_cancel),
     working: Boolean = false,
+    closeEnabled: Boolean = !working,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val busy by rememberUpdatedState(working)
@@ -83,14 +84,14 @@ internal fun LibrarySheet(
                 if (working) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                 TextButton(
                     onClick = onDismiss,
-                    enabled = !working,
+                    enabled = closeEnabled,
                     modifier = Modifier.semantics { contentDescription = closeLabel },
                 ) {
                     Text(
                         closeLabel,
                         color =
-                            if (working) CapTheme.colors.onCanvasSecondary
-                            else CapTheme.colors.link,
+                            if (closeEnabled) CapTheme.colors.link
+                            else CapTheme.colors.onCanvasSecondary,
                         style = CapType.control,
                     )
                 }

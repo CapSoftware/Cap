@@ -43,6 +43,8 @@ object ScreenInsetsProbe {
                 insets.displayCutout?.boundingRects.orEmpty().map {
                     InsetRect(it.left, it.top, it.right, it.bottom)
                 },
+                statusBarMayBeAbsent =
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
             )
         }
         if (appStatusBar.height <= 0) return null

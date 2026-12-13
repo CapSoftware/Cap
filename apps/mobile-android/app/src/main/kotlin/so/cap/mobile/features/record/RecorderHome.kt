@@ -113,7 +113,7 @@ fun RecorderHome(
     readout: String,
     caption: String,
     clock: String,
-    microphoneOn: Boolean,
+    microphoneOn: Boolean?,
     cameraOn: Boolean,
     cameraVisible: Boolean,
     cameraInteractive: Boolean,
@@ -131,6 +131,7 @@ fun RecorderHome(
     onSettings: () -> Unit,
     accountName: String,
     modifier: Modifier = Modifier,
+    cameraRecording: Boolean = false,
     notice: RecorderNotice? = null,
     preparing: Boolean = false,
     cameraPreview: (@Composable (Modifier) -> Unit)? = null,
@@ -288,17 +289,26 @@ fun RecorderHome(
                             }
                             if (!screenshot && (open || active)) {
                                 val microphoneLabel = stringResource(R.string.recorder_microphone)
+                                val videoOnly = active && cameraRecording && microphoneOn == null
                                 InputSwitch(
-                                    label = microphoneLabel,
+                                    label =
+                                        if (videoOnly)
+                                            stringResource(R.string.recorder_camera_video_only)
+                                        else microphoneLabel,
                                     description =
-                                        if (active && microphoneOn)
+                                        if (active && microphoneOn == true)
                                             stringResource(R.string.recorder_mute_microphone)
                                         else microphoneLabel,
-                                    checked = microphoneOn,
+                                    unavailableState =
+                                        if (videoOnly)
+                                            stringResource(R.string.recorder_camera_no_sound)
+                                        else null,
+                                    checked = microphoneOn == true,
+                                    enabled = microphoneOn != null,
                                     onToggle = onMicrophone,
                                 ) {
                                     RecorderIcon(
-                                        if (microphoneOn) R.drawable.ic_cap_mic
+                                        if (microphoneOn == true) R.drawable.ic_cap_mic
                                         else R.drawable.ic_cap_mic_off
                                     )
                                 }
@@ -683,17 +693,29 @@ private fun InputSwitch(
     description: String,
     checked: Boolean,
     onToggle: () -> Unit,
+    enabled: Boolean = true,
+    unavailableState: String? = null,
     leading: @Composable () -> Unit,
 ) {
+    val dim = if (enabled) Modifier else Modifier.alpha(0.5f)
     RecorderRow(
         label,
         modifier =
             Modifier.clip(RoundedCornerShape(12.dp))
-                .toggleable(checked, role = Role.Switch, onValueChange = { onToggle() })
-                .semantics { contentDescription = description },
+                .then(if (unavailableState == null) dim else Modifier)
+                .toggleable(
+                    checked,
+                    enabled = enabled,
+                    role = Role.Switch,
+                    onValueChange = { onToggle() },
+                )
+                .semantics {
+                    contentDescription = description
+                    if (unavailableState != null) stateDescription = unavailableState
+                },
         leading = leading,
     ) {
-        CapSwitchTrack(checked)
+        CapSwitchTrack(checked, if (unavailableState != null) dim else Modifier)
     }
 }
 
@@ -735,7 +757,7 @@ private fun CameraInput(
         }
     }
     if (interactive) {
-        InputSwitch(label, description, on, onToggle, leading)
+        InputSwitch(label, description, on, onToggle, leading = leading)
     } else {
         RecorderRow(
             stringResource(R.string.record_preview_label),

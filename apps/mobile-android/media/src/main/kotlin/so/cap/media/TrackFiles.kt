@@ -14,19 +14,46 @@ import androidx.media3.muxer.MuxerException
 import androidx.media3.muxer.SeekableMuxerOutput
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 
 object TrackFiles {
-    fun join(directory: File, track: SegmentTrack, out: File): Boolean {
+    fun hasVideoPrefix(directory: File): Boolean =
+        File(directory, Segment(SegmentTrack.VIDEO, 0, 0.0, 0).fileName).isFile &&
+            completeFragment(File(directory, Segment(SegmentTrack.VIDEO, 1, 0.0, 0).fileName))
+
+    private fun completeFragment(file: File): Boolean {
+        if (!file.isFile) return false
+        return RandomAccessFile(file, "r").use { input ->
+            val size = input.length()
+            if (size < 16) return@use false
+            val moof = input.readInt().toLong()
+            if (moof < 8 || input.readInt() != MOOF) throw IOException("Invalid movie fragment")
+            if (moof > size - 8) return@use false
+            input.seek(moof)
+            val mdat = input.readInt()
+            if (mdat <= 8 || input.readInt() != MDAT || moof + mdat < size) {
+                throw IOException("Invalid fragment data")
+            }
+            moof + mdat == size
+        }
+    }
+
+    fun join(
+        directory: File,
+        track: SegmentTrack,
+        out: File,
+        recovering: Boolean = false,
+    ): Boolean {
         val initialization = File(directory, Segment(track, 0, 0.0, 0).fileName)
         if (!initialization.isFile) return false
-        val segments =
+        val files =
             directory
                 .listFiles { file ->
                     file.name.startsWith(track.label + "_") && file.name.endsWith(".m4s")
                 }
-                .orEmpty()
-                .sortedBy { it.name }
+                ?.sortedBy { it.name } ?: throw IOException("Couldn't list recording segments")
+        val segments = if (recovering) files.dropLastWhile { !completeFragment(it) } else files
         if (segments.isEmpty()) return false
         out.outputStream().buffered().use { output ->
             (listOf(initialization) + segments).forEach { file ->
@@ -156,4 +183,6 @@ object TrackFiles {
 
     private const val MICROS = 1_000_000.0
     private const val BUFFER_BYTES = 4 * 1024 * 1024
+    private const val MOOF = 0x6D6F6F66
+    private const val MDAT = 0x6D646174
 }
