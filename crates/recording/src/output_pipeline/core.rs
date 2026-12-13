@@ -85,8 +85,7 @@ pub struct VideoStartGate {
 
 struct VideoStartGateInner {
     notify: tokio::sync::Notify,
-    start_ns: AtomicU64,
-    armed: AtomicBool,
+    start_ns: std::sync::OnceLock<u64>,
 }
 
 impl VideoStartGate {
@@ -94,34 +93,23 @@ impl VideoStartGate {
         Self {
             inner: Arc::new(VideoStartGateInner {
                 notify: tokio::sync::Notify::new(),
-                start_ns: AtomicU64::new(0),
-                armed: AtomicBool::new(false),
+                start_ns: std::sync::OnceLock::new(),
             }),
         }
     }
 
     pub fn publish(&self, start_ns: u64) {
-        if self
-            .inner
-            .armed
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            self.inner.start_ns.store(start_ns, Ordering::Release);
+        if self.inner.start_ns.set(start_ns).is_ok() {
             self.inner.notify.notify_waiters();
         }
     }
 
     pub fn is_armed(&self) -> bool {
-        self.inner.armed.load(Ordering::Acquire)
+        self.inner.start_ns.get().is_some()
     }
 
     pub fn start_ns_if_armed(&self) -> Option<u64> {
-        if self.is_armed() {
-            Some(self.inner.start_ns.load(Ordering::Acquire))
-        } else {
-            None
-        }
+        self.inner.start_ns.get().copied()
     }
 
     pub async fn wait_with_timeout(&self, timeout: Duration) -> Option<u64> {
@@ -130,9 +118,14 @@ impl VideoStartGate {
         }
         let notified = self.inner.notify.notified();
         tokio::pin!(notified);
+        // Register the waiter before re-checking `start_ns` so a concurrent
+        // `publish()` cannot race between the check and `notified.await`.
+        notified.as_mut().enable();
+        if let Some(v) = self.start_ns_if_armed() {
+            return Some(v);
+        }
         match tokio::time::timeout(timeout, notified).await {
-            Ok(()) => Some(self.inner.start_ns.load(Ordering::Acquire)),
-            Err(_) => None,
+            Ok(()) | Err(_) => self.start_ns_if_armed(),
         }
     }
 }
@@ -12212,6 +12205,43 @@ mod tests {
 
             gate.publish(99_999);
             assert_eq!(gate.start_ns_if_armed(), Some(12_345));
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn video_start_gate_wakes_registered_waiter_without_timeout() {
+            use std::future::Future as _;
+            let gate = VideoStartGate::new();
+            let mut wait = Box::pin(gate.wait_with_timeout(Duration::from_secs(60)));
+            let waker = futures::task::noop_waker();
+            let mut cx = std::task::Context::from_waker(&waker);
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+
+            gate.publish(42_000);
+            assert_eq!(
+                wait.as_mut().poll(&mut cx),
+                std::task::Poll::Ready(Some(42_000))
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn video_start_gate_never_returns_zero_or_misses_wakeup() {
+            for iter in 0..500u64 {
+                let expected = 123_456_789 + iter;
+                let gate = VideoStartGate::new();
+                let pub_gate = gate.clone();
+                let publisher = std::thread::spawn(move || {
+                    pub_gate.publish(expected);
+                });
+                let started = std::time::Instant::now();
+                let got = gate.wait_with_timeout(Duration::from_secs(5)).await;
+                let elapsed = started.elapsed();
+                publisher.join().unwrap();
+                assert_eq!(got, Some(expected), "iter={iter}");
+                assert!(
+                    elapsed < Duration::from_secs(2),
+                    "iter={iter} waited {elapsed:?} (missed wakeup)"
+                );
+            }
         }
 
         #[tokio::test(flavor = "current_thread")]
