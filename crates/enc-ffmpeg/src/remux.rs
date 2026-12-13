@@ -20,6 +20,25 @@ struct LogSuppressState {
     original_level: Option<i32>,
 }
 
+impl LogSuppressState {
+    fn acquire(&mut self, get_level: impl FnOnce() -> i32, set_level: impl FnOnce(i32)) {
+        if self.depth == 0 {
+            self.original_level = Some(get_level());
+            set_level(ffmpeg::ffi::AV_LOG_QUIET);
+        }
+        self.depth += 1;
+    }
+
+    fn release(&mut self, set_level: impl FnOnce(i32)) {
+        self.depth = self.depth.saturating_sub(1);
+        if self.depth == 0
+            && let Some(original) = self.original_level.take()
+        {
+            set_level(original);
+        }
+    }
+}
+
 static FFMPEG_LOG_SUPPRESS: Mutex<LogSuppressState> = Mutex::new(LogSuppressState {
     depth: 0,
     original_level: None,
@@ -36,14 +55,10 @@ impl FfmpegLogGuard {
         let mut state = FFMPEG_LOG_SUPPRESS
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if state.depth == 0 {
-            unsafe {
-                let current = ffmpeg::ffi::av_log_get_level();
-                state.original_level = Some(current);
-                ffmpeg::ffi::av_log_set_level(ffmpeg::ffi::AV_LOG_QUIET);
-            }
-        }
-        state.depth += 1;
+        state.acquire(
+            || unsafe { ffmpeg::ffi::av_log_get_level() },
+            |level| unsafe { ffmpeg::ffi::av_log_set_level(level) },
+        );
         Self
     }
 }
@@ -53,14 +68,7 @@ impl Drop for FfmpegLogGuard {
         let mut state = FFMPEG_LOG_SUPPRESS
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        state.depth = state.depth.saturating_sub(1);
-        if state.depth == 0
-            && let Some(original) = state.original_level.take()
-        {
-            unsafe {
-                ffmpeg::ffi::av_log_set_level(original);
-            }
-        }
+        state.release(|level| unsafe { ffmpeg::ffi::av_log_set_level(level) });
     }
 }
 
@@ -1213,13 +1221,37 @@ pub fn concatenate_m4s_segments_with_init(
         }
     }
 
-    crate::segmented_input::with_input(
-        std::iter::once(init_path).chain(segments.iter().map(PathBuf::as_path)),
-        |ictx| {
-            let mut octx = avformat::output(output)?;
-            remux_streams(ictx, &mut octx)
-        },
-    )
+    if !output.try_exists()? {
+        return crate::segmented_input::with_input(
+            std::iter::once(init_path).chain(segments.iter().map(PathBuf::as_path)),
+            |ictx| {
+                let mut octx = avformat::output(output)?;
+                remux_streams(ictx, &mut octx)
+            },
+        );
+    }
+
+    let sequence = VALIDATED_AGGREGATE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let combined_path =
+        output.with_extension(format!("combined-{}-{sequence}.mp4", std::process::id()));
+    let _guard = TempFileGuard(combined_path.clone());
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut combined_file = options.open(&combined_path)?;
+    for path in std::iter::once(init_path).chain(segments.iter().map(PathBuf::as_path)) {
+        let mut source = std::fs::File::open(path)?;
+        std::io::copy(&mut source, &mut combined_file)?;
+    }
+    drop(combined_file);
+
+    let mut ictx = avformat::input(&combined_path)?;
+    let mut octx = avformat::output(output)?;
+    remux_streams(&mut ictx, &mut octx)
 }
 
 pub fn concatenate_reserved_video(
@@ -2539,18 +2571,52 @@ mod tests {
 
     #[test]
     fn ffmpeg_log_guard_restores_initial_level_under_concurrency() {
-        let initial = unsafe { ffmpeg::ffi::av_log_get_level() };
+        use std::sync::atomic::{AtomicI32, Ordering};
+
+        let initial = ffmpeg::ffi::AV_LOG_INFO;
+        let level = AtomicI32::new(initial);
+        let state = std::sync::Mutex::new(super::LogSuppressState {
+            depth: 0,
+            original_level: None,
+        });
+
         std::thread::scope(|scope| {
             for _ in 0..8 {
                 scope.spawn(|| {
                     for _ in 0..50 {
-                        let _guard = super::FfmpegLogGuard::suppress();
+                        {
+                            let mut guard = state.lock().unwrap();
+                            guard.acquire(
+                                || level.load(Ordering::SeqCst),
+                                |next| level.store(next, Ordering::SeqCst),
+                            );
+                            assert_eq!(level.load(Ordering::SeqCst), ffmpeg::ffi::AV_LOG_QUIET);
+                        }
                         std::thread::yield_now();
+                        {
+                            let mut guard = state.lock().unwrap();
+                            guard.release(|next| level.store(next, Ordering::SeqCst));
+                        }
                     }
                 });
             }
         });
-        assert_eq!(unsafe { ffmpeg::ffi::av_log_get_level() }, initial);
+        assert_eq!(level.load(Ordering::SeqCst), initial);
+        assert_eq!(state.lock().unwrap().depth, 0);
+    }
+
+    #[test]
+    fn m4s_concat_preserves_output_when_destination_aliases_input_segment() {
+        let dir = tempfile::tempdir().unwrap();
+        let (init, segments) = encode_test_frames(dir.path(), 6);
+        let output = dir.path().join("aliased.mp4");
+        std::fs::hard_link(&segments[0], &output).unwrap();
+
+        super::concatenate_m4s_segments_with_init(&init, &segments, &output).unwrap();
+
+        let mut check = ffmpeg::format::input(&output).unwrap();
+        let packet_count = check.packets().count();
+        assert_eq!(packet_count, 6);
     }
 
     #[test]
