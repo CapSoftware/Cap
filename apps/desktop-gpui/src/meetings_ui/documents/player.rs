@@ -318,12 +318,14 @@ struct MixSource {
 
 impl MixSource {
     fn flush_emitted(&mut self) {
-        if self.pending_emitted > 0 {
+        if self.pending_emitted > 0
+            && self.shared.generation.load(Ordering::Acquire) == self.generation
+        {
             self.shared
                 .emitted
                 .fetch_add(self.pending_emitted, Ordering::Relaxed);
-            self.pending_emitted = 0;
         }
+        self.pending_emitted = 0;
     }
 }
 
@@ -636,5 +638,33 @@ mod tests {
         track.next_chunk(&mut out);
         assert!(out.iter().all(|s| *s == 0.));
         assert!(track.finished());
+    }
+
+    #[test]
+    fn stale_mix_source_drop_does_not_shift_new_generation_playhead() {
+        let shared = Arc::new(Shared::default());
+        shared.generation.store(1, Ordering::Release);
+        let (tx, rx) = flume::bounded(2);
+        let (recycle_tx, _recycle_rx) = flume::bounded(2);
+        tx.send(vec![0.5; 64]).unwrap();
+
+        let mut old = MixSource {
+            rx,
+            recycle: recycle_tx,
+            chunk: Vec::new(),
+            at: 0,
+            pending_emitted: 0,
+            shared: shared.clone(),
+            generation: 1,
+            done: false,
+        };
+        for _ in 0..50 {
+            assert_eq!(old.next(), Some(0.5));
+        }
+
+        shared.generation.store(2, Ordering::Release);
+        shared.emitted.store(0, Ordering::Relaxed);
+        drop(old);
+        assert_eq!(shared.emitted.load(Ordering::Relaxed), 0);
     }
 }
