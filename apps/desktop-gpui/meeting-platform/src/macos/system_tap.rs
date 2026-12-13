@@ -739,11 +739,54 @@ impl SystemAudioTap {
                             }
                         };
 
+                    let mut drain_ring =
+                        |sample_rate: u32,
+                         frame_offset: &mut u64,
+                         last_data: &mut Instant,
+                         sink: &mut dyn FnMut(TapChunk<'_>),
+                         emit_silence: &mut dyn FnMut(
+                            u64,
+                            u32,
+                            &mut u64,
+                            &mut dyn FnMut(TapChunk<'_>),
+                        )|
+                         -> bool {
+                            samples.clear();
+                            ring.drain_into(&mut samples);
+                            let dropped = ring.dropped.swap(0, Ordering::Relaxed);
+                            counters.dropped.fetch_add(dropped, Ordering::Relaxed);
+                            if samples.is_empty() {
+                                return false;
+                            }
+                            if dropped > 0 {
+                                emit_silence(dropped, sample_rate, frame_offset, sink);
+                            }
+                            sink(TapChunk {
+                                samples: &samples,
+                                sample_rate,
+                                frame_offset: *frame_offset,
+                                synthetic: false,
+                            });
+                            *frame_offset += samples.len() as u64;
+                            counters
+                                .frames
+                                .fetch_add(samples.len() as u64, Ordering::Relaxed);
+                            *last_data = Instant::now();
+                            true
+                        };
+
                     while !stop.load(Ordering::Acquire) {
                         if changed_rx.try_recv().is_ok()
                             || counters.rebuild.swap(false, Ordering::AcqRel)
                         {
                             session = None;
+                            drain_ring(
+                                sample_rate,
+                                &mut frame_offset,
+                                &mut last_data,
+                                &mut sink,
+                                &mut emit_silence,
+                            );
                             rebuilds_left = REBUILD_ATTEMPTS;
                             next_rebuild = Instant::now() + REBUILD_SETTLE;
                             counters.gave_up.store(false, Ordering::Relaxed);
@@ -759,6 +802,13 @@ impl SystemAudioTap {
                                     match Session::build(&mut context, exclude_own_audio, &now) {
                                         Ok(mut next) => {
                                             drop(active);
+                                            drain_ring(
+                                                sample_rate,
+                                                &mut frame_offset,
+                                                &mut last_data,
+                                                &mut sink,
+                                                &mut emit_silence,
+                                            );
                                             match next.run(&context) {
                                                 Ok(()) => {
                                                     counters.restarts.fetch_add(1, Ordering::Relaxed);
@@ -802,6 +852,13 @@ impl SystemAudioTap {
                         {
                             rebuilds_left -= 1;
                             readers = reader_processes();
+                            drain_ring(
+                                sample_rate,
+                                &mut frame_offset,
+                                &mut last_data,
+                                &mut sink,
+                                &mut emit_silence,
+                            );
                             match start_session(&mut context, exclude_own_audio, &readers) {
                                 Ok(rebuilt) => {
                                     counters.restarts.fetch_add(1, Ordering::Relaxed);
@@ -823,37 +880,32 @@ impl SystemAudioTap {
                             }
                         }
 
-                        samples.clear();
-                        ring.drain_into(&mut samples);
-                        let dropped = ring.dropped.swap(0, Ordering::Relaxed);
-                        counters.dropped.fetch_add(dropped, Ordering::Relaxed);
-                        let now = Instant::now();
                         let mut interval = DRAIN_INTERVAL;
-                        if !samples.is_empty() {
-                            if dropped > 0 {
-                                emit_silence(dropped, sample_rate, &mut frame_offset, &mut sink);
+                        if !drain_ring(
+                            sample_rate,
+                            &mut frame_offset,
+                            &mut last_data,
+                            &mut sink,
+                            &mut emit_silence,
+                        ) {
+                            let now = Instant::now();
+                            if now.duration_since(last_data) > STALL_THRESHOLD {
+                                let rate = f64::from(sample_rate);
+                                let target =
+                                    (now.duration_since(origin).as_secs_f64() * rate) as u64;
+                                let margin = (DRAIN_INTERVAL.as_secs_f64() * rate) as u64;
+                                let missing =
+                                    target.saturating_sub(margin).saturating_sub(frame_offset);
+                                if missing > 0 {
+                                    emit_silence(
+                                        missing,
+                                        sample_rate,
+                                        &mut frame_offset,
+                                        &mut sink,
+                                    );
+                                }
+                                interval = IDLE_INTERVAL;
                             }
-                            sink(TapChunk {
-                                samples: &samples,
-                                sample_rate,
-                                frame_offset,
-                                synthetic: false,
-                            });
-                            frame_offset += samples.len() as u64;
-                            counters
-                                .frames
-                                .fetch_add(samples.len() as u64, Ordering::Relaxed);
-                            last_data = now;
-                        } else if now.duration_since(last_data) > STALL_THRESHOLD {
-                            let rate = f64::from(sample_rate);
-                            let target = (now.duration_since(origin).as_secs_f64() * rate) as u64;
-                            let margin = (DRAIN_INTERVAL.as_secs_f64() * rate) as u64;
-                            let missing =
-                                target.saturating_sub(margin).saturating_sub(frame_offset);
-                            if missing > 0 {
-                                emit_silence(missing, sample_rate, &mut frame_offset, &mut sink);
-                            }
-                            interval = IDLE_INTERVAL;
                         }
                         std::thread::sleep(interval);
                     }

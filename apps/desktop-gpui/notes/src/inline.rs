@@ -1013,14 +1013,43 @@ mod tests {
     }
 
     #[test]
-    fn parse_inline_handles_many_unclosed_delimiters_and_backticks() {
+    fn parse_inline_handles_many_unmatched_backticks_as_literal_text() {
         let mut src = String::new();
-        for _ in 0..500 {
-            src.push_str("` a* a_ a~~ a== ");
+        for n in 1..=200 {
+            src.push_str(&"`".repeat((n % 4) + 1));
+            src.push_str(" text ");
         }
-        src.push('`');
-        let (text, spans) = parse_inline(&src);
-        assert!(!text.is_empty());
-        assert!(!spans.is_empty());
+        let unmatched_single = format!("`{}", " a ".repeat(300));
+        let (text, spans) = parse_inline(&unmatched_single);
+        assert_eq!(text, unmatched_single);
+        assert!(spans.is_empty());
+
+        let (mixed_text, mixed_spans) = parse_inline(&src);
+        assert!(!mixed_text.is_empty());
+        assert!(mixed_spans.iter().all(|s| s.mark == Mark::Code));
+    }
+
+    #[test]
+    fn parse_inline_handles_many_unmatched_emphasis_delimiters_literally() {
+        let cases = [
+            "a* ".repeat(400),
+            "a_ ".repeat(400),
+            "a~~ ".repeat(400),
+            "a== ".repeat(400),
+            "a* a_ a~~ a== ".repeat(200),
+        ];
+        for src in cases {
+            let trimmed = src.trim_end();
+            let (text, spans) = parse_inline(trimmed);
+            assert_eq!(text, trimmed);
+            assert!(spans.is_empty(), "expected no marks for {trimmed:?}");
+        }
+
+        let tail_paired = format!("{} *ok*", "a* a_ a~~ a== ".repeat(100));
+        let (text, spans) = parse_inline(&tail_paired);
+        assert!(text.ends_with(" ok"));
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].mark, Mark::Italic);
+        assert_eq!(&text[spans[0].range.clone()], "ok");
     }
 }
