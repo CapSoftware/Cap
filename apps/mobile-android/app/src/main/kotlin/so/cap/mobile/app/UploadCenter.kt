@@ -11,12 +11,14 @@ import androidx.work.Data
 import androidx.work.WorkInfo
 import java.io.IOException
 import java.util.UUID
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
@@ -197,6 +199,28 @@ fun restoredUpload(record: PendingUpload, hasWork: Boolean): RestoredUpload =
 fun workerHasTakenOver(info: WorkInfo): Boolean =
     info.state.isFinished || info.progress.keyValueMap.isNotEmpty()
 
+internal val PREPARATION_TIMEOUT = 10.minutes
+
+internal suspend fun withPreparationNotice(
+    show: () -> Unit,
+    visible: () -> Boolean,
+    prepare: suspend () -> Unit,
+) = coroutineScope {
+    show()
+    val renewal = launch {
+        while (true) {
+            delay(PREPARATION_TIMEOUT / 2)
+            if (!visible()) break
+            show()
+        }
+    }
+    try {
+        prepare()
+    } finally {
+        renewal.cancel()
+    }
+}
+
 class UploadCenter(private val services: AppServices, context: Context) {
     private val resolver = context.contentResolver
     private val notifications = services.notifications
@@ -264,12 +288,16 @@ class UploadCenter(private val services: AppServices, context: Context) {
             } catch (_: UploadPreparationException) {
                 LiveKind.Video
             }
-        notifications.post(
-            job.id,
-            notifications.upload(name, kind, LiveState(LivePhase.Preparing), stale = false),
-        )
         val title = name.takeIf { source == UploadSource.Photos }
-        queue.launch(job) { run(job, session, uri, title, folderId, kind) }
+        queue.launch(job) {
+            val notice = notifications.temporaryPreparation(name, kind)
+            withPreparationNotice(
+                show = { notifications.post(job.id, notice) },
+                visible = { notifications.isPosted(job.id) },
+            ) {
+                run(job, session, uri, title, folderId, kind)
+            }
+        }
     }
 
     private suspend fun run(
