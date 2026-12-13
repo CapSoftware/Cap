@@ -428,4 +428,81 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn converts_odd_dimension_nv12_camera_pixel_buffers() {
+        for (cv_fmt, expected_range) in [
+            (cv::PixelFormat::_420V, ffmpeg::color::Range::MPEG),
+            (cv::PixelFormat::_420F, ffmpeg::color::Range::JPEG),
+        ] {
+            let (width, height) = (19usize, 11usize);
+            let mut pixel_buf = cv::PixelBuf::new(width, height, cv_fmt, None).unwrap();
+            let uv_height = pixel_buf.plane_height(1);
+            let uv_row_width = width.div_ceil(2) * 2;
+            assert_eq!(uv_height, height.div_ceil(2));
+            unsafe {
+                pixel_buf
+                    .lock_base_addr(cv::pixel_buffer::LockFlags::DEFAULT)
+                    .result()
+                    .unwrap();
+                let y_base = pixel_buf.plane_base_address(0).cast_mut();
+                let y_stride = pixel_buf.plane_bytes_per_row(0);
+                for y in 0..height {
+                    for x in 0..width {
+                        *y_base.add(y * y_stride + x) = ((y * 19 + x + 3) & 0xff) as u8;
+                    }
+                }
+                let uv_base = pixel_buf.plane_base_address(1).cast_mut();
+                let uv_stride = pixel_buf.plane_bytes_per_row(1);
+                for y in 0..uv_height {
+                    for x in 0..uv_row_width {
+                        *uv_base.add(y * uv_stride + x) = ((y * 23 + x + 7) & 0xff) as u8;
+                    }
+                }
+                pixel_buf.unlock_lock_base_addr(cv::pixel_buffer::LockFlags::DEFAULT);
+            }
+
+            let format_desc = cm::VideoFormatDesc::with_image_buf(pixel_buf.as_ref()).unwrap();
+            let timing = cm::SampleTimingInfo {
+                duration: cm::Time::new(1, 30),
+                pts: cm::Time::zero(),
+                dts: cm::Time::invalid(),
+            };
+            let sample_buf = cm::SampleBuf::with_image_buf(
+                pixel_buf.as_ref(),
+                true,
+                None,
+                std::ptr::null(),
+                format_desc.as_ref(),
+                &timing,
+            )
+            .unwrap();
+
+            let frame = sample_buf_as_ffmpeg(sample_buf.as_ref()).unwrap();
+            assert_eq!(frame.format(), Pixel::NV12);
+            assert_eq!(frame.color_range(), expected_range);
+            let y_dst = frame.data(0);
+            let y_stride = frame.stride(0);
+            for y in 0..height {
+                for x in 0..width {
+                    assert_eq!(
+                        y_dst[y * y_stride + x],
+                        ((y * 19 + x + 3) & 0xff) as u8,
+                        "fmt={cv_fmt:?} y={y} x={x}"
+                    );
+                }
+            }
+            let uv_dst = frame.data(1);
+            let uv_stride = frame.stride(1);
+            for y in 0..uv_height {
+                for x in 0..uv_row_width {
+                    assert_eq!(
+                        uv_dst[y * uv_stride + x],
+                        ((y * 23 + x + 7) & 0xff) as u8,
+                        "fmt={cv_fmt:?} uv y={y} x={x}"
+                    );
+                }
+            }
+        }
+    }
 }
