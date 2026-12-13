@@ -29,7 +29,7 @@ class CameraRecorder(
     private var rotation = 0
     private var writer: SegmentWriter? = null
     private var microphone: MicrophoneCapture? = null
-    private var microphoneOn = true
+    @Volatile private var microphoneOn = false
     private var paused = false
     private var pending = 0
     private var released = false
@@ -148,6 +148,10 @@ class CameraRecorder(
                     writer.appendAudio(pcm, timeUs)
                 }
                     .takeIf { it.start() }
+            if (microphone == null) {
+                microphoneOn = false
+                model.microphoneStartFailed(job.id)
+            }
         }
     }
 
@@ -160,7 +164,7 @@ class CameraRecorder(
     }
 
     private fun setMicrophone(enabled: Boolean) {
-        microphoneOn = enabled
+        microphoneOn = enabled && microphone != null
     }
 
     private fun stop() {

@@ -42,11 +42,11 @@ import so.cap.kit.StudioTrack
 import so.cap.media.CameraCapture
 import so.cap.media.CaptureClock
 import so.cap.media.GlFrameRenderer
-import so.cap.media.MicrophoneCapture
 import so.cap.media.ScreenCapture
 import so.cap.media.ScreenSize
 import so.cap.media.SegmentWriter
 import so.cap.media.SegmentWriterException
+import so.cap.media.TrackFiles
 import so.cap.media.VideoEncoderCapabilities
 import so.cap.media.VideoFormat
 import so.cap.mobile.CapApplication
@@ -85,10 +85,9 @@ class StudioRecordingService : Service() {
         val id: String,
         val title: String,
         val size: ScreenSize,
-        val microphone: Boolean,
         val writer: SegmentWriter,
         val capture: ScreenCapture,
-        val audio: MicrophoneCapture?,
+        val audio: ScreenAudio?,
         val camera: CameraTrack?,
         val stops: ScreenRecordingStops,
     )
@@ -111,7 +110,6 @@ class StudioRecordingService : Service() {
     private var clock = RecordingClock(0)
     private var overlay: RecordingOverlay? = null
     private var countdown: Job? = null
-    @Volatile private var microphoneCaptureOn = true
 
     private val projectionStopped =
         object : MediaProjection.Callback() {
@@ -188,9 +186,8 @@ class StudioRecordingService : Service() {
     private fun begin(intent: Intent) {
         if (projection != null) return
         val consent = IntentCompat.getParcelableExtra(intent, EXTRA_CONSENT, Intent::class.java)
-        val microphone =
-            intent.getBooleanExtra(EXTRA_MICROPHONE, false) &&
-                granted(Manifest.permission.RECORD_AUDIO)
+        val audioGranted = granted(Manifest.permission.RECORD_AUDIO)
+        val microphone = intent.getBooleanExtra(EXTRA_MICROPHONE, false) && audioGranted
         val withCamera =
             intent.getBooleanExtra(EXTRA_CAMERA, false) && granted(Manifest.permission.CAMERA)
         startedAt = System.currentTimeMillis()
@@ -276,18 +273,11 @@ class StudioRecordingService : Service() {
                 }
                 return
             }
-        microphoneCaptureOn = true
-        microphoneOn.value = true
-        val audioSink: (ByteArray, Long) -> Unit = { pcm, timeUs ->
-            if (!microphoneCaptureOn) pcm.fill(0)
-            writer.appendAudio(pcm, timeUs)
-        }
-        val audio =
-            if (microphone) MicrophoneCapture(audioSink)
-            else ScreenCapture.appAudio(started, audioSink)
         val camera =
             if (withCamera) startCamera(projects.cameraSegments(id), cameraFormat) else null
         val stops = ScreenRecordingStops(scope, ScreenRecordingStops.FREE_LIMIT, onStop = ::finish)
+        val audio = startScreenAudio(started, writer, microphone, audioGranted)
+        microphoneOn.value = audio?.microphone?.on
         val begun =
             Recording(
                 id,
@@ -300,10 +290,9 @@ class StudioRecordingService : Service() {
                             )
                         ),
                 size,
-                microphone,
                 writer,
                 capture,
-                audio.takeIf { it.start() },
+                audio,
                 camera,
                 stops,
             )
@@ -415,9 +404,9 @@ class StudioRecordingService : Service() {
     }
 
     private fun toggleMicrophone() {
-        if (recording == null) return
-        microphoneCaptureOn = !microphoneCaptureOn
-        microphoneOn.value = microphoneCaptureOn
+        val control = recording?.audio?.microphone ?: return
+        control.toggle()
+        microphoneOn.value = control.on
         overlay?.update()
     }
 
@@ -448,7 +437,7 @@ class StudioRecordingService : Service() {
             return
         }
         state.value = StudioRecordingState.Idle
-        microphoneOn.value = true
+        microphoneOn.value = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -525,14 +514,18 @@ class StudioRecordingService : Service() {
         scope.launch {
             val outcome =
                 withContext(Dispatchers.IO) {
-                    val draft =
-                        draft(current, screen, camera) ?: return@withContext StudioAssembled.Lost
                     try {
+                        val draft =
+                            draft(current, screen, camera)
+                                ?: return@withContext StudioAssembled.Lost
                         projects.saveDraft(draft)
                     } catch (_: IOException) {
                         return@withContext StudioAssembled.Unfinished
                     }
-                    StudioAssembly.assemble(projects, draft.id)
+                    if (screen.writeFailed() || camera?.writeFailed() == true) {
+                        return@withContext StudioAssembled.Unfinished
+                    }
+                    StudioAssembly.assemble(projects, current.id)
                 }
             when (outcome) {
                 is StudioAssembled.Saved -> {
@@ -586,14 +579,20 @@ class StudioRecordingService : Service() {
         camera: Result<Double>?,
     ): StudioProject? {
         val duration =
-            (screen.getOrNull() ?: screen.unfinishedKept())?.takeIf {
-                it >= StudioAssembly.MIN_DURATION
-            } ?: return null
+            if (screen.writeFailed()) {
+                if (!TrackFiles.hasVideoPrefix(projects.screenSegments(current.id))) return null
+                0.0
+            } else {
+                (screen.getOrNull() ?: screen.unfinishedKept())?.takeIf {
+                    it >= StudioAssembly.MIN_DURATION
+                } ?: return null
+            }
         val cameraDuration =
             camera
                 ?.let { result -> result.getOrNull() ?: result.unfinishedKept() }
                 ?.takeIf { it > 0.0 }
-        return draft(current, duration, cameraDuration, hasCamera = cameraDuration != null)
+        val hasCamera = cameraDuration != null || camera?.writeFailed() == true
+        return draft(current, duration, cameraDuration, hasCamera)
     }
 
     private fun draft(
@@ -616,7 +615,7 @@ class StudioRecordingService : Service() {
                         current.camera
                             ?.let { StudioTrack(it.width, it.height) }
                             .takeIf { hasCamera },
-                    microphone = current.microphone,
+                    microphone = current.audio?.microphone != null,
                     cameraOffset =
                         if (hasCamera && screenOrigin != null && cameraOrigin != null) {
                             (cameraOrigin - screenOrigin) / MICROS
@@ -636,6 +635,10 @@ class StudioRecordingService : Service() {
             )
         } catch (_: IOException) {}
     }
+
+    private fun Result<Double>.writeFailed(): Boolean =
+        (exceptionOrNull() as? SegmentWriterException)?.reason ==
+            SegmentWriterException.Reason.WRITE_FAILED
 
     private fun Result<Double>.unfinishedKept(): Double? =
         (exceptionOrNull() as? SegmentWriterException)
@@ -668,7 +671,7 @@ class StudioRecordingService : Service() {
     }
 
     companion object {
-        val microphoneOn = MutableStateFlow(true)
+        val microphoneOn = MutableStateFlow<Boolean?>(null)
 
         private const val ACTION_TOGGLE_PAUSE = "so.cap.mobile.studio-recording.toggle-pause"
         private const val ACTION_TOGGLE_MICROPHONE =

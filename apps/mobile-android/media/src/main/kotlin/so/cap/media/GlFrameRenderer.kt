@@ -32,11 +32,14 @@ object CaptureClock {
 
 internal class FrameClock(realtime: Boolean) {
     private var offsetNs = if (realtime) 0L else null
+    var lastInputNs = Long.MIN_VALUE
+        private set
 
     // Some cameras stamp frames on another clock than the one they report (Samsung Exynos,
     // androidx b/197805856) and the API 29 emulator's image camera runs its clock 1000 times
     // slow. Stamps that trail the capture clock are therefore tied to their arrival instead.
     fun stamp(timeNs: Long, nowNs: Long): Long {
+        lastInputNs = timeNs
         val known = offsetNs
         val offset =
             if (known == null || nowNs - (timeNs + known) > STALE_NS) nowNs - timeNs else known
@@ -162,7 +165,7 @@ class GlFrameRenderer {
             if (released) return@post
             dropEncoder()
             encoder = output(surface, width, height, failed) ?: return@post failed()
-            scheduleHold()
+            lastEncodedNs = Long.MIN_VALUE
         }
     }
 
@@ -275,6 +278,13 @@ class GlFrameRenderer {
             return
         }
         if (source == null || clock == null) return
+        if (
+            encoder != null &&
+                lastEncodedNs == Long.MIN_VALUE &&
+                frames.timestamp == clock.lastInputNs
+        ) {
+            return show()
+        }
         frames.getTransformMatrix(matrix)
         frame = Frame(FrameGeometry.sensorSampling(Affine.fromColumnMajor(matrix)), source)
         val time = clock.stamp(frames.timestamp, CaptureClock.nowNs())

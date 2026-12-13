@@ -98,6 +98,17 @@ internal fun LazyListScope.commentsSection(
             ReactionCounts(model, player, Modifier.padding(horizontal = CapTheme.spacing))
         }
     }
+    if (model.hasOtherDraft) {
+        item(key = OTHER_DRAFT_KEY) {
+            TextButton(
+                onClick = model::switchDraft,
+                enabled = !model.isSendingComment,
+                modifier = Modifier.padding(horizontal = CapTheme.spacing),
+            ) {
+                Text(stringResource(R.string.comment_switch_draft), style = CapType.control)
+            }
+        }
+    }
     val threads = model.orderedThreads
     if (threads.isEmpty()) {
         item(key = COMMENTS_EMPTY_KEY) {
@@ -562,6 +573,7 @@ internal fun copyPlainText(context: Context, @StringRes label: Int, text: String
 }
 
 private const val REACTION_COUNTS_KEY = "reaction-counts"
+private const val OTHER_DRAFT_KEY = "other-draft"
 private const val COMMENTS_EMPTY_KEY = "comments-empty"
 private const val NOW_PLAYING_SECONDS = 4.0
 private const val PENDING_ALPHA = 0.55f
@@ -573,6 +585,7 @@ internal fun commentThreadIndex(model: CapDetailModel, commentId: String): Int? 
             thread.id == commentId || thread.replies.any { it.id == commentId }
         }
         .takeIf { it >= 0 }
+        ?.let { if (model.hasOtherDraft) it + 1 else it }
 
 private const val MAX_LINKS = 50
 private const val MAX_LINKIFIED_LENGTH = 20_000

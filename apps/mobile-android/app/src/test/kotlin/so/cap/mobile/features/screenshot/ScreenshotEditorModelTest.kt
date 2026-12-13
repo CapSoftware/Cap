@@ -220,6 +220,40 @@ class ScreenshotEditorModelTest {
     }
 
     @Test
+    fun draggingIntoThePaddingCannotCropAnImageSmallerThanTheMinimumOnEitherAxis() {
+        for ((width, height) in listOf(20 to 1000, 1000 to 20)) {
+            val image = ScreenshotProject("strip", width, height)
+            val editor = ScreenshotEditorModel(image, { saved += it }, { 0.0 to 0.0 })
+            editor.choose(ScreenshotEditorModel.Tool.CROP)
+
+            editor.press(AnnotationPoint(10.0, 10.0), SLOP)
+            editor.drag(AnnotationPoint(50.0, 50.0))
+            assertNull(editor.project.crop)
+            editor.release()
+
+            assertEquals(image, editor.project)
+            assertFalse(editor.canUndo)
+            assertTrue(saved.isEmpty())
+        }
+    }
+
+    @Test
+    fun aCropCanUseTheFullMinimumWidthOrHeightAtTheImageEdge() {
+        for ((width, height) in listOf(32 to 1000, 1000 to 32)) {
+            val image = ScreenshotProject("strip", width, height)
+            val editor = ScreenshotEditorModel(image, { saved += it }, { 0.0 to 0.0 })
+            editor.choose(ScreenshotEditorModel.Tool.CROP)
+
+            editor.press(AnnotationPoint(32.0, 32.0), SLOP)
+            editor.drag(AnnotationPoint(0.0, 0.0))
+            editor.release()
+
+            assertEquals(ScreenshotRect(0.0, 0.0, 32.0, 32.0), editor.project.crop)
+            assertTrue(editor.canUndo)
+        }
+    }
+
+    @Test
     fun deletingTheSelectionRemovesOnlyIt() {
         model.choose(ScreenshotEditorModel.Tool.ARROW)
         stroke(AnnotationPoint(0.0, 0.0), AnnotationPoint(100.0, 100.0))

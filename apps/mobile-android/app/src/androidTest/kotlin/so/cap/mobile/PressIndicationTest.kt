@@ -19,6 +19,8 @@ import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -85,7 +87,7 @@ class PressIndicationTest {
             inputMode = LocalInputModeManager.current
             CapTheme(darkTheme = true) {
                 background = MaterialTheme.colorScheme.background.toArgb()
-                focusColour = CapTheme.colors.blue.toArgb()
+                focusColour = CapTheme.colors.focus.toArgb()
                 Surface(color = MaterialTheme.colorScheme.background) {
                     Row(Modifier.padding(24.dp)) {
                         CapSwitch(
@@ -97,25 +99,27 @@ class PressIndicationTest {
                 }
             }
         }
-        val aboveTheTrack: (Bitmap) -> Int = { pixels ->
-            val dp = pixels.height / 44f
-            pixels.getPixel(pixels.width / 2, (7 * dp).toInt())
-        }
+        val switch = compose.onNodeWithTag("switch")
+        val borderY = with(compose.density) { 4.5.dp.toPx().toInt() }
+        val gapY = with(compose.density) { 8.dp.toPx().toInt() }
 
-        val unfocused =
-            aboveTheTrack(compose.onNodeWithTag("switch").captureToImage().asAndroidBitmap())
-        assertEquals("above the track without focus", background, unfocused)
+        switch.assertIsNotFocused()
+        val unfocused = switch.captureToImage().asAndroidBitmap()
+        val centreX = unfocused.width / 2
+        assertEquals("border without focus", background, unfocused.getPixel(centreX, borderY))
 
         compose.runOnIdle { inputMode.requestInputMode(InputMode.Keyboard) }
-        compose.onNodeWithTag("switch").requestFocus()
+        switch.requestFocus()
         compose.waitForIdle()
 
-        val focused =
-            aboveTheTrack(compose.onNodeWithTag("switch").captureToImage().asAndroidBitmap())
+        switch.assertIsFocused()
+        val focused = switch.captureToImage().asAndroidBitmap()
+        val border = focused.getPixel(centreX, borderY)
         assertTrue(
-            "above the track with focus is ${Integer.toHexString(focused)}, not the focus colour",
-            close(focused, focusColour),
+            "focused border is ${Integer.toHexString(border)}, not the focus colour",
+            close(border, focusColour),
         )
+        assertEquals("gap above the track", background, focused.getPixel(centreX, gapY))
     }
 
     private fun close(a: Int, b: Int): Boolean =
