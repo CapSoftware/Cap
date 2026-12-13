@@ -80,6 +80,8 @@ FREE ONLINE TOOLS (no account needed, works in browser):
   - AVI to MP4: https://cap.so/tools/convert/avi-to-mp4
   - MKV to MP4: https://cap.so/tools/convert/mkv-to-mp4
   - MP4 to GIF: https://cap.so/tools/convert/mp4-to-gif
+  - GIF to MP4: https://cap.so/tools/convert/gif-to-mp4
+  - MP4 to MOV: https://cap.so/tools/convert/mp4-to-mov
   - MP4 to MP3: https://cap.so/tools/convert/mp4-to-mp3
   - MP4 to WebM: https://cap.so/tools/convert/mp4-to-webm
 
