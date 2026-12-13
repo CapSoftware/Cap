@@ -31,7 +31,7 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def create_project(folder):
+def create_project(folder, platform_name=None):
     project = folder / "recordings" / "Test.cap"
     segments, clips, sources = [], [], {}
     for index, colors in enumerate([("red", "lime"), ("blue", "yellow")]):
@@ -48,7 +48,7 @@ def create_project(folder):
         sources[path] = digest(path)
         segments.append({"display": {"path": path.relative_to(project).as_posix(), "fps": 30, "start_time": 0.0}})
         clips.append({"recordingSegment": index, "start": 0, "end": 2, "timescale": 1})
-    meta = {"platform": PLATFORM, "pretty_name": "Test", "sharing": None,
+    meta = {"platform": platform_name or PLATFORM, "pretty_name": "Test", "sharing": None,
             "segments": segments, "status": {"status": "Complete"}}
     (project / "recording-meta.json").write_text(json.dumps(meta))
     (project / "project-config.json").write_text(
@@ -108,7 +108,13 @@ def check_output(path):
 def exercise(folder, exe):
     folder.mkdir(parents=True)
     env = editor_env(folder)
-    project, sources = create_project(folder)
+    fixture = os.environ.get("FIXTURE_DIR")
+    if fixture:
+        shutil.copytree(Path(fixture) / "recordings", folder / "recordings", dirs_exist_ok=True)
+        project = folder / "recordings" / "Test.cap"
+        sources = {p: digest(p) for p in project.rglob("display.mp4")}
+    else:
+        project, sources = create_project(folder)
     output = folder / "result.mp4"
     log = folder / "editor.log"
     env.update(CAP_GPUI_AUTO_EDITOR=str(project), CAP_GPUI_AUTO_PLAYBACK="2", CAP_GPUI_AUTO_EXPORT=str(output))
@@ -133,7 +139,13 @@ def exercise(folder, exe):
                     "Expected playback before export")
             if PLATFORM == "Windows":
                 require("Using bundled DXC" in data, "Bundled shader compiler was not used")
-            check_output(output)
+            if FFMPEG and FFPROBE:
+                check_output(output)
+            else:
+                exports = Path(os.environ["EXPORTS_DIR"])
+                exports.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(output, exports / f"{folder.name}.mp4")
+                print(f"Export saved for checking elsewhere: {folder.name}.mp4", flush=True)
             require(all(digest(p) == sha for p, sha in sources.items()), "Original recording changed")
             require(process.poll() is None, f"Editor exited after export with code {process.returncode}")
             for line in data.splitlines():
@@ -152,10 +164,24 @@ def exercise(folder, exe):
 
 
 def main():
+    if sys.argv[1] == "fixture":
+        out = Path(sys.argv[2]).resolve()
+        out.mkdir(parents=True, exist_ok=True)
+        create_project(out, sys.argv[3])
+        print("fixture written", flush=True)
+        return
+    if sys.argv[1] == "check":
+        files = sorted(Path(sys.argv[2]).glob("*.mp4"))
+        require(len(files) >= int(sys.argv[3]), f"Expected {sys.argv[3]} exports, found {len(files)}")
+        for f in files:
+            print(f.name, flush=True)
+            check_output(f)
+        print("EXPORT CHECK PASS", flush=True)
+        return
     exe = Path(sys.argv[1]).resolve(strict=True)
     work = Path(sys.argv[2]).resolve()
     trials = int(sys.argv[3]) if len(sys.argv) > 3 else 2
-    require(FFMPEG and FFPROBE, "ffmpeg and ffprobe must be on PATH")
+    require((FFMPEG and FFPROBE) or (os.environ.get("FIXTURE_DIR") and os.environ.get("EXPORTS_DIR")), "ffmpeg and ffprobe must be on PATH")
     work.mkdir(parents=True, exist_ok=True)
     for index in range(trials):
         print(f"{PLATFORM} editor trial {index + 1} of {trials}: {exe}", flush=True)

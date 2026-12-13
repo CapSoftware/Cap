@@ -285,11 +285,11 @@ jobs:
             ${{ runner.temp }}/record/export.mp4
           if-no-files-found: ignore
 
-  macos-intel:
+  intel-prep:
+    name: Intel Mac prep (updater signature, test project)
     if: ${{ !contains(github.event.head_commit.message, '[only:') || contains(github.event.head_commit.message, '[only:macos-intel]') }}
-    name: macOS Intel signed app (Gatekeeper, editor play + export)
-    runs-on: macos-15-intel
-    timeout-minutes: 40
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -300,31 +300,80 @@ jobs:
           path: pkgs
           run-id: ${{ env.RUN_ID }}
           github-token: ${{ github.token }}
-      - name: Gatekeeper and updater signature, copy the app out of the DMG
+      - name: Updater signature and test project
         run: |
           set -euo pipefail
-          brew install minisign >/dev/null
-          mkdir -p "$RUNNER_TEMP/ffbin"
-          for tool in ffmpeg ffprobe; do
-            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$tool.zip" "https://evermeet.cx/ffmpeg/getrelease/$tool/zip"
-            unzip -o -q "$RUNNER_TEMP/$tool.zip" -d "$RUNNER_TEMP/ffbin"
-          done
-          chmod +x "$RUNNER_TEMP/ffbin/"*; echo "$RUNNER_TEMP/ffbin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/ffbin/ffmpeg" -version | head -1; file "$RUNNER_TEMP/ffbin/ffmpeg"
-          dmg=$(find pkgs -name '*.dmg'); tgz=$(find pkgs -name '*.app.tar.gz')
+          sudo apt-get update -qq && sudo apt-get install -y -qq minisign ffmpeg >/dev/null
+          tgz=$(find pkgs -name '*.app.tar.gz')
+          echo "$UPDATER_PUBKEY" | base64 -d > pub.key; base64 -d "$tgz.sig" > s.minisig
+          minisign -V -p pub.key -m "$tgz" -x s.minisig
+          python3 -I .github/release-check/release_editor_export.py fixture "$RUNNER_TEMP/fixture" MacOS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: intel-fixture
+          path: ${{ runner.temp }}/fixture
+
+  macos-intel:
+    name: macOS Intel signed app (Gatekeeper, editor play + export)
+    needs: intel-prep
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/release-check
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-release-x86_64-apple-darwin-${{ env.SHA }}
+          path: pkgs
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: intel-fixture
+          path: ${{ runner.temp }}/fixture
+      - name: Gatekeeper, copy the app out of the DMG
+        run: |
+          set -euo pipefail
+          dmg=$(find pkgs -name '*.dmg')
           spctl -a -t open --context context:primary-signature -vv "$dmg"
           xcrun stapler validate "$dmg"
-          echo "$UPDATER_PUBKEY" | base64 -d > pub.key; base64 -d -i "$tgz.sig" > s.minisig
-          minisign -V -p pub.key -m "$tgz" -x s.minisig
           mnt=$(hdiutil attach -nobrowse -readonly "$dmg" | awk -F'\t' '/Volumes/{print $NF}')
           ditto "$mnt/Cap.app" "$RUNNER_TEMP/Cap.app"; hdiutil detach "$mnt"
+          xattr -w com.apple.quarantine "0081;$(printf %x $(date +%s));Safari;" "$RUNNER_TEMP/Cap.app"
           spctl -a -t exec -vv "$RUNNER_TEMP/Cap.app"
-          file "$RUNNER_TEMP/Cap.app/Contents/MacOS/Cap"
+          codesign --verify --deep --strict "$RUNNER_TEMP/Cap.app"
+          file "$RUNNER_TEMP/Cap.app/Contents/MacOS/Cap"; sw_vers
       - name: Editor plays and exports two clips
-        run: python3 -I -u .github/release-check/release_editor_export.py "$RUNNER_TEMP/Cap.app/Contents/MacOS/Cap" "$RUNNER_TEMP/editor" 2
+        env:
+          FIXTURE_DIR: ${{ runner.temp }}/fixture
+          EXPORTS_DIR: ${{ runner.temp }}/exports
+        run: |
+          export PATH=$(echo "$PATH" | tr ':' '\n' | grep -v -e homebrew -e /usr/local/bin | paste -sd: -)
+          python3 -I -u .github/release-check/release_editor_export.py "$RUNNER_TEMP/Cap.app/Contents/MacOS/Cap" "$RUNNER_TEMP/editor" 2
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: release-check-macos-intel
-          path: ${{ runner.temp }}/editor/**/*.log
+          name: intel-exports
+          path: |
+            ${{ runner.temp }}/exports
+            ${{ runner.temp }}/editor/**/*.log
           if-no-files-found: ignore
+
+  intel-verify:
+    name: Intel Mac exports, every frame checked
+    needs: macos-intel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/release-check
+      - uses: actions/download-artifact@v4
+        with:
+          name: intel-exports
+          path: ${{ runner.temp }}/intel
+      - name: Check exports
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+          python3 -I .github/release-check/release_editor_export.py check "$(dirname "$(find "$RUNNER_TEMP/intel" -name '*.mp4' | head -1)")" 2
