@@ -12208,6 +12208,43 @@ mod tests {
         }
 
         #[tokio::test(flavor = "current_thread")]
+        async fn video_start_gate_wakes_registered_waiter_without_timeout() {
+            use std::future::Future as _;
+            let gate = VideoStartGate::new();
+            let mut wait = Box::pin(gate.wait_with_timeout(Duration::from_secs(60)));
+            let waker = futures::task::noop_waker();
+            let mut cx = std::task::Context::from_waker(&waker);
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+
+            gate.publish(42_000);
+            assert_eq!(
+                wait.as_mut().poll(&mut cx),
+                std::task::Poll::Ready(Some(42_000))
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn video_start_gate_never_returns_zero_or_misses_wakeup() {
+            for iter in 0..500u64 {
+                let expected = 123_456_789 + iter;
+                let gate = VideoStartGate::new();
+                let pub_gate = gate.clone();
+                let publisher = std::thread::spawn(move || {
+                    pub_gate.publish(expected);
+                });
+                let started = std::time::Instant::now();
+                let got = gate.wait_with_timeout(Duration::from_secs(5)).await;
+                let elapsed = started.elapsed();
+                publisher.join().unwrap();
+                assert_eq!(got, Some(expected), "iter={iter}");
+                assert!(
+                    elapsed < Duration::from_secs(2),
+                    "iter={iter} waited {elapsed:?} (missed wakeup)"
+                );
+            }
+        }
+
+        #[tokio::test(flavor = "current_thread")]
         async fn gate_wait_returns_immediately_when_already_armed() {
             let gate = VideoStartGate::new();
             gate.publish(7_777);
@@ -15870,41 +15907,5 @@ mod studio_parent_lifetime_tests {
         let report = parent.cancel_and_join_report().await;
         assert!(!report.quiescent);
         assert!(report.error.is_some());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn video_start_gate_wakes_registered_waiter_without_timeout() {
-        let gate = VideoStartGate::new();
-        let mut wait = Box::pin(gate.wait_with_timeout(Duration::from_secs(60)));
-        let waker = futures::task::noop_waker();
-        let mut cx = std::task::Context::from_waker(&waker);
-        assert!(wait.as_mut().poll(&mut cx).is_pending());
-
-        gate.publish(42_000);
-        assert_eq!(
-            wait.as_mut().poll(&mut cx),
-            std::task::Poll::Ready(Some(42_000))
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn video_start_gate_never_returns_zero_or_misses_wakeup() {
-        for iter in 0..500u64 {
-            let expected = 123_456_789 + iter;
-            let gate = VideoStartGate::new();
-            let pub_gate = gate.clone();
-            let publisher = std::thread::spawn(move || {
-                pub_gate.publish(expected);
-            });
-            let started = std::time::Instant::now();
-            let got = gate.wait_with_timeout(Duration::from_secs(5)).await;
-            let elapsed = started.elapsed();
-            publisher.join().unwrap();
-            assert_eq!(got, Some(expected), "iter={iter}");
-            assert!(
-                elapsed < Duration::from_secs(2),
-                "iter={iter} waited {elapsed:?} (missed wakeup)"
-            );
-        }
     }
 }
