@@ -213,10 +213,11 @@ class LibraryModel(
             return true
         } catch (failure: CapApiException) {
             if (current != generation) return true
-            refreshing = false
             refreshError = failure.error
             if (isEmpty) status = Status.Failed(failure.error) else toasts.show(failure.error)
             return false
+        } finally {
+            if (current == generation) refreshing = false
         }
     }
 
