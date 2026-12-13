@@ -28,6 +28,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -598,6 +599,72 @@ class RecordingUploadTest {
     }
 
     @Test
+    fun aFailedManifestReplacementKeepsTheCompletedTailOnRelaunch() = runTest {
+        world().use { world ->
+            val confirmed =
+                listOf(video(0), video(1), audio(0), audio(1)).map {
+                    it.copy(state = RecordedSegment.State.UPLOADED)
+                }
+            val job = recording(true).copy(capId = "cap_rec", segments = confirmed)
+            world.save(job, video(1))
+            val process = world.process(backgroundScope)
+            val uploads = world.uploads(process, userId = null)
+            val directory = uploads.directory(job.id)
+            val manifest = File(directory, "job.json")
+            val previous = manifest.readBytes()
+            assertTrue(manifest.delete())
+            assertTrue(manifest.mkdir())
+            val tail = listOf(audio(2), video(2).copy(duration = 1.25), video(3))
+            for (segment in tail) write(uploads, job.id, segment)
+            File(directory, video(4).fileName).writeBytes(byteArrayOf(7))
+            process.cancel()
+            assertTrue(manifest.delete())
+            manifest.writeBytes(previous)
+
+            val restored = world.uploads(backgroundScope)
+            assertEquals(confirmed + tail, restored.job(job.id)?.segments)
+            restored.resumeAll()
+            restored.events.first { it is RecordingUploadEvent.Completed }
+            assertEquals(
+                tail.map { "/${it.subpath}" }.sorted(),
+                world.storage.requests.map { it.path }.sorted(),
+            )
+            val completion: RecordingCompletion =
+                CapJson.json.decodeFromJsonElement(world.completed.single())
+            assertEquals(5.25, completion.durationSeconds, 0.0)
+            assertEquals(listOf(1, 2, 3), completion.videoSegments.map { it.index })
+            assertEquals(listOf(1, 2), completion.audioSegments.map { it.index })
+            assertTrue(world.uploads(backgroundScope).jobs.isEmpty())
+        }
+    }
+
+    @Test
+    fun aTruncatedSegmentCannotBeUploadedFromARecoveredManifest() = runTest {
+        world().use { world ->
+            val init = video(0).copy(state = RecordedSegment.State.UPLOADED)
+            val job = recording(false).copy(capId = "cap_rec", segments = listOf(init))
+            world.save(job)
+            val uploads = world.uploads(backgroundScope, userId = null)
+            val directory = uploads.directory(job.id)
+            val manifest = File(directory, "job.json")
+            assertTrue(manifest.delete())
+            assertTrue(manifest.mkdir())
+            write(uploads, job.id, video(1))
+            File(directory, video(1).fileName).writeBytes(byteArrayOf(7))
+
+            val restored = world.uploads(backgroundScope)
+            assertEquals(2, restored.job(job.id)?.segments?.size)
+            restored.resumeAll()
+            restored.awaitNoUnfinishedJobs()
+            assertEquals(RecordingError.MissingSegments.description, restored.job(job.id)?.failure)
+            assertTrue(world.storage.requests.isEmpty())
+            assertTrue(world.completed.isEmpty())
+            restored.discard(job.id)
+            assertTrue(world.uploads(backgroundScope).jobs.isEmpty())
+        }
+    }
+
+    @Test
     fun anotherAccountsRecordingIsDiscarded() = runTest {
         world().use { world ->
             val uploads = world.uploads(backgroundScope)
@@ -659,6 +726,41 @@ class RecordingUploadTest {
             uploads.awaitUploaded(recording.id, 5 * 48)
             assertEquals(3, most.get())
             assertEquals(10, world.storage.requests.size)
+        }
+    }
+
+    @Test
+    fun aSiblingUploadCannotRetryARefusedSegmentEarly() = runBlocking {
+        val clock = TestScope(UnconfinedTestDispatcher())
+        try {
+            clock.world().use { world ->
+                val attempts = CopyOnWriteArrayList<Long>()
+                world.storageReply = { request ->
+                    val init = request.path == "/segments/video/init.mp4"
+                    if (init) attempts += clock.testScheduler.currentTime
+                    if (init && attempts.size == 1) Reply(503) else Reply(200)
+                }
+                val uploads = world.uploads(clock.backgroundScope)
+                val job = recording(false).copy(capId = "cap_rec")
+                uploads.begin(job)
+                write(uploads, job.id, video(0))
+                uploads.awaitJob(job.id) { it.segments.first().attempts == 1 }
+                write(uploads, job.id, video(1))
+                val pending = RecordedSegment.State.PENDING
+                assertEquals(pending, uploads.job(job.id)?.segments?.first()?.state)
+                uploads.awaitUploaded(job.id, 32)
+                uploads.finish(job.id, durationSeconds = 2.0)
+                clock.testScheduler.advanceTimeBy(499)
+                assertEquals(pending, uploads.job(job.id)?.segments?.first()?.state)
+                assertEquals(listOf(0L), attempts.toList())
+                clock.testScheduler.advanceTimeBy(1)
+                clock.testScheduler.runCurrent()
+                uploads.awaitNoUnfinishedJobs()
+                assertEquals(listOf(0L, 500L), attempts.toList())
+                assertEquals(1, world.completed.size)
+            }
+        } finally {
+            clock.backgroundScope.cancel()
         }
     }
 

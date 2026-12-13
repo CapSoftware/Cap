@@ -519,6 +519,72 @@ class StudioTest {
     }
 
     @Test
+    fun aLaterScreenWriteFailureKeepsAPlayableDraftForReopening() {
+        recoverAfterWriteFailure(camera = false)
+    }
+
+    @Test
+    fun aLaterCameraWriteFailureKeepsBothTracksForReopening() {
+        recoverAfterWriteFailure(camera = true)
+    }
+
+    private fun recoverAfterWriteFailure(camera: Boolean) {
+        val projects = app.services.studioProjects
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        awaitRecording()
+        val id = checkNotNull(projects.directory("").listFiles()).single().name
+        val segments = if (camera) projects.cameraSegments(id) else projects.screenSegments(id)
+        val first = File(segments, "video_000001.m4s")
+        assertTrue(File(segments, "video_000002.m4s").mkdir())
+        if (camera) {
+            compose.waitUntil(WAIT_MILLIS) {
+                first.isFile && File(projects.screenSegments(id), "video_000001.m4s").isFile
+            }
+            compose.onNode(hasContentDescription("Stop recording")).performClick()
+        }
+        awaitStudio("keep the draft", SAVE_MILLIS) { it == StudioRecordingState.Idle }
+
+        assertTrue(first.length() > 0)
+        assertNull(projects.load(id))
+        assertFalse(projects.screen(id).exists())
+        assertFalse(projects.camera(id).exists())
+        assertEquals(listOf(id), projects.unfinished())
+        val draft = checkNotNull(projects.draft(id))
+        if (camera) {
+            assertTrue(draft.recording.duration > 0.0)
+            assertNotNull(draft.recording.camera)
+            assertNull(draft.recording.cameraDuration)
+        } else {
+            assertEquals(0.0, draft.recording.duration, 0.0)
+        }
+
+        scenario.moveToState(Lifecycle.State.CREATED)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.waitUntil(SAVE_MILLIS) {
+            compose.onAllNodes(hasTestTag("studio-export")).fetchSemanticsNodes().isNotEmpty()
+        }
+        val saved = checkNotNull(projects.load(id))
+        val duration = saved.recording.duration
+        assertTrue(duration >= StudioAssembly.MIN_DURATION)
+        assertEquals(listOf(EditRange(0.0, duration)), saved.clips)
+        assertEquals(duration, trackDuration(projects.screen(id), "video"), TRACK_SLACK)
+        val track = if (camera) projects.camera(id) else projects.screen(id)
+        val kept = if (camera) checkNotNull(saved.recording.cameraDuration) else duration
+        assertTrue(kept > 0.0)
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(track.path)
+            frame(retriever, kept / 2).recycle()
+        } finally {
+            retriever.release()
+        }
+        assertNull(projects.draft(id))
+        assertFalse(projects.screenSegments(id).exists())
+        assertFalse(projects.cameraSegments(id).exists())
+    }
+
+    @Test
     fun aRecordingThatCannotBeSavedKeepsItsTracksUntilCapCanFinishIt() {
         val projects = app.services.studioProjects
         compose.onNode(hasContentDescription("Start recording")).performClick()

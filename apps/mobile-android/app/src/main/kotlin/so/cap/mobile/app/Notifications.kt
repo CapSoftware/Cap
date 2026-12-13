@@ -153,6 +153,20 @@ class Notifications(private val context: Context) {
             .build()
 
     fun upload(title: String, kind: LiveKind, state: LiveState, stale: Boolean): Notification {
+        return uploadBuilder(title, kind, state, stale).build()
+    }
+
+    internal fun temporaryPreparation(title: String, kind: LiveKind): Notification =
+        uploadBuilder(title, kind, LiveState(LivePhase.Preparing), stale = false)
+            .setTimeoutAfter(PREPARATION_TIMEOUT.inWholeMilliseconds)
+            .build()
+
+    private fun uploadBuilder(
+        title: String,
+        kind: LiveKind,
+        state: LiveState,
+        stale: Boolean,
+    ): Notification.Builder {
         val name = title.ifEmpty { "Cap" }
         val builder =
             builder(
@@ -211,8 +225,11 @@ class Notifications(private val context: Context) {
             LivePhase.Failed ->
                 builder.setAutoCancel(true).setTimeoutAfter(60.minutes.inWholeMilliseconds)
         }
-        return builder.build()
+        return builder
     }
+
+    internal fun isPosted(tag: String): Boolean =
+        manager.activeNotifications.any { it.id == ID && it.tag == tag }
 
     fun post(tag: String, notification: Notification) {
         if (canPost) manager.notify(tag, ID, notification)
