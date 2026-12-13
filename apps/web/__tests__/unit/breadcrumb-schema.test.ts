@@ -134,6 +134,10 @@ const toolPages: Array<{ file: string; breadcrumbItems: string[] }> = [
 		breadcrumbItems: ["https://cap.so/tools/video-speed-controller"],
 	},
 	{
+		file: "(site)/tools/video-compressor/page.tsx",
+		breadcrumbItems: ["https://cap.so/tools/video-compressor"],
+	},
+	{
 		file: "(site)/tools/loom-downloader/page.tsx",
 		breadcrumbItems: ["https://cap.so/tools/loom-downloader"],
 	},

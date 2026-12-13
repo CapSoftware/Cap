@@ -78,6 +78,10 @@ const expectedCanonicals: Array<{ file: string; canonical: string }> = [
 		canonical: "https://cap.so/tools/video-speed-controller",
 	},
 	{
+		file: "(site)/tools/video-compressor/page.tsx",
+		canonical: "https://cap.so/tools/video-compressor",
+	},
+	{
 		file: "(site)/tools/convert/webm-to-mp4/page.tsx",
 		canonical: "https://cap.so/tools/convert/webm-to-mp4",
 	},
