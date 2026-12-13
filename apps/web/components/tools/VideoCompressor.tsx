@@ -53,6 +53,9 @@ export const VideoCompressor = () => {
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const conversionRef = useRef<Conversion | null>(null);
 	const resultUrlRef = useRef<string | null>(null);
+	// Each compression run gets a number. Leaving the page or resetting moves the number on, so a run
+	// that is still preparing knows to stop instead of encoding for nobody.
+	const runRef = useRef(0);
 
 	useEffect(() => {
 		const supported = hasWebCodecs();
@@ -60,6 +63,7 @@ export const VideoCompressor = () => {
 		trackEvent("video_compressor_loaded", { supported });
 
 		return () => {
+			runRef.current += 1;
 			conversionRef.current?.cancel().catch(() => {});
 			if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
 		};
@@ -139,6 +143,10 @@ export const VideoCompressor = () => {
 		setError(null);
 		setProgress(0);
 		clearResult();
+
+		runRef.current += 1;
+		const run = runRef.current;
+		const isStale = () => run !== runRef.current;
 
 		const preset = getCompressionPreset(presetId);
 		let input: Input | null = null;
@@ -237,12 +245,18 @@ export const VideoCompressor = () => {
 				);
 			}
 
+			if (isStale()) {
+				await conversion.cancel().catch(() => {});
+				return;
+			}
+
 			conversionRef.current = conversion;
 			conversion.onProgress = (value) => {
 				setProgress(Math.min(Math.round(value * 100), 99));
 			};
 
 			await conversion.execute();
+			if (isStale()) return;
 
 			const buffer = output.target.buffer;
 			if (!buffer) {
@@ -262,7 +276,7 @@ export const VideoCompressor = () => {
 				resolution,
 			});
 		} catch (err) {
-			if (isCancelError(err)) return;
+			if (isCancelError(err) || isStale()) return;
 
 			console.error("Video compression failed:", err);
 			const message =
@@ -282,8 +296,10 @@ export const VideoCompressor = () => {
 			});
 		} finally {
 			input?.dispose();
-			conversionRef.current = null;
-			setIsCompressing(false);
+			if (!isStale()) {
+				conversionRef.current = null;
+				setIsCompressing(false);
+			}
 		}
 	};
 
@@ -304,6 +320,7 @@ export const VideoCompressor = () => {
 	};
 
 	const resetCompressor = () => {
+		runRef.current += 1;
 		conversionRef.current?.cancel().catch(() => {});
 		conversionRef.current = null;
 		clearResult();
