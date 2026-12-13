@@ -2242,16 +2242,8 @@ pub fn carry_keyboard_with_clips(
             .rev()
             .find_map(|(time, carried)| carried.map(|carried| (*time, carried)))
             .unwrap_or((first, moved));
-        if carried.iter().any(Option::is_none) {
-            let chars: Vec<char> = segment.display_text.chars().collect();
-            if chars.len() != segment.keys.len() {
-                return false;
-            }
-            segment.display_text = chars
-                .into_iter()
-                .zip(&carried)
-                .filter_map(|(ch, carried)| carried.map(|_| ch))
-                .collect();
+        if !segment.relabel_kept(|i, _| carried[i].is_some()) {
+            return false;
         }
         let lead = first - segment.start;
         let lead_survives =
@@ -2360,21 +2352,7 @@ fn rejoin_keyboard_across_holds(segments: &mut Vec<KeyboardTrackSegment>, holds:
             continue;
         };
         let right = segments.remove(index);
-        let left = &mut segments[left];
-        let rebase = (right.start - left.start) * 1000.0;
-        if !right.keys.is_empty() {
-            left.display_text.push_str(&right.display_text);
-        }
-        left.keys.extend(
-            right
-                .keys
-                .into_iter()
-                .map(|key| cap_project::KeyPressDisplay {
-                    time_offset: key.time_offset + rebase,
-                    ..key
-                }),
-        );
-        left.end = right.end;
+        segments[left].join(right);
     }
     for orphan in segments
         .iter_mut()
@@ -6183,6 +6161,25 @@ mod tests {
         assert_spans(&timeline, &[("a", 8.5, 9.8, &[8.5])]);
     }
 
+    #[test]
+    fn trimming_away_some_presses_of_a_shortcut_keeps_its_label() {
+        let timeline = trim_two_clips(
+            serde_json::json!([{
+                "id": "shortcut", "start": 7.0, "end": 9.5, "displayText": "⌘C",
+                "keys": [
+                    { "key": "Meta", "timeOffset": 0.0 },
+                    { "key": "C", "timeOffset": 0.0 },
+                    { "key": "Meta", "timeOffset": 1000.0 },
+                    { "key": "C", "timeOffset": 1000.0 },
+                    { "key": "Meta", "timeOffset": 2000.0 },
+                    { "key": "C", "timeOffset": 2000.0 }
+                ]
+            }]),
+            |timeline| timeline.segments[0].end = 8.5,
+        );
+        assert_spans(&timeline, &[("⌘C", 7.0, 8.5, &[7.0, 7.0, 8.0, 8.0])]);
+    }
+
     fn hold_project(text: serde_json::Value) -> ProjectConfiguration {
         config(serde_json::json!({
             "timeline": {
@@ -6352,6 +6349,32 @@ mod tests {
             assert!(place_cards(timeline, &[(5.5, 6.5)]));
         }
         assert_eq!(keyboard_json(timeline), settled);
+
+        assert!(place_cards(timeline, &[]));
+        assert_eq!(keyboard_json(timeline), original);
+    }
+
+    #[test]
+    fn removing_a_card_between_presses_of_a_shortcut_keeps_one_label() {
+        let mut project = hold_project(serde_json::json!([]));
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.keyboard_segments = serde_json::from_value(serde_json::json!([{
+            "id": "kb-edit-0-kb-1", "start": 4.0, "end": 8.5, "displayText": "⌘C",
+            "keys": [
+                { "key": "Meta", "timeOffset": 0.0 },
+                { "key": "C", "timeOffset": 0.0 },
+                { "key": "Meta", "timeOffset": 4000.0 },
+                { "key": "C", "timeOffset": 4000.0 }
+            ]
+        }]))
+        .unwrap();
+        let original = keyboard_json(timeline);
+
+        assert!(place_cards(timeline, &[(6.0, 7.0)]));
+        assert_spans(
+            timeline,
+            &[("⌘C", 4.0, 6.0, &[4.0, 4.0]), ("⌘C", 7.0, 9.5, &[9.0, 9.0])],
+        );
 
         assert!(place_cards(timeline, &[]));
         assert_eq!(keyboard_json(timeline), original);

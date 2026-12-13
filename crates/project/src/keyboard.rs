@@ -498,29 +498,8 @@ impl KeyboardTrackSegment {
             time < cut_start || time >= cut_end
         };
         let removes_keys = !self.keys.iter().all(retained);
-        // A shortcut is one combination, not typed text: a cut through some
-        // of its presses keeps its label. Shortcut or typed text, it goes
-        // when no key besides its modifiers is left.
-        if removes_keys {
-            let key_left = self
-                .keys
-                .iter()
-                .any(|key| retained(key) && !is_modifier_key(&key.key));
-            if !key_left {
-                return false;
-            }
-            if !is_one_combination(self) {
-                if self.display_text.chars().count() != self.keys.len() {
-                    return false;
-                }
-                let mut text = String::with_capacity(self.display_text.len());
-                for (ch, key) in self.display_text.chars().zip(&self.keys) {
-                    if retained(key) {
-                        text.push(ch);
-                    }
-                }
-                self.display_text = text;
-            }
+        if !self.relabel_kept(|_, key| retained(key)) {
+            return false;
         }
         if self.start >= cut_end {
             self.start -= shift;
@@ -544,6 +523,52 @@ impl KeyboardTrackSegment {
             true
         });
         self.end > self.start && (!removes_keys || !self.keys.is_empty())
+    }
+
+    pub fn relabel_kept(&mut self, kept: impl Fn(usize, &KeyPressDisplay) -> bool) -> bool {
+        if self.keys.iter().enumerate().all(|(i, key)| kept(i, key)) {
+            return true;
+        }
+        // A shortcut is one combination, not typed text: a cut through some
+        // of its presses keeps its label. Shortcut or typed text, it goes
+        // when no key besides its modifiers is left.
+        let key_left = self
+            .keys
+            .iter()
+            .enumerate()
+            .any(|(i, key)| kept(i, key) && !is_modifier_key(&key.key));
+        if !key_left {
+            return false;
+        }
+        if !is_one_combination(self) {
+            if self.display_text.chars().count() != self.keys.len() {
+                return false;
+            }
+            let mut text = String::with_capacity(self.display_text.len());
+            for (i, (ch, key)) in self.display_text.chars().zip(&self.keys).enumerate() {
+                if kept(i, key) {
+                    text.push(ch);
+                }
+            }
+            self.display_text = text;
+        }
+        true
+    }
+
+    pub fn join(&mut self, right: Self) {
+        let same_combination = self.display_text == right.display_text
+            && is_one_combination(self)
+            && is_one_combination(&right);
+        if !right.keys.is_empty() && !same_combination {
+            self.display_text.push_str(&right.display_text);
+        }
+        let rebase = (right.start - self.start) * 1000.0;
+        self.keys
+            .extend(right.keys.into_iter().map(|key| KeyPressDisplay {
+                time_offset: key.time_offset + rebase,
+                ..key
+            }));
+        self.end = right.end;
     }
 
     pub fn split_at(&self, at: f64) -> Option<(Self, Self)> {
