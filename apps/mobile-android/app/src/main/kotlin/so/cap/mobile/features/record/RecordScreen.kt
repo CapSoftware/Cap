@@ -462,9 +462,7 @@ private fun Controls(
             (phase == RecordPhase.Ready ||
                 phase is RecordPhase.Recording ||
                 phase == RecordPhase.Finishing)
-    val microphoneOn =
-        if (screenRecording != null) screenMicrophoneOn
-        else model.screenMicrophone && model.hasMicrophone
+    val microphoneOn = if (screenRecording != null) screenMicrophoneOn else model.cameraMicrophoneOn
     val shutter: () -> Unit = {
         if (screenMode) {
             val capturing = model.screen is ScreenRecordingState.Recording
@@ -568,6 +566,7 @@ private fun Controls(
         onMode = {},
         phase = visualPhase,
         readout = readout,
+        cameraRecording = model.isRecording,
         dialSeconds = dialSeconds,
         shutterTitle =
             stringResource(
