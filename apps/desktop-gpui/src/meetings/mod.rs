@@ -609,6 +609,11 @@ struct Origin {
     joining: bool,
 }
 
+struct RecordingStart {
+    first_recording: bool,
+    fresh_for_summary: bool,
+}
+
 impl Origin {
     fn fresh_for_summary(
         &self,
@@ -4126,7 +4131,7 @@ impl Meetings {
     fn open_doc(
         &mut self,
         origin: &Origin,
-    ) -> Result<(DocMeta, Transcript, u64, String, bool), MeetingError> {
+    ) -> Result<(DocMeta, Transcript, u64, String, RecordingStart), MeetingError> {
         let event = origin
             .event_id
             .as_ref()
@@ -4153,7 +4158,8 @@ impl Meetings {
             if meta.is_trashed() {
                 return Err(MeetingError::NotFound);
             }
-            let fresh = origin.fresh_for_summary(&library, &meta, &persist::scratch_dir(doc_id));
+            let fresh_for_summary =
+                origin.fresh_for_summary(&library, &meta, &persist::scratch_dir(doc_id));
             if meta.kind != DocKind::Meeting {
                 // A plain note being recorded into becomes a meeting note;
                 // what was typed stays as the person's own notes.
@@ -4193,7 +4199,7 @@ impl Meetings {
             let path = library
                 .transcript_path(doc_id)
                 .map_err(|e| MeetingError::Library(e.to_string()))?;
-            let (transcript, _) =
+            let (transcript, report) =
                 Transcript::load_jsonl(&path).map_err(|e| MeetingError::Library(e.to_string()))?;
             opened.insert(doc_id.clone());
             drop(opened);
@@ -4208,9 +4214,19 @@ impl Meetings {
                 .map_err(|e| MeetingError::Library(e.to_string()))?;
             let suffix = persist::resume_suffix(meeting, &[&kept, &persist::scratch_dir(doc_id)])
                 .map_err(|e| MeetingError::Library(e.to_string()))?;
-            if meeting.started_at.is_none() {
-                meeting.started_at = Some(Utc::now());
-            }
+            let start = RecordingStart {
+                first_recording: meeting.started_at.is_none()
+                    && meeting.ended_at.is_none()
+                    && meeting.stop_reason.is_none()
+                    && previous_ms == 0
+                    && report.lines == 0
+                    && meeting.transcript_chars == 0
+                    && meeting.audio.is_empty()
+                    && !meeting.has_enhanced
+                    && !meeting.extra.contains_key(persist::AUDIO_PARTS_KEY)
+                    && !meeting.extra.contains_key(persist::SCRATCH_PARTS_KEY),
+                fresh_for_summary,
+            };
             meta.updated_at = Utc::now();
             let mut recording = meta.clone();
             if let Some(meeting) = recording.meeting.as_mut() {
@@ -4221,7 +4237,7 @@ impl Meetings {
                 .map_err(|e| MeetingError::Library(e.to_string()))?;
             drop(lock);
             let offset = previous_ms + RESUME_GAP_MS;
-            return Ok((meta, transcript, offset, suffix, fresh));
+            return Ok((meta, transcript, offset, suffix, start));
         }
         let now = Utc::now();
         let mut meta = library
@@ -4267,7 +4283,11 @@ impl Meetings {
         library
             .save(&meta)
             .map_err(|e| MeetingError::Library(e.to_string()))?;
-        Ok((meta, Transcript::new(), 0, String::new(), true))
+        let start = RecordingStart {
+            first_recording: true,
+            fresh_for_summary: true,
+        };
+        Ok((meta, Transcript::new(), 0, String::new(), start))
     }
 
     fn begin_capture(&mut self, resume: bool, cx: &mut Context<Self>) {
@@ -4287,7 +4307,7 @@ impl Meetings {
                 .map_err(|e| MeetingError::Library(e.to_string()))?;
             Ok((opened, library, path))
         });
-        let ((mut meta, transcript, offset_ms, suffix, fresh), library, transcript_path) =
+        let ((mut meta, transcript, offset_ms, suffix, start), library, transcript_path) =
             match opened {
                 Ok(opened) => opened,
                 Err(error) => {
@@ -4309,7 +4329,12 @@ impl Meetings {
             })
             .filter(|_| matches!(mode, EngineMode::Cloud { .. } | EngineMode::Pending));
         let auto_notes_access = meta.meeting.as_ref().and_then(|meeting| {
-            cloud::RepairAccess::for_summary(meeting, &auth, &self.auto_notes_enabled, fresh)
+            cloud::RepairAccess::for_summary(
+                meeting,
+                &auth,
+                &self.auto_notes_enabled,
+                start.fresh_for_summary,
+            )
         });
         let live = self.settings.transcription.live;
         // Cap Cloud on a computer too slow for live local captions: off
@@ -4473,7 +4498,7 @@ impl Meetings {
             }
             if let Some(meeting) = meta.meeting.as_mut() {
                 cloud::clear_summary_access(meeting);
-                if offset_ms == 0 {
+                if offset_ms == 0 || meeting.started_at.is_none() {
                     meeting.started_at = Some(capture.origin_wall());
                 }
                 if audio_dir.is_some() {
@@ -4666,7 +4691,7 @@ impl Meetings {
             this.apply_prompt_actions(actions, cx);
             this.apply_lifecycle(cx);
             this.watch_speaking(doc_id.clone(), cx);
-            if fresh {
+            if start.first_recording {
                 this.webhooks.started(&library, &doc_id);
             } else {
                 this.webhooks.resumed(&doc_id);
