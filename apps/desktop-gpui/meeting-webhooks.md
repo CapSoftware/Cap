@@ -33,10 +33,10 @@ Every request includes `event` and `meeting_id`. Each webhook has its own field 
 | ----------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------- |
 | `meeting.started`       | Recording starts for a new meeting                                    | `title`, `started_at`, `attendees`                            |
 | `meeting.ended`         | Cap finishes saving the transcript and any offer to resume has closed | All start fields plus `ended_at`, `duration_ms`, `transcript` |
-| `meeting.summary_ready` | Cap saves the first summary                                           | All end fields plus `summary`, `action_items`                 |
+| `meeting.summary_ready` | Cap has saved the first summary and the meeting has ended             | All end fields plus `summary`, `action_items`                 |
 
 Dates use UTC. Attendees can include email addresses when a name is missing. The transcript omits speakers you excluded from notes. The summary is Markdown and may reflect details from your own notes. Cap sends checklist items separately as an array of strings. A template without checklist items produces an empty array.
 
 ## Delivery
 
-Cap sends requests from the desktop app. Your endpoint should return a 2xx response within 30 seconds. Cap does not follow redirects or retry failed requests. Keep Cap open until the summary finishes. Resuming a meeting, regenerating its summary or reopening Cap does not replay past events. If no summary is created, only the start and end rules can run.
+Cap sends requests from the desktop app. Your endpoint should return a 2xx response within 30 seconds. Cap does not follow redirects or retry failed requests. If you save a summary while recording, Cap waits until the meeting ends and any offer to resume closes before sending it. Keep Cap open until then. Resuming a meeting, regenerating its summary or reopening Cap does not replay past events. If no summary is created, only the start and end rules can run.

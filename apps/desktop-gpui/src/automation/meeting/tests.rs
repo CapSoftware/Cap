@@ -45,6 +45,13 @@ fn summary() -> Document {
     )
 }
 
+fn saved_summary(left_out: &str) -> SavedSummary {
+    SavedSummary {
+        document: summary(),
+        left_out: left_out.into(),
+    }
+}
+
 #[test]
 fn meeting_start_never_sends_later_fields_or_private_metadata() {
     let (_dir, lib, meta) = fixture();
@@ -105,10 +112,21 @@ fn ended_meetings_filter_excluded_voices_and_respect_duration_and_field_choices(
     );
     let ready = Trigger::MeetingSummaryReady;
     let targets = &hooks.pending[&(meta.id.clone(), ready)];
-    assert!(prepare(&lib, &meta, ready, Some(summary()), targets, &store).is_none());
+    assert!(prepare(&lib, &meta, ready, Some(saved_summary("")), targets, &store).is_none());
     let current_basis = read_transcript(&lib, &meta.id).unwrap().left_out_basis();
     persist::set_notes_left_out(&mut meta, &current_basis);
-    assert!(prepare(&lib, &meta, ready, Some(summary()), targets, &store).is_some());
+    assert!(prepare(&lib, &meta, ready, Some(saved_summary("")), targets, &store).is_none());
+    assert!(
+        prepare(
+            &lib,
+            &meta,
+            ready,
+            Some(saved_summary(&current_basis)),
+            targets,
+            &store
+        )
+        .is_some()
+    );
     std::fs::write(path, "broken\n").unwrap();
     assert!(
         prepare(&lib, &meta, trigger, None, plan, &store).unwrap()[0]
@@ -134,7 +152,7 @@ async fn agent_receives_only_its_selected_fields_and_bearer_token() {
     let trigger = Trigger::MeetingSummaryReady;
     let plan = &hooks.pending[&(meta.id.clone(), trigger)];
     assert!(prepare(&lib, &meta, trigger, None, plan, &store).is_none());
-    let mut batch = prepare(&lib, &meta, trigger, Some(summary()), plan, &store).unwrap();
+    let mut batch = prepare(&lib, &meta, trigger, Some(saved_summary("")), plan, &store).unwrap();
     assert_eq!(batch.len(), 3);
     assert_eq!(
         batch[1].1,
@@ -206,15 +224,70 @@ fn no_delivery_for_changed_destinations_disabled_rules_deleted_or_older_meetings
             .pending
             .contains_key(&(meta.id.clone(), Trigger::MeetingEnded))
     );
-    hooks.summary_ready(&lib, &meta.id, summary());
+    hooks.summary_ready(&lib, &meta.id, summary(), String::new(), false);
     assert!(
         !hooks
             .pending
             .contains_key(&(meta.id.clone(), Trigger::MeetingSummaryReady))
     );
-    hooks.summary_ready(&lib, "older", summary());
+    hooks.summary_ready(&lib, "older", summary(), String::new(), false);
     hooks.discard(&meta.id);
     assert!(hooks.pending.is_empty());
+}
+
+#[test]
+fn first_live_summary_waits_for_the_final_stop_even_without_an_end_rule() {
+    let (_dir, lib, mut meta) = fixture();
+    let mut store = config("https://example.com/agent");
+    store
+        .rules
+        .retain(|rule| rule.trigger == Trigger::MeetingSummaryReady);
+    let mut hooks = MeetingWebhooks::default();
+    let id = meta.id.clone();
+    hooks.plan(&id, &store);
+    let trigger = Trigger::MeetingSummaryReady;
+    let key = (id.clone(), trigger);
+    let end = meta.meeting.as_mut().unwrap().ended_at.take();
+    lib.save(&meta).unwrap();
+    hooks.summary_ready(&lib, &id, summary(), String::new(), true);
+    assert!(hooks.pending.contains_key(&key));
+    hooks.stopped(&lib, &id, true);
+    hooks.summary_ready(
+        &lib,
+        &id,
+        Document::from_markdown("Second"),
+        String::new(),
+        false,
+    );
+    hooks.resumed(&id);
+    hooks.settle(&lib);
+    assert_eq!(
+        hooks.deferred_summaries[&id].document.to_markdown(),
+        summary().to_markdown()
+    );
+    assert!(hooks.pending.contains_key(&key));
+    meta.meeting.as_mut().unwrap().ended_at = end;
+    lib.save(&meta).unwrap();
+    hooks.stopped(&lib, &id, true);
+    hooks.settle(&lib);
+    assert!(hooks.deferred_summaries.is_empty());
+    assert!(!hooks.pending.contains_key(&key));
+    hooks.summary_ready(&lib, &id, summary(), String::new(), true);
+    assert!(hooks.deferred_summaries.is_empty());
+}
+
+#[test]
+fn discarding_a_meeting_forgets_its_deferred_summary() {
+    let (_dir, lib, meta) = fixture();
+    let mut hooks = MeetingWebhooks::default();
+    hooks.plan(&meta.id, &config("https://example.com/agent"));
+    hooks.stopped(&lib, &meta.id, true);
+    hooks.summary_ready(&lib, &meta.id, summary(), String::new(), false);
+    assert!(hooks.deferred_summaries.contains_key(&meta.id));
+    hooks.discard(&meta.id);
+    assert!(hooks.deferred_summaries.is_empty());
+    assert!(hooks.pending.is_empty());
+    assert!(hooks.deferred_end.is_none());
 }
 
 #[tokio::test]

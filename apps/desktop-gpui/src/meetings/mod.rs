@@ -7666,7 +7666,13 @@ impl Meetings {
                 .save(&meta)
                 .map_err(|e| NotesError::Failed(e.to_string()))?;
             drop(lock);
-            self.webhooks.summary_ready(&library, doc_id, document);
+            let recording = self.recording.as_ref().is_some_and(|r| r.doc_id == doc_id)
+                || self
+                    .finishing
+                    .iter()
+                    .any(|f| !f.repair && f.doc_id == doc_id);
+            self.webhooks
+                .summary_ready(&library, doc_id, document, left_out, recording);
             Ok(())
         });
         if outcome.is_ok() {

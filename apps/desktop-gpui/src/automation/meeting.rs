@@ -72,10 +72,16 @@ impl Destination {
     }
 }
 
+struct SavedSummary {
+    document: Document,
+    left_out: String,
+}
+
 #[derive(Default)]
 pub struct MeetingWebhooks {
     pending: HashMap<(String, Trigger), Vec<Destination>>,
     deferred_end: Option<String>,
+    deferred_summaries: HashMap<String, SavedSummary>,
 }
 
 impl MeetingWebhooks {
@@ -103,6 +109,7 @@ impl MeetingWebhooks {
     pub fn discard(&mut self, id: &str) {
         self.resumed(id);
         self.pending.retain(|(doc, _), _| doc != id);
+        self.deferred_summaries.remove(id);
     }
 
     pub fn resumed(&mut self, id: &str) {
@@ -116,6 +123,9 @@ impl MeetingWebhooks {
             self.deferred_end = Some(id.to_owned());
         } else {
             self.dispatch(library, id, Trigger::MeetingEnded, None);
+            if let Some(summary) = self.deferred_summaries.remove(id) {
+                self.dispatch(library, id, Trigger::MeetingSummaryReady, Some(summary));
+            }
         }
     }
 
@@ -125,8 +135,25 @@ impl MeetingWebhooks {
         }
     }
 
-    pub fn summary_ready(&mut self, library: &Library, id: &str, document: Document) {
-        self.dispatch(library, id, Trigger::MeetingSummaryReady, Some(document));
+    pub fn summary_ready(
+        &mut self,
+        library: &Library,
+        id: &str,
+        document: Document,
+        left_out: String,
+        recording: bool,
+    ) {
+        let summary = SavedSummary { document, left_out };
+        let trigger = Trigger::MeetingSummaryReady;
+        if recording || self.deferred_end.as_deref() == Some(id) {
+            if self.pending.contains_key(&(id.to_owned(), trigger)) {
+                self.deferred_summaries
+                    .entry(id.to_owned())
+                    .or_insert(summary);
+            }
+            return;
+        }
+        self.dispatch(library, id, trigger, Some(summary));
     }
 
     fn dispatch(
@@ -134,7 +161,7 @@ impl MeetingWebhooks {
         library: &Library,
         id: &str,
         trigger: Trigger,
-        summary: Option<Document>,
+        summary: Option<SavedSummary>,
     ) {
         let id = id.to_owned();
         let Some(planned) = self.pending.remove(&(id.clone(), trigger)) else {
@@ -187,7 +214,7 @@ fn prepare(
     library: &Library,
     meta: &DocMeta,
     trigger: Trigger,
-    summary: Option<Document>,
+    summary: Option<SavedSummary>,
     planned: &[Destination],
     store: &AutomationsStore,
 ) -> Option<Vec<(Destination, Value)>> {
@@ -207,10 +234,12 @@ fn prepare(
     let transcript = std::cell::LazyCell::new(|| read_transcript(library, &meta.id));
     if trigger == Trigger::MeetingSummaryReady
         && (persist::flag(meta, persist::NOTES_STALE_KEY)
+            || summary.as_ref()?.left_out != persist::notes_left_out(meta)
             || !persist::summary_follows(meta, transcript.as_ref()?))
     {
         return None;
     }
+    let document = summary.as_ref().map(|saved| &saved.document);
     let text = std::cell::OnceCell::new();
     for (rule, actions) in cap_automation::evaluate(store, &trigger, &context) {
         for action in actions {
@@ -219,7 +248,7 @@ fn prepare(
             else {
                 continue;
             };
-            let body = payload(trigger, &target.fields, meta, summary.as_ref(), || {
+            let body = payload(trigger, &target.fields, meta, document, || {
                 let transcript = transcript.as_ref()?;
                 Some(
                     text.get_or_init(|| transcript.labelled_for_prompt(usize::MAX, None).text)
