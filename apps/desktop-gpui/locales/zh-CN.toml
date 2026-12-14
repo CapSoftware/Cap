@@ -1008,6 +1008,37 @@ noun = "删除"
 phrase = "录制已删除"
 runs = "每次删除录制时都会运行。"
 
+[settings.automations.trigger.meeting_started]
+label = "会议已开始"
+runs = "Cap Notes 开始录制新会议时运行。"
+
+[settings.automations.trigger.meeting_ended]
+label = "会议已结束"
+runs = "Cap 保存会议转录文本后运行。"
+
+[settings.automations.trigger.meeting_summary_ready]
+label = "会议摘要已就绪"
+runs = "Cap 首次保存新会议的摘要时运行。"
+
+[settings.automations.meeting]
+send_test = "发送示例数据"
+test_ok = "接收端已接受示例会议。"
+test_failed = "测试失败。请检查网址、令牌和接收端。"
+url = "Webhook 网址 (POST)"
+description = "Cap 会以 JSON 格式发送事件和会议 ID。请选择要额外发送的内容。摘要可能包含你在笔记中记录的信息。"
+title = "会议标题"
+date = "日期和时间"
+attendees = "参会者（姓名或电子邮件）"
+duration = "时长"
+transcript = "转录文本"
+summary = "摘要"
+action_items = "待办事项"
+invalid = "请检查 Webhook 网址、操作和条件。未发送请求。"
+invalid_url = "请使用不含凭据或片段的 HTTPS 网址或本地 HTTP 地址。"
+paste_token = "粘贴 Bearer 令牌"
+remove_token = "移除 Bearer 令牌"
+invalid_token = "请先复制有效令牌。"
+
 [settings.automations.action.copy_to_clipboard]
 label = "复制到剪贴板"
 noun = "剪贴板"

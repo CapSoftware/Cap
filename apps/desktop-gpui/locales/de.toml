@@ -1008,6 +1008,37 @@ noun = "Löschen"
 phrase = "Aufnahme gelöscht"
 runs = "Wird bei jeder gelöschten Aufnahme ausgeführt."
 
+[settings.automations.trigger.meeting_started]
+label = "Besprechung gestartet"
+runs = "Wird ausgeführt, wenn Cap Notes eine neue Besprechung aufzeichnet."
+
+[settings.automations.trigger.meeting_ended]
+label = "Besprechung beendet"
+runs = "Wird ausgeführt, nachdem Cap das Transkript gespeichert hat."
+
+[settings.automations.trigger.meeting_summary_ready]
+label = "Zusammenfassung bereit"
+runs = "Wird ausgeführt, wenn Cap die erste Zusammenfassung einer neuen Besprechung speichert."
+
+[settings.automations.meeting]
+send_test = "Beispieldaten senden"
+test_ok = "Der Endpunkt hat die Beispieldaten angenommen."
+test_failed = "Test fehlgeschlagen. Prüfe die URL, das Token und den Empfänger."
+url = "Webhook-URL (POST)"
+description = "Cap sendet das Ereignis und die Besprechungs-ID als JSON. Wähle weitere Angaben aus. Die Zusammenfassung kann Details aus deinen Notizen enthalten."
+title = "Titel der Besprechung"
+date = "Datum und Uhrzeit"
+attendees = "Teilnehmende (Namen oder E-Mail-Adressen)"
+duration = "Dauer"
+transcript = "Transkript"
+summary = "Zusammenfassung"
+action_items = "Aufgaben"
+invalid = "Prüfe die Webhook-URL, Aktionen und Bedingungen. Es wurde keine Anfrage gesendet."
+invalid_url = "Verwende HTTPS oder eine lokale HTTP-Adresse ohne Anmeldedaten oder Fragment."
+paste_token = "Bearer-Token einfügen"
+remove_token = "Bearer-Token entfernen"
+invalid_token = "Kopiere zuerst ein gültiges Token."
+
 [settings.automations.action.copy_to_clipboard]
 label = "In die Zwischenablage kopieren"
 noun = "Zwischenablage"

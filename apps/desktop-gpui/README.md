@@ -997,6 +997,10 @@ them gated: General, Shortcuts (route `hotkeys`), CLI, Recordings,
 Screenshots, Automations, Transcription, Integrations, License, Experimental,
 Feedback, Changelog. **General** and **Recordings** are built.
 
+### Meeting webhooks
+
+[Send Cap Notes to an agent](meeting-webhooks.md) to create a Notion page or run another workflow after each meeting.
+
 ### The store contract
 
 `general.tsx` writes through `generalSettingsStore`, i.e. the
@@ -1166,7 +1170,7 @@ Settings-specific deviations:
 
 | | |
 |---|---|
-| **Placeholder pages** | CLI, Automations, Transcription, Integrations, License, Experimental and Changelog render their name, a one-line description and a card saying they are not part of the rewrite yet. The sidebar is real; those bodies are not. Shortcuts and Screenshots have since grown real bodies: the Shortcuts page edits the shared `hotkeys` store **and** re-registers the OS shortcuts through `crate::hotkeys` (the `global-hotkey` crate `tauri_plugin_global_shortcut` wraps, same pin), and the Screenshots page is the full library. |
+| **Placeholder pages** | CLI, Transcription, Integrations, License, Experimental and Changelog render their name, a one-line description and a card saying they are not part of the rewrite yet. The sidebar is real; those bodies are not. Shortcuts and Screenshots have since grown real bodies: the Shortcuts page edits the shared `hotkeys` store **and** re-registers the OS shortcuts through `crate::hotkeys` (the `global-hotkey` crate `tauri_plugin_global_shortcut` wraps, same pin), and the Screenshots page is the full library. |
 | **Sync test** | Each mode runs for 20, 40 or 60 seconds. The optional microphone check uses the default input. |
 | **Upload status** | The result appears below the button. |
 | **Upload logs** | The desktop app sends redacted logs, system details and operation history to `/api/desktop/logs`. Only **Send to Cap** from the sync test adds the full diagnostic report. Both actions work signed out. |

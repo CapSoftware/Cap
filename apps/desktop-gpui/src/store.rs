@@ -2469,9 +2469,8 @@ pub fn new_uuid_v4() -> String {
 /// `set_automations` (`src-tauri/src/automation.rs:834-837`).
 pub const AUTOMATIONS: &str = "automations";
 
-/// The model, serde-identical to `crates/automation/src/types.rs` (which this
-/// standalone workspace cannot depend on). Every attribute below is copied
-/// from there so the JSON both apps exchange stays byte-compatible.
+pub use cap_automation::{MeetingField, Trigger};
+
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AutomationsStore {
@@ -2507,18 +2506,6 @@ pub enum MatchMode {
     #[default]
     All,
     Any,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[serde(rename_all = "camelCase")]
-pub enum Trigger {
-    ScreenshotTaken,
-    StudioRecordingFinished,
-    InstantRecordingFinished,
-    RecordingStarted,
-    UploadCompleted,
-    VideoImported,
-    RecordingDeleted,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -2597,6 +2584,8 @@ pub enum Action {
         headers: std::collections::HashMap<String, String>,
         #[serde(default)]
         body_template: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        meeting_fields: Vec<MeetingField>,
     },
     RecognizeTextToClipboard,
     #[serde(rename_all = "camelCase")]

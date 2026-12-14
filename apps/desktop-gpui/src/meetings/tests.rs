@@ -138,6 +138,80 @@ fn only_an_untouched_new_plain_note_can_start_automatic_notes() {
     assert!(fresh(&meta));
 }
 
+#[gpui::test]
+fn prepared_notes_start_webhooks_only_on_the_first_recording(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    meetings.update(cx, |m, _| {
+        m.library = Some(library.clone());
+        let created = m.open_doc(&super::Origin::default()).unwrap().4;
+        assert!(created.first_recording);
+        assert!(created.fresh_for_summary);
+
+        for (index, title) in ["Planning", ""].into_iter().enumerate() {
+            let mut note = library
+                .create(DocKind::Note, Utc::now(), index as u64)
+                .unwrap();
+            note.title = title.into();
+            library.save(&note).unwrap();
+            if title.is_empty() {
+                let notes = cap_notes::Document::from_markdown("Discuss the launch date");
+                library.write_notes(&note.id, &notes.to_json()).unwrap();
+            }
+            let origin = super::Origin {
+                resume_doc: Some(note.id.clone()),
+                ..Default::default()
+            };
+            let start = m.open_doc(&origin).unwrap().4;
+            assert!(start.first_recording);
+            assert!(!start.fresh_for_summary);
+
+            let (mut retry, _, _, _, start) = m.open_doc(&origin).unwrap();
+            assert!(start.first_recording);
+            retry.meeting.as_mut().unwrap().started_at = Some(Utc::now());
+            persist::register_capture(&library, &mut retry).unwrap();
+            let resumed = m.open_doc(&origin).unwrap().4;
+            assert!(!resumed.first_recording);
+            assert!(!resumed.fresh_for_summary);
+        }
+    });
+}
+
+#[gpui::test]
+fn an_existing_transcript_prevents_webhook_replay_without_a_start_time(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let note = library.create(DocKind::Meeting, Utc::now(), 1).unwrap();
+    let path = library.transcript_path(&note.id).unwrap();
+    append_jsonl(
+        &path,
+        &[LogLine::Upsert {
+            utterance: Utterance {
+                id: "previous".into(),
+                text: "Earlier meeting".into(),
+                ..Default::default()
+            },
+        }],
+    )
+    .unwrap();
+    meetings.update(cx, |m, _| {
+        m.library = Some(library);
+        let origin = super::Origin {
+            resume_doc: Some(note.id),
+            ..Default::default()
+        };
+        assert!(!m.open_doc(&origin).unwrap().4.first_recording);
+    });
+}
+
 struct SimSource {
     aligner: Aligner,
     device_rate_scale: f64,

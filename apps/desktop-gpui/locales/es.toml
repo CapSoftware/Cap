@@ -1008,6 +1008,37 @@ noun = "Eliminación"
 phrase = "Grabación eliminada"
 runs = "Se ejecuta con cada grabación eliminada."
 
+[settings.automations.trigger.meeting_started]
+label = "Reunión iniciada"
+runs = "Se ejecuta cuando Cap Notes empieza a grabar una nueva reunión."
+
+[settings.automations.trigger.meeting_ended]
+label = "Reunión finalizada"
+runs = "Se ejecuta cuando Cap guarda la transcripción de la reunión."
+
+[settings.automations.trigger.meeting_summary_ready]
+label = "Resumen de la reunión listo"
+runs = "Se ejecuta cuando Cap guarda el primer resumen de una nueva reunión."
+
+[settings.automations.meeting]
+send_test = "Enviar datos de prueba"
+test_ok = "El destino aceptó la reunión de prueba."
+test_failed = "La prueba falló. Revisa la URL, el token y el destino."
+url = "URL del webhook (POST)"
+description = "Cap envía el evento y el ID de la reunión en JSON. Elige qué más enviar. El resumen puede incluir detalles de tus notas."
+title = "Título de la reunión"
+date = "Fecha y hora"
+attendees = "Asistentes (nombres o correos)"
+duration = "Duración"
+transcript = "Transcripción"
+summary = "Resumen"
+action_items = "Tareas"
+invalid = "Revisa la URL del webhook, las acciones y las condiciones. No se envió ninguna solicitud."
+invalid_url = "Usa HTTPS o una dirección HTTP local sin credenciales ni fragmentos."
+paste_token = "Pegar token Bearer"
+remove_token = "Eliminar token Bearer"
+invalid_token = "Copia primero un token válido."
+
 [settings.automations.action.copy_to_clipboard]
 label = "Copiar al portapapeles"
 noun = "Portapapeles"
