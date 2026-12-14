@@ -1380,6 +1380,65 @@ fn ffmpeg_answers_match_the_reference_model() {
     run_suite(Decoder::Ffmpeg);
 }
 
+fn ffmpeg_script(length: i64, gop: i64) -> scripted::Registration {
+    scripted::register(Script {
+        time_base: (1, 30),
+        frames: (0..length)
+            .map(|pts| scripted::ScriptFrame {
+                pts,
+                keyframe: pts % gop == 0,
+            })
+            .collect(),
+        last_duration: 1,
+    })
+}
+
+#[test]
+fn ffmpeg_backward_seek_past_cache_size_seeks_once() {
+    let registration = ffmpeg_script(240, 60);
+    runtime().block_on(async {
+        let handle = spawn_decoder("model", registration.path().to_path_buf(), 30, 0.0, true)
+            .await
+            .unwrap();
+        let frame = handle.get_frame_initial(200.0 / 30.0).await.unwrap();
+        assert_eq!(frame_identity(&frame), Some(200));
+        let before = registration.seeks();
+        let frame = handle.get_frame_initial(130.0 / 30.0).await.unwrap();
+        assert_eq!(frame_identity(&frame), Some(130));
+        assert_eq!(registration.seeks() - before, 1);
+    });
+}
+
+#[test]
+fn ffmpeg_stops_reading_when_request_is_abandoned() {
+    let registration = ffmpeg_script(900, 600);
+    runtime().block_on(async {
+        let handle = spawn_decoder("model", registration.path().to_path_buf(), 30, 0.0, true)
+            .await
+            .unwrap();
+        registration.take_vended();
+        registration.set_vend_delay(Duration::from_millis(2));
+        let abandoned = tokio::time::timeout(
+            Duration::from_millis(40),
+            handle.get_frame_initial(550.0 / 30.0),
+        )
+        .await;
+        assert!(abandoned.is_err());
+        registration.set_vend_delay(Duration::ZERO);
+        let kept = handle.get_frame_initial(620.0 / 30.0).await.unwrap();
+        assert_eq!(frame_identity(&kept), Some(620));
+        let read = registration
+            .take_vended()
+            .into_iter()
+            .filter(|&n| n < 600)
+            .count();
+        assert!(
+            (1..450).contains(&read),
+            "read {read} frames towards the abandoned request"
+        );
+    });
+}
+
 #[test]
 fn ffmpeg_preserves_late_pts_across_playback_and_seeks() {
     let script = Script {
@@ -1529,9 +1588,11 @@ fn avassetreader_stops_reading_only_once_every_request_is_abandoned() {
 #[test]
 fn answers_track_the_request_time_between_grid_lines() {
     let runtime = runtime();
-    let mut decoders = vec![Decoder::Ffmpeg];
-    #[cfg(target_os = "macos")]
-    decoders.push(Decoder::Avf);
+    let decoders = [
+        Decoder::Ffmpeg,
+        #[cfg(target_os = "macos")]
+        Decoder::Avf,
+    ];
     for phase in [0.0, 0.3, 0.5, 0.75, 0.99] {
         let script = Script {
             time_base: (1, 90_000),

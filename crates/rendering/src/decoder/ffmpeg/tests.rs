@@ -2,6 +2,102 @@ use super::*;
 use crate::yuv_converter::{YuvConversionError, YuvConverterPipelines, YuvToRgbaConverter};
 
 #[test]
+fn backward_scrub_reuses_exact_1080p_h264_frames_across_evictions() {
+    use cap_enc_ffmpeg::segmented_stream::{SegmentedVideoEncoder, SegmentedVideoEncoderConfig};
+    use std::time::Duration;
+
+    ffmpeg::init().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("segments");
+    let mut encoder = SegmentedVideoEncoder::init(
+        path.clone(),
+        cap_media_info::VideoInfo {
+            pixel_format: cap_media_info::Pixel::NV12,
+            width: 1920,
+            height: 1080,
+            time_base: ffmpeg::Rational(1, 1_000_000),
+            frame_rate: ffmpeg::Rational(60, 1),
+        },
+        SegmentedVideoEncoderConfig::default(),
+    )
+    .unwrap();
+    for number in 0..96_u64 {
+        let mut frame = frame::Video::new(format::Pixel::NV12, 1920, 1080);
+        let stride = frame.stride(0);
+        frame.data_mut(0).fill(32);
+        frame.data_mut(1).fill(128);
+        for row in frame.data_mut(0).chunks_mut(stride).take(64) {
+            for bit in 0..7 {
+                if number & (1 << bit) != 0 {
+                    row[bit * 64..(bit + 1) * 64].fill(224);
+                }
+            }
+        }
+        encoder
+            .queue_frame(frame, Duration::from_micros(number * 1_000_000 / 60))
+            .unwrap();
+    }
+    encoder.finish().unwrap();
+
+    with_software_decoder::<MAX_FRAME_CACHE_BYTES>(path, 60, |read| {
+        let check = |number| {
+            let frame = read(number);
+            let y = frame.y_plane().unwrap();
+            let start = 32 * frame.y_stride() as usize + 32;
+            let identity = (0..7).fold(0, |id, bit| {
+                id | (u32::from(y[start + bit * 64] > 128) << bit)
+            });
+            assert_eq!(identity, number);
+            frame
+        };
+        check(95);
+        let anchor = check(47);
+        for number in (12..47).rev() {
+            check(number);
+        }
+        assert!(
+            anchor
+                .storage_identity()
+                .matches(&check(47).storage_identity())
+        );
+    });
+}
+
+pub(super) fn with_software_decoder<const CACHE_BYTES: usize>(
+    path: PathBuf,
+    fps: u32,
+    check: impl FnOnce(&dyn Fn(u32) -> DecodedFrame),
+) {
+    let (sender, receiver) = mpsc::channel();
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let worker = std::thread::spawn(move || {
+        FfmpegDecoder::run::<CACHE_BYTES>(
+            "scrub-test",
+            DecoderInput::Ordinary(path),
+            fps,
+            receiver,
+            ready_tx,
+            false,
+            None,
+        );
+    });
+    ready_rx.blocking_recv().unwrap().unwrap();
+    check(&|number| {
+        let (reply, result) = oneshot::channel();
+        sender
+            .send(VideoDecoderMessage::GetFrame(
+                number as f32 / fps as f32,
+                crate::decoder::FrameRequest::new(0),
+                reply,
+            ))
+            .unwrap();
+        result.blocking_recv().unwrap()
+    });
+    drop(sender);
+    worker.join().unwrap();
+}
+
+#[test]
 fn odd_yuv_frames_preserve_every_chroma_row() {
     for format in [format::Pixel::YUV420P, format::Pixel::NV12] {
         for (width, height) in [(1, 1), (3, 4), (4, 3), (17, 9), (18, 10)] {
