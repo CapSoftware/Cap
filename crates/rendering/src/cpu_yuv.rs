@@ -695,8 +695,6 @@ pub fn yuv444p_to_rgba_with_matrix(
 
     #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
     let use_avx2 = is_x86_feature_detected!("avx2");
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "x86")))]
-    let use_avx2 = false;
 
     let convert_band = |start_row: usize, band_output: &mut [u8]| {
         let band_height = band_output.len() / row_bytes;
@@ -841,7 +839,6 @@ impl SimdLevel {
 
 #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 const PARALLEL_THRESHOLD_PIXELS: usize = 1920 * 1080;
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 const MIN_ROWS_PER_THREAD: usize = 16;
 
 #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
