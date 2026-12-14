@@ -39,8 +39,8 @@ fn caption_char_attaches_to_previous(value: char) -> bool {
     )
 }
 
-fn caption_token_attaches_to_previous(text: &str) -> bool {
-    text.trim()
+fn caption_token_attaches_to_previous(trimmed: &str) -> bool {
+    trimmed
         .chars()
         .next()
         .is_some_and(caption_char_attaches_to_previous)
@@ -71,16 +71,27 @@ pub fn caption_boundary_word_is_weak(word: &CaptionWord) -> bool {
         )
 }
 
+fn trim_caption_start(text: &str) -> &str {
+    let text = text.trim_ascii_start();
+    match text.as_bytes().first() {
+        None => text,
+        Some(first) if first.is_ascii_graphic() => text,
+        _ => text.trim_start(),
+    }
+}
+
 pub fn normalize_caption_words(mut words: Vec<CaptionWord>) -> Vec<CaptionWord> {
     words.retain_mut(|word| {
-        let trimmed = word.text.trim();
-        if trimmed.is_empty() {
+        let from_start = trim_caption_start(&word.text);
+        if from_start.is_empty() {
             return false;
         }
-        let start = word.text.len() - word.text.trim_start().len();
-        let end = start + trimmed.len();
+        let start = word.text.len() - from_start.len();
+        let end = start + from_start.trim_end().len();
         word.text.truncate(end);
-        drop(word.text.drain(..start));
+        if start != 0 {
+            drop(word.text.drain(..start));
+        }
         true
     });
     words.dedup_by(|word, previous| {
@@ -104,7 +115,10 @@ pub fn caption_text_from_words<'a>(words: impl IntoIterator<Item = &'a CaptionWo
     let mut text = String::new();
 
     for word in words {
-        let word_text = word.text.trim();
+        let word_text = match word.text.trim_ascii_start() {
+            "" => continue,
+            text => text.trim(),
+        };
         if word_text.is_empty() {
             continue;
         }
@@ -315,6 +329,27 @@ mod tests {
 
         assert_eq!(caption_text_from_words(&words), "test, test.");
         assert_eq!(words.len(), 2);
+    }
+
+    #[test]
+    fn raw_and_normalized_captions_attach_padded_punctuation() {
+        let words = vec![
+            word("\u{3000}Café\u{a0}", 0),
+            word("", 1),
+            word("\t\u{2003}", 1),
+            word(" \u{b}\u{2009}， ", 2),
+            word(" 東京 ", 3),
+            word("\t。", 4),
+        ];
+        assert_eq!(caption_text_from_words(&words), "Café， 東京。");
+
+        let normalized = normalize_caption_words(words);
+        assert_eq!(normalized.len(), 2);
+        assert_eq!(normalized[0].text, "Café，");
+        assert_eq!(normalized[0].end, 2.5);
+        assert_eq!(normalized[1].text, "東京。");
+        assert_eq!(normalized[1].end, 4.5);
+        assert_eq!(caption_text_from_words(&normalized), "Café， 東京。");
     }
 
     #[test]
