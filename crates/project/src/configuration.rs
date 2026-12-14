@@ -2644,17 +2644,40 @@ impl TimelineConfiguration {
             return None;
         }
 
-        debug_assert!(
-            self.transitions.windows(2).all(|transitions| {
-                transitions[0].segment_index <= transitions[1].segment_index
-            })
-        );
-
-        let transition_position = self
-            .transitions
+        let transitions = self.sorted_transitions();
+        let transition_position = transitions
             .partition_point(|transition| transition.segment_index as usize <= segment_index);
-        let transition = self.transitions.get(transition_position.checked_sub(1)?)?;
-        if transition.segment_index as usize != segment_index {
+        let transition = transitions.get(transition_position.checked_sub(1)?)?;
+        self.validated_transition(segment_index, transition)
+    }
+
+    fn sorted_transitions(&self) -> &[ClipTransition] {
+        debug_assert!(self.transitions.is_sorted_by_key(|t| t.segment_index));
+        &self.transitions
+    }
+
+    fn outgoing_transitions(&self) -> impl Iterator<Item = Option<ClipTransition>> + '_ {
+        let mut remaining = self.sorted_transitions();
+        (0..self.segments.len()).map(move |index| {
+            let mut candidate = None;
+            while let Some((transition, rest)) = remaining.split_first()
+                && transition.segment_index as usize <= index + 1
+            {
+                candidate = Some(transition);
+                remaining = rest;
+            }
+            self.validated_transition(index + 1, candidate?)
+        })
+    }
+
+    fn validated_transition(
+        &self,
+        segment_index: usize,
+        transition: &ClipTransition,
+    ) -> Option<ClipTransition> {
+        if transition.segment_index as usize != segment_index
+            || segment_index >= self.segments.len()
+        {
             return None;
         }
         if !transition.duration.is_finite() || transition.duration <= 0.0 {
@@ -2731,6 +2754,9 @@ impl TimelineConfiguration {
     }
 
     pub fn get_frame_mapping(&self, frame_time: f64) -> Option<TimelineFrameMapping<'_>> {
+        if self.text_segments.is_empty() {
+            return self.get_frame_mapping_unheld(frame_time);
+        }
         let holds = self.hold_windows();
         if holds.is_empty() {
             return self.get_frame_mapping_unheld(frame_time);
@@ -2823,7 +2849,12 @@ impl TimelineConfiguration {
         let mut segment_start = 0.0;
         let mut incoming: Option<ClipTransition> = None;
 
-        for (segment_index, segment) in self.segments.iter().enumerate() {
+        for (segment_index, (segment, next_transition)) in self
+            .segments
+            .iter()
+            .zip(self.outgoing_transitions())
+            .enumerate()
+        {
             let incoming_duration = incoming.as_ref().map_or(0.0, |value| value.duration);
 
             if let Some(transition) = incoming {
@@ -2855,7 +2886,6 @@ impl TimelineConfiguration {
                 }
             }
 
-            let next_transition = self.effective_transition(segment_index + 1);
             let next_duration = next_transition.as_ref().map_or(0.0, |value| value.duration);
             let single_start = segment_start + incoming_duration;
             let output_end = segment_start + (segment.duration() - next_duration);
@@ -2956,8 +2986,9 @@ impl TimelineConfiguration {
             segment_duration
         } else {
             segment_duration
-                - (1..self.segments.len())
-                    .filter_map(|segment_index| self.effective_transition(segment_index))
+                - self
+                    .outgoing_transitions()
+                    .flatten()
                     .map(|transition| transition.duration)
                     .sum::<f64>()
         }
@@ -2971,10 +3002,8 @@ impl TimelineConfiguration {
     fn hidden_cursor_windows(&self) -> (Vec<(f64, f64)>, f64) {
         let mut windows: Vec<(f64, f64)> = Vec::new();
         let mut segment_start = 0.0;
-        for (index, segment) in self.segments.iter().enumerate() {
-            let next_duration = self
-                .effective_transition(index + 1)
-                .map_or(0.0, |transition| transition.duration);
+        for (segment, transition) in self.segments.iter().zip(self.outgoing_transitions()) {
+            let next_duration = transition.map_or(0.0, |transition| transition.duration);
             let end = segment_start + segment.duration() - next_duration;
             if segment.hides_cursor() {
                 match windows.last_mut() {
@@ -5966,6 +5995,32 @@ mod tests {
             .filter(|frame| timeline.get_segment_time(*frame as f64 / 30.0).is_none())
             .collect::<Vec<_>>();
         assert_eq!(unmapped, Vec::<u32>::new());
+    }
+
+    #[test]
+    fn outgoing_transitions_match_random_access_at_every_boundary() {
+        let mut timeline = timeline_with_transitions(Vec::new());
+        timeline.segments.resize(9, timeline.segments[0].clone());
+        for (segment_index, duration) in [
+            (0, 0.5),
+            (1, 0.75),
+            (1, 0.25),
+            (3, 0.5),
+            (3, f64::NAN),
+            (6, 99.0),
+            (8, 0.25),
+            (9, 1.0),
+            (u32::MAX, 0.5),
+        ] {
+            timeline.transitions.push(ClipTransition {
+                segment_index,
+                duration,
+                kind: ClipTransitionType::CrossFade,
+            });
+            assert!(timeline.outgoing_transitions().eq(
+                (1..=timeline.segments.len()).map(|index| timeline.effective_transition(index))
+            ));
+        }
     }
 
     #[test]
