@@ -89,17 +89,21 @@ fn source_time_at(mappings: &[SourceToEditedMapping], effective: f64) -> Option<
     Some((mapping.source_start + (effective - mapping.edited_start) * mapping.timescale) as f32)
 }
 
-fn build_source_to_edited_mappings(
-    timeline: &TimelineConfiguration,
-    recording_durations: &[f64],
-) -> Vec<SourceToEditedMapping> {
+fn recording_offsets(recording_durations: &[f64]) -> Vec<f64> {
     let mut recording_offsets = Vec::with_capacity(recording_durations.len());
     let mut cumulative = 0.0;
     for duration in recording_durations {
         recording_offsets.push(cumulative);
         cumulative += duration;
     }
+    recording_offsets
+}
 
+fn build_source_to_edited_mappings(
+    timeline: &TimelineConfiguration,
+    recording_durations: &[f64],
+) -> Vec<SourceToEditedMapping> {
+    let recording_offsets = recording_offsets(recording_durations);
     let edited_offsets = clip_timeline_offsets(timeline);
 
     timeline
@@ -169,26 +173,35 @@ pub fn transcription_source_ranges(
             Vec::new()
         };
     };
-    let mut ranges: Vec<_> = build_source_to_edited_mappings(timeline, recording_durations)
-        .into_iter()
-        .zip(&timeline.segments)
-        .filter_map(|(mapping, segment)| {
-            let duration = *recording_durations.get(segment.recording_clip as usize)?;
-            let offset = mapping.source_start - segment.start;
-            let start = segment.start.max(0.0);
-            let end = segment.end.min(duration);
-            (start < end).then_some(offset + start..offset + end)
-        })
-        .collect();
-    ranges.sort_by(|a, b| a.start.total_cmp(&b.start));
-    let mut merged: Vec<std::ops::Range<f64>> = Vec::with_capacity(ranges.len());
-    for range in ranges {
-        match merged.last_mut() {
-            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
-            _ => merged.push(range),
+    let offsets = recording_offsets(recording_durations);
+    let mut ranges = Vec::with_capacity(timeline.segments.len());
+    for segment in &timeline.segments {
+        let clip = segment.recording_clip as usize;
+        let Some(&duration) = recording_durations.get(clip) else {
+            continue;
+        };
+        let start = segment.start.max(0.0);
+        let end = segment.end.min(duration);
+        if start < end {
+            // Preserve the source clock's rounding and NaN ordering at media boundaries.
+            let offset = if segment.start.is_nan() {
+                segment.start
+            } else {
+                (offsets[clip] + segment.start) - segment.start
+            };
+            ranges.push(offset + start..offset + end);
         }
     }
-    merged
+    ranges.sort_by(|a, b| a.start.total_cmp(&b.start));
+    ranges.dedup_by(|next, previous| {
+        if next.start <= previous.end {
+            previous.end = previous.end.max(next.end);
+            true
+        } else {
+            false
+        }
+    });
+    ranges
 }
 
 pub fn transcription_ranges_cover(
@@ -661,6 +674,40 @@ mod tests {
             transcription_source_ranges(Some(&timeline), &[10.0]),
             vec![0.0..4.0, 8.0..10.0]
         );
+    }
+
+    #[test]
+    fn transcription_ranges_keep_the_source_clock_at_a_fractional_media_end() {
+        let timeline = serde_json::from_value(serde_json::json!({
+            "segments": [{"recordingSegment":1,"start":0.6,"end":2.0,"timescale":1.0}],
+            "zoomSegments": []
+        }))
+        .unwrap();
+        let durations = [0.3, 1.6, 2.0];
+        let mut mappings = build_source_to_edited_mappings(&timeline, &durations);
+        end_mappings_at_media(&mut mappings, &timeline, &durations);
+        assert_eq!(
+            transcription_source_ranges(Some(&timeline), &durations),
+            vec![mappings[0].source_start..mappings[0].source_end]
+        );
+    }
+
+    #[test]
+    fn transcription_ranges_keep_valid_audio_before_an_invalid_source_start() {
+        let mut timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                {"recordingSegment":3,"start":0.0,"end":1.0,"timescale":1.0},
+                {"recordingSegment":0,"start":0.0,"end":1.0,"timescale":1.0}
+            ],
+            "zoomSegments": []
+        }))
+        .unwrap();
+        timeline.segments[0].start = f64::NAN;
+        let durations = [1.0, f64::NEG_INFINITY, f64::INFINITY, 1.0];
+        let ranges = transcription_source_ranges(Some(&timeline), &durations);
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(ranges[0], 0.0..1.0);
+        assert!(ranges[1].start.is_nan() && ranges[1].end.is_nan());
     }
 
     #[test]
