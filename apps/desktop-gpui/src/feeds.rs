@@ -464,14 +464,23 @@ struct CameraPreviewWorkerConfig {
 }
 
 /// Integer divisors keep the frame's aspect exact: the bubble's size follows
-/// that aspect, so a rounded one could resize it on every frame.
+/// that aspect, so a rounded one could resize it on every frame. Planar 4:2:0
+/// starts at 1/3: swscale's unscaled 4:2:0 path beats its generic 1/2 scale.
 #[cfg(any(not(target_os = "macos"), test))]
-fn bubble_preview_dims(source: (u32, u32), target: (u32, u32)) -> Option<(u32, u32)> {
+fn bubble_preview_dims(
+    format: ffmpeg::format::Pixel,
+    source: (u32, u32),
+    target: (u32, u32),
+) -> Option<(u32, u32)> {
     let (width, height) = source;
     if target.0 == 0 || target.1 == 0 {
         return None;
     }
-    (2..=4)
+    let smallest = match format {
+        ffmpeg::format::Pixel::YUV420P | ffmpeg::format::Pixel::YUVJ420P => 3,
+        _ => 2,
+    };
+    (smallest..=4)
         .rev()
         .find(|divisor| {
             width % divisor == 0
@@ -642,6 +651,7 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
                 preview_only
                     .then(|| {
                         bubble_preview_dims(
+                            frame.inner.format(),
                             (frame.inner.width(), frame.inner.height()),
                             ((target >> 32) as u32, target as u32),
                         )
@@ -2571,25 +2581,37 @@ mod tests {
 
     #[test]
     fn bubble_preview_uses_the_smallest_exact_fraction_covering_the_bubble() {
-        assert_eq!(bubble_preview_dims((1920, 1080), (0, 0)), None);
+        use ffmpeg::format::Pixel::{NV12, YUVJ420P, YUYV422};
+        assert_eq!(bubble_preview_dims(YUYV422, (1920, 1080), (0, 0)), None);
         assert_eq!(
-            bubble_preview_dims((1920, 1080), (230, 230)),
+            bubble_preview_dims(YUYV422, (1920, 1080), (230, 230)),
             Some((480, 270))
         );
         assert_eq!(
-            bubble_preview_dims((1920, 1080), (345, 345)),
+            bubble_preview_dims(NV12, (1920, 1080), (345, 345)),
             Some((640, 360))
         );
         assert_eq!(
-            bubble_preview_dims((1920, 1080), (460, 460)),
+            bubble_preview_dims(NV12, (1920, 1080), (460, 460)),
             Some((960, 540))
         );
-        assert_eq!(bubble_preview_dims((1920, 1080), (1200, 1200)), None);
         assert_eq!(
-            bubble_preview_dims((1280, 720), (230, 230)),
+            bubble_preview_dims(YUVJ420P, (1920, 1080), (460, 460)),
+            None
+        );
+        assert_eq!(
+            bubble_preview_dims(YUVJ420P, (1920, 1080), (345, 345)),
             Some((640, 360))
         );
-        assert_eq!(bubble_preview_dims((1279, 720), (230, 230)), None);
+        assert_eq!(
+            bubble_preview_dims(YUYV422, (1920, 1080), (1200, 1200)),
+            None
+        );
+        assert_eq!(
+            bubble_preview_dims(YUYV422, (1280, 720), (230, 230)),
+            Some((640, 360))
+        );
+        assert_eq!(bubble_preview_dims(YUYV422, (1279, 720), (230, 230)), None);
     }
 
     #[test]
@@ -2632,7 +2654,7 @@ mod tests {
             let full = time(None);
             println!("{format:?} 1920x1080 full size (before): {full:.3} ms");
             for (label, bubble) in [("1x", 230), ("1.5x", 345), ("2x", 460)] {
-                let dims = bubble_preview_dims((1920, 1080), (bubble, bubble));
+                let dims = bubble_preview_dims(format, (1920, 1080), (bubble, bubble));
                 let after = time(dims);
                 println!(
                     "{format:?} default bubble at {label} scale -> {dims:?}: {after:.3} ms, x{:.1}",
