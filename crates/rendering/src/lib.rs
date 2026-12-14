@@ -3312,6 +3312,7 @@ async fn request_rendering_device(
     {
         required_features |= wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
     }
+    required_features |= adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC;
     adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("cap-rendering-device"),
