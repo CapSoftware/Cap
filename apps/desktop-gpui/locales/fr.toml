@@ -1008,6 +1008,37 @@ noun = "suppression"
 phrase = "Enregistrement supprimé"
 runs = "S'exécute à chaque suppression d'enregistrement."
 
+[settings.automations.trigger.meeting_started]
+label = "Réunion démarrée"
+runs = "Se lance quand Cap Notes commence à enregistrer une nouvelle réunion."
+
+[settings.automations.trigger.meeting_ended]
+label = "Réunion terminée"
+runs = "Se lance quand Cap enregistre la transcription de la réunion."
+
+[settings.automations.trigger.meeting_summary_ready]
+label = "Résumé de la réunion prêt"
+runs = "Se lance quand Cap enregistre le premier résumé d’une nouvelle réunion."
+
+[settings.automations.meeting]
+send_test = "Envoyer un exemple"
+test_ok = "Le destinataire a accepté la réunion de test."
+test_failed = "Le test a échoué. Vérifiez l’URL, le jeton et le destinataire."
+url = "URL du webhook (POST)"
+description = "Cap envoie l’événement et l’identifiant de la réunion au format JSON. Choisissez les autres données à envoyer. Le résumé peut inclure des éléments de vos notes."
+title = "Titre de la réunion"
+date = "Date et heure"
+attendees = "Participants (noms ou adresses e-mail)"
+duration = "Durée"
+transcript = "Transcription"
+summary = "Résumé"
+action_items = "Tâches"
+invalid = "Vérifiez l’URL du webhook, les actions et les conditions. Aucune requête envoyée."
+invalid_url = "Utilisez HTTPS ou une adresse HTTP locale sans identifiants ni fragment."
+paste_token = "Coller le jeton Bearer"
+remove_token = "Supprimer le jeton Bearer"
+invalid_token = "Copiez d’abord un jeton valide."
+
 [settings.automations.action.copy_to_clipboard]
 label = "Copier dans le presse-papiers"
 noun = "Presse-papiers"

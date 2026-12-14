@@ -23,6 +23,7 @@ use std::{
 };
 
 mod agents;
+mod meeting_webhooks;
 
 use cap_cli_install::{
     self as cli_install,
@@ -407,6 +408,8 @@ pub(crate) struct PagesState {
     expanded_rule: Option<String>,
     rule_editor: Option<RuleEditor>,
     compatibility_checks: HashSet<String>,
+    invalid_token: Option<(usize, usize)>,
+    testing_webhook: bool,
 
     pub(crate) meetings: crate::meetings_ui::settings::PageState,
 
@@ -534,6 +537,8 @@ impl PagesState {
             expanded_rule: None,
             rule_editor: None,
             compatibility_checks: HashSet::new(),
+            invalid_token: None,
+            testing_webhook: false,
             meetings: crate::meetings_ui::settings::PageState::new(window, cx),
             _subscriptions: subscriptions,
         }
@@ -666,7 +671,7 @@ impl SettingsWindow {
                     .rule_at(rule)
                     .and_then(|rule| rule.conditions.get(index))
                     .map(condition_type_of);
-                ALL_CONDITION_TYPES
+                self.condition_choices(rule)
                     .iter()
                     .map(|kind| ui::MenuItem::new(condition_label(*kind), Some(*kind) == current))
                     .collect()
@@ -702,7 +707,7 @@ impl SettingsWindow {
                     .rule_at(rule)
                     .and_then(|rule| rule.actions.get(index))
                     .map(action_type_of);
-                ALL_ACTION_TYPES
+                self.action_choices(rule)
                     .iter()
                     .map(|kind| ui::MenuItem::new(action_label(*kind), Some(*kind) == current))
                     .collect()
@@ -801,7 +806,9 @@ impl SettingsWindow {
                 if let Some(trigger) = ALL_TRIGGERS.get(index).copied() {
                     // Rebuilt because the name field's placeholder is derived
                     // from the trigger.
-                    self.automation_mutate(rule, true, window, cx, |rule| rule.trigger = trigger);
+                    self.automation_mutate(rule, true, window, cx, |rule| {
+                        meeting_webhooks::change_trigger(rule, trigger)
+                    });
                 }
             }
             MenuKind::AutomationMatchMode(rule) => {
@@ -813,7 +820,7 @@ impl SettingsWindow {
                 self.automation_mutate(rule, false, window, cx, |rule| rule.match_mode = mode);
             }
             MenuKind::AutomationConditionType(rule, condition) => {
-                if let Some(kind) = ALL_CONDITION_TYPES.get(index).copied() {
+                if let Some(kind) = self.condition_choices(rule).get(index).copied() {
                     // `onReplace(defaultConditionForType(t))`.
                     self.automation_mutate(rule, true, window, cx, move |rule| {
                         if let Some(slot) = rule.conditions.get_mut(condition) {
@@ -845,7 +852,7 @@ impl SettingsWindow {
                 }
             }
             MenuKind::AutomationActionType(rule, action) => {
-                if let Some(kind) = ALL_ACTION_TYPES.get(index).copied() {
+                if let Some(kind) = self.action_choices(rule).get(index).copied() {
                     // `onReplace(defaultActionForType(t))`.
                     self.automation_mutate(rule, true, window, cx, move |rule| {
                         if let Some(slot) = rule.actions.get_mut(action) {
@@ -6369,7 +6376,7 @@ fn format_timestamp(value: &str) -> Option<String> {
 // Automations (automations.tsx)
 // ---------------------------------------------------------------------------
 
-const ALL_TRIGGERS: [Trigger; 7] = [
+const ALL_TRIGGERS: [Trigger; 10] = [
     Trigger::ScreenshotTaken,
     Trigger::StudioRecordingFinished,
     Trigger::InstantRecordingFinished,
@@ -6377,6 +6384,9 @@ const ALL_TRIGGERS: [Trigger; 7] = [
     Trigger::UploadCompleted,
     Trigger::VideoImported,
     Trigger::RecordingDeleted,
+    Trigger::MeetingStarted,
+    Trigger::MeetingEnded,
+    Trigger::MeetingSummaryReady,
 ];
 
 /// The type half of [`Action`], for the type-select menus.
@@ -6516,6 +6526,11 @@ fn trigger_label(trigger: Trigger) -> &'static str {
         Trigger::UploadCompleted => tr::settings::automations::trigger::upload_completed::label(),
         Trigger::VideoImported => tr::settings::automations::trigger::video_imported::label(),
         Trigger::RecordingDeleted => tr::settings::automations::trigger::recording_deleted::label(),
+        Trigger::MeetingSummaryReady => {
+            tr::settings::automations::trigger::meeting_summary_ready::label()
+        }
+        Trigger::MeetingEnded => tr::settings::automations::trigger::meeting_ended::label(),
+        Trigger::MeetingStarted => tr::settings::automations::trigger::meeting_started::label(),
     }
 }
 
@@ -6537,6 +6552,9 @@ fn trigger_phrase(trigger: Trigger) -> &'static str {
         Trigger::RecordingDeleted => {
             tr::settings::automations::trigger::recording_deleted::phrase()
         }
+        Trigger::MeetingStarted | Trigger::MeetingEnded | Trigger::MeetingSummaryReady => {
+            trigger_label(trigger)
+        }
     }
 }
 
@@ -6554,6 +6572,9 @@ fn trigger_noun(trigger: Trigger) -> &'static str {
         Trigger::UploadCompleted => tr::settings::automations::trigger::upload_completed::noun(),
         Trigger::VideoImported => tr::settings::automations::trigger::video_imported::noun(),
         Trigger::RecordingDeleted => tr::settings::automations::trigger::recording_deleted::noun(),
+        Trigger::MeetingStarted | Trigger::MeetingEnded | Trigger::MeetingSummaryReady => {
+            trigger_label(trigger)
+        }
     }
 }
 
@@ -6572,6 +6593,11 @@ fn trigger_runs(trigger: Trigger) -> &'static str {
         Trigger::UploadCompleted => tr::settings::automations::trigger::upload_completed::runs(),
         Trigger::VideoImported => tr::settings::automations::trigger::video_imported::runs(),
         Trigger::RecordingDeleted => tr::settings::automations::trigger::recording_deleted::runs(),
+        Trigger::MeetingSummaryReady => {
+            tr::settings::automations::trigger::meeting_summary_ready::runs()
+        }
+        Trigger::MeetingEnded => tr::settings::automations::trigger::meeting_ended::runs(),
+        Trigger::MeetingStarted => tr::settings::automations::trigger::meeting_started::runs(),
     }
 }
 
@@ -6585,6 +6611,9 @@ fn trigger_icon(trigger: Trigger) -> &'static str {
         Trigger::UploadCompleted => "icons/cloud-upload.svg",
         Trigger::VideoImported => "icons/import.svg",
         Trigger::RecordingDeleted => "icons/trash.svg",
+        Trigger::MeetingSummaryReady => "icons/notebook.svg",
+        Trigger::MeetingEnded => "icons/stop-circle.svg",
+        Trigger::MeetingStarted => "icons/microphone.svg",
     }
 }
 
@@ -6737,6 +6766,7 @@ fn default_action(kind: ActionType) -> Action {
         ActionType::Webhook => Action::Webhook {
             url: String::new(),
             method: "POST".to_string(),
+            meeting_fields: Vec::new(),
             headers: HashMap::new(),
             body_template: None,
         },
@@ -6810,6 +6840,8 @@ fn trigger_context(trigger: Trigger) -> &'static [TriggerContextField] {
         Trigger::UploadCompleted => &[ProjectPath, ShareLink],
         Trigger::VideoImported => &[ProjectPath],
         Trigger::RecordingDeleted => &[ProjectPath],
+        Trigger::MeetingStarted => &[],
+        Trigger::MeetingEnded | Trigger::MeetingSummaryReady => &[Duration],
     }
 }
 
@@ -6830,6 +6862,9 @@ fn condition_applies_to_trigger(kind: ConditionType, trigger: Trigger) -> bool {
 /// `actionAppliesToTrigger`.
 fn action_applies_to_trigger(kind: ActionType, trigger: Trigger) -> bool {
     use TriggerContextField::*;
+    if trigger.is_meeting() {
+        return kind == ActionType::Webhook;
+    }
     if kind == ActionType::SkipEditor {
         return matches!(
             trigger,
@@ -7079,6 +7114,7 @@ const TEMPLATES: [Template; 8] = [
                 vec![Action::Webhook {
                     url: String::new(),
                     method: "POST".to_string(),
+                    meeting_fields: Vec::new(),
                     headers: HashMap::new(),
                     body_template: Some(r#"{"text":"{share_link}"}"#.to_string()),
                 }],
@@ -7122,6 +7158,7 @@ impl SettingsWindow {
 
     fn automations_persist(&mut self) {
         self.pages.compatibility_checks.clear();
+        self.pages.invalid_token = None;
         self.pages.automations_save_failed = !store::set_automations(&self.pages.automations);
         if self.pages.automations_save_failed {
             tracing::warn!("saving the automations store failed");
@@ -7258,7 +7295,12 @@ impl SettingsWindow {
                     specs.push((
                         AutoField::ActionUrl(index),
                         url.clone(),
-                        "https://hooks.slack.com/...".to_string(),
+                        if rule.trigger.is_meeting() {
+                            "https://example.com/webhook"
+                        } else {
+                            "https://hooks.slack.com/..."
+                        }
+                        .to_string(),
                     ));
                     specs.push((
                         AutoField::ActionWebhookBody(index),
@@ -7392,7 +7434,18 @@ impl SettingsWindow {
                 _ => return,
             },
             AutoField::ActionUrl(index) => match rule.actions.get_mut(index) {
-                Some(Action::Webhook { url, .. }) => *url = text,
+                Some(Action::Webhook {
+                    url,
+                    headers,
+                    meeting_fields,
+                    ..
+                }) => {
+                    if rule.trigger.is_meeting() && *url != text {
+                        headers.remove("Authorization");
+                        meeting_fields.clear();
+                    }
+                    *url = text;
+                }
                 _ => return,
             },
             AutoField::ActionWebhookBody(index) => match rule.actions.get_mut(index) {
@@ -7948,7 +8001,9 @@ impl SettingsWindow {
             .iter()
             .any(|action| action_is_dangerous(action_type_of(action)));
         let compatibility_checked = self.pages.compatibility_checks.contains(&rule.id);
-        let compatibility_message = if !crate::text_capture::SUPPORTED
+        let compatibility_message = if trigger.is_meeting() && !meeting_webhooks::compatible(rule) {
+            tr::settings::automations::meeting::invalid()
+        } else if !crate::text_capture::SUPPORTED
             && rule
                 .actions
                 .iter()
@@ -8014,6 +8069,7 @@ impl SettingsWindow {
                 ui::ButtonSize::Xs,
             )
             .label(tr::settings::automations::add_condition())
+            .disabled_settings(&theme, trigger == Trigger::MeetingStarted)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.automation_mutate(index, true, window, cx, |rule| {
                     // The first condition type that applies to the trigger,
@@ -8410,7 +8466,23 @@ impl SettingsWindow {
                 },
             ));
 
-        let params = self.render_action_params(rule, index, action, cx);
+        let params = match action {
+            Action::Webhook {
+                url,
+                headers,
+                meeting_fields,
+                ..
+            } if trigger.is_meeting() => Some(self.meeting_webhook_fields(
+                (rule, index),
+                trigger,
+                url,
+                headers.contains_key("Authorization"),
+                meeting_fields,
+                cx,
+            )),
+            _ if trigger.is_meeting() => None,
+            _ => self.render_action_params(rule, index, action, cx),
+        };
         let previous = index
             .checked_sub(1)
             .and_then(|previous| self.rule_at(rule)?.actions.get(previous));

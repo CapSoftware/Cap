@@ -1010,6 +1010,37 @@ noun = "Deletion"
 phrase = "Recording deleted"
 runs = "Runs for every recording deleted."
 
+[settings.automations.trigger.meeting_started]
+label = "Meeting started"
+runs = "Runs when Cap Notes starts recording a new meeting."
+
+[settings.automations.trigger.meeting_ended]
+label = "Meeting ended"
+runs = "Runs after Cap saves the meeting transcript."
+
+[settings.automations.trigger.meeting_summary_ready]
+label = "Meeting summary ready"
+runs = "Runs when Cap saves the first summary for a new meeting."
+
+[settings.automations.meeting]
+send_test = "Send sample data"
+test_ok = "The endpoint accepted the sample meeting."
+test_failed = "The test failed. Check the URL, token and receiver."
+url = "Webhook URL (POST)"
+description = "Cap sends the event and meeting ID as JSON. Choose what else to send. The summary can include details from your notes."
+title = "Meeting title"
+date = "Date and time"
+attendees = "Attendees (names or emails)"
+duration = "Duration"
+transcript = "Transcript"
+summary = "Summary"
+action_items = "Action items"
+invalid = "Check the webhook URL, actions and conditions. No request was sent."
+invalid_url = "Use HTTPS or a local HTTP address without credentials or a fragment."
+paste_token = "Paste bearer token"
+remove_token = "Remove bearer token"
+invalid_token = "Copy a valid token first."
+
 [settings.automations.action.copy_to_clipboard]
 label = "Copy to clipboard"
 noun = "Clipboard"

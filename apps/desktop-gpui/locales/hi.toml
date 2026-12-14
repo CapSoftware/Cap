@@ -1008,6 +1008,37 @@ noun = "डिलीट"
 phrase = "रिकॉर्डिंग डिलीट हुई"
 runs = "हर रिकॉर्डिंग डिलीट होने पर चलता है।"
 
+[settings.automations.trigger.meeting_started]
+label = "मीटिंग शुरू हुई"
+runs = "जब Cap Notes नई मीटिंग रिकॉर्ड करना शुरू करता है, तब चलता है।"
+
+[settings.automations.trigger.meeting_ended]
+label = "मीटिंग खत्म हुई"
+runs = "जब Cap मीटिंग की ट्रांसक्रिप्ट सेव करता है, तब चलता है।"
+
+[settings.automations.trigger.meeting_summary_ready]
+label = "मीटिंग का सारांश तैयार है"
+runs = "जब Cap नई मीटिंग का पहला सारांश सेव करता है, तब चलता है।"
+
+[settings.automations.meeting]
+send_test = "नमूना डेटा भेजें"
+test_ok = "एंडपॉइंट ने नमूना मीटिंग स्वीकार कर ली।"
+test_failed = "टेस्ट विफल रहा। URL, टोकन और रिसीवर जाँचें।"
+url = "वेबहुक URL (POST)"
+description = "Cap इवेंट और मीटिंग ID को JSON में भेजता है। चुनें कि और क्या भेजना है। सारांश में आपके नोट्स की जानकारी हो सकती है।"
+title = "मीटिंग का शीर्षक"
+date = "तारीख और समय"
+attendees = "प्रतिभागी (नाम या ईमेल)"
+duration = "अवधि"
+transcript = "ट्रांसक्रिप्ट"
+summary = "सारांश"
+action_items = "करने के काम"
+invalid = "वेबहुक URL, कार्रवाइयाँ और शर्तें जाँचें। कोई अनुरोध नहीं भेजा गया।"
+invalid_url = "बिना लॉगिन जानकारी या फ़्रैगमेंट के HTTPS या स्थानीय HTTP पता इस्तेमाल करें।"
+paste_token = "Bearer टोकन पेस्ट करें"
+remove_token = "Bearer टोकन हटाएँ"
+invalid_token = "पहले एक मान्य टोकन कॉपी करें।"
+
 [settings.automations.action.copy_to_clipboard]
 label = "क्लिपबोर्ड पर कॉपी करें"
 noun = "क्लिपबोर्ड"

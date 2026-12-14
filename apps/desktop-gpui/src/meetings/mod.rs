@@ -806,6 +806,7 @@ pub struct Meetings {
     auto_notes_enabled: Arc<AtomicBool>,
     persist_settings: bool,
     library: Option<Library>,
+    webhooks: crate::automation::meeting::MeetingWebhooks,
     origin: Instant,
     detector: Detector,
     planner: PromptPlanner,
@@ -1296,6 +1297,7 @@ impl Meetings {
             settings,
             persist_settings: true,
             library: None,
+            webhooks: Default::default(),
             origin: Instant::now(),
             prompts: Vec::new(),
             watch: None,
@@ -2500,6 +2502,12 @@ impl Meetings {
                 SessionAction::JoinedCall { app_id } => self.set_meeting_app(Some(app_id), cx),
                 SessionAction::LeftCall => self.set_meeting_app(None, cx),
             }
+        }
+        if self.session.state() == SessionState::Idle
+            && !self.session.resume_may_follow()
+            && let Some(library) = &self.library
+        {
+            self.webhooks.settle(library);
         }
     }
 
@@ -4658,6 +4666,11 @@ impl Meetings {
             this.apply_prompt_actions(actions, cx);
             this.apply_lifecycle(cx);
             this.watch_speaking(doc_id.clone(), cx);
+            if fresh {
+                this.webhooks.started(&library, &doc_id);
+            } else {
+                this.webhooks.resumed(&doc_id);
+            }
             cx.emit(MeetingEvent::RecordingStarted {
                 doc_id: doc_id.clone(),
             });
@@ -5456,6 +5469,23 @@ impl Meetings {
             let resumable = self.session.last_stop_reason() == Some(StopReason::Sleep)
                 && self.session.resume_may_follow();
             let empty = saved.is_ok() && !again && written && false_start(&library, &meta, chars);
+            if !finishing.repair {
+                if saved.is_err()
+                    || !written
+                    || (empty && !resumable)
+                    || meta.is_trashed()
+                    || meta
+                        .meeting
+                        .as_ref()
+                        .is_some_and(|m| m.stop_reason == Some(StopReason::Deleted))
+                {
+                    self.webhooks.discard(&doc_id);
+                } else if !again {
+                    let can_resume = self.resume_doc.as_ref() == Some(&doc_id)
+                        && self.session.resume_may_follow();
+                    self.webhooks.stopped(&library, &doc_id, can_resume);
+                }
+            }
             if resumable && empty {
                 self.sleep_kept = Some(doc_id.clone());
             } else if empty {
@@ -7590,7 +7620,7 @@ impl Meetings {
             library
                 .write_enhanced(doc_id, &document.to_json())
                 .map_err(|e| NotesError::Failed(e.to_string()))?;
-            let _lock = lock_meta();
+            let lock = lock_meta();
             let mut meta = library.load(doc_id).map_err(|_| NotesError::NotFound)?;
             if let Some(meeting) = meta.meeting.as_mut() {
                 meeting.has_enhanced = true;
@@ -7610,6 +7640,8 @@ impl Meetings {
             library
                 .save(&meta)
                 .map_err(|e| NotesError::Failed(e.to_string()))?;
+            drop(lock);
+            self.webhooks.summary_ready(&library, doc_id, document);
             Ok(())
         });
         if outcome.is_ok() {

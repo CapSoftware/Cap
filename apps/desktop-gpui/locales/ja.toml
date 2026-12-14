@@ -1008,6 +1008,37 @@ noun = "削除"
 phrase = "録画の削除"
 runs = "録画を削除するたびに実行されます。"
 
+[settings.automations.trigger.meeting_started]
+label = "会議の開始"
+runs = "Cap Notes が新しい会議の録音を開始すると実行します。"
+
+[settings.automations.trigger.meeting_ended]
+label = "会議の終了"
+runs = "Cap が会議の文字起こしを保存すると実行します。"
+
+[settings.automations.trigger.meeting_summary_ready]
+label = "会議の要約が完成"
+runs = "Cap が新しい会議の最初の要約を保存すると実行します。"
+
+[settings.automations.meeting]
+send_test = "サンプルデータを送信"
+test_ok = "送信先がサンプル会議を受け付けました。"
+test_failed = "テストに失敗しました。URL、トークン、送信先を確認してください。"
+url = "Webhook URL（POST）"
+description = "Cap はイベントと会議 ID を JSON で送信します。追加で送信する項目を選択してください。要約には自分のメモの内容が含まれる場合があります。"
+title = "会議のタイトル"
+date = "日時"
+attendees = "参加者（名前またはメールアドレス）"
+duration = "所要時間"
+transcript = "文字起こし"
+summary = "要約"
+action_items = "アクションアイテム"
+invalid = "Webhook URL、アクション、条件を確認してください。リクエストは送信されていません。"
+invalid_url = "認証情報やフラグメントを含まない HTTPS またはローカルの HTTP アドレスを使用してください。"
+paste_token = "Bearer トークンを貼り付け"
+remove_token = "Bearer トークンを削除"
+invalid_token = "有効なトークンをコピーしてください。"
+
 [settings.automations.action.copy_to_clipboard]
 label = "クリップボードにコピー"
 noun = "クリップボード"
