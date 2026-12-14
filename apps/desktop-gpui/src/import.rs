@@ -4738,6 +4738,109 @@ mod tests {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn copied_video_seeks_in_the_editor_and_exports_with_audio() {
+        use cap_export::mp4::{ExportCompression, Mp4ExportSettings};
+        use cap_rendering::{RecordingSegmentDecoders, SegmentVideoPaths};
+        use std::io::Write;
+
+        let root = tempfile::tempdir().unwrap();
+        let Some(source) = short_gop_with_audio(root.path()) else {
+            return;
+        };
+        let project = root.path().join("import.cap");
+        let segment = project.join("content/segments/segment-0");
+        std::fs::create_dir_all(&segment).unwrap();
+        imported_video_meta(
+            &project,
+            "Import",
+            30,
+            false,
+            StudioRecordingStatus::InProgress,
+        )
+        .save_for_project()
+        .unwrap();
+        let display = segment.join("display.mp4");
+        let (fps, rate) = transcode_editor_video(
+            &source,
+            &display,
+            &segment.join("audio.ogg"),
+            &project,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(video_packets(&display) == video_packets(&source));
+        let meta = imported_video_meta(
+            &project,
+            "Import",
+            fps,
+            rate.is_some(),
+            StudioRecordingStatus::Complete,
+        );
+        meta.save_for_project().unwrap();
+        let decoders = RecordingSegmentDecoders::new(
+            &meta,
+            meta.studio_meta().unwrap(),
+            SegmentVideoPaths {
+                display,
+                camera: None,
+            },
+            0,
+            false,
+        )
+        .await
+        .unwrap();
+        for index in [0, 39, 9, 20, 44] {
+            let time = index as f32 / fps as f32;
+            let frame = decoders
+                .get_frames_initial(time, false, true, Default::default())
+                .await
+                .unwrap()
+                .screen_frame
+                .unwrap();
+            assert_eq!((frame.width(), frame.height()), (320, 240));
+            assert_eq!(frame.matrix(), cap_rendering::cpu_yuv::YuvMatrix::Bt709);
+            let pts = frame.presentation_secs().expect("missing decoded sample");
+            assert_eq!((pts * f64::from(fps)).round() as i32, index);
+        }
+        let decoder = decoders.screen_decoder_status().decoder_type;
+        drop(decoders);
+        let Some((_, adapter)) = cap_rendering::probe_software_adapter().await else {
+            writeln!(
+                std::io::stderr(),
+                "Direct import seeks passed on {decoder:?}, no adapter for MP4 export"
+            )
+            .unwrap();
+            return;
+        };
+        let base = Box::pin(
+            cap_export::ExporterBase::builder(project)
+                .with_config(ProjectConfiguration::default())
+                .with_output_path(root.path().join("export.mp4"))
+                .build_for_mp4(Default::default()),
+        )
+        .await
+        .unwrap();
+        let settings = Mp4ExportSettings {
+            fps,
+            resolution_base: cap_project::XY::new(320, 240),
+            compression: ExportCompression::Maximum,
+            custom_bpp: None,
+            force_ffmpeg_decoder: false,
+            optimize_filesize: false,
+        };
+        let output = Box::pin(settings.export_prepared(base, |_| true))
+            .await
+            .unwrap();
+        assert_eq!(decoded_video_frames(&output), 45);
+        assert!(decoded_audio_seconds(&output) >= 0.9);
+        writeln!(
+            std::io::stderr(),
+            "Direct import seeks passed on {decoder:?}, MP4 export passed on {adapter}"
+        )
+        .unwrap();
+    }
+
     #[test]
     fn direct_import_checks_video_packets_and_decoded_frames_against_the_index() {
         let root = temp_dir("direct-timing");
