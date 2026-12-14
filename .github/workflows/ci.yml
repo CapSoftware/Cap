@@ -500,5 +500,5 @@ jobs:
             status=$(sed -n 's/.*exited with status = \([0-9]*\).*/\1/p' "$RUNNER_TEMP/gpui-macos-tests.log" | tail -1)
             [[ "$status" == 0 ]] || { echo "::error::gpui_macos tests exited with status ${status:-unknown}"; exit 1; }
           else
-            cargo +1.95.0 test -p gpui_windows --lib directx_atlas
+            cargo +1.95.0 test -p gpui_windows --lib -- directx_atlas events::tests
           fi

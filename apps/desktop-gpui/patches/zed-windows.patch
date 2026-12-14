@@ -139,7 +139,7 @@ index bb75bf7..edaa793 100644
          self.physical_bounds
      }
 diff --git a/crates/gpui_windows/src/events.rs b/crates/gpui_windows/src/events.rs
-index b293763..44f5505 100644
+index b293763..82d52dd 100644
 --- a/crates/gpui_windows/src/events.rs
 +++ b/crates/gpui_windows/src/events.rs
 @@ -129,25 +129,13 @@ impl WindowsWindowInner {
@@ -174,14 +174,18 @@ index b293763..44f5505 100644
          }
          if let Some(mut callback) = self.state.callbacks.moved.take() {
              callback();
-@@ -714,6 +702,18 @@ impl WindowsWindowInner {
+@@ -714,6 +702,22 @@ impl WindowsWindowInner {
              return None;
          }
  
 +        if self.custom_frame && !self.state.is_maximized() {
 +            let dpi = unsafe { GetDpiForWindow(handle) };
-+            let (frame, top) =
-+                custom_frame_insets(get_frame_thicknessx(dpi), dpi, windows_build_number());
++            let (frame, top) = custom_frame_insets(
++                self.is_resizable,
++                get_frame_thicknessx(dpi),
++                dpi,
++                windows_build_number(),
++            );
 +            let params = unsafe { &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS) };
 +            params.rgrc[0].left += frame;
 +            params.rgrc[0].top += top;
@@ -193,7 +197,7 @@ index b293763..44f5505 100644
          unsafe {
              let params = lparam.0 as *mut NCCALCSIZE_PARAMS;
              let saved_top = (*params).rgrc[0].top;
-@@ -844,20 +844,12 @@ impl WindowsWindowInner {
+@@ -844,20 +848,12 @@ impl WindowsWindowInner {
                      .context("unable to set maximized window position after dpi has changed")
                      .log_err();
                  }
@@ -214,7 +218,7 @@ index b293763..44f5505 100644
              unsafe {
                  SetWindowPos(
                      handle,
-@@ -873,6 +865,36 @@ impl WindowsWindowInner {
+@@ -873,6 +869,36 @@ impl WindowsWindowInner {
              }
          }
  
@@ -251,11 +255,17 @@ index b293763..44f5505 100644
          Some(0)
      }
  
-@@ -1650,6 +1672,32 @@ pub(crate) fn current_capslock() -> Capslock {
+@@ -1650,6 +1676,38 @@ pub(crate) fn current_capslock() -> Capslock {
      Capslock { on }
  }
  
-+fn custom_frame_insets(frame: i32, dpi: u32, windows_build: u32) -> (i32, i32) {
++fn custom_frame_insets(
++    resizable: bool,
++    resize_frame: i32,
++    dpi: u32,
++    windows_build: u32,
++) -> (i32, i32) {
++    let frame = if resizable { resize_frame } else { 0 };
 +    let top = if windows_build >= 22000 {
 +        (dpi as f32 / 96.).round() as i32
 +    } else {
@@ -284,7 +294,7 @@ index b293763..44f5505 100644
  // there is some additional non-visible space when talking about window
  // borders on Windows:
  // - SM_CXSIZEFRAME: The resize handle.
-@@ -1688,3 +1736,40 @@ fn notify_frame_changed(handle: HWND) {
+@@ -1688,3 +1746,43 @@ fn notify_frame_changed(handle: HWND) {
          .log_err();
      }
  }
@@ -297,7 +307,8 @@ index b293763..44f5505 100644
 +    fn windows_10_has_no_top_inset_at_any_scale() {
 +        for build in [19045, 21999] {
 +            for (frame, dpi) in [(8, 96), (10, 120), (12, 144), (16, 192), (24, 288)] {
-+                assert_eq!(custom_frame_insets(frame, dpi, build), (frame, 0));
++                assert_eq!(custom_frame_insets(true, frame, dpi, build), (frame, 0));
++                assert_eq!(custom_frame_insets(false, frame, dpi, build), (0, 0));
 +            }
 +        }
 +    }
@@ -314,15 +325,17 @@ index b293763..44f5505 100644
 +                (20, 240, 3),
 +                (24, 288, 3),
 +            ] {
-+                assert_eq!(custom_frame_insets(frame, dpi, build), (frame, top));
++                assert_eq!(custom_frame_insets(true, frame, dpi, build), (frame, top));
++                assert_eq!(custom_frame_insets(false, frame, dpi, build), (0, top));
 +            }
 +        }
 +    }
 +
 +    #[test]
 +    fn unknown_windows_build_does_not_restore_a_native_titlebar() {
-+        assert_eq!(custom_frame_insets(8, 96, 0), (8, 0));
-+        assert_eq!(custom_frame_insets(16, 192, 0), (16, 0));
++        assert_eq!(custom_frame_insets(true, 8, 96, 0), (8, 0));
++        assert_eq!(custom_frame_insets(true, 16, 192, 0), (16, 0));
++        assert_eq!(custom_frame_insets(false, 8, 96, 0), (0, 0));
 +    }
 +}
 diff --git a/crates/gpui_windows/src/shaders.hlsl b/crates/gpui_windows/src/shaders.hlsl
