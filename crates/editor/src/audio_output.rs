@@ -1170,8 +1170,8 @@ fn render_source_block_at<T: FromSampleBytes + cpal::FromSample<f32>>(
                     initial
                 };
                 let speed = stage.speed.get().as_f64();
-                audio.set_playhead(video + latency_secs * speed);
-                if !audio.wait_until_rendered(buffer.len(), Duration::ZERO) {
+                let samples = stage.stretcher.initial_input_samples(buffer.len(), speed);
+                if !audio.align_for_join(video + latency_secs * speed, samples) {
                     buffer.fill(T::EQUILIBRIUM);
                     return;
                 }

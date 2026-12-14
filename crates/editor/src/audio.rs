@@ -2536,6 +2536,20 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> PrerenderedAudioBuffer<T> {
     }
 
     #[cfg(test)]
+    pub(crate) fn hold_streaming_samples(&mut self, ready_frames: usize) -> impl FnOnce() + use<T> {
+        let PrerenderedAudioBufferMode::Streaming(buffer) = &mut self.mode else {
+            panic!("expected streaming audio");
+        };
+        let timeline = buffer.timeline.clone();
+        timeline.stop.store(true, Ordering::Release);
+        buffer.worker.take().unwrap().join().unwrap();
+        let end = timeline
+            .published_end
+            .swap(ready_frames * buffer.channels, Ordering::AcqRel);
+        move || timeline.published_end.store(end, Ordering::Release)
+    }
+
+    #[cfg(test)]
     fn wait_until_fully_rendered(&self) {
         match &self.mode {
             PrerenderedAudioBufferMode::Progressive(buffer) => buffer.wait_until_fully_rendered(),
@@ -2567,6 +2581,29 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> PrerenderedAudioBuffer<T> {
             PrerenderedAudioBufferMode::Progressive(buffer) => buffer.set_playhead(playhead_secs),
             PrerenderedAudioBufferMode::Streaming(buffer) => buffer.set_playhead(playhead_secs),
         }
+    }
+
+    pub(crate) fn align_for_join(&mut self, playhead_secs: f64, samples: usize) -> bool {
+        if let PrerenderedAudioBufferMode::Streaming(buffer) = &mut self.mode {
+            // The video clock keeps moving during prefill. Restarting the worker on
+            // each new frame can prevent it from publishing even its first block.
+            if buffer.timeline.published_generation.load(Ordering::Acquire) != buffer.generation {
+                return false;
+            }
+            let position = output_sample_index(
+                playhead_secs,
+                buffer.sample_rate,
+                buffer.channels,
+                usize::MAX,
+            );
+            let end = buffer.timeline.published_end.load(Ordering::Acquire);
+            if position > end && position - end <= buffer.timeline.samples.len() {
+                buffer.advance_to(end);
+                return false;
+            }
+        }
+        self.set_playhead(playhead_secs);
+        self.wait_until_rendered(samples, std::time::Duration::ZERO)
     }
 
     pub(crate) fn try_align_prepared_playhead(&mut self, playhead_secs: f64) -> bool {
@@ -3177,6 +3214,11 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> StreamingAudioBuffer<T> {
         {
             return false;
         }
+        self.advance_to(position);
+        true
+    }
+
+    fn advance_to(&mut self, position: usize) {
         self.read_position = position;
         self.timeline
             .consumed_position
@@ -3184,7 +3226,6 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> StreamingAudioBuffer<T> {
         if let Some(worker) = &self.worker {
             worker.thread().unpark();
         }
-        true
     }
 
     fn current_audible_playhead(&self, device_latency_secs: f64) -> f64 {
@@ -3216,13 +3257,7 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> StreamingAudioBuffer<T> {
                 silence
             };
         }
-        self.read_position = self.read_position.saturating_add(buffer.len());
-        self.timeline
-            .consumed_position
-            .store(self.read_position, Ordering::Release);
-        if let Some(worker) = &self.worker {
-            worker.thread().unpark();
-        }
+        self.advance_to(self.read_position.saturating_add(buffer.len()));
     }
 }
 

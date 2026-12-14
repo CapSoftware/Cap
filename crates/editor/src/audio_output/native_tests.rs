@@ -775,26 +775,91 @@ fn marker_spec(samples: Vec<f32>, duration_secs: f64) -> (PlaySpec, watch::Sende
     (spec, playhead)
 }
 
-#[tokio::test]
-async fn audio_joining_running_video_queues_the_sound_at_the_presentation_position() {
-    for speed in [1.0, 0.5, 2.0] {
-        let video = 0.5;
-        let target = ((video + 0.220_f64 * speed) * 48_000.0).round() as usize;
-        let mut samples = vec![0.0; 96_000];
-        samples[24_000..26_400].fill(-0.5);
-        samples[target..target + 4800].fill(0.5);
-        let (mut spec, playhead) = marker_spec(samples, 2.0);
-        spec.start_playhead_secs = video;
+#[test]
+fn a_slow_streaming_join_keeps_rendering_while_video_advances() {
+    for (speed, delay, ready_frames) in
+        [(1.0, 0.3, 12_288), (2.0, 0.15, 15_360), (3.0, 0.1, 15_360)]
+    {
+        let mut samples = vec![-0.5; 96_000];
+        samples[24_000..28_800].fill(0.5);
+        let (spec, playhead) = marker_spec(samples, 3600.0);
         spec.preview_speed
             .set(crate::PreviewSpeed::from_f64(speed).unwrap());
-        playhead.send(video).unwrap();
-        let (output, first_block) = delayed_output();
-        let ticket = output.join_playback(spec);
-        assert!(ticket.wait_started().await);
-        let mean = first_block(ticket.audible_at());
-        assert!(mean > 0.1, "{speed}x first block mean {mean}");
-        ticket.cancel();
-        output.shutdown();
+        let request = Arc::new(PreparingAudioRequest {
+            join_playhead: Some(0.0),
+            ..PreparingAudioRequest::new(PLAY_REQUEST_TIMEOUT)
+        });
+        let (tx, rx) = std_mpsc::channel();
+        install_source::<f32>(
+            Box::new(spec),
+            0,
+            SourceAcknowledgement::Preparing(request.clone()),
+            AudioInfo::new_raw(AudioData::SAMPLE_FORMAT, 48_000, 2),
+            None,
+            &tx,
+            &PlaybackAudioCache::default(),
+        )
+        .unwrap();
+        let SourceCommand::Install(mut source) = rx.recv().unwrap() else {
+            panic!("expected installed source");
+        };
+        let ActiveSourceBuffer::Ordinary(audio) = &mut source.buffer else {
+            panic!("expected ordinary source");
+        };
+        assert!(audio.wait_until_rendered(48_000 * 2, Duration::from_secs(5)));
+        let publish = audio.hold_streaming_samples(ready_frames);
+        let mut block = [1.0; 1920];
+        for frame in 0..12 {
+            playhead.send(f64::from(frame) / 60.0).unwrap();
+            render_source_block(&mut source, &mut block, delay);
+            assert!(
+                block.iter().all(|sample| *sample == 0.0),
+                "premature audio at {speed}x, frame {frame}"
+            );
+            assert!(!request.started.load(Ordering::Acquire));
+        }
+        publish();
+        playhead.send(0.2).unwrap();
+        render_source_block(&mut source, &mut block, delay);
+        assert!(request.started.load(Ordering::Acquire));
+        assert!(block.iter().all(|sample| *sample > 0.1));
+        let next = source
+            .preview_speed
+            .as_ref()
+            .unwrap()
+            .stretcher
+            .position()
+            .map(|frame| frame / 48_000.0)
+            .unwrap_or_else(|| source.buffer.current_playhead_secs());
+        assert!((next - (0.5 + 0.02 * speed)).abs() < 1e-6);
+    }
+}
+
+#[tokio::test]
+async fn audio_joining_running_video_queues_the_sound_at_the_presentation_position() {
+    for duration_secs in [2.0, 3600.0] {
+        for speed in [1.0, 0.5, 2.0] {
+            let video = 0.5;
+            let target = ((video + 0.220_f64 * speed) * 48_000.0).round() as usize;
+            let mut samples = vec![0.0; 96_000];
+            samples[24_000..26_400].fill(-0.5);
+            samples[target..target + 4800].fill(0.5);
+            let (mut spec, playhead) = marker_spec(samples, duration_secs);
+            spec.start_playhead_secs = video;
+            spec.preview_speed
+                .set(crate::PreviewSpeed::from_f64(speed).unwrap());
+            playhead.send(video).unwrap();
+            let (output, first_block) = delayed_output();
+            let ticket = output.join_playback(spec);
+            assert!(ticket.wait_started().await);
+            let mean = first_block(ticket.audible_at());
+            assert!(
+                mean > 0.1,
+                "{speed}x first block mean {mean} in {duration_secs}s"
+            );
+            ticket.cancel();
+            output.shutdown();
+        }
     }
 }
 
