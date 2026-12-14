@@ -92,6 +92,26 @@ impl Path {
 
     fn position_at(&self, t: f64) -> (f64, f64) {
         let next = self.samples.partition_point(|sample| sample.t <= t);
+        self.interpolate_at(t, next)
+    }
+
+    #[inline(always)]
+    fn position_at_hinted(&self, t: f64, hint: &mut usize) -> (f64, f64) {
+        let len = self.samples.len();
+        let mut next = (*hint).min(len);
+        if next > 0 && self.samples[next - 1].t > t {
+            next = self.samples[..next].partition_point(|sample| sample.t <= t);
+        } else {
+            while next < len && self.samples[next].t <= t {
+                next += 1;
+            }
+        }
+        *hint = next;
+        self.interpolate_at(t, next)
+    }
+
+    #[inline(always)]
+    fn interpolate_at(&self, t: f64, next: usize) -> (f64, f64) {
         let Some(index) = next.checked_sub(1) else {
             return (self.samples[0].x, self.samples[0].y);
         };
@@ -133,6 +153,34 @@ impl Path {
 
 type Knot = (f64, f64);
 
+#[derive(Clone, Copy, Debug)]
+struct Knots {
+    data: [Knot; 6],
+    len: usize,
+}
+
+impl Knots {
+    fn new() -> Self {
+        Self {
+            data: [(0.0, 0.0); 6],
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, knot: Knot) {
+        self.data[self.len] = knot;
+        self.len += 1;
+    }
+
+    fn as_slice(&self) -> &[Knot] {
+        &self.data[..self.len]
+    }
+
+    fn last(&self) -> Option<&Knot> {
+        self.as_slice().last()
+    }
+}
+
 /// Planned lead in ms, piecewise linear between knots in time order: the
 /// committed knots followed by a candidate's.
 #[derive(Clone, Copy)]
@@ -146,6 +194,7 @@ impl<'a> Lead<'a> {
         Self { committed, extra }
     }
 
+    #[inline(always)]
     fn knot(&self, index: usize) -> Option<Knot> {
         match index.checked_sub(self.committed.len()) {
             None => Some(self.committed[index]),
@@ -153,9 +202,8 @@ impl<'a> Lead<'a> {
         }
     }
 
-    fn planned_at(&self, t: f64) -> f64 {
-        let next = self.committed.partition_point(|knot| knot.0 <= t)
-            + self.extra.partition_point(|knot| knot.0 <= t);
+    #[inline(always)]
+    fn interpolate(&self, t: f64, next: usize) -> f64 {
         let Some(a) = next.checked_sub(1).and_then(|index| self.knot(index)) else {
             return 0.0;
         };
@@ -165,25 +213,43 @@ impl<'a> Lead<'a> {
         }
     }
 
+    fn planned_at(&self, t: f64) -> f64 {
+        let next = self.committed.partition_point(|knot| knot.0 <= t)
+            + self.extra.partition_point(|knot| knot.0 <= t);
+        self.interpolate(t, next)
+    }
+
     fn at(&self, t: f64) -> f64 {
         self.planned_at(t).max(0.0)
+    }
+
+    #[inline(always)]
+    fn at_hinted(&self, t: f64, committed_hint: &mut usize, extra_hint: &mut usize) -> f64 {
+        while *committed_hint < self.committed.len() && self.committed[*committed_hint].0 <= t {
+            *committed_hint += 1;
+        }
+        while *extra_hint < self.extra.len() && self.extra[*extra_hint].0 <= t {
+            *extra_hint += 1;
+        }
+        self.interpolate(t, *committed_hint + *extra_hint).max(0.0)
     }
 }
 
 /// Knots that let a lead of `lead_ms` held at `from_ms` run out: at once when
 /// the pointer is still for that long, so dropping the lead moves nothing,
 /// otherwise at the bounded decay rate.
-fn lead_decay(path: &Path, from_ms: f64, lead_ms: f64) -> Vec<Knot> {
+fn lead_decay(path: &Path, from_ms: f64, lead_ms: f64) -> Knots {
+    let mut knots = Knots::new();
     if lead_ms <= 0.0 {
-        vec![(from_ms, 0.0)]
+        knots.push((from_ms, 0.0));
     } else if path.is_still_between(from_ms, from_ms + lead_ms) {
-        vec![(from_ms, lead_ms), (from_ms + KNOT_EPSILON_MS, 0.0)]
+        knots.push((from_ms, lead_ms));
+        knots.push((from_ms + KNOT_EPSILON_MS, 0.0));
     } else {
-        vec![
-            (from_ms, lead_ms),
-            (from_ms + lead_ms / LEAD_DECAY_PER_MS, 0.0),
-        ]
+        knots.push((from_ms, lead_ms));
+        knots.push((from_ms + lead_ms / LEAD_DECAY_PER_MS, 0.0));
     }
+    knots
 }
 
 /// A spring speed-up over one group: eased in on a log scale before it and
@@ -251,6 +317,14 @@ impl<'a> Speed<'a> {
             .iter()
             .map(|bump| bump.ramp_out_end - bump.ramp_in_start)
             .fold(0.0, f64::max);
+        Self::with_longest(committed, candidate, longest)
+    }
+
+    fn with_longest(
+        committed: &'a [SpeedBump],
+        candidate: Option<&'a SpeedBump>,
+        longest: f64,
+    ) -> Self {
         Self {
             committed,
             candidate,
@@ -258,17 +332,40 @@ impl<'a> Speed<'a> {
         }
     }
 
+    #[inline(always)]
+    fn eval_at(&self, t: f64, end: usize) -> f64 {
+        let mut max_log = 0.0_f64;
+        let min_start = t - self.longest;
+        for bump in self.committed[..end].iter().rev() {
+            if bump.ramp_in_start < min_start {
+                break;
+            }
+            if bump.covers(t) {
+                max_log = max_log.max(bump.log_speed_at(t));
+            }
+        }
+        if let Some(bump) = self.candidate
+            && bump.covers(t)
+        {
+            max_log = max_log.max(bump.log_speed_at(t));
+        }
+        if max_log == 0.0 { 1.0 } else { max_log.exp() }
+    }
+
+    #[cfg(test)]
     fn at(&self, t: f64) -> f64 {
-        let covering = self.committed[..self
+        let end = self
             .committed
-            .partition_point(|bump| bump.ramp_in_start <= t)]
-            .iter()
-            .rev()
-            .take_while(|bump| bump.ramp_in_start >= t - self.longest)
-            .chain(self.candidate)
-            .filter(|bump| bump.covers(t))
-            .map(|bump| bump.log_speed_at(t));
-        covering.fold(0.0_f64, f64::max).exp()
+            .partition_point(|bump| bump.ramp_in_start <= t);
+        self.eval_at(t, end)
+    }
+
+    #[inline(always)]
+    fn at_hinted(&self, t: f64, hint: &mut usize) -> f64 {
+        while *hint < self.committed.len() && self.committed[*hint].ramp_in_start <= t {
+            *hint += 1;
+        }
+        self.eval_at(t, *hint)
     }
 }
 
@@ -324,21 +421,48 @@ impl Spring<'_> {
         let mut t = from;
         let mut bucket = f64::NAN;
         let (mut tension, mut friction, mut omega, mut critical) = (0.0, 0.0, 0.0, 0.0);
+        let has_spring = self.mass > 0.0 && self.tension > 0.0;
+        let (base_omega, base_critical) = if has_spring {
+            (
+                (self.tension / self.mass).sqrt(),
+                self.friction.max(2.0 * (self.mass * self.tension).sqrt()),
+            )
+        } else {
+            (0.0, 0.0)
+        };
+        let mut lead_c = lead.committed.partition_point(|knot| knot.0 <= from);
+        let mut lead_e = lead.extra.partition_point(|knot| knot.0 <= from);
+        let mut sample_hint = self.path.samples.partition_point(|sample| sample.t <= from);
+        let first_bucket = (from / SPEED_BUCKET_MS).floor() * SPEED_BUCKET_MS;
+        let mut speed_hint = speed
+            .committed
+            .partition_point(|bump| bump.ramp_in_start <= first_bucket);
+
         while t < to {
             let next = to.min(t.floor() + 1.0);
             let dt = next - t;
-            let (tx, ty) = self.path.position_at(next + lead.at(next));
-            if self.mass <= 0.0 || self.tension <= 0.0 {
+            let lead_ms = lead.at_hinted(next, &mut lead_c, &mut lead_e);
+            let (tx, ty) = self
+                .path
+                .position_at_hinted(next + lead_ms, &mut sample_hint);
+            if !has_spring {
                 state = State::resting_at((tx, ty));
             } else if !(state.x == tx && state.y == ty && state.vx == 0.0 && state.vy == 0.0) {
                 let step_bucket = (next / SPEED_BUCKET_MS).floor() * SPEED_BUCKET_MS;
                 if step_bucket != bucket {
                     bucket = step_bucket;
-                    let s = speed.at(step_bucket);
-                    tension = self.tension * s * s;
-                    friction = self.friction * s;
-                    omega = (tension / self.mass).sqrt();
-                    critical = friction.max(2.0 * (self.mass * tension).sqrt());
+                    let s = speed.at_hinted(step_bucket, &mut speed_hint);
+                    if s == 1.0 {
+                        tension = self.tension;
+                        friction = self.friction;
+                        omega = base_omega;
+                        critical = base_critical;
+                    } else {
+                        tension = self.tension * s * s;
+                        friction = self.friction * s;
+                        omega = (tension / self.mass).sqrt();
+                        critical = friction.max(2.0 * (self.mass * tension).sqrt());
+                    }
                 }
                 let h = dt / 1000.0;
                 let (dx, dy) = (tx - state.x, ty - state.y);
@@ -399,11 +523,11 @@ fn group_points(mut points: Vec<(f64, f64)>) -> Vec<Group> {
     groups
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 struct Choice {
     error_ratio: f64,
     end_state: State,
-    knots: Vec<Knot>,
+    knots: Knots,
     bump: Option<SpeedBump>,
 }
 
@@ -423,10 +547,11 @@ struct GroupPlan<'a> {
     spring: &'a Spring<'a>,
     group: &'a Group,
     anchor_ms: f64,
-    anchor_lead_ms: f64,
     anchor_state: State,
     lead: &'a [Knot],
     speed: &'a [SpeedBump],
+    speed_longest: f64,
+    decay: Knots,
     window_start: f64,
     committed_states: Option<Vec<State>>,
 }
@@ -442,14 +567,20 @@ impl<'a> GroupPlan<'a> {
         lead: &'a [Knot],
         speed: &'a [SpeedBump],
     ) -> Self {
+        let speed_longest = speed
+            .iter()
+            .map(|bump| bump.ramp_out_end - bump.ramp_in_start)
+            .fold(0.0, f64::max);
+        let decay = lead_decay(spring.path, anchor_ms, anchor_lead_ms);
         Self {
             spring,
             group,
             anchor_ms,
-            anchor_lead_ms,
             anchor_state,
             lead,
             speed,
+            speed_longest,
+            decay,
             window_start: anchor_ms
                 .max(group.start - APPROACH_WINDOW_MS - MAX_LEAD_MS)
                 .floor(),
@@ -468,10 +599,10 @@ impl<'a> GroupPlan<'a> {
         let mut tried: Vec<(usize, Choice)> = Vec::new();
         let mut lead_for = |plan: &mut Self, level: usize| -> Choice {
             if let Some((_, choice)) = tried.iter().find(|(tried, _)| *tried == level) {
-                return choice.clone();
+                return *choice;
             }
             let choice = plan.choose_lead_for(levels[level]);
-            tried.push((level, choice.clone()));
+            tried.push((level, choice));
             choice
         };
 
@@ -521,9 +652,8 @@ impl<'a> GroupPlan<'a> {
                 .and_then(|best| results[best].as_ref())
                 .map_or(f64::INFINITY, |choice| choice.error_ratio);
             let result = self.try_lead(lead, speed, ANCHOR_ACCEPTED_ERROR_RATIO.max(best_error));
-            if let Some(choice) = &result {
+            if let Some(choice) = result {
                 if choice.error_ratio <= ANCHOR_ACCEPTED_ERROR_RATIO {
-                    let choice = choice.clone();
                     return if index == 0 {
                         choice
                     } else {
@@ -542,7 +672,7 @@ impl<'a> GroupPlan<'a> {
                 .try_lead(0.0, speed, f64::INFINITY)
                 .expect("a zero lead always has knots"),
             Some(index) => {
-                let found = results[index].clone().expect("best is a tried lead");
+                let found = results[index].expect("best is a tried lead");
                 self.minimize_lead(
                     leads[index.saturating_sub(1)],
                     leads[(index + 1).min(leads.len() - 1)],
@@ -621,8 +751,8 @@ impl<'a> GroupPlan<'a> {
             .min(self.group.start);
         let mut from = self.window_start.max(start.floor());
         let mut state = self.committed_state_at(from);
-        let lead = Lead::new(self.lead, &knots);
-        let speed_schedule = Speed::new(self.speed, bump.as_ref());
+        let lead = Lead::new(self.lead, knots.as_slice());
+        let speed_schedule = Speed::with_longest(self.speed, bump.as_ref(), self.speed_longest);
         let mut worst: f64 = 0.0;
         for &(time, tolerance) in &self.group.points {
             state = self
@@ -648,9 +778,8 @@ impl<'a> GroupPlan<'a> {
     /// whole ms from the window start to the group start.
     fn committed_state_at(&mut self, t: f64) -> State {
         if self.committed_states.is_none() {
-            let decay = lead_decay(self.path(), self.anchor_ms, self.anchor_lead_ms);
-            let lead = Lead::new(self.lead, &decay);
-            let speed = Speed::new(self.speed, None);
+            let lead = Lead::new(self.lead, self.decay.as_slice());
+            let speed = Speed::with_longest(self.speed, None, self.speed_longest);
             let first = self.spring.run(
                 lead,
                 speed,
@@ -662,11 +791,12 @@ impl<'a> GroupPlan<'a> {
             let count = (self.group.start.ceil() - self.window_start + 1.0).max(1.0) as usize;
             let mut states = Vec::with_capacity(count);
             states.push(first);
-            let mut state = first;
-            for index in 1..count {
-                let at = self.window_start + index as f64;
-                state = self.spring.run(lead, speed, at - 1.0, at, state, |_, _| {});
-                states.push(state);
+            if count > 1 {
+                let end = self.window_start + (count - 1) as f64;
+                self.spring
+                    .run(lead, speed, self.window_start, end, first, |_, state| {
+                        states.push(state);
+                    });
             }
             self.committed_states = Some(states);
         }
@@ -677,30 +807,30 @@ impl<'a> GroupPlan<'a> {
 
     /// Lead knots for a lead of `lead_ms` held over the group, and the time
     /// they start to differ from the committed plan.
-    fn lead_knots(&self, lead_ms: f64) -> Option<(Vec<Knot>, f64)> {
-        let decay = lead_decay(self.path(), self.anchor_ms, self.anchor_lead_ms);
-        let planned = |t: f64| Lead::new(&[], &decay).planned_at(t);
+    fn lead_knots(&self, lead_ms: f64) -> Option<(Knots, f64)> {
+        let decay = self.decay.as_slice();
+        let planned = |t: f64| Lead::new(&[], decay).planned_at(t);
         if lead_ms <= 0.0 {
-            let mut knots: Vec<Knot> = decay
-                .iter()
-                .copied()
-                .filter(|knot| knot.0 < self.group.end)
-                .collect();
+            let mut knots = Knots::new();
+            for &knot in decay {
+                if knot.0 < self.group.end {
+                    knots.push(knot);
+                }
+            }
             knots.push((self.group.end, planned(self.group.end)));
             return Some((knots, self.group.start));
         }
         let raise = self.find_lead_raise(lead_ms, planned)?;
-        let mut knots: Vec<Knot> = decay
-            .iter()
-            .copied()
-            .filter(|knot| knot.0 < raise.at_ms)
-            .collect();
-        knots.extend([
-            (raise.at_ms, planned(raise.at_ms)),
-            (raise.at_ms + KNOT_EPSILON_MS, raise.jump_to_ms),
-            (self.group.start, lead_ms),
-            (self.group.end, lead_ms),
-        ]);
+        let mut knots = Knots::new();
+        for &knot in decay {
+            if knot.0 < raise.at_ms {
+                knots.push(knot);
+            }
+        }
+        knots.push((raise.at_ms, planned(raise.at_ms)));
+        knots.push((raise.at_ms + KNOT_EPSILON_MS, raise.jump_to_ms));
+        knots.push((self.group.start, lead_ms));
+        knots.push((self.group.end, lead_ms));
         Some((knots, raise.at_ms))
     }
 
@@ -1141,7 +1271,7 @@ fn plan(spring: &Spring, mut groups: Vec<Group>, origin: f64) -> (Vec<Knot>, Vec
         }
 
         let lead_before = lead.len();
-        lead.extend(choice.knots.iter().copied());
+        lead.extend(choice.knots.as_slice().iter().copied());
         let speed_inserted = choice.bump.map(|bump| {
             let at = speed.partition_point(|existing| existing.ramp_in_start <= bump.ramp_in_start);
             speed.insert(at, bump);
@@ -1159,7 +1289,12 @@ fn plan(spring: &Spring, mut groups: Vec<Group>, origin: f64) -> (Vec<Knot>, Vec
     let (end_ms, end_lead_ms) = committed.last().map_or((origin, 0.0), |last| {
         (last.group.end, last.choice.end_lead_ms())
     });
-    lead.extend(lead_decay(path, end_ms, end_lead_ms));
+    lead.extend(
+        lead_decay(path, end_ms, end_lead_ms)
+            .as_slice()
+            .iter()
+            .copied(),
+    );
     (lead, speed)
 }
 
@@ -1476,5 +1611,72 @@ mod tests {
         );
         let (x, _) = drawn_at(&eased, 1000.0);
         assert!((x - 100.5).abs() < 0.01, "{x}");
+    }
+
+    #[test]
+    fn hinted_lookups_match_unhinted_bit_for_bit() {
+        let p = path(&[
+            (0.0, 10.0, 20.0),
+            (15.0, 40.0, 50.0),
+            (30.0, 90.0, 80.0),
+            (120.0, 90.0, 80.0),
+            (135.0, 200.0, 140.0),
+        ]);
+        let mut hint = 0;
+        for t in [
+            -5.0, 0.0, 7.5, 15.0, 29.9, 50.0, 120.0, 125.0, 15.0, 130.0, 200.0,
+        ] {
+            let (hx, hy) = p.position_at_hinted(t, &mut hint);
+            let (ux, uy) = p.position_at(t);
+            assert_eq!(hx.to_bits(), ux.to_bits(), "x at t={t}");
+            assert_eq!(hy.to_bits(), uy.to_bits(), "y at t={t}");
+        }
+
+        let committed = [(0.0, 0.0), (50.0, 40.0), (100.0, 20.0)];
+        let extra = [(100.0, 20.0), (160.0, 60.0), (220.0, 0.0)];
+        let lead = Lead::new(&committed, &extra);
+        let (mut lc, mut le) = (0, 0);
+        for step in -10..=240 {
+            let t = f64::from(step);
+            assert_eq!(
+                lead.at_hinted(t, &mut lc, &mut le).to_bits(),
+                lead.at(t).to_bits(),
+                "lead at t={t}"
+            );
+        }
+
+        let bumps = [
+            SpeedBump {
+                ramp_in_start: 10.0,
+                full_start: 30.0,
+                full_end: 60.0,
+                ramp_out_end: 90.0,
+                log_speed: 2.0_f64.ln(),
+            },
+            SpeedBump {
+                ramp_in_start: 80.0,
+                full_start: 110.0,
+                full_end: 130.0,
+                ramp_out_end: 170.0,
+                log_speed: 3.0_f64.ln(),
+            },
+        ];
+        let cand = SpeedBump {
+            ramp_in_start: 150.0,
+            full_start: 180.0,
+            full_end: 200.0,
+            ramp_out_end: 230.0,
+            log_speed: 1.5_f64.ln(),
+        };
+        let speed = Speed::new(&bumps, Some(&cand));
+        let mut sh = 0;
+        for step in 0..=250 {
+            let t = f64::from(step);
+            assert_eq!(
+                speed.at_hinted(t, &mut sh).to_bits(),
+                speed.at(t).to_bits(),
+                "speed at t={t}"
+            );
+        }
     }
 }
