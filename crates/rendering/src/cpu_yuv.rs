@@ -2905,9 +2905,10 @@ mod tests {
             .find(|line| line.starts_with("model name"))
             .unwrap_or("model name: unknown");
         println!("cpu: {model}");
-        println!("warmup: {WARMUP} samples: {SAMPLES} threads: 1");
+        let threads = rayon::current_num_threads();
+        println!("warmup: {WARMUP} samples: {SAMPLES} threads: {threads}");
         println!("profile: opt-level=s codegen-units=1 lto=thin target-cpu=generic");
-        println!("rayon: not used by rgba_to_nv12");
+        println!("rayon: banded row pairs when pixels >= 512*512 and paired_rows >= 32");
         println!("| size | stride | scalar ms | avx2 ms | speedup | max abs diff |");
         println!("| --- | ---: | ---: | ---: | ---: | ---: |");
 
@@ -2940,36 +2941,43 @@ mod tests {
 
     #[test]
     fn rgba_to_nv12_parallel_matches_scalar_on_odd_sizes_and_padding() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
         for (width, height) in [(1025usize, 601usize), (1031, 513), (1280, 720)] {
             let stride = (width * 4).next_multiple_of(256);
             let src = rgba_frame(width, height, stride);
             let mut expected = vec![0u8; nv12_len(width, height)];
             let mut actual = vec![0u8; nv12_len(width, height)];
             rgba_to_nv12_scalar(&src, stride, width, height, &mut expected);
-            rgba_to_nv12(&src, stride, width, height, &mut actual);
+            pool.install(|| rgba_to_nv12(&src, stride, width, height, &mut actual));
             assert_eq!(actual, expected, "parallel {width}x{height}");
 
             let paired_rows = height / 2;
+            let split_pair = paired_rows / 3;
+            let second_pairs = paired_rows - split_pair;
             let mut band_dst = vec![0u8; nv12_len(width, height)];
             let (y_dst, uv_dst) = band_dst.split_at_mut(width * height);
             rgba_to_nv12_band_scalar(
                 &src,
                 stride,
                 width,
-                0,
-                paired_rows,
-                &mut y_dst[..paired_rows * 2 * width],
-                &mut uv_dst[..paired_rows * width],
+                split_pair * 2,
+                second_pairs,
+                &mut y_dst[split_pair * 2 * width..paired_rows * 2 * width],
+                &mut uv_dst[split_pair * width..paired_rows * width],
             );
             assert_eq!(
-                &y_dst[..paired_rows * 2 * width],
-                &expected[..paired_rows * 2 * width],
-                "band scalar Y {width}x{height}"
+                &y_dst[split_pair * 2 * width..paired_rows * 2 * width],
+                &expected[split_pair * 2 * width..paired_rows * 2 * width],
+                "band scalar Y {width}x{height} start_pair={split_pair}"
             );
             assert_eq!(
-                &uv_dst[..paired_rows * width],
-                &expected[width * height..width * height + paired_rows * width],
-                "band scalar UV {width}x{height}"
+                &uv_dst[split_pair * width..paired_rows * width],
+                &expected
+                    [width * height + split_pair * width..width * height + paired_rows * width],
+                "band scalar UV {width}x{height} start_pair={split_pair}"
             );
         }
     }
