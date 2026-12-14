@@ -1880,7 +1880,7 @@ impl Playback {
                     self.preview_speed.get()
                 };
                 if requested_speed != speed {
-                    if speed > PreviewSpeed::NORMAL && requested_speed <= PreviewSpeed::NORMAL {
+                    if speed > PreviewSpeed::NORMAL && requested_speed == PreviewSpeed::NORMAL {
                         make_room_for_slowdown(
                             &prefetch_rx,
                             &mut prefetch_buffer,
