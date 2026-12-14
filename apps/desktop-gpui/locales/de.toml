@@ -3841,6 +3841,7 @@ title = "Cap aktualisieren"
 [message.recording]
 microphone_unavailable = "Cap konnte das ausgewählte Mikrofon nicht öffnen. Prüfen Sie Ihre Toneinstellungen oder wählen Sie ein anderes Mikrofon."
 task_failed = "Die Aufnahmeaufgabe ist fehlgeschlagen."
+folder_unavailable = "Cap kann Aufnahmen hier nicht sicher speichern. Wählen Sie unter Einstellungen → Allgemein → Speicherort einen lokalen Ordner."
 startup_failed = "Die Aufnahme konnte nicht gestartet werden"
 ended_unexpectedly = "Die Aufnahme wurde unerwartet beendet."
 stop_task_failed_plain = "Die Stopp-Aufgabe ist fehlgeschlagen."
