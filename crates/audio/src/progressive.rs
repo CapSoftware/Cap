@@ -121,6 +121,14 @@ impl DecodedAudio {
         self.frames
     }
 
+    pub fn contiguous_frames_from(&self, frame: usize) -> usize {
+        let remaining = self.frames.saturating_sub(frame);
+        match self.storage {
+            AudioStorage::Contiguous(_) => remaining,
+            AudioStorage::Blocks(_) => remaining.min(BLOCK_FRAMES - frame % BLOCK_FRAMES),
+        }
+    }
+
     pub fn sample_slices(&self) -> impl Iterator<Item = &[f32]> {
         let (contiguous, blocks): (Option<&[f32]>, &[Arc<Vec<f32>>]) = match &self.storage {
             AudioStorage::Contiguous(data) => (Some(data.samples()), &[]),
@@ -643,6 +651,31 @@ mod tests {
             },
             result: None,
         });
+    }
+
+    #[test]
+    fn contiguous_frames_stop_at_storage_boundaries_and_the_short_tail() {
+        let audio = DecodedAudio {
+            storage: AudioStorage::Blocks(vec![
+                Arc::new(vec![0.0; BLOCK_FRAMES * 2]),
+                Arc::new(vec![0.0; 14]),
+            ]),
+            channels: 2,
+            frames: BLOCK_FRAMES + 7,
+            voice_profile: Arc::default(),
+        };
+        let flat = DecodedAudio::from(Arc::new(AudioData::from_samples(
+            vec![0.0; audio.sample_count() * 2],
+            2,
+        )));
+        assert_eq!(audio.contiguous_frames_from(BLOCK_FRAMES - 3), 3);
+        assert_eq!(flat.contiguous_frames_from(BLOCK_FRAMES - 3), 10);
+        for source in [&audio, &flat] {
+            assert_eq!(source.contiguous_frames_from(BLOCK_FRAMES), 7);
+            assert_eq!(source.contiguous_frames_from(BLOCK_FRAMES + 6), 1);
+            assert_eq!(source.contiguous_frames_from(BLOCK_FRAMES + 7), 0);
+            assert_eq!(source.contiguous_frames_from(usize::MAX), 0);
+        }
     }
 
     #[test]

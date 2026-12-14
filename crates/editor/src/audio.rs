@@ -2338,6 +2338,16 @@ struct DirectTrack {
 }
 
 impl DirectTrack {
+    fn limit_frames(&self, start: usize, requested: usize) -> usize {
+        let Some(first) = start.checked_add_signed(self.offset) else {
+            return requested;
+        };
+        match self.data.contiguous_frames_from(first) {
+            0 => requested,
+            available => available.min(requested),
+        }
+    }
+
     fn slice(&self, start: usize, frames: usize) -> Option<&[f32]> {
         use cap_audio::AudioSampleSource;
 
@@ -2452,7 +2462,7 @@ impl DirectPlayback {
         } else {
             std::slice::from_ref(&first)
         };
-        let mut scratch = [0.0; 1024];
+        const BLOCK_SAMPLES: usize = 1024;
         let mut remaining = out;
         while !remaining.is_empty() && self.read_position < self.content_samples {
             // Match the two passes of a cached render, even when a read crosses
@@ -2468,9 +2478,16 @@ impl DirectPlayback {
             let channel = start % 2;
             let count = remaining
                 .len()
-                .min(scratch.len() - channel)
+                .min(BLOCK_SAMPLES - channel)
                 .min(end - start);
-            let frames = (count + channel).div_ceil(2);
+            // A read spanning decoded blocks makes the mixer fetch every sample individually.
+            let mut frames = self
+                .first
+                .limit_frames(start / 2, (count + channel).div_ceil(2));
+            if let Some(second) = &self.second {
+                frames = second.limit_frames(start / 2, frames);
+            }
+            let count = count.min(frames * 2 - channel);
             let available = if channel == 0
                 && count.is_multiple_of(2)
                 && let Some(second) = &self.second
@@ -2492,6 +2509,7 @@ impl DirectPlayback {
 
                 count
             } else {
+                let mut scratch = [0.0; BLOCK_SAMPLES];
                 let written = cap_audio::render_audio(tracks, start / 2, frames, 0, &mut scratch);
                 let available = (written * 2).saturating_sub(channel).min(count);
                 for (dest, sample) in remaining[..available].iter_mut().zip(&scratch[channel..]) {
@@ -6093,24 +6111,80 @@ mod tests {
         assert_eq!(previous, actual.map(|sample| sample * 0.5));
     }
 
-    #[test]
-    fn direct_playback_converts_to_i16_across_decoded_blocks_and_short_tails() {
-        let (_dir, renderer, project) =
-            single_clip_fixture(&[2500], vec![segment(0, 0.0, 1.0, 1.0)]);
+    fn blocked_audio(channels: u16, tail_frames: usize) -> Arc<DecodedAudio> {
         let (loader, producer) = cap_audio::ProgressiveAudioTestProducer::new();
-        for (start, count) in [(0, 32_768), (32_768, 773)] {
+        for (start, count) in [(0, 32_768), (32_768, tail_frames)] {
             producer
                 .append(cap_audio::AudioChunk {
                     source_start_sample: start,
-                    channels: 1,
-                    samples: (0..count)
+                    channels,
+                    samples: (0..count * usize::from(channels))
                         .map(|i| ((i % 97) as f32 - 48.0) / 32.0)
                         .collect(),
                 })
                 .unwrap();
         }
         producer.finish().unwrap();
-        let mic = futures::executor::block_on(loader.get()).unwrap().unwrap();
+        futures::executor::block_on(loader.get()).unwrap().unwrap()
+    }
+
+    #[test]
+    fn direct_playback_splits_at_independent_track_boundaries() {
+        let (_dir, _, project) = single_clip_fixture(&[0], vec![segment(0, 0.0, 1.0, 1.0)]);
+        let mic = blocked_audio(1, 811);
+        let system = blocked_audio(2, 811);
+        for (mic_shift, system_shift) in [(93, -101), (-101, 93)] {
+            let track = |data, shift| {
+                AudioSegmentTrack::from_decoded(data, gain, stereo, no_offset)
+                    .with_timing_offset_secs(shift as f32 / 48_000.0)
+            };
+            let segments = vec![AudioSegment {
+                tracks: vec![
+                    track(mic.clone(), mic_shift),
+                    track(system.clone(), system_shift),
+                ],
+            }];
+            let expected = reference_progressive_render(
+                segments.clone(),
+                MusicTracks::new(),
+                &project,
+                stereo_48k(),
+                1.0,
+                0.0,
+            );
+            let mut direct =
+                DirectPlayback::new(&segments, &project, stereo_48k(), 1.0, 0.0, expected.len())
+                    .unwrap();
+            let start = 32_768 - 256;
+            assert_eq!(
+                direct.first.limit_frames(start, 512),
+                (256 - mic_shift) as usize
+            );
+            assert_eq!(
+                direct.second.as_ref().unwrap().limit_frames(start, 512),
+                (256 - system_shift) as usize
+            );
+            for size in [1, 511, 1024, 2049] {
+                direct.read_position = start * 2;
+                let mut out = [f32::NAN; 3072];
+                for chunk in out.chunks_mut(size) {
+                    direct.fill(chunk, 0.0, std::convert::identity);
+                }
+                assert_bit_identical(
+                    &out,
+                    &expected[start * 2..start * 2 + out.len()],
+                    "split tracks",
+                );
+                assert_eq!(direct.read_position, start * 2 + out.len());
+            }
+        }
+    }
+
+    #[test]
+    fn direct_playback_converts_to_i16_across_decoded_blocks_and_short_tails() {
+        let (_dir, renderer, project) =
+            single_clip_fixture(&[2500], vec![segment(0, 0.0, 1.0, 1.0)]);
+        let mic = blocked_audio(1, 773);
         let mut segments = renderer.data;
         segments[0].tracks.insert(
             0,
