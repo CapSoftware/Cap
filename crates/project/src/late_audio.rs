@@ -250,6 +250,32 @@ fn shift_markers(
     }
 }
 
+fn caption_clip_lookup<'a>(
+    starts: &'a [f64],
+    durations: &'a [f64],
+) -> impl Fn(f32) -> Option<usize> + 'a {
+    let ordered = starts.is_sorted();
+    let previous = std::cell::Cell::new((0, 0.0, 0.0));
+    move |time| {
+        let time = f64::from(time);
+        let (clip, start, end) = previous.get();
+        if (start..end).contains(&time) {
+            return Some(clip);
+        }
+        if !ordered {
+            return (0..starts.len())
+                .find(|&i| (starts[i]..starts[i] + durations[i]).contains(&time));
+        }
+        let index = starts
+            .partition_point(|&start| start <= time)
+            .checked_sub(1)?;
+        let start = starts[index];
+        let end = start + durations[index];
+        previous.set((index, start, end));
+        (time < end).then_some(index)
+    }
+}
+
 fn shift_captions(
     project: &mut ProjectConfiguration,
     shifts: &[(usize, f64)],
@@ -274,11 +300,7 @@ fn shift_captions(
     // Every time is moved with the clip its original start falls in, once, so
     // a caption spanning a pause moves each word with its own clip and a
     // moved time never re-enters the next clip's moves.
-    let clip_of = |time: f32| {
-        let time = f64::from(time);
-        (0..durations.len())
-            .find(|&i| (clip_start[i]..clip_start[i] + durations[i]).contains(&time))
-    };
+    let clip_of = caption_clip_lookup(&clip_start, durations);
     let late = |clip: usize| {
         shifts
             .iter()
@@ -740,6 +762,35 @@ mod tests {
         assert_eq!(times[0], 2.0);
         assert!((times[1] - 5.5).abs() < 1e-9);
         assert_eq!(times[2], 10.0);
+    }
+
+    #[test]
+    fn caption_clip_lookup_matches_first_containing_clip_at_recording_edges() {
+        for pattern in [
+            [0.0, 1.0, 0.0, 2.0],
+            [0.1, 0.2, 0.3, 0.4],
+            [1.5, -1.0, 2.0, 1.0],
+            [1.0, f64::NAN, 2.0, 1.0],
+            [1.0, 2.0, f64::INFINITY, 0.0],
+        ] {
+            let durations: [f64; 32] = std::array::from_fn(|i| pattern[i % pattern.len()]);
+            let mut end = 0.0;
+            let starts = durations.map(|duration| {
+                let start = end;
+                end += duration;
+                start
+            });
+            let lookup = caption_clip_lookup(&starts, &durations);
+            for edge in starts.into_iter().chain([end, f64::NEG_INFINITY, f64::NAN]) {
+                let time = edge as f32;
+                for t in [time.next_down(), time, time.next_up()] {
+                    let expected = starts.iter().zip(durations).position(|(&start, duration)| {
+                        (start..start + duration).contains(&f64::from(t))
+                    });
+                    assert_eq!(lookup(t), expected, "{durations:?} at {t}");
+                }
+            }
+        }
     }
 
     #[test]
