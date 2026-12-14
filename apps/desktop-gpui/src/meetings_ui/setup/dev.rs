@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use gpui::App;
 
-use super::{Ask, Perm, SetupMenu, SetupWindow, Step};
+use super::{Ask, LinkForm, Perm, SetupWindow, Step};
 use crate::settings_window::Page;
 
 pub fn run_from_env(cx: &mut App) {
@@ -86,7 +86,8 @@ fn apply(scroll: Option<f32>, open: &str, cx: &mut App) {
                     for flag in open.split(',') {
                         match flag.trim() {
                             "help" => state.help_open = true,
-                            "link" => state.link_form = true,
+                            "calendar" => state.scroll_to_calendars.set(true),
+                            "link" => state.link_form = LinkForm::Other,
                             "system" => state.expanded_system = true,
                             "disconnect" => disconnect = true,
                             _ => {}
@@ -127,8 +128,8 @@ fn apply(scroll: Option<f32>, open: &str, cx: &mut App) {
 
 /// `CAP_GPUI_AUTO_MEETING_SETUP_STATE`: comma-separated states to put the
 /// setup window in once a step opens, for screenshots without clicking.
-/// `focus=mic|audio|ax`, `<perm>=waiting|noanswer|settings`, `ax=skipped`,
-/// `link` (the calendar link form), `menu=lead|auto`, `try_error`.
+/// `mic=waiting|settings`, `audio=waiting|noanswer|settings`,
+/// `link` (the calendar link form), `local`, `record`.
 fn apply_setup_state(cx: &mut App) {
     let Ok(spec) = std::env::var("CAP_GPUI_AUTO_MEETING_SETUP_STATE") else {
         return;
@@ -145,23 +146,11 @@ fn apply_setup_state(cx: &mut App) {
                 for token in spec.split(',').map(str::trim) {
                     let (name, value) = token.split_once('=').unwrap_or((token, ""));
                     match (name, value) {
-                        ("focus", perm) => this.focused = Perm::from_slug(perm),
-                        ("ax", "skipped") => this.ax_skipped = true,
-                        ("link", _) => this.link_open = true,
-                        ("try_error", _) => this.try_error = true,
-                        ("menu", which) => {
-                            let kind = if which == "auto" {
-                                SetupMenu::AutoRecord
-                            } else {
-                                SetupMenu::Lead
-                            };
-                            let origin = window.viewport_size();
-                            this.open_menu(
-                                kind,
-                                gpui::point(origin.width * 0.62, origin.height * 0.42),
-                                window,
-                                cx,
-                            );
+                        ("link", _) => this.link_form = LinkForm::Other,
+                        ("local", _) => this.local_setup = true,
+                        ("details", _) => this.local_details = true,
+                        ("record", _) => {
+                            this.recording = Some(crate::meetings::StartSource::Manual)
                         }
                         (perm, ask) => {
                             let ask = match ask {
@@ -172,7 +161,6 @@ fn apply_setup_state(cx: &mut App) {
                             };
                             if let Some(perm) = Perm::from_slug(perm) {
                                 this.asks[perm.index()] = ask;
-                                this.focused = Some(perm);
                             }
                         }
                     }

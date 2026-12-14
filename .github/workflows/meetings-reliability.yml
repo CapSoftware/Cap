@@ -53,8 +53,8 @@ jobs:
 
       - name: Install the meeting harness tools
         run: |
-          sudo apt-get install -y -qq --no-install-recommends xvfb x11-utils xdotool imagemagick dbus \
-            pulseaudio pulseaudio-utils libasound2-plugins ffmpeg openssl openbox > /dev/null
+          bash .github/actions/install-desktop-deps/apt-install.sh xvfb x11-utils xdotool imagemagick dbus \
+            pulseaudio pulseaudio-utils libasound2-plugins ffmpeg openssl openbox
           if ! command -v google-chrome > /dev/null; then
             curl -fsSL -o "$RUNNER_TEMP/chrome.deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
             sudo apt-get install -y -qq "$RUNNER_TEMP/chrome.deb" > /dev/null
@@ -114,6 +114,7 @@ jobs:
             ${{ runner.temp }}/meetings/*/stub.jsonl
             ${{ runner.temp }}/meetings/*/page_started.log
             ${{ runner.temp }}/meetings/*/app.log
+            ${{ runner.temp }}/meetings/*/logs/cap-gpui.log*
             ${{ runner.temp }}/meetings/*/shots/*.png
             ${{ runner.temp }}/meetings/indicator/indicator.png
           retention-days: 7
@@ -208,6 +209,8 @@ jobs:
 
       - name: Virtual sound card
         shell: pwsh
+        env:
+          CAP_MEETINGS_RUNNER: ${{ runner.environment }}
         run: scripts/ci/meetings/setup_audio.ps1
 
       # The FFmpeg build setup.js downloaded: choco install ffmpeg sometimes
@@ -250,6 +253,7 @@ jobs:
             ${{ runner.temp }}/meetings/*/stub.jsonl
             ${{ runner.temp }}/meetings/*/page_started.log
             ${{ runner.temp }}/meetings/*/app.log
+            ${{ runner.temp }}/meetings/*/logs/cap-gpui.log*
             ${{ runner.temp }}/meetings/*/shots/*.png
             ${{ runner.temp }}/meetings/indicator/indicator.png
           retention-days: 7

@@ -1573,6 +1573,7 @@ async fn failed_handoff_installation_retires_native_candidate(cancelled: bool) {
     .await
     .unwrap();
     let retained = Arc::downgrade(&candidate);
+    let retained_media = Arc::downgrade(&candidate.segment_medias);
     assert!(candidate.state.lock().await.preview_task.is_some());
     if cancelled {
         handoff.cancel();
@@ -1602,6 +1603,7 @@ async fn failed_handoff_installation_retires_native_candidate(cancelled: bool) {
     drop(exit);
     drop(candidate);
     assert!(retained.upgrade().is_none());
+    assert!(retained_media.upgrade().is_none());
     drop(stop);
     drop(handoff);
     drop(session);

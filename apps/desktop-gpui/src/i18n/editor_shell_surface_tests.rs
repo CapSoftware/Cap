@@ -8,10 +8,12 @@ pub(super) fn is_editor_shell_surface_key(key: &str) -> bool {
         "editor.markers.",
         "editor.modal.",
         "editor.preparing.",
+        "editor.quick_tools.",
         "editor.side_panel.",
         "editor.tabs.",
         "editor.timeline.",
         "editor.transcript.",
+        "editor.voiceover.",
         "editor.window.",
         "ui.",
     ]
@@ -20,6 +22,9 @@ pub(super) fn is_editor_shell_surface_key(key: &str) -> bool {
 }
 
 const FORMATTED: &[&str] = &[
+    "editor.window.frame_image.capture_name",
+    "editor.window.frame_image.failed",
+    "editor.window.frame_image.words_copied",
     "editor.tabs.keyboard.type_keys_summary",
     "editor.transcript.captions_save_failed",
     "editor.transcript.fillers.remove_all",
@@ -33,7 +38,6 @@ const FORMATTED: &[&str] = &[
     "editor.transcript.skipped_transition",
     "editor.transcript.words",
     "editor.window.clip_menu.transition_seconds",
-    "editor.markers.button",
     "editor.markers.default_name",
     "editor.markers.hidden",
     "editor.markers.stack",
@@ -108,6 +112,88 @@ const FORMATTED: &[&str] = &[
 #[test]
 fn editor_shell_surfaces_match_the_literals_they_replaced() {
     let pairs: &[(&str, &str)] = &[
+        (
+            tr::editor::voiceover::finish_before_closing(),
+            "Stop or discard your voiceover before closing the editor.",
+        ),
+        (
+            tr::editor::voiceover::interrupted(),
+            "The microphone stopped. Your voiceover was saved up to that point.",
+        ),
+        (
+            tr::editor::voiceover::storage_failed(),
+            "Cap couldn’t write the voiceover. Check the project folder and free disk space.",
+        ),
+        (
+            tr::editor::voiceover::storage_stopped(),
+            "Recording stopped early. Your voiceover may be incomplete. Check the available disk space.",
+        ),
+        (
+            tr::editor::voiceover::recovery(),
+            "Cap couldn’t finish saving the voiceover. The recovery file may be incomplete.",
+        ),
+        (tr::editor::voiceover::title(), "Voiceover"),
+        (
+            tr::editor::voiceover::playback_stopped(),
+            "Playback stopped before the end of the project.",
+        ),
+        (
+            tr::editor::voiceover::busy(),
+            "Finish recording or importing before you start a voiceover.",
+        ),
+        (
+            tr::editor::voiceover::play_audio(),
+            "Play project audio while recording",
+        ),
+        (tr::editor::voiceover::system_default(), "System default"),
+        (
+            tr::editor::voiceover::permission(),
+            "Allow Cap to use your microphone in System Settings.",
+        ),
+        (
+            tr::editor::voiceover::failed(),
+            "Couldn’t save the voiceover. Check your microphone and free disk space.",
+        ),
+        (tr::editor::voiceover::starting(), "Starting…"),
+        (tr::editor::voiceover::discard(), "Discard"),
+        (tr::editor::voiceover::stop(), "Stop"),
+        (
+            tr::editor::voiceover::hint(),
+            "Keep recording past the video. Press Space to stop or Esc to discard.",
+        ),
+        (tr::editor::quick_tools::zoom(), "Zoom to a point"),
+        (
+            tr::editor::quick_tools::sensitive(),
+            "Hide sensitive information",
+        ),
+        (tr::editor::quick_tools::highlight(), "Highlight an area"),
+        (tr::editor::quick_tools::add_text(), "Add text"),
+        (
+            tr::editor::quick_tools::place_zoom(),
+            "Click where you want to zoom in",
+        ),
+        (
+            tr::editor::quick_tools::move_zoom(),
+            "Click to move this zoom’s focus",
+        ),
+        (
+            tr::editor::quick_tools::draw_mask(),
+            "Drag over the area you want to hide",
+        ),
+        (
+            tr::editor::quick_tools::draw_highlight(),
+            "Drag around the area you want to highlight",
+        ),
+        (tr::editor::quick_tools::place_text(), "Click to place text"),
+        (tr::editor::quick_tools::follow(), "Follow cursor"),
+        (
+            tr::editor::quick_tools::no_room(),
+            "Leave at least one second between zooms.",
+        ),
+        (
+            tr::editor::quick_tools::screen_only(),
+            "Click inside the recorded screen to set the zoom.",
+        ),
         (tr::editor::canvas::camera(), "Camera"),
         (
             tr::editor::canvas::camera_follows_zoom(),
@@ -123,7 +209,7 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             "Screen is locked while a zoom is active",
         ),
         (tr::editor::canvas::text_item(), "Text"),
-        (tr::editor::clips::append_error_title(), "Recording Error"),
+        (tr::editor::clips::append_error_title(), "Recording error"),
         (
             tr::editor::clips::empty_description(),
             "Record or import a clip and it will show up here.",
@@ -144,7 +230,11 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::editor::clips::error::audio_only_mix(),
-            "Audio only recordings and video clips cannot be combined in one project",
+            "You can’t add video to an audio-only project",
+        ),
+        (
+            tr::editor::clips::error::unreadable_audio(),
+            "Cap couldn’t read the audio for this clip",
         ),
         (
             tr::editor::clips::error::blank_source(),
@@ -175,11 +265,11 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             "Finish or recover this recording before importing a clip",
         ),
         (tr::editor::clips::import(), "Import"),
-        (tr::editor::clips::import_error_title(), "Import Error"),
+        (tr::editor::clips::import_error_title(), "Import error"),
         (tr::editor::clips::import_existing(), "Existing recording"),
-        (tr::editor::clips::import_mp4(), "MP4 Video…"),
+        (tr::editor::clips::import_mp4(), "MP4 video…"),
         (tr::editor::clips::importing(), "Importing…"),
-        (tr::editor::clips::mp4_filter(), "MP4 Video"),
+        (tr::editor::clips::mp4_filter(), "MP4 video"),
         (tr::editor::clips::record(), "Record"),
         (tr::editor::clips::record_new(), "Record a new clip"),
         (tr::editor::side_panel::style(), "Style"),
@@ -208,38 +298,42 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::export::advanced::force_ffmpeg_description(),
             "Skip hardware decoder (auto-fallback enabled)",
         ),
+        (
+            tr::editor::export::advanced::force_ffmpeg_description_windows(),
+            "Skip hardware decoder",
+        ),
         (tr::editor::export::advanced::title(), "Advanced"),
         (
             tr::editor::export::advanced::transparent_mov(),
             "Exports as a transparent MOV. Files are large and best for compositing or editing.",
         ),
         (tr::editor::export::back(), "Back to editor"),
-        (tr::editor::export::cta::cancel_sign_in(), "Cancel Sign In"),
-        (tr::editor::export::cta::clipboard(), "Export to Clipboard"),
+        (tr::editor::export::cta::cancel_sign_in(), "Cancel sign in"),
+        (tr::editor::export::cta::clipboard(), "Export to clipboard"),
         (
             tr::editor::export::cta::create_link(),
             "Create shareable link",
         ),
-        (tr::editor::export::cta::file(), "Export to File"),
+        (tr::editor::export::cta::file(), "Export to file"),
         (tr::editor::export::cta::reupload(), "Reupload to same link"),
         (tr::editor::export::cta::sign_in(), "Sign in to share"),
         (tr::editor::export::destination::clipboard(), "Clipboard"),
         (tr::editor::export::destination::file(), "File"),
-        (tr::editor::export::destination::link(), "Shareable Link"),
+        (tr::editor::export::destination::link(), "Shareable link"),
         (tr::editor::export::done::copy_link(), "Copy link"),
         (
             tr::editor::export::done::instant_hint(),
-            "Use Instant Mode for your next recording if you want a link the moment you stop.",
+            "Use Instant mode for your next recording if you want a link the moment you stop.",
         ),
         (tr::editor::export::done::link_copied(), "Link copied"),
-        (tr::editor::export::done::open_file(), "Open File"),
-        (tr::editor::export::done::copy_file(), "Copy to Clipboard"),
-        (tr::editor::window::looks::launch_day(), "Launch Day"),
+        (tr::editor::export::done::open_file(), "Open file"),
+        (tr::editor::export::done::copy_file(), "Copy to clipboard"),
+        (tr::editor::window::looks::launch_day(), "Launch day"),
         (
             tr::editor::window::looks::launch_day_description(),
             "A vivid gradient, snappy zooms and bold captions.",
         ),
-        (tr::editor::window::looks::mac_native(), "Mac Native"),
+        (tr::editor::window::looks::mac_native(), "Mac native"),
         (
             tr::editor::window::looks::mac_native_description(),
             "A macOS window on Tahoe with white Mac keys.",
@@ -254,13 +348,13 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::window::looks::minimal_description(),
             "A quiet off-white canvas and nothing extra.",
         ),
-        (tr::editor::window::looks::retro_desk(), "Retro Desk"),
+        (tr::editor::window::looks::retro_desk(), "Retro desk"),
         (
             tr::editor::window::looks::retro_desk_description(),
             "Warm beige and chunky mechanical keys.",
         ),
-        (tr::editor::window::looks::saved(), "Your Presets"),
-        (tr::editor::window::looks::smooth_demo(), "Smooth Demo"),
+        (tr::editor::window::looks::saved(), "Your presets"),
+        (tr::editor::window::looks::smooth_demo(), "Smooth demo"),
         (
             tr::editor::window::looks::smooth_demo_description(),
             "A drifting color field, gentle zooms and a big, calm cursor.",
@@ -275,31 +369,31 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::window::looks::tutorial_description(),
             "Slow, steady zooms and keys anyone can follow.",
         ),
-        (tr::editor::window::looks::web_product(), "Web Product"),
+        (tr::editor::window::looks::web_product(), "Web product"),
         (
             tr::editor::window::looks::web_product_description(),
             "A browser window for site and app demos.",
         ),
-        (tr::editor::tabs::keyboard::key_style(), "Key Style"),
-        (tr::editor::tabs::keyboard::key_theme(), "Key Theme"),
+        (tr::editor::tabs::keyboard::key_style(), "Key style"),
+        (tr::editor::tabs::keyboard::key_theme(), "Key theme"),
         (tr::editor::tabs::keyboard::style_classic(), "Classic"),
         (tr::editor::tabs::keyboard::style_macos(), "macOS"),
         (tr::editor::tabs::keyboard::style_windows(), "Windows"),
         (tr::editor::tabs::keyboard::style_linux(), "Linux"),
         (tr::editor::tabs::keyboard::style_mechanical(), "Mechanical"),
-        (tr::editor::tabs::keyboard::type_keys(), "Add Keystrokes"),
+        (tr::editor::tabs::keyboard::type_keys(), "Add keystrokes"),
         (
             tr::editor::tabs::keyboard::type_keys_placeholder(),
             "A sentence, or a shortcut like cmd+k",
         ),
-        (tr::editor::tabs::keyboard::show_as(), "Show As"),
+        (tr::editor::tabs::keyboard::show_as(), "Show as"),
         (
             tr::editor::tabs::keyboard::type_keys_button(),
-            "Add Keystrokes…",
+            "Add keystrokes…",
         ),
         (
             tr::editor::tabs::keyboard::add_to_timeline(),
-            "Add to Timeline",
+            "Add to timeline",
         ),
         (
             tr::editor::tabs::keyboard::type_keys_hint(),
@@ -335,7 +429,7 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             "Screen, camera and audio, each as its own file",
         ),
         (tr::editor::export::done::open_link(), "Open link"),
-        (tr::editor::export::done::retry_copy(), "Retry Copy"),
+        (tr::editor::export::done::retry_copy(), "Retry copy"),
         (
             tr::editor::export::done::reuploaded(),
             "Your latest edit is ready at the same link",
@@ -507,14 +601,14 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::tabs::audio::isolation_strong_description(),
             "More isolation for noisy spaces. May change voice texture.",
         ),
-        (tr::editor::tabs::audio::mic_volume(), "Microphone Volume"),
-        (tr::editor::tabs::audio::mute(), "Mute Audio"),
+        (tr::editor::tabs::audio::mic_volume(), "Microphone volume"),
+        (tr::editor::tabs::audio::mute(), "Mute audio"),
         (tr::editor::tabs::audio::stereo::mono_left(), "Mono L"),
         (tr::editor::tabs::audio::stereo::mono_right(), "Mono R"),
         (tr::editor::tabs::audio::stereo::stereo(), "Stereo"),
         (
             tr::editor::tabs::audio::stereo_mode(),
-            "Microphone Stereo Mode",
+            "Microphone stereo mode",
         ),
         (
             tr::editor::tabs::audio::studio_sound_description(),
@@ -526,9 +620,9 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::editor::tabs::audio::system_volume(),
-            "System Audio Volume",
+            "System audio volume",
         ),
-        (tr::editor::tabs::audio::title(), "Audio Controls"),
+        (tr::editor::tabs::audio::title(), "Audio controls"),
         (
             tr::editor::tabs::audio::use_for_new(),
             "Use for new recordings",
@@ -538,8 +632,8 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             "Advanced shadow settings",
         ),
         (tr::editor::tabs::camera::background(), "Background"),
-        (tr::editor::tabs::camera::blur::heavy(), "Heavy Blur"),
-        (tr::editor::tabs::camera::blur::light(), "Light Blur"),
+        (tr::editor::tabs::camera::blur::heavy(), "Heavy blur"),
+        (tr::editor::tabs::camera::blur::light(), "Light blur"),
         (tr::editor::tabs::camera::blur::off(), "Off"),
         (tr::editor::tabs::camera::picture::title(), "Picture"),
         (
@@ -555,24 +649,24 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         (tr::editor::tabs::camera::picture::remove(), "Remove"),
         (
             tr::editor::tabs::camera::blur::remove(),
-            "Remove Background",
+            "Remove background",
         ),
-        (tr::editor::tabs::camera::corner_style(), "Corner Style"),
+        (tr::editor::tabs::camera::corner_style(), "Corner style"),
         (
             tr::editor::tabs::camera::custom_position(),
             "Custom position (dragged on canvas)",
         ),
-        (tr::editor::tabs::camera::hide(), "Hide Camera"),
+        (tr::editor::tabs::camera::hide(), "Hide camera"),
         (
             tr::editor::tabs::camera::keep_size_during_zoom(),
             "Keep original size during zoom",
         ),
-        (tr::editor::tabs::camera::mirror(), "Mirror Camera"),
+        (tr::editor::tabs::camera::mirror(), "Mirror camera"),
         (tr::editor::tabs::camera::position(), "Position"),
         (tr::editor::tabs::camera::reset(), "Reset"),
         (
             tr::editor::tabs::camera::rounded_corners(),
-            "Rounded Corners",
+            "Rounded corners",
         ),
         (tr::editor::tabs::camera::shadow(), "Shadow"),
         (tr::editor::tabs::camera::shadow_blur(), "Blur"),
@@ -582,13 +676,13 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         (tr::editor::tabs::camera::shape_label(), "Shape"),
         (
             tr::editor::tabs::camera::size_during_zoom(),
-            "Size During Zoom",
+            "Size during zoom",
         ),
         (tr::editor::tabs::camera::size_label(), "Size"),
         (tr::editor::tabs::camera::title(), "Camera"),
         (
             tr::editor::tabs::captions::active_word_highlight(),
-            "Active Word Highlight",
+            "Active word highlight",
         ),
         (tr::editor::tabs::captions::animation::bounce(), "Bounce"),
         (tr::editor::tabs::captions::animation::none(), "None"),
@@ -596,39 +690,39 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         (tr::editor::tabs::captions::animation_section(), "Animation"),
         (
             tr::editor::tabs::captions::animation_style(),
-            "Animation Style",
+            "Animation style",
         ),
         (
             tr::editor::tabs::captions::background_color(),
-            "Background Color",
+            "Background color",
         ),
         (
             tr::editor::tabs::captions::background_opacity(),
-            "Background Opacity",
+            "Background opacity",
         ),
         (
             tr::editor::tabs::captions::background_settings(),
-            "Background Settings",
+            "Background settings",
         ),
         (tr::editor::tabs::captions::beta(), "Beta"),
-        (tr::editor::tabs::captions::caption_style(), "Caption Style"),
+        (tr::editor::tabs::captions::caption_style(), "Caption style"),
         (tr::editor::tabs::captions::delete(), "Delete"),
         (tr::editor::tabs::captions::deleting(), "Deleting..."),
         (
             tr::editor::tabs::captions::download_note(),
             "One time download to your system. All captions are stored locally.",
         ),
-        (tr::editor::tabs::captions::fade_duration(), "Fade Duration"),
-        (tr::editor::tabs::captions::font_family(), "Font Family"),
-        (tr::editor::tabs::captions::font_settings(), "Font Settings"),
-        (tr::editor::tabs::captions::font_weight(), "Font Weight"),
-        (tr::editor::tabs::captions::generate(), "Generate Captions"),
+        (tr::editor::tabs::captions::fade_duration(), "Fade duration"),
+        (tr::editor::tabs::captions::font_family(), "Font family"),
+        (tr::editor::tabs::captions::font_settings(), "Font settings"),
+        (tr::editor::tabs::captions::font_weight(), "Font weight"),
+        (tr::editor::tabs::captions::generate(), "Generate captions"),
         (tr::editor::tabs::captions::generating(), "Generating..."),
         (tr::editor::tabs::captions::highlight::color(), "Color"),
         (tr::editor::tabs::captions::highlight::pill(), "Pill"),
         (
             tr::editor::tabs::captions::highlight_color(),
-            "Highlight Color",
+            "Highlight color",
         ),
         (
             tr::editor::tabs::captions::highlight_note(),
@@ -636,11 +730,11 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::editor::tabs::captions::highlight_style(),
-            "Highlight Style",
+            "Highlight style",
         ),
         (
             tr::editor::tabs::captions::horizontal_position(),
-            "Horizontal Position",
+            "Horizontal position",
         ),
         (
             tr::editor::tabs::captions::intel_unavailable(),
@@ -651,7 +745,7 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             "Keep Cap open while the model downloads. Editor reloads will reconnect automatically.",
         ),
         (tr::editor::tabs::captions::language::ar(), "Arabic"),
-        (tr::editor::tabs::captions::language::auto(), "Auto Detect"),
+        (tr::editor::tabs::captions::language::auto(), "Auto detect"),
         (tr::editor::tabs::captions::language::bn(), "Bengali"),
         (tr::editor::tabs::captions::language::de(), "German"),
         (tr::editor::tabs::captions::language::en(), "English"),
@@ -679,7 +773,7 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         (tr::editor::tabs::captions::language_label(), "Language"),
         (
             tr::editor::tabs::captions::model::high_accuracy(),
-            "High Accuracy",
+            "High accuracy",
         ),
         (
             tr::editor::tabs::captions::model::high_accuracy_description(),
@@ -695,8 +789,12 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             "Recommended",
         ),
         (
-            tr::editor::tabs::captions::model::recommended_description(),
-            "Best balance for most recordings",
+            tr::editor::tabs::captions::model::nano_description(),
+            "Fast captions on Apple silicon",
+        ),
+        (
+            tr::editor::tabs::captions::model::parakeet_description(),
+            "25 European languages",
         ),
         (tr::editor::tabs::captions::model::small(), "Small"),
         (
@@ -707,11 +805,11 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         (tr::editor::tabs::captions::new_caption(), "New caption"),
         (
             tr::editor::tabs::captions::model_updated(),
-            "Recommended model updated",
+            "Parakeet update available",
         ),
         (
             tr::editor::tabs::captions::model_updated_description(),
-            "We recommend the new version. It is more accurate and catches short recordings the old one missed.",
+            "Update Parakeet to improve captions on short recordings.",
         ),
         (tr::editor::tabs::captions::position(), "Position"),
         (tr::editor::tabs::captions::preset::classic(), "Classic"),
@@ -750,25 +848,25 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::editor::tabs::captions::regenerate(),
-            "Regenerate Captions",
+            "Regenerate captions",
         ),
         (
             tr::editor::tabs::captions::reset_position(),
-            "Reset Position",
+            "Reset position",
         ),
-        (tr::editor::tabs::captions::show_existing(), "Show Captions"),
+        (tr::editor::tabs::captions::show_existing(), "Show captions"),
         (
             tr::editor::tabs::captions::show_filler_words(),
-            "Show Filler Words",
+            "Show filler words",
         ),
         (tr::editor::tabs::captions::size_label(), "Size"),
         (tr::editor::tabs::captions::style(), "Style"),
-        (tr::editor::tabs::captions::text_color(), "Text Color"),
+        (tr::editor::tabs::captions::text_color(), "Text color"),
         (tr::editor::tabs::captions::title(), "Captions"),
         (tr::editor::tabs::captions::uppercase(), "Uppercase"),
         (
             tr::editor::tabs::captions::vertical_position(),
-            "Vertical Position",
+            "Vertical position",
         ),
         (tr::editor::tabs::corner::rounded(), "Rounded"),
         (tr::editor::tabs::corner::squircle(), "Squircle"),
@@ -776,24 +874,24 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         (tr::editor::tabs::padding::proportional(), "Proportional"),
         (
             tr::editor::tabs::cursor::follow_hover(),
-            "Follow Hover Highlights",
+            "Follow hover highlights",
         ),
         (tr::editor::tabs::cursor::friction(), "Friction"),
-        (tr::editor::tabs::cursor::hide_when_idle(), "Hide When Idle"),
+        (tr::editor::tabs::cursor::hide_when_idle(), "Hide when idle"),
         (
             tr::editor::tabs::cursor::inactivity_delay(),
-            "Inactivity Delay",
+            "Inactivity delay",
         ),
         (tr::editor::tabs::cursor::mass(), "Mass"),
         (
             tr::editor::tabs::cursor::movement_style(),
-            "Cursor Movement Style",
+            "Cursor movement style",
         ),
         (tr::editor::tabs::cursor::show(), "Show cursor"),
         (tr::editor::tabs::cursor::size_label(), "Size"),
         (
             tr::editor::tabs::cursor::smooth_movement(),
-            "Smooth Movement",
+            "Smooth movement",
         ),
         (tr::editor::tabs::cursor::style::fast(), "Fast"),
         (
@@ -815,25 +913,25 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::tabs::cursor::style::smooth_description(),
             "Soft, floaty movement",
         ),
-        (tr::editor::tabs::cursor::style_label(), "Cursor Style"),
+        (tr::editor::tabs::cursor::style_label(), "Cursor style"),
         (
             tr::editor::tabs::cursor::svg_cursors(),
-            "High Quality SVG Cursors",
+            "High quality SVG cursors",
         ),
         (tr::editor::tabs::cursor::tension(), "Tension"),
         (tr::editor::tabs::cursor::tilt(), "Tilt"),
         (tr::editor::tabs::keyboard::animation(), "Animation"),
         (
             tr::editor::tabs::keyboard::background_color(),
-            "Background Color",
+            "Background color",
         ),
         (
             tr::editor::tabs::keyboard::background_opacity(),
-            "Background Opacity",
+            "Background opacity",
         ),
         (
             tr::editor::tabs::keyboard::background_settings(),
-            "Background Settings",
+            "Background settings",
         ),
         (tr::editor::tabs::keyboard::behavior(), "Behavior"),
         (tr::editor::tabs::keyboard::beta(), "Beta"),
@@ -849,13 +947,13 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::tabs::keyboard::empty_title(),
             "No keyboard segments yet.",
         ),
-        (tr::editor::tabs::keyboard::fade_duration(), "Fade Duration"),
-        (tr::editor::tabs::keyboard::font_family(), "Font Family"),
-        (tr::editor::tabs::keyboard::font_settings(), "Font Settings"),
-        (tr::editor::tabs::keyboard::font_weight(), "Font Weight"),
+        (tr::editor::tabs::keyboard::fade_duration(), "Fade duration"),
+        (tr::editor::tabs::keyboard::font_family(), "Font family"),
+        (tr::editor::tabs::keyboard::font_settings(), "Font settings"),
+        (tr::editor::tabs::keyboard::font_weight(), "Font weight"),
         (
             tr::editor::tabs::keyboard::generate(),
-            "Generate Keyboard Segments",
+            "Generate keyboard segments",
         ),
         (
             tr::editor::tabs::keyboard::generating(),
@@ -863,11 +961,11 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::editor::tabs::keyboard::grouping_threshold(),
-            "Grouping Threshold",
+            "Grouping threshold",
         ),
         (
             tr::editor::tabs::keyboard::linger_duration(),
-            "Linger Duration",
+            "Linger duration",
         ),
         (
             tr::editor::tabs::keyboard::no_presses(),
@@ -906,18 +1004,18 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         (tr::editor::tabs::keyboard::position(), "Position"),
         (
             tr::editor::tabs::keyboard::regenerate(),
-            "Regenerate Keyboard Segments",
+            "Regenerate keyboard segments",
         ),
         (
             tr::editor::tabs::keyboard::show_modifiers(),
-            "Show Modifiers",
+            "Show modifiers",
         ),
         (
             tr::editor::tabs::keyboard::show_special_keys(),
-            "Show Special Keys",
+            "Show special keys",
         ),
         (tr::editor::tabs::keyboard::size_label(), "Size"),
-        (tr::editor::tabs::keyboard::text_color(), "Text Color"),
+        (tr::editor::tabs::keyboard::text_color(), "Text color"),
         (
             tr::editor::tabs::keyboard::timeline_unavailable(),
             "The project timeline is unavailable.",
@@ -928,30 +1026,30 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         ),
         (tr::editor::tabs::keyboard::title(), "Show keyboard"),
         (tr::editor::tabs::keyboard::uppercase(), "Uppercase"),
-        (tr::editor::tabs::position::bottom_center(), "Bottom Center"),
-        (tr::editor::tabs::position::bottom_left(), "Bottom Left"),
-        (tr::editor::tabs::position::bottom_right(), "Bottom Right"),
+        (tr::editor::tabs::position::bottom_center(), "Bottom center"),
+        (tr::editor::tabs::position::bottom_left(), "Bottom left"),
+        (tr::editor::tabs::position::bottom_right(), "Bottom right"),
         (tr::editor::tabs::position::manual(), "Manual"),
-        (tr::editor::tabs::position::top_center(), "Top Center"),
-        (tr::editor::tabs::position::top_left(), "Top Left"),
-        (tr::editor::tabs::position::middle_left(), "Middle Left"),
+        (tr::editor::tabs::position::top_center(), "Top center"),
+        (tr::editor::tabs::position::top_left(), "Top left"),
+        (tr::editor::tabs::position::middle_left(), "Middle left"),
         (tr::editor::tabs::position::center(), "Center"),
-        (tr::editor::tabs::position::middle_right(), "Middle Right"),
-        (tr::editor::tabs::position::top_right(), "Top Right"),
+        (tr::editor::tabs::position::middle_right(), "Middle right"),
+        (tr::editor::tabs::position::top_right(), "Top right"),
         (
             tr::editor::tabs::sync::auto_description(),
             "Cap calculated these offsets automatically to keep audio in sync with the video. Adjust them if anything still sounds off.",
         ),
         (tr::editor::tabs::sync::auto_synced(), "Auto-synced"),
-        (tr::editor::tabs::sync::camera(), "Camera Offset"),
+        (tr::editor::tabs::sync::camera(), "Camera offset"),
         (
             tr::editor::tabs::sync::description(),
             "Fine-tune source offsets if audio or camera drifts out of sync with the screen recording.",
         ),
-        (tr::editor::tabs::sync::microphone(), "Microphone Offset"),
+        (tr::editor::tabs::sync::microphone(), "Microphone offset"),
         (
             tr::editor::tabs::sync::system_audio(),
-            "System Audio Offset",
+            "System audio offset",
         ),
         (tr::editor::tabs::sync::title(), "Sync"),
         (tr::editor::tabs::weight::bold(), "Bold"),
@@ -1066,11 +1164,11 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::timeline::remove::zoom(),
             "Remove the Zoom track.",
         ),
-        (tr::editor::timeline::scene::camera_only(), "Camera Only"),
+        (tr::editor::timeline::scene::camera_only(), "Camera only"),
         (tr::editor::timeline::scene::default(), "Default"),
         (tr::editor::timeline::scene::floating(), "Floating"),
-        (tr::editor::timeline::scene::hide_camera(), "Hide Camera"),
-        (tr::editor::timeline::scene::split_screen(), "Split Screen"),
+        (tr::editor::timeline::scene::hide_camera(), "Hide camera"),
+        (tr::editor::timeline::scene::split_screen(), "Split screen"),
         (tr::editor::timeline::segment::audio(), "Audio"),
         (
             tr::editor::timeline::segment::automatic_zoom(),
@@ -1115,7 +1213,7 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         (tr::editor::window::aspect::square_ratio(), "Square ⋅1:1"),
         (tr::editor::window::aspect::tall(), "Tall"),
         (tr::editor::window::aspect::tall_ratio(), "Tall ⋅3:4"),
-        (tr::editor::window::aspect::tooltip(), "Aspect Ratio"),
+        (tr::editor::window::aspect::tooltip(), "Aspect ratio"),
         (tr::editor::window::aspect::vertical(), "Vertical"),
         (
             tr::editor::window::aspect::vertical_ratio(),
@@ -1132,32 +1230,18 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::window::audio_segment_changed(),
             "This audio segment changed. Select it and choose a replacement again.",
         ),
-        (tr::editor::window::blank_start::title(), "Start your video"),
+        (
+            tr::editor::window::blank_start::title(),
+            "This project is empty",
+        ),
         (
             tr::editor::window::blank_start::body(),
-            "Pick something to add, or drop files here.",
-        ),
-        (tr::editor::window::blank_start::clips(), "Add clips"),
-        (tr::editor::window::blank_start::keys(), "Add keystrokes"),
-        (
-            tr::editor::window::blank_start::keys_detail(),
-            "Show typing or shortcuts on screen",
+            "Drop a clip here, import one, or record something new.",
         ),
         (
-            tr::editor::window::blank_start::text_item_detail(),
-            "Titles and callouts",
+            tr::editor::window::blank_start::drop_here(),
+            "Drop to add it",
         ),
-        (
-            tr::editor::window::blank_start::music_detail(),
-            "From the library or a file",
-        ),
-        (
-            tr::editor::window::blank_start::image_detail(),
-            "Logos, screenshots, overlays",
-        ),
-        (tr::editor::window::blank_start::text_item(), "Add text"),
-        (tr::editor::window::blank_start::music(), "Add music"),
-        (tr::editor::window::blank_start::image(), "Add an image"),
         (
             tr::editor::window::blank_start::drop_failed(),
             "That sound file could not be added",
@@ -1191,8 +1275,6 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::window::camera3d_lane::prompt(),
             "Add cinematic 3D shots to your recording",
         ),
-        (tr::editor::window::clip_menu::audio(), "AUDIO"),
-        (tr::editor::window::clip_menu::cursor(), "CURSOR"),
         (tr::editor::window::clip_menu::delete(), "Delete clip"),
         (
             tr::editor::window::clip_menu::delete_only_clip(),
@@ -1220,7 +1302,6 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             "Silence this clip's audio",
         ),
         (tr::editor::window::clip_menu::rename(), "Rename clip"),
-        (tr::editor::window::clip_menu::speed(), "SPEED"),
         (tr::editor::window::clip_menu::split(), "Split at playhead"),
         (
             tr::editor::window::clip_menu::split_hint(),
@@ -1228,7 +1309,7 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         ),
         (tr::editor::window::clip_menu::volume(), "Volume"),
         (tr::editor::window::crop(), "Crop"),
-        (tr::editor::window::crop_tooltip(), "Crop Video"),
+        (tr::editor::window::crop_tooltip(), "Crop video"),
         (tr::editor::window::frame::add_tooltip(), "Add a frame"),
         (tr::editor::window::frame::browser(), "Browser"),
         (
@@ -1457,11 +1538,11 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::window::presets::create_new(),
             "Create new preset",
         ),
-        (tr::editor::window::presets::create_title(), "Create Preset"),
+        (tr::editor::window::presets::create_title(), "Create preset"),
         (tr::editor::window::presets::default(), "Default"),
         (tr::editor::window::presets::default_badge(), "Default"),
         (tr::editor::window::presets::delete(), "Delete"),
-        (tr::editor::window::presets::delete_title(), "Delete Preset"),
+        (tr::editor::window::presets::delete_title(), "Delete preset"),
         (
             tr::editor::window::presets::name_placeholder(),
             "Preset name",
@@ -1471,7 +1552,7 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             "No saved presets",
         ),
         (tr::editor::window::presets::rename(), "Rename"),
-        (tr::editor::window::presets::rename_title(), "Rename Preset"),
+        (tr::editor::window::presets::rename_title(), "Rename preset"),
         (
             tr::editor::window::presets::save_settings(),
             "Save settings to preset",
@@ -1509,13 +1590,10 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         (tr::editor::window::track::clear_all(), "Clear all"),
         (tr::editor::window::track::delete(), "Delete"),
         (
-            tr::editor::window::transport::done_splitting(),
-            "Done splitting",
-        ),
-        (
             tr::editor::window::transport::play_pause(),
-            "Play/Pause video",
+            "Play/pause video",
         ),
+        (tr::editor::window::transport::pointer(), "Pointer"),
         (tr::editor::window::transport::speed(), "Preview speed"),
         (tr::editor::window::transport::split(), "Split"),
         (tr::editor::markers::title(), "Markers"),
@@ -1526,7 +1604,6 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         (tr::editor::markers::delete(), "Delete marker"),
         (tr::editor::markers::done(), "Done"),
         (tr::editor::markers::split(), "Split clips at markers"),
-        (tr::editor::markers::finish(), "Done marking"),
         (tr::editor::markers::list(), "Show all markers"),
         (
             tr::editor::markers::mode_tooltip(),
@@ -1559,6 +1636,57 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::window::transport::enhance_card_preview(),
             "Pause the video to see it in the preview.",
         ),
+        (
+            tr::editor::window::timeline_menu::clear_range(),
+            "Clear in and out",
+        ),
+        (
+            tr::editor::window::timeline_menu::delete_range(),
+            "Delete range",
+        ),
+        (
+            tr::editor::window::timeline_menu::delete_selected(),
+            "Delete selected",
+        ),
+        (tr::editor::window::timeline_menu::mark_in(), "Mark in"),
+        (tr::editor::window::timeline_menu::mark_out(), "Mark out"),
+        (
+            tr::editor::window::timeline_menu::playhead_hint(),
+            "Move the playhead into a clip",
+        ),
+        (
+            tr::editor::window::timeline_menu::refused_everything(),
+            "That would cut the whole video.",
+        ),
+        (
+            tr::editor::window::timeline_menu::refused_hold(),
+            "A fullscreen text card holds part of that range.",
+        ),
+        (
+            tr::editor::window::timeline_menu::refused_transition(),
+            "That range touches a transition. Remove the transition first.",
+        ),
+        (
+            tr::editor::window::timeline_menu::trim_end(),
+            "Trim end to playhead",
+        ),
+        (
+            tr::editor::window::timeline_menu::trim_start(),
+            "Trim start to playhead",
+        ),
+        (
+            tr::editor::window::timeline_menu::zoom_to_fit(),
+            "Zoom to fit",
+        ),
+        (
+            tr::editor::window::timeline_menu::zoom_to_range(),
+            "Zoom to range",
+        ),
+        (tr::editor::window::transport::select(), "Select"),
+        (
+            tr::editor::window::transport::select_tooltip(),
+            "Drag to select. Esc to finish.",
+        ),
         (tr::editor::window::transport::zoom_in(), "Zoom in"),
         (tr::editor::window::transport::zoom_out(), "Zoom out"),
         (tr::editor::window::undo(), "Undo"),
@@ -1572,7 +1700,7 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::window::zoom_lane::prompt(),
             "Add zooms automatically",
         ),
-        (tr::ui::coming_soon(), "Coming Soon"),
+        (tr::ui::coming_soon(), "Coming soon"),
         (tr::ui::caption::close(), "Close"),
         (tr::ui::caption::maximize(), "Maximize"),
         (tr::ui::caption::minimize(), "Minimize"),
@@ -1588,7 +1716,7 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::export::turbo::warning(),
             "Other apps may feel a little slower until the export finishes.",
         ),
-        (tr::editor::window::clip_menu::transition(), "TRANSITION"),
+        (tr::editor::window::clip_menu::transition(), "Transition"),
         (tr::editor::window::clip_menu::transition_none(), "None"),
         (tr::editor::window::transition::title(), "Transition"),
         (tr::editor::window::transition::add(), "Add transition"),
@@ -1731,8 +1859,8 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::export::tracks::choose_one(),
             "Choose at least one track to export.",
         ),
-        (tr::editor::export::tracks::cta(), "Export Tracks"),
-        (tr::editor::export::audio::cta(), "Export Audio"),
+        (tr::editor::export::tracks::cta(), "Export tracks"),
+        (tr::editor::export::audio::cta(), "Export audio"),
         (tr::editor::export::audio::exported(), "Audio exported"),
         (tr::editor::export::audio::exporting(), "Exporting audio"),
         (tr::editor::export::audio::file_type(), "File type"),
@@ -1754,11 +1882,11 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         (tr::editor::export::tracks::files(), "Files"),
         (tr::editor::export::tracks::format(), "Tracks"),
         (tr::editor::export::tracks::microphone(), "Microphone"),
-        (tr::editor::export::tracks::open_folder(), "Open Folder"),
+        (tr::editor::export::tracks::open_folder(), "Open folder"),
         (tr::editor::export::tracks::screen(), "Screen"),
         (
             tr::editor::export::tracks::studio_only(),
-            "Separate tracks are only recorded in Studio Mode.",
+            "Separate tracks are only recorded in Studio mode.",
         ),
         (tr::editor::export::tracks::system_audio(), "System audio"),
         (tr::editor::canvas::shape(), "Shape"),
@@ -1779,6 +1907,28 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::export::audio::failed_message(),
             "Try again, or save it somewhere else.",
         ),
+        (tr::editor::window::frame_image::button(), "Still"),
+        (tr::editor::window::frame_image::copied(), "Frame copied"),
+        (tr::editor::window::frame_image::copy(), "Copy frame"),
+        (
+            tr::editor::window::frame_image::copy_text(),
+            "Copy text in frame",
+        ),
+        (tr::editor::window::frame_image::edit(), "Edit frame"),
+        (
+            tr::editor::window::frame_image::link_copied(),
+            "Copied the link",
+        ),
+        (
+            tr::editor::window::frame_image::no_text(),
+            "No text in this frame",
+        ),
+        (tr::editor::window::frame_image::pin(), "Pin frame"),
+        (tr::editor::window::frame_image::reading(), "Reading text"),
+        (
+            tr::editor::window::frame_image::tooltip(),
+            "Use this frame as an image",
+        ),
     ];
     for (translated, literal) in pairs {
         assert_eq!(translated, literal);
@@ -1796,10 +1946,24 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
     for key in FORMATTED {
         assert!(KEYS.contains(key), "{key}");
     }
+    assert_eq!(
+        tr::editor::window::frame_image::capture_name("Demo", "1:05"),
+        "Demo (1:05)"
+    );
+    assert_eq!(
+        tr::editor::window::frame_image::failed("disk full"),
+        "Could not get this frame: disk full"
+    );
+    assert_eq!(
+        tr::editor::window::frame_image::words_copied(1),
+        "Copied 1 word"
+    );
+    assert_eq!(
+        tr::editor::window::frame_image::words_copied(12),
+        "Copied 12 words"
+    );
     assert_eq!(tr::editor::clips::count(1), "1 clip");
     assert_eq!(tr::editor::clips::count(3), "3 clips");
-    assert_eq!(tr::editor::markers::button(1), "1 marker");
-    assert_eq!(tr::editor::markers::button(12), "12 markers");
     assert_eq!(tr::editor::markers::default_name(3), "Marker 3");
     assert_eq!(
         tr::editor::markers::hidden(2),
@@ -1990,7 +2154,7 @@ fn editor_shell_messages_format_like_the_code_they_replaced() {
     let model = "Recommended";
     assert_eq!(
         tr::editor::tabs::captions::download(model),
-        format!("Download {} Model", model)
+        format!("Download {} model", model)
     );
     for percent in [0_u32, 1, 42, 100] {
         assert_eq!(

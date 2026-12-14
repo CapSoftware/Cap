@@ -3,7 +3,8 @@
 # GNOME Shell (with the AppIndicator extension, as Ubuntu ships it) in the
 # user's systemd session and exports the session environment to the user bus.
 set -euo pipefail
-export XDG_RUNTIME_DIR=/run/user/$(id -u)
+XDG_RUNTIME_DIR=/run/user/$(id -u)
+export XDG_RUNTIME_DIR
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 out=${HARNESS_OUT:-/out}
 mkdir -p "$out"
@@ -41,11 +42,17 @@ gsettings set org.gnome.desktop.interface enable-hot-corners false
 gsettings set org.gnome.shell disable-user-extensions false
 gsettings set org.gnome.desktop.interface toolkit-accessibility true
 
+# VIRTUAL_MONITORS="1920x1080 2560x1440" gives the session one virtual
+# monitor per size.
+monitors=()
+for monitor in ${VIRTUAL_MONITORS:-1920x1080}; do
+  monitors+=(--virtual-monitor "$monitor")
+done
 systemctl --user reset-failed gnome-headless.service >/dev/null 2>&1 || true
 systemd-run --user --unit=gnome-headless --collect \
   -p StandardOutput=file:"$out/compositor.log" -p StandardError=inherit \
   ${MUTTER_DEBUG:+-p Environment=MUTTER_DEBUG=$MUTTER_DEBUG -p StandardError=file:"$out/compositor.debug.log"} \
-  gnome-shell --headless --wayland --no-x11 --virtual-monitor 1920x1080 ${GNOME_UNSAFE:+--unsafe-mode}
+  gnome-shell --headless --wayland --no-x11 "${monitors[@]}" ${GNOME_UNSAFE:+--unsafe-mode}
 
 for _ in $(seq 600); do
   [[ -S "$XDG_RUNTIME_DIR/wayland-0" ]] && break
@@ -60,4 +67,14 @@ done
 export WAYLAND_DISPLAY=wayland-0 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=ubuntu:GNOME XDG_SESSION_DESKTOP=ubuntu GSK_RENDERER=cairo "${software[@]}"
 systemctl --user set-environment WAYLAND_DISPLAY=wayland-0
 dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP GSK_RENDERER "${software[@]%%=*}"
+# ShellVersion is available while GNOME still blocks input and clips windows to the primary display.
+shell_log="$out/compositor${MUTTER_DEBUG:+.debug}.log"
+for _ in $(seq 300); do
+  grep -aFq 'GNOME Shell started at ' "$shell_log" && break
+  sleep 0.1
+done
+if ! grep -aFq 'GNOME Shell started at ' "$shell_log"; then
+  echo "gnome-up: GNOME Shell did not finish startup within 30 seconds. See $shell_log" >&2
+  exit 1
+fi
 echo "gnome-up: $(gnome-shell --version) on wayland-0"

@@ -120,7 +120,7 @@ pub struct SessionConfig {
     pub min_transcript_chars: usize,
     pub auto_generate_notes: bool,
     /// How long after a start without a call one that begins is taken as
-    /// the meeting's (Start notes first, then join).
+    /// the meeting's (Start note first, then join).
     pub join_window_ms: u64,
     /// The speech a meeting needs before a call it joined can end it.
     pub joined_call_min_speech_ms: u64,

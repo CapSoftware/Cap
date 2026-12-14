@@ -248,8 +248,8 @@ pub fn is_manual_shortcut_segment(segment: &KeyboardTrackSegment) -> bool {
 /// Whether the keys of `segment` are presses of one combination rather than
 /// characters typed one by one. A key made by hand is one only as a
 /// shortcut. A recorded one is a shortcut struck once or again, or one key
-/// struck again whose label is not that character repeated; letters typed
-/// with a modifier held are still one key per character.
+/// struck again whose label is not that character repeated; several letters
+/// typed with a modifier held are still one key per character.
 fn is_one_combination(segment: &KeyboardTrackSegment) -> bool {
     if is_manual_keyboard_segment(segment) {
         return is_manual_shortcut_text(&segment.display_text);
@@ -261,7 +261,12 @@ fn is_one_combination(segment: &KeyboardTrackSegment) -> bool {
             .all(|key| key.key == segment.keys[0].key);
     let key_per_character = segment.display_text.chars().count() == segment.keys.len();
     if segment.display_text.contains(['⌃', '⌥', '⌘']) {
-        return one_key || !key_per_character;
+        let struck = segment
+            .keys
+            .iter()
+            .filter(|key| !is_modifier_key(&key.key))
+            .count();
+        return one_key || !key_per_character || struck <= 1;
     }
     if !one_key {
         return false;
@@ -494,20 +499,18 @@ impl KeyboardTrackSegment {
         let removes_keys = retained.iter().any(|keep| !keep);
         let chars: Vec<char> = self.display_text.chars().collect();
         // A shortcut is one combination, not typed text: a cut through some
-        // of its presses keeps its label, and it goes only when no key
-        // besides its modifiers is left.
+        // of its presses keeps its label. Shortcut or typed text, it goes
+        // when no key besides its modifiers is left.
         let combination = is_one_combination(self);
-        if removes_keys && combination {
+        if removes_keys {
             let key_left = self
                 .keys
                 .iter()
                 .zip(&retained)
                 .any(|(key, keep)| *keep && !is_modifier_key(&key.key));
-            if !key_left {
+            if !key_left || (!combination && chars.len() != self.keys.len()) {
                 return false;
             }
-        } else if removes_keys && chars.len() != self.keys.len() {
-            return false;
         }
         if removes_keys && !combination {
             self.display_text = chars
@@ -584,7 +587,9 @@ impl KeyboardTrackSegment {
         if left.keys.is_empty() || right.keys.is_empty() {
             return None;
         }
-        if combination && !(struck(&left) && struck(&right)) {
+        // A modifier held over typed keys shows with them, so typed text is
+        // held to this as a shortcut is.
+        if !(struck(&left) && struck(&right)) {
             return None;
         }
         Some((left, right))
@@ -2989,6 +2994,161 @@ mod timing_tests {
         assert!(cut.ripple_delete(11.0, 12.0, 1.0));
         assert_eq!(cut.display_text, "⌥ac");
         assert_eq!(cut.keys.len(), 3);
+    }
+
+    /// One key struck under a modifier is a shortcut even when its presses
+    /// match its label one to one: it is not split from its modifier, and it
+    /// goes with its key.
+    #[test]
+    fn one_key_struck_under_a_modifier_stays_with_its_modifier() {
+        let option_k = || {
+            let mut segment = typed_segment();
+            segment.start = 10.0;
+            segment.end = 12.0;
+            segment.display_text = "⌥K".into();
+            segment.keys = [("LAlt", 0.0), ("K", 400.0)]
+                .into_iter()
+                .map(|(key, time_offset)| KeyPressDisplay {
+                    key: key.into(),
+                    time_offset,
+                })
+                .collect();
+            segment
+        };
+        assert!(option_k().split_at(10.3).is_none());
+        assert!(!option_k().ripple_delete(10.35, 10.45, 0.1));
+
+        let mut modifier_cut = option_k();
+        assert!(modifier_cut.ripple_delete(9.95, 10.05, 0.1));
+        assert_eq!(modifier_cut.display_text, "⌥K");
+        assert_eq!(modifier_cut.keys.len(), 1);
+    }
+
+    /// A modifier held over typed keys shows with them: a split before the
+    /// first of them is refused, as for a shortcut, and one between them
+    /// leaves the modifier with the keys before it.
+    #[test]
+    fn a_split_never_leaves_a_held_modifier_on_its_own() {
+        let typed = |keys: &[(&str, f64)]| {
+            group_key_events(&events(keys), 1500.0, 1000.0, true, true).remove(0)
+        };
+        let shift_tab = typed(&[("LShift", 10.0), ("Tab", 10.4)]);
+        assert_eq!(shift_tab.display_text, "⇧⇥");
+        assert!(shift_tab.split_at(10.2).is_none());
+
+        let option_letters = typed(&[("LAlt", 10.0), ("a", 10.4), ("b", 10.8)]);
+        assert_eq!(option_letters.display_text, "⌥ab");
+        assert!(option_letters.split_at(10.2).is_none());
+        let (left, right) = option_letters.split_at(10.6).unwrap();
+        assert_eq!(left.display_text, "⌥a");
+        assert_eq!(right.display_text, "b");
+    }
+
+    /// A cut that takes every typed key from under a held modifier takes the
+    /// key press with it; a cut over the modifier alone leaves the keys.
+    #[test]
+    fn a_cut_never_leaves_a_held_modifier_on_its_own() {
+        let typed = |keys: &[(&str, f64)]| {
+            group_key_events(&events(keys), 1500.0, 1000.0, true, true).remove(0)
+        };
+        assert!(!typed(&[("LShift", 10.0), ("Tab", 10.4)]).ripple_delete(10.3, 10.5, 0.2));
+        let option_letters = || typed(&[("LOption", 10.0), ("a", 10.4), ("b", 10.8)]);
+        assert_eq!(option_letters().display_text, "⌥ab");
+        assert!(!option_letters().ripple_delete(10.3, 11.0, 0.7));
+
+        let mut one_letter_left = option_letters();
+        assert!(one_letter_left.ripple_delete(10.3, 10.5, 0.2));
+        assert_eq!(one_letter_left.display_text, "⌥b");
+
+        let mut modifier_cut = option_letters();
+        assert!(modifier_cut.ripple_delete(9.9, 10.1, 0.2));
+        assert_eq!(modifier_cut.display_text, "ab");
+        assert_eq!(modifier_cut.keys.len(), 2);
+    }
+
+    /// A modifier recorded on its own is a key press of its own: a cut that
+    /// takes none of its keys leaves it.
+    #[test]
+    fn a_modifier_recorded_alone_survives_a_cut_beside_its_press() {
+        let alone = || {
+            group_key_events(&events(&[("LOption", 10.0)]), 1500.0, 1000.0, true, true).remove(0)
+        };
+        assert_eq!(alone().display_text, "⌥");
+        for (cut_start, cut_end) in [(10.5, 10.8), (9.0, 9.5)] {
+            let mut segment = alone();
+            assert!(segment.ripple_delete(cut_start, cut_end, cut_end - cut_start));
+            assert_eq!(segment.display_text, "⌥");
+            assert_eq!(segment.keys.len(), 1);
+            assert_eq!(segment.keys[0].time_offset, 0.0);
+        }
+    }
+
+    /// A named key struck again with no modifier, and a Shift shortcut struck
+    /// again, are combinations too: both halves of a split keep the label.
+    #[test]
+    fn a_repeated_named_key_and_a_repeated_shift_shortcut_stay_whole() {
+        let cases: [(&[&str], &str, &str); 2] = [(&[], "F5", "F5"), (&["LShift"], "Tab", "⇧⇥")];
+        for (modifiers, key, label) in cases {
+            let segment = repeated_shortcut(modifiers, key, &[1000.0, 2200.0]);
+            assert_eq!(segment.display_text, label);
+            let (left, right) = segment.split_at(1.6).unwrap();
+            assert_eq!(left.display_text, label);
+            assert_eq!(right.display_text, label);
+            assert_eq!((left.keys.len(), right.keys.len()), (1, 1));
+
+            let mut cut = segment.clone();
+            assert!(cut.ripple_delete(0.95, 1.05, 0.1));
+            assert_eq!(cut.display_text, label);
+            assert_eq!(cut.keys.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_hand_made_shortcut_is_not_split_from_its_modifier() {
+        let mut segment: KeyboardTrackSegment = serde_json::from_value(serde_json::json!({
+            "id": format!("{MANUAL_KEYBOARD_PREFIX}1"),
+            "start": 2.0,
+            "end": 3.0,
+            "displayText": "⌘K",
+            "keys": []
+        }))
+        .unwrap();
+        segment.keys = manual_key_presses(&segment.display_text);
+        assert_eq!(segment.keys.len(), 2);
+        assert!(segment.split_at(2.03).is_none());
+        assert!(segment.split_at(2.5).is_none());
+    }
+
+    #[test]
+    fn a_doubled_typed_letter_divides_with_its_keys() {
+        let segment = group_key_events(
+            &events(&[("a", 10.0), ("a", 10.4)]),
+            1500.0,
+            1000.0,
+            true,
+            true,
+        )
+        .remove(0);
+        assert_eq!(segment.display_text, "aa");
+        let (left, right) = segment.split_at(10.2).unwrap();
+        assert_eq!(left.display_text, "a");
+        assert_eq!(right.display_text, "a");
+    }
+
+    #[test]
+    fn a_cut_through_a_repeated_shortcut_rebases_the_presses_left() {
+        let mut segment = repeated_shortcut(&["LMeta"], "c", &[1000.0, 2200.0, 3400.0]);
+        let start = segment.start;
+        assert!(segment.ripple_delete(2.15, 2.25, 0.1));
+        assert_eq!(segment.start, start);
+        let times: Vec<f64> = segment
+            .keys
+            .iter()
+            .map(|key| start + key.time_offset / 1000.0)
+            .collect();
+        assert_eq!(times.len(), 2);
+        assert!((times[0] - 1.0).abs() < 1e-9, "{times:?}");
+        assert!((times[1] - 3.3).abs() < 1e-9, "{times:?}");
     }
 
     /// One shortcut struck at each of `times_ms`, as the recording groups it.

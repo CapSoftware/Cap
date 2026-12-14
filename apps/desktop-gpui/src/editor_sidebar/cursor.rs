@@ -50,23 +50,35 @@ impl CursorCard {
     }
 }
 
+const MACOS_TAHOE_MAJOR_VERSION: u32 = 26;
+
 fn cursor_cards() -> [CursorCard; 5] {
-    if cfg!(target_os = "windows") {
-        [
+    cursor_cards_for(host_cursor_family())
+}
+
+fn cursor_cards_for(host: CursorFamily) -> [CursorCard; 5] {
+    match host {
+        CursorFamily::Windows => [
             CursorCard::Default,
             CursorCard::Family(CursorFamily::Windows),
-            CursorCard::Family(CursorFamily::MacOS),
             CursorCard::Family(CursorFamily::MacOSTahoe),
+            CursorCard::Family(CursorFamily::MacOS),
             CursorCard::Circle,
-        ]
-    } else {
-        [
+        ],
+        CursorFamily::MacOSTahoe => [
+            CursorCard::Default,
+            CursorCard::Family(CursorFamily::MacOSTahoe),
+            CursorCard::Family(CursorFamily::MacOS),
+            CursorCard::Family(CursorFamily::Windows),
+            CursorCard::Circle,
+        ],
+        CursorFamily::MacOS => [
             CursorCard::Default,
             CursorCard::Family(CursorFamily::MacOS),
             CursorCard::Family(CursorFamily::MacOSTahoe),
             CursorCard::Family(CursorFamily::Windows),
             CursorCard::Circle,
-        ]
+        ],
     }
 }
 
@@ -81,8 +93,17 @@ fn selected_card(cursor_type: &CursorType) -> CursorCard {
 }
 
 fn host_cursor_family() -> CursorFamily {
-    if cfg!(target_os = "windows") {
+    host_cursor_family_for(
+        cfg!(target_os = "windows"),
+        crate::platform::macos_major_version(),
+    )
+}
+
+fn host_cursor_family_for(is_windows: bool, macos_major: Option<u32>) -> CursorFamily {
+    if is_windows {
         CursorFamily::Windows
+    } else if macos_major.is_none_or(|major| major >= MACOS_TAHOE_MAJOR_VERSION) {
+        CursorFamily::MacOSTahoe
     } else {
         CursorFamily::MacOS
     }
@@ -419,6 +440,52 @@ mod tests {
         ] {
             assert!(cards.contains(&CursorCard::Family(family)), "{family:?}");
         }
+    }
+
+    #[test]
+    fn host_family_and_card_order_follow_macos_version() {
+        for version in [Some(26), Some(27), None] {
+            let host = host_cursor_family_for(false, version);
+            assert_eq!(host, CursorFamily::MacOSTahoe);
+            assert_eq!(
+                cursor_cards_for(host),
+                [
+                    CursorCard::Default,
+                    CursorCard::Family(CursorFamily::MacOSTahoe),
+                    CursorCard::Family(CursorFamily::MacOS),
+                    CursorCard::Family(CursorFamily::Windows),
+                    CursorCard::Circle,
+                ]
+            );
+        }
+
+        for version in [Some(14), Some(15)] {
+            let host = host_cursor_family_for(false, version);
+            assert_eq!(host, CursorFamily::MacOS);
+            assert_eq!(
+                cursor_cards_for(host),
+                [
+                    CursorCard::Default,
+                    CursorCard::Family(CursorFamily::MacOS),
+                    CursorCard::Family(CursorFamily::MacOSTahoe),
+                    CursorCard::Family(CursorFamily::Windows),
+                    CursorCard::Circle,
+                ]
+            );
+        }
+
+        let windows = host_cursor_family_for(true, None);
+        assert_eq!(windows, CursorFamily::Windows);
+        assert_eq!(
+            cursor_cards_for(windows),
+            [
+                CursorCard::Default,
+                CursorCard::Family(CursorFamily::Windows),
+                CursorCard::Family(CursorFamily::MacOSTahoe),
+                CursorCard::Family(CursorFamily::MacOS),
+                CursorCard::Circle,
+            ]
+        );
     }
 
     #[test]

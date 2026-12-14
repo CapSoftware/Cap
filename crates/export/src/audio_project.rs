@@ -116,6 +116,7 @@ pub fn create_audio_only_project(
                     cursor: None,
                     keyboard: None,
                     display_notch: None,
+                    audio_only: false,
                     cursor_shape_version: None,
                 }],
                 cursors: Cursors::default(),
@@ -186,6 +187,7 @@ pub fn create_blank_project(
                     cursor: None,
                     keyboard: None,
                     display_notch: None,
+                    audio_only: false,
                     cursor_shape_version: None,
                 }],
                 cursors: Cursors::default(),
@@ -328,26 +330,33 @@ mod tests {
     }
 
     fn write_tone(path: &Path, seconds: f64) {
+        write_tone_channels(path, seconds, 2);
+    }
+
+    fn write_tone_channels(path: &Path, seconds: f64, channels: u16) {
         let rate = 48_000u32;
+        let frame_bytes = channels * 2;
         let frames = (seconds * f64::from(rate)) as u32;
-        let mut bytes = Vec::with_capacity(44 + frames as usize * 4);
+        let data_bytes = frames * u32::from(frame_bytes);
+        let mut bytes = Vec::with_capacity(44 + data_bytes as usize);
         bytes.extend_from_slice(b"RIFF");
-        bytes.extend_from_slice(&(36 + frames * 4).to_le_bytes());
+        bytes.extend_from_slice(&(36 + data_bytes).to_le_bytes());
         bytes.extend_from_slice(b"WAVEfmt ");
         bytes.extend_from_slice(&16u32.to_le_bytes());
         bytes.extend_from_slice(&1u16.to_le_bytes());
-        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&channels.to_le_bytes());
         bytes.extend_from_slice(&rate.to_le_bytes());
-        bytes.extend_from_slice(&(rate * 4).to_le_bytes());
-        bytes.extend_from_slice(&4u16.to_le_bytes());
+        bytes.extend_from_slice(&(rate * u32::from(frame_bytes)).to_le_bytes());
+        bytes.extend_from_slice(&frame_bytes.to_le_bytes());
         bytes.extend_from_slice(&16u16.to_le_bytes());
         bytes.extend_from_slice(b"data");
-        bytes.extend_from_slice(&(frames * 4).to_le_bytes());
+        bytes.extend_from_slice(&data_bytes.to_le_bytes());
         for frame in 0..frames {
             let t = f64::from(frame) / f64::from(rate);
             let value = ((t * 440.0 * std::f64::consts::TAU).sin() * 12_000.0) as i16;
-            bytes.extend_from_slice(&value.to_le_bytes());
-            bytes.extend_from_slice(&value.to_le_bytes());
+            for _ in 0..channels {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
         }
         std::fs::write(path, bytes).unwrap();
     }
@@ -404,6 +413,68 @@ mod tests {
             .is_err()
         );
         assert!(project.join("recording-meta.json").is_file());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_saved_voiceover_alone_exports_at_its_timeline_position_past_the_video() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("Voiceover.cap");
+        let meta = create_blank_project(&project, "Voiceover").unwrap();
+        let recordings =
+            cap_rendering::ProjectRecordingsMeta::new(&project, meta.studio_meta().unwrap())
+                .unwrap();
+        let mut config = cap_project::ProjectConfiguration::load(&project).unwrap();
+        assert!(!crate::audio::has_audio(&recordings, &config));
+        let audio = project.join("assets/audio");
+        std::fs::create_dir_all(&audio).unwrap();
+        write_tone_channels(&audio.join("voiceover.wav"), 1.0, 1);
+        let timeline = config.timeline.as_mut().unwrap();
+        timeline.segments[0].end = 0.5;
+        timeline.audio_segments = serde_json::from_value(serde_json::json!([{
+            "path": "assets/audio/voiceover.wav", "start": 0.25, "end": 1.25, "duration": 1.0
+        }]))
+        .unwrap();
+        config.write(&project).unwrap();
+
+        let output = dir.path().join("Voiceover.wav");
+        crate::audio::export_audio(
+            project.clone(),
+            None,
+            crate::audio::AudioExportFormat::Wav,
+            output.clone(),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let wav = std::fs::read(&output).unwrap();
+        let rate = u32::from_le_bytes(wav[24..28].try_into().unwrap()) as usize;
+        let frames = &wav[44..];
+        let bytes_per_second = rate * 4;
+        assert_eq!(frames.len(), bytes_per_second * 5 / 4);
+        assert!(frames[..bytes_per_second / 4].iter().all(|&byte| byte == 0));
+        assert!(
+            frames[bytes_per_second..]
+                .chunks_exact(2)
+                .any(|sample| { i16::from_le_bytes([sample[0], sample[1]]).unsigned_abs() > 1000 })
+        );
+
+        std::fs::remove_file(audio.join("voiceover.wav")).unwrap();
+        let missing = crate::audio::export_audio(
+            project,
+            None,
+            crate::audio::AudioExportFormat::Wav,
+            output.clone(),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            |_| {},
+        )
+        .await;
+        assert!(missing.is_err());
+        assert_eq!(std::fs::read(output).unwrap(), wav);
+
+        let segment = &mut config.timeline.as_mut().unwrap().audio_segments[0];
+        segment.enabled = false;
+        assert!(!crate::audio::has_audio(&recordings, &config));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

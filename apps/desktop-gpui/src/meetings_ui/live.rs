@@ -367,24 +367,70 @@ fn seeded(_cx: &App) -> bool {
     false
 }
 
+fn check_requested_event<'a>(
+    source: &StartSource,
+    prompts: &[Prompt],
+    find: impl FnOnce(&str) -> Option<&'a CalendarEvent>,
+    now: chrono::DateTime<chrono::Utc>,
+    near_end_ms: u64,
+) -> Result<(), MeetingError> {
+    let id = match source {
+        StartSource::Event(id)
+        | StartSource::Into {
+            event_id: Some(id), ..
+        } => id,
+        StartSource::Prompt(id) => {
+            let prompt = prompts
+                .iter()
+                .find(|prompt| prompt.id == *id)
+                .ok_or(MeetingError::PromptGone)?;
+            if prompt.kind == cap_meetings::prompt::PromptKind::Detected {
+                return Ok(());
+            }
+            let event = prompt
+                .event
+                .as_ref()
+                .filter(|e| e.end > now)
+                .ok_or(MeetingError::PromptGone)?;
+            &event.id
+        }
+        _ => return Ok(()),
+    };
+    let event = find(id).ok_or(MeetingError::NotFound)?;
+    if event.status == cap_calendar::EventStatus::Cancelled
+        || (now - event.end.max(event.start)).num_milliseconds() > near_end_ms as i64
+    {
+        return Err(MeetingError::NotFound);
+    }
+    Ok(())
+}
+
+pub(super) fn start_requested(
+    meetings: &mut Meetings,
+    source: StartSource,
+    cx: &mut Context<Meetings>,
+) -> Result<String, MeetingError> {
+    check_requested_event(
+        &source,
+        meetings.prompts(),
+        |key| meetings.find_event(key),
+        chrono::Utc::now(),
+        meetings.settings().session_config().near_event_end_ms,
+    )?;
+    meetings.start_recording(source, cx)
+}
+
 pub fn start(source: StartSource, cx: &mut App) -> Result<String, MeetingError> {
     #[cfg(debug_assertions)]
     if seeded(cx) {
         return Ok(debug::start(source, cx));
     }
-    update_meetings(cx, |meetings, cx| meetings.start_recording(source, cx))
+    update_meetings(cx, |meetings, cx| start_requested(meetings, source, cx))
         .unwrap_or(Err(MeetingError::Disabled))
 }
 
 pub fn start_or_set_up(source: StartSource, cx: &mut App) {
-    if !can_record(cx) {
-        crate::meetings_ui::setup::open(cx);
-        return;
-    }
-    match start(source, cx) {
-        Ok(doc_id) => crate::meetings_ui::documents::open_to_type(doc_id, cx),
-        Err(error) => crate::meetings_ui::documents::start_failed(error, cx),
-    }
+    crate::meetings_ui::documents::start_listening(source, cx);
 }
 
 pub fn stop(reason: StopReason, cx: &mut App) {

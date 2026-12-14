@@ -1,6 +1,7 @@
 import {
 	deleteRecoveredRecordingSpool,
-	recoverOrphanedRecordingSpools,
+	listRecordingSpoolSessions,
+	recoverRecordingSpoolSession,
 } from "@cap/recorder-core";
 import { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -9,11 +10,13 @@ import { formatRecordedDuration } from "../shared/format-duration";
 import { mountPageNav } from "../shared/page-nav";
 import { sendServiceWorkerMessage } from "../shared/runtime";
 import {
+	COMPLETED_SPOOLS_KEY,
 	clearAuth,
 	defaultSettings,
 	FAILED_RECORDINGS_KEY,
 	type FailedRecording,
 	loadAuth,
+	loadCompletedSpoolIds,
 	loadFailedRecordings,
 	loadSettings,
 	loadSharedRecordingState,
@@ -51,11 +54,18 @@ const isActiveRecordingPhase = (phase: string | undefined) =>
 // hold bytes, and also surfaces spools stranded by a crash before the
 // offscreen sweep could record them (those have no metadata yet).
 const loadRecoveredRecordings = async (): Promise<FailedRecording[]> => {
-	const [failed, spools, recordingState] = await Promise.all([
+	const [failed, sessions, recordingState, completed] = await Promise.all([
 		loadFailedRecordings(),
-		recoverOrphanedRecordingSpools(),
+		listRecordingSpoolSessions(),
 		loadSharedRecordingState().catch(() => null),
+		loadCompletedSpoolIds(),
 	]);
+	const spools = sessions.filter(
+		(spool) =>
+			spool.chunkCount > 0 &&
+			spool.totalBytes > 0 &&
+			!completed.has(spool.sessionId),
+	);
 	const spoolSessions = new Set(spools.map((spool) => spool.sessionId));
 	const knownSessions = new Set(failed.map((entry) => entry.sessionId));
 	const entries = failed.filter((entry) => spoolSessions.has(entry.sessionId));
@@ -66,7 +76,6 @@ const loadRecoveredRecordings = async (): Promise<FailedRecording[]> => {
 		const now = Date.now();
 		for (const spool of spools) {
 			if (knownSessions.has(spool.sessionId)) continue;
-			if (spool.totalBytes <= 0) continue;
 			if (now - spool.updatedAt < SPOOL_MIN_IDLE_MS) continue;
 			entries.push({
 				sessionId: spool.sessionId,
@@ -112,7 +121,11 @@ function RecoveredRecordingsSection() {
 			changes: Record<string, chrome.storage.StorageChange>,
 			areaName: string,
 		) => {
-			if (areaName !== "local" || !changes[FAILED_RECORDINGS_KEY]) return;
+			if (
+				areaName !== "local" ||
+				(!changes[FAILED_RECORDINGS_KEY] && !changes[COMPLETED_SPOOLS_KEY])
+			)
+				return;
 			refresh();
 		};
 		chrome.storage.onChanged.addListener(handleStorageChange);
@@ -141,10 +154,10 @@ function RecoveredRecordingsSection() {
 
 	const download = (entry: FailedRecording) =>
 		runAction(entry.sessionId, async () => {
-			const spools = await recoverOrphanedRecordingSpools();
-			const spool = spools.find(
-				(candidate) => candidate.sessionId === entry.sessionId,
-			);
+			const completed = await loadCompletedSpoolIds();
+			const spool = completed.has(entry.sessionId)
+				? null
+				: await recoverRecordingSpoolSession(entry.sessionId);
 			if (!spool || spool.blob.size === 0) {
 				refresh();
 				throw new Error("The recorded data is no longer available.");

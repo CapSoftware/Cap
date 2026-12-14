@@ -162,6 +162,20 @@ test("dependency verification handles overlapping patches without changing the c
 	patch("zed-quiet-show.patch");
 	writeFileSync(path.join(upstream, "warp.rs"), "staged atlas writes\n");
 	patch("zed-warp-atlas.patch");
+	writeFileSync(path.join(upstream, "geometry.rs"), "exact popup placement\n");
+	patch("zed-x11-geometry.patch");
+	writeFileSync(path.join(upstream, "layer.rs"), "layer margins\n");
+	patch("zed-wayland-placement.patch");
+	writeFileSync(path.join(upstream, "removed.rs"), "freed textures skipped\n");
+	patch("zed-atlas-removed-texture.patch");
+	writeFileSync(path.join(upstream, "unmap.rs"), "overlays leave together\n");
+	patch("zed-wayland-unmap.patch");
+	writeFileSync(path.join(upstream, "outputs.rs"), "outputs dropped\n");
+	patch("zed-wayland-outputs.patch");
+	writeFileSync(path.join(upstream, "drag.rs"), "files dragged out\n");
+	patch("zed-wayland-drag.patch");
+	writeFileSync(path.join(upstream, "emoji.rs"), "colour emoji\n");
+	patch("zed-linux-emoji.patch");
 	const script = path.join(cap, "scripts/prepare-gpui-dependency.sh");
 	writeFileSync(
 		script,
@@ -237,6 +251,29 @@ test("dependency verification handles overlapping patches without changing the c
 	);
 
 	git(zed, "apply", path.join(cap, patchDirectory, "zed-linux.patch"));
+
+	await t.test(
+		"a checkout without the last patch in the stack fails loudly",
+		() => {
+			git(
+				zed,
+				"apply",
+				"--reverse",
+				path.join(cap, patchDirectory, "zed-wayland-unmap.patch"),
+			);
+			const before = fingerprint();
+			const result = run(cap, "bash", [script]);
+			assert.equal(result.status, 1);
+			assert.match(
+				result.stderr,
+				/does not contain Cap's pinned GPUI patch: .*zed-wayland-unmap\.patch/,
+			);
+			assert.deepEqual(fingerprint(), before);
+			assert.equal(existsSync(path.join(zed, "unmap.rs")), false);
+		},
+	);
+
+	git(zed, "apply", path.join(cap, patchDirectory, "zed-wayland-unmap.patch"));
 	git(cap, "init", "--quiet");
 	git(cap, "config", "user.name", "Fixture");
 	git(cap, "config", "user.email", "fixture@example.invalid");

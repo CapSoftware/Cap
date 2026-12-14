@@ -1,4 +1,6 @@
-use cap_project::{CursorClickEvent, CursorEvents, CursorMoveEvent, ProjectConfiguration, XY};
+use cap_project::{
+    CursorClickEvent, CursorEvents, CursorMoveEvent, ProjectConfiguration, XY, ZoomSide,
+};
 use cap_rendering::ZoomTransformTimeline;
 
 fn project() -> ProjectConfiguration {
@@ -52,14 +54,52 @@ fn cursor(clip: u32) -> CursorEvents {
 
 #[test]
 fn incremental_export_zoom_matches_eager_across_clips_transitions_and_seeks() {
-    let project = project();
+    assert_export_zoom_equivalence(&project());
+}
+
+#[test]
+fn incremental_export_zoom_matches_eager_with_independent_speeds_and_cuts() {
+    let mut project = project();
+    let timeline = project.timeline.as_mut().expect("timeline");
+    timeline.zoom_segments = serde_json::from_value(serde_json::json!([
+        {"start": 0.0, "end": 6.0, "amount": 2.0, "mode": "auto", "inSpeed": 0.25, "outSpeed": 0.25},
+        {"start": 6.0, "end": 9.0, "amount": 3.0, "mode": {"manual": {"x": 0.2, "y": 0.8}}, "inSpeed": 3.0, "outSpeed": 0.5},
+        {"start": 11.0, "end": 14.0, "amount": 1.6, "mode": "auto", "instantIn": true, "outSpeed": 1.5},
+        {"start": 18.0, "end": 25.0, "amount": 2.2, "mode": {"manual": {"x": 0.9, "y": 0.1}}, "instantOut": true}
+    ]))
+    .expect("zoom segments");
+    let decoded: Vec<_> = timeline
+        .zoom_segments
+        .iter()
+        .map(|zoom| {
+            (
+                zoom.transition_speed(ZoomSide::In),
+                zoom.transition_speed(ZoomSide::Out),
+                zoom.cuts(ZoomSide::In),
+                zoom.cuts(ZoomSide::Out),
+            )
+        })
+        .collect();
+    assert_eq!(
+        decoded,
+        [
+            (0.25, 0.25, false, false),
+            (3.0, 0.5, false, false),
+            (1.0, 1.5, true, false),
+            (1.0, 1.0, false, true),
+        ]
+    );
+    assert_export_zoom_equivalence(&project);
+}
+
+fn assert_export_zoom_equivalence(project: &ProjectConfiguration) {
     for clip in 0..2 {
         let cursor = cursor(clip);
         for outgoing in [false, true] {
             let make = || {
                 if outgoing {
                     ZoomTransformTimeline::from_project_for_outgoing_clip(
-                        &project,
+                        project,
                         &cursor,
                         30.0,
                         XY::new(1920, 1080),
@@ -68,7 +108,7 @@ fn incremental_export_zoom_matches_eager_across_clips_transitions_and_seeks() {
                     )
                 } else {
                     ZoomTransformTimeline::from_project_for_clip(
-                        &project,
+                        project,
                         &cursor,
                         30.0,
                         XY::new(1920, 1080),
