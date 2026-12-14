@@ -1,7 +1,7 @@
 use std::{fs, io, path::Path};
 
 pub fn bytes(path: &Path) -> io::Result<u64> {
-    let meta = fs::symlink_metadata(path)?;
+    let meta = fs::metadata(path)?;
     if meta.is_file() {
         return Ok(meta.len());
     }
@@ -21,6 +21,21 @@ pub fn bytes(path: &Path) -> io::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn follows_a_linked_bundle_but_skips_links_inside_it() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let bundle = root.path().join("original.cap");
+        let linked = root.path().join("linked.cap");
+        fs::create_dir(&bundle).unwrap();
+        fs::write(bundle.join("video.mp4"), [0; 32]).unwrap();
+        symlink(bundle.join("video.mp4"), bundle.join("alias.mp4")).unwrap();
+        symlink(&bundle, &linked).unwrap();
+        assert_eq!(bytes(&linked).unwrap(), 32);
+    }
 
     #[test]
     fn measures_each_bundle_independently_including_nested_media() {
