@@ -1812,12 +1812,43 @@ fn even_padding() {
 /// are written with exact timing and never pass through the recorder.
 #[test]
 fn recorded_studio_audio() {
+    check_recorded_audio(catalog::recorded_studio(report::tier()));
+}
+
+#[test]
+fn wireless_microphones_in_export() {
+    use cap_verify::pipeline::{Delivery, WirelessMic};
+    let mut spec = catalog::recorded_studio(report::tier());
+    spec.name = "wireless-microphones".into();
+    let mut segment = spec.segments.remove(0);
+    segment.duration = 2.5;
+    segment.mic_delay = Some(0.0);
+    segment.screen.delivery = Delivery::Steady;
+    let camera = segment.camera.as_mut().unwrap();
+    camera.delivery = Delivery::Steady;
+    camera.start_delay = 0.0;
+    spec.segments = [(16_000, 85, -150), (24_000, 160, 200), (48_000, 280, -80)]
+        .into_iter()
+        .map(
+            |(rate, delay_ms, clock_ppm)| cap_verify::pipeline::RecordedSegment {
+                wireless_mic: Some(WirelessMic {
+                    rate,
+                    delay_ms,
+                    clock_ppm,
+                }),
+                ..segment.clone()
+            },
+        )
+        .collect();
+    check_recorded_audio(spec);
+}
+
+fn check_recorded_audio(spec: cap_verify::pipeline::RecordedSpec) {
     use cap_verify::{
         audio_code::{self, AudioSource, MARKER_SECS},
         media,
         video_code::StreamKind,
     };
-    let spec = catalog::recorded_studio(report::tier());
     let id = case_id(
         &format!("rec-{}", spec.name),
         "full-audio",
@@ -1860,6 +1891,8 @@ fn recorded_studio_audio() {
                     let mut doubled = Vec::new();
                     let mut off = Vec::new();
                     let mut checked = 0;
+                    let mut worst_ms = 0.0_f64;
+                    let mut worst_residual_ms = 0.0_f64;
                     for (source, emitted_from) in [
                         (
                             AudioSource::Mic,
@@ -1923,14 +1956,22 @@ fn recorded_studio_audio() {
                                     continue;
                                 }
                                 let slot = (t * 30.0).floor() as u32;
-                                let Some(shown) = frames.iter().position(|f| {
-                                    f.readout.get(StreamKind::Screen).marker().is_some_and(|m| {
-                                        usize::from(m.segment) == clip && m.index == slot
-                                    })
-                                }) else {
+                                let marker_time = |kind| {
+                                    frames
+                                        .iter()
+                                        .find(|f| {
+                                            f.readout.get(kind).marker().is_some_and(|m| {
+                                                usize::from(m.segment) == clip && m.index == slot
+                                            })
+                                        })
+                                        .map(|f| f.pts_secs)
+                                };
+                                let Some(shown_at) = marker_time(StreamKind::Screen) else {
+                                    if segment.wireless_mic.is_some() {
+                                        missing.push(format!("screen {slot} in clip {clip}"));
+                                    }
                                     continue;
                                 };
-                                let shown_at = shown as f64 * frame;
                                 let hits: Vec<_> = heard
                                     .iter()
                                     .filter(|h| {
@@ -1947,15 +1988,47 @@ fn recorded_studio_audio() {
                                     [] => missing.push(what),
                                     [h] => {
                                         checked += 1;
-                                        let av = h.time_secs - shown_at;
-                                        if av.abs() > frame + 0.005 {
-                                            off.push(format!("{what} {:+.1} ms", av * 1000.0));
+                                        let mut measure = |track: &str, shown: f64| {
+                                            let av = h.time_secs - shown;
+                                            worst_ms = worst_ms.max(av.abs() * 1000.0);
+                                            let phase = t - f64::from(slot) * frame;
+                                            let residual = av - phase;
+                                            worst_residual_ms =
+                                                worst_residual_ms.max(residual.abs() * 1000.0);
+                                            if av.abs() > frame + 0.005
+                                                || (segment.wireless_mic.is_some()
+                                                    && residual.abs() > 0.01)
+                                            {
+                                                off.push(format!(
+                                                    "{what} vs {track} {:+.1} ms from frame start, {:+.1} ms from marker",
+                                                    av * 1000.0, residual * 1000.0
+                                                ));
+                                            }
+                                        };
+                                        measure("screen", shown_at);
+                                        if segment.wireless_mic.is_some()
+                                            && source == AudioSource::Mic
+                                        {
+                                            if let Some(at) = marker_time(StreamKind::Camera) {
+                                                measure("camera", at);
+                                            } else {
+                                                missing
+                                                    .push(format!("camera {slot} in clip {clip}"));
+                                            }
                                         }
                                     }
                                     _ => doubled.push(what),
                                 }
                             }
                         }
+                    }
+                    case.measure("sync", "max-absolute-ms", worst_ms);
+                    case.measure("sync", "max-marker-error-ms", worst_residual_ms);
+                    eprintln!(
+                        "{checked} audio markers checked, max offset from frame start {worst_ms:.2} ms, max marker error {worst_residual_ms:.2} ms"
+                    );
+                    if checked == 0 {
+                        case.problem("sync", "no audio markers matched video");
                     }
                     if !missing.is_empty() || !doubled.is_empty() {
                         case.problem(
@@ -1973,7 +2046,7 @@ fn recorded_studio_audio() {
                         case.problem(
                             "sync",
                             format!(
-                                "{} of {checked} recorded markers out of sync with the screen frame emitted with them (limit one frame + 5 ms): {}",
+                                "{} checks failed for {checked} recorded markers (limit one frame + 5 ms from frame start, 10 ms from scheduled wireless marker): {}",
                                 off.len(),
                                 off[..off.len().min(3)].join("; ")
                             ),
