@@ -34,10 +34,10 @@ export class CheckpointJobs {
 			hasKey ??
 			(words
 				? () => true
-				: async () =>
-						(
-							await import(new URL("transcribe.mjs", engine))
-						).providerKeyPresent(cfg));
+				: async (options) =>
+						(await import(new URL("transcribe.mjs", engine))).canTranscribe(
+							options,
+						));
 		this.running = null;
 		this.requeuedNotSent = false;
 		this.nextKeyCheckAt = 0;
@@ -271,12 +271,25 @@ export class CheckpointJobs {
 		if (
 			this.cfg.transcriber === "none" ||
 			this.cfg.liveTranscription === false ||
-			!["elevenlabs", "assemblyai", "cloudflare", "fal"].includes(this.cfg.transcriber)
+			!["elevenlabs", "assemblyai", "cloudflare", "fal"].includes(
+				this.cfg.transcriber,
+			)
 		)
 			return;
 		if (!this.requeuedNotSent) {
 			this.requeuedNotSent = true;
 			for (const job of this.notSent()) this.requeue(job);
+			// Older builds sent quota fallbacks to fal first. A rejected upload
+			// never reached its billable queue. Never replay accepted or ambiguous work.
+			for (const job of this.all())
+				if (
+					this.cfg.transcriber === "elevenlabs" &&
+					job.provider === "elevenlabs" &&
+					job.state === "failed" &&
+					!job.fallback &&
+					/^fal\.ai upload 403: .*Exhausted balance/i.test(job.error ?? "")
+				)
+					this.requeue({ ...job, fallback: "cloudflare" });
 		}
 		const keyCheckDue =
 			Date.now() >= this.nextKeyCheckAt &&
@@ -284,13 +297,27 @@ export class CheckpointJobs {
 		if (!keyCheckDue && !this.all().some((item) => item.state === "prepared"))
 			return;
 		this.running = (async () => {
-			this.nextKeyCheckAt = Date.now() + KEY_RECHECK_MS;
-			const keyed = await this.hasKey();
-			if (keyed)
-				for (const job of this.notSent("missing-key")) this.requeue(job);
+			const configFor = (job) =>
+				job.fallback === "cloudflare"
+					? { ...this.cfg, transcriber: "cloudflare" }
+					: this.cfg;
+			const checked = new Map();
+			const available = async (cfg) => {
+				if (!checked.has(cfg.transcriber))
+					checked.set(cfg.transcriber, await this.hasKey(cfg));
+				return checked.get(cfg.transcriber);
+			};
+			if (keyCheckDue) {
+				this.nextKeyCheckAt = Date.now() + KEY_RECHECK_MS;
+				for (const waiting of this.notSent("missing-key"))
+					if (await available(configFor(waiting))) this.requeue(waiting);
+			}
 			const job = this.all().find((item) => item.state === "prepared");
 			if (!job) return;
-			if (!keyed) {
+			const cfg = configFor(job);
+			if (!(await available(cfg))) {
+				if (!keyCheckDue && this.nextKeyCheckAt <= Date.now())
+					this.nextKeyCheckAt = Date.now() + KEY_RECHECK_MS;
 				durableJson(this.jobPath(job.jobId), {
 					...job,
 					state: "failed",
@@ -321,7 +348,7 @@ export class CheckpointJobs {
 				const words = await (
 					this.words ??
 					(await import(new URL("transcribe.mjs", engine))).transcribeWords
-				)(audio, this.cfg, {
+				)(audio, cfg, {
 					terms,
 					signal: AbortSignal.any([
 						AbortSignal.timeout(this.timeoutMs),
@@ -357,8 +384,12 @@ export class CheckpointJobs {
 					jobId: job.jobId,
 					source: job.source,
 					// A quota fallback records the provider that actually answered.
-					provider: words.provider ?? job.provider,
-					model: words.model ?? job.model,
+					provider: words.provider ?? cfg.transcriber,
+					model:
+						words.model ??
+						(job.fallback === "cloudflare"
+							? "whisper-large-v3-turbo"
+							: job.model),
 					optionsHash: job.optionsHash,
 					sourceStartMs: job.sourceStartMs,
 					sourceEndMs: job.sourceEndMs,

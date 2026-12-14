@@ -318,7 +318,11 @@ test("a cloudflare job is live-supported and a quota fallback records the provid
 	const direct = new CheckpointJobs(
 		store,
 		{ transcriber: "cloudflare" },
-		{ hasKey: () => true, materialize: async () => "x.wav", words: async () => [] },
+		{
+			hasKey: () => true,
+			materialize: async () => "x.wav",
+			words: async () => [],
+		},
 	);
 	assert.equal(direct.options().provider, "cloudflare");
 	assert.equal(direct.options().model, "whisper-large-v3-turbo");
@@ -342,7 +346,85 @@ test("a cloudflare job is live-supported and a quota fallback records the provid
 	const job = jobs.prepare("segment-0:microphone", [], 0, 1000);
 	await jobs.runNext();
 	assert.equal(jobs.read(job.jobId).state, "complete");
-	const result = JSON.parse(fs.readFileSync(jobs.resultPath(job.jobId), "utf8"));
+	const result = JSON.parse(
+		fs.readFileSync(jobs.resultPath(job.jobId), "utf8"),
+	);
 	assert.equal(result.provider, "cloudflare");
 	assert.equal(result.model, "whisper-large-v3-turbo");
+});
+
+test("resume sends only old rejected fal uploads to Whisper once", async (t) => {
+	const store = jobStore(t);
+	const cfg = { transcriber: "elevenlabs" };
+	const seen = [];
+	const dependencies = {
+		materialize: async () => "x.wav",
+		words: async (_, options) => {
+			seen.push(options.transcriber);
+			return [];
+		},
+	};
+	const original = new CheckpointJobs(store, cfg, dependencies);
+	const error =
+		'fal.ai upload 403: {"detail":"User is locked. Reason: Exhausted balance."}';
+	for (const [i, state] of [
+		"failed",
+		"ambiguous",
+		"complete",
+		"failed",
+	].entries()) {
+		const job = original.prepare("mic", [], i * 1000, (i + 1) * 1000);
+		durableJson(original.jobPath(job.jobId), {
+			...job,
+			state,
+			error: i === 3 ? "fal.ai job accepted: 403" : error,
+		});
+	}
+	const resumed = new CheckpointJobs(store, cfg, dependencies);
+	await resumed.runNext();
+	await new CheckpointJobs(store, cfg, dependencies).runNext();
+	assert.deepEqual(seen, ["cloudflare"]);
+	assert.deepEqual(
+		resumed.all().map((job) => job.state),
+		["complete", "ambiguous", "complete", "failed"],
+	);
+	const result = JSON.parse(
+		fs.readFileSync(resumed.resultPath(resumed.all()[0].jobId), "utf8"),
+	);
+	assert.equal(result.provider, "cloudflare");
+	assert.equal(result.model, "whisper-large-v3-turbo");
+});
+
+test("a blocked Whisper replay does not strand an independent ElevenLabs retry", async (t) => {
+	const store = jobStore(t);
+	let ready = false;
+	const sent = [];
+	const jobs = new CheckpointJobs(
+		store,
+		{ transcriber: "elevenlabs" },
+		{
+			hasKey: ({ transcriber }) => ready && transcriber === "elevenlabs",
+			materialize: async () => "synthetic.wav",
+			words: async (_, cfg) => {
+				sent.push(cfg.transcriber);
+				return [];
+			},
+		},
+	);
+	const blocked = jobs.prepare("mic", [], 0, 1000);
+	durableJson(jobs.jobPath(blocked.jobId), {
+		...blocked,
+		state: "failed",
+		error: "fal.ai upload 403: Exhausted balance",
+	});
+	await jobs.runNext();
+	const next = jobs.prepare("mic", [], 1000, 2000);
+	await jobs.runNext();
+	assert.equal(jobs.read(next.jobId).notSent, "missing-key");
+	ready = true;
+	jobs.nextKeyCheckAt = 0;
+	await jobs.runNext();
+	assert.equal(jobs.read(blocked.jobId).notSent, "missing-key");
+	assert.equal(jobs.read(next.jobId).state, "complete");
+	assert.deepEqual(sent, ["elevenlabs"]);
 });
