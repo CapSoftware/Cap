@@ -68,9 +68,7 @@ fn meeting_start_never_sends_later_fields_or_private_metadata() {
     );
 }
 
-#[test]
-fn ended_meetings_filter_excluded_voices_and_respect_duration_and_field_choices() {
-    let (_dir, lib, mut meta) = fixture();
+fn write_transcript_with_excluded_voice(path: &std::path::Path) {
     let line = |source, text: &str| LogLine::Upsert {
         utterance: Utterance {
             id: text.into(),
@@ -81,9 +79,8 @@ fn ended_meetings_filter_excluded_voices_and_respect_duration_and_field_choices(
             ..Default::default()
         },
     };
-    let path = lib.transcript_path(&meta.id).unwrap();
     append_jsonl(
-        &path,
+        path,
         &[
             line(Source::Mic, "Public"),
             line(Source::System, "Private"),
@@ -95,6 +92,13 @@ fn ended_meetings_filter_excluded_voices_and_respect_duration_and_field_choices(
         ],
     )
     .unwrap();
+}
+
+#[test]
+fn ended_meetings_filter_excluded_voices_and_respect_duration_and_field_choices() {
+    let (_dir, lib, mut meta) = fixture();
+    let path = lib.transcript_path(&meta.id).unwrap();
+    write_transcript_with_excluded_voice(&path);
     let store = config("https://example.com/agent");
     let mut hooks = MeetingWebhooks::default();
     hooks.plan(&meta.id, &store);
@@ -210,7 +214,7 @@ fn no_delivery_for_changed_destinations_disabled_rules_deleted_or_older_meetings
     );
     meta.trashed_at = Some(Utc::now());
     assert!(prepare(&lib, &meta, trigger, None, plan, &store).is_none());
-    hooks.stopped(&lib, &meta.id, true);
+    hooks.stopped(&lib, &meta, &Transcript::new(), true);
     hooks.resumed(&meta.id);
     hooks.settle(&lib);
     assert!(
@@ -218,7 +222,7 @@ fn no_delivery_for_changed_destinations_disabled_rules_deleted_or_older_meetings
             .pending
             .contains_key(&(meta.id.clone(), Trigger::MeetingEnded))
     );
-    hooks.stopped(&lib, &meta.id, false);
+    hooks.stopped(&lib, &meta, &Transcript::new(), false);
     assert!(
         !hooks
             .pending
@@ -251,7 +255,7 @@ fn first_live_summary_waits_for_the_final_stop_even_without_an_end_rule() {
     lib.save(&meta).unwrap();
     hooks.summary_ready(&lib, &id, summary(), String::new(), true);
     assert!(hooks.pending.contains_key(&key));
-    hooks.stopped(&lib, &id, true);
+    hooks.stopped(&lib, &meta, &Transcript::new(), true);
     hooks.summary_ready(
         &lib,
         &id,
@@ -268,7 +272,7 @@ fn first_live_summary_waits_for_the_final_stop_even_without_an_end_rule() {
     assert!(hooks.pending.contains_key(&key));
     meta.meeting.as_mut().unwrap().ended_at = end;
     lib.save(&meta).unwrap();
-    hooks.stopped(&lib, &id, true);
+    hooks.stopped(&lib, &meta, &Transcript::new(), true);
     hooks.settle(&lib);
     assert!(hooks.deferred_summaries.is_empty());
     assert!(!hooks.pending.contains_key(&key));
@@ -276,12 +280,68 @@ fn first_live_summary_waits_for_the_final_stop_even_without_an_end_rule() {
     assert!(hooks.deferred_summaries.is_empty());
 }
 
+#[tokio::test]
+async fn regenerated_live_summary_uses_the_new_speaker_exclusions() {
+    let (url, receiver) = one_http_response("202 Accepted").await;
+    let (_dir, lib, mut meta) = fixture();
+    let store = config(&url);
+    let mut hooks = MeetingWebhooks::default();
+    let id = &meta.id;
+    hooks.plan(id, &store);
+    hooks.summary_ready(
+        &lib,
+        id,
+        Document::from_markdown("Private"),
+        String::new(),
+        true,
+    );
+    write_transcript_with_excluded_voice(&lib.transcript_path(id).unwrap());
+    let basis = read_transcript(&lib, id).unwrap().left_out_basis();
+    assert!(!basis.is_empty());
+    persist::set_notes_left_out(&mut meta, &basis);
+    lib.save(&meta).unwrap();
+    hooks.summary_ready(&lib, &meta.id, summary(), basis, true);
+
+    let trigger = Trigger::MeetingSummaryReady;
+    let plan = &hooks.pending[&(meta.id.clone(), trigger)];
+    let queued = hooks.deferred_summaries.remove(&meta.id);
+    let mut batch = prepare(&lib, &meta, trigger, queued, plan, &store).unwrap();
+    let (target, body) = batch.remove(0);
+    send(target, body).await.unwrap();
+    let raw = receiver.await.unwrap();
+    let (_, body) = raw.split_once("\r\n\r\n").unwrap();
+    let payload = serde_json::from_str::<Value>(body).unwrap();
+    assert_eq!(payload["summary"], "## Launch\n\nShip on Friday.\n");
+    assert!(!body.contains("Private"));
+}
+
+#[test]
+fn an_outdated_live_summary_leaves_the_webhook_for_regeneration_after_stop() {
+    let (_dir, lib, mut meta) = fixture();
+    let store = config("https://example.com/agent");
+    let mut hooks = MeetingWebhooks::default();
+    hooks.plan(&meta.id, &store);
+    hooks.summary_ready(&lib, &meta.id, summary(), String::new(), true);
+    write_transcript_with_excluded_voice(&lib.transcript_path(&meta.id).unwrap());
+    let transcript = read_transcript(&lib, &meta.id).unwrap();
+    hooks.stopped(&lib, &meta, &transcript, false);
+    let key = (meta.id.clone(), Trigger::MeetingSummaryReady);
+    assert!(hooks.deferred_summaries.is_empty());
+    assert!(hooks.pending.contains_key(&key));
+
+    let basis = transcript.left_out_basis();
+    persist::set_notes_left_out(&mut meta, &basis);
+    lib.save(&meta).unwrap();
+    hooks.summary_ready(&lib, &meta.id, summary(), basis, false);
+    assert!(!hooks.pending.contains_key(&key));
+}
+
 #[test]
 fn discarding_a_meeting_forgets_its_deferred_summary() {
     let (_dir, lib, meta) = fixture();
     let mut hooks = MeetingWebhooks::default();
     hooks.plan(&meta.id, &config("https://example.com/agent"));
-    hooks.stopped(&lib, &meta.id, true);
+    hooks.stopped(&lib, &meta, &Transcript::new(), true);
     hooks.summary_ready(&lib, &meta.id, summary(), String::new(), false);
     assert!(hooks.deferred_summaries.contains_key(&meta.id));
     hooks.discard(&meta.id);

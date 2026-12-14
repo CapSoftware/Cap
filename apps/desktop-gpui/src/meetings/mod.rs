@@ -5508,7 +5508,8 @@ impl Meetings {
                 } else if !again {
                     let can_resume = self.resume_doc.as_ref() == Some(&doc_id)
                         && self.session.resume_may_follow();
-                    self.webhooks.stopped(&library, &doc_id, can_resume);
+                    self.webhooks
+                        .stopped(&library, &meta, &finishing.transcript, can_resume);
                 }
             }
             if resumable && empty {

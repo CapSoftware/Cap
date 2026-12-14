@@ -77,6 +77,14 @@ struct SavedSummary {
     left_out: String,
 }
 
+impl SavedSummary {
+    fn is_current(&self, meta: &DocMeta, transcript: &Transcript) -> bool {
+        !persist::flag(meta, persist::NOTES_STALE_KEY)
+            && self.left_out == persist::notes_left_out(meta)
+            && persist::summary_follows(meta, transcript)
+    }
+}
+
 #[derive(Default)]
 pub struct MeetingWebhooks {
     pending: HashMap<(String, Trigger), Vec<Destination>>,
@@ -118,20 +126,37 @@ impl MeetingWebhooks {
         }
     }
 
-    pub fn stopped(&mut self, library: &Library, id: &str, can_resume: bool) {
+    pub fn stopped(
+        &mut self,
+        library: &Library,
+        meta: &DocMeta,
+        transcript: &Transcript,
+        can_resume: bool,
+    ) {
+        if self
+            .deferred_summaries
+            .get(&meta.id)
+            .is_some_and(|summary| !summary.is_current(meta, transcript))
+        {
+            self.deferred_summaries.remove(&meta.id);
+        }
         if can_resume {
-            self.deferred_end = Some(id.to_owned());
+            self.deferred_end = Some(meta.id.clone());
         } else {
-            self.dispatch(library, id, Trigger::MeetingEnded, None);
-            if let Some(summary) = self.deferred_summaries.remove(id) {
-                self.dispatch(library, id, Trigger::MeetingSummaryReady, Some(summary));
-            }
+            self.dispatch_end(library, &meta.id);
         }
     }
 
     pub fn settle(&mut self, library: &Library) {
         if let Some(id) = self.deferred_end.take() {
-            self.stopped(library, &id, false);
+            self.dispatch_end(library, &id);
+        }
+    }
+
+    fn dispatch_end(&mut self, library: &Library, id: &str) {
+        self.dispatch(library, id, Trigger::MeetingEnded, None);
+        if let Some(summary) = self.deferred_summaries.remove(id) {
+            self.dispatch(library, id, Trigger::MeetingSummaryReady, Some(summary));
         }
     }
 
@@ -146,10 +171,13 @@ impl MeetingWebhooks {
         let summary = SavedSummary { document, left_out };
         let trigger = Trigger::MeetingSummaryReady;
         if recording || self.deferred_end.as_deref() == Some(id) {
-            if self.pending.contains_key(&(id.to_owned(), trigger)) {
-                self.deferred_summaries
-                    .entry(id.to_owned())
-                    .or_insert(summary);
+            if self.pending.contains_key(&(id.to_owned(), trigger))
+                && self
+                    .deferred_summaries
+                    .get(id)
+                    .is_none_or(|saved| saved.left_out != summary.left_out)
+            {
+                self.deferred_summaries.insert(id.to_owned(), summary);
             }
             return;
         }
@@ -233,9 +261,7 @@ fn prepare(
     let mut batch = Vec::new();
     let transcript = std::cell::LazyCell::new(|| read_transcript(library, &meta.id));
     if trigger == Trigger::MeetingSummaryReady
-        && (persist::flag(meta, persist::NOTES_STALE_KEY)
-            || summary.as_ref()?.left_out != persist::notes_left_out(meta)
-            || !persist::summary_follows(meta, transcript.as_ref()?))
+        && !summary.as_ref()?.is_current(meta, transcript.as_ref()?)
     {
         return None;
     }
