@@ -1504,6 +1504,89 @@ mod tests {
                             actual, expected,
                             "order={order:?} {width}x{height} stride={stride}"
                         );
+                        #[cfg(target_arch = "x86_64")]
+                        {
+                            let mut direct = vec![0u8; row_bytes * height];
+                            if is_x86_feature_detected!("ssse3") {
+                                match order {
+                                    ChannelOrder::Bgra => unsafe {
+                                        reorder_32bit_rows_ssse3::<2, 1, 0, 3>(
+                                            data.as_ptr(),
+                                            direct.as_mut_ptr(),
+                                            stride,
+                                            width,
+                                            height,
+                                            row_bytes,
+                                        );
+                                    },
+                                    ChannelOrder::Argb => unsafe {
+                                        reorder_32bit_rows_ssse3::<1, 2, 3, 0>(
+                                            data.as_ptr(),
+                                            direct.as_mut_ptr(),
+                                            stride,
+                                            width,
+                                            height,
+                                            row_bytes,
+                                        );
+                                    },
+                                    ChannelOrder::Abgr => unsafe {
+                                        reorder_32bit_rows_ssse3::<3, 2, 1, 0>(
+                                            data.as_ptr(),
+                                            direct.as_mut_ptr(),
+                                            stride,
+                                            width,
+                                            height,
+                                            row_bytes,
+                                        );
+                                    },
+                                    ChannelOrder::Rgba => direct.copy_from_slice(&expected),
+                                }
+                                assert_eq!(
+                                    direct, expected,
+                                    "ssse3 order={order:?} {width}x{height} stride={stride}"
+                                );
+                            }
+                            if is_x86_feature_detected!("avx2") {
+                                direct.fill(0);
+                                match order {
+                                    ChannelOrder::Bgra => unsafe {
+                                        reorder_32bit_rows_avx2::<2, 1, 0, 3>(
+                                            data.as_ptr(),
+                                            direct.as_mut_ptr(),
+                                            stride,
+                                            width,
+                                            height,
+                                            row_bytes,
+                                        );
+                                    },
+                                    ChannelOrder::Argb => unsafe {
+                                        reorder_32bit_rows_avx2::<1, 2, 3, 0>(
+                                            data.as_ptr(),
+                                            direct.as_mut_ptr(),
+                                            stride,
+                                            width,
+                                            height,
+                                            row_bytes,
+                                        );
+                                    },
+                                    ChannelOrder::Abgr => unsafe {
+                                        reorder_32bit_rows_avx2::<3, 2, 1, 0>(
+                                            data.as_ptr(),
+                                            direct.as_mut_ptr(),
+                                            stride,
+                                            width,
+                                            height,
+                                            row_bytes,
+                                        );
+                                    },
+                                    ChannelOrder::Rgba => direct.copy_from_slice(&expected),
+                                }
+                                assert_eq!(
+                                    direct, expected,
+                                    "avx2 order={order:?} {width}x{height} stride={stride}"
+                                );
+                            }
+                        }
                     }
                 }
             }
