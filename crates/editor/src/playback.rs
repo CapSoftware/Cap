@@ -2563,35 +2563,35 @@ mod tests {
         };
 
         // Nothing asked for, nothing built.
-        assert_eq!(rebuild.poll(&start), None);
+        assert_eq!(rebuild.poll(start), None);
 
         // The first change starts building; asking never waits for it.
         rebuild.request(1);
-        assert_eq!(rebuild.poll(&start), None);
+        assert_eq!(rebuild.poll(start), None);
         // The drag moves on twice while that build runs: neither starts.
         rebuild.request(2);
         rebuild.request(3);
-        assert_eq!(rebuild.poll(&start), None);
+        assert_eq!(rebuild.poll(start), None);
         assert_eq!(*started.borrow(), [1]);
 
         // The first build lands and is handed over; only the newest value is
         // built next. The one in between never is.
         builds.borrow()[0].send("one").unwrap();
-        assert_eq!(rebuild.poll(&start), Some("one"));
+        assert_eq!(rebuild.poll(start), Some("one"));
         assert_eq!(*started.borrow(), [1, 3]);
         // Asking again for the value being built queues nothing.
         rebuild.request(4);
         rebuild.request(3);
         builds.borrow()[1].send("three").unwrap();
-        assert_eq!(rebuild.poll(&start), Some("three"));
-        assert_eq!(rebuild.poll(&start), None);
+        assert_eq!(rebuild.poll(start), Some("three"));
+        assert_eq!(rebuild.poll(start), None);
 
         // A build that died is forgotten, and the next request starts.
         rebuild.request(5);
-        assert_eq!(rebuild.poll(&start), None);
+        assert_eq!(rebuild.poll(start), None);
         builds.borrow_mut().pop();
         rebuild.request(6);
-        assert_eq!(rebuild.poll(&start), None);
+        assert_eq!(rebuild.poll(start), None);
 
         assert_eq!(*started.borrow(), [1, 3, 5, 6]);
     }
