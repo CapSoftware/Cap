@@ -361,6 +361,14 @@ pub enum NotesStage {
     Failed(NotesError),
 }
 
+struct PreparedNotes {
+    body: serde_json::Value,
+    title_requested: bool,
+    template_id: String,
+    left_out: String,
+    auto_share: Option<share::AutoShare>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NotesState {
     pub running: bool,
@@ -7239,19 +7247,6 @@ impl Meetings {
         self.rearm(cx);
     }
 
-    fn share_after_meeting(&mut self, doc_id: &str, cx: &mut Context<Self>) {
-        if !self.settings.notes.auto_share || !crate::store::auth_snapshot().signed_in() {
-            return;
-        }
-        let Some(library) = self.library().cloned() else {
-            return;
-        };
-        let doc_id = doc_id.to_string();
-        share::Sharing::global(cx).update(cx, |sharing, cx| {
-            sharing.request(library, doc_id, share::ShareOp::Auto, false, cx)
-        });
-    }
-
     fn request_auto_notes(&mut self, doc_id: String, cx: &mut Context<Self>) {
         if !self.settings.notes.auto_generate {
             return;
@@ -7283,7 +7278,7 @@ impl Meetings {
         options: GenerateOptions,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), NotesError>> {
-        self.generate_notes_for(RepairAccess::manual(), doc_id, options, cx)
+        self.generate_notes_for(RepairAccess::manual(), doc_id, options, None, cx)
     }
 
     fn self_name(meta: &DocMeta) -> Option<String> {
@@ -7295,13 +7290,20 @@ impl Meetings {
         access: Option<cloud::RepairAccess>,
         doc_id: &str,
         options: GenerateOptions,
+        auto_share: Option<share::AutoShare>,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), NotesError>> {
         if self.notes.get(doc_id).is_some_and(|s| s.running) {
             return Task::ready(Err(NotesError::Busy));
         }
-        let prepared = self.prepare_notes(doc_id, &options);
-        let (body, title_requested, template_id, left_out) = match prepared {
+        let prepared = self.prepare_notes(doc_id, &options, auto_share);
+        let PreparedNotes {
+            body,
+            title_requested,
+            template_id,
+            left_out,
+            auto_share,
+        } = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
                 self.notes.insert(
@@ -7388,7 +7390,11 @@ impl Meetings {
                 }
             };
             this.update(cx, |this, cx| {
-                this.finish_notes(&doc, result, title_requested, template_id, left_out, cx)
+                this.finish_notes(&doc, result, title_requested, template_id, left_out, cx)?;
+                if let Some(share) = auto_share {
+                    share.publish(this, doc, cx);
+                }
+                Ok(())
             })
             .unwrap_or(Err(NotesError::Failed("the app is closing".into())))
         })
@@ -7421,7 +7427,8 @@ impl Meetings {
         &mut self,
         doc_id: &str,
         options: &GenerateOptions,
-    ) -> Result<(serde_json::Value, bool, String, String), NotesError> {
+        auto_share: Option<share::AutoShare>,
+    ) -> Result<PreparedNotes, NotesError> {
         let auth = crate::store::auth_snapshot();
         if !auth.signed_in() {
             return Err(NotesError::NotSignedIn);
@@ -7439,13 +7446,24 @@ impl Meetings {
             .transcript(doc_id)
             .map(Cow::into_owned)
             .unwrap_or_default();
-        let user_notes = library
-            .read_notes(doc_id)
-            .ok()
-            .flatten()
-            .and_then(|json| cap_notes::Document::from_json(&json).ok())
-            .map(|d| d.to_markdown())
-            .unwrap_or_default();
+        let auto_share = auto_share.filter(|_| {
+            share::ShareState::of(&meta).may_share_by_itself()
+                && transcript
+                    .turns()
+                    .iter()
+                    .any(|turn| !transcript.turn_left_out(turn) && !turn.text.trim().is_empty())
+        });
+        let user_notes = if auto_share.is_some() {
+            String::new()
+        } else {
+            library
+                .read_notes(doc_id)
+                .ok()
+                .flatten()
+                .and_then(|json| cap_notes::Document::from_json(&json).ok())
+                .map(|d| d.to_markdown())
+                .unwrap_or_default()
+        };
         let templates = self.templates();
         let template_id = options
             .template_id
@@ -7485,7 +7503,13 @@ impl Meetings {
             time_zone: iana_time_zone::get_timezone().ok(),
             self_name: self_name.as_deref(),
         })?;
-        Ok((body.body, body.title_requested, template.id, left_out))
+        Ok(PreparedNotes {
+            body: body.body,
+            title_requested: body.title_requested,
+            template_id: template.id,
+            left_out,
+            auto_share,
+        })
     }
 
     fn notes_waiting(
@@ -7535,7 +7559,7 @@ impl Meetings {
         left_out: String,
         cx: &mut Context<Self>,
     ) -> Result<(), NotesError> {
-        let after_meeting = self.auto_notes.remove(doc_id).is_some();
+        self.auto_notes.remove(doc_id);
         let state = self.notes.entry(doc_id.to_string()).or_default();
         state.running = false;
         let outcome = result.and_then(|()| {
@@ -7595,9 +7619,6 @@ impl Meetings {
         });
         if outcome.is_ok() {
             cx.emit(MeetingEvent::LibraryChanged);
-            if after_meeting {
-                self.share_after_meeting(doc_id, cx);
-            }
         }
         // Written, or refused for good: nothing to resume at the next launch.
         if outcome.as_ref().is_err_and(notes_retryable) {

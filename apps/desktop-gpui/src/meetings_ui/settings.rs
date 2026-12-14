@@ -93,6 +93,7 @@ pub(crate) enum Flag {
     AppNames,
     AutoNotes,
     AutoShare,
+    AutoShareTranscript,
     HideDeclined,
     HideAllDay,
     HideSolo,
@@ -101,7 +102,7 @@ pub(crate) enum Flag {
 
 impl Flag {
     #[cfg(test)]
-    pub(crate) const ALL: [Flag; 18] = [
+    pub(crate) const ALL: [Flag; 19] = [
         Flag::Scheduled,
         Flag::ShowJoin,
         Flag::Detected,
@@ -116,6 +117,7 @@ impl Flag {
         Flag::AppNames,
         Flag::AutoNotes,
         Flag::AutoShare,
+        Flag::AutoShareTranscript,
         Flag::HideDeclined,
         Flag::HideAllDay,
         Flag::HideSolo,
@@ -138,6 +140,7 @@ impl Flag {
             Flag::AppNames => &mut s.transcription.name_speakers_from_apps,
             Flag::AutoNotes => &mut s.notes.auto_generate,
             Flag::AutoShare => &mut s.notes.auto_share,
+            Flag::AutoShareTranscript => &mut s.notes.auto_share_transcript,
             Flag::HideDeclined => &mut s.calendar.hide_declined,
             Flag::HideAllDay => &mut s.calendar.hide_all_day,
             Flag::HideSolo => &mut s.calendar.hide_without_participants,
@@ -161,6 +164,7 @@ impl Flag {
             Flag::AppNames => s.transcription.name_speakers_from_apps,
             Flag::AutoNotes => s.notes.auto_generate,
             Flag::AutoShare => s.notes.auto_share,
+            Flag::AutoShareTranscript => s.notes.auto_share_transcript,
             Flag::HideDeclined => s.calendar.hide_declined,
             Flag::HideAllDay => s.calendar.hide_all_day,
             Flag::HideSolo => s.calendar.hide_without_participants,

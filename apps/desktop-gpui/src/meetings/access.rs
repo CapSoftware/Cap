@@ -361,6 +361,7 @@ impl Meetings {
                     Some(permission),
                     &doc_id,
                     GenerateOptions::default(),
+                    super::share::AutoShare::new(&self.settings.notes),
                     cx,
                 );
                 if self.notes.get(&doc_id).is_some_and(|s| s.running) {

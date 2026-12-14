@@ -141,6 +141,7 @@ enum PaneAction {
     ShareCopy,
     ShareOpen,
     ShareUpdate,
+    ShareMyNotes(bool),
     ShareTranscript(bool),
     ShareStop,
 }
@@ -2936,7 +2937,9 @@ impl Pane {
         let options = options.unwrap_or_default();
         let access = crate::meetings::RepairAccess::manual();
         let task = self.after_saves(cx, move |cx| {
-            meetings.update(cx, |m, cx| m.generate_notes_for(access, &id, options, cx))
+            meetings.update(cx, |m, cx| {
+                m.generate_notes_for(access, &id, options, None, cx)
+            })
         });
         self.generation = Some(task);
         self.sync_bar(cx);
@@ -3334,6 +3337,7 @@ impl Pane {
             action @ (PaneAction::ShareCopy
             | PaneAction::ShareOpen
             | PaneAction::ShareUpdate
+            | PaneAction::ShareMyNotes(_)
             | PaneAction::ShareTranscript(_)
             | PaneAction::ShareStop) => self.run_share(&action, window, cx),
         }

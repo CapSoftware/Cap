@@ -1457,6 +1457,18 @@ impl SettingsWindow {
                 cx,
             ),
         ));
+        if s.auto_share {
+            rows.push(self.setting_row(
+                tr::settings::meetings::notes::auto_share_transcript(),
+                Some(tr::settings::meetings::notes::auto_share_transcript_description()),
+                self.meetings_flag(
+                    "meetings-auto-share-transcript",
+                    tr::settings::meetings::notes::auto_share_transcript(),
+                    Flag::AutoShareTranscript,
+                    cx,
+                ),
+            ));
+        }
         self.section(
             tr::settings::meetings::notes::title(),
             None,

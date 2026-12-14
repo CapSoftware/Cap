@@ -298,6 +298,7 @@ impl Default for TranscriptionSettings {
 pub struct NotesSettings {
     pub auto_generate: bool,
     pub auto_share: bool,
+    pub auto_share_transcript: bool,
     pub default_template_id: String,
     pub summary_language: Option<String>,
     /// What the Start button does in one click: the last choice made from it.
@@ -310,6 +311,7 @@ impl Default for NotesSettings {
         Self {
             auto_generate: true,
             auto_share: false,
+            auto_share_transcript: false,
             default_template_id: crate::templates::DEFAULT_TEMPLATE_ID.to_string(),
             summary_language: None,
             start: StartChoice::default(),

@@ -4153,7 +4153,9 @@ template = "Default template"
 language = "Language of the notes"
 same_as_meeting = "Same as the meeting"
 auto_share = "Create a link after every meeting"
-auto_share_description = "When the notes are ready, Cap creates a link to them. The transcript stays out unless you include it for that note."
+auto_share_description = "Cap creates a link to the summary when it’s ready. Your personal notes stay private."
+auto_share_transcript = "Include transcripts in automatic links"
+auto_share_transcript_description = "Anyone who can open the link can read the full transcript."
 
 [settings.meetings.calendars]
 title = "Calendars"
@@ -4585,6 +4587,13 @@ my_notes = "My notes"
 transcript = "Transcript"
 
 [documents.share]
+include_my_notes = "Include my notes"
+choose_content = "What would you like to share?"
+review_summary = "Check the summary for personal details. Cap may have used your notes to write it."
+no_summary = "There’s no summary yet. This link will share what you wrote in My notes."
+share_summary = "Share summary"
+share_both = "Share summary and my notes"
+share_my_notes = "Share my notes"
 share = "Share"
 shared = { text = "Shared", context = "Label of the Share control once the open note has a link." }
 creating = "Creating link…"

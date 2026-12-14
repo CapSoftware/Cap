@@ -3849,6 +3849,126 @@ pub(crate) fn voice_choice_meeting(
     (meetings, doc, dir)
 }
 
+#[gpui::test]
+fn auto_share_uses_only_the_transcript_and_rechecks_the_choice(cx: &mut gpui::TestAppContext) {
+    use super::share::{AutoShare, Call, Published, ShareState, Sharing};
+    let (meetings, doc, dir) = voice_choice_meeting(cx);
+    crate::store::set_test_tauri_store_path(Some(dir.path().join("store")));
+    assert!(crate::store::set_auth(Some(serde_json::json!({
+        "user_id": "user",
+        "secret": { "api_key": "key" },
+        "plan": { "upgraded": true }
+    }))));
+    let library = meetings.read_with(cx, |m, _| m.library.clone().unwrap());
+    library
+        .write_notes(
+            &doc,
+            &cap_notes::Document::from_markdown("Personal reminder").to_json(),
+        )
+        .unwrap();
+    let script = cx.update(Sharing::script);
+    let prepare = |enabled, transcript, cx: &mut gpui::TestAppContext| {
+        meetings.update(cx, |m, _| {
+            m.settings.notes.auto_share = enabled;
+            m.settings.notes.auto_share_transcript = transcript;
+            m.prepare_notes(
+                &doc,
+                &super::GenerateOptions::default(),
+                AutoShare::new(&m.settings.notes),
+            )
+            .unwrap()
+        })
+    };
+    let private = prepare(false, true, cx);
+    assert!(private.auto_share.is_none());
+    assert!(
+        private.body["rawNotesMarkdown"]
+            .as_str()
+            .unwrap()
+            .contains("Personal reminder")
+    );
+    let settle = |cx: &mut gpui::TestAppContext| {
+        for _ in 0..4 {
+            cx.run_until_parked();
+            assert!(crate::meetings_ui::documents::flush_writer(
+                Duration::from_secs(5)
+            ));
+        }
+        cx.run_until_parked();
+    };
+    let pending = prepare(true, true, cx).auto_share.unwrap();
+    meetings.update(cx, |m, cx| {
+        m.settings.notes.auto_share = false;
+        pending.publish(m, doc.clone(), cx);
+    });
+    settle(cx);
+    assert!(script.calls().is_empty());
+
+    library
+        .write_enhanced(
+            &doc,
+            &cap_notes::Document::from_markdown("Public summary").to_json(),
+        )
+        .unwrap();
+    let queued = prepare(true, true, cx).auto_share.unwrap();
+    meetings.update(cx, |m, cx| {
+        queued.publish(m, doc.clone(), cx);
+        m.settings.notes.auto_share = false;
+    });
+    settle(cx);
+    assert!(script.calls().is_empty());
+
+    for (index, (before, after, at_send)) in [
+        (false, false, false),
+        (true, false, true),
+        (false, true, true),
+        (true, true, false),
+        (true, true, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let prepared = prepare(true, before, cx);
+        assert_eq!(prepared.body["rawNotesMarkdown"], "");
+        assert!(!prepared.body.to_string().contains("Personal reminder"));
+        script.answer_now(Ok(Some(Published {
+            id: "cap1".into(),
+            share_url: "https://cap.test/s/cap1".into(),
+            created: true,
+        })));
+        meetings.update(cx, |m, cx| {
+            m.settings.notes.auto_share_transcript = after;
+            prepared.auto_share.unwrap().publish(m, doc.clone(), cx);
+            m.settings.notes.auto_share_transcript = at_send;
+        });
+        settle(cx);
+        let calls = script.calls();
+        assert_eq!(calls.len(), index + 1);
+        let Call::Publish(note) = &calls[index] else {
+            panic!("expected a new link")
+        };
+        assert_eq!(note.transcript.is_some(), before && after && at_send);
+        assert!(note.notes_markdown.is_empty());
+        let mut meta = library.load(&doc).unwrap();
+        let state = ShareState::of(&meta);
+        assert!(state.link.is_some());
+        assert_eq!(state.include_transcript, before && after && at_send);
+        assert!(!state.include_my_notes);
+        ShareState::default().store(&mut meta);
+        library.save(&meta).unwrap();
+    }
+    std::fs::write(library.transcript_path(&doc).unwrap(), "").unwrap();
+    let unspoken = prepare(true, true, cx);
+    assert!(unspoken.auto_share.is_none());
+    assert!(
+        unspoken.body["rawNotesMarkdown"]
+            .as_str()
+            .unwrap()
+            .contains("Personal reminder")
+    );
+    crate::store::set_test_tauri_store_path(None);
+}
+
 fn saved_transcript(
     meetings: &gpui::Entity<super::Meetings>,
     doc: &str,

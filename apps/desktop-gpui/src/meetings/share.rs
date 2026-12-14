@@ -2,6 +2,7 @@ use std::{borrow::Cow, collections::HashMap, time::Duration};
 
 use cap_meetings::{
     library::{DocKind, DocMeta, Library, lock_meta},
+    settings::NotesSettings,
     transcript::Transcript,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -43,6 +44,8 @@ pub struct ShareLink {
 pub struct ShareState {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub include_transcript: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub include_my_notes: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<ShareLink>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -66,9 +69,10 @@ impl ShareState {
         }
     }
 
-    pub fn shared(&self, link: ShareLink, include_transcript: bool) -> Self {
+    pub fn shared(link: ShareLink, include_transcript: bool, include_my_notes: bool) -> Self {
         Self {
             include_transcript,
+            include_my_notes,
             link: Some(link),
             stopped: false,
         }
@@ -76,9 +80,8 @@ impl ShareState {
 
     pub fn stopped(&self) -> Self {
         Self {
-            include_transcript: self.include_transcript,
-            link: None,
             stopped: true,
+            ..Self::default()
         }
     }
 
@@ -157,6 +160,7 @@ pub struct Note {
     pub org_id: Option<String>,
     pub title: String,
     pub summary_markdown: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub notes_markdown: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transcript: Option<Vec<Turn>>,
@@ -390,35 +394,43 @@ fn preferred_org() -> Option<String> {
         .then_some(saved)
 }
 
-pub fn read(
+fn read(
     library: &Library,
     id: &str,
+    include_my_notes: bool,
     transcript: Option<&Transcript>,
     org_id: Option<String>,
-) -> Result<(Note, ShareState), ShareError> {
+) -> Result<Note, ShareError> {
     let meta = library.load(id).map_err(|_| ShareError::Failed)?;
-    let notes = library.read_notes(id).map_err(|_| ShareError::Failed)?;
+    if meta.is_trashed() {
+        return Err(ShareError::Failed);
+    }
+    let notes = if meta.kind != DocKind::Meeting || include_my_notes {
+        library.read_notes(id).map_err(|_| ShareError::Failed)?
+    } else {
+        None
+    };
     let enhanced = if meta.kind == DocKind::Meeting {
         library.read_enhanced(id).map_err(|_| ShareError::Failed)?
     } else {
         None
     };
-    let note = Note::compose(
+    Note::compose(
         &meta,
         markdown_of(notes),
         markdown_of(enhanced),
         transcript,
         org_id,
-    )?;
-    Ok((note, ShareState::of(&meta)))
+    )
 }
 
 pub fn fingerprints(
     library: &Library,
     id: &str,
+    include_my_notes: bool,
     transcript: Option<&Transcript>,
 ) -> Option<(String, Option<String>)> {
-    let (note, _) = read(library, id, transcript, None).ok()?;
+    let note = read(library, id, include_my_notes, transcript, None).ok()?;
     Some((note.fingerprint(), note.transcript_fingerprint()))
 }
 
@@ -427,6 +439,7 @@ pub enum ShareOp {
     Create,
     Update,
     Transcript(bool),
+    MyNotes(bool),
     Stop,
     Auto,
 }
@@ -627,6 +640,46 @@ impl Account {
     }
 }
 
+pub(crate) struct AutoShare {
+    account: Account,
+    include_transcript: bool,
+}
+
+impl AutoShare {
+    fn transcript_choice(settings: &NotesSettings) -> Option<bool> {
+        (settings.auto_share && settings.auto_generate).then_some(settings.auto_share_transcript)
+    }
+
+    pub(super) fn new(settings: &NotesSettings) -> Option<Self> {
+        let include_transcript = Self::transcript_choice(settings)?;
+        crate::store::auth_snapshot().signed_in().then(|| Self {
+            account: Account::now(),
+            include_transcript,
+        })
+    }
+
+    pub(super) fn publish(
+        self,
+        meetings: &mut super::Meetings,
+        doc_id: String,
+        cx: &mut Context<super::Meetings>,
+    ) {
+        let Some(current) = Self::new(&meetings.settings.notes) else {
+            return;
+        };
+        if current.account != self.account {
+            return;
+        }
+        let Some(library) = meetings.library().cloned() else {
+            return;
+        };
+        let include = self.include_transcript && current.include_transcript;
+        Sharing::global(cx).update(cx, |sharing, cx| {
+            sharing.request(library, doc_id, ShareOp::Auto, include, cx)
+        });
+    }
+}
+
 pub struct Sharing {
     queue: Queue<Request>,
     transport: Transport,
@@ -744,20 +797,31 @@ async fn run(
         .ok_or(ShareError::Failed)?
         .map_err(|_| ShareError::Failed)?
     };
-    let include = match op {
-        ShareOp::Auto if !state.may_share_by_itself() => return Ok(Outcome::Skipped),
-        ShareOp::Auto => state.include_transcript,
-        _ => include_transcript,
-    };
-    let transcript = if include && is_meeting {
+    if op == ShareOp::Auto && (!is_meeting || !state.may_share_by_itself()) {
+        return Ok(Outcome::Skipped);
+    }
+    let include_my_notes = is_meeting
+        && match op {
+            ShareOp::MyNotes(include) => include,
+            ShareOp::Auto | ShareOp::Create => false,
+            _ => state.include_my_notes,
+        };
+    let mut include_transcript = is_meeting && include_transcript;
+    let transcript = if include_transcript {
         read_transcript(&library, id, cx).await?
     } else {
         None
     };
-    let note = {
+    let mut note = {
         let (library, id) = (library.clone(), id.to_string());
         after_queued_saves(move || {
-            read(&library, &id, transcript.as_ref(), preferred_org()).map(|(note, _)| note)
+            read(
+                &library,
+                &id,
+                include_my_notes,
+                transcript.as_ref(),
+                preferred_org(),
+            )
         })
         .await
         .ok_or(ShareError::Failed)??
@@ -765,10 +829,22 @@ async fn run(
     if Account::now() != account {
         return Err(ShareError::Failed);
     }
+    if op == ShareOp::Auto {
+        let Some(include) = cx.update(|cx| {
+            let meetings = super::Meetings::try_global(cx)?;
+            AutoShare::transcript_choice(&meetings.read(cx).settings.notes)
+        }) else {
+            return Ok(Outcome::Skipped);
+        };
+        if !include {
+            include_transcript = false;
+            note.transcript = None;
+        }
+    }
     let published = transport.publish(note.clone(), cx).await?;
     let link = note.link(&published);
-    let (before, state) = save_state(library, id.to_string(), move |before| {
-        before.shared(link, include)
+    let (before, state) = save_state(library, id.to_string(), move |_| {
+        ShareState::shared(link, include_transcript, include_my_notes)
     })
     .await?;
     Ok(Outcome::Shared {
@@ -901,7 +977,7 @@ mod tests {
         assert_eq!(
             body["transcript"],
             serde_json::json!([
-                {"speaker": "You", "startMs": 0, "text": "Shall we start"},
+                {"speaker": "Me", "startMs": 0, "text": "Shall we start"},
                 {"speaker": "Others", "startMs": 5000, "text": "Yes"},
             ])
         );
@@ -1001,7 +1077,7 @@ mod tests {
             fingerprint: "f".repeat(32),
             transcript_fingerprint: None,
         };
-        let state = ShareState::default().shared(link.clone(), true);
+        let state = ShareState::shared(link.clone(), true, true);
         state.store(&mut meta);
         let json = serde_json::to_string(&meta).unwrap();
         let back: DocMeta = serde_json::from_str(&json).unwrap();
@@ -1011,7 +1087,7 @@ mod tests {
         stopped.store(&mut meta);
         assert_eq!(
             meta.extra.get(SHARE_KEY),
-            Some(&serde_json::json!({"includeTranscript": true, "stopped": true}))
+            Some(&serde_json::json!({"stopped": true}))
         );
         assert!(!stopped.may_share_by_itself());
         assert!(ShareState::default().may_share_by_itself());
@@ -1019,7 +1095,7 @@ mod tests {
             id: "def456".into(),
             ..link.clone()
         };
-        assert!(!stopped.shared(link_again, true).stopped);
+        assert!(!ShareState::shared(link_again, false, false).stopped);
         ShareState::default().store(&mut meta);
         assert!(!meta.extra.contains_key(SHARE_KEY));
         meta.extra

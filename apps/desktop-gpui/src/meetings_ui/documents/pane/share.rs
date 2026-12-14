@@ -66,6 +66,7 @@ pub(super) fn share_error_text(
 pub(super) fn share_entries(
     state: &ShareState,
     changed: bool,
+    has_my_notes: bool,
     has_transcript: bool,
     trashed: bool,
 ) -> Vec<Entry<PaneAction>> {
@@ -86,8 +87,19 @@ pub(super) fn share_entries(
         tr::documents::share::open(),
         PaneAction::ShareOpen,
     ));
-    if has_transcript && !trashed {
+    if !trashed && (has_my_notes || has_transcript) {
         entries.push(Entry::separator());
+    }
+    if has_my_notes && !trashed {
+        entries.push(
+            Entry::new(
+                tr::documents::share::include_my_notes(),
+                PaneAction::ShareMyNotes(!state.include_my_notes),
+            )
+            .checked(state.include_my_notes),
+        );
+    }
+    if has_transcript && !trashed {
         entries.push(
             Entry::new(
                 tr::documents::share::include_transcript(),
@@ -118,7 +130,7 @@ impl Pane {
         self.share = self.doc.as_ref().map(ShareState::of).unwrap_or_default();
     }
 
-    pub fn share_action(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn share_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(meta) = self.doc.as_ref() else {
             return;
         };
@@ -128,8 +140,60 @@ impl Pane {
         if self.share.link.is_some() {
             self.open_share_menu(cx);
         } else if !meta.is_trashed() {
-            self.share_now(ShareOp::Create, true, cx);
+            if self.is_meeting() && self.notes_typed(cx) {
+                self.choose_meeting_content(meta.id.clone(), window, cx);
+            } else {
+                self.share_now(ShareOp::Create, true, cx);
+            }
         }
+    }
+
+    fn choose_meeting_content(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let has_summary = self.has_enhanced();
+        let mut buttons = Vec::new();
+        if has_summary {
+            buttons.push(gpui::PromptButton::ok(tr::documents::share::share_summary()));
+        }
+        buttons.push(gpui::PromptButton::new(if has_summary {
+            tr::documents::share::share_both()
+        } else {
+            tr::documents::share::share_my_notes()
+        }));
+        buttons.push(gpui::PromptButton::cancel(tr::common::cancel()));
+        let answer = window.prompt(
+            gpui::PromptLevel::Info,
+            tr::documents::share::choose_content(),
+            Some(if has_summary {
+                tr::documents::share::review_summary()
+            } else {
+                tr::documents::share::no_summary()
+            }),
+            &buttons,
+            cx,
+        );
+        let doc = id.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let choice = answer.await.ok();
+            this.update(cx, |this, cx| {
+                this.share_asking = None;
+                if this.doc_id().as_deref() == Some(&doc)
+                    && this.share.link.is_none()
+                    && !this.is_trashed()
+                {
+                    match (has_summary, choice) {
+                        (true, Some(0)) => this.share_now(ShareOp::Create, true, cx),
+                        (true, Some(1)) | (false, Some(0)) => {
+                            this.share_now(ShareOp::MyNotes(true), true, cx)
+                        }
+                        _ => {}
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        self.share_asking = Some((id, task));
+        cx.notify();
     }
 
     fn open_share_menu(&mut self, cx: &mut Context<Self>) {
@@ -142,7 +206,8 @@ impl Pane {
         let entries = share_entries(
             &self.share,
             self.share_differs(),
-            meta.kind == cap_meetings::library::DocKind::Meeting && self.has_transcript(cx),
+            self.is_meeting() && (self.notes_typed(cx) || self.share.include_my_notes),
+            self.is_meeting() && (self.has_transcript(cx) || self.share.include_transcript),
             meta.is_trashed(),
         );
         self.menu = Some(OpenMenu {
@@ -169,6 +234,10 @@ impl Pane {
             }
             PaneAction::ShareOpen => commands::open_link(&link.url, cx),
             PaneAction::ShareUpdate => self.share_now(ShareOp::Update, true, cx),
+            PaneAction::ShareMyNotes(false) if !self.has_enhanced() => {
+                self.stop_sharing(window, cx)
+            }
+            PaneAction::ShareMyNotes(on) => self.share_now(ShareOp::MyNotes(*on), true, cx),
             PaneAction::ShareTranscript(on) => self.share_now(ShareOp::Transcript(*on), true, cx),
             PaneAction::ShareStop => self.stop_sharing(window, cx),
             _ => {}
@@ -184,8 +253,8 @@ impl Pane {
         }
         let include = match op {
             ShareOp::Transcript(on) => on,
-            ShareOp::Stop => false,
-            _ => self.share.include_transcript,
+            ShareOp::Stop | ShareOp::Create => false,
+            _ => self.share.link.is_some() && self.share.include_transcript,
         };
         if !crate::store::auth_snapshot().signed_in() {
             self.share_signed_out(id, op, include, may_sign_in, cx);
@@ -412,8 +481,10 @@ impl Pane {
         let (Some(id), Some(library)) = (self.doc_id(), self.library(cx)) else {
             return;
         };
-        self.share_check_transcript |= transcript && self.share.include_transcript;
+        self.share_check_transcript =
+            self.share.include_transcript && (transcript || self.share_check_transcript);
         let with_transcript = self.share_check_transcript;
+        let include_my_notes = self.share.include_my_notes;
         self.share_check = Some(cx.spawn(async move |this, cx| {
             if !wait.is_zero() {
                 cx.background_executor().timer(wait).await;
@@ -428,7 +499,7 @@ impl Pane {
             };
             let doc = id.clone();
             let prints = after_queued_saves(move || {
-                share::fingerprints(&library, &doc, transcript.as_ref())
+                share::fingerprints(&library, &doc, include_my_notes, transcript.as_ref())
             })
             .await
             .flatten();
@@ -475,7 +546,10 @@ impl Pane {
         let changed = self.share_differs() && !busy;
         let label = match op {
             Some(ShareOp::Create | ShareOp::Auto) => tr::documents::share::creating(),
-            Some(ShareOp::Update | ShareOp::Transcript(_)) => tr::documents::share::updating(),
+            Some(ShareOp::MyNotes(_)) if !shared => tr::documents::share::creating(),
+            Some(ShareOp::Update | ShareOp::Transcript(_) | ShareOp::MyNotes(_)) => {
+                tr::documents::share::updating()
+            }
             _ if shared => tr::documents::share::shared(),
             _ => tr::documents::share::share(),
         };
@@ -588,7 +662,7 @@ mod tests {
     fn the_shared_menu_leads_with_an_edit_not_sent_yet() {
         let state = ShareState::default();
         assert_eq!(
-            labels(&share_entries(&state, false, true, false)),
+            labels(&share_entries(&state, false, false, true, false)),
             [
                 "Copy link",
                 "Open in browser",
@@ -598,7 +672,7 @@ mod tests {
                 "Stop sharing"
             ]
         );
-        let changed = share_entries(&state, true, false, false);
+        let changed = share_entries(&state, true, false, false, false);
         assert_eq!(
             labels(&changed),
             [
@@ -618,22 +692,42 @@ mod tests {
 
     #[test]
     fn the_transcript_choice_shows_its_state_and_asks_for_the_other() {
-        let off = share_entries(&ShareState::default(), false, true, false);
+        let off = share_entries(&ShareState::default(), false, false, true, false);
         assert!(!off[3].checked);
         assert_eq!(off[3].action, Some(PaneAction::ShareTranscript(true)));
         let on = ShareState {
             include_transcript: true,
             ..ShareState::default()
         };
-        let on = share_entries(&on, false, true, false);
+        let on = share_entries(&on, false, false, true, false);
         assert!(on[3].checked);
         assert_eq!(on[3].action, Some(PaneAction::ShareTranscript(false)));
     }
 
     #[test]
+    fn personal_notes_and_transcript_have_separate_choices() {
+        let state = ShareState {
+            include_transcript: true,
+            ..ShareState::default()
+        };
+        let menu = share_entries(&state, false, true, true, false);
+        assert_eq!(menu[3].label, "Include my notes");
+        assert!(!menu[3].checked);
+        assert_eq!(menu[3].action, Some(PaneAction::ShareMyNotes(true)));
+        assert!(menu[4].checked);
+        assert_eq!(menu[4].action, Some(PaneAction::ShareTranscript(false)));
+    }
+
+    #[test]
     fn a_trashed_note_can_only_reach_or_end_its_link() {
         assert_eq!(
-            labels(&share_entries(&ShareState::default(), true, true, true)),
+            labels(&share_entries(
+                &ShareState::default(),
+                true,
+                true,
+                true,
+                true
+            )),
             ["Copy link", "Open in browser", "-", "Stop sharing"]
         );
     }
