@@ -1009,7 +1009,9 @@ impl<'a> PreparedKeyboardEvents<'a> {
                 .take(first)
                 .skip(self.indexed_until)
             {
-                if let Some(modifier) = MODIFIER_KEYS.iter().position(|key| *key == event.key) {
+                if event.key.len() > 1
+                    && let Some(modifier) = MODIFIER_KEYS.iter().position(|key| *key == event.key)
+                {
                     modifiers[modifier].push(index);
                 }
             }
@@ -1082,11 +1084,37 @@ pub(crate) fn held_output_time(holds: &[(f64, f64)], time: f64, end: bool) -> f6
     output
 }
 
+#[derive(Clone, Copy)]
+struct TimedKey<'a> {
+    key: &'a str,
+    time_ms: f64,
+    down: bool,
+}
+
+impl TimedKey<'_> {
+    fn is_modifier(self) -> bool {
+        self.key.len() > 1 && is_modifier_key(self.key)
+    }
+}
+
+impl<'a> From<&'a KeyPressEvent> for TimedKey<'a> {
+    fn from(event: &'a KeyPressEvent) -> Self {
+        Self {
+            key: &event.key,
+            time_ms: event.time_ms,
+            down: event.down,
+        }
+    }
+}
+
 pub(crate) fn project_keyboard_events(
     takes: &[(KeyboardEvents, f64)],
     timeline: &crate::TimelineConfiguration,
     settings: &crate::KeyboardSettings,
 ) -> Vec<KeyboardTrackSegment> {
+    if takes.iter().all(|(events, _)| events.presses.is_empty()) {
+        return Vec::new();
+    }
     let holds = timeline.hold_windows();
     let output_time = |time: f64, end: bool| held_output_time(&holds, time, end);
     let mut result = Vec::new();
@@ -1108,7 +1136,7 @@ pub(crate) fn project_keyboard_events(
             let ordered = prepared[clip.recording_clip as usize]
                 .get_or_insert_with(|| PreparedKeyboardEvents::new(events));
             for (event, held) in ordered.for_clip(source_start, source_end) {
-                let mut projected = event.clone();
+                let mut projected = TimedKey::from(event);
                 let time = if held {
                     edited_start
                 } else {
@@ -1117,18 +1145,23 @@ pub(crate) fn project_keyboard_events(
                 projected.time_ms = output_time(time, false) * 1000.0;
                 presses.push(projected);
             }
-            let events = KeyboardEvents { presses };
             let linger_ms = f64::from(settings.linger_duration) * 1000.0;
             let mut grouped = if settings.show_typing {
-                group_key_events(
-                    &events,
+                group_typed_keys(
+                    &presses,
+                    |event| *event,
                     settings.grouping_threshold_ms,
                     linger_ms,
                     settings.show_modifiers,
                     settings.show_special_keys,
                 )
             } else {
-                group_shortcuts(&events, linger_ms, settings.show_special_keys)
+                group_shortcut_keys(
+                    &presses,
+                    |event| *event,
+                    linger_ms,
+                    settings.show_special_keys,
+                )
             };
             for segment in &mut grouped {
                 segment.id = format!("kb-edit-{index}-{}", segment.id);
@@ -1152,9 +1185,27 @@ pub fn group_key_events(
     show_modifiers: bool,
     show_special_keys: bool,
 ) -> Vec<KeyboardTrackSegment> {
+    group_typed_keys(
+        &events.presses,
+        TimedKey::from,
+        grouping_threshold_ms,
+        linger_duration_ms,
+        show_modifiers,
+        show_special_keys,
+    )
+}
+
+fn group_typed_keys<'a, T>(
+    presses: &'a [T],
+    view: impl Fn(&'a T) -> TimedKey<'a>,
+    grouping_threshold_ms: f64,
+    linger_duration_ms: f64,
+    show_modifiers: bool,
+    show_special_keys: bool,
+) -> Vec<KeyboardTrackSegment> {
     let mut segments: Vec<KeyboardTrackSegment> = Vec::new();
 
-    let Some(first_press) = events.presses.iter().position(|event| event.down) else {
+    let Some(first_press) = presses.iter().position(|event| view(event).down) else {
         return segments;
     };
     let mut last_lookup = f64::NEG_INFINITY;
@@ -1172,16 +1223,16 @@ pub fn group_key_events(
             active.clear();
         }
         last_lookup = time_ms;
-        while let Some(event) = events.presses.get(next_modifier_event) {
+        while let Some(event) = presses.get(next_modifier_event).map(&view) {
             if event.time_ms > time_ms {
                 break;
             }
             // Equal-time releases after this press still affect its modifier state.
             next_modifier_event += 1;
-            if is_modifier_key(&event.key) {
+            if event.is_modifier() {
                 if event.down {
-                    if !active.contains(&event.key.as_str()) {
-                        active.push(&event.key);
+                    if !active.contains(&event.key) {
+                        active.push(event.key);
                     }
                 } else {
                     active.retain(|key| *key != event.key);
@@ -1201,17 +1252,22 @@ pub fn group_key_events(
     let mut last_key_time: f64 = 0.0;
     let mut segment_counter: u64 = 0;
 
-    for event in events.presses[first_press..]
+    for event in presses[first_press..]
         .iter()
+        .map(&view)
         .filter(|event| event.down)
     {
-        let is_modifier = is_modifier_key(&event.key);
+        let is_modifier = event.is_modifier();
 
         if is_modifier && !show_modifiers {
             continue;
         }
 
-        let symbol = special_key_symbol(&event.key);
+        let symbol = if event.key.len() == 1 {
+            None
+        } else {
+            special_key_symbol(event.key)
+        };
         let is_special = symbol.is_some() && event.key != "Space";
 
         if is_special && !show_special_keys && !is_modifier {
@@ -1277,7 +1333,7 @@ pub fn group_key_events(
                     end: (event.time_ms + linger_duration_ms) / 1000.0,
                     display_text: "␣".to_string(),
                     keys: vec![KeyPressDisplay {
-                        key: event.key.clone(),
+                        key: event.key.to_owned(),
                         time_offset: 0.0,
                     }],
                     fade_duration_override: None,
@@ -1326,7 +1382,7 @@ pub fn group_key_events(
                 current_group_start = Some(event.time_ms);
                 current_display = prefix;
                 current_keys.push(KeyPressDisplay {
-                    key: event.key.clone(),
+                    key: event.key.to_owned(),
                     time_offset: 0.0,
                 });
                 last_key_time = event.time_ms;
@@ -1347,7 +1403,7 @@ pub fn group_key_events(
         let active_mods = active_modifiers_at(event.time_ms);
         if active_mods.command || active_mods.control {
             let mut combo = active_mods.prefix();
-            combo.push_str(&symbol.unwrap_or(&event.key).to_uppercase());
+            combo.push_str(&symbol.unwrap_or(event.key).to_uppercase());
 
             segment_counter += 1;
             segments.push(KeyboardTrackSegment {
@@ -1356,7 +1412,7 @@ pub fn group_key_events(
                 end: (event.time_ms + linger_duration_ms) / 1000.0,
                 display_text: combo,
                 keys: vec![KeyPressDisplay {
-                    key: event.key.clone(),
+                    key: event.key.to_owned(),
                     time_offset: 0.0,
                 }],
                 fade_duration_override: None,
@@ -1374,8 +1430,7 @@ pub fn group_key_events(
             continue;
         }
 
-        if let Some(display_char) = symbol.or((event.key.len() == 1).then_some(event.key.as_str()))
-        {
+        if let Some(display_char) = symbol.or((event.key.len() == 1).then_some(event.key)) {
             if current_group_start.is_none() {
                 current_group_start = Some(event.time_ms);
             }
@@ -1383,7 +1438,7 @@ pub fn group_key_events(
             let offset = event.time_ms - current_group_start.unwrap();
             current_display.push_str(display_char);
             current_keys.push(KeyPressDisplay {
-                key: event.key.clone(),
+                key: event.key.to_owned(),
                 time_offset: offset,
             });
             last_key_time = event.time_ms;
@@ -1482,30 +1537,44 @@ pub fn group_shortcuts(
     linger_duration_ms: f64,
     show_single_keys: bool,
 ) -> Vec<KeyboardTrackSegment> {
-    struct Stroke<'a> {
-        event: &'a KeyPressEvent,
+    group_shortcut_keys(
+        &events.presses,
+        TimedKey::from,
+        linger_duration_ms,
+        show_single_keys,
+    )
+}
+
+fn group_shortcut_keys<'a, T>(
+    presses: &'a [T],
+    view: impl Fn(&'a T) -> TimedKey<'a>,
+    linger_duration_ms: f64,
+    show_single_keys: bool,
+) -> Vec<KeyboardTrackSegment> {
+    struct Stroke<'a, T> {
+        event: &'a T,
         held: Modifiers,
         character: bool,
         typing: bool,
     }
 
-    let mut ordered: Vec<&KeyPressEvent> = events
-        .presses
+    let mut ordered: Vec<_> = presses
         .iter()
-        .filter(|event| event.time_ms.is_finite())
+        .filter(|event| view(event).time_ms.is_finite())
         .collect();
-    ordered.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
+    ordered.sort_by(|a, b| view(a).time_ms.total_cmp(&view(b).time_ms));
 
     // Each struck key with the modifiers held as it went down.
     let mut active: Vec<&str> = Vec::new();
     let mut held = Modifiers::default();
-    let mut strokes: Vec<Stroke> = Vec::new();
+    let mut strokes: Vec<Stroke<T>> = Vec::new();
     let mut previous_plain: Option<usize> = None;
-    for event in ordered {
-        if is_modifier_key(&event.key) {
+    for press in ordered {
+        let event = view(press);
+        if event.is_modifier() {
             if event.down {
-                if !active.contains(&event.key.as_str()) {
-                    active.push(&event.key);
+                if !active.contains(&event.key) {
+                    active.push(event.key);
                 }
             } else {
                 active.retain(|key| *key != event.key);
@@ -1514,11 +1583,11 @@ pub fn group_shortcuts(
             continue;
         }
         if event.down {
-            let character = is_single_character(&event.key);
+            let character = is_single_character(event.key);
             let mut typing = false;
             if show_single_keys && active.is_empty() && character {
                 if let Some(previous) = previous_plain
-                    && event.time_ms - strokes[previous].event.time_ms <= TYPING_GAP_MS
+                    && event.time_ms - view(strokes[previous].event).time_ms <= TYPING_GAP_MS
                 {
                     strokes[previous].typing = true;
                     typing = true;
@@ -1526,7 +1595,7 @@ pub fn group_shortcuts(
                 previous_plain = Some(strokes.len());
             }
             strokes.push(Stroke {
-                event,
+                event: press,
                 held,
                 character,
                 typing,
@@ -1537,12 +1606,12 @@ pub fn group_shortcuts(
     let mut segments: Vec<KeyboardTrackSegment> = Vec::new();
     let mut last_press_ms = f64::NEG_INFINITY;
     for (index, stroke) in strokes.iter().enumerate() {
-        let event = stroke.event;
+        let event = view(stroke.event);
         let held = stroke.held;
         if stroke.typing
             || (held == Modifiers::default()
                 && !show_single_keys
-                && !SOLO_SHORTCUT_KEYS.contains(&event.key.as_str()))
+                && (stroke.character || !SOLO_SHORTCUT_KEYS.contains(&event.key)))
         {
             continue;
         }
@@ -1556,17 +1625,18 @@ pub fn group_shortcuts(
         // (a word in capitals, a question mark and a space).
         let typing_on = shift
             && strokes.get(index + 1).is_some_and(|next| {
-                let typed = next.character || next.event.key == "Space";
-                next.event.time_ms - event.time_ms < SHIFT_TYPING_MS
+                let next_event = view(next.event);
+                let typed = next.character || next_event.key == "Space";
+                next_event.time_ms - event.time_ms < SHIFT_TYPING_MS
                     && (next.held == Modifiers::default() || (next.held.shift_only() && typed))
             });
         if typing_on {
             continue;
         }
         let display_key = if character {
-            event.key.as_str()
+            event.key
         } else {
-            special_key_symbol(&event.key).unwrap_or(&event.key)
+            special_key_symbol(event.key).unwrap_or(event.key)
         };
         let display = if held != Modifiers::default() {
             let mut label = held.prefix();
@@ -1582,7 +1652,7 @@ pub fn group_shortcuts(
             && event.time_ms - last_press_ms <= SHORTCUT_REPEAT_MS
         {
             previous.keys.push(KeyPressDisplay {
-                key: event.key.clone(),
+                key: event.key.to_owned(),
                 time_offset: event.time_ms - previous.start * 1000.0,
             });
             previous.end = (event.time_ms + linger_duration_ms) / 1000.0;
@@ -1603,7 +1673,7 @@ pub fn group_shortcuts(
             end: (event.time_ms + linger_duration_ms) / 1000.0,
             display_text: display,
             keys: vec![KeyPressDisplay {
-                key: event.key.clone(),
+                key: event.key.to_owned(),
                 time_offset: (event.time_ms - start * 1000.0).max(0.0),
             }],
             fade_duration_override: None,
