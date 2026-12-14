@@ -609,6 +609,19 @@ fn resolve_hold(
     Some(output)
 }
 
+fn preserve_hold_candidate(
+    hold_candidate: &mut Option<(u32, CachedFrame)>,
+    cache: &mut BTreeMap<u32, CachedFrame>,
+    converter: &mut FrameConverter,
+    last_active_frame: Option<u32>,
+    max_bytes: usize,
+) {
+    if let Some((number, mut frame)) = hold_candidate.take() {
+        frame.produce(converter);
+        insert_cached_frame(cache, number, frame, number, last_active_frame, max_bytes);
+    }
+}
+
 enum DecoderInput {
     Ordinary(PathBuf),
     Managed(ManagedVideoInput),
@@ -1360,15 +1373,11 @@ impl FfmpegDecoder {
                             abandoned = true;
                             respond.take();
                             // The frame just pulled is discarded: it breaks
-                            // the vend continuity that hole discovery
-                            // relies on.
+                            // the vend continuity that hole discovery relies
+                            // on, and the next uncached request must seek so
+                            // a discarded VFR hold frame is never skipped.
                             sw_prev_vended = None;
-                            // The reader has still moved past it.
-                            if let Ok(frame) = &frame
-                                && let Some(pts) = frame.pts()
-                            {
-                                sw_reader_at = Some(pts_to_frame(pts, sw_time_base, fps));
-                            }
+                            sw_reader_at = Some(u32::MAX);
                             sw_decode_error |= frame.is_err();
                             break;
                         }
@@ -1489,6 +1498,13 @@ impl FfmpegDecoder {
                     }
 
                     if abandoned {
+                        preserve_hold_candidate(
+                            &mut hold_candidate,
+                            &mut sw_cache,
+                            &mut sw_converter,
+                            sw_last_active_frame,
+                            CACHE_BYTES,
+                        );
                         continue;
                     }
                     sw_last_active_frame = Some(requested_frame);
@@ -1981,14 +1997,11 @@ impl FfmpegDecoder {
                         abandoned = true;
                         respond.take();
                         // The frame just pulled is discarded: it breaks the
-                        // vend continuity that hole discovery relies on.
+                        // vend continuity that hole discovery relies on, and
+                        // the next uncached request must seek so a discarded
+                        // VFR hold frame is never skipped.
                         prev_vended = None;
-                        // The reader has still moved past it.
-                        if let Ok(frame) = &frame
-                            && let Some(pts) = frame.pts()
-                        {
-                            reader_at = Some(pts_to_frame(pts, time_base, fps));
-                        }
+                        reader_at = Some(u32::MAX);
                         decode_error |= frame.is_err();
                         break;
                     }
@@ -2117,6 +2130,13 @@ impl FfmpegDecoder {
                 }
 
                 if abandoned {
+                    preserve_hold_candidate(
+                        &mut hold_candidate,
+                        &mut cache,
+                        &mut converter,
+                        last_active_frame,
+                        CACHE_BYTES,
+                    );
                     continue;
                 }
                 last_active_frame = Some(requested_frame);
@@ -2284,6 +2304,38 @@ mod cache_tests {
             insert_cached_frame(&mut cache, number, frame(number, 6), 5, Some(7), 18);
         }
         assert!(cache.keys().copied().eq(4..=6));
+    }
+
+    #[test]
+    fn abandoned_hold_candidate_survives_for_subsequent_vfr_resolve() {
+        for max_bytes in [MAX_FRAME_CACHE_BYTES, 1] {
+            let mut converter = FrameConverter::new();
+            let mut cache = BTreeMap::from([(0, frame(0, 6))]);
+            let mut hold_candidate = Some((40, frame(40, 6)));
+            preserve_hold_candidate(
+                &mut hold_candidate,
+                &mut cache,
+                &mut converter,
+                Some(0),
+                max_bytes,
+            );
+            assert!(hold_candidate.is_none());
+
+            let mut gap_hold = None;
+            let pts_holes = BTreeMap::from([(0, 40), (40, 200)]);
+            let last_sent = RefCell::new(None);
+            let output = resolve_hold(
+                60,
+                &mut cache,
+                &mut converter,
+                &mut hold_candidate,
+                &mut gap_hold,
+                &pts_holes,
+                &last_sent,
+            )
+            .expect("expected preserved hold frame");
+            assert_eq!(output.number, 40);
+        }
     }
 
     #[test]

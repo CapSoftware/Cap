@@ -1440,6 +1440,46 @@ fn ffmpeg_stops_reading_when_request_is_abandoned() {
 }
 
 #[test]
+fn ffmpeg_abandoned_request_preserves_vfr_hold() {
+    for abandon_after_ms in [15_u64, 45] {
+        let registration = scripted::register(Script {
+            time_base: (1, 30),
+            frames: [0, 40, 200]
+                .into_iter()
+                .map(|pts| scripted::ScriptFrame {
+                    pts,
+                    keyframe: pts == 0,
+                })
+                .collect(),
+            last_duration: 1,
+        });
+        runtime().block_on(async {
+            let handle = spawn_decoder("model", registration.path().to_path_buf(), 30, 0.0, true)
+                .await
+                .unwrap();
+            let first = handle.get_frame_initial(0.0).await.unwrap();
+            assert_eq!(frame_identity(&first), Some(0));
+
+            registration.set_vend_delay(Duration::from_millis(30));
+            let abandoned = tokio::time::timeout(
+                Duration::from_millis(abandon_after_ms),
+                handle.get_frame_initial(90.0 / 30.0),
+            )
+            .await;
+            assert!(abandoned.is_err());
+
+            registration.set_vend_delay(Duration::ZERO);
+            let held = handle.get_frame_initial(60.0 / 30.0).await.unwrap();
+            assert_eq!(
+                frame_identity(&held),
+                Some(1),
+                "abandon_after_ms={abandon_after_ms} should preserve sample at pts 40"
+            );
+        });
+    }
+}
+
+#[test]
 fn ffmpeg_preserves_late_pts_across_playback_and_seeks() {
     let script = Script {
         time_base: (1, 30),
