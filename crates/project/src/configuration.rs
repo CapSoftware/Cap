@@ -2993,13 +2993,31 @@ impl TimelineConfiguration {
     /// hidden run. The ramp is skipped at the timeline's own start and end so
     /// the cursor never blinks in for a hidden first or last clip.
     pub fn cursor_visibility_at(&self, output_time: f64) -> f64 {
-        if !self.segments.iter().any(TimelineSegment::hides_cursor) {
-            return 1.0;
-        }
-        let holds = self.hold_windows();
-        let time = output_time - held_time_before(&holds, output_time);
-        let (windows, total) = self.hidden_cursor_windows();
-        for (start, end) in windows {
+        self.cursor_visibility().map_or(1.0, |visibility| {
+            visibility.at(output_time, &self.hold_windows())
+        })
+    }
+
+    pub(crate) fn cursor_visibility(&self) -> Option<CursorVisibility> {
+        self.segments
+            .iter()
+            .any(TimelineSegment::hides_cursor)
+            .then(|| {
+                let (windows, total) = self.hidden_cursor_windows();
+                CursorVisibility { windows, total }
+            })
+    }
+}
+
+pub(crate) struct CursorVisibility {
+    windows: Vec<(f64, f64)>,
+    total: f64,
+}
+
+impl CursorVisibility {
+    pub(crate) fn at(&self, output_time: f64, holds: &[(f64, f64)]) -> f64 {
+        let time = output_time - held_time_before(holds, output_time);
+        for &(start, end) in &self.windows {
             if time < start || time >= end {
                 continue;
             }
@@ -3008,7 +3026,7 @@ impl TimelineConfiguration {
             } else {
                 time - start
             };
-            let from_end = if end >= total - 1e-9 {
+            let from_end = if end >= self.total - 1e-9 {
                 f64::INFINITY
             } else {
                 end - time

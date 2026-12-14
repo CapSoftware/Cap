@@ -469,6 +469,48 @@ fn a_clip_that_hides_the_cursor_hides_its_clicks() {
 }
 
 #[test]
+fn click_gain_follows_cursor_fades_across_a_hold_and_transition() {
+    let project = project(
+        serde_json::json!({
+            "segments": [
+                { "start": 0.0, "end": 2.0, "timescale": 1.0, "recordingSegment": 0 },
+                { "start": 2.0, "end": 4.0, "timescale": 1.0, "recordingSegment": 0, "hideCursor": true },
+                { "start": 4.0, "end": 6.0, "timescale": 1.0, "recordingSegment": 0 }
+            ],
+            "transitions": [{ "segmentIndex": 1, "type": "cross-fade", "duration": 0.5 }],
+            "textSegments": [{"start": 0.5, "end": 1.5, "layout": "fullscreen"}],
+            "zoomSegments": []
+        }),
+        false,
+        true,
+    );
+    let half_fade = crate::CLIP_CURSOR_FADE_SECS * 500.0;
+    let clicks = [
+        click(250.0, true),
+        click(2000.0 + half_fade, true),
+        click(3000.0, false),
+        click(4000.0 - half_fade, true),
+        click(4500.0, false),
+    ];
+    let events = input_sound_events(
+        &project,
+        &[InputSoundTake {
+            keyboard: &KeyboardEvents::default(),
+            keyboard_offset_secs: 0.0,
+            clicks: &clicks,
+        }],
+    );
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[0].gain, 1.0);
+    assert_eq!(events[1].gain, 0.5);
+    assert_eq!(events[2].gain, 0.5);
+    assert_eq!(events[3].gain, 1.0);
+    for event in events {
+        assert_eq!(event.gain, project.cursor_visibility_at(event.time) as f32);
+    }
+}
+
+#[test]
 fn a_transition_never_sounds_a_release_before_its_press() {
     let keyboard = KeyboardEvents {
         presses: vec![press("a", 1900.0, true), press("a", 2100.0, false)],
