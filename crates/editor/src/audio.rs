@@ -1466,6 +1466,191 @@ fn music_gain(volume_db: f32) -> f32 {
 /// Each segment is placed in output time (`start`/`end`), reads its source from
 /// `trim_start`, and applies linear fade-in/out ramps. Sources may be mono or
 /// stereo; mono is centre-panned at -3dB to match `cap_audio::render_audio`.
+enum MixedFrames {
+    Empty,
+    Range(usize, usize),
+    Stack([u64; 64]),
+    Heap(Vec<u64>),
+}
+
+impl MixedFrames {
+    fn mark_range(&mut self, start: usize, end: usize, total: usize) {
+        if start >= end {
+            return;
+        }
+        match self {
+            Self::Empty => *self = Self::Range(start, end),
+            Self::Range(a, b) if start <= *b && *a <= end => {
+                *a = (*a).min(start);
+                *b = (*b).max(end);
+            }
+            Self::Range(a, b) => {
+                let (prev_a, prev_b) = (*a, *b);
+                if total <= 64 * 64 {
+                    *self = Self::Stack([0u64; 64]);
+                } else {
+                    *self = Self::Heap(vec![0u64; total.div_ceil(64)]);
+                }
+                self.set_bits(prev_a, prev_b);
+                self.set_bits(start, end);
+            }
+            Self::Stack(_) | Self::Heap(_) => self.set_bits(start, end),
+        }
+    }
+
+    fn mark_one(&mut self, frame: usize, total: usize) {
+        self.mark_range(frame, frame + 1, total);
+    }
+
+    fn set_bits(&mut self, start: usize, end: usize) {
+        let words = match self {
+            Self::Stack(arr) => arr.as_mut_slice(),
+            Self::Heap(vec) => vec.as_mut_slice(),
+            Self::Empty | Self::Range(_, _) => return,
+        };
+        let first_word = start / 64;
+        let last_word = (end - 1) / 64;
+        let first_mask = !0u64 << (start % 64);
+        let last_mask = !0u64 >> (63 - ((end - 1) % 64));
+        if first_word == last_word {
+            words[first_word] |= first_mask & last_mask;
+        } else {
+            words[first_word] |= first_mask;
+            for word in &mut words[first_word + 1..last_word] {
+                *word = !0u64;
+            }
+            words[last_word] |= last_mask;
+        }
+    }
+
+    fn clamp_out(&self, out: &mut [f32]) {
+        match self {
+            Self::Empty => {}
+            Self::Range(start, end) => {
+                let mut i = start * 2;
+                let end_i = end * 2;
+                while i < end_i {
+                    out[i] = out[i].clamp(-1.0, 1.0);
+                    i += 1;
+                }
+            }
+            Self::Stack(words) => Self::clamp_words(words, out),
+            Self::Heap(words) => Self::clamp_words(words, out),
+        }
+    }
+
+    fn clamp_words(words: &[u64], out: &mut [f32]) {
+        for (word_idx, &word) in words.iter().enumerate() {
+            let mut bits = word;
+            let base_frame = word_idx * 64;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                let i = (base_frame + bit) * 2;
+                out[i] = out[i].clamp(-1.0, 1.0);
+                out[i + 1] = out[i + 1].clamp(-1.0, 1.0);
+                bits &= bits - 1;
+            }
+        }
+    }
+}
+
+struct MusicFadeParams {
+    start_sample: i64,
+    segment_len: i64,
+    fade_in: i64,
+    fade_out: i64,
+    gain: f32,
+    src_offset: i64,
+    frame_start: i64,
+    channels: usize,
+    total_samples: usize,
+}
+
+fn mix_music_faded_range(
+    src: &[f32],
+    out: &mut [f32],
+    lo: i64,
+    hi: i64,
+    p: &MusicFadeParams,
+    mixed: &mut MixedFrames,
+) {
+    for out_sample in lo..hi {
+        let local = out_sample - p.start_sample;
+        let mut g = p.gain;
+        if p.fade_in > 0 && local < p.fade_in {
+            g *= local as f32 / p.fade_in as f32;
+        }
+        let until_end = p.segment_len - local;
+        if p.fade_out > 0 && until_end <= p.fade_out {
+            g *= (until_end as f32 / p.fade_out as f32).clamp(0.0, 1.0);
+        }
+        if g <= 0.0 {
+            continue;
+        }
+        let src_index = (out_sample + p.src_offset) as usize;
+        let frame = (out_sample - p.frame_start) as usize;
+        if p.channels == 1 {
+            let s = src[src_index] * 0.707;
+            out[frame * 2] += s * g;
+            out[frame * 2 + 1] += s * g;
+        } else {
+            let base = src_index * p.channels;
+            out[frame * 2] += src[base] * g;
+            out[frame * 2 + 1] += src[base + 1] * g;
+        }
+        mixed.mark_one(frame, p.total_samples);
+    }
+}
+
+fn mix_music_const_range(
+    src: &[f32],
+    out: &mut [f32],
+    lo: i64,
+    hi: i64,
+    p: &MusicFadeParams,
+    mixed: &mut MixedFrames,
+) {
+    if lo >= hi {
+        return;
+    }
+    let count = (hi - lo) as usize;
+    let first_frame = (lo - p.frame_start) as usize;
+    let first_src = (lo + p.src_offset) as usize;
+    let gain = p.gain;
+    let out_slice = &mut out[first_frame * 2..(first_frame + count) * 2];
+
+    if p.channels == 1 {
+        let src_slice = &src[first_src..first_src + count];
+        let mut i = 0;
+        while i < count {
+            let s = src_slice[i] * 0.707;
+            let v = s * gain;
+            out_slice[i * 2] += v;
+            out_slice[i * 2 + 1] += v;
+            i += 1;
+        }
+    } else if p.channels == 2 {
+        let src_slice = &src[first_src * 2..(first_src + count) * 2];
+        let mut i = 0;
+        let len = count * 2;
+        while i < len {
+            out_slice[i] += src_slice[i] * gain;
+            out_slice[i + 1] += src_slice[i + 1] * gain;
+            i += 2;
+        }
+    } else {
+        let ch = p.channels;
+        let mut i = 0;
+        while i < count {
+            let base = (first_src + i) * ch;
+            out_slice[i * 2] += src[base] * gain;
+            out_slice[i * 2 + 1] += src[base + 1] * gain;
+            i += 1;
+        }
+    }
+    mixed.mark_range(first_frame, first_frame + count, p.total_samples);
+}
+
 fn mix_music(
     music: &MusicTracks,
     timeline: &TimelineConfiguration,
@@ -1473,14 +1658,14 @@ fn mix_music(
     samples: usize,
     out: &mut [f32],
 ) {
-    if samples == 0 {
+    if samples == 0 || timeline.audio_segments.is_empty() {
         return;
     }
 
     let sample_rate = AudioData::SAMPLE_RATE as f64;
     let frame_start = frame_start as i64;
     let frame_end = frame_start + samples as i64;
-    let mut mixed = vec![false; samples];
+    let mut mixed = MixedFrames::Empty;
 
     for segment in &timeline.audio_segments {
         if !segment.enabled || segment.end <= segment.start {
@@ -1503,73 +1688,64 @@ fn mix_music(
             continue;
         }
 
-        // Window of this segment that intersects the current frame.
-        let lo = start_sample.max(frame_start);
-        let hi = end_sample.min(frame_end);
-        if lo >= hi {
+        let channels = data.channels() as usize;
+        if channels == 0 {
+            continue;
+        }
+        let src = data.samples();
+        let src_frames = (data.sample_count() as i64).min((src.len() / channels) as i64);
+        if src_frames <= 0 {
             continue;
         }
 
         let trim_sample = (segment.trim_start.max(0.0) * sample_rate).round() as i64;
+        let src_offset = trim_sample - start_sample - data.source_start_sample() as i64;
+
+        let lo = start_sample.max(frame_start).max(-src_offset);
+        let hi = end_sample.min(frame_end).min(src_frames - src_offset);
+        if lo >= hi {
+            continue;
+        }
+
         let fade_in = (segment.fade_in.max(0.0) * sample_rate).round() as i64;
         let fade_out = (segment.fade_out.max(0.0) * sample_rate).round() as i64;
+        let params = MusicFadeParams {
+            start_sample,
+            segment_len,
+            fade_in,
+            fade_out,
+            gain,
+            src_offset,
+            frame_start,
+            channels,
+            total_samples: samples,
+        };
 
-        let channels = data.channels() as usize;
-        let src = data.samples();
-        let src_frames = data.sample_count() as i64;
+        let mid_lo = if fade_in > 0 {
+            lo.max(start_sample + fade_in)
+        } else {
+            lo
+        }
+        .min(hi);
+        let mid_hi = if fade_out > 0 {
+            hi.min(end_sample - fade_out)
+        } else {
+            hi
+        }
+        .max(mid_lo);
 
-        for out_sample in lo..hi {
-            let local = out_sample - start_sample;
-            let src_index = trim_sample + local - data.source_start_sample() as i64;
-            if src_index < 0 || src_index >= src_frames {
-                continue;
-            }
-
-            let mut g = gain;
-            if fade_in > 0 && local < fade_in {
-                g *= local as f32 / fade_in as f32;
-            }
-            let until_end = segment_len - local;
-            if fade_out > 0 && until_end <= fade_out {
-                g *= (until_end as f32 / fade_out as f32).clamp(0.0, 1.0);
-            }
-            if g <= 0.0 {
-                continue;
-            }
-
-            let (l, r) = if channels == 1 {
-                let Some(sample) = src.get(src_index as usize) else {
-                    continue;
-                };
-                let s = sample * 0.707;
-                (s, s)
-            } else {
-                let base = (src_index as usize) * channels;
-                let (Some(l), Some(r)) = (src.get(base), src.get(base + 1)) else {
-                    continue;
-                };
-                (*l, *r)
-            };
-
-            let frame = (out_sample - frame_start) as usize;
-            out[frame * 2] += l * g;
-            out[frame * 2 + 1] += r * g;
-            mixed[frame] = true;
+        if lo < mid_lo {
+            mix_music_faded_range(src, out, lo, mid_lo, &params, &mut mixed);
+        }
+        if mid_lo < mid_hi {
+            mix_music_const_range(src, out, mid_lo, mid_hi, &params, &mut mixed);
+        }
+        if mid_hi < hi {
+            mix_music_faded_range(src, out, mid_hi, hi, &params, &mut mixed);
         }
     }
 
-    // Only frames that received music are clipped: recording audio can sit
-    // above 1.0 (clip volume goes to 2x) and must not change because music
-    // plays elsewhere on the timeline.
-    for (frame, _) in out[..samples * 2]
-        .chunks_exact_mut(2)
-        .zip(&mixed)
-        .filter(|(_, mixed)| **mixed)
-    {
-        for sample in frame {
-            *sample = sample.clamp(-1.0, 1.0);
-        }
-    }
+    mixed.clamp_out(out);
 }
 
 pub struct AudioResampler {
@@ -5305,6 +5481,145 @@ mod tests {
         let mut out = [1.5, -1.5].repeat(4);
         mix_music(&music, project.timeline.as_ref().unwrap(), 0, 4, &mut out);
         assert_eq!(out, [1.0, -1.0, 1.0, -1.0, 1.5, -1.5, 1.5, -1.5]);
+    }
+
+    fn reference_mix_music(
+        music: &MusicTracks,
+        timeline: &TimelineConfiguration,
+        frame_start: usize,
+        samples: usize,
+        out: &mut [f32],
+    ) {
+        if samples == 0 {
+            return;
+        }
+        let sample_rate = AudioData::SAMPLE_RATE as f64;
+        let frame_start = frame_start as i64;
+        let frame_end = frame_start + samples as i64;
+        let mut mixed = vec![false; samples];
+        for segment in &timeline.audio_segments {
+            if !segment.enabled || segment.end <= segment.start {
+                continue;
+            }
+            let gain = music_gain(segment.volume_db);
+            if gain <= 0.0 {
+                continue;
+            }
+            let Some(data) = music.get(&segment.path) else {
+                continue;
+            };
+            let start_sample = (segment.start * sample_rate).round() as i64;
+            let end_sample = (segment.end * sample_rate).round() as i64;
+            let segment_len = end_sample - start_sample;
+            if segment_len <= 0 {
+                continue;
+            }
+            let lo = start_sample.max(frame_start);
+            let hi = end_sample.min(frame_end);
+            if lo >= hi {
+                continue;
+            }
+            let trim_sample = (segment.trim_start.max(0.0) * sample_rate).round() as i64;
+            let fade_in = (segment.fade_in.max(0.0) * sample_rate).round() as i64;
+            let fade_out = (segment.fade_out.max(0.0) * sample_rate).round() as i64;
+            let channels = data.channels() as usize;
+            let src = data.samples();
+            let src_frames = data.sample_count() as i64;
+            for out_sample in lo..hi {
+                let local = out_sample - start_sample;
+                let src_index = trim_sample + local - data.source_start_sample() as i64;
+                if src_index < 0 || src_index >= src_frames {
+                    continue;
+                }
+                let mut g = gain;
+                if fade_in > 0 && local < fade_in {
+                    g *= local as f32 / fade_in as f32;
+                }
+                let until_end = segment_len - local;
+                if fade_out > 0 && until_end <= fade_out {
+                    g *= (until_end as f32 / fade_out as f32).clamp(0.0, 1.0);
+                }
+                if g <= 0.0 {
+                    continue;
+                }
+                let (l, r) = if channels == 1 {
+                    let Some(sample) = src.get(src_index as usize) else {
+                        continue;
+                    };
+                    let s = sample * 0.707;
+                    (s, s)
+                } else {
+                    let base = (src_index as usize) * channels;
+                    let (Some(l), Some(r)) = (src.get(base), src.get(base + 1)) else {
+                        continue;
+                    };
+                    (*l, *r)
+                };
+                let frame = (out_sample - frame_start) as usize;
+                out[frame * 2] += l * g;
+                out[frame * 2 + 1] += r * g;
+                mixed[frame] = true;
+            }
+        }
+        for (frame, _) in out[..samples * 2]
+            .chunks_exact_mut(2)
+            .zip(&mixed)
+            .filter(|(_, mixed)| **mixed)
+        {
+            for sample in frame {
+                *sample = sample.clamp(-1.0, 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn mix_music_matches_reference_bit_for_bit_across_fades_channels_and_disjoint_segments() {
+        let stereo: Vec<f32> = (0..48_000 * 2)
+            .map(|i| ((i as f32) * 0.013).sin() * 0.6)
+            .collect();
+        let mono: Vec<f32> = (0..48_000)
+            .map(|i| ((i as f32) * 0.029).cos() * 0.8)
+            .collect();
+        let music: MusicTracks = [
+            (
+                "stereo.wav".to_string(),
+                Arc::new(AudioData::from_raw_f32(stereo, 2)),
+            ),
+            (
+                "mono.wav".to_string(),
+                Arc::new(AudioData::from_raw_f32(mono, 1)),
+            ),
+        ]
+        .into_iter()
+        .collect();
+
+        let seg1 = music_track_segment("stereo.wav", 0.0, 0.4, 0.05, 0.05);
+        let seg2 = music_track_segment("mono.wav", 0.5, 0.9, 0.3, 0.3);
+        let seg3 = music_track_segment("stereo.wav", 0.2, 0.35, 0.0, 0.0);
+        let project = music_project(vec![seg1, seg2, seg3]);
+        let timeline = project.timeline.as_ref().unwrap();
+
+        for &(frame_start, samples) in &[
+            (0usize, 1024usize),
+            (2000, 1600),
+            (18_000, 8192),
+            (40_000, 5000),
+        ] {
+            let base: Vec<f32> = (0..samples * 2)
+                .map(|i| if i % 7 == 0 { 1.35 } else { -0.25 })
+                .collect();
+            let mut expected = base.clone();
+            let mut actual = base;
+            reference_mix_music(&music, timeline, frame_start, samples, &mut expected);
+            mix_music(&music, timeline, frame_start, samples, &mut actual);
+            for (i, (a, e)) in actual.iter().zip(&expected).enumerate() {
+                assert_eq!(
+                    a.to_bits(),
+                    e.to_bits(),
+                    "frame_start={frame_start} samples={samples} idx={i}"
+                );
+            }
+        }
     }
 
     #[test]
