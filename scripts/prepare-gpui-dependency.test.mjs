@@ -119,8 +119,9 @@ test("dependency verification handles overlapping patches without changing the c
 		git(upstream, "add", "--all");
 		git(upstream, "commit", "--quiet", "-m", "Fixture state");
 	};
+	mkdirSync(path.join(upstream, "render paths"));
 	writeFileSync(path.join(upstream, "renderer.rs"), "base\n");
-	writeFileSync(path.join(upstream, "windows.rs"), "base\n");
+	writeFileSync(path.join(upstream, "render paths", "windows.rs"), "base\n");
 	writeFileSync(path.join(upstream, "frames.rs"), "base\n");
 	writeFileSync(path.join(upstream, "atlas.rs"), "base\n");
 	writeFileSync(path.join(upstream, "visibility.rs"), "base\n");
@@ -137,7 +138,10 @@ test("dependency verification handles overlapping patches without changing the c
 	writeFileSync(path.join(upstream, "renderer.rs"), "shared renderer\n");
 	writeFileSync(path.join(upstream, "temporary.rs"), "intermediate\n");
 	patch("zed-gpui.patch");
-	writeFileSync(path.join(upstream, "windows.rs"), "Windows renderer\n");
+	writeFileSync(
+		path.join(upstream, "render paths", "windows.rs"),
+		"Windows renderer\n",
+	);
 	patch("zed-windows.patch");
 	writeFileSync(path.join(upstream, "renderer.rs"), "Linux renderer\n");
 	rmSync(path.join(upstream, "temporary.rs"));
@@ -300,7 +304,7 @@ test("dependency verification handles overlapping patches without changing the c
 			assert.equal(result.status, 0, result.stderr);
 			assert.match(result.stderr, /Updated .* to the current ones/);
 			assert.equal(
-				readFileSync(path.join(zed, "windows.rs"), "utf8"),
+				readFileSync(path.join(zed, "render paths", "windows.rs"), "utf8"),
 				"Windows renderer v2\n",
 			);
 			assert.equal(
@@ -346,7 +350,10 @@ test("dependency verification handles overlapping patches without changing the c
 	await t.test(
 		"local edits to a patched file are never overwritten by an update",
 		() => {
-			writeFileSync(path.join(zed, "windows.rs"), "local experiment\n");
+			writeFileSync(
+				path.join(zed, "render paths", "windows.rs"),
+				"local experiment\n",
+			);
 			pinWindowsRenderer("Windows renderer v3");
 			const before = fingerprint();
 			const result = run(cap, "bash", [script]);
@@ -354,7 +361,7 @@ test("dependency verification handles overlapping patches without changing the c
 			assert.match(result.stderr, /does not contain Cap's pinned GPUI patch/);
 			assert.deepEqual(fingerprint(), before);
 			assert.equal(
-				readFileSync(path.join(zed, "windows.rs"), "utf8"),
+				readFileSync(path.join(zed, "render paths", "windows.rs"), "utf8"),
 				"local experiment\n",
 			);
 		},
