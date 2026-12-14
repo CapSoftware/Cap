@@ -496,6 +496,7 @@ impl KeyboardTrackSegment {
         self.end = map(self.end).max(new_start);
     }
 
+    #[inline]
     pub fn ripple_delete(&mut self, cut_start: f64, cut_end: f64, shift: f64) -> bool {
         if self.end <= cut_start {
             return true;
@@ -503,37 +504,39 @@ impl KeyboardTrackSegment {
         if self.start >= cut_start && self.end <= cut_end {
             return false;
         }
+        self.rebase_after_cut(cut_start, cut_end, shift)
+    }
+
+    fn rebase_after_cut(&mut self, cut_start: f64, cut_end: f64, shift: f64) -> bool {
         let old_start = self.start;
-        let retained: Vec<bool> = self
-            .keys
-            .iter()
-            .map(|key| {
-                let time = old_start + key.time_offset / 1000.0;
-                time < cut_start || time >= cut_end
-            })
-            .collect();
-        let removes_keys = retained.iter().any(|keep| !keep);
-        let chars: Vec<char> = self.display_text.chars().collect();
+        let retained = |key: &KeyPressDisplay| {
+            let time = old_start + key.time_offset / 1000.0;
+            time < cut_start || time >= cut_end
+        };
+        let removes_keys = !self.keys.iter().all(retained);
         // A shortcut is one combination, not typed text: a cut through some
         // of its presses keeps its label. Shortcut or typed text, it goes
         // when no key besides its modifiers is left.
-        let combination = is_one_combination(self);
         if removes_keys {
             let key_left = self
                 .keys
                 .iter()
-                .zip(&retained)
-                .any(|(key, keep)| *keep && !is_modifier_key(&key.key));
-            if !key_left || (!combination && chars.len() != self.keys.len()) {
+                .any(|key| retained(key) && !is_modifier_key(&key.key));
+            if !key_left {
                 return false;
             }
-        }
-        if removes_keys && !combination {
-            self.display_text = chars
-                .into_iter()
-                .zip(&retained)
-                .filter_map(|(ch, keep)| keep.then_some(ch))
-                .collect();
+            if !is_one_combination(self) {
+                if self.display_text.chars().count() != self.keys.len() {
+                    return false;
+                }
+                let mut text = String::with_capacity(self.display_text.len());
+                for (ch, key) in self.display_text.chars().zip(&self.keys) {
+                    if retained(key) {
+                        text.push(ch);
+                    }
+                }
+                self.display_text = text;
+            }
         }
         if self.start >= cut_end {
             self.start -= shift;
@@ -547,16 +550,14 @@ impl KeyboardTrackSegment {
             self.end = (self.end - shift).max(self.start);
         }
         let new_start = self.start;
-        let mut index = 0;
         self.keys.retain_mut(|key| {
-            let keep = retained[index];
-            index += 1;
-            if keep {
-                let time = old_start + key.time_offset / 1000.0;
-                let mapped = if time >= cut_end { time - shift } else { time };
-                key.time_offset = ((mapped - new_start) * 1000.0).max(0.0);
+            if removes_keys && !retained(key) {
+                return false;
             }
-            keep
+            let time = old_start + key.time_offset / 1000.0;
+            let mapped = if time >= cut_end { time - shift } else { time };
+            key.time_offset = ((mapped - new_start) * 1000.0).max(0.0);
+            true
         });
         self.end > self.start && (!removes_keys || !self.keys.is_empty())
     }
@@ -565,25 +566,46 @@ impl KeyboardTrackSegment {
         if !at.is_finite() || at <= self.start || at >= self.end {
             return None;
         }
-        let mut left = self.clone();
-        let mut right = self.clone();
-        left.end = at;
-        right.start = at;
         if self.keys.is_empty() {
+            let mut left = self.clone();
+            let mut right = self.clone();
+            left.end = at;
+            right.start = at;
             return Some((left, right));
         }
         let combination = is_one_combination(self);
-        let chars: Vec<char> = self.display_text.chars().collect();
-        if !combination && chars.len() != self.keys.len() {
+        if !combination && self.display_text.chars().count() != self.keys.len() {
             return None;
         }
-        left.keys.clear();
-        right.keys.clear();
-        if !combination {
-            left.display_text.clear();
-            right.display_text.clear();
+        let left_count = self
+            .keys
+            .iter()
+            .filter(|key| self.start + key.time_offset / 1000.0 < at)
+            .count();
+        if left_count == 0 || left_count == self.keys.len() {
+            return None;
         }
-        for (index, key) in self.keys.iter().enumerate() {
+        let part = |start, end, count| Self {
+            id: self.id.clone(),
+            start,
+            end,
+            display_text: if combination {
+                self.display_text.clone()
+            } else {
+                String::with_capacity(count)
+            },
+            keys: Vec::with_capacity(count),
+            fade_duration_override: self.fade_duration_override,
+            position_override: self.position_override.clone(),
+            color_override: self.color_override.clone(),
+            background_color_override: self.background_color_override.clone(),
+            font_size_override: self.font_size_override,
+            uppercase_override: self.uppercase_override,
+        };
+        let mut left = part(self.start, at, left_count);
+        let mut right = part(at, self.end, self.keys.len() - left_count);
+        let mut chars = self.display_text.chars();
+        for key in &self.keys {
             let absolute = self.start + key.time_offset / 1000.0;
             let half = if absolute < at {
                 left.keys.push(key.clone());
@@ -596,13 +618,10 @@ impl KeyboardTrackSegment {
                 &mut right
             };
             if !combination {
-                half.display_text.push(chars[index]);
+                half.display_text.push(chars.next()?);
             }
         }
         let struck = |half: &Self| half.keys.iter().any(|key| !is_modifier_key(&key.key));
-        if left.keys.is_empty() || right.keys.is_empty() {
-            return None;
-        }
         // A modifier held over typed keys shows with them, so typed text is
         // held to this as a shortcut is.
         if !(struck(&left) && struck(&right)) {
@@ -2973,6 +2992,31 @@ mod timing_tests {
         assert_eq!(segment.display_text, "ac");
         assert_eq!(segment.start, 10.0);
         assert_eq!(segment.end, 12.0);
+        assert_eq!(segment.keys[1].time_offset, 1000.0);
+    }
+
+    #[test]
+    fn cuts_and_splits_follow_out_of_order_keys_and_keep_styling() {
+        let mut segment = typed_segment();
+        segment.keys.swap(0, 1);
+        segment.display_text = "éa字".into();
+        segment.position_override = Some("top".into());
+        segment.uppercase_override = Some(true);
+        segment.font_size_override = Some(28);
+        let (left, right) = segment.split_at(11.0).unwrap();
+        assert_eq!(left.display_text, "a");
+        assert_eq!(right.display_text, "é字");
+        assert_eq!(right.keys[0].time_offset, 0.0);
+        assert_eq!(right.keys[1].time_offset, 1000.0);
+        for half in [left, right] {
+            assert_eq!(half.position_override, segment.position_override);
+            assert_eq!(half.uppercase_override, segment.uppercase_override);
+            assert_eq!(half.font_size_override, segment.font_size_override);
+        }
+        assert!(segment.ripple_delete(10.0, 11.0, 1.0));
+        assert_eq!(segment.display_text, "é字");
+        assert_eq!(segment.keys[0].key, "b");
+        assert_eq!(segment.keys[0].time_offset, 0.0);
         assert_eq!(segment.keys[1].time_offset, 1000.0);
     }
 
