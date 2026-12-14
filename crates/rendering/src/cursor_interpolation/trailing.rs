@@ -1679,4 +1679,84 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn committed_state_at_single_pass_matches_per_ms_runs_bit_for_bit() {
+        let p = path(&[
+            (0.0, 0.0, 0.0),
+            (20.0, 120.0, 40.0),
+            (40.0, 260.0, 180.0),
+            (60.0, 420.0, 240.0),
+            (80.0, 500.0, 310.0),
+            (100.0, 620.0, 400.0),
+        ]);
+        let spring = Spring {
+            path: &p,
+            tension: 470.0,
+            friction: 70.0,
+            mass: 1.0,
+        };
+        let committed_lead = [(0.0, 0.0), (15.0, 20.0)];
+        let committed_speed = [SpeedBump {
+            ramp_in_start: 10.0,
+            full_start: 25.0,
+            full_end: 45.0,
+            ramp_out_end: 75.0,
+            log_speed: 2.5_f64.ln(),
+        }];
+        let group = Group {
+            start: 63.4,
+            end: 72.8,
+            points: vec![(63.4, 8.0), (72.8, 8.0)],
+        };
+        let anchor_ms = 12.25;
+        let anchor_lead_ms = 18.0;
+        let anchor_state = State {
+            x: 30.0,
+            y: 12.0,
+            vx: 140.0,
+            vy: 60.0,
+        };
+
+        let mut plan = GroupPlan::new(
+            &spring,
+            &group,
+            anchor_ms,
+            anchor_lead_ms,
+            anchor_state,
+            &committed_lead,
+            &committed_speed,
+        );
+        let _ = plan.committed_state_at(plan.window_start);
+        let cached = plan.committed_states.as_ref().unwrap();
+
+        let decay = lead_decay(&p, anchor_ms, anchor_lead_ms);
+        let lead = Lead::new(&committed_lead, decay.as_slice());
+        let speed = Speed::new(&committed_speed, None);
+        let first = spring.run(
+            lead,
+            speed,
+            anchor_ms,
+            plan.window_start,
+            anchor_state,
+            |_, _| {},
+        );
+        let count = (group.start.ceil() - plan.window_start + 1.0).max(1.0) as usize;
+        let mut expected = Vec::with_capacity(count);
+        expected.push(first);
+        let mut state = first;
+        for index in 1..count {
+            let at = plan.window_start + index as f64;
+            state = spring.run(lead, speed, at - 1.0, at, state, |_, _| {});
+            expected.push(state);
+        }
+
+        assert_eq!(cached.len(), expected.len());
+        for (index, (got, want)) in cached.iter().zip(&expected).enumerate() {
+            assert_eq!(got.x.to_bits(), want.x.to_bits(), "x at {index}");
+            assert_eq!(got.y.to_bits(), want.y.to_bits(), "y at {index}");
+            assert_eq!(got.vx.to_bits(), want.vx.to_bits(), "vx at {index}");
+            assert_eq!(got.vy.to_bits(), want.vy.to_bits(), "vy at {index}");
+        }
+    }
 }
