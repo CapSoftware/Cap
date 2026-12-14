@@ -417,20 +417,20 @@ impl InputSounds {
             let to = frame_end.min(voice_end);
             let out = &mut output[(from - frame_start) * 2..(to - frame_start) * 2];
             let first_frame = from - voice.start;
+            let count = to - from;
+            let left = voice.left;
+            let right = voice.right;
             if voice.step == 1.0 {
-                for (frame, sample) in out
-                    .chunks_exact_mut(2)
-                    .zip(&samples[first_frame..first_frame + (to - from)])
-                {
-                    frame[0] = add_under_ceiling(frame[0], sample * voice.left);
-                    frame[1] = add_under_ceiling(frame[1], sample * voice.right);
+                let src = &samples[first_frame..first_frame + count];
+                let mut i = 0;
+                while i < count {
+                    let s = src[i];
+                    out[i * 2] = add_under_ceiling(out[i * 2], s * left);
+                    out[i * 2 + 1] = add_under_ceiling(out[i * 2 + 1], s * right);
+                    i += 1;
                 }
             } else {
-                for (index, frame) in out.chunks_exact_mut(2).enumerate() {
-                    let sample = cubic(samples, (first_frame + index) as f32 * voice.step);
-                    frame[0] = add_under_ceiling(frame[0], sample * voice.left);
-                    frame[1] = add_under_ceiling(frame[1], sample * voice.right);
-                }
+                mix_voice_cubic(samples, out, first_frame, count, voice.step, left, right);
             }
         }
     }
@@ -445,6 +445,7 @@ const SOUND_CEILING: f32 = 0.999;
 /// toward [`SOUND_CEILING`] instead of letting it clip. Mixes that stay under
 /// the knee add exactly, and one sound never pulls a peak below the audio it
 /// lands on.
+#[inline(always)]
 fn add_under_ceiling(under: f32, sound: f32) -> f32 {
     let mixed = under + sound;
     let level = mixed.abs();
@@ -560,8 +561,72 @@ pub(crate) fn input_sounds_changed(
     input_sound_inputs(previous) != input_sound_inputs(next)
 }
 
+fn mix_voice_cubic(
+    samples: &[f32],
+    out: &mut [f32],
+    first_frame: usize,
+    count: usize,
+    step: f32,
+    left: f32,
+    right: f32,
+) {
+    let len = samples.len();
+    if len < 4 {
+        let mut i = 0;
+        while i < count {
+            let sample = cubic(samples, (first_frame + i) as f32 * step);
+            out[i * 2] = add_under_ceiling(out[i * 2], sample * left);
+            out[i * 2 + 1] = add_under_ceiling(out[i * 2 + 1], sample * right);
+            i += 1;
+        }
+        return;
+    }
+
+    let last = len - 1;
+    let interior_limit = (last - 1) as f32;
+    let mut i = 0;
+
+    while i < count {
+        let pos = (first_frame + i) as f32 * step;
+        if pos >= 1.0 {
+            break;
+        }
+        let sample = cubic(samples, pos);
+        out[i * 2] = add_under_ceiling(out[i * 2], sample * left);
+        out[i * 2 + 1] = add_under_ceiling(out[i * 2 + 1], sample * right);
+        i += 1;
+    }
+
+    while i < count {
+        let pos = (first_frame + i) as f32 * step;
+        if pos >= interior_limit {
+            break;
+        }
+        let index = pos as usize;
+        let t = pos - index as f32;
+        let w = &samples[index - 1..index + 3];
+        let (p0, p1, p2, p3) = (w[0], w[1], w[2], w[3]);
+        let sample = p1
+            + 0.5
+                * t
+                * (p2 - p0
+                    + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + t * (3.0 * (p1 - p2) + p3 - p0)));
+        out[i * 2] = add_under_ceiling(out[i * 2], sample * left);
+        out[i * 2 + 1] = add_under_ceiling(out[i * 2 + 1], sample * right);
+        i += 1;
+    }
+
+    while i < count {
+        let sample = cubic(samples, (first_frame + i) as f32 * step);
+        out[i * 2] = add_under_ceiling(out[i * 2], sample * left);
+        out[i * 2 + 1] = add_under_ceiling(out[i * 2 + 1], sample * right);
+        i += 1;
+    }
+}
+
 /// Catmull-Rom interpolation, clamped at the sample's ends. Pitch variation is
 /// a few percent, so this keeps transients clean without a filter bank.
+#[inline(always)]
 fn cubic(samples: &[f32], position: f32) -> f32 {
     let last = samples.len() - 1;
     let position = position.clamp(0.0, last as f32);

@@ -349,3 +349,31 @@ fn showing_or_hiding_typing_rebuilds_the_sounds() {
     settings.show_typing = !settings.show_typing;
     assert!(input_sounds_changed(&before, &after));
 }
+
+#[test]
+fn mix_voice_cubic_matches_clamped_cubic_bit_for_bit() {
+    for len in [1usize, 2, 3, 4, 5, 16, 1024] {
+        let samples: Vec<f32> = (0..len).map(|i| ((i as f32) * 0.17).sin() * 0.7).collect();
+        for &step in &[0.94_f32, 0.99, 1.0, 1.03, 1.07, 1.5] {
+            for &first_frame in &[0usize, 1, 2, len.saturating_sub(3)] {
+                let count = 64;
+                let mut expected = vec![0.15_f32; count * 2];
+                let mut actual = expected.clone();
+                let (left, right) = (0.65_f32, 0.55_f32);
+                for (index, frame) in expected.chunks_exact_mut(2).enumerate() {
+                    let s = cubic(&samples, (first_frame + index) as f32 * step);
+                    frame[0] = add_under_ceiling(frame[0], s * left);
+                    frame[1] = add_under_ceiling(frame[1], s * right);
+                }
+                mix_voice_cubic(&samples, &mut actual, first_frame, count, step, left, right);
+                for (i, (a, e)) in actual.iter().zip(&expected).enumerate() {
+                    assert_eq!(
+                        a.to_bits(),
+                        e.to_bits(),
+                        "len={len} step={step} first={first_frame} idx={i}"
+                    );
+                }
+            }
+        }
+    }
+}
