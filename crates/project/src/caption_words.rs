@@ -137,6 +137,7 @@ pub fn caption_word_chunks(words: &[CaptionWord]) -> Vec<&[CaptionWord]> {
 /// fillers are hidden from display: fillers do not count towards the sizes
 /// and open the segment after them, so the captions break exactly where a
 /// transcript without them would.
+#[inline]
 pub fn caption_word_chunks_skipping_fillers(words: &[CaptionWord]) -> Vec<&[CaptionWord]> {
     if words.is_empty() {
         return Vec::new();
@@ -144,6 +145,10 @@ pub fn caption_word_chunks_skipping_fillers(words: &[CaptionWord]) -> Vec<&[Capt
     if words.len() <= TARGET_CAPTION_WORDS_PER_SEGMENT {
         return vec![words];
     }
+    split_long_caption_group(words)
+}
+
+fn split_long_caption_group(words: &[CaptionWord]) -> Vec<&[CaptionWord]> {
     let spoken: Vec<usize> = words
         .iter()
         .enumerate()
@@ -152,9 +157,6 @@ pub fn caption_word_chunks_skipping_fillers(words: &[CaptionWord]) -> Vec<&[Capt
         .collect();
     if spoken.is_empty() {
         return caption_word_chunks(words);
-    }
-    if spoken.len() <= TARGET_CAPTION_WORDS_PER_SEGMENT {
-        return vec![words];
     }
     let spans = chunk_spans(spoken.len(), |index| {
         caption_boundary_word_is_weak(&words[spoken[index]])
