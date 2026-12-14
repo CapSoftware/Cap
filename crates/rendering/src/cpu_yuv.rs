@@ -683,31 +683,80 @@ pub fn yuv444p_to_rgba_with_matrix(
     let fits = |data: &[u8], stride: usize| {
         height == 0 || (stride >= width && data.len() >= stride * (height - 1) + width)
     };
-    if output.len() < row_bytes * height
+    if height == 0
+        || width == 0
+        || output.len() < row_bytes * height
         || !fits(y_data, y_stride)
         || !fits(u_data, u_stride)
         || !fits(v_data, v_stride)
     {
         return;
     }
-    let (rv, gu, gv, bu) = matrix.chroma_gains();
-    output[..row_bytes * height]
-        .par_chunks_mut(row_bytes)
-        .enumerate()
-        .for_each(|(row, out)| {
-            let y = &y_data[row * y_stride..row * y_stride + width];
-            let u = &u_data[row * u_stride..row * u_stride + width];
-            let v = &v_data[row * v_stride..row * v_stride + width];
-            for (((pixel, &y), &u), &v) in out.chunks_exact_mut(4).zip(y).zip(u).zip(v) {
-                let luma = 298 * (i32::from(y) - 16);
-                let d = i32::from(u) - 128;
-                let e = i32::from(v) - 128;
-                pixel[0] = clamp_u8((luma + rv * e + 128) >> 8);
-                pixel[1] = clamp_u8((luma - gu * d - gv * e + 128) >> 8);
-                pixel[2] = clamp_u8((luma + bu * d + 128) >> 8);
-                pixel[3] = 255;
+
+    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+    let use_avx2 = is_x86_feature_detected!("avx2");
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "x86")))]
+    let use_avx2 = false;
+
+    let convert_band = |start_row: usize, band_output: &mut [u8]| {
+        let band_height = band_output.len() / row_bytes;
+        #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+        if use_avx2 {
+            // SAFETY: AVX2 detected; `fits` and `output.len()` bounds validated above.
+            unsafe {
+                avx2_yuv::yuv444p_band(planes, width, start_row, band_height, band_output, matrix);
             }
+            return;
+        }
+        yuv444p_band_scalar(planes, width, start_row, band_height, band_output, matrix);
+    };
+
+    let out_slice = &mut output[..row_bytes * height];
+    if height < MIN_ROWS_PER_THREAD * 2 {
+        convert_band(0, out_slice);
+        return;
+    }
+    let num_threads = rayon::current_num_threads().max(1);
+    let rows_per_band = (height / num_threads).max(MIN_ROWS_PER_THREAD);
+    out_slice
+        .par_chunks_mut(row_bytes * rows_per_band)
+        .enumerate()
+        .for_each(|(band_idx, band_output)| {
+            convert_band(band_idx * rows_per_band, band_output);
         });
+}
+
+fn yuv444p_row_scalar(y: &[u8], u: &[u8], v: &[u8], out: &mut [u8], matrix: YuvMatrix) {
+    let (rv, gu, gv, bu) = matrix.chroma_gains();
+    for (((pixel, &y), &u), &v) in out.chunks_exact_mut(4).zip(y).zip(u).zip(v) {
+        let luma = 298 * (i32::from(y) - 16);
+        let d = i32::from(u) - 128;
+        let e = i32::from(v) - 128;
+        pixel[0] = clamp_u8((luma + rv * e + 128) >> 8);
+        pixel[1] = clamp_u8((luma - gu * d - gv * e + 128) >> 8);
+        pixel[2] = clamp_u8((luma + bu * d + 128) >> 8);
+        pixel[3] = 255;
+    }
+}
+
+fn yuv444p_band_scalar(
+    planes: [(&[u8], usize); 3],
+    width: usize,
+    start_row: usize,
+    band_height: usize,
+    band_output: &mut [u8],
+    matrix: YuvMatrix,
+) {
+    let [(y_data, y_stride), (u_data, u_stride), (v_data, v_stride)] = planes;
+    let row_bytes = width * 4;
+    for local_row in 0..band_height {
+        let row = start_row + local_row;
+        let y = &y_data[row * y_stride..row * y_stride + width];
+        let u = &u_data[row * u_stride..row * u_stride + width];
+        let v = &v_data[row * v_stride..row * v_stride + width];
+        let out = &mut band_output[local_row * row_bytes..(local_row + 1) * row_bytes];
+        yuv444p_row_scalar(y, u, v, out, matrix);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1933,6 +1982,54 @@ mod avx2_yuv {
             }
         }
     }
+
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn yuv444p_band(
+        planes: [(&[u8], usize); 3],
+        width: usize,
+        start_row: usize,
+        band_height: usize,
+        band_output: &mut [u8],
+        matrix: YuvMatrix,
+    ) {
+        let [(y_data, y_stride), (u_data, u_stride), (v_data, v_stride)] = planes;
+        let row_bytes = width * 4;
+        let simd_width = width & !7;
+        // SAFETY: AVX2 enabled via target_feature; caller validated all plane and output bounds.
+        unsafe {
+            let coeffs = Coeffs::new(matrix);
+            for local_row in 0..band_height {
+                let row = start_row + local_row;
+                let y = &y_data[row * y_stride..row * y_stride + width];
+                let u = &u_data[row * u_stride..row * u_stride + width];
+                let v = &v_data[row * v_stride..row * v_stride + width];
+                let out = &mut band_output[local_row * row_bytes..(local_row + 1) * row_bytes];
+                let mut x = 0;
+                while x < simd_width {
+                    let luma = luma8(y.as_ptr().add(x), &coeffs);
+                    let d = _mm256_sub_epi32(
+                        _mm256_cvtepu8_epi32(_mm_loadl_epi64(u.as_ptr().add(x).cast())),
+                        coeffs.bias128,
+                    );
+                    let e = _mm256_sub_epi32(
+                        _mm256_cvtepu8_epi32(_mm_loadl_epi64(v.as_ptr().add(x).cast())),
+                        coeffs.bias128,
+                    );
+                    store_rgba(out.as_mut_ptr().add(x * 4), luma, d, e, &coeffs);
+                    x += 8;
+                }
+                if simd_width < width {
+                    super::yuv444p_row_scalar(
+                        &y[simd_width..],
+                        &u[simd_width..],
+                        &v[simd_width..],
+                        &mut out[simd_width * 4..],
+                        matrix,
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2762,6 +2859,42 @@ mod tests {
             println!(
                 "| {width}x{height} | {stride} | {scalar_ms:.3} | {avx2_ms:.3} | {speedup:.2}x | {max_diff} |"
             );
+        }
+    }
+
+    #[test]
+    fn yuv444p_to_rgba_matches_scalar_across_matrices_widths_and_strides() {
+        for (width, height) in [
+            (1usize, 1usize),
+            (3, 2),
+            (7, 5),
+            (8, 2),
+            (9, 4),
+            (15, 7),
+            (16, 16),
+            (17, 33),
+            (257, 65),
+        ] {
+            let y_stride = width + 7;
+            let u_stride = width + 11;
+            let v_stride = width + 3;
+            let y: Vec<u8> = (0..y_stride * height)
+                .map(|i| (i.wrapping_mul(37) + 11) as u8)
+                .collect();
+            let u: Vec<u8> = (0..u_stride * height)
+                .map(|i| (i.wrapping_mul(53) + 5) as u8)
+                .collect();
+            let v: Vec<u8> = (0..v_stride * height)
+                .map(|i| (i.wrapping_mul(71) + 19) as u8)
+                .collect();
+            let planes = [(&y[..], y_stride), (&u[..], u_stride), (&v[..], v_stride)];
+            for matrix in [YuvMatrix::Bt601, YuvMatrix::Bt709] {
+                let mut expected = vec![0u8; width * height * 4];
+                yuv444p_band_scalar(planes, width, 0, height, &mut expected, matrix);
+                let mut actual = vec![0u8; width * height * 4];
+                yuv444p_to_rgba_with_matrix(planes, width, height, &mut actual, matrix);
+                assert_eq!(actual, expected, "{width}x{height} {matrix:?}");
+            }
         }
     }
 }
