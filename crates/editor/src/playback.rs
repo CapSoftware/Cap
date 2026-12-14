@@ -1827,7 +1827,7 @@ impl Playback {
                             // as turning key or click sounds on. The source is
                             // installed without waiting on the device, so the
                             // video never stalls; it joins at the playhead.
-                            let ticket = self.audio_output.prepare_playback(spec);
+                            let ticket = self.audio_output.join_playback(spec);
                             audio_generation = Some(ticket.generation());
                             transitioned_audio = Some(ticket);
                             has_audio = true;

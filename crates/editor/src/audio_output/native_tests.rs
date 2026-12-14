@@ -734,45 +734,78 @@ async fn progressive_output_without_a_prefix_never_acknowledges_and_cancels_clea
     .unwrap();
 }
 
+fn delayed_output() -> (AudioOutput, impl Fn(Instant) -> f32) {
+    let (blocks, received) = std_mpsc::channel();
+    let output = AudioOutput::new_headless_with_latency(
+        Box::new(move |samples, at| {
+            let _ = blocks.send((at, samples.iter().sum::<f32>() / samples.len() as f32));
+        }),
+        Duration::from_millis(220),
+    );
+    let first_block = move |expected| loop {
+        let (at, mean) = received.recv_timeout(Duration::from_secs(2)).unwrap();
+        if at >= expected {
+            assert_eq!(at, expected);
+            break mean;
+        }
+    };
+    (output, first_block)
+}
+
+fn marker_spec(samples: Vec<f32>, duration_secs: f64) -> (PlaySpec, watch::Sender<f64>) {
+    ffmpeg::init().unwrap();
+    let audio = Arc::new(cap_audio::DecodedAudio::from(Arc::new(
+        AudioData::from_samples(samples, 1),
+    )));
+    let (playhead, playhead_rx) = watch::channel(0.0);
+    let spec = PlaySpec {
+        segments: vec![crate::audio_segment_from_decoded(
+            Some(audio),
+            None,
+            crate::SegmentAudioTimingRepair::default(),
+        )],
+        music: MusicTracks::new(),
+        input_sounds: None,
+        project: ProjectConfiguration::default(),
+        duration_secs,
+        start_playhead_secs: 0.0,
+        playhead_rx,
+        preview_speed: Default::default(),
+    };
+    (spec, playhead)
+}
+
+#[tokio::test]
+async fn audio_joining_running_video_queues_the_sound_at_the_presentation_position() {
+    for speed in [1.0, 0.5, 2.0] {
+        let video = 0.5;
+        let target = ((video + 0.220_f64 * speed) * 48_000.0).round() as usize;
+        let mut samples = vec![0.0; 96_000];
+        samples[24_000..26_400].fill(-0.5);
+        samples[target..target + 4800].fill(0.5);
+        let (mut spec, playhead) = marker_spec(samples, 2.0);
+        spec.start_playhead_secs = video;
+        spec.preview_speed
+            .set(crate::PreviewSpeed::from_f64(speed).unwrap());
+        playhead.send(video).unwrap();
+        let (output, first_block) = delayed_output();
+        let ticket = output.join_playback(spec);
+        assert!(ticket.wait_started().await);
+        let mean = first_block(ticket.audible_at());
+        assert!(mean > 0.1, "{speed}x first block mean {mean}");
+        ticket.cancel();
+        output.shutdown();
+    }
+}
+
 #[tokio::test]
 async fn delayed_output_acknowledges_the_first_rendered_block_after_each_seek() {
-    ffmpeg::init().unwrap();
     for duration_secs in [2.0, 3600.0] {
         let mut samples = vec![0.0; 96_000];
         samples[..2400].fill(0.5);
         samples[48_000..50_400].fill(-0.5);
-        let audio = Arc::new(cap_audio::DecodedAudio::from(Arc::new(
-            AudioData::from_samples(samples, 1),
-        )));
-        let (blocks, received) = std_mpsc::channel();
-        let output = AudioOutput::new_headless_with_latency(
-            Box::new(move |samples, at| {
-                let _ = blocks.send((at, samples.iter().sum::<f32>() / samples.len() as f32));
-            }),
-            Duration::from_millis(220),
-        );
-        let (playhead, playhead_rx) = watch::channel(0.0);
-        let spec = PlaySpec {
-            segments: vec![crate::audio_segment_from_decoded(
-                Some(audio),
-                None,
-                crate::SegmentAudioTimingRepair::default(),
-            )],
-            music: MusicTracks::new(),
-            input_sounds: None,
-            project: ProjectConfiguration::default(),
-            duration_secs,
-            start_playhead_secs: 0.0,
-            playhead_rx,
-            preview_speed: Default::default(),
-        };
-        let first_block = |expected| loop {
-            let (at, mean) = received.recv_timeout(Duration::from_secs(2)).unwrap();
-            if at >= expected {
-                assert_eq!(at, expected);
-                break mean;
-            }
-        };
+        let (spec, playhead) = marker_spec(samples, duration_secs);
+        let (output, first_block) = delayed_output();
         let (generation, start) = output.play_timed(spec).unwrap();
         assert!(first_block(start) > 0.1);
         for (target, sign) in [(1.0, -1.0), (0.0, 1.0), (1.0, -1.0)] {

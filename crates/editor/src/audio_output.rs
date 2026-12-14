@@ -244,6 +244,7 @@ struct PreparingAudioRequest {
     deadline: Instant,
     ack_deadline: OnceLock<Instant>,
     audible_at: OnceLock<Instant>,
+    join_playhead: Option<f64>,
     status: watch::Sender<PreparingAudioStatus>,
     output: Mutex<Option<PreparingAudioOutputHandle>>,
     installed: watch::Sender<bool>,
@@ -257,6 +258,7 @@ impl PreparingAudioRequest {
             deadline: Instant::now() + timeout,
             ack_deadline: OnceLock::new(),
             audible_at: OnceLock::new(),
+            join_playhead: None,
             status: watch::channel(PreparingAudioStatus::Pending).0,
             output: Mutex::new(None),
             installed: watch::channel(true).0,
@@ -623,8 +625,21 @@ impl AudioOutput {
     }
 
     pub(crate) fn prepare_playback(&self, spec: PlaySpec) -> PreparingAudioPlayTicket {
+        self.prepare(spec, None)
+    }
+
+    pub(crate) fn join_playback(&self, mut spec: PlaySpec) -> PreparingAudioPlayTicket {
+        let position = spec.start_playhead_secs;
+        spec.playhead_rx.mark_unchanged();
+        self.prepare(spec, Some(position))
+    }
+
+    fn prepare(&self, spec: PlaySpec, join_playhead: Option<f64>) -> PreparingAudioPlayTicket {
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
-        let request = Arc::new(PreparingAudioRequest::new(PLAY_REQUEST_TIMEOUT));
+        let request = Arc::new(PreparingAudioRequest {
+            join_playhead,
+            ..PreparingAudioRequest::new(PLAY_REQUEST_TIMEOUT)
+        });
         let ticket = PreparingAudioPlayTicket {
             generation,
             request: request.clone(),
@@ -1145,6 +1160,22 @@ fn render_source_block_at<T: FromSampleBytes + cpal::FromSample<f32>>(
                     buffer.fill(T::EQUILIBRIUM);
                     return;
                 }
+            } else if let Some(SourceAcknowledgement::Preparing(request)) = &source.ack
+                && let Some(initial) = request.join_playhead
+                && let Some(stage) = &mut source.preview_speed
+            {
+                let video = if source.playhead_rx.has_changed().unwrap_or(false) {
+                    *source.playhead_rx.borrow()
+                } else {
+                    initial
+                };
+                let speed = stage.speed.get().as_f64();
+                audio.set_playhead(video + latency_secs * speed);
+                if !audio.wait_until_rendered(buffer.len(), Duration::ZERO) {
+                    buffer.fill(T::EQUILIBRIUM);
+                    return;
+                }
+                stage.last_speed = speed;
             }
             let stage = source.preview_speed.as_deref_mut().and_then(|stage| {
                 let speed = stage.speed.get().as_f64();
@@ -2253,9 +2284,30 @@ mod tests {
     }
 
     #[test]
+    fn joining_audio_uses_the_latest_frame_without_realigning_the_next_block() {
+        let (mut source, playhead) = source(48_000);
+        let request = Arc::new(PreparingAudioRequest {
+            join_playhead: Some(0.0),
+            ..PreparingAudioRequest::new(PLAY_REQUEST_TIMEOUT)
+        });
+        source.ack = Some(SourceAcknowledgement::Preparing(request.clone()));
+        playhead.send(0.1).unwrap();
+        playhead.send(0.15).unwrap();
+        render_source_block(&mut source, &mut [0.0; 960], 0.035);
+        assert!(request.started.load(Ordering::Acquire));
+        assert!((source.buffer.current_playhead_secs() - 0.195).abs() < 1e-6);
+        playhead.send(0.16).unwrap();
+        render_source_block(&mut source, &mut [0.0; 960], 0.035);
+        assert!((source.buffer.current_playhead_secs() - 0.205).abs() < 1e-6);
+    }
+
+    #[test]
     fn a_refresh_during_a_seek_preserves_the_new_position_and_both_acknowledgements() {
         let (mut current, playhead) = source(48_000);
-        let request = Arc::new(PreparingAudioRequest::new(PLAY_REQUEST_TIMEOUT));
+        let request = Arc::new(PreparingAudioRequest {
+            join_playhead: Some(0.4),
+            ..PreparingAudioRequest::new(PLAY_REQUEST_TIMEOUT)
+        });
         current.ack = Some(SourceAcknowledgement::Preparing(request.clone()));
         current.preparing_request = Some(request.clone());
         let (mut replacement, _) = source(48_000);
