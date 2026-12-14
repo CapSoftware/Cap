@@ -22,8 +22,9 @@ impl HeadlessControl {
             let _ = blocks_tx.send(samples.iter().any(|sample| sample.abs() > 0.0001));
         });
         let (control_tx, control_rx) = std_mpsc::channel();
-        let thread =
-            std::thread::spawn(move || control_thread_headless(control_rx, tap, HEADLESS_CHANNELS));
+        let thread = std::thread::spawn(move || {
+            control_thread_headless(control_rx, tap, HEADLESS_CHANNELS, Duration::ZERO)
+        });
         let control = Self {
             output: Arc::new(AudioOutput {
                 control_tx,
@@ -193,6 +194,7 @@ async fn preparing_cancel_wakes_while_control_is_blocked_and_preserves_ordinary_
             .await
             .unwrap()
             .unwrap()
+            .is_some()
     );
     assert!(!control.block().await);
     assert!(control.block().await);
@@ -311,7 +313,7 @@ async fn preparing_dropped_acknowledgement_wakes_and_cancels_without_waiting_for
         12,
         SourceAcknowledgement::Preparing(request.clone()),
         AudioInfo::new_raw(AudioData::SAMPLE_FORMAT, 48_000, 2),
-        false,
+        None,
         &source_tx,
         &crate::audio::PlaybackAudioCache::default(),
     )
@@ -339,7 +341,7 @@ fn preparing_callback_silences_active_cancelled_source_without_a_remove_command(
         12,
         SourceAcknowledgement::Preparing(request.clone()),
         AudioInfo::new_raw(AudioData::SAMPLE_FORMAT, 48_000, 2),
-        false,
+        None,
         &source_tx,
         &crate::audio::PlaybackAudioCache::default(),
     )
@@ -369,7 +371,7 @@ fn preparing_expired_install_does_not_replace_an_active_ordinary_source() {
         12,
         SourceAcknowledgement::Preparing(request.clone()),
         AudioInfo::new_raw(AudioData::SAMPLE_FORMAT, 48_000, 2),
-        false,
+        None,
         &source_tx,
         &crate::audio::PlaybackAudioCache::default(),
     )
@@ -462,7 +464,7 @@ fn pending_preparing_owner(generation: u64) -> PreparingOwnershipFixture {
         generation,
         &installation,
         AudioInfo::new_raw(AudioData::SAMPLE_FORMAT, 48_000, 2),
-        false,
+        None,
         &send_commands,
     )
     .unwrap();
@@ -618,6 +620,7 @@ async fn progressive_output_acknowledges_real_pcm_and_grows_the_same_gated_sourc
                 let _ = blocks_tx.send(samples.to_vec());
             }),
             HEADLESS_CHANNELS,
+            Duration::ZERO,
         );
     });
     let output = AudioOutput {
@@ -686,6 +689,7 @@ async fn progressive_output_without_a_prefix_never_acknowledges_and_cancels_clea
                 let _ = blocks_tx.send(samples.iter().any(|sample| *sample != 0.0));
             }),
             HEADLESS_CHANNELS,
+            Duration::ZERO,
         );
     });
     let output = AudioOutput {
@@ -728,6 +732,60 @@ async fn progressive_output_without_a_prefix_never_acknowledges_and_cancels_clea
     .await
     .unwrap()
     .unwrap();
+}
+
+#[tokio::test]
+async fn delayed_output_acknowledges_the_first_rendered_block_after_each_seek() {
+    ffmpeg::init().unwrap();
+    for duration_secs in [2.0, 3600.0] {
+        let mut samples = vec![0.0; 96_000];
+        samples[..2400].fill(0.5);
+        samples[48_000..50_400].fill(-0.5);
+        let audio = Arc::new(cap_audio::DecodedAudio::from(Arc::new(
+            AudioData::from_samples(samples, 1),
+        )));
+        let (blocks, received) = std_mpsc::channel();
+        let output = AudioOutput::new_headless_with_latency(
+            Box::new(move |samples, at| {
+                let _ = blocks.send((at, samples.iter().sum::<f32>() / samples.len() as f32));
+            }),
+            Duration::from_millis(220),
+        );
+        let (playhead, playhead_rx) = watch::channel(0.0);
+        let spec = PlaySpec {
+            segments: vec![crate::audio_segment_from_decoded(
+                Some(audio),
+                None,
+                crate::SegmentAudioTimingRepair::default(),
+            )],
+            music: MusicTracks::new(),
+            input_sounds: None,
+            project: ProjectConfiguration::default(),
+            duration_secs,
+            start_playhead_secs: 0.0,
+            playhead_rx,
+            preview_speed: Default::default(),
+        };
+        let first_block = |expected| loop {
+            let (at, mean) = received.recv_timeout(Duration::from_secs(2)).unwrap();
+            if at >= expected {
+                assert_eq!(at, expected);
+                break mean;
+            }
+        };
+        let (generation, start) = output.play_timed(spec).unwrap();
+        assert!(first_block(start) > 0.1);
+        for (target, sign) in [(1.0, -1.0), (0.0, 1.0), (1.0, -1.0)] {
+            playhead.send(0.4).unwrap();
+            let at = output.seek(generation, target).await.unwrap();
+            assert!(
+                first_block(at) * sign > 0.1,
+                "seek to {target} in {duration_secs}s"
+            );
+        }
+        output.stop_playback(generation);
+        output.shutdown();
+    }
 }
 
 #[test]

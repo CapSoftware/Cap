@@ -2545,7 +2545,6 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> PrerenderedAudioBuffer<T> {
 
     /// Blocks until the next `samples` reads are rendered (or the render
     /// finished or failed). Returns false on timeout or failure.
-    #[cfg(feature = "test-hooks")]
     pub(crate) fn wait_until_rendered(&self, samples: usize, timeout: std::time::Duration) -> bool {
         let deadline = std::time::Instant::now() + timeout;
         loop {
@@ -2554,7 +2553,7 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> PrerenderedAudioBuffer<T> {
                 PrerenderedAudioBufferMode::Streaming(buffer) => buffer.rendered(samples),
             };
             match ready {
-                Some(ready) if !ready && std::time::Instant::now() < deadline => {
+                Some(false) if !timeout.is_zero() && std::time::Instant::now() < deadline => {
                     std::thread::sleep(std::time::Duration::from_micros(200));
                 }
                 Some(ready) => return ready,
@@ -2887,7 +2886,6 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> ProgressiveAudioBuffer<T> {
 
     /// Whether the next `samples` reads are rendered; `None` once the
     /// render can no longer produce them.
-    #[cfg(feature = "test-hooks")]
     fn rendered(&self, samples: usize) -> Option<bool> {
         let timeline = &self.render.timeline;
         let start = self.read_position.min(timeline.samples.len());
@@ -3136,7 +3134,6 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> StreamingAudioBuffer<T> {
         }
     }
 
-    #[cfg(feature = "test-hooks")]
     fn rendered(&self, samples: usize) -> Option<bool> {
         if self.timeline.failed.load(Ordering::Acquire) {
             return None;
