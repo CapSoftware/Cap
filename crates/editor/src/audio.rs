@@ -1480,7 +1480,7 @@ fn mix_music(
     let sample_rate = AudioData::SAMPLE_RATE as f64;
     let frame_start = frame_start as i64;
     let frame_end = frame_start + samples as i64;
-    let mut mixed = vec![false; samples];
+    let mut mixed = None;
 
     for segment in &timeline.audio_segments {
         if !segment.enabled || segment.end <= segment.start {
@@ -1517,10 +1517,31 @@ fn mix_music(
         let channels = data.channels() as usize;
         let src = data.samples();
         let src_frames = data.sample_count() as i64;
+        let source_start = data.source_start_sample() as i64;
+
+        if timeline.audio_segments.len() == 1
+            && channels == 2
+            && lo - start_sample >= fade_in
+            && end_sample - hi >= fade_out
+        {
+            let first = trim_sample + (lo - start_sample) - source_start;
+            let count = hi - lo;
+            if first >= 0 && first <= src_frames - count {
+                let offset = (lo - frame_start) as usize * 2;
+                let input = &src[first as usize * 2..][..count as usize * 2];
+                let output = &mut out[offset..][..input.len()];
+                for (dest, sample) in output.iter_mut().zip(input) {
+                    *dest = (*dest + sample * gain).clamp(-1.0, 1.0);
+                }
+                return;
+            }
+        }
+
+        let mixed = mixed.get_or_insert_with(|| vec![false; samples]);
 
         for out_sample in lo..hi {
             let local = out_sample - start_sample;
-            let src_index = trim_sample + local - data.source_start_sample() as i64;
+            let src_index = trim_sample + local - source_start;
             if src_index < 0 || src_index >= src_frames {
                 continue;
             }
@@ -1557,6 +1578,8 @@ fn mix_music(
             mixed[frame] = true;
         }
     }
+
+    let Some(mixed) = mixed else { return };
 
     // Only frames that received music are clipped: recording audio can sit
     // above 1.0 (clip volume goes to 2x) and must not change because music
@@ -5291,6 +5314,54 @@ mod tests {
         assert_eq!(written, 4);
         assert_eq!(data, [0.0, 0.0, 0.2, -0.2, 0.3, -0.3, 0.0, 0.0]);
         assert!(renderer.render_frame_raw(8, &project).is_none());
+    }
+
+    #[test]
+    #[ignore = "release benchmark for timeline music mixing"]
+    fn benchmark_timeline_music_mix() {
+        use std::{hint::black_box, time::Instant};
+
+        let pcm = (0..96_000)
+            .map(|i| (i % 257) as f32 / 128.0 - 1.0)
+            .collect();
+        let music: MusicTracks = [(
+            "music.wav".to_string(),
+            Arc::new(AudioData::from_raw_f32(pcm, 2)),
+        )]
+        .into_iter()
+        .collect();
+        let mut track = music_track_segment("music.wav", 0.0, 1.0, 0.1, 0.1);
+        track.volume_db = -3.0;
+        for (case, tracks, start) in [
+            ("steady", vec![track.clone()], 12_000),
+            ("fade", vec![track.clone()], 0),
+            ("overlap", vec![track.clone(), track.clone()], 12_000),
+            ("outside", vec![track.clone()], 48_000),
+        ] {
+            let project = music_project(tracks);
+            let timeline = project.timeline.as_ref().unwrap();
+            for frames in [512, 1024, 4096] {
+                let mut output = vec![0.0; frames * 2];
+                let mut times = Vec::new();
+                for _ in 0..21 {
+                    let timer = Instant::now();
+                    for _ in 0..512 {
+                        output.fill(0.25);
+                        mix_music(
+                            black_box(&music),
+                            black_box(timeline),
+                            start,
+                            frames,
+                            &mut output,
+                        );
+                        black_box(&output);
+                    }
+                    times.push(timer.elapsed().as_nanos() / 512);
+                }
+                times.sort_unstable();
+                println!("{case},{frames},{} ns", times[10]);
+            }
+        }
     }
 
     #[test]
