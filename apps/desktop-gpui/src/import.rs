@@ -1,5 +1,5 @@
 //! Media import -- the gpui port of the Tauri binary's `import.rs`: a picked
-//! video is transcoded into a fresh `.cap` studio bundle, a picked image
+//! video is imported into a fresh `.cap` studio bundle, a picked image
 //! becomes a screenshot bundle, and progress is reported through a global the
 //! main window's library panel draws.
 //!
@@ -27,6 +27,7 @@ use gpui::{App, Global};
 
 use crate::i18n::tr;
 
+mod direct;
 #[cfg(target_os = "linux")]
 mod hw_linux;
 
@@ -1088,16 +1089,39 @@ fn transcode_video_with(
     software_only: bool,
 ) -> Result<(u32, Option<u32>), String> {
     check_editor_import_cancelled(project_path, cancelled)?;
-    let strict = cancelled.is_some();
-    let mut input = match cancelled {
-        Some(cancelled) => {
-            avformat::input_with_interrupt(source_path, || cancelled.load(Ordering::Acquire))
-        }
-        None => avformat::input(source_path),
-    }
-    .map_err(|error| format!("Failed to open video file: {error}"))?;
+    let mut input = open_import_input(source_path, cancelled)?;
     check_editor_import_cancelled(project_path, cancelled)?;
-
+    let mut last_progress = 0.0;
+    let active = AtomicBool::new(false);
+    let cancelled =
+        if !software_only && let Some((fps, plan)) = direct::DisplayCopy::plan(&input, cancelled) {
+            let token = Some(cancelled.unwrap_or(&active));
+            match remux_video(
+                input,
+                plan,
+                output_path,
+                audio_output_path,
+                project_path,
+                &mut |progress| {
+                    last_progress = progress;
+                    report_converting(progress);
+                },
+                token,
+            ) {
+                Ok(rate) => return Ok((fps, rate)),
+                Err(KeepError::Cancelled(error) | KeepError::Failed(error)) => return Err(error),
+                Err(KeepError::Ineligible(reason)) => {
+                    check_editor_import_cancelled(project_path, token)?;
+                    tracing::info!(reason, "retrying import with the video encoder");
+                    input = open_import_input(source_path, cancelled)?;
+                    token
+                }
+            }
+        } else {
+            cancelled
+        };
+    check_editor_import_cancelled(project_path, cancelled)?;
+    let strict = cancelled.is_some();
     let (video_stream_index, video_time_base, frame_rate, unrotated_size, rotation, source_color) = {
         let stream = input
             .streams()
@@ -1193,7 +1217,6 @@ fn transcode_video_with(
     let mut video_frame = ffmpeg::frame::Video::empty();
     let mut scaler: Option<ImportScaler> = None;
     let mut frames_processed = 0u64;
-    let mut last_progress = 0.0;
 
     while let Some(packet) = next_import_packet(&mut input, project_path, cancelled)? {
         check_editor_import_cancelled(project_path, cancelled)?;
@@ -1543,7 +1566,7 @@ fn import_video(
             match error {
                 KeepError::Cancelled(error) => return Err(error),
                 KeepError::Ineligible(reason) => {
-                    tracing::info!(reason, "import keeps only the re-encode");
+                    tracing::info!(reason, "import needs no separate source video");
                 }
                 KeepError::Failed(error) => {
                     tracing::warn!("import could not keep the source video: {error}");
@@ -1591,15 +1614,17 @@ struct KeepPlan {
     first_pts: i64,
     packets: u64,
     untagged_matrix: Option<ImportMatrix>,
+    display: Option<direct::DisplayCopy>,
 }
 
 fn keep_stream_ineligibility(
     input: &avformat::context::Input,
     stream: &ffmpeg::format::stream::Stream,
+    pixel: ffmpeg::ffi::AVPixelFormat,
 ) -> Option<&'static str> {
     use ffmpeg::ffi::{
         AVColorPrimaries as Primaries, AVColorRange as Range, AVColorSpace as Space,
-        AVColorTransferCharacteristic as Transfer, AVFieldOrder, AVPixelFormat,
+        AVColorTransferCharacteristic as Transfer, AVFieldOrder,
     };
 
     let container = input.format();
@@ -1621,10 +1646,7 @@ fn keep_stream_ineligibility(
     if parameters.codec_tag != u32::from_le_bytes(*b"avc1") {
         return Some("sample entry");
     }
-    // Only full chroma is worth keeping: kept 4:2:0 seeked up to three times
-    // slower on macOS than the re-encode, which hardware decodes cheaply,
-    // for no visible gain.
-    if parameters.format != AVPixelFormat::AV_PIX_FMT_YUV444P as i32 {
+    if parameters.format != pixel as i32 {
         return Some("pixel format");
     }
     if parameters.color_range == Range::AVCOL_RANGE_JPEG {
@@ -1723,7 +1745,11 @@ fn plan_keep(
         .streams()
         .best(ffmpeg::media::Type::Video)
         .ok_or("No video stream found in file".to_string())?;
-    if let Some(reason) = keep_stream_ineligibility(&input, &stream) {
+    if let Some(reason) = keep_stream_ineligibility(
+        &input,
+        &stream,
+        ffmpeg::ffi::AVPixelFormat::AV_PIX_FMT_YUV444P,
+    ) {
         return Err(KeepError::Ineligible(reason));
     }
     let stream_index = stream.index();
@@ -1812,6 +1838,7 @@ fn plan_keep(
         first_pts,
         packets: presentation.len() as u64,
         untagged_matrix,
+        display: None,
     })
 }
 
@@ -1836,9 +1863,29 @@ fn keep_source_video(
 ) -> Result<(), KeepError> {
     check_editor_import_cancelled(project_path, cancelled)?;
     let plan = plan_keep(source_path, project_path, cancelled)?;
-    let strict = cancelled.is_some();
+    let input = open_import_input(source_path, cancelled)?;
+    remux_video(
+        input,
+        plan,
+        output_path,
+        None,
+        project_path,
+        &mut |_| {},
+        cancelled,
+    )?;
+    Ok(())
+}
 
-    let mut input = open_import_input(source_path, cancelled)?;
+fn remux_video(
+    mut input: avformat::context::Input,
+    plan: KeepPlan,
+    output_path: &Path,
+    audio_output_path: Option<&Path>,
+    project_path: &Path,
+    report_converting: &mut dyn FnMut(f64),
+    cancelled: Option<&AtomicBool>,
+) -> Result<Option<u32>, KeepError> {
+    let strict = cancelled.is_some();
     let source_stream = input
         .stream(plan.stream_index)
         .ok_or("No video stream found in file".to_string())?;
@@ -1856,6 +1903,13 @@ fn keep_source_video(
     video_decoder.check(ffmpeg::codec::decoder::Check::EXPLODE);
 
     prepare_output_directory(output_path, project_path, cancelled)?;
+    let mut audio = audio_output_path
+        .map(|path| {
+            let mut audio = ImportAudio::open_decoder(&input, strict)?;
+            audio.open_output(Some(path))?;
+            Ok::<_, String>(audio)
+        })
+        .transpose()?;
     let mut output =
         avformat::output(output_path).map_err(|e| format!("Failed to create output: {e}"))?;
     let output_index = {
@@ -1900,6 +1954,7 @@ fn keep_source_video(
         .time_base();
 
     let mut video_frame = ffmpeg::frame::Video::empty();
+    let mut last_progress = 0.0;
     let mut packets_copied = 0u64;
     let mut frames_decoded = 0u64;
     let mut decode =
@@ -1917,7 +1972,13 @@ fn keep_source_video(
                 if video_frame.is_corrupt() {
                     return Err(KeepError::Failed("corrupt frame".to_string()));
                 }
-                if video_frame.format() != avformat::Pixel::YUV444P
+                if let Some(display) = &plan.display {
+                    if !display.accepts_frame(&video_frame, *frames_decoded) {
+                        return Err(KeepError::Ineligible(
+                            "decoded video differs from sample table",
+                        ));
+                    }
+                } else if video_frame.format() != avformat::Pixel::YUV444P
                     || video_frame.color_range() == ffmpeg::color::Range::JPEG
                 {
                     return Err(KeepError::Ineligible("decoded pixel format"));
@@ -1929,6 +1990,14 @@ fn keep_source_video(
     while let Some(packet) = next_import_packet(&mut input, project_path, cancelled)? {
         check_editor_import_cancelled(project_path, cancelled)?;
         if packet.stream() == plan.stream_index {
+            if packet.is_corrupt() {
+                return Err(KeepError::Failed("corrupt video packet".to_string()));
+            }
+            if let Some(display) = &plan.display
+                && !display.accepts_packet(&packet, packets_copied)
+            {
+                return Err(KeepError::Ineligible("unexpected video packet"));
+            }
             video_decoder
                 .send_packet(&packet)
                 .map_err(|e| KeepError::Failed(format!("Video decode: {e}")))?;
@@ -1944,10 +2013,21 @@ fn keep_source_video(
                 .map_err(|e| format!("Failed to write video: {e}"))?;
 
             packets_copied += 1;
-            if packets_copied % 100 == 0 && !check_project_exists(project_path) {
+            if plan.display.is_some() {
+                let progress = 0.95 * packets_copied as f64 / plan.packets as f64;
+                if progress - last_progress >= 0.01 {
+                    report_converting(progress);
+                    last_progress = progress;
+                }
+            } else if packets_copied % 100 == 0 && !check_project_exists(project_path) {
                 tracing::info!("import cancelled: project directory was deleted");
                 return Err(KeepError::Cancelled(IMPORT_CANCELLED.to_string()));
             }
+        } else if let Some(audio) = &mut audio {
+            if packet.is_corrupt() && audio.reads_stream(packet.stream()) {
+                return Err(KeepError::Failed("corrupt audio packet".to_string()));
+            }
+            audio.push(&packet, project_path, cancelled)?;
         }
     }
 
@@ -1963,23 +2043,36 @@ fn keep_source_video(
         )));
     }
 
+    let sample_rate = if let Some(mut audio) = audio {
+        audio.flush_decoder(project_path, cancelled)?;
+        if audio.decoded_nothing() {
+            return Err(KeepError::Failed("empty audio track".to_string()));
+        }
+        audio.finish()?
+    } else {
+        None
+    };
     check_editor_import_cancelled(project_path, cancelled)?;
     output
         .write_trailer()
         .map_err(|e| format!("Failed to write trailer: {e}"))?;
     drop(output);
 
-    let expected_space = plan.untagged_matrix.map(|matrix| match matrix {
-        ImportMatrix::Bt709 => ffmpeg::color::Space::BT709,
-        ImportMatrix::Bt601 => ffmpeg::color::Space::SMPTE170M,
-    });
+    let expected_space = plan
+        .display
+        .map(|_| ImportMatrix::Bt709)
+        .or(plan.untagged_matrix)
+        .map(|matrix| match matrix {
+            ImportMatrix::Bt709 => ffmpeg::color::Space::BT709,
+            ImportMatrix::Bt601 => ffmpeg::color::Space::SMPTE170M,
+        });
     if !kept_color_reads_back(output_path, expected_space)? {
         return Err(KeepError::Ineligible("colour tags"));
     }
 
-    sync_imported_media(output_path, None, None, strict)?;
+    sync_imported_media(output_path, audio_output_path, sample_rate, strict)?;
     check_editor_import_cancelled(project_path, cancelled)?;
-    Ok(())
+    Ok(sample_rate)
 }
 
 /// Whether the written file reports one matrix everywhere the editor reads
@@ -4353,6 +4446,14 @@ mod tests {
                     self.keyframe_interval, self.b_frames
                 ),
             );
+            if self.space == ffmpeg::color::Space::BT709 {
+                unsafe {
+                    (*encoder.as_mut_ptr()).color_primaries =
+                        ffmpeg::ffi::AVColorPrimaries::AVCOL_PRI_BT709;
+                    (*encoder.as_mut_ptr()).color_trc =
+                        ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
+                }
+            }
             let mut encoder = encoder.open_as_with(codec, options).unwrap();
             let stream_index = {
                 let mut stream = output.add_stream(codec).unwrap();
@@ -4534,6 +4635,302 @@ mod tests {
             Err(KeepError::Ineligible(reason)) => Some(reason),
             Err(error) => panic!("scan failed: {error:?}"),
         }
+    }
+
+    fn direct_source() -> X264Source {
+        X264Source {
+            keyframe_interval: 10,
+            space: ffmpeg::color::Space::BT709,
+            range: ffmpeg::color::Range::MPEG,
+            ..X264Source::new(avformat::Pixel::YUV420P)
+        }
+    }
+
+    fn short_gop_with_audio(root: &Path) -> Option<PathBuf> {
+        ffmpeg::init().unwrap();
+        let video = root.join("video.mp4");
+        if !direct_source().write(&video) {
+            std::fs::remove_dir_all(root).unwrap();
+            return None;
+        }
+        let input_audio = root.join("input-audio.mp4");
+        std::fs::write(
+            &input_audio,
+            include_bytes!("../../media-server/src/__tests__/fixtures/test-with-audio.mp4"),
+        )
+        .unwrap();
+        let source = root.join("original.mp4");
+        mux_with_audio(&video, &input_audio, &source);
+        std::fs::write(root.join("recording-meta.json"), b"{}").unwrap();
+        Some(source)
+    }
+
+    #[test]
+    fn short_gop_import_preserves_the_video_and_converts_audio_for_both_entry_points() {
+        let root = temp_dir("direct-avc");
+        let Some(source) = short_gop_with_audio(&root) else {
+            return;
+        };
+        let expected = video_packets(&source);
+        assert_eq!(expected.len(), 45);
+        for editor in [false, true] {
+            let dir = root.join(if editor { "clip" } else { "library" });
+            std::fs::create_dir(&dir).unwrap();
+            let output = dir.join("display.mp4");
+            let audio = dir.join("audio.ogg");
+            let (fps, rate) = if editor {
+                transcode_editor_video(&source, &output, &audio, &root, &AtomicBool::new(false))
+            } else {
+                import_video(&source, &output, Some(&audio), &root, &|_| {}, None)
+            }
+            .unwrap();
+            assert_eq!(fps, 30);
+            assert!(rate.is_some());
+            assert!((0.9..=1.1).contains(&decoded_audio_seconds(&audio)));
+            assert!(
+                video_packets(&output) == expected,
+                "the importer changed the video packets"
+            );
+            assert_eq!(
+                decoded_frame_seconds(&source),
+                decoded_frame_seconds(&output)
+            );
+            assert_eq!(header_color_space(&output), ffmpeg::color::Space::BT709);
+            assert_eq!(stream_tags(&output), stream_tags(&source));
+            assert!(!cap_rendering::source_video_path(&output).exists());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn direct_import_rejects_corrupt_video_and_audio_tails() {
+        for kind in [ffmpeg::media::Type::Video, ffmpeg::media::Type::Audio] {
+            let root = temp_dir("corrupt-direct");
+            let Some(source) = short_gop_with_audio(&root) else {
+                return;
+            };
+            let mut input = avformat::input(&source).unwrap();
+            assert!(direct::DisplayCopy::plan(&input, None).is_some());
+            let packet = input
+                .packets()
+                .filter(|(stream, _)| stream.parameters().medium() == kind)
+                .map(|(_, packet)| packet)
+                .last()
+                .unwrap();
+            let start = usize::try_from(packet.position()).unwrap();
+            let mut damaged = std::fs::read(&source).unwrap();
+            damaged[start..start + packet.size()].fill(0xff);
+            drop(input);
+            std::fs::write(&source, &damaged).unwrap();
+            for token in [None, Some(&AtomicBool::new(false))] {
+                let result = import_video(
+                    &source,
+                    &root.join("display.mp4"),
+                    Some(&root.join("audio.ogg")),
+                    &root,
+                    &|_| {},
+                    token,
+                );
+                assert!(result.is_err(), "corrupt {kind:?} accepted");
+            }
+            assert_eq!(std::fs::read(&source).unwrap(), damaged);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn direct_import_checks_video_packets_and_decoded_frames_against_the_index() {
+        let root = temp_dir("direct-timing");
+        let Some(source) = short_gop_with_audio(&root) else {
+            return;
+        };
+        let mut input = avformat::input(&source).unwrap();
+        let (_, plan) = direct::DisplayCopy::plan(&input, None).unwrap();
+        let display = plan.display.unwrap();
+        let (stream, mut packet) = input
+            .packets()
+            .find(|(s, _)| s.index() == plan.stream_index)
+            .unwrap();
+        let mut decoder = avcodec::Context::from_parameters(stream.parameters())
+            .unwrap()
+            .decoder()
+            .video()
+            .unwrap();
+        decoder.send_packet(&packet).unwrap();
+        decoder.send_eof().unwrap();
+        let mut frame = ffmpeg::frame::Video::empty();
+        decoder.receive_frame(&mut frame).unwrap();
+        assert!(display.accepts_packet(&packet, 0));
+        assert!(display.accepts_frame(&frame, 0));
+        packet.set_pts(Some(1));
+        assert!(!display.accepts_packet(&packet, 0));
+        packet.set_pts(Some(0));
+        packet.set_duration(packet.duration() + 1);
+        assert!(!display.accepts_packet(&packet, 0));
+        frame.set_color_range(ffmpeg::color::Range::JPEG);
+        assert!(!display.accepts_frame(&frame, 0));
+        frame.set_color_range(ffmpeg::color::Range::MPEG);
+        frame.set_pts(Some(1));
+        assert!(!display.accepts_frame(&frame, 0));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_wrong_sync_sample_late_in_the_file_restarts_both_tracks() {
+        let root = temp_dir("direct-retry");
+        let Some(source) = short_gop_with_audio(&root) else {
+            return;
+        };
+        let mut bytes = std::fs::read(&source).unwrap();
+        let stss = bytes
+            .windows(4)
+            .position(|window| window == b"stss")
+            .unwrap();
+        let fourth = stss + 12 + 3 * 4;
+        assert_eq!(&bytes[fourth..fourth + 4], &31u32.to_be_bytes());
+        bytes[fourth..fourth + 4].copy_from_slice(&30u32.to_be_bytes());
+        std::fs::write(&source, bytes).unwrap();
+        assert!(direct::DisplayCopy::plan(&avformat::input(&source).unwrap(), None).is_some());
+        let output = root.join("display.mp4");
+        let audio = root.join("audio.ogg");
+        let last = std::cell::Cell::new(0.0);
+        let (fps, rate) = import_video(
+            &source,
+            &output,
+            Some(&audio),
+            &root,
+            &|progress| assert!(progress >= last.replace(progress)),
+            None,
+        )
+        .unwrap();
+        assert_eq!(fps, 30);
+        assert!(rate.is_some());
+        assert!(last.get() > 0.5);
+        assert!(video_packets(&source) != video_packets(&output));
+        assert_eq!(decoded_video_frames(&output), 45);
+        assert!((0.9..=1.1).contains(&decoded_audio_seconds(&audio)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn incompatible_avc_imports_still_reencode() {
+        for (name, source) in [
+            (
+                "long-gop",
+                X264Source {
+                    keyframe_interval: 13,
+                    frames: 14,
+                    ..direct_source()
+                },
+            ),
+            (
+                "wide-average-gop",
+                X264Source {
+                    keyframe_interval: 11,
+                    frames: 55,
+                    ..direct_source()
+                },
+            ),
+            (
+                "reordered",
+                X264Source {
+                    b_frames: 2,
+                    ..direct_source()
+                },
+            ),
+            (
+                "full-range",
+                X264Source {
+                    range: ffmpeg::color::Range::JPEG,
+                    ..direct_source()
+                },
+            ),
+            (
+                "untagged",
+                X264Source {
+                    space: ffmpeg::color::Space::Unspecified,
+                    ..direct_source()
+                },
+            ),
+            (
+                "rotated",
+                X264Source {
+                    counterclockwise_degrees: Some(-90.),
+                    ..direct_source()
+                },
+            ),
+            (
+                "non-square",
+                X264Source {
+                    sample_aspect: Some((4, 3)),
+                    ..direct_source()
+                },
+            ),
+        ] {
+            let Some((root, original, output)) = import_x264_source(name, source) else {
+                return;
+            };
+            assert!(video_packets(&original) != video_packets(&output), "{name}");
+            assert_eq!(
+                decoded_video_frames(&output),
+                source.frames as usize,
+                "{name}"
+            );
+            assert_display_is_the_reencode(&output);
+            if name == "rotated" {
+                let (w, h, _) = first_frame_luma(&output);
+                assert_eq!((w, h), (240, 320));
+            }
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn cancelling_a_short_gop_copy_stops_before_publication() {
+        ffmpeg::init().unwrap();
+        let root = temp_dir("cancel-copy");
+        let source = root.join("input.mp4");
+        if !direct_source().write(&source) {
+            std::fs::remove_dir_all(root).unwrap();
+            return;
+        }
+        let original = std::fs::read(&source).unwrap();
+        std::fs::write(root.join("recording-meta.json"), b"{}").unwrap();
+        let cancelled = AtomicBool::new(false);
+        let result = import_video(
+            &source,
+            &root.join("display.mp4"),
+            None,
+            &root,
+            &|_| cancelled.store(true, Ordering::Release),
+            Some(&cancelled),
+        );
+        assert_eq!(result.unwrap_err(), IMPORT_CANCELLED);
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn deleting_the_project_during_a_direct_import_never_recreates_it() {
+        let root = temp_dir("delete-copy");
+        let Some(source) = short_gop_with_audio(&root) else {
+            return;
+        };
+        let project = root.join("new.cap");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(project.join("recording-meta.json"), b"{}").unwrap();
+        let result = import_video(
+            &source,
+            &project.join("display.mp4"),
+            Some(&project.join("audio.ogg")),
+            &project,
+            &|_| std::fs::remove_dir_all(&project).unwrap(),
+            None,
+        );
+        assert_eq!(result.unwrap_err(), IMPORT_CANCELLED);
+        assert!(!project.exists());
+        assert!(source.exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
