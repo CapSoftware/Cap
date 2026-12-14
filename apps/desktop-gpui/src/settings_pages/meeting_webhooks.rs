@@ -1,7 +1,6 @@
 use super::*;
 use crate::automation::meeting::endpoint;
 use cap_automation::MeetingField;
-use tr::settings::automations::meeting as labels;
 
 pub(super) fn change_trigger(rule: &mut AutomationRule, trigger: Trigger) {
     if rule.trigger == trigger {
@@ -51,13 +50,13 @@ pub(super) fn compatible(rule: &AutomationRule) -> bool {
 
 fn label(field: MeetingField) -> &'static str {
     match field {
-        MeetingField::Title => labels::title(),
-        MeetingField::Date => labels::date(),
-        MeetingField::Duration => labels::duration(),
-        MeetingField::Attendees => labels::attendees(),
-        MeetingField::Transcript => labels::transcript(),
-        MeetingField::Summary => labels::summary(),
-        MeetingField::ActionItems => labels::action_items(),
+        MeetingField::Title => tr::settings::automations::meeting::title(),
+        MeetingField::Date => tr::settings::automations::meeting::date(),
+        MeetingField::Duration => tr::settings::automations::meeting::duration(),
+        MeetingField::Attendees => tr::settings::automations::meeting::attendees(),
+        MeetingField::Transcript => tr::settings::automations::meeting::transcript(),
+        MeetingField::Summary => tr::settings::automations::meeting::summary(),
+        MeetingField::ActionItems => tr::settings::automations::meeting::action_items(),
     }
 }
 
@@ -106,9 +105,9 @@ impl SettingsWindow {
             SharedString::from(format!("meeting-token-{rule}-{index}")),
             (ui::ButtonVariant::Gray, None),
             if has_token {
-                labels::remove_token()
+                tr::settings::automations::meeting::remove_token()
             } else {
-                labels::paste_token()
+                tr::settings::automations::meeting::paste_token()
             },
             !valid && !has_token,
             cx,
@@ -144,7 +143,7 @@ impl SettingsWindow {
         let test_button = self.button(
             SharedString::from(format!("meeting-test-{rule}-{index}")),
             (ui::ButtonVariant::Gray, None),
-            labels::send_test(),
+            tr::settings::automations::meeting::send_test(),
             !valid || self.pages.testing_webhook,
             cx,
             move |this, window, cx| {
@@ -165,9 +164,9 @@ impl SettingsWindow {
                         this.pages.testing_webhook = false;
                         this.info_dialog(
                             if ok {
-                                labels::test_ok()
+                                tr::settings::automations::meeting::test_ok()
                             } else {
-                                labels::test_failed()
+                                tr::settings::automations::meeting::test_failed()
                             },
                             window,
                             cx,
@@ -244,14 +243,14 @@ impl SettingsWindow {
             .text_size(px(12.))
             .text_color(theme.settings_text())
             .child(self.editor_field(
-                labels::url(),
+                tr::settings::automations::meeting::url(),
                 self.render_editor_input(AutoField::ActionUrl(index)),
             ))
             .when(!valid && !url.is_empty(), |row| {
                 row.child(
                     div()
                         .text_color(Hsla::from(theme.amber_11))
-                        .child(labels::invalid_url()),
+                        .child(tr::settings::automations::meeting::invalid_url()),
                 )
             })
             .child(
@@ -266,7 +265,7 @@ impl SettingsWindow {
                         row.child(
                             div()
                                 .text_color(Hsla::from(theme.amber_11))
-                                .child(labels::invalid_token()),
+                                .child(tr::settings::automations::meeting::invalid_token()),
                         )
                     }),
             )
@@ -274,7 +273,7 @@ impl SettingsWindow {
                 div()
                     .text_color(theme.settings_muted())
                     .line_height(px(17.))
-                    .child(labels::description()),
+                    .child(tr::settings::automations::meeting::description()),
             )
             .child(div().flex().flex_wrap().gap_x(px(8.)).children(choices))
             .into_any_element()
