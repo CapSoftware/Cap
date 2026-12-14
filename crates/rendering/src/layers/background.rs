@@ -1049,7 +1049,7 @@ mod tests {
         let (width, height) = (64usize, 32usize);
         let mut flat = vec![255u8; width * height * 4];
         for pixel in flat.as_chunks_mut::<4>().0 {
-            *pixel = [0xF8, 0x84, 0x10, 255];
+            *pixel = [255, 130, 0, 255];
         }
         let blocks = encode_bc1(&flat, width as u32, height as u32).unwrap();
         assert_eq!(blocks.len(), width * height / 2);
