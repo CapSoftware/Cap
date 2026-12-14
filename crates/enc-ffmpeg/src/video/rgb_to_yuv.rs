@@ -1405,11 +1405,6 @@ mod tests {
         let width_px = width as usize;
         let height_px = height as usize;
         let mut src = frame::Video::new(Pixel::BGRZ, width, height);
-        if !avx2_ready() {
-            let mut dst = frame::Video::new(format, width, height);
-            assert!(!try_convert(&src, &mut dst), "{format:?} {width}x{height}");
-            return;
-        }
         let stride = src.stride(0);
         for y in 0..height_px {
             for x in 0..width_px {
@@ -1788,12 +1783,6 @@ mod tests {
     #[test]
     fn exact_2x_try_convert_matches_scalar_formula() {
         ffmpeg::init().unwrap();
-        if !avx2_ready() {
-            let src = frame::Video::new(Pixel::BGRZ, 32, 16);
-            let mut dst = frame::Video::new(Pixel::YUV420P, 16, 8);
-            assert!(!try_convert(&src, &mut dst));
-            return;
-        }
         let rgb = |x: usize, y: usize| {
             (
                 (x.wrapping_mul(17).wrapping_add(y.wrapping_mul(31))) as u8,
@@ -1909,9 +1898,6 @@ mod tests {
     #[test]
     fn box2_ignores_alpha() {
         ffmpeg::init().unwrap();
-        if !avx2_ready() {
-            return;
-        }
         let mut clear = frame::Video::new(Pixel::BGRA, 32, 16);
         let mut opaque = frame::Video::new(Pixel::BGRA, 32, 16);
         for (frame, alpha) in [(&mut clear, 0u8), (&mut opaque, 255u8)] {
@@ -2233,7 +2219,6 @@ mod tests {
     #[ignore = "release timing bench, run with --ignored --nocapture"]
     fn bench_bgrz_box2_4k_to_1080() {
         ffmpeg::init().unwrap();
-        assert!(avx2_ready(), "exact 2x bench requires avx2");
         let model = std::fs::read_to_string("/proc/cpuinfo")
             .ok()
             .and_then(|text| {
@@ -2248,7 +2233,7 @@ mod tests {
             .unwrap_or(0);
         println!("cpu: {model}");
         println!("logical_cpus: {cpus}");
-        println!("avx2: true");
+        println!("avx2: {}", avx2_ready());
         println!("debug_assertions: {}", cfg!(debug_assertions));
         println!("warmup excluded from n; median is the middle sorted sample");
         println!("formula: exact 2x box, luma n=4 shift 18, chroma n=16 shift 20, BT.709 limited");

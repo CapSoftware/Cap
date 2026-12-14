@@ -2612,7 +2612,7 @@ mod tests {
                     *byte = (seed >> 24) as u8;
                 }
             }
-            let mut time = |max_dims: Option<(u32, u32)>| {
+            let time = |max_dims: Option<(u32, u32)>| {
                 let mut scaler = None;
                 for _ in 0..5 {
                     camera_preview_image(&frame, &mut scaler, true, max_dims).unwrap();
