@@ -1,0 +1,39 @@
+{
+	"autoApprove": {
+		"enabled": true,
+		"riskCeiling": "low",
+		"filters": {
+			"includeAuthors": ["richiemcilroy"],
+			"includeBranches": ["main"],
+			"disabledLabels": [
+				"do-not-merge",
+				"manual-review",
+				"hold",
+				"release-hold",
+				"needs-deep-review",
+				"blocked",
+				"pr:flagged",
+				"contributor:flagged",
+				"symphony:human-review",
+				"symphony:rework",
+				"wip"
+			],
+			"includePaths": [
+				"README.md",
+				"docs/recording-reliability.md",
+				"apps/desktop-gpui/locales/*.toml",
+				"packages/ui/style/*.css",
+				"crates/project/src/keyboard/*_tests.rs",
+				"crates/project/src/input_sounds.rs",
+				"crates/project/src/input_sounds/tests.rs",
+				"crates/project/src/caption_words.rs",
+				"crates/project/src/caption_words/*_tests.rs",
+				"crates/project/src/disfluency.rs",
+				"crates/project/src/disfluency/*_tests.rs",
+				"crates/project/src/disfluency/tests.rs"
+			],
+			"ignoreKeywords": "[hold]\n[blocked]\ndo not merge\ndo-not-merge\ndon’t merge\ndon't merge\ndo not approve\nmanual review required\nmanual-review\nrelease hold\nrelease-hold\nmerge hold\non hold\nhold for\nwip:",
+			"includeRepositories": ["CapSoftware/Cap"]
+		}
+	}
+}
